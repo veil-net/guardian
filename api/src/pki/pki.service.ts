@@ -459,30 +459,15 @@ export class PkiService
   }
 
   async certificate(serial: string): Promise<CertificateDetail> {
-    const row = await this.findCertificate(serial);
-    const authority = await this.findAuthority(row.authorityId);
-    const [endpoints, events, [successor]] = await Promise.all([
-      this.db
-        .select()
-        .from(certEndpoints)
-        .where(eq(certEndpoints.servedSerial, row.serial)),
+    const [{ row, authority, endpoints, view }, events] = await Promise.all([
+      this.oneCertificate(serial),
       this.db
         .select()
         .from(pkiEvents)
-        .where(eq(pkiEvents.serial, row.serial))
+        .where(eq(pkiEvents.serial, serial))
         .orderBy(desc(pkiEvents.at))
         .limit(100),
-      this.db
-        .select({ serial: certificates.serial })
-        .from(certificates)
-        .where(eq(certificates.replaces, row.serial)),
     ]);
-    const view = certificateView(row, {
-      issuer: issuerName(authority),
-      replacedBy: successor?.serial ?? null,
-      servedOn: endpoints.map(endpointRef),
-      now: Date.now(),
-    });
     return {
       ...view,
       sha256: row.sha256,
@@ -497,6 +482,37 @@ export class PkiService
       ),
       events: events.map(eventView),
     };
+  }
+
+  /**
+   * One certificate as the table lists it, read alone: its row, its issuer,
+   * the endpoints serving it and what replaced it.
+   */
+  private async oneCertificate(serial: string): Promise<{
+    row: CertificateRow;
+    authority: CertAuthorityRow;
+    endpoints: CertEndpointRow[];
+    view: CertificateView;
+  }> {
+    const row = await this.findCertificate(serial);
+    const [authority, endpoints, [successor]] = await Promise.all([
+      this.findAuthority(row.authorityId),
+      this.db
+        .select()
+        .from(certEndpoints)
+        .where(eq(certEndpoints.servedSerial, row.serial)),
+      this.db
+        .select({ serial: certificates.serial })
+        .from(certificates)
+        .where(eq(certificates.replaces, row.serial)),
+    ]);
+    const view = certificateView(row, {
+      issuer: issuerName(authority),
+      replacedBy: successor?.serial ?? null,
+      servedOn: endpoints.map(endpointRef),
+      now: Date.now(),
+    });
+    return { row, authority, endpoints, view };
   }
 
   /** What a request asks for, read before anything is issued for it. */
@@ -646,10 +662,7 @@ export class PkiService
       },
       [{ serial: row.serial, pem: row.pem }],
     );
-    const [view] = (await this.certificates()).filter(
-      (c) => c.serial === row.serial,
-    );
-    return view;
+    return (await this.oneCertificate(row.serial)).view;
   }
 
   async download(serial: string, form: Download): Promise<Attachment> {
