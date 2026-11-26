@@ -220,10 +220,13 @@ info "openssl $(openssl version | awk '{print $2}')"
 #
 # Only checked here. api/conflux-local/, where a given conflux is copied for the
 # build, is written once every check has passed.
+#
+# prior KEY: what the last run derived for KEY, in the block it wrote at the
+# bottom of secrets/.env; nothing before the first run.
+prior() { [ ! -f "$CONFIG" ] || sed -n "s/^$1=//p" "$CONFIG" | tail -n 1; }
 CONFLUX_CHANNEL=""
 CONFLUX_LOCAL="${ROOT}/api/conflux-local"
-PRIOR_CHANNEL=""
-[ ! -f "$CONFIG" ] || PRIOR_CHANNEL="$(sed -n 's/^CONFLUX_CHANNEL=//p' "$CONFIG" | tail -n 1)"
+PRIOR_CHANNEL="$(prior CONFLUX_CHANNEL)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   [ -z "$CHANNEL_FLAG" ] && [ -z "$CONFLUX_FROM" ] \
     || die "--channel and --conflux choose what the API image is built with, and --skip-build builds nothing: the conflux is the one the loaded image carries."
@@ -395,14 +398,9 @@ done
 
 # What the last run derived, before this one replaces it: an address that moved
 # strands nodes and leaves Keycloak's client naming the old one.
-PRIOR_APP_URL=""
-PRIOR_API_URL=""
-PRIOR_OTLP_ENDPOINT=""
-if [ -f "$CONFIG" ]; then
-  PRIOR_APP_URL="$(sed -n 's/^GUARDIAN_APP_URL=//p' "$CONFIG" | tail -n 1)"
-  PRIOR_API_URL="$(sed -n 's/^GUARDIAN_API_URL=//p' "$CONFIG" | tail -n 1)"
-  PRIOR_OTLP_ENDPOINT="$(sed -n 's/^GUARDIAN_OTLP_ENDPOINT=//p' "$CONFIG" | tail -n 1)"
-fi
+PRIOR_APP_URL="$(prior GUARDIAN_APP_URL)"
+PRIOR_API_URL="$(prior GUARDIAN_API_URL)"
+PRIOR_OTLP_ENDPOINT="$(prior GUARDIAN_OTLP_ENDPOINT)"
 
 # Every problem is collected and reported together, so a first run is one round
 # of edits rather than one per missing value.
