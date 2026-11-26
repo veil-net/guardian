@@ -20,7 +20,8 @@ async function atRestOver(form: Locator) {
  * What the console looks like, page by page and overlay by overlay, in every
  * project. The baselines under `e2e/__screenshots__/` are the reference for
  * review; a run fails when a screen drifts from them. After an intended change,
- * refresh them with `pnpm test:e2e --update-snapshots` and review the diff.
+ * refresh them with `e2e/docker.sh --update-snapshots=changed`, in the image
+ * they were recorded in, and review the diff.
  */
 test.describe("screens @visual", () => {
   const PAGES = [

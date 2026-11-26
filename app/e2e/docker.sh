@@ -6,7 +6,7 @@
 # pins both.
 #
 #   e2e/docker.sh                          run them, as CI does
-#   e2e/docker.sh --update-snapshots=all   re-record after an intended change
+#   e2e/docker.sh --update-snapshots=changed   re-record what an intended change moved
 #   e2e/docker.sh --project=desktop …      any other Playwright arguments
 #
 # ci/run.sh does the rest: runs as you, keeps its own node_modules out of the

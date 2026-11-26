@@ -69,7 +69,7 @@ CI runs the suite, so they do not depend on the fonts of whoever ran it last:
 
 ```bash
 pnpm test:e2e:docker                           # the suite as CI runs it
-pnpm test:e2e:docker --update-snapshots=all    # re-record after an intended visual change
+pnpm test:e2e:docker --update-snapshots=changed  # re-record after an intended visual change: only the screenshots that differ
 ```
 
 It needs Docker and nothing else. Like every CI check it runs through
