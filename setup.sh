@@ -1662,8 +1662,9 @@ stage_volume "${VOLUME_PREFIX}_kctls" "${TLS}/keycloak" 1000 0
 # --------------------------------------------------------------------------
 step "Keycloak realm (${MODE}, profile ${PROFILE})"
 
-# The profile, then the settings over it -- each as load_conf read and the
-# checks above validated it, never sourced: compose's env format is not shell.
+# The profile, then the settings over it -- each as load_conf read it, and the
+# settings as the checks above validated them, never sourced: compose's env
+# format is not shell.
 # Only the families the realm templates draw on, so nothing in either file
 # reaches this shell's PATH or the like. export_conf ARRAY.
 export_conf() {
@@ -2128,7 +2129,8 @@ run() {
 
 # field REALM FIELDS: the realm's fields (a comma-separated list) as one line,
 # their values in the order asked, joined by commas. Every kcadm call starts a
-# JVM, so a step reads what it compares in one.
+# JVM, so step_policy and step_app read what they compare in one; the banner's
+# text has commas of its own, so step_banner reads it a field at a time.
 field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
 
 # A client's id in realm guardian, or a failure naming it.
