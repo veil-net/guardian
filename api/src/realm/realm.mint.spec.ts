@@ -59,6 +59,9 @@ describe('RealmService.mint, against a renewal adopted while it signs', () => {
           seed: Buffer.alloc(32),
         }),
       issueRealmCred: () => Promise.resolve({ chain: Buffer.from('signed') }),
+      generateIdentity: () =>
+        Promise.resolve({ id: 'anchor-admin', identity: Buffer.alloc(32) }),
+      issueAnchorCred: () => Promise.resolve({ chain: Buffer.from('admin') }),
     } as unknown as AnchorClient;
     const verifier = {
       read: () => Promise.resolve({}),
@@ -78,11 +81,14 @@ describe('RealmService.mint, against a renewal adopted while it signs', () => {
       jest
         .spyOn(service as unknown as Record<string, () => unknown>, name)
         .mockImplementation(() => value);
-    stub('root', Promise.resolve(root));
+    const rootRead = stub('root', Promise.resolve(root));
     stub('assertUsable', Promise.resolve());
     stub('guardianRow', Promise.resolve({ genesis: 'ab' }));
     stub('grants', Promise.resolve({}));
-    stub('prepareAdminNode', Promise.resolve({ chain: 'YWRtaW4=' }));
+    const prepareAdminNode = stub(
+      'prepareAdminNode',
+      Promise.resolve({ chain: 'YWRtaW4=' }),
+    );
     stub('insertAdminNode', Promise.resolve());
 
     const mint = () =>
@@ -93,7 +99,7 @@ describe('RealmService.mint, against a renewal adopted while it signs', () => {
         createdBy: 'admin',
       });
 
-    return { mint, inserted, locks };
+    return { mint, inserted, locks, rootRead, prepareAdminNode };
   };
 
   it('creates the sub-realm when the guardian realm still holds the chain it signed under', async () => {
@@ -103,6 +109,16 @@ describe('RealmService.mint, against a renewal adopted while it signs', () => {
     expect(inserted).toHaveLength(1);
     // Held for share, so a renewal still to be adopted waits, then sees it.
     expect(locks).toEqual(['share']);
+  });
+
+  it("reads the guardian realm once, its admin node's window included", async () => {
+    // mint has checked the root's pathLen ≥ 1, so the sub-realm's admin node
+    // is signed clamped to the sub-realm without the root read again.
+    const { mint, rootRead, prepareAdminNode } = setup(root.chain);
+    prepareAdminNode.mockRestore();
+
+    await expect(mint()).resolves.toMatchObject({ id: 'new' });
+    expect(rootRead).toHaveBeenCalledTimes(1);
   });
 
   it('creates nothing when the guardian realm was renewed while it signed', async () => {

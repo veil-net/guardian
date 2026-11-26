@@ -379,8 +379,9 @@ export class RealmService {
 
     // Its admin node, signed before anything is written: no anchord call inside
     // the transaction below, which would hold a pooled connection and the
-    // realm's name across the signer's deadlines.
-    const adminNode = await this.prepareAdminNode(realmLike, grants);
+    // realm's name across the signer's deadlines. Resignable: the root's
+    // pathLen ≥ 1 was checked above.
+    const adminNode = await this.prepareAdminNode(realmLike, grants, true);
 
     // Verified before it is stored, against the same genesis every anchor in the
     // tree pins -- through the admin node's own credential, which ends in an
@@ -455,11 +456,13 @@ export class RealmService {
    * signer call is made inside it. `AdminNodeService` runs it from that row.
    *
    * Here rather than in `AdminNodeService` because realms are created here, and
-   * that service already depends on this one.
+   * that service already depends on this one. `resignable` as `issueAdminCred`
+   * takes it.
    */
   async prepareAdminNode(
     realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
     grants: Grants,
+    resignable?: boolean,
   ): Promise<AdminNodeAdmission> {
     const identity = await this.anchor.generateIdentity();
     const taint = `guardian-admin-${randomBytes(16).toString('hex')}`;
@@ -468,6 +471,7 @@ export class RealmService {
       taint,
       powers: standingPowers(grants),
       days: ADMIN_NODE_DAYS,
+      resignable,
     });
 
     return {
@@ -532,15 +536,26 @@ export class RealmService {
    * Always in the node's own compartment. anchor installs a replacement only
    * if it grants the taints the running anchor started with (`ErrCredTaints`),
    * so a credential in any other would be refused by the node it is for.
+   *
+   * `resignable` is `RealmService.resignable`, read here for a sub-realm unless
+   * a caller that has just read the root passes it.
    */
   async issueAdminCred(
     realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
-    options: { anchorId: string; taint: string; powers: Power[]; days: number },
+    options: {
+      anchorId: string;
+      taint: string;
+      powers: Power[];
+      days: number;
+      resignable?: boolean;
+    },
   ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
     const window = credentialWindow({
       realm,
       days: options.days,
-      resignable: realm.parentRealmId === null || (await this.resignable()),
+      resignable:
+        realm.parentRealmId === null ||
+        (options.resignable ?? (await this.resignable())),
     });
 
     const { chain } = await this.anchor.issueAnchorCred({
