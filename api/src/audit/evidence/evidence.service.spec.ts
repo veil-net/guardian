@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { EndpointView } from '../../pki/pki.dto';
@@ -42,6 +43,19 @@ describe('the evidence registry', () => {
     await expect(
       service.produce('nothing', { realmIds: ['r'] }),
     ).rejects.toThrow('Evidence item nothing not found.');
+  });
+
+  it('refuses, as no such item, a name every object answers to', async () => {
+    for (const id of [
+      'constructor',
+      'toString',
+      '__proto__',
+      'hasOwnProperty',
+    ]) {
+      await expect(service.produce(id, { realmIds: [] })).rejects.toThrow(
+        NotFoundException,
+      );
+    }
   });
 
   it('dates the certificate each endpoint served in the probes file, whoever issued it', async () => {

@@ -169,10 +169,11 @@ export class EvidenceService {
   }
 
   async produce(id: string, q: EvidenceQuery): Promise<EvidenceOutput> {
-    const producer = this.producers[id as EvidenceId];
-    if (!producer)
+    // The registry's own keys only: `constructor` and the rest every object
+    // inherits are no item either.
+    if (!Object.hasOwn(this.producers, id))
       throw new NotFoundException(`Evidence item ${id} not found.`);
-    return producer(q);
+    return this.producers[id as EvidenceId](q);
   }
 
   // --- items ---------------------------------------------------------------
