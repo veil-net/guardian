@@ -435,11 +435,13 @@ own controller for that reason. See
 | `guardian-api` | bearer-only | none — validates tokens, never an OAuth client |
 | `guardian-app` | confidential | authorization code + PKCE (S256) only |
 | `guardian-accounts` | confidential, service account | client credentials only — the API's, for [account management](#accounts-in-the-console) |
+| `guardian-audit` | confidential, service account | client credentials only — the API's, for [Keycloak's own records](#keycloaks-own-records) |
 
-Implicit flow and direct access grants are disabled on all three. `guardian-app`
+Implicit flow and direct access grants are disabled on all four. `guardian-app`
 gets an audience mapper so tokens it obtains are valid for `guardian-api`.
-`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret`,
-mounted into the API alone.
+`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret` and
+`guardian-audit`'s `./secrets/keycloak_audit_client_secret`, each mounted into
+the API alone.
 
 ### A console session
 
@@ -498,8 +500,12 @@ Test with a real card before disabling the password fallback.
 
 ## Break-glass
 
-Both modes keep one local administrative account for IdP-outage recovery. This
-is an accepted exception, documented as such — not the primary mechanism.
+Both modes keep Keycloak's own administrator: a local account in the master
+realm, which signs in to Keycloak's admin console at `/auth/admin` and never to
+the app, whose accounts are the guardian realm's. Brokered mode keeps one more
+for an outage of the agency's IdP: a local account in the guardian realm,
+holding `guardian-admin`, which reaches the app. Each is an accepted exception,
+documented as such — not the primary mechanism.
 
 - PBKDF2-HMAC-SHA512 @ 210,000 iterations (per the realm password policy)
 - A one-time code (TOTP, HMAC-SHA-256) at every sign-in, set up at the first.
@@ -527,7 +533,7 @@ is an accepted exception, documented as such — not the primary mechanism.
 `setup.sh` generates a bootstrap admin so you can reach Keycloak's admin
 console on first run. It is a **setup artefact**. After first login:
 
-1. Create the real break-glass admin.
+1. Create the real break-glass administrator, in the master realm.
 2. Verify you can sign in as it.
 3. Disable the bootstrap account.
 
@@ -543,6 +549,7 @@ The break-glass path is only real if it has been exercised. In brokered mode:
 docker compose exec -u 0 keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
 ```
 
-Then confirm the break-glass account can still authenticate and reach the
-app. Do this before the deployment is accredited, not during the first real
-outage.
+Then confirm the guardian realm's break-glass account still signs in to the
+app, and the master realm's administrator to Keycloak's admin console at
+`/auth/admin`, each with its one-time code. Do this before the deployment is
+accredited, not during the first real outage.
