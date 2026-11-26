@@ -128,6 +128,7 @@ N=node:26-trixie-slim
 ci/run.sh $N api pnpm exec eslint "{src,apps,libs,test}/**/*.ts"           # lint, no --fix
 ci/run.sh $N api pnpm exec prettier --check "src/**/*.ts" "test/**/*.ts"  # format check
 ci/run.sh $N api pnpm run build
+ci/run.sh $N api pnpm exec tsc --noEmit -p tsconfig.json   # the specs' and the e2e suite's types, which the build and ts-jest never check (CI's `api` job)
 ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-modules (Nest 12 is ESM only; a bare `jest` fails every suite); the real-anchord specs run on bin/ and ci/tree/ (Binaries)
 (cd api && pnpm test:e2e)                        # e2e on the host, both specs, maxWorkers 1
 (cd api && pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) ')   # one area, with the describes it builds on (nodes needs realms' sub-realms). pnpm 12 passes `--` on literally, and jest then finds no tests

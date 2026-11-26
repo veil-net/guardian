@@ -34,6 +34,7 @@ skip (`src/testing/credential.ts`).
 ```bash
 pnpm test                                             # unit, including cases against the pinned anchord
 pnpm test src/accounts                                # one area
+pnpm exec tsc --noEmit -p tsconfig.json               # the types of everything, the specs and the e2e suite included, as CI checks them
 pnpm test:e2e                                         # the whole stack on a private network with no egress, and conflux
 pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) '   # one area, with the describes it builds on
 E2E_KEEP=1 pnpm test:e2e                              # leave guardian-e2e-* up to inspect; the next run sweeps them

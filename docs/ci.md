@@ -77,7 +77,7 @@ channel: conflux `latest` into `main`, `dev-latest` into `dev`.
 |---|---|
 | `anchor` | anchor's linux pair, built from its source at the lock's commit and pinned to the CI tree (`ci/anchor-pair.sh`) |
 | `conflux` | conflux, built from the commit the channel's release was built from, around that pair (`ci/conflux-build.sh`) |
-| `api` | the API's unit suite, on that pair, signing beneath the CI tree's credential |
+| `api` | the API's typecheck, its specs and e2e suite included (the build's tsconfig leaves both out, and ts-jest only transpiles), and its unit suite, on that pair, signing beneath the CI tree's credential |
 | `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots) |
 | `deploy` | `setup.sh` parses, the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |

@@ -1,4 +1,4 @@
-# What CI verifies is that the code builds and runs: the API's build and unit
+# What CI verifies is that the code builds and runs: the API's build, typecheck and unit
 # suite, the console's typecheck and browser suite, the deployment's
 # configuration resolving, every image building, and the whole product working
 # with real machines (the system suite). Utility checks -- ESLint, Prettier,
@@ -176,6 +176,10 @@ jobs:
           path: conflux-ci
       # An artifact keeps no file modes.
       - run: chmod 0755 bin/* conflux-ci/conflux
+      # Nothing else reads the specs' types or the e2e suite's: the build's
+      # tsconfig leaves both out, and ts-jest only transpiles (isolatedModules).
+      - name: Typecheck, the specs and the e2e suite included
+        run: ci/run.sh "$NODE_IMAGE" api pnpm exec tsc --noEmit -p tsconfig.json
       - name: Unit tests
         run: ci/run.sh "$NODE_IMAGE" api pnpm test
 
