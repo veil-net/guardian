@@ -1,4 +1,6 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query"
+import { infiniteQueryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
+
+import type { ApiPage } from "@/lib/guardian/api-types"
 
 /**
  * A non-2xx answer, carrying the status so a hook can branch on it — a 503 from
@@ -81,4 +83,31 @@ interface RecordRange {
   to?: string
 }
 
-export { ApiError, byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange }
+/**
+ * A log's read, a page at a time: `GET <path>?<params>&limit=200&cursor=…`,
+ * newest first, each page's entries put in the console's shape by `map` when
+ * one is given. `select: pageItems` makes the pages one list; the next page is
+ * the query's `fetchNextPage`. The one request this module makes, the same for
+ * every log; its path and filters are the hook's, written where it is used.
+ */
+function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRange>(
+  queryKey: QueryKey,
+  path: string,
+  params?: F,
+  map?: (item: T) => R
+) {
+  return infiniteQueryOptions({
+    queryKey,
+    queryFn: async ({ pageParam }): Promise<ApiPage<R>> => {
+      const q = new URLSearchParams({ ...(params as Record<string, string>), limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
+      const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`))
+      return { items: map ? page.items.map(map) : (page.items as unknown as R[]), next: page.next }
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
+    retry: retryUnlessAnswered,
+  })
+}
+
+export { ApiError, byId, jsonBody, pageItems, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange }

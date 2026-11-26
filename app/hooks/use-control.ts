@@ -22,7 +22,7 @@ import type {
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
-import { ApiError, jsonBody, pageItems, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
+import { ApiError, jsonBody, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
@@ -161,18 +161,7 @@ function useUnblockNode() {
  * hundred at a time; the next page is the query's `fetchNextPage`. Requires auditor.
  */
 function useControlEvents(realmId: string, enabled: boolean) {
-  return useInfiniteQuery({
-    queryKey: controlKeys.events(realmId),
-    queryFn: async ({ pageParam }) =>
-      read<ApiPage<ApiControlEvent>>(
-        await fetch(`${realmPath(realmId)}/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
-    enabled,
-    retry: retryUnlessAnswered,
-  })
+  return useInfiniteQuery({ ...recordQuery<ApiControlEvent>(controlKeys.events(realmId), `${realmPath(realmId)}/control-events`), enabled })
 }
 
 /** `GET /realms/:id/control-events.csv`: the realm's record over a period as a file, whole. */
@@ -185,18 +174,7 @@ const controlEventsCsvHref = (realmId: string, range: RecordRange = {}) =>
  * realm; the next page is the query's `fetchNextPage`. Requires auditor.
  */
 function useAllControlEvents(enabled: boolean) {
-  return useInfiniteQuery({
-    queryKey: controlKeys.all,
-    queryFn: async ({ pageParam }) =>
-      read<ApiPage<ApiRealmControlEvent>>(
-        await fetch(`/api/guardian/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
-    enabled,
-    retry: retryUnlessAnswered,
-  })
+  return useInfiniteQuery({ ...recordQuery<ApiRealmControlEvent>(controlKeys.all, "/api/guardian/control-events"), enabled })
 }
 
 /**

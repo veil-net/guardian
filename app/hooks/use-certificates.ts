@@ -10,13 +10,12 @@ import type {
   ApiCertToolkit,
   ApiEndpoint,
   ApiIssued,
-  ApiPage,
   ApiPkiEvent,
   CertProfile,
   KeyAlgorithm,
   RevocationReason,
 } from "@/lib/guardian/api-types"
-import { byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
+import { byId, jsonBody, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 import { useRefresh } from "@/hooks/use-refresh"
 
 /**
@@ -319,16 +318,7 @@ const certificatesCsvHref = `${PKI}/certificates/export.csv`
  * two hundred at a time; the next page is the query's `fetchNextPage`.
  */
 function usePkiEvents(enabled: boolean) {
-  return useInfiniteQuery({
-    queryKey: pkiKeys.events,
-    queryFn: async ({ pageParam }) =>
-      read<ApiPage<ApiPkiEvent>>(await fetch(`${PKI}/events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
-    enabled,
-    retry: retryUnlessAnswered,
-  })
+  return useInfiniteQuery({ ...recordQuery<ApiPkiEvent>(pkiKeys.events, `${PKI}/events`), enabled })
 }
 
 /** `GET /pki/events.csv`: the record over a period as a file, whole. */

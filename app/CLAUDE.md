@@ -12,7 +12,8 @@ Five rules, and nothing else talks to the API:
    account and certificate events — stays an ordered array, newest first: its
    order is the record, and nothing looks an entry up by id. The API hands a log
    out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
-   whose `select: pageItems` flattens the pages into that array, and its
+   on `recordQuery(key, path, filters, map)`, whose `select: pageItems`
+   flattens the pages into that array, and its
    `.csv` is a link (`…CsvHref`), never a fetch. A page across realms reads
    control's log as the API keeps it across them, once
    (`useAllControlEvents`), never one realm's log at a time. So is every file Audit hands
@@ -27,7 +28,8 @@ Five rules, and nothing else talks to the API:
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
-ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
+ESLint enforces the mechanical parts: `fetch` outside `hooks/` (and
+`lib/query.ts`'s `recordQuery`), a
 `useQuery`/`useMutation`/`useQueryClient` in `components/` or `app/`, and any
 `zustand/vanilla` import are errors.
 
@@ -64,9 +66,12 @@ const nodesQuery = (realmId: string) =>
 ```
 
 - Every path starts `/api/guardian/…` — the BFF. No call site names the API's host.
-- `lib/query.ts` holds what every hook shares and **builds no request**: `read()`
-  turns a `Response` into data or an `ApiError` carrying the API's own message;
-  `jsonBody()`, `byId()`, `putEntry()`, `retryUnlessAnswered`.
+- `lib/query.ts` holds what every hook shares: `read()` turns a `Response`
+  into data or an `ApiError` carrying the API's own message; `jsonBody()`,
+  `byId()`, `putEntry()`, `retryUnlessAnswered`. It builds one request alone,
+  the same for every log: `recordQuery(key, path, filters, map)`, a log's page
+  (`?…filters&limit=200&cursor=…`), its path and filters written by the hook
+  that reads it.
 - Declare each key and fetcher once with
   [`queryOptions()`](https://tanstack.com/query/latest/docs/framework/react/guides/query-options),
   so `useQuery`, `useQueries` and `setQueryData` share one typed key.
