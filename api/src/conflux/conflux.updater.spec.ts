@@ -214,6 +214,35 @@ describe('ConfluxUpdater', () => {
     ).toMatch(/^GET \S+ "1"$/);
   });
 
+  it('asks first with the ETag that vouched for the kept release it booted on', async () => {
+    publish(build(false));
+    const fetched = await fetchReleaseDocument({
+      channel: 'dev-latest',
+      api: github.api,
+    });
+    if (fetched.status !== 'found') throw new Error('no release');
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await stageRelease({
+      doc: fetched.doc,
+      channel: 'dev-latest',
+      dir: set,
+      downloads: github.downloads,
+    });
+    writeFileSync(join(config.confluxDir, 'current'), `${set}\n`);
+    binary = await AnchorBinary.resolve(config);
+    updater.onModuleDestroy();
+    updater = make();
+    const asked = github.requests.length;
+
+    await updater.update();
+
+    expect(binary.live?.release.id).toBe(2);
+    expect(
+      github.requests.slice(asked).filter((r) => r.includes('/releases/tags/')),
+    ).toEqual([expect.stringMatching(/^GET \S+ "2"$/)]);
+    expect(daemon.recycles).toBe(0);
+  });
+
   it('moves what is served alone onto a release whose anchord is the one running', async () => {
     publish(build(false));
 

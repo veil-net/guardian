@@ -116,7 +116,8 @@ const TRIALS_BEFORE_REFUSAL = 3;
 export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(ConfluxUpdater.name);
 
-  private etag: string | null = null;
+  /** The release document's last ETag: at first, the one that vouched at boot. */
+  private etag: string | null;
   private readonly refused: number[];
   /** Trials that failed with no verdict, by release id, since this process began. */
   private readonly trials = new Map<number, number>();
@@ -131,6 +132,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly pin: ConfluxPin,
     private readonly guardian: GuardianService,
   ) {
+    this.etag = binary.etag;
     this.refused = this.readRefused();
   }
 

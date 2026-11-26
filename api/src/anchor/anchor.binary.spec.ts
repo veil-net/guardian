@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 import {
   fetchReleaseDocument,
+  RETRY,
   stageLocal,
   stageRelease,
 } from '../conflux/conflux.release';
@@ -119,6 +120,8 @@ describe('AnchorBinary', () => {
 
     expect(binary.live).toMatchObject({ source: 'update', dir: set });
     expect(binary.path()).toBe(join(set, 'anchord'));
+    // The answer that vouched for it, for the updater's first check to send.
+    expect(binary.etag).toBe('"2"');
   });
 
   it('asks GitHub nothing with updates off, and runs the image’s', async () => {
@@ -188,6 +191,27 @@ describe('AnchorBinary', () => {
 
     expect(binary.live?.source).toBe('image');
   });
+
+  it('runs the image’s at once when GitHub refuses the connection: nothing to wait for', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    await github.close();
+
+    // The policy every fetch from GitHub runs under, which asks a 5xx again
+    // over half a minute: a deployment with no way out does not spend the
+    // boot's ten seconds on it.
+    const started = Date.now();
+    const binary = await AnchorBinary.resolve({
+      ...config,
+      confluxRetry: RETRY,
+    });
+
+    expect(binary.live?.source).toBe('image');
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(binary.etag).toBeNull();
+  }, 20_000);
 
   it('runs the image’s when what is kept does not read: a torn release.json, or `current` not a file', async () => {
     await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);

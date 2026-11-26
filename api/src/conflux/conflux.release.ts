@@ -33,7 +33,6 @@ import {
   copyFileSync,
   createReadStream,
   createWriteStream,
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -179,6 +178,13 @@ const USER_AGENT = 'veilnet-guardian';
 export interface RetryPolicy {
   attempts: number;
   baseMs: number;
+  /**
+   * Whether a host that cannot be found or refuses the connection is asked again;
+   * so unless false. False where nothing waits on GitHub being there at all -- a
+   * boot's vouch, which runs the image's release instead -- so a deployment with
+   * no way out answers at once rather than when the asking times out.
+   */
+  unreachable?: boolean;
 }
 
 /** Five tries, over about half a minute: 2, 4, 8 and 16 s between them. */
@@ -225,6 +231,17 @@ function noAnswer(error: unknown): boolean {
   );
 }
 
+/** Whether a failure is no way to GitHub at all: no such host, or no listener. */
+function unreachable(error: unknown): boolean {
+  const code = (error as { code?: unknown; cause?: { code?: unknown } }).code;
+  const cause = (error as { cause?: { code?: unknown } }).cause?.code;
+  return [code, cause].some(
+    (c) =>
+      typeof c === 'string' &&
+      /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/.test(c),
+  );
+}
+
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason as Error);
@@ -250,7 +267,10 @@ async function retrying<T>(
     try {
       return await attempt();
     } catch (error) {
-      const again = error instanceof Transient || noAnswer(error);
+      const again =
+        error instanceof Transient ||
+        (noAnswer(error) &&
+          (policy.unreachable !== false || !unreachable(error)));
       if (!again || n >= policy.attempts || signal?.aborted) throw error;
       const backoff = policy.baseMs * 2 ** (n - 1);
       await pause(
@@ -507,19 +527,47 @@ export function readRelease(dir: string): ConfluxRelease | null {
 }
 
 /**
+ * What the files of a release kept in `dir` hash to, a missing one as null: read
+ * while GitHub is asked about them, and running nothing. Only `SHA256SUMS`, the
+ * builds `release.json` names and the pair are read.
+ */
+export async function hashRelease(
+  dir: string,
+  release: ConfluxRelease,
+): Promise<Map<string, string | null>> {
+  const names = [
+    SUMS,
+    ...release.assets.map((a) => a.name).filter((name) => BUILD.test(name)),
+    ANCHORD_FILE,
+    ANCHORCTL_FILE,
+  ];
+
+  return new Map(
+    await Promise.all(
+      names.map(
+        async (name) =>
+          [name, await sha256File(join(dir, name)).catch(() => null)] as const,
+      ),
+    ),
+  );
+}
+
+/**
  * Whether the files in `dir` are, byte for byte, what `doc` lists, and its pair is
  * the one its linux build carries.
  *
  * What a release kept in a writable directory has to pass before it is run again
  * after a restart. The API can write there, so nothing it wrote is taken on its own
  * word: **the set of files and their digests come from GitHub's answer**, not from
- * `release.json`, every one is hashed before anything is run, and the pair is held
- * to what the build just checked against GitHub names.
+ * `release.json`, every one is hashed (`hashed`, from `hashRelease`, which a caller
+ * starts beside the fetch) before anything is run, and the pair is held to what the
+ * build just checked against GitHub names.
  */
 export async function verifyRelease(
   dir: string,
   release: ConfluxRelease,
   doc: ReleaseDocument,
+  hashed: Promise<Map<string, string | null>> = hashRelease(dir, release),
 ): Promise<boolean> {
   const builds = buildsOf(doc);
   if (
@@ -533,26 +581,31 @@ export async function verifyRelease(
   ) {
     return false;
   }
+  const hashes = await hashed;
   for (const listed of [
     ...doc.assets.filter((a) => a.name === SUMS),
     ...builds,
   ]) {
     const digest = digestOf(listed);
-    if (!digest || !existsSync(join(dir, listed.name))) return false;
-    if ((await sha256File(join(dir, listed.name))) !== digest) return false;
+    if (!digest || hashes.get(listed.name) !== digest) return false;
     if (listed.name === SUMS) continue;
     const kept = release.assets.find((a) => a.name === listed.name);
     if (JSON.stringify(kept) !== JSON.stringify(assetOf(listed, digest))) {
       return false;
     }
   }
+  if (
+    hashes.get(ANCHORD_FILE) !== release.anchordSha256 ||
+    hashes.get(ANCHORCTL_FILE) !== release.anchorctlSha256
+  ) {
+    return false;
+  }
+  // Run only now: its digest is the one GitHub lists.
   const reported = await embeddedDigests(join(dir, HOST_BUILD));
 
   return (
     reported.anchord === release.anchordSha256 &&
-    reported.anchorctl === release.anchorctlSha256 &&
-    (await sha256File(join(dir, ANCHORD_FILE))) === release.anchordSha256 &&
-    (await sha256File(join(dir, ANCHORCTL_FILE))) === release.anchorctlSha256
+    reported.anchorctl === release.anchorctlSha256
   );
 }
 

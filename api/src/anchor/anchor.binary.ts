@@ -7,6 +7,7 @@ import type { ConfluxStatus } from '../conflux/conflux.dto';
 import {
   ANCHORD_FILE,
   fetchReleaseDocument,
+  hashRelease,
   readRelease,
   verifyRelease,
   writeWhole,
@@ -72,6 +73,12 @@ export class AnchorBinary implements AnchordSource {
   private constructor(
     private readonly config: AnchorConfig,
     private liveValue: LiveRelease | null,
+    /**
+     * The ETag of the release document that vouched for the kept release this
+     * boot runs, for the updater's first check to send: a 304 while the channel
+     * still holds it. Null when nothing was asked, or it was not vouched for.
+     */
+    readonly etag: string | null = null,
   ) {
     const release = liveValue?.release;
     this.status = {
@@ -126,18 +133,22 @@ export class AnchorBinary implements AnchordSource {
       return new AnchorBinary(config, image);
     }
 
+    // Read while GitHub is asked; nothing kept is run until it has answered.
+    const hashed = hashRelease(kept.dir, kept.release);
     try {
       const fetched = await fetchReleaseDocument({
         channel,
         api: config.confluxApi,
-        retry: config.confluxRetry,
+        // No host, or no listener, is a deployment with no way out: the image's
+        // runs at once rather than at the timeout.
+        retry: { ...config.confluxRetry, unreachable: false },
         signal: AbortSignal.timeout(VOUCH_TIMEOUT_MS),
       });
       if (
         fetched.status === 'found' &&
-        (await verifyRelease(kept.dir, kept.release, fetched.doc))
+        (await verifyRelease(kept.dir, kept.release, fetched.doc, hashed))
       ) {
-        return new AnchorBinary(config, kept);
+        return new AnchorBinary(config, kept, fetched.etag);
       }
       logger.warn(
         `conflux ${kept.release.tag} (${kept.release.commit.slice(0, 12)}) in ` +
