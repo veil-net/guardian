@@ -22,7 +22,11 @@ import { GuardianRole } from '../../auth/roles';
 import type { Actor } from '../../common/actor';
 import { csvLine } from '../../common/files';
 import { period } from '../../common/paging';
-import { DRIZZLE, type Database } from '../../database/database.module';
+import {
+  DRIZZLE,
+  heldOpen,
+  type Database,
+} from '../../database/database.module';
 import {
   accessReviewItems,
   accessReviews,
@@ -205,17 +209,12 @@ export class ReviewsService {
     }
     const refused = refusalToDecide(item, actor, review.startedBySubject);
     if (refused) throw new ConflictException(refused);
-    // With the review held open until the decision commits (`FOR SHARE`): a
-    // close that lands since the read above refuses it, and one that lands
-    // while it is written waits for it, since closing takes the review's row
-    // for update. A closed review's rows do not change.
+    // With the review held open until the decision commits: a close that
+    // lands since the read above refuses it, and one that lands while it is
+    // written waits for it. A closed review's rows do not change.
     const updated = await this.db.transaction(async (tx) => {
-      const [open] = await tx
-        .select({ id: accessReviews.id })
-        .from(accessReviews)
-        .where(and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')))
-        .for('share');
-      if (!open) throw new ConflictException('This access review is closed.');
+      if (!(await heldOpen(tx, accessReviews, id)))
+        throw new ConflictException('This access review is closed.');
       const [row] = await tx
         .update(accessReviewItems)
         .set({

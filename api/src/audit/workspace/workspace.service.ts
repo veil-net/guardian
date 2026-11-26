@@ -29,7 +29,11 @@ import {
 import type { Actor } from '../../common/actor';
 import type { Transaction } from '../../common/csv';
 import { checkPeriod } from '../../common/paging';
-import { DRIZZLE, type Database } from '../../database/database.module';
+import {
+  DRIZZLE,
+  heldOpen,
+  type Database,
+} from '../../database/database.module';
 import {
   auditMembers,
   auditRequestComments,
@@ -561,12 +565,8 @@ export class WorkspaceService {
     write: (tx: Transaction) => Promise<T>,
   ): Promise<T> {
     return this.db.transaction(async (tx) => {
-      const [open] = await tx
-        .select({ id: audits.id })
-        .from(audits)
-        .where(and(eq(audits.id, id), eq(audits.status, 'open')))
-        .for('share');
-      if (!open) throw new ConflictException(CLOSED);
+      if (!(await heldOpen(tx, audits, id)))
+        throw new ConflictException(CLOSED);
       return write(tx);
     });
   }

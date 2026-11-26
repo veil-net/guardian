@@ -10,8 +10,9 @@ import { ConfigService } from '@nestjs/config';
 // types from emitted metadata; a type-only import erases to Object and DI
 // then fails to resolve the dependency at runtime.
 import { ModuleRef } from '@nestjs/core';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,6 +40,26 @@ export function pgErrorCode(error: unknown): string | undefined {
   const e = error as { code?: string; cause?: { code?: string } };
 
   return e?.code ?? e?.cause?.code;
+}
+
+/**
+ * Whether `table`'s row `id` is open, held so until the caller's transaction
+ * ends (`FOR SHARE`): a close that landed since the caller read it is seen
+ * here, and one that lands while the write is made waits for it, since
+ * closing takes the row for update. An audit's and an access review's.
+ */
+export async function heldOpen(
+  tx: Pick<Transaction, 'select'>,
+  table: PgTable & { id: PgColumn; status: PgColumn },
+  id: string,
+): Promise<boolean> {
+  const [open] = await tx
+    .select({ id: table.id })
+    .from(table)
+    .where(and(eq(table.id, id), eq(table.status, 'open')))
+    .for('share');
+
+  return !!open;
 }
 
 /**
