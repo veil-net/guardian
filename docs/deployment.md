@@ -241,10 +241,7 @@ Leave No TLS Verify off. The hop is inside the host, but it is the one that
 would then take any certificate at all.
 
 The route lives in the dashboard, not in this repository, so no edit here fixes
-it if it stops pointing at `https://caddy:8444`. A tunnel set up before that door
-existed points at `https://caddy:8443`, which still works, but every record then
-keeps cloudflared's address rather than the client's: move the route to 8444.
-What changes behind it:
+it if it stops pointing at `https://caddy:8444`. What changes behind it:
 
 - **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
   Cloudflare's certificate, and sees each request unencrypted before the

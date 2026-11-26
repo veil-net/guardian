@@ -592,9 +592,9 @@ services:
   #
   # It dials out and publishes nothing. The route it carries lives in the
   # Cloudflare dashboard, not here -- a token-run tunnel is remotely configured
-  # -- and must be https://caddy:8443 with GUARDIAN_HOST as the origin server
-  # name: caddy holds a certificate for that one name, and the tunnel would
-  # otherwise ask it for `caddy`.
+  # -- and must be https://caddy:8444, caddy's listener for the tunnel, with
+  # GUARDIAN_HOST as the origin server name: caddy holds a certificate for that
+  # one name, and the tunnel would otherwise ask it for `caddy`.
   cloudflared:
     image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
     profiles: [tunnel]
