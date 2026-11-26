@@ -59,6 +59,28 @@ test("the windows are the API's: a node credential's, a sub-realm delegation's a
   await expect(page.getByRole("row", { name: /^Credential lifetime/ })).toContainText("30 days")
 })
 
+test("a mounted credential the API refused is said, with why: on Settings, and in place of the fleet while none is adopted", async ({ page }) => {
+  const message = "The mounted credential is for realm realmother, but this guardian runs realm realmheld."
+  const refused = { message, at: "2026-09-23T05:40:00Z" }
+  // Another realm's, over the one adopted: the realm held runs on.
+  await guardianAs(page, { credentialRefused: refused })
+  await page.goto("/settings")
+  const row = page.getByRole("row", { name: /^Mounted credential/ })
+  await expect(row).toContainText("Refused")
+  await expect(row).toContainText(message)
+
+  // None adopted: the first-run page says why first.
+  await page.unrouteAll()
+  await guardianAs(page, { adopted: false, credentialRefused: refused })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { level: 1, name: "Realm credential required" })).toBeVisible()
+  const alert = page.getByRole("alert").filter({ hasText: "The mounted realm credential was refused." })
+  await expect(alert).toContainText(message)
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Status/ })).toContainText("Not adopted")
+  await expect(page.getByRole("row", { name: /^Mounted credential/ })).toContainText(message)
+})
+
 test("failing: said where the tree is shown, and commissioning goes on", async ({ page }) => {
   await guardianAs(page, {
     renewal: "failed",

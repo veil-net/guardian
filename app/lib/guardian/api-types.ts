@@ -4,7 +4,7 @@
  * Keycloak realm.
  */
 
-import type { Powers, RoleId } from "./types"
+import type { CredentialRefusal, Powers, RoleId } from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
@@ -14,6 +14,8 @@ export interface ApiGuardian {
   delegationDays: number
   /** How long before its end a delegation, this guardian's own or a sub-realm's, is renewed: `GUARDIAN_RENEWAL_LEAD_DAYS`. */
   renewalLeadDays: number
+  /** The mounted credential the API refused at its last start, and why; null when it refused none. */
+  credentialRefused: CredentialRefusal | null
   guardianId?: string | null
   guardianName?: string
   tier?: string | null

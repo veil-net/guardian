@@ -177,7 +177,7 @@ the old ones, and every sub-realm delegation is re-signed from the fresh
 chain. The root seed, the telemetry secret, every sub-realm and every node stay as
 they are, so nothing is re-commissioned. One is adopted only when it was issued
 later than the one held, and a credential for **another realm** is refused, leaving
-the realm already held running.
+the realm already held running; the console says so, and why (`credentialRefused`).
 
 ### `pathLen` is signed, and `tier` is not
 

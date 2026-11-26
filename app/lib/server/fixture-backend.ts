@@ -351,6 +351,7 @@ function createFixtureBackend(): FixtureBackend {
         nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
         delegationDays: DEPLOYMENT.delegationDays,
         renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+        credentialRefused: DEPLOYMENT.credentialRefused,
         guardianId: DEPLOYMENT.guardianId,
         guardianName: DEPLOYMENT.name,
         tier: DEPLOYMENT.tier,

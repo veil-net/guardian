@@ -57,6 +57,12 @@ export type Power = "telemetry" | "block" | "taint" | "subnets"
 /** Which powers a delegation grants. */
 export type Powers = Record<Power, boolean>
 
+/** Why the API refused the mounted realm credential at its last start, in the API's words, and when. */
+export interface CredentialRefusal {
+  message: string
+  at: string
+}
+
 export interface Deployment {
   name: string
   /** The console's host, from `appUrl`. */
@@ -88,6 +94,8 @@ export interface Deployment {
   delegationDays: number
   /** How long before its end a delegation is renewed, as `GET /guardian` says. */
   renewalLeadDays: number
+  /** The mounted credential the API refused at its last start, and why, as `GET /guardian` says; null when none. */
+  credentialRefused: CredentialRefusal | null
   /** The signed pathLen of this guardian's own delegation. */
   pathLen: number
   /** The overlay realm this guardian's was delegated from. */

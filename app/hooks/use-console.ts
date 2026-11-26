@@ -88,7 +88,7 @@ export interface RealmView extends OverlayRealm {
  * nothing adopted, no window known. The console's first read waits for the
  * answer, so nothing is measured against these.
  */
-const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0 }
+const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, credentialRefused: null }
 
 /** The overlay realms whose fleet is read: every one not archived. */
 const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)

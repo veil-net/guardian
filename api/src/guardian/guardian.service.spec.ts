@@ -347,6 +347,7 @@ describe('GuardianService.status', () => {
       nodeCredentialDays: 30,
       delegationDays: 60,
       renewalLeadDays: 7,
+      credentialRefused: null,
     });
   });
 
@@ -354,5 +355,88 @@ describe('GuardianService.status', () => {
     await expect(
       status(() => Promise.reject(new Error('connection refused'))),
     ).rejects.toThrow('connection refused');
+  });
+});
+
+/**
+ * A mounted credential refused at boot is said where operators look, not only
+ * logged: the realm already held runs on, and the status route names the
+ * refusal.
+ */
+describe('GuardianService, booting with another realm’s credential', () => {
+  const ANOTHER =
+    'The mounted credential is for realm realmother, but this guardian runs ' +
+    'realm realmheld.';
+  const mounted = Buffer.from(
+    JSON.stringify({
+      formatVersion: 1,
+      kind: 'realm',
+      realmId: 'realmother',
+      genesis: '00112233445566778899aabbccddeeff',
+      parent: 'realmparent',
+      pub: 'aabbccdd',
+      key: 'ffeeddcc',
+      chain: 'Y2hhaW4=',
+      notAfter: '2027-01-01T00:00:00.000Z',
+      severedAt: null,
+      bootstrap: [],
+      issuedAt: '2026-11-01T00:00:00.000Z',
+    }),
+    'utf8',
+  ).toString('base64');
+
+  it('runs the realm it holds, and answers the refusal on the status route', async () => {
+    const held = {
+      id: 'row',
+      guardianId: null,
+      guardianName: 'Held',
+      tier: null,
+      genesis: '00112233445566778899aabbccddeeff',
+      parent: 'realmparent',
+      severedAt: null,
+      renewalUrl: null,
+      lastRenewalAt: null,
+      lastRenewalError: null,
+      issuedAt: new Date('2026-10-01T00:00:00.000Z'),
+    };
+    const db = {
+      select: () => ({
+        from: () => ({ limit: () => Promise.resolve([held]) }),
+      }),
+    } as unknown as Database;
+    const realms = {
+      adopted: () => Promise.resolve(true),
+      refuseAnotherRealm: () => Promise.reject(new Error(ANOTHER)),
+      root: () =>
+        Promise.resolve({
+          realmId: 'realmheld',
+          pathLen: 1,
+          notAfter: new Date('2027-01-01T00:00:00.000Z'),
+        }),
+      grants: () => Promise.resolve(null),
+    } as unknown as RealmService;
+    const settings: Record<string, unknown> = {
+      'guardian.credential': mounted,
+      'guardian.nodeCredentialDays': 90,
+      'guardian.delegationDays': 180,
+      'guardian.renewalLeadDays': 14,
+      'guardian.consoleControl': true,
+    };
+    const config = {
+      get: (key: string) => settings[key],
+      getOrThrow: (key: string) => settings[key],
+    } as unknown as ConfigService;
+    const guardian = new GuardianService(db, realms, {} as SealService, config);
+
+    await guardian.ready();
+
+    await expect(guardian.status()).resolves.toMatchObject({
+      adopted: true,
+      realmId: 'realmheld',
+      credentialRefused: {
+        message: ANOTHER,
+        at: expect.any(String) as unknown,
+      },
+    });
   });
 });

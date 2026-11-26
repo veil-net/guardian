@@ -209,7 +209,9 @@ deployment — replaces `secrets/guardian_credential`; `./setup.sh` checks it as
 checked the first, and it is adopted at the API's next start:
 `docker compose restart api`. Nothing is re-commissioned: sub-realms,
 nodes and the telemetry secret stay as they are. One for another realm is refused,
-and the realm already held goes on running.
+and the realm already held goes on running; a credential refused at start, for that
+or any other reason, is named with why on Settings, and on the first-run page while
+none is adopted (`GET /guardian` `credentialRefused`), as well as in the API's log.
 
 **Genesis-node UDP listeners are not this host's.** They are on the operator's
 own machines, and this stack opens no port for them. The admin nodes dial them

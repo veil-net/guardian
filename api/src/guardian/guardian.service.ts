@@ -38,6 +38,12 @@ const at = (column: string) => sealedAt('guardian', column, 'guardian');
  */
 export type RenewalState = 'online' | 'offline' | 'failed';
 
+/** Why the mounted credential was refused, in the words the log gives, and when. */
+export interface CredentialRefusal {
+  message: string;
+  at: string;
+}
+
 /** What the operator-facing status route returns. Sealed values are absent. */
 export interface GuardianStatus {
   adopted: boolean;
@@ -53,6 +59,14 @@ export interface GuardianStatus {
   nodeCredentialDays: number;
   delegationDays: number;
   renewalLeadDays: number;
+  /**
+   * The mounted credential this boot refused, and why: one that does not
+   * parse or verify, or another realm's. A refused first credential leaves
+   * nothing adopted; a refused re-adoption leaves the realm already held
+   * running. Null when the mounted one was adopted, was the one held, or there
+   * is none.
+   */
+  credentialRefused: CredentialRefusal | null;
   guardianId?: string | null;
   guardianName?: string;
   tier?: string | null;
@@ -125,6 +139,9 @@ export class GuardianService implements OnApplicationBootstrap {
   /** Memoised: see `ready`. */
   private booted?: Promise<void>;
 
+  /** The mounted credential this boot refused, if it refused one: see `status`. */
+  private refused: CredentialRefusal | null = null;
+
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly realms: RealmService,
@@ -188,10 +205,11 @@ export class GuardianService implements OnApplicationBootstrap {
       // Logged rather than thrown. A bad credential is a deployment that an
       // operator has to look at, and a process that exits on boot gives them a
       // container restarting every five seconds instead of a UI that says what
-      // is wrong. A refused re-adoption leaves the realm already held running.
-      this.logger.error(
-        `The mounted realm credential was refused: ${(error as Error).message}`,
-      );
+      // is wrong -- the status route answers it (`credentialRefused`). A
+      // refused re-adoption leaves the realm already held running.
+      const message = (error as Error).message;
+      this.refused = { message, at: new Date().toISOString() };
+      this.logger.error(`The mounted realm credential was refused: ${message}`);
     }
   }
 
@@ -407,7 +425,8 @@ export class GuardianService implements OnApplicationBootstrap {
         throw error;
       }),
     ]);
-    const windows = {
+    // Said adopted or not: the windows it signs with, and a refused credential.
+    const always = {
       nodeCredentialDays: this.config.getOrThrow<
         GuardianConfig['nodeCredentialDays']
       >('guardian.nodeCredentialDays'),
@@ -417,14 +436,15 @@ export class GuardianService implements OnApplicationBootstrap {
       renewalLeadDays: this.config.getOrThrow<
         GuardianConfig['renewalLeadDays']
       >('guardian.renewalLeadDays'),
+      credentialRefused: this.refused,
     };
-    if (!found || !realm) return { adopted: false, ...windows };
+    if (!found || !realm) return { adopted: false, ...always };
 
     const now = new Date();
 
     return {
       adopted: true,
-      ...windows,
+      ...always,
       guardianId: found.guardianId,
       guardianName: found.guardianName,
       tier: found.tier,

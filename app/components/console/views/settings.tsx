@@ -130,6 +130,19 @@ export function SettingsView() {
     g.adopted
       ? { k: "Status", d: "Whether a realm credential has been ingested.", st: { tone: "ok", word: "Adopted" }, src: "GET /guardian" }
       : { k: "Status", d: "Whether a realm credential has been ingested.", st: { tone: "warn", word: "Not adopted" }, note: "commissioning unavailable", src: "GET /guardian" },
+    ...(deployment.credentialRefused
+      ? [
+          {
+            k: "Mounted credential",
+            d: g.adopted
+              ? "Refused at the API’s last start. The realm already adopted keeps running."
+              : "Refused at the API’s last start. Nothing is adopted until a valid credential is mounted.",
+            st: { tone: "bad" as const, word: "Refused" },
+            note: `${deployment.credentialRefused.message} · ${ftime(deployment.credentialRefused.at)}`,
+            src: "secrets/guardian_credential",
+          },
+        ]
+      : []),
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
     { k: "Tier", d: "For display only. The delegation depth (pathLen) is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
     {

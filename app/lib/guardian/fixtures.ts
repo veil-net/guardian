@@ -55,6 +55,7 @@ export const DEPLOYMENT: Deployment = {
   nodeCredentialDays: 90,
   delegationDays: 180,
   renewalLeadDays: 14,
+  credentialRefused: null,
   pathLen: 1,
   parent: PARENT_REALM_ID,
   credentialNotAfter: CREDENTIAL_NOT_AFTER[UPSTREAM_FAILING ? "failing" : "online"],
