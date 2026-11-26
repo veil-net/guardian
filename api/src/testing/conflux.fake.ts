@@ -210,7 +210,11 @@ export async function confluxStandIn(): Promise<{
   failNext: (count: number, status?: number) => void;
   /** Every request, as `METHOD path [if-none-match]`. */
   requests: string[];
-  /** Every later request is answered once `gate` has settled: GitHub slow to answer, for as long as a spec needs. */
+  /**
+   * Every later request is answered once `gate` has resolved: GitHub slow to
+   * answer, for as long as a spec needs. One that rejects is a 503; the spec
+   * awaits its gate to fail in the gate's words.
+   */
   answerAfter: (gate: Promise<unknown>) => void;
   close: () => Promise<void>;
 }> {
@@ -220,7 +224,11 @@ export async function confluxStandIn(): Promise<{
   let gate: Promise<unknown> = Promise.resolve();
 
   const server: Server = createServer((req, res) => {
-    // A gate that fails is GitHub failing, at once, rather than never.
+    requests.push(
+      `${req.method} ${new URL(req.url ?? '/', 'http://stand-in').pathname} ${req.headers['if-none-match'] ?? ''}`.trim(),
+    );
+    // A gate that fails is GitHub failing, at once, rather than never; the
+    // spec that set it awaits it, and fails in its words.
     void gate.then(
       () => answer(req, res),
       () => res.writeHead(503).end(),
@@ -228,9 +236,6 @@ export async function confluxStandIn(): Promise<{
   });
   const answer = (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://stand-in');
-    requests.push(
-      `${req.method} ${url.pathname} ${req.headers['if-none-match'] ?? ''}`.trim(),
-    );
     if (failing.count > 0) {
       failing.count--;
       return void res.writeHead(failing.status).end('Gateway Timeout');

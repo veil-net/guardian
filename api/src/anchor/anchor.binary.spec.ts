@@ -224,11 +224,13 @@ describe('AnchorBinary', () => {
         }
       }).length - 1;
     try {
-      // GitHub answers once the pipe is being read.
-      github.answerAfter(until(() => readers() === 1));
+      // GitHub answers once the pipe is being read, which it must be by then.
+      const read = until(() => readers() === 1);
+      github.answerAfter(read);
 
       const binary = await AnchorBinary.resolve(config);
 
+      await read;
       expect(binary.live?.source).toBe('image');
       // A byte ends the read under way; a reader that went on would wait for
       // the next one, holding the pipe open.
