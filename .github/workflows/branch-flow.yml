@@ -14,7 +14,8 @@ name: branch-flow
 # workflow and script. On pull_request it would be the pull request's: its copy of this file and
 # of branch-flow.sh, which it could rewrite to pass. Nothing of the pull request is checked out,
 # built or run here: the checkout is the base branch, and the pull request's head is read as data
-# alone -- its commit, fetched by branch-flow.sh for git to compare, and the anchor lock in it.
+# alone -- its commit, which the checkout of every branch holds, for git to compare, and the
+# anchor lock in it.
 # The token reads contents and nothing more, and is not kept.
 #
 # Required on dev and on main alike, beside ci.yml's checks. It always runs and fails rather than

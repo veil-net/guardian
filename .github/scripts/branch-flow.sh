@@ -7,7 +7,7 @@
 #
 # Run by branch-flow.yml on pull_request_target, in a checkout of the base branch: this is the
 # base's own copy, and nothing of the pull request is checked out, built or run. Its head commit,
-# HEAD_SHA, is fetched as data for git to compare and to read its anchor lock from: a commit is in
+# HEAD_SHA, is read as data, for git to compare and for its anchor lock: a commit is in
 # the pull request's merge exactly when it is in the base or in the head, so the merge is judged
 # without being made. The branches (docs/ci.md, "Branches"):
 #
@@ -34,12 +34,14 @@ set -euo pipefail
 
 die() { echo "::error::branch-flow: $*" >&2; exit 1; }
 
-# The head's objects, for git to compare and read: fetched, and never checked out. The checkout
-# holds every branch, so the fetch is only for a head no branch holds any more (force-pushed
-# since), whose own run supersedes this one.
+# The head's commit, for git to compare and read, never checked out: the checkout holds every
+# branch, so it is there unless its branch was pushed over or deleted since the run was asked
+# for. Then it is nowhere this run can reach (the checkout keeps no credentials to fetch from a
+# private repository), and the run for the new head, or none, decides.
 head_commit() {
   [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || die "HEAD_SHA is \"$HEAD_SHA\", which names no commit"
-  git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null || git fetch -q --no-tags origin "$HEAD_SHA"
+  git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null ||
+    die "the pull request's head, $HEAD_SHA, is on no branch of $REPO any more: $HEAD_REF was pushed over or deleted after this run was asked for. The run for its new head decides."
 }
 
 # Where the locked anchor commit stands against anchor's main: GitHub's compare of the two, whose
