@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -74,12 +75,14 @@ import { confluxSource } from './conflux';
  * takes a tag the deployment runs.
  *
  * Everything created here is named `guardian-e2e-*` and labelled `guardian-e2e`,
- * and `sweep()` removes anything wearing either. A run killed half way through
- * -- ^C, a crashed jest, a closed laptop -- leaves containers no `afterAll` will
- * ever reach, so the next run clears them before it starts. By hand:
+ * and `sweep()` removes anything wearing either, the work directories in the
+ * temp directory included. A run killed half way through -- ^C, a crashed jest,
+ * a closed laptop -- leaves what no `afterAll` will ever reach, so the next run
+ * clears it before it starts. By hand:
  *
  *   docker rm -f $(docker ps -aqf name=guardian-e2e)
  *   docker network rm $(docker network ls -qf name=guardian-e2e)
+ *   rm -rf "${TMPDIR:-/tmp}"/guardian-e2e-*
  */
 
 export const ROOT = join(__dirname, '..', '..', '..');
@@ -206,6 +209,15 @@ async function sweep(): Promise<void> {
   // deployment has never heard of.
   const volumes = find('volume');
   if (volumes.length > 0) quietly('volume', 'rm', '-f', ...volumes);
+
+  // And every run's work directory in the temp directory: the API image's
+  // build context, a conflux among it, some 63 MB a run, which a run kept by
+  // E2E_KEEP or killed half way through leaves there.
+  for (const name of readdirSync(tmpdir())) {
+    if (name.startsWith(`${PREFIX}-`)) {
+      rmSync(join(tmpdir(), name), { recursive: true, force: true });
+    }
+  }
 }
 
 /** The names docker still believes are attached to a network. */
@@ -674,26 +686,27 @@ function apiContext(work: string): string {
 }
 
 export async function deploy(): Promise<Deployment> {
-  const work = mkdtempSync(join(tmpdir(), 'guardian-e2e-'));
+  // Before this run's own work directory is made, which the sweep would take.
+  await sweep();
+  const work = mkdtempSync(join(tmpdir(), `${PREFIX}-`));
   const forwarders: Forwarder[] = [];
 
   const stop = async () => {
     for (const f of forwarders) f.close();
     // Kept only when asked. A failing run is much easier to read with the
     // containers still there -- `docker logs guardian-e2e-api` -- and the next
-    // run sweeps them anyway, so this cannot leak past the next invocation.
+    // run sweeps them anyway, its work directory with them, so this cannot
+    // leak past the next invocation.
     if (process.env.E2E_KEEP) {
       console.warn(
-        'E2E_KEEP: leaving guardian-e2e-* up; the next run removes them',
+        `E2E_KEEP: leaving guardian-e2e-* up, and ${work}; the next run removes them`,
       );
       return;
     }
     await sweep();
-    rmSync(work, { recursive: true, force: true });
   };
 
   try {
-    await sweep();
     // Internal: no route out of it from any container. The host still reaches
     // each container's address, which is what the forwarders below dial.
     docker('network', 'create', '--internal', '--label', LABEL, NETWORK);

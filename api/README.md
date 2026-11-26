@@ -57,7 +57,8 @@ runs on the CI tree's credential (unsigned fields changed in the run's own
 copy), never reads `secrets/guardian_credential`, and renews against a stub
 built from traveller's contract (`test/support/traveller-stub.mjs`). It writes
 nothing into the checkout: the API image is built from a copy of `api/` in the
-run's own directory, with that conflux in the copy's `conflux-local/`, so a
+run's own directory (a `guardian-e2e-*` one in the temp directory, which the
+run, or the next, removes), with that conflux in the copy's `conflux-local/`, so a
 conflux `setup.sh --conflux` put in this one stays as it was. Everything it
 builds or starts is named `guardian-e2e-*`; `setup.sh`'s secrets and TLS volumes
 are mounted read-only.
