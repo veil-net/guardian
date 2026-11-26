@@ -61,6 +61,8 @@ describe('ConfluxUpdater', () => {
      * ahead of, on the anchord it read then: the one running before.
      */
     late: Set<number>;
+    /** Run at each restart, as it is asked for: the API stopping then, say. */
+    onRecycle: () => void;
   };
   let started$: Subject<number>;
   /** Which anchords prove pinned to this guardian's genesis; any other is refused. */
@@ -111,6 +113,7 @@ describe('ConfluxUpdater', () => {
           if (generation !== daemon.generation) return;
           daemon.recycles += 1;
           daemon.shelf.push(binary.live!.release.id);
+          daemon.onRecycle();
           if (daemon.late.has(daemon.recycles)) {
             setImmediate(() => {
               daemon.generation += 1;
@@ -172,6 +175,7 @@ describe('ConfluxUpdater', () => {
       shelf: [],
       silent: false,
       late: new Set(),
+      onRecycle: () => undefined,
     };
     prove = jest.fn(() =>
       pinned.has(daemon.running)
@@ -499,11 +503,11 @@ describe('ConfluxUpdater', () => {
     const before = binary.path();
     publish(build(true));
     daemon.silent = true;
+    // Stopped once the signer has been asked onto the new anchord, however
+    // long staging it took.
+    daemon.onRecycle = () => updater.onModuleDestroy();
 
-    const pending = updater.update();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    updater.onModuleDestroy();
-    const result = await pending;
+    const result = await updater.update();
 
     expect(result).toMatchObject({ changed: false, anchordRestarted: true });
     expect(result.status.refused).toBeNull();
