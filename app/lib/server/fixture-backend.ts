@@ -537,10 +537,11 @@ function createFixtureBackend(): FixtureBackend {
       return blocks.filter((x) => x.realm === id).map(withoutRealm)
     }
 
-    // /realms/:id/control-events: the realm's record over a period, a page at a time.
+    // /realms/:id/control-events: the realm's record over a period, a page at a time; `?node=` one node's alone.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
-      const page = fixturePage(controlEvents.filter((e) => e.realm === id), query)
+      const node = query.get("node")
+      const page = fixturePage(controlEvents.filter((e) => e.realm === id && (!node || e.nodeId === node)), query)
       return { items: page.items.map(withoutRealm), next: page.next }
     }
     if (id && b === "control-events.csv" && !nodeId && method === "GET") {

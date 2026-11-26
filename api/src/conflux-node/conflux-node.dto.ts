@@ -13,7 +13,6 @@ import {
 } from 'class-validator';
 
 import { NAME, trim } from '../common/dto';
-import { RangeQueryDto } from '../common/paging';
 import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
 import { ANCHOR_ID } from './conflux-node.manifest';
 
@@ -162,13 +161,6 @@ export class UpdateNodeDto {
   @IsUUID()
   @trim()
   owner!: string;
-}
-
-/** `?from&to&limit&cursor`, and `node` for one node's renewals alone. */
-export class RenewalHistoryQueryDto extends RangeQueryDto {
-  @IsOptional()
-  @IsUUID()
-  node?: string;
 }
 
 /**

@@ -982,10 +982,16 @@ export const controlEvents = pgTable(
       'control_events_outcome_valid',
       sql`${table.outcome} IN ('done', 'refused', 'failed')`,
     ),
-    // A realm's history, newest first. Nothing asks for one node's alone, so
-    // nothing is indexed for it (see account_events_at).
+    // A realm's history, newest first.
     index('control_events_realm_at').on(
       table.realmId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // One node's, newest first (`?node=`, its sheet's control activity),
+    // without reading the rest of its realm's.
+    index('control_events_node_at').on(
+      table.nodeId,
       table.at.desc(),
       table.id.desc(),
     ),

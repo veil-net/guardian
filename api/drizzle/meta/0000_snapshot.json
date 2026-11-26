@@ -1,5 +1,5 @@
 {
-  "id": "7fa10134-b601-4ffa-b2f4-1fec9dccb6ad",
+  "id": "df61229f-666d-4521-ba17-9472961b14ea",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -1749,6 +1749,33 @@
           "columns": [
             {
               "expression": "realm_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "control_events_node_at": {
+          "name": "control_events_node_at",
+          "columns": [
+            {
+              "expression": "node_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

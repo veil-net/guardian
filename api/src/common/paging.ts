@@ -5,6 +5,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   Min,
@@ -53,6 +54,16 @@ export class RangeQueryDto {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{1,200}$/)
   cursor?: string;
+}
+
+/**
+ * `?from&to&limit&cursor`, and `node` for one node's alone: a realm's
+ * renewals and its control record, each of which a node's sheet reads.
+ */
+export class NodeRangeQueryDto extends RangeQueryDto {
+  @IsOptional()
+  @IsUUID()
+  node?: string;
 }
 
 /** Where a page carries on from: the last row of the one before. */

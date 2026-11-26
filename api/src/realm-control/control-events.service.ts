@@ -115,9 +115,22 @@ export class ControlEventsService {
     }
   }
 
-  /** A realm's record over a period, a page at a time, newest first. */
-  async list(realmId: string, range: Range): Promise<Page<ControlEventView>> {
-    const rows = await this.read(this.db, realmId, range, range.limit + 1);
+  /**
+   * A realm's record over a period, a page at a time, newest first: every
+   * node's, or `nodeId`'s alone.
+   */
+  async list(
+    realmId: string,
+    range: Range,
+    nodeId?: string,
+  ): Promise<Page<ControlEventView>> {
+    const rows = await this.read(
+      this.db,
+      realmId,
+      range,
+      range.limit + 1,
+      nodeId,
+    );
     return toPage(rows, range.limit, toControlEventView);
   }
 
@@ -222,6 +235,7 @@ export class ControlEventsService {
     realmId: string,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    nodeId?: string,
   ) {
     return db
       .select()
@@ -229,6 +243,7 @@ export class ControlEventsService {
       .where(
         and(
           eq(controlEvents.realmId, realmId),
+          nodeId ? eq(controlEvents.nodeId, nodeId) : undefined,
           ...rangeWhere(controlEvents.at, controlEvents.id, range),
         ),
       )

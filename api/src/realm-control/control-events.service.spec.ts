@@ -164,3 +164,44 @@ describe('the control record across realms', () => {
     ]);
   });
 });
+
+/** A realm's record, and one node's alone in it, against Drizzle's own SQL. */
+describe('a realm’s control record', () => {
+  const NODE = '4e0d7a5e-0000-4000-8000-0000000000cc';
+  let statements: { text: string; values: unknown[] }[];
+
+  const client = {
+    query: jest.fn((config: { text: string }, values: unknown[] = []) => {
+      statements.push({ text: config.text, values });
+      return Promise.resolve({ rows: [] });
+    }),
+  };
+  const service = () =>
+    new ControlEventsService(
+      drizzle({ client, schema } as never) as unknown as Database,
+    );
+
+  beforeEach(() => {
+    statements = [];
+  });
+
+  it('reads every node’s, a page and one more, newest first', async () => {
+    await service().list(OFFICE, { limit: 200 });
+
+    const [{ text, values }] = statements;
+    expect(text).toMatch(
+      /where "control_events"\."realm_id" = \$1 order by "control_events"\."at" desc, "control_events"\."id" desc limit \$2$/,
+    );
+    expect(values).toEqual([OFFICE, 201]);
+  });
+
+  it('reads one node’s alone when asked, in the same order', async () => {
+    await service().list(OFFICE, { limit: 200 }, NODE);
+
+    const [{ text, values }] = statements;
+    expect(text).toMatch(
+      /where \("control_events"\."realm_id" = \$1 and "control_events"\."node_id" = \$2\) order by "control_events"\."at" desc, "control_events"\."id" desc limit \$3$/,
+    );
+    expect(values).toEqual([OFFICE, NODE, 201]);
+  });
+});

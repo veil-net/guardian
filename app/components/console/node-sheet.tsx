@@ -33,7 +33,7 @@ import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
 import { machineState, REACH_SAID, realmHref, StateMark } from "@/components/console/protect/vocabulary"
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useCertificates } from "@/hooks/use-certificates"
-import { useControlEvents } from "@/hooks/use-control"
+import { useNodeControlEvents } from "@/hooks/use-control"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useNode } from "@/hooks/use-nodes"
@@ -357,8 +357,8 @@ function ClientCertificate({ n }: { n: NodeView }) {
 /** Whether its realm lets it in, and every action taken on it there. An auditor's and up. */
 function AccessTab({ n }: { n: NodeView }) {
   const g = useConsole()
-  const events = useControlEvents(n.realm, g.can.audit)
-  const mine = (events.data ?? []).filter((e) => e.nodeId === n.id)
+  const events = useNodeControlEvents(n, g.can.audit)
+  const mine = events.data ?? []
 
   return (
     <div className="flex flex-col gap-7">
@@ -370,23 +370,28 @@ function AccessTab({ n }: { n: NodeView }) {
           <Loading label="Loading activity…" lines={3} />
         ) : events.error ? (
           <ReadError title="Control activity could not be loaded" error={events.error} retry={events} className="p-0" />
-        ) : mine.length === 0 ? (
+        ) : mine.length === 0 && !events.hasNextPage ? (
           <p className="border border-dashed px-4 py-5 text-center text-xs text-muted-foreground">No control actions recorded for {n.name}.</p>
         ) : (
-          <ul className="flex flex-col text-xs">
-            {mine.map((e) => (
-              <li key={e.id} className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 border-b py-2">
-                <span className="w-24 shrink-0 font-mono text-muted-foreground">{ftime(e.at)}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
-                  {" · "}
-                  <ControlOutcome outcome={e.outcome} className="align-middle" />
-                  <span className="block wrap-anywhere text-muted-foreground">{detailOf(e) || "—"}</span>
-                </span>
-                <span className="font-mono text-muted-foreground">{e.sourceAddr ?? "—"}</span>
-              </li>
-            ))}
-          </ul>
+          <div className="flex flex-col gap-3">
+            <ul className="flex flex-col text-xs">
+              {mine.map((e) => (
+                <li key={e.id} className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 border-b py-2">
+                  <span className="w-24 shrink-0 font-mono text-muted-foreground">{ftime(e.at)}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="font-mono">{e.actor}</span> {ACTION[e.action]}
+                    {" · "}
+                    <ControlOutcome outcome={e.outcome} className="align-middle" />
+                    <span className="block wrap-anywhere text-muted-foreground">{detailOf(e) || "—"}</span>
+                  </span>
+                  <span className="font-mono text-muted-foreground">{e.sourceAddr ?? "—"}</span>
+                </li>
+              ))}
+            </ul>
+            {events.hasNextPage && (
+              <LoadOlder what="actions" reading={events.isFetchingNextPage} onLoad={() => void events.fetchNextPage()} />
+            )}
+          </div>
         )}
       </SheetSection>
     </div>

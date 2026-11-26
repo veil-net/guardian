@@ -130,7 +130,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 | Route | Role |
 |---|---|
 | `GET /accounts/events`, `GET /accounts/events.csv` | auditor |
-| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` | auditor |
+| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` -- every node's; the record, also one node's with `?node=` | auditor |
 | `GET /control-events`, `GET /control-events.csv` -- every realm's, archived realms' included, each action naming its realm (the file, by name) | auditor |
 | `GET /pki/events`, `GET /pki/events.csv` | auditor |
 | `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` -- every node's, or one node's with `?node=` | auditor |
