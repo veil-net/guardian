@@ -110,7 +110,7 @@ test("a requirement opens with its evidence to download, its tests and the gaps 
   await expect(evidence.filter({ hasText: "Cryptographic inventory" })).toContainText("Last 90 days observed")
   await expect(evidence.filter({ hasText: "Key management record" })).toContainText("All records to date")
   const [file] = await Promise.all([page.waitForEvent("download"), s.getByRole("link", { name: "Download Certificate inventory" }).click()])
-  expect(file.suggestedFilename()).toMatch(/^certificate-inventory-start-to-\d{4}-\d{2}-\d{2}\.csv$/)
+  expect(file.suggestedFilename()).toBe("certificate-inventory-start-to-2026-09-23.csv")
 
   const tests = s.getByRole("list", { name: "Audit tests" }).getByRole("listitem")
   await expect(tests).toHaveCount(6)

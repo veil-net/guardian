@@ -42,6 +42,7 @@ import {
   uptimeFor,
 } from "@/lib/guardian/fixtures"
 import { lowestFree } from "@/lib/guardian/address"
+import { slug } from "@/lib/guardian/exports"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
 import {
@@ -618,7 +619,7 @@ function createFixtureBackend(): FixtureBackend {
       const realm = realmOf(id)
       return new Download({
         type: "text/csv; charset=utf-8",
-        filename: fixtureCsvName(`control-events-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        filename: fixtureCsvName(`control-events-${slug(realm.name)}`, query),
         text: fixtureCsv(
           ["at", "actor", "node_id", "action", "outcome", "details", "message", "source_addr"],
           controlEvents.filter((e) => e.realm === id),
@@ -660,7 +661,7 @@ function createFixtureBackend(): FixtureBackend {
       const names = new Map(nodes.map((n) => [n.id, n.name]))
       return new Download({
         type: "text/csv; charset=utf-8",
-        filename: fixtureCsvName(`renewals-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        filename: fixtureCsvName(`renewals-${slug(realm.name)}`, query),
         text: fixtureCsv(
           ["at", "node_id", "node", "outcome", "reason", "source_addr", "presented_anchor_id"],
           rows,

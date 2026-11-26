@@ -5,6 +5,7 @@
  * own; the console hands it back unread, as it does the API's.
  */
 import { csvLine } from "@/lib/guardian/exports"
+import { getNow } from "@/lib/guardian/format"
 
 export interface PagedRow {
   at: string
@@ -52,10 +53,10 @@ export function fixtureCsv<T extends PagedRow>(
   return [header, ...inRange(rows, query).map(cells)].map(csvLine).join("")
 }
 
-/** `<what>-<from>-to-<to>.csv`, as the API names an export. */
+/** `<what>-<from>-to-<to>.csv`, as the API names an export (`common/files.ts` `rangeFilename`): with no `to`, today by the fixtures' clock. */
 export function fixtureCsvName(what: string, query: URLSearchParams): string {
   const day = (iso: string) => iso.slice(0, 10)
   const from = query.get("from")
   const to = query.get("to")
-  return `${what}-${from ? day(new Date(from).toISOString()) : "start"}-to-${day((to ? new Date(to) : new Date()).toISOString())}.csv`
+  return `${what}-${from ? day(new Date(from).toISOString()) : "start"}-to-${day((to ? new Date(to) : new Date(getNow())).toISOString())}.csv`
 }
