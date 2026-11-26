@@ -97,6 +97,10 @@ describe('InventoryService', () => {
 
       expect(result).toEqual({ accepted: 3, dropped: 0, rows: 2 });
       expect(inserts()).toHaveLength(1);
+      // The one statement, and nothing around it: no transaction to open.
+      expect(
+        statements.filter((s) => !s.text.startsWith('select')),
+      ).toHaveLength(1);
       const [{ text }] = inserts();
       expect(text).toContain(
         'on conflict ("node_id","source","role","server","server_port",' +

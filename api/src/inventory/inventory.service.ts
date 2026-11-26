@@ -183,15 +183,22 @@ export class InventoryService
     if (rows.length === 0) return { rows: 0, refused: 0 };
     let refused: number;
     try {
-      // One transaction for the batch, however many statements it takes, so a
+      // One statement is all or nothing on its own, and the collector's
+      // batches are one. One that takes several is one transaction, so a
       // database lost after the first leaves none of it written.
-      refused = await this.db.transaction(async (tx) => {
-        let n = 0;
-        for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-          n += await this.upsertEach(tx, rows.slice(i, i + ROWS_PER_STATEMENT));
-        }
-        return n;
-      });
+      refused =
+        rows.length <= ROWS_PER_STATEMENT
+          ? await this.upsertEach(this.db, rows)
+          : await this.db.transaction(async (tx) => {
+              let n = 0;
+              for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
+                n += await this.upsertEach(
+                  tx,
+                  rows.slice(i, i + ROWS_PER_STATEMENT),
+                );
+              }
+              return n;
+            });
     } catch (error) {
       // Not written, so not counted: the collector sends the batch again on
       // the 503 this becomes (`OtlpController`), and counts it then.
@@ -210,29 +217,37 @@ export class InventoryService
    * many rows were refused.
    *
    * Anything else -- the database down, restarting or out of connections --
-   * fails the batch with none of it written: the statement, and its rows one
-   * by one, each run under a savepoint of the batch's one transaction, so the
-   * 503 the collector sends the batch again on is counted then as if never
-   * seen.
+   * fails the batch with none of it written: its rows one by one are written
+   * in one transaction, each under a savepoint, so the 503 the collector sends
+   * the batch again on is counted then as if never seen. `db` is the pool, or
+   * the transaction of a batch of several statements, in which the statement
+   * runs under a savepoint too: a refused one would otherwise end it.
    */
-  private async upsertEach(tx: Transaction, rows: RowDelta[]): Promise<number> {
+  private async upsertEach(
+    db: Database | Transaction,
+    rows: RowDelta[],
+  ): Promise<number> {
     try {
-      await tx.transaction((all) => this.upsert(all, rows));
+      await (db === this.db
+        ? this.upsert(db, rows)
+        : db.transaction((all) => this.upsert(all, rows)));
       return 0;
     } catch (error) {
       if (!refusedRow(error)) throw error;
       if (rows.length === 1) return this.dropped(rows[0], error);
     }
-    let refused = 0;
-    for (const row of rows) {
-      try {
-        await tx.transaction((one) => this.upsert(one, [row]));
-      } catch (error) {
-        if (!refusedRow(error)) throw error;
-        refused += this.dropped(row, error);
+    return db.transaction(async (tx) => {
+      let refused = 0;
+      for (const row of rows) {
+        try {
+          await tx.transaction((one) => this.upsert(one, [row]));
+        } catch (error) {
+          if (!refusedRow(error)) throw error;
+          refused += this.dropped(row, error);
+        }
       }
-    }
-    return refused;
+      return refused;
+    });
   }
 
   /** Says a row was dropped, and why; counts it. */
