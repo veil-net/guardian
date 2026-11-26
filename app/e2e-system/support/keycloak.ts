@@ -1,6 +1,8 @@
 import { expect, type Page } from "@playwright/test"
 
 import { fillSecret, fillSignIn } from "../../e2e/shared"
+import { docker } from "./docker"
+import { secret, service } from "./env"
 import { evidence } from "./evidence"
 import { save, type Person } from "./state"
 import { freshCode } from "./totp"
@@ -89,6 +91,31 @@ export async function refusedSignIn(page: Page, username: string, password: stri
   expect(page.url()).toContain("/auth/")
   const message = page.locator(REFUSAL).first()
   return ((await message.textContent({ timeout: 10_000 }).catch(() => null)) ?? "").trim()
+}
+
+/**
+ * Keycloak's admin CLI, as the bootstrap admin, in Keycloak's own container:
+ * `lines`, each a shell line calling `kc` (kcadm.sh on a config of the run's
+ * own, removed after), one after another once signed in. The passwords go in
+ * on stdin, never on docker's command line. What it printed, and the status
+ * of that removal; the caller reads what was printed.
+ */
+export function kcadm(lines: string[]): { code: number; out: string } {
+  const config = "/tmp/system-kcadm.config"
+  return docker(
+    [
+      "exec", "-i", service("keycloak"), "bash", "-c",
+      [
+        "read -r KC_PW; read -r KC_TS",
+        `kc() { /opt/keycloak/bin/kcadm.sh "$@" --config ${config}; }`,
+        'kc config truststore --trustpass "$KC_TS" /opt/keycloak/tls/truststore.p12 >/dev/null',
+        'kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password "$KC_PW" >/dev/null 2>&1',
+        ...lines,
+        `rm -f ${config}`,
+      ].join("\n"),
+    ],
+    { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
+  )
 }
 
 function record(person: Person) {
