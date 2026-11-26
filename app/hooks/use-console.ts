@@ -174,7 +174,7 @@ export function useConsole() {
   // The readiness probe's last answer, unless it has failed to answer since: an
   // API out of reach says nothing of its dependencies, the signer among them,
   // and its last answer is no longer theirs.
-  const ready = health.isError && health.errorUpdatedAt > health.dataUpdatedAt ? null : (health.data ?? null)
+  const ready = health.isError ? null : (health.data ?? null)
   const deployment = deploymentFrom(
     guardian.data ?? UNREAD,
     ready ?? { status: "unknown", checks: {} },

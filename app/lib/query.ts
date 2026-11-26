@@ -132,6 +132,7 @@ function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRan
     queryKey,
     queryFn: async ({ pageParam }): Promise<ApiPage<R>> => {
       const q = new URLSearchParams({ ...(params as Record<string, string>), limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
+      // eslint-disable-next-line no-restricted-globals -- every log's page, asked the same; its path and filters are the hook's
       const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`))
       return { items: map ? page.items.map(map) : (page.items as unknown as R[]), next: page.next }
     },
@@ -142,4 +143,4 @@ function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRan
   })
 }
 
-export { ApiError, byId, jsonBody, mergedRecord, pageItems, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange }
+export { ApiError, byId, jsonBody, mergedRecord, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange }
