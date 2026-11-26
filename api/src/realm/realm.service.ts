@@ -149,7 +149,6 @@ export class RealmService {
     return realm;
   }
 
-  /** The root seed, unsealed. The only exit, and it never reaches a response. */
   /**
    * Whether this guardian can still re-sign its sub-realms' delegations: its
    * own carries a level to spend (`pathLen` ≥ 1). After a downgrade to 0 it
@@ -160,6 +159,7 @@ export class RealmService {
     return (await this.root()).pathLen >= 1;
   }
 
+  /** The root seed, unsealed. The only exit, and it never reaches a response. */
   rootSeed(realm: Pick<RealmRow, 'rootSeed'>): Buffer {
     return this.sealer.open(realm.rootSeed);
   }

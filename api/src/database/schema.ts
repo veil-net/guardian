@@ -270,11 +270,13 @@ export const realms = pgTable(
     /**
      * When this realm's own delegation lapses.
      *
-     * Guardian renews it, on its own schedule, with its own key. Past it the
-     * realm is cut from the one above and keeps running within itself — but
-     * every node credential here is clamped to this date, so in practice nodes
-     * come back for a fresh chain before it arrives and carry the renewed
-     * delegation with them.
+     * A sub-realm's guardian renews on its own schedule, with its own key; the
+     * guardian realm's is the delegation from above, renewed through traveller
+     * or a re-issued credential. Past it the realm is cut from the one above
+     * and keeps running within itself. A sub-realm's node credentials are
+     * clamped to this date while guardian can re-sign it (`credentialWindow`),
+     * so its nodes come back for a fresh chain before it arrives and carry the
+     * renewed delegation with them; the guardian realm's never are.
      */
     notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
 
@@ -287,10 +289,12 @@ export const realms = pgTable(
      * sub-realm at all. Guardian says so before an operator designs a tree it
      * cannot build.
      *
-     * Never narrowed on a renewal. A replacement delegation carrying a smaller
-     * number is refused by any anchor offered it, which then keeps the one it
-     * has until it lapses — a cut subtree with nothing in a log connecting it to
-     * the renewal that caused it.
+     * The guardian realm's is what the delegation from above says, a narrower
+     * one included (logged). A sub-realm's is narrowed on a renewal only when
+     * the delegation above narrowed first (`renewDelegations`): anchor refuses
+     * a renewed link that narrows what the realms beneath it need, and keeps
+     * the one it has until it lapses — a cut subtree with nothing in a log
+     * connecting it to the renewal that caused it.
      */
     pathLen: integer('path_len').notNull(),
 
