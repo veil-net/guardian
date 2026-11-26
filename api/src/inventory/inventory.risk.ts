@@ -127,7 +127,7 @@ function classical(h: Handshake): Assessment {
 
   // TLS 1.2 and older choose their key exchange with the cipher suite.
   if (version && !version.tls13) {
-    switch (suiteClass(h.cipher ?? '', h.group)) {
+    switch (suiteClass(h.cipher ?? '')) {
       case 'null':
         return { risk: 'critical', reason: REASONS.nullCipher };
       case 'rsa':
@@ -156,10 +156,10 @@ type SuiteClass = 'rsa' | 'static' | 'anon' | 'null';
  * authenticated key exchange (classical, High): read off how the suite agrees
  * its keys, as anchor reads it (`tls12KeyExchange` in internal/inspect/tls.go).
  *
- * anchor names every suite IANA assigns, and sends a TLS 1.2 flow's group as
- * that family wherever its ServerKeyExchange showed no curve: so the family is
- * read off the suite's name, and off the group for a codepoint nobody has
- * named.
+ * anchor names every suite IANA assigns (`0x%04X` only a codepoint it does
+ * not), and reads the family off that name, as this does: a flow's group,
+ * which anchor fills with the family where no curve was read, says nothing the
+ * name has not, and is empty wherever the name settles nothing.
  *
  * - `null`: a NULL cipher: the traffic is not encrypted at all.
  * - `anon`: ephemeral, but unauthenticated, so anybody in the path agrees it.
@@ -172,14 +172,14 @@ type SuiteClass = 'rsa' | 'static' | 'anon' | 'null';
  * Every other family -- (EC)DHE and their PSK forms, SRP, ECCPWD and a suite
  * nobody has named -- is an ephemeral, authenticated exchange.
  */
-function suiteClass(cipher: string, group: string | null): SuiteClass | null {
+function suiteClass(cipher: string): SuiteClass | null {
   if (cipher === 'TLS_NULL_WITH_NULL_NULL' || cipher.includes('_WITH_NULL_')) {
     return 'null';
   }
   // Its name says its hash, not how it agrees its keys: anchor reads no
   // family off it.
   if (cipher.startsWith('TLS_GOSTR341112_256_WITH_')) return 'static';
-  switch (keyExchangeFamily(cipher) ?? group) {
+  switch (keyExchangeFamily(cipher)) {
     case 'null':
       return 'null';
     case 'ecdh_anon':

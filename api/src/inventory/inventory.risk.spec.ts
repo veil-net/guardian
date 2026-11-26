@@ -73,7 +73,7 @@ describe('assess', () => {
       ).toEqual({ risk: 'critical', reason });
     });
 
-    it('is TLS 1.2 with RSA key transport, by suite or by anchor’s "rsa" group', () => {
+    it('is TLS 1.2 or DTLS 1.2 with RSA key transport, by its suite', () => {
       expect(assess(tls12('TLS_RSA_WITH_AES_128_GCM_SHA256'), 'nist')).toEqual({
         risk: 'critical',
         reason: 'RSA key transport, no forward secrecy',
@@ -132,22 +132,6 @@ describe('assess', () => {
       });
     });
 
-    // An unassigned codepoint anchor can only number: its group says how the
-    // keys were agreed.
-    it.each([
-      ['rsa', REASONS.rsa],
-      ['psk', REASONS.noForwardSecrecy],
-      ['dh_anon', REASONS.anonymous],
-    ])(
-      'is TLS 1.2 with a suite nobody has named, group %s',
-      (group, reason) => {
-        expect(assess(tls12('0xFAFA', group), 'nist')).toEqual({
-          risk: 'critical',
-          reason,
-        });
-      },
-    );
-
     it('is TLS 1.2 with a suite named as NULL encryption or anonymous', () => {
       expect(
         assess(tls12('TLS_RSA_WITH_NULL_SHA256', null), 'nist').reason,
@@ -202,10 +186,6 @@ describe('assess', () => {
       ],
       // A number IANA has not assigned settles nothing either.
       ['TLS 1.2 with a suite nobody has named', tls12('0xFAFA', null)],
-      [
-        'TLS 1.2 with a suite nobody has named, "ecdhe"',
-        tls12('0xFAFA', 'ecdhe'),
-      ],
       [
         'SSH with curve25519',
         handshake({
