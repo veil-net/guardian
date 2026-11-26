@@ -95,6 +95,11 @@ describe('assess', () => {
         'TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256',
         'TLS_DH_RSA_WITH_AES_128_CBC_SHA',
         'TLS_PSK_WITH_AES_128_GCM_SHA256',
+        // GOST's (RFC 9189): the client's ephemeral key against the key in
+        // the server's certificate, which anchor names no family for.
+        'TLS_GOSTR341112_256_WITH_KUZNYECHIK_CTR_OMAC',
+        'TLS_GOSTR341112_256_WITH_MAGMA_CTR_OMAC',
+        'TLS_GOSTR341112_256_WITH_28147_CNT_IMIT',
       ]) {
         expect(assess(tls12(suite, null), 'nist')).toEqual({
           risk: 'critical',
@@ -186,8 +191,7 @@ describe('assess', () => {
         'TLS 1.2 with a DHE PSK suite',
         tls12('TLS_DHE_PSK_WITH_AES_128_GCM_SHA256', 'dhe_psk'),
       ],
-      // Password-authenticated, and ephemeral: SRP and ECCPWD, and GOST's,
-      // whose names say nothing of the family.
+      // Password-authenticated, and ephemeral: SRP and ECCPWD.
       [
         'TLS 1.2 with SRP',
         tls12('TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA', 'srp'),
@@ -195,10 +199,6 @@ describe('assess', () => {
       [
         'TLS 1.2 with ECCPWD',
         tls12('TLS_ECCPWD_WITH_AES_128_GCM_SHA256', 'eccpwd'),
-      ],
-      [
-        'TLS 1.2 with GOST',
-        tls12('TLS_GOSTR341112_256_WITH_KUZNYECHIK_CTR_OMAC', null),
       ],
       // A number IANA has not assigned settles nothing either.
       ['TLS 1.2 with a suite nobody has named', tls12('0xFAFA', null)],

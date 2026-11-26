@@ -165,15 +165,20 @@ type SuiteClass = 'rsa' | 'static' | 'anon' | 'null';
  * - `anon`: ephemeral, but unauthenticated, so anybody in the path agrees it.
  * - `rsa`: RSA key transport.
  * - `static`: no ephemeral key: static (EC)DH, a pre-shared key alone or with
- *   RSA, Kerberos.
+ *   RSA, Kerberos; and GOST's (RFC 9189), whose client agrees its ephemeral
+ *   key with the key in the server's certificate, so whoever later holds that
+ *   key reads every session.
  *
- * Every other family -- (EC)DHE and their PSK forms, SRP, ECCPWD, GOST's and a
- * suite nobody has named -- is an ephemeral, authenticated exchange.
+ * Every other family -- (EC)DHE and their PSK forms, SRP, ECCPWD and a suite
+ * nobody has named -- is an ephemeral, authenticated exchange.
  */
 function suiteClass(cipher: string, group: string | null): SuiteClass | null {
   if (cipher === 'TLS_NULL_WITH_NULL_NULL' || cipher.includes('_WITH_NULL_')) {
     return 'null';
   }
+  // Its name says its hash, not how it agrees its keys: anchor reads no
+  // family off it.
+  if (cipher.startsWith('TLS_GOSTR341112_256_WITH_')) return 'static';
   switch (keyExchangeFamily(cipher) ?? group) {
     case 'null':
       return 'null';
