@@ -64,7 +64,8 @@ export interface GuardianStatus {
    * parse or verify, or another realm's. A refused first credential leaves
    * nothing adopted; a refused re-adoption leaves the realm already held
    * running. Null when the mounted one was adopted, was the one held, or there
-   * is none.
+   * is none, and when the signer did not answer: that refuses nothing, and the
+   * next start reads the credential again.
    */
   credentialRefused: CredentialRefusal | null;
   guardianId?: string | null;
@@ -208,6 +209,15 @@ export class GuardianService implements OnApplicationBootstrap {
       // is wrong -- the status route answers it (`credentialRefused`). A
       // refused re-adoption leaves the realm already held running.
       const message = (error as Error).message;
+      // A signer restarting or slow to answer says nothing about the
+      // credential, which the console would have the operator replace.
+      if (signerUnanswered(error)) {
+        this.logger.error(
+          `The mounted realm credential could not be checked: ${message}. ` +
+            'Nothing is refused; the next start of the API reads it again.',
+        );
+        return;
+      }
       this.refused = { message, at: new Date().toISOString() };
       this.logger.error(`The mounted realm credential was refused: ${message}`);
     }
@@ -580,9 +590,7 @@ export class GuardianService implements OnApplicationBootstrap {
     } catch (error) {
       // A signer restarting or slow to answer says nothing about the chain,
       // which is asked about again soon rather than at the next six-hourly tick.
-      const transient =
-        error instanceof ServiceUnavailableException ||
-        error instanceof GatewayTimeoutException;
+      const transient = signerUnanswered(error);
       return this.recordFailure(
         row.id,
         `the renewed delegation ${transient ? 'could not be verified' : 'was rejected'}: ${describe(error)}`,
@@ -707,4 +715,15 @@ function describe(error: unknown): string {
   const cause = e.cause?.code ?? e.cause?.message;
 
   return cause ? `${e.message} (${cause})` : e.message;
+}
+
+/**
+ * Whether a failure is the signer not answering -- restarting, or slow -- as
+ * `mapGrpcError` maps it: no verdict on what it was asked.
+ */
+function signerUnanswered(error: unknown): boolean {
+  return (
+    error instanceof ServiceUnavailableException ||
+    error instanceof GatewayTimeoutException
+  );
 }

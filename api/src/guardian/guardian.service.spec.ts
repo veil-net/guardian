@@ -1,7 +1,10 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { ServiceUnavailableException } from '@nestjs/common';
+import {
+  GatewayTimeoutException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { SealService } from '../crypto/seal.service';
@@ -438,5 +441,75 @@ describe('GuardianService, booting with another realm’s credential', () => {
         at: expect.any(String) as unknown,
       },
     });
+  });
+});
+
+/**
+ * Only the credential's own fault is a refusal: the console tells an operator
+ * to replace a refused one, and a signer that did not answer says nothing about
+ * it.
+ */
+describe('GuardianService, booting when the credential cannot be checked', () => {
+  const mounted = Buffer.from(
+    JSON.stringify({
+      formatVersion: 1,
+      kind: 'realm',
+      realmId: 'realmfirst',
+      genesis: '00112233445566778899aabbccddeeff',
+      parent: 'realmparent',
+      pub: 'aabbccdd',
+      key: 'ffeeddcc',
+      chain: 'Y2hhaW4=',
+      notAfter: '2027-01-01T00:00:00.000Z',
+      severedAt: null,
+      bootstrap: [],
+      issuedAt: '2026-11-01T00:00:00.000Z',
+    }),
+    'utf8',
+  ).toString('base64');
+
+  /** A first boot, its credential's verification answered by `verify`. */
+  const boot = async (verify: () => Promise<never>) => {
+    const db = {
+      select: () => ({ from: () => ({ limit: () => Promise.resolve([]) }) }),
+    } as unknown as Database;
+    const realms = {
+      adopted: () => Promise.resolve(false),
+      verifyCredential: verify,
+      root: () => Promise.reject(new ServiceUnavailableException('none')),
+    } as unknown as RealmService;
+    const settings: Record<string, unknown> = {
+      'guardian.credential': mounted,
+      'guardian.nodeCredentialDays': 90,
+      'guardian.delegationDays': 180,
+      'guardian.renewalLeadDays': 14,
+    };
+    const config = {
+      get: (key: string) => settings[key],
+      getOrThrow: (key: string) => settings[key],
+    } as unknown as ConfigService;
+    const guardian = new GuardianService(db, realms, {} as SealService, config);
+    await guardian.ready();
+
+    return (await guardian.status()).credentialRefused;
+  };
+
+  it.each([
+    [
+      'restarting',
+      new ServiceUnavailableException('The anchor is not reachable'),
+    ],
+    ['slow', new GatewayTimeoutException('The anchor did not respond in time')],
+  ])('refuses nothing when the signer is %s', async (_, unanswered) => {
+    await expect(boot(() => Promise.reject(unanswered))).resolves.toBeNull();
+  });
+
+  it('refuses a credential whose chain does not verify', async () => {
+    const message =
+      'The delegation does not verify against the genesis root it names';
+
+    await expect(
+      boot(() => Promise.reject(new Error(message))),
+    ).resolves.toMatchObject({ message });
   });
 });
