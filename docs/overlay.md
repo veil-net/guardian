@@ -446,10 +446,10 @@ sub-realm.** `MayExchangeData` allows nothing else.
 
 | | Port | Reached by | Network |
 |---|---|---|---|
-| caddy | **443**, the only one published | operators' browsers, every node to renew, every node that exports | host, `guardian-edge` |
+| caddy | **443**, the only one published | operators' browsers, every node to renew, every node that exports, whoever checks a certificate issued here | host, `guardian-edge` |
 | App (BFF) | — | through caddy: everything not below | `guardian-edge` |
 | Keycloak | — | through caddy, at `/auth` | `guardian-edge`, `guardian-internal` |
-| API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge`, `guardian-internal` |
+| API | — | through caddy: `POST /nodes/<id>/credential`, and the four reads under `/ca/<slug>/` ([certificates.md](certificates.md#the-distribution-point)). Operator routes through the app | `guardian-edge`, `guardian-internal` |
 | OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge`, `guardian-internal` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
 | Admin nodes, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |
