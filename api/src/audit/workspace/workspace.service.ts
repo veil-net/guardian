@@ -15,6 +15,7 @@ import {
   GuardianRole,
   type GuardianPrincipal,
 } from '../../auth/roles';
+import { checkPeriod } from '../../common/paging';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
   auditMembers,
@@ -122,11 +123,7 @@ export class WorkspaceService {
     body: { name: string; frameworks: Framework['id'][]; from: Date; to: Date },
     user: GuardianPrincipal,
   ): Promise<AuditSummary> {
-    if (body.from.getTime() >= body.to.getTime()) {
-      throw new BadRequestException(
-        'The start of the period must be before its end.',
-      );
-    }
+    checkPeriod(body);
     const [row] = await this.db
       .insert(audits)
       .values({

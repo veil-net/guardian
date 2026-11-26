@@ -6,9 +6,7 @@ import {
   count,
   eq,
   getTableColumns,
-  gte,
   inArray,
-  lt,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -19,7 +17,12 @@ import type { AccountsConfig } from '../../accounts/accounts.config';
 import { GuardianRole } from '../../auth/roles';
 import { streamCsv } from '../../common/csv';
 import { csvLine, slug } from '../../common/files';
-import { newestFirst, rangeWhere, type Range } from '../../common/paging';
+import {
+  newestFirst,
+  period,
+  rangeWhere,
+  type Range,
+} from '../../common/paging';
 import type { GuardianConfig } from '../../config/guardian.config';
 import { ConfluxService } from '../../conflux/conflux.service';
 import { DRIZZLE, type Database } from '../../database/database.module';
@@ -802,13 +805,6 @@ function inRealms(
   q: EvidenceQuery,
 ): SQL | undefined {
   return q.realmIds.length ? inArray(column, q.realmIds) : undefined;
-}
-
-function period(at: Parameters<typeof gte>[0], q: EvidenceQuery): SQL[] {
-  const where: SQL[] = [];
-  if (q.from) where.push(gte(at, q.from));
-  if (q.to) where.push(lt(at, q.to));
-  return where;
 }
 
 /** The items read from Keycloak's records, through the `guardian-audit` client. */

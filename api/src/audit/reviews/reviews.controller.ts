@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Get,
@@ -14,6 +13,7 @@ import {
 import { CurrentUser, Roles } from '../../auth/decorators';
 import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
 import { attachment, slug } from '../../common/files';
+import { toPeriod } from '../../common/paging';
 import { CloseReviewDto, DecideDto, StartReviewDto } from './reviews.dto';
 import {
   ReviewsService,
@@ -38,14 +38,10 @@ export class ReviewsController {
     @Body() body: StartReviewDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReviewDetail> {
-    const from = body.from ? new Date(body.from) : undefined;
-    const to = body.to ? new Date(body.to) : undefined;
-    if (from && to && from.getTime() >= to.getTime()) {
-      throw new BadRequestException(
-        'The start of the period must be before its end.',
-      );
-    }
-    return this.reviews.start({ title: body.title, from, to }, actorOf(user));
+    return this.reviews.start(
+      { title: body.title, ...toPeriod(body.from, body.to) },
+      actorOf(user),
+    );
   }
 
   @Get()

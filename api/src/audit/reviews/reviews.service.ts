@@ -12,10 +12,8 @@ import {
   desc,
   eq,
   exists,
-  gte,
   inArray,
   isNull,
-  lt,
   type SQL,
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -23,6 +21,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { AccountsService } from '../../accounts/accounts.service';
 import { GuardianRole } from '../../auth/roles';
 import { csvLine } from '../../common/files';
+import { period } from '../../common/paging';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
   accessReviewItems,
@@ -459,13 +458,6 @@ export function closing(
     refused: null,
     noIndependentReviewer: actor.subject === startedBy || undecided.length > 0,
   };
-}
-
-function period(at: AnyPgColumn, q: { from?: Date; to?: Date }): SQL[] {
-  const where: SQL[] = [];
-  if (q.from) where.push(gte(at, q.from));
-  if (q.to) where.push(lt(at, q.to));
-  return where;
 }
 
 function toView(r: AccessReviewRow, t = { items: 0, decided: 0 }): ReviewView {
