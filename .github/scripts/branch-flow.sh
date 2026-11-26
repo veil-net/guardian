@@ -49,10 +49,10 @@ anchor_status() {
   local lock=$1 answer main
   [ -n "${ANCHOR_TOKEN:-}" ] || die "no anchor read token (ANCHOR_TOKEN), to ask whether anchor has released $lock"
   # The token goes to curl on stdin, as a header line (-H @-), never on its command line,
-  # where every process on the machine can read it.
+  # where every process on the machine can read it. GitHub's 5xx is asked again.
   get() {
     printf 'Authorization: Bearer %s\n' "$ANCHOR_TOKEN" |
-      curl -fsS -H @- \
+      curl -fsS --retry 5 --retry-delay 2 --retry-all-errors -H @- \
         -H 'Accept: application/vnd.github+json' \
         -H 'X-GitHub-Api-Version: 2022-11-28' \
         "$1"
