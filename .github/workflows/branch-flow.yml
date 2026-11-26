@@ -15,11 +15,13 @@ name: branch-flow
 # of branch-flow.sh, which it could rewrite to pass. Nothing of the pull request is checked out,
 # built or run here: the checkout is the base branch, and the pull request's head is read as data
 # alone -- its commit, which the checkout of every branch holds, for git to compare, and the
-# anchor lock in it.
-# The token reads contents and nothing more, and is not kept.
+# anchor lock in it. So a change to this file or the script judges nothing until it is in the
+# base: a base whose copy still answers pull_request runs it on neither trigger (docs/ci.md,
+# "Branches"). The token reads contents and nothing more, and is not kept.
 #
-# Required on dev and on main alike, beside ci.yml's checks. It always runs and fails rather than
-# skips, since a skipped required check counts as passing. On a hosted runner, not the self-hosted
+# Meant to be required on dev and on main alike, beside ci.yml's checks, which the branches do
+# not yet enforce (docs/ci.md, "Branch protection"). Wherever it runs it fails rather than skips,
+# since a skipped required check counts as passing. On a hosted runner, not the self-hosted
 # one ci.yml shares with the organisation's other repositories: it is seconds of work, and would
 # otherwise queue behind a whole suite. It holds no secret but the anchor read token, minted only
 # for dev into main from this repository.

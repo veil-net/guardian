@@ -65,11 +65,30 @@ and the anchor lock in it. `main` is still the default branch, so a pull request
 web lands against `main` and is failed there until it is retargeted, and then until it is pushed
 again.
 
+**A change to `branch-flow` judges nothing until its base holds it.** `pull_request` reads the
+workflow from the pull request's own copy and `pull_request_target` from its base's, so a base
+whose copy still answers `pull_request` runs `branch-flow` on neither. That is where the move to
+`pull_request_target` (the maintenance pull request of 2026-11-26) leaves the branches:
+
+- that pull request, into `dev`, ran no `branch-flow`: its own copy no longer answers
+  `pull_request`, and `dev`'s did not yet answer `pull_request_target`;
+- once it is merged, every pull request into `dev` runs `dev`'s copy;
+- the next pull request from `dev` into `main` runs none either, `main`'s copy being the old one,
+  and until it is merged nor does any other into `main` from a branch that carries the new copy;
+- once that is merged, every pull request into either branch runs its base's copy.
+
+Where none ran, `.github/scripts/branch-flow.sh` gives the verdict by hand, from a checkout of the
+base with `origin/main` fetched, with the pull request's values as its header shows; it goes in
+the pull request.
+
 **Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
 checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,
 let GitHub Actions push, for the back-merge: GitHub Actions on a ruleset's bypass list. Without
 that the push is refused, and `back-merge` fails saying what to do: merge `main` into `dev` by
-pull request.
+pull request. **Neither branch has any yet:** `dev` and `main` have no branch protection and no
+ruleset (GitHub's API answers `protected: false` for both and lists no ruleset, 2026-11-26), so no
+check is required, a merge can ignore a red one, and nothing keeps a push off `main`. This
+section assumes them; setting them is the owner's.
 
 Dependencies move by the same road: the maintenance pass
 (`.claude/skills/guardian-maintenance`) is a branch from `dev`.

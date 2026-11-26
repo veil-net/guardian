@@ -402,7 +402,11 @@ gh pr merge <n> --merge && git switch dev && git pull --ff-only origin dev
 
 Without `gh`, the GitHub MCP tools do the same (`create_pull_request` with
 `base: dev`, `actions_list`/`get_job_logs`, `merge_pull_request` with
-`merge_method: merge`). `branch-flow` runs beside `ci.yml` and must pass too. The
+`merge_method: merge`). `branch-flow` runs beside `ci.yml`, from the base's copy of the
+workflow, and must pass too; where it ran on neither trigger (a base whose copy predates
+`pull_request_target`: `docs/ci.md`, Branches), run `.github/scripts/branch-flow.sh` by hand with
+the pull request's values and put its verdict in the pull request's body. Neither branch has
+protection yet, so nothing but this step holds a merge to green checks. The
 jobs: `anchor` and `conflux` (the CI binaries, kept on the runner), `api`, `app`,
 `app-e2e`, `deploy`, `image-api` (the channel's real release), `images`, `system`
 (`docs/ci.md`, What CI runs).
