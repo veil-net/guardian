@@ -36,10 +36,11 @@ import {
 } from './conflux.release';
 
 /**
- * A release fetched from a stand-in GitHub, or handed over, built around script
+ * A release fetched from a stand-in GitHub, or handed over, built around ELF
  * stand-ins for the pair: what is under test is what is asked of a build and what
  * is refused, not the daemon, which conflux.pin.spec.ts runs for real.
- * traveller's conflux.release.spec.ts covers the same fetch.
+ * traveller's release/anchor.release.spec.ts covers the same fetch, of anchor's
+ * release.
  */
 /** Tried again at once, so a case that gives up does not wait out the backoff. */
 const QUICK: RetryPolicy = { attempts: 3, baseMs: 1 };

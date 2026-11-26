@@ -1,7 +1,7 @@
 /**
  * conflux, stood in for: a build that answers the three things guardian asks of
- * one, and a server that answers for GitHub. traveller's `testing/conflux.fake.ts`
- * is the same stand-in.
+ * one, and a server that answers for GitHub. traveller's `testing/release.fake.ts`
+ * stands in for GitHub the same way, for anchor's release.
  *
  * The real builds embed an `anchord` pinned to a genesis these specs do not hold,
  * so `fakeConfluxBuild` writes a script that behaves as a conflux build does where

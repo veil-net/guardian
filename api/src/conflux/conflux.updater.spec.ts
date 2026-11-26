@@ -40,7 +40,7 @@ const TREE: Tree = {
  * for: what is under test is the order of things (stage, restart, prove, keep or
  * go back, refuse), with the real staging and the real `AnchorBinary`.
  * conflux.pin.spec.ts proves a pin against a real anchord, and traveller's
- * conflux.updater.spec.ts covers the same order.
+ * release/release.updater.spec.ts covers the same order, for anchor's release.
  */
 describe('ConfluxUpdater', () => {
   let dir: string;

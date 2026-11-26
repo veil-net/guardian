@@ -7,7 +7,8 @@
  * what the console hands out (`GET /conflux`) and the daemon this API supervises. The
  * image takes the newest of its channel at build time, or a conflux it is given
  * (`setup.sh --conflux`), and `ConfluxUpdater` keeps a channel's current while the
- * API runs. traveller does the same with the same module (its docs/release.md).
+ * API runs. traveller does the same for anchor's own release, which it runs and
+ * serves, in its `release/anchor.release.ts` (its docs/release.md).
  *
  * **One implementation for every place that stages one.** The image build runs this
  * file directly (`scripts/conflux.mjs`, under Node's type stripping), and the API
