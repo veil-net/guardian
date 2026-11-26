@@ -12,7 +12,7 @@ import { getNow } from "./format"
  * quoting, and a value a spreadsheet would run as a formula -- starting `=`,
  * `+`, `-`, `@`, a tab or a carriage return -- prefixed with an apostrophe.
  */
-export function csvCell(value: unknown): string {
+function csvCell(value: unknown): string {
   let text = value === null || value === undefined ? "" : String(value)
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
