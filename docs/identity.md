@@ -99,6 +99,9 @@ run) — the default.
 MFA is enforced by `CONFIGURE_TOTP` as a default required action, so a newly
 created account cannot reach the app with a password alone. x509 smartcard
 is configured separately (below) and is the preferred factor where cards exist.
+In brokered mode the agency's IdP does MFA for everyone it signs in, and the
+one local account, break-glass, is given `CONFIGURE_TOTP` when it is made
+([below](#break-glass)).
 
 > **Two things about the required actions block are load-bearing and were
 > wrong.** `providerId` must be given on every entry — Keycloak resolves the
@@ -499,6 +502,17 @@ Both modes keep one local administrative account for IdP-outage recovery. This
 is an accepted exception, documented as such — not the primary mechanism.
 
 - PBKDF2-HMAC-SHA512 @ 210,000 iterations (per the realm password policy)
+- A one-time code (TOTP, HMAC-SHA-256) at every sign-in, set up at the first.
+  In the master realm, where Keycloak's own administrators sign in, `setup.sh`
+  makes `CONFIGURE_TOTP` a default required action and holds the realm to that
+  TOTP policy on every run it signs in, so an administrator created there sets
+  one up at first sign-in. `bootstrap-admin` was made before that and has
+  none — one more reason it is disabled. A standalone guardian realm makes it
+  a default action too. A brokered one does not, since the agency's IdP does
+  MFA for everyone else, so the break-glass account there is given it when it
+  is made: in Keycloak's admin console, realm guardian, Users, Add user, with
+  **Configure OTP** and **Update Password** among the required user actions;
+  then a temporary password under Credentials, and the `guardian-admin` role
 - Forced rotation on the profile's schedule in the guardian realm. The master
   realm takes the profile's lockout, password rules, session lifetimes and events
   from every `setup.sh` run, but not the forced expiry — setup signs in there

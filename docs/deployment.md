@@ -504,7 +504,9 @@ both, when that copy is gone.
    `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
    sign in through guardian's login theme with the profile's banner; both
    realms, master and guardian, hold the profile's lockout, password, session
-   and event settings; the `guardian-audit` client exists with the secret in
+   and event settings; every administrator created in master sets up a
+   one-time code at first sign-in, under guardian's TOTP policy; the
+   `guardian-audit` client exists with the secret in
    `./secrets/`, its service account holding exactly `view-events` and its
    client exactly `kc-admin-api`; and the `guardian-external-auditor` role
    exists, holding no role and held by none. Each is changed only when it
@@ -743,7 +745,8 @@ recreates the roles and databases the first start already made, so psql's
 > take from a re-render: the app client's address and idle timeout, the account-management
 > client's secret, scope and service account's roles, the login theme and banner,
 > the lockout, password, session and event settings of both realms, master and
-> guardian, the `guardian-audit` client, and the `guardian-external-auditor`
+> guardian, the one-time code master asks of each administrator created in it,
+> the `guardian-audit` client, and the `guardian-external-auditor`
 > role. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
 > each of these that this run changed — the address, a secret it drew, the
 > banner, each profile setting with its new value — for a Keycloak administrator

@@ -1999,7 +1999,11 @@ fi
 #   - banner_guardian, banner_master: both realms sign in through guardian's
 #     theme, with the profile's banner.
 #   - master_policy, guardian_policy: both realms hold the profile's lockout,
-#     password rules, session lifetimes and events.
+#     password rules, session lifetimes and events, and master guardian's TOTP
+#     policy.
+#   - master_mfa: every administrator created in master sets up a one-time code
+#     at first sign-in (CONFIGURE_TOTP a default action), as every account in a
+#     standalone guardian realm does. Keycloak's own defaults ask for none.
 #   - first_admin: with --first-admin, that account exists.
 #   - audit: guardian-audit exists -- made here in a realm imported before it
 #     did -- with the secret in ./secrets/, its service account exactly
@@ -2037,6 +2041,9 @@ policy = re.sub(r"\s*and\s+forceExpiredPasswordChange\(\d+\)|forceExpiredPasswor
                 realm.get("passwordPolicy", ""))
 if policy:
     master["passwordPolicy"] = policy
+# And the one-time code its administrators set up: guardian's TOTP policy, not
+# Keycloak's default HMAC-SHA1.
+master.update({k: v for k, v in realm.items() if k.startswith("otpPolicy")})
 print("MASTER=%s" % shlex.quote(json.dumps(master)))
 print("MASTER_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
@@ -2230,6 +2237,20 @@ step_policy() {
   fi
 }
 
+# Keycloak's own administrators, in master, set up a one-time code at first
+# sign-in: CONFIGURE_TOTP a default action there, as in a standalone guardian
+# realm. Default actions are given to an account when it is made, so
+# bootstrap-admin, made at Keycloak's first start, and setup's sign-in as it,
+# are untouched.
+step_master_mfa() {
+  if [ "$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)" = "true,true" ]; then
+    echo "master_mfa=unchanged"
+  else
+    kc update authentication/required-actions/CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true >/dev/null
+    echo "master_mfa=set"
+  fi
+}
+
 # The first admin, if not there yet. The default required action adds
 # CONFIGURE_TOTP; the temporary password adds UPDATE_PASSWORD. An account made
 # but left without its password or role is taken away again, so the next run
@@ -2315,6 +2336,7 @@ for realm in guardian master; do
 done
 run master_policy step_policy master "$MASTER_CHECK" "$MASTER"
 run guardian_policy step_policy guardian "$OWN_CHECK" "$OWN"
+run master_mfa step_master_mfa
 if [ -n "$FIRST_ADMIN" ]; then
   run first_admin step_first_admin
 fi
@@ -2328,6 +2350,7 @@ APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app:
 ACCOUNTS_BY_HAND="Until it is right, the console's People page answers 503, or that Keycloak refused the client. In Keycloak's admin console, realm guardian, Clients, guardian-accounts: Credentials: the client secret is the contents of ./secrets/keycloak_accounts_client_secret; Service accounts roles: realm-management view-users, query-users, manage-users and view-clients, and nothing else; Client scopes: kc-admin-api the only Default. See docs/identity.md#accounts-in-the-console."
 BANNER_BY_HAND="Until a Keycloak administrator puts it there, the sign-in pages show the old one, or none. See docs/deployment.md#the-login-banner."
 POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. In realm guardian also Clients, guardian-app, Advanced: Client Session Idle, the realm's SSO Session Idle. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
+MFA_BY_HAND="Until it is, an administrator created in master signs in with a password alone. In Keycloak's admin console, realm master: Authentication, Required actions, Configure OTP: on, and Set as default action on; and Authentication, Policies, OTP policy: the values secrets/realms/${REALM_TEMPLATE}'s otpPolicy* hold. Any administrator made there before it has Configure OTP added under Users, Required user actions. See docs/identity.md#break-glass."
 AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
 ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
 
@@ -2366,6 +2389,8 @@ report_reconciled() {
     got "${realm}_policy=set" && info "held Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events"
     got "${realm}_policy=failed" && warn "could not hold Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events ($(said "${realm}_policy")). ${POLICY_BY_HAND}"
   done
+  got master_mfa=set && info "made every administrator created in Keycloak's master realm set up a one-time code at first sign-in"
+  got master_mfa=failed && warn "could not make Keycloak's master realm ask the administrators created in it for a one-time code ($(said master_mfa)). ${MFA_BY_HAND}"
   got audit_client=created && info "created Keycloak's guardian-audit client, which reads its sign-in and change records into guardian"
   got audit_client=secret && info "set guardian-audit's secret to ./secrets/keycloak_audit_client_secret"
   got audit_roles=set && info "set guardian-audit's service account to view-events alone"
