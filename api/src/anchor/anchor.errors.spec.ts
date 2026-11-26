@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  Logger,
   NotImplementedException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -32,6 +33,71 @@ describe('anchorReason', () => {
 });
 
 describe('mapGrpcError', () => {
+  /** What each 500 wrote to the log, which Nest's exception filter does not. */
+  let errors: string[];
+
+  beforeEach(() => {
+    errors = [];
+    jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation((message: unknown) => {
+        errors.push(String(message));
+      });
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('logs every 500 it answers with, which nothing after it would', () => {
+    // Nest's exception filter logs only what is not an HttpException, so a 500
+    // chosen here reaches the caller and nobody else unless it is logged here.
+    const answered = [
+      mapGrpcError(refusal(status.UNAUTHENTICATED, 'bad token')),
+      mapGrpcError(
+        refusal(
+          status.INVALID_ARGUMENT,
+          'realm root is not the pinned genesis',
+          Reason.REASON_REALM_ROOT_PINNED,
+        ),
+      ),
+      mapGrpcError(
+        refusal(
+          status.FAILED_PRECONDITION,
+          'the realm credential does not grant this anchor’s taints',
+          Reason.REASON_CRED_TAINTS,
+        ),
+      ),
+      mapGrpcError(
+        refusal(
+          status.UNIMPLEMENTED,
+          'no such method',
+          Reason.REASON_CRED_REFUSED,
+        ),
+      ),
+      mapGrpcError(refusal(status.CANCELLED, 'Call cancelled')),
+    ];
+
+    for (const error of answered) {
+      expect(error).toBeInstanceOf(InternalServerErrorException);
+    }
+    expect(errors).toEqual([
+      'anchord call failed (UNAUTHENTICATED): bad token',
+      'anchord call failed (INVALID_ARGUMENT): realm root is not the pinned genesis',
+      'anchord call failed (FAILED_PRECONDITION): the realm credential does not grant this anchor’s taints',
+      'anchord call failed (UNIMPLEMENTED): no such method',
+      'anchord call failed (CANCELLED): Call cancelled',
+    ]);
+  });
+
+  it('logs nothing as an error for an answer a caller can act on', () => {
+    mapGrpcError(refusal(status.INVALID_ARGUMENT, 'member: bad id'));
+    mapGrpcError(refusal(status.NOT_FOUND, 'unknown peer'));
+    mapGrpcError(refusal(status.FAILED_PRECONDITION, 'would narrow'));
+    mapGrpcError(refusal(status.UNIMPLEMENTED, ''));
+
+    expect(errors).toEqual([]);
+  });
+
   it('reads a pinned refusal as a deployment fault, and names the fix', () => {
     // Every root and chain guardian signs with is its own, so a pinned daemon
     // refusing one means the conflux it runs is pinned to another genesis.
