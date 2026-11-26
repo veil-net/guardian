@@ -312,7 +312,8 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<RequestView> {
     await this.writable(id, user);
-    await this.request(id, requestId);
+    // A comment changes nothing of the request: answered as it was read.
+    const request = await this.request(id, requestId);
     await this.whileOpen(id, (tx) =>
       tx.insert(auditRequestComments).values({
         requestId,
@@ -321,7 +322,7 @@ export class WorkspaceService {
         body,
       }),
     );
-    return this.oneRequest(id, requestId);
+    return this.commented(request);
   }
 
   async answer(
@@ -368,8 +369,8 @@ export class WorkspaceService {
               : isNull(auditRequests.answeredAt),
           ),
         )
-        .returning({ id: auditRequests.id });
-      if (!row) return false;
+        .returning();
+      if (!row) return null;
       if (request.answer !== null) {
         await tx.insert(auditRequestComments).values({
           requestId,
@@ -378,13 +379,13 @@ export class WorkspaceService {
           body: superseded(request),
         });
       }
-      return true;
+      return row;
     });
     if (!replaced)
       throw new ConflictException(
         'This request has changed since it was loaded. Reload it and try again.',
       );
-    return this.oneRequest(id, requestId);
+    return this.commented(replaced);
   }
 
   async decide(
@@ -420,13 +421,13 @@ export class WorkspaceService {
             eq(auditRequests.answeredAt, request.answeredAt!),
           ),
         )
-        .returning({ id: auditRequests.id }),
+        .returning(),
     );
     if (!row)
       throw new ConflictException(
         'This answer has changed since it was loaded. Reload it and try again.',
       );
-    return this.oneRequest(id, requestId);
+    return this.commented(row);
   }
 
   /**
@@ -605,12 +606,12 @@ export class WorkspaceService {
     return row;
   }
 
-  /** One request as the detail shows it: it and its comments, nothing else of the audit's. */
-  private async oneRequest(
-    auditId: string,
-    requestId: string,
-  ): Promise<RequestView> {
-    return (await this.requests(auditId, requestId))[0];
+  /**
+   * One request, as a write read or wrote it, as the detail shows it: it and
+   * its comments, nothing else of the audit's.
+   */
+  private async commented(request: AuditRequestRow): Promise<RequestView> {
+    return (await this.withComments([request]))[0];
   }
 
   /** Each audit's members and requests, counted for the list. */
@@ -650,21 +651,19 @@ export class WorkspaceService {
     return tallies;
   }
 
-  /** The audit's requests with their comments, newest first; or the one `requestId` names. */
-  private async requests(
-    auditId: string,
-    requestId?: string,
-  ): Promise<RequestView[]> {
-    const rows = await this.db
-      .select()
-      .from(auditRequests)
-      .where(
-        and(
-          eq(auditRequests.auditId, auditId),
-          requestId ? eq(auditRequests.id, requestId) : undefined,
-        ),
-      )
-      .orderBy(desc(auditRequests.raisedAt));
+  /** The audit's requests with their comments, newest first. */
+  private async requests(auditId: string): Promise<RequestView[]> {
+    return this.withComments(
+      await this.db
+        .select()
+        .from(auditRequests)
+        .where(eq(auditRequests.auditId, auditId))
+        .orderBy(desc(auditRequests.raisedAt)),
+    );
+  }
+
+  /** Requests with their comments, oldest first, in one read for them all. */
+  private async withComments(rows: AuditRequestRow[]): Promise<RequestView[]> {
     if (!rows.length) return [];
     const comments = await this.db
       .select()

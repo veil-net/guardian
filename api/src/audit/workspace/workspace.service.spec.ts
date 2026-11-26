@@ -139,6 +139,8 @@ function closingDb() {
  */
 function holdingDb() {
   const written: { held: boolean }[] = [];
+  /** How many times each table was read. */
+  const reads = new Map<unknown, number>();
   const handle = (inTransaction: boolean) => {
     let held = false;
     const rowsOf = (table: unknown, fields: object): unknown[] => {
@@ -160,6 +162,7 @@ function holdingDb() {
     const db = {
       select: (fields: object = {}) => ({
         from: (table: unknown) => {
+          reads.set(table, (reads.get(table) ?? 0) + 1);
           const query = {
             where: () => query,
             orderBy: () => query,
@@ -175,8 +178,8 @@ function holdingDb() {
         },
       }),
       update: () => ({
-        set: () => ({
-          where: () => statement(write([{ id: 'written' }])),
+        set: (values: object) => ({
+          where: () => statement(write([{ ...answered, ...values }])),
         }),
       }),
       insert: () => ({
@@ -187,7 +190,7 @@ function holdingDb() {
     };
     return db;
   };
-  return { db: handle(false) as unknown as Database, written };
+  return { db: handle(false) as unknown as Database, written, reads };
 }
 
 describe('WorkspaceService writes', () => {
@@ -265,6 +268,24 @@ describe('WorkspaceService writes', () => {
       await write(service);
       expect(written).not.toEqual([]);
       expect(written).toEqual(written.map(() => ({ held: true })));
+    },
+  );
+
+  // Answered from the row the write read, or the one it wrote, with its
+  // comments: never read again.
+  it.each(writes.filter(([what]) => /comment|answer|decid/.test(what)))(
+    'reads the request once for %s',
+    async (_what, write) => {
+      const { db, reads } = holdingDb();
+      const service = new WorkspaceService(
+        db,
+        accounts,
+        {} as EvidenceService,
+        {} as PackService,
+      );
+
+      await expect(write(service)).resolves.toMatchObject({ id: REQUEST });
+      expect(reads.get(auditRequests)).toBe(1);
     },
   );
 });
