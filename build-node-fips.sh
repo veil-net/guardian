@@ -27,8 +27,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The Node version node-fips/Dockerfile pins, and the tag named for it: the
 # image *is* that Node build -- there is no floating "latest" worth having for a
-# base whose whole value is being a known, auditable artifact.
-PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dockerfile" 2>/dev/null | head -1)"
+# base whose whole value is being a known, auditable artifact. Read before the
+# preflight, which names a missing Dockerfile, so it must not stop the script.
+PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dockerfile" 2>/dev/null | head -1)" || true
 DEFAULT_TAG="guardian/node-fips:${PINNED_NODE:-?}"
 
 TAG="$DEFAULT_TAG"
