@@ -655,11 +655,12 @@ export async function sha256File(
  *
  * The one way this API writes a small file whole: a release's `release.json`,
  * the `current` that names it and the updater's `refused.json`, the daemons'
- * token and pid, the collector's credentials. A release's files arrive as
- * `.part` files renamed once their digest matches, and a local release's
- * SHA256SUMS is written into its staging directory, which nothing reads before
- * `release.json` is. Here because this module imports nothing but Node's own,
- * so everything else can import it.
+ * token and pid, the collector's credentials. A release's downloads arrive as
+ * `.part` files renamed once their digest matches; the anchord and anchorctl
+ * carved from its build, and a local release's SHA256SUMS, are written straight
+ * into its staging directory, which nothing reads before `release.json` is.
+ * Here because this module imports nothing but Node's own, so everything else
+ * can import it.
  */
 export function writeWhole(
   file: string,
