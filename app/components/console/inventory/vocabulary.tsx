@@ -9,8 +9,11 @@ import type {
   InventorySource,
   InventoryWindow,
 } from "@/lib/guardian/api-types"
+import { RISK_LABEL, WHO_LABEL } from "@/lib/guardian/exports"
 import { riskBadge } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
+
+export { RISK_LABEL, WHO_LABEL }
 
 /**
  * The PQC inventory's words, in one place so every screen says them alike: a
@@ -32,15 +35,6 @@ export const observeCommand = (otlpEndpoint: string) =>
 /** Worst first: the order every filter reads in. */
 export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]
 
-export const RISK_LABEL: Record<InventoryRisk, string> = {
-  critical: "Critical risk",
-  high: "High risk",
-  medium: "Medium risk",
-  safe: "Quantum-safe",
-  unassessed: "Not assessed",
-  none: "No cryptography",
-}
-
 /** In a filter, where "risk" is already said. */
 export const RISK_SHORT: Record<InventoryRisk, string> = {
   critical: "Critical",
@@ -53,9 +47,6 @@ export const RISK_SHORT: Record<InventoryRisk, string> = {
 
 /** The pairs a quantum-safe share is out of: those that use cryptography. */
 export const cryptographicPairs = (s: { pairs: number; none: number }) => s.pairs - s.none
-
-/** The side that must change for a pair at risk (its remediation), as Discover says it. */
-export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", unclear: "Undetermined" }
 
 export const SOURCE_LABEL: Record<Exclude<InventorySource, "all">, string> = { interfaces: "host network", overlay: "overlay" }
 

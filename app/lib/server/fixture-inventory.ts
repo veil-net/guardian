@@ -20,11 +20,11 @@ import type {
   InventoryWindow,
   PlanChangeKind,
 } from "@/lib/guardian/api-types"
+import { csvCell, inventoryExportName, RISK_LABEL, WHO_LABEL, WORST } from "@/lib/guardian/exports"
 import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32, ms } from "@/lib/guardian/format"
 
 const MINUTES: Record<InventoryWindow, number> = { "24h": 1440, "7d": 7 * 1440, "30d": 30 * 1440, "90d": 90 * 1440 }
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 const AT_RISK = new Set<InventoryRisk>(["critical", "high", "medium"])
 
 export interface InventoryQuery {
@@ -316,27 +316,7 @@ export interface Attachment {
   text: string
 }
 
-/** `pqc-<realm>-<date>`, as the API names an export. */
-const exportName = (realm: string) =>
-  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${iso(getNow()).slice(0, 10)}`
-
-/** RFC 4180, as the API writes a field: quoted when it must be, and never the start of a formula. */
-const csvField = (v: string | number | null) => {
-  let s = v === null ? "" : String(v)
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
-  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
-}
-
 const CSV_HEADER = ["Nodes", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Remediation", "First seen", "Last seen"]
-const RISK_WORDS: Record<InventoryRisk, string> = {
-  critical: "Critical risk",
-  high: "High risk",
-  medium: "Medium risk",
-  safe: "Quantum-safe",
-  unassessed: "Not assessed",
-  none: "No cryptography",
-}
-const BLOCKER_WORDS = { server: "Server", client: "Client", unclear: "Undetermined" } as const
 
 /** `GET /realms/:id/inventory/csv`: a line per service pair, in the spirit of OMB M-23-02's columns. */
 export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {
@@ -352,18 +332,18 @@ export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name:
       r.application,
       r.keyExchange,
       r.group,
-      RISK_WORDS[r.risk],
+      RISK_LABEL[r.risk],
       r.riskReason,
-      r.blocker ? BLOCKER_WORDS[r.blocker] : null,
+      r.blocker ? WHO_LABEL[r.blocker] : null,
       r.firstSeen,
       r.lastSeen,
     ]
-      .map(csvField)
+      .map(csvCell)
       .join(",")
   })
   return {
     type: "text/csv; charset=utf-8",
-    filename: `${exportName(realm.name)}-inventory.csv`,
+    filename: `${inventoryExportName(realm.name)}-inventory.csv`,
     text: `${[CSV_HEADER.join(","), ...lines].join("\r\n")}\r\n`,
   }
 }
@@ -443,7 +423,7 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
   }
   return {
     type: "application/vnd.cyclonedx+json",
-    filename: `${exportName(realm.name)}-cbom.json`,
+    filename: `${inventoryExportName(realm.name)}-cbom.json`,
     text: JSON.stringify(bom, null, 2),
   }
 }
@@ -494,7 +474,7 @@ export function fixtureAllRealmsCbom(nodes: ApiNode[], realms: { id: string; nam
   }
   return {
     type: "application/vnd.cyclonedx+json",
-    filename: `${exportName("all realms")}-cbom.json`,
+    filename: `${inventoryExportName("all realms")}-cbom.json`,
     text: JSON.stringify(bom, null, 2),
   }
 }

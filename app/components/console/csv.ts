@@ -3,12 +3,7 @@
  * of the rows on screen. A record the API keeps whole has its own `.csv`
  * route, which is a link instead.
  */
-
-/** Quotes what CSV needs quoted, and defuses a cell a spreadsheet would read as a formula. */
-function csvCell(v: string) {
-  const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
+import { csvCell } from "@/lib/guardian/exports"
 
 export function downloadCsv(file: string, rows: string[][]) {
   const csv = rows.map((r) => r.map(csvCell).join(",")).join("\r\n")

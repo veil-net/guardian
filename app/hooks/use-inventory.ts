@@ -13,10 +13,10 @@ import type {
   ApiPlanPair,
   ApiPlanStep,
   InventoryPolicy,
-  InventoryRisk,
   InventorySource,
   InventoryWindow,
 } from "@/lib/guardian/api-types"
+import { WORST } from "@/lib/guardian/exports"
 import { byId, read, retryUnlessAnswered, type ById } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
@@ -182,9 +182,6 @@ interface ScopedInventory extends Omit<ApiInventory, "services" | "changes"> {
   services: ScopedService[]
   changes: { becameSafe: ScopedChange[]; regressed: ScopedChange[]; noLongerObserved: ScopedChange[] }
 }
-
-/** The API's order: worst first, what could not be assessed before what is safe, no cryptography last. */
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 
 const SUMMARY: (keyof ApiInventory["summary"])[] = [
   "pairs",

@@ -61,6 +61,7 @@ import {
   type ScopedInventory,
 } from "@/hooks/use-inventory"
 import type { ApiCertificate, InventorySource } from "@/lib/guardian/api-types"
+import { inventoryExportName } from "@/lib/guardian/exports"
 import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
@@ -79,10 +80,6 @@ export function ReportsView() {
 }
 
 const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
-
-/** `pqc-office-2026-09-23`: the name the API gives a realm's export, for the tooltip on its link. */
-const exportName = (realm: string) =>
-  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${new Date(getNow()).toISOString().slice(0, 10)}`
 
 function Reports() {
   const g = useConsole()
@@ -203,7 +200,7 @@ function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: I
       figures: { pairs: <span className="font-mono">{sum.pairs}</span>, safe: share(sum.safe, cryptographicPairs(sum)) },
       files: sum.pairs
         ? {
-            cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${exportName("all realms")}-cbom.json` },
+            cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${inventoryExportName("all realms")}-cbom.json` },
             csv: "Per realm, below",
           }
         : {},
@@ -224,8 +221,8 @@ function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: I
         figures: { pairs: <span className="font-mono">{pairs}</span>, safe: rep ? share(rep.summary.safe, cryptographicPairs(rep.summary)) : null },
         files: pairs
           ? {
-              cbom: { href: inventoryExportHref(r.id, "cbom", filters), label: "CBOM", name: `Download ${name} CBOM`, file: `${exportName(r.name)}-cbom.json` },
-              csv: { href: inventoryExportHref(r.id, "csv", filters), label: "CSV", name: `Download ${name} inventory CSV`, file: `${exportName(r.name)}-inventory.csv` },
+              cbom: { href: inventoryExportHref(r.id, "cbom", filters), label: "CBOM", name: `Download ${name} CBOM`, file: `${inventoryExportName(r.name)}-cbom.json` },
+              csv: { href: inventoryExportHref(r.id, "csv", filters), label: "CSV", name: `Download ${name} inventory CSV`, file: `${inventoryExportName(r.name)}-inventory.csv` },
             }
           : {},
       }
