@@ -220,7 +220,11 @@ export async function confluxStandIn(): Promise<{
   let gate: Promise<unknown> = Promise.resolve();
 
   const server: Server = createServer((req, res) => {
-    void gate.then(() => answer(req, res));
+    // A gate that fails is GitHub failing, at once, rather than never.
+    void gate.then(
+      () => answer(req, res),
+      () => res.writeHead(503).end(),
+    );
   });
   const answer = (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://stand-in');
