@@ -8,6 +8,12 @@ import type { Powers, RoleId } from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
+  /** How long a node credential is signed for: `GUARDIAN_NODE_CREDENTIAL_DAYS`. */
+  nodeCredentialDays: number
+  /** How long a sub-realm delegation is signed for: `GUARDIAN_DELEGATION_DAYS`. */
+  delegationDays: number
+  /** How long before its end a delegation, this guardian's own or a sub-realm's, is renewed: `GUARDIAN_RENEWAL_LEAD_DAYS`. */
+  renewalLeadDays: number
   guardianId?: string | null
   guardianName?: string
   tier?: string | null

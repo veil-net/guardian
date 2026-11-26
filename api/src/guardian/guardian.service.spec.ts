@@ -319,26 +319,35 @@ describe('GuardianService.renewDelegation', () => {
  * root yet, and nothing else does.
  */
 describe('GuardianService.status', () => {
+  /** A deployment's own windows, none of them the defaults. */
+  const settings: Record<string, number> = {
+    'guardian.nodeCredentialDays': 30,
+    'guardian.delegationDays': 60,
+    'guardian.renewalLeadDays': 7,
+  };
   const status = (root: () => Promise<unknown>) => {
     const db = {
       select: () => ({ from: () => ({ limit: () => Promise.resolve([]) }) }),
     } as unknown as Database;
     const realms = { root: jest.fn(root) } as unknown as RealmService;
+    const config = {
+      getOrThrow: (key: string) => settings[key],
+    } as unknown as ConfigService;
 
-    return new GuardianService(
-      db,
-      realms,
-      {} as SealService,
-      {} as ConfigService,
-    ).status();
+    return new GuardianService(db, realms, {} as SealService, config).status();
   };
 
-  it('says not adopted while there is no realm root', async () => {
+  it('says not adopted while there is no realm root, with the windows it signs with', async () => {
     await expect(
       status(() =>
         Promise.reject(new ServiceUnavailableException('no credential')),
       ),
-    ).resolves.toEqual({ adopted: false });
+    ).resolves.toEqual({
+      adopted: false,
+      nodeCredentialDays: 30,
+      delegationDays: 60,
+      renewalLeadDays: 7,
+    });
   });
 
   it('fails when the database cannot be read, rather than saying not adopted', async () => {

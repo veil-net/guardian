@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { commissionToReview, dialog, expect, guardianAs, test } from "./fixtures"
+import { commissionToReview, dialog, expect, guardianAs, isMobile, test } from "./fixtures"
 
 /**
  * How this guardian's own delegation stands with Traveller, as `GET /guardian`
@@ -26,6 +26,7 @@ test("offline: a credential with no renewal pair is a fact, not an alarm", async
   await expect(destructive(page)).toHaveCount(0)
 
   await page.goto("/protect/realms")
+  if (!isMobile(page))
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
   await expect(destructive(page)).toHaveCount(0)
 })
@@ -42,6 +43,20 @@ test("offline: what renews the realm credential is a re-issued credential, never
     await expect(page.getByRole("main"), path).toContainText(said)
     await expect(page.getByRole("main"), path).not.toContainText("Traveller")
   }
+})
+
+test("the windows are the API's: a node credential's, a sub-realm delegation's and the renewal lead", async ({ page }) => {
+  await guardianAs(page, { nodeCredentialDays: 30, delegationDays: 170, renewalLeadDays: 7, lastRenewalAt: null })
+  await page.goto("/protect")
+  await expect(credentialCard(page)).toContainText("Not yet due · renews in its last 7 days")
+
+  // office has 85 days left: half of a 170-day delegation, on the table a wide screen shows.
+  await page.goto("/protect/realms")
+  if (!isMobile(page))
+    await expect(page.getByRole("progressbar", { name: "office delegation remaining" })).toHaveAttribute("aria-valuenow", "50")
+
+  await page.goto("/settings?section=credentials")
+  await expect(page.getByRole("row", { name: /^Credential lifetime/ })).toContainText("30 days")
 })
 
 test("failing: said where the tree is shown, and commissioning goes on", async ({ page }) => {

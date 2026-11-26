@@ -25,7 +25,6 @@ export interface DeploymentSettings {
   identityMode: Deployment["identityMode"]
   profile: Deployment["profile"]
   keycloakUrl: string
-  nodeCredentialDays: number
   otlpEndpoint: string
   bindAddr: string
   tls: Deployment["tls"]
@@ -133,6 +132,9 @@ export function deploymentFrom(
     upstream: g.renewal === "offline" ? "offline" : g.renewal === "failed" ? "failing" : "online",
     cut: g.cut ?? false,
     metricsStore,
+    nodeCredentialDays: g.nodeCredentialDays,
+    delegationDays: g.delegationDays,
+    renewalLeadDays: g.renewalLeadDays,
     pathLen: g.pathLen ?? 0,
     parent: g.parent ?? "—",
     credentialNotAfter: g.notAfter ?? null,

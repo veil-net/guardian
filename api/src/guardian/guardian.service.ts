@@ -41,6 +41,18 @@ export type RenewalState = 'online' | 'offline' | 'failed';
 /** What the operator-facing status route returns. Sealed values are absent. */
 export interface GuardianStatus {
   adopted: boolean;
+  /**
+   * The windows this guardian signs with, from its configuration and whether
+   * or not a credential is adopted, so the console measures by them rather
+   * than by numbers of its own: a node credential's lifetime
+   * (`GUARDIAN_NODE_CREDENTIAL_DAYS`), a sub-realm delegation's
+   * (`GUARDIAN_DELEGATION_DAYS`), and how long before its end a delegation --
+   * this guardian's own or a sub-realm's -- is renewed
+   * (`GUARDIAN_RENEWAL_LEAD_DAYS`).
+   */
+  nodeCredentialDays: number;
+  delegationDays: number;
+  renewalLeadDays: number;
   guardianId?: string | null;
   guardianName?: string;
   tier?: string | null;
@@ -395,12 +407,24 @@ export class GuardianService implements OnApplicationBootstrap {
         throw error;
       }),
     ]);
-    if (!found || !realm) return { adopted: false };
+    const windows = {
+      nodeCredentialDays: this.config.getOrThrow<
+        GuardianConfig['nodeCredentialDays']
+      >('guardian.nodeCredentialDays'),
+      delegationDays: this.config.getOrThrow<GuardianConfig['delegationDays']>(
+        'guardian.delegationDays',
+      ),
+      renewalLeadDays: this.config.getOrThrow<
+        GuardianConfig['renewalLeadDays']
+      >('guardian.renewalLeadDays'),
+    };
+    if (!found || !realm) return { adopted: false, ...windows };
 
     const now = new Date();
 
     return {
       adopted: true,
+      ...windows,
       guardianId: found.guardianId,
       guardianName: found.guardianName,
       tier: found.tier,

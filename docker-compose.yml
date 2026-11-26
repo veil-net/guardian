@@ -500,7 +500,6 @@ services:
       # console's sign-in page then names among what Keycloak asks. setup.sh
       # derives it from the setting the realm's notice is rendered from.
       GUARDIAN_LOGIN_BANNER: "${GUARDIAN_LOGIN_BANNER}"
-      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       # Shown on the settings pages; the app acts on neither.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"

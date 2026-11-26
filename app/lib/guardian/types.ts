@@ -82,7 +82,12 @@ export interface Deployment {
   /** Cut from the genesis tree: the delegation lapsed or the link above was severed. */
   cut: boolean
   metricsStore: MetricsStore
+  /** How long a node credential is signed for, as `GET /guardian` says. */
   nodeCredentialDays: number
+  /** How long a sub-realm delegation is signed for, as `GET /guardian` says. */
+  delegationDays: number
+  /** How long before its end a delegation is renewed, as `GET /guardian` says. */
+  renewalLeadDays: number
   /** The signed pathLen of this guardian's own delegation. */
   pathLen: number
   /** The overlay realm this guardian's was delegated from. */

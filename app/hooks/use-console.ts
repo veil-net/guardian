@@ -31,7 +31,7 @@ import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
 import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
-import type { ApiBlock } from "@/lib/guardian/api-types"
+import type { ApiBlock, ApiGuardian } from "@/lib/guardian/api-types"
 import {
   EXTERNAL_AUDITOR,
   ROLE_LADDER,
@@ -77,11 +77,18 @@ export interface RealmView extends OverlayRealm {
   days: number
   notAfterLabel: string
   tone: Tone
-  /** Delegation remaining against a 90-day window, in percent. */
+  /** Delegation remaining against the window a sub-realm is signed for, in percent. */
   pct: number
   /** Other active sub-realms using the same address range. */
   sharesRangeWith: string[]
 }
+
+/**
+ * `GET /guardian` before it has answered, or for an account that may not ask:
+ * nothing adopted, no window known. The console's first read waits for the
+ * answer, so nothing is measured against these.
+ */
+const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0 }
 
 /** The overlay realms whose fleet is read: every one not archived. */
 const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)
@@ -155,7 +162,7 @@ export function useConsole() {
   // and its last answer is no longer theirs.
   const ready = health.isError && health.errorUpdatedAt > health.dataUpdatedAt ? null : (health.data ?? null)
   const deployment = deploymentFrom(
-    guardian.data ?? { adopted: false },
+    guardian.data ?? UNREAD,
     ready ?? { status: "unknown", checks: {} },
     settings,
     telemetryQ.store
@@ -223,7 +230,7 @@ export function useConsole() {
       days: d,
       notAfterLabel: fdate(r.notAfter),
       tone: toneForDays(d),
-      pct: barPct(d, 90),
+      pct: barPct(d, deployment.delegationDays),
       sharesRangeWith: (cidrUse[r.cidr] ?? []).filter((x) => x !== r.name),
     }
   }

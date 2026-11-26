@@ -124,7 +124,7 @@ export function SettingsView() {
       ? { k: "Last renewal", d: "Renewal is failing. Realms and nodes in this tree are unaffected.", st: { tone: "bad", word: "Failing" }, note: credential.error ?? undefined, src: "guardian.last_renewal_at" }
       : deployment.lastRenewalAt
         ? { k: "Last renewal", d: "Renewal is automatic.", st: { tone: "ok", word: "OK" }, note: ftime(deployment.lastRenewalAt), src: "guardian.last_renewal_at" }
-        : { k: "Last renewal", d: "Renewal is automatic, in the credential’s last 14 days.", st: { tone: "muted", word: "Not yet due" }, src: "guardian.last_renewal_at" }
+        : { k: "Last renewal", d: `Renewal is automatic, in the credential’s last ${plural(deployment.renewalLeadDays, "day")}.`, st: { tone: "muted", word: "Not yet due" }, src: "guardian.last_renewal_at" }
 
   const delegation: Row[] = [
     g.adopted

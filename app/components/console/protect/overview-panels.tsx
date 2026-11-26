@@ -532,7 +532,7 @@ export function CredentialCard({ className }: { className?: string }) {
                   }
                 : g.deployment.lastRenewalAt
                   ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · OK`, tone: "ok" }
-                  : { k: "Last renewal", v: "Not yet due · renews in its last 14 days" },
+                  : { k: "Last renewal", v: `Not yet due · renews in its last ${plural(g.deployment.renewalLeadDays, "day")}` },
             { k: "Renews with", v: g.upstreamOffline ? "None · replaced manually with a new credential" : "Traveller · renewalUrl from the credential" },
             ...(g.deployment.severedAt ? [{ k: "Severed at", v: ftime(g.deployment.severedAt) }] : []),
           ]}

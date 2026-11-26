@@ -53,6 +53,8 @@ export const DEPLOYMENT: Deployment = {
   cut: false,
   metricsStore: "ok",
   nodeCredentialDays: 90,
+  delegationDays: 180,
+  renewalLeadDays: 14,
   pathLen: 1,
   parent: PARENT_REALM_ID,
   credentialNotAfter: CREDENTIAL_NOT_AFTER[UPSTREAM_FAILING ? "failing" : "online"],

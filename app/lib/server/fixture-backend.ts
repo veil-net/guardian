@@ -348,6 +348,9 @@ function createFixtureBackend(): FixtureBackend {
     if (method === "GET" && a === "guardian" && !id) {
       return {
         adopted: DEPLOYMENT.credential === "adopted",
+        nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
+        delegationDays: DEPLOYMENT.delegationDays,
+        renewalLeadDays: DEPLOYMENT.renewalLeadDays,
         guardianId: DEPLOYMENT.guardianId,
         guardianName: DEPLOYMENT.name,
         tier: DEPLOYMENT.tier,
@@ -452,7 +455,7 @@ function createFixtureBackend(): FixtureBackend {
           description: input.description || "No description.",
           realmId: `realm1${h32(newId, 38)}`,
           rootPublicKey: "",
-          notAfter: new Date(at + 90 * DAY).toISOString(),
+          notAfter: new Date(at + DEPLOYMENT.delegationDays * DAY).toISOString(),
           pathLen: 0,
           cidr: input.cidr,
           status: "active",
