@@ -44,18 +44,22 @@ RUN mkdir -p /var/log/postgresql \
 
 USER postgres
 
-# Two halves. pg_isready on the socket, where pg_hba lets the postgres user in
-# by peer, so the server is accepting connections; and a TCP connect to 5432
-# that sends nothing, so it is the real server: on a first boot the image's
-# init runs a temporary one that listens on the socket alone, and a probe that
-# took that for ready would let Keycloak and the API start against a port
-# still refusing them. pg_isready over TCP would ask pg_hba, which refuses it
-# twice (with TLS and without) into the audit log at every probe; a connection
-# that sends no startup packet the server drops without a word.
+# Read, never connected to: every connection is a line in the audit log
+# (log_connections), pg_isready on the socket a whole superuser session of
+# four, and even a TCP connect that sends nothing logs its receipt. Two halves.
+# The postmaster's status, line 8 of postmaster.pid, is `ready` once it accepts
+# connections; and something listens on TCP 5432 (1538 in /proc/net/tcp's hex),
+# so it is the real server: on a first boot the image's init runs a temporary
+# one, ready on the socket alone, and a probe that took that for ready would
+# let Keycloak and the API start against a port still refusing them. The
+# listener also outruns a postmaster.pid left `ready` by an unclean stop: the
+# server writes its own before it listens.
 # Probed every second until it first passes (--start-interval, Docker 25 and
 # later; older engines ignore it), then at the interval: whatever waits on this
 # being healthy starts as soon as it is, not up to an interval later.
 HEALTHCHECK --interval=10s --start-interval=1s --timeout=5s --start-period=30s --retries=5 \
-  CMD pg_isready -q -U "${POSTGRES_USER:-postgres}" -d postgres && bash -c ': </dev/tcp/127.0.0.1/5432' || exit 1
+  CMD sed -n 8p "$PGDATA/postmaster.pid" | grep -q '^ready' \
+   && grep -qsE '^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A ' /proc/net/tcp /proc/net/tcp6 \
+   || exit 1
 
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
