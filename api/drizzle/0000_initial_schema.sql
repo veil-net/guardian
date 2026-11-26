@@ -290,7 +290,6 @@ CREATE TABLE "guardian" (
 	"renewal_token" jsonb,
 	"bootstrap" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"telemetry_secret" jsonb NOT NULL,
-	"release" jsonb NOT NULL,
 	"issued_at" timestamp with time zone NOT NULL,
 	"ingested_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_renewal_at" timestamp with time zone,

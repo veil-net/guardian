@@ -11,7 +11,9 @@
  * issues one — `guardianId`, `guardianName`, `tier`, `realmId` and the renewal
  * pair — is optional here, because a credential handed over directly for an
  * offline deployment is anchor's manifest alone. The renewal pair is both or
- * neither.
+ * neither. `release`, the issuer's anchor release, is not read: guardian runs
+ * the conflux release of its own channel, proven at boot to be pinned to
+ * `genesis` (`ConfluxPin`).
  *
  * **One artifact, three things in it**: a realm root, the delegation proving
  * that root was blessed, and where to come back to renew it. Nothing else — no
@@ -54,30 +56,6 @@ export const CREDENTIAL_FORMAT_VERSION = 1;
  * they change together.
  */
 export const CREDENTIAL_KIND = 'realm';
-
-/**
- * The release shelf: where to fetch the binaries, and how to know they are right.
- *
- * Traveller's block describes anchor's release, which traveller stages and
- * serves, and also names its `channel`, `tag` and `commit`, and each binary's
- * `program`, `os` and `arch`. Guardian keeps none of them: it runs the conflux
- * release its own channel names, and stores this block only for the operator to
- * read (the guardian row's `release`). `release()` keeps the fields below, each
- * as the type it is read as, and drops the rest, a binary with a field of
- * another type among them, so a field traveller adds later breaks nothing.
- */
-export interface CredentialRelease {
-  manifestUrl: string;
-  /**
-   * The genesis realm id compiled into every `anchord` we are shipped.
-   *
-   * A stack finding it different from the realm its own delegation descends from
-   * has been handed binaries for another tree. A public identifier, so carrying
-   * it here leaks nothing.
-   */
-  pin: string | null;
-  binaries: { name: string; bytes: number; sha256: string }[];
-}
 
 /** Where this stack renews its delegation, unattended. Absent offline. */
 export interface CredentialRenewal {
@@ -145,8 +123,6 @@ export interface GuardianCredential {
 
   /** Null for a credential issued for a deployment with no egress. */
   renewal: CredentialRenewal | null;
-
-  release: CredentialRelease;
 
   issuedAt: string;
 }
@@ -250,7 +226,6 @@ export function parseGuardianCredential(
       ? doc.bootstrap.filter((v): v is string => typeof v === 'string')
       : [],
     renewal: null,
-    release: release(doc.release),
     issuedAt: required('issuedAt'),
   };
 
@@ -325,34 +300,4 @@ function decode(raw: string, source: string): string {
   }
 
   return Buffer.from(compact, 'base64').toString('utf8');
-}
-
-function release(value: unknown): CredentialRelease {
-  const doc = (
-    typeof value === 'object' && value !== null ? value : {}
-  ) as Record<string, unknown>;
-  const binaries: CredentialRelease['binaries'] = [];
-  for (const entry of Array.isArray(doc.binaries) ? doc.binaries : []) {
-    const binary = (entry ?? {}) as Record<string, unknown>;
-    if (
-      typeof binary.name === 'string' &&
-      typeof binary.bytes === 'number' &&
-      Number.isSafeInteger(binary.bytes) &&
-      binary.bytes >= 0 &&
-      typeof binary.sha256 === 'string' &&
-      /^[0-9a-f]{64}$/.test(binary.sha256)
-    ) {
-      binaries.push({
-        name: binary.name,
-        bytes: binary.bytes,
-        sha256: binary.sha256,
-      });
-    }
-  }
-
-  return {
-    manifestUrl: typeof doc.manifestUrl === 'string' ? doc.manifestUrl : '',
-    pin: typeof doc.pin === 'string' ? doc.pin : null,
-    binaries,
-  };
 }

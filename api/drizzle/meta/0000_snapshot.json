@@ -1,5 +1,5 @@
 {
-  "id": "d632ee4e-fa3e-4845-8258-6ba5d761ede1",
+  "id": "7fa10134-b601-4ffa-b2f4-1fec9dccb6ad",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2101,12 +2101,6 @@
         },
         "telemetry_secret": {
           "name": "telemetry_secret",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "release": {
-          "name": "release",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true

@@ -147,7 +147,7 @@ the root seed into Postgres, and never returns it.
 | `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
 | `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
 | `issuedAt` | when it was issued. A later one for the same realm is a fresh credential, and adopted |
-| `release` | the issuer's record of the anchor release its tree runs: where, which genesis its binaries are pinned to, and their digests. Kept, and never fetched: this guardian's `anchord` comes out of conflux's release for its branch, proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
+| `release` | the issuer's record of the anchor release its tree runs. Not read: this guardian's `anchord` comes out of conflux's release for its branch, proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
 
 **Online, offline, expired.** With a renewal pair, guardian renews its delegation in
 the background as it nears `notAfter`; a failure is recorded and stops nothing. A
@@ -172,8 +172,8 @@ at its own renewal.
 
 **A fresh credential for the same realm** — renewed, or re-issued for an offline
 deployment — replaces the file and is adopted at the API's next start
-(`docker compose restart api`): its chain, renewal pair, bootstrap and release
-replace the old ones, and every sub-realm delegation is re-signed from the fresh
+(`docker compose restart api`): its chain, renewal pair and bootstrap replace
+the old ones, and every sub-realm delegation is re-signed from the fresh
 chain. The root seed, the telemetry secret, every sub-realm and every node stay as
 they are, so nothing is re-commissioned. One is adopted only when it was issued
 later than the one held, and a credential for **another realm** is refused, leaving

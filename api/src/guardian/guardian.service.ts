@@ -252,9 +252,9 @@ export class GuardianService implements OnApplicationBootstrap {
    * adopted at setup: adopting it again would put an older chain back. A
    * re-issued credential carries a later `issuedAt`, and is adopted whole even
    * when an online renewal has since given a later chain, because mounting it is
-   * an operator's decision — going offline, for one: chain, renewal pair,
-   * bootstrap and release, while the root seed, the
-   * telemetry secret, every sub-realm and every node stay as they are. One for
+   * an operator's decision — going offline, for one: chain, renewal pair and
+   * bootstrap, while the root seed, the telemetry secret, every sub-realm and
+   * every node stay as they are. One for
    * another realm is refused, and the realm already held goes on running.
    */
   async readopt(credential: GuardianCredential): Promise<boolean> {
@@ -308,7 +308,6 @@ export class GuardianService implements OnApplicationBootstrap {
         ? this.sealer.seal(Buffer.from(credential.renewal.token, 'utf8'))
         : null,
       bootstrap: credential.bootstrap,
-      release: credential.release,
       issuedAt: new Date(credential.issuedAt),
     };
   }

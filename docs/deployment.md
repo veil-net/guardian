@@ -651,9 +651,8 @@ release, checked when the image was built; setup reads the channel off the loade
 image. Set `GUARDIAN_CONFLUX_UPDATES=off` on the target, so the API never asks
 GitHub for a newer one. A build host that cannot reach GitHub either builds
 with a conflux release directory carried in by hand (`./setup.sh --conflux DIR`),
-then saves the images as above. Nothing is fetched on the target host, which is
-why the credential's `release` block (a manifest URL and a digest per binary) is
-carried for an operator to read rather than acted on.
+then saves the images as above. Nothing is fetched on the target host; the
+credential's `release` block, the issuer's anchor release, is not read.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh --skip-build`, which builds and pulls nothing, refuses with the
@@ -840,7 +839,9 @@ recreates the roles and databases the first start already made, so psql's
 > issued (relying parties then trust new roots), the audit area's records and its
 > signing keys, and the telemetry secret — so every node
 > in the fleet is commissioned again, and the inventory starts empty and fills as
-> their observers report.
+> their observers report. The guardian row's `release` column, the credential's
+> anchor release block that nothing read, is no longer kept: a database built with
+> it starts over.
 
 > ### A database's audit settings are set when it is created
 >

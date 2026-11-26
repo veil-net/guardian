@@ -159,13 +159,6 @@ export const guardian = pgTable(
      */
     telemetrySecret: jsonb('telemetry_secret').$type<Sealed>().notNull(),
 
-    /**
-     * Where to fetch the binaries this tree runs, and the digests to check them
-     * against. Carried for the operator to read; nothing here acts on it, because
-     * an air-gapped deployment bakes the binaries into the image instead.
-     */
-    release: jsonb('release').$type<unknown>().notNull(),
-
     issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
     ingestedAt: timestamp('ingested_at', { withTimezone: true })
       .notNull()
