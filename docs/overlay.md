@@ -398,7 +398,8 @@ POST /realms/<guardian realm>/nodes
 POST /realms  { "name": "office", "cidr": "10.20.0.0/24" }
 
 # 5. Commission nodes into it. `taints` puts them in one compartment --
-#    without it every node mints its own and none can reach the others.
+#    without it every node is in the realm's default one, with every other
+#    node commissioned without taints there.
 POST /realms/<office>/nodes
      { "name": "gateway-1", "taints": ["office"] }
 
