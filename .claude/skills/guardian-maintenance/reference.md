@@ -154,9 +154,9 @@ ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-m
   named `guardian-e2e-*`. Clear leftovers by hand with
   `docker rm -f $(docker ps -aqf name=guardian-e2e)`,
   `docker network rm $(docker network ls -qf name=guardian-e2e)`, the
-  `guardian-e2e-collector-credentials` volume, and `/tmp/guardian-e2e-*` (each
-  run's work directory: the API's build context, a conflux in it); a run sweeps
-  all of them first.
+  `guardian-e2e-collector-credentials` volume, and `"${TMPDIR:-/tmp}"/guardian-e2e-*`
+  (each run's work directory: the API's build context, a conflux in it); a run
+  sweeps all of them first, the work directories only where they are its user's.
 - `conflux.e2e-spec.ts`'s nodes need a kernel with IPv6: anchor's overlay
   addresses are IPv6, so without it (no `/proc/sys/net/ipv6`)
   `conflux.service` exits with "this host will not give this process a TUN

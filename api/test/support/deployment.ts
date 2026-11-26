@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -212,10 +213,17 @@ async function sweep(): Promise<void> {
 
   // And every run's work directory in the temp directory: the API image's
   // build context, a conflux among it, some 63 MB a run, which a run kept by
-  // E2E_KEEP or killed half way through leaves there.
+  // E2E_KEEP or killed half way through leaves there. Only this user's: on a
+  // shared host another's is theirs, and one this user cannot remove fails
+  // nothing but itself.
   for (const name of readdirSync(tmpdir())) {
-    if (name.startsWith(`${PREFIX}-`)) {
-      rmSync(join(tmpdir(), name), { recursive: true, force: true });
+    if (!name.startsWith(`${PREFIX}-`)) continue;
+    const path = join(tmpdir(), name);
+    try {
+      if (lstatSync(path).uid !== process.getuid?.()) continue;
+      rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      console.warn(`Left ${path}: ${(error as Error).message}`);
     }
   }
 }
