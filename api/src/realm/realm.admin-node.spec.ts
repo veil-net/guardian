@@ -10,10 +10,11 @@ import {
   Capability,
   CredentialLink_Kind,
 } from '../anchor/gen/anchor/v1/credentials';
-import type { SealService } from '../crypto/seal.service';
+import { sealedAt } from '../crypto/seal';
 import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
+import { testSealer } from '../testing/sealer';
 import type { Database } from '../database/database.module';
-import type { RealmRow } from '../database/schema';
+import { adminNodes, realms, type RealmRow } from '../database/schema';
 import { RealmChainVerifier, type Grants } from './realm.chain';
 import { RealmService } from './realm.service';
 
@@ -38,6 +39,8 @@ const SUBNETS = 1n << 17n;
 const BLOCK = 1n << 18n;
 
 describe('RealmService admitting an admin node, against a real signer', () => {
+  /** Each realm's seed sealed for its row, and each admin node's opened from its own. */
+  const sealer = testSealer();
   let runtimeDir: string;
   let daemon: AnchorDaemon;
   let signer: AnchorClient;
@@ -87,24 +90,20 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       id: 'realm-1',
       name: 'office',
       parentRealmId: 'root',
+      realmId: sub.realmId,
       notAfter: new Date(Date.now() + 86_400_000),
       chain: Buffer.from(chain).toString('base64'),
-      rootSeed: { sealed: sub.seed.toString('base64') },
+      rootSeed: sealer.seal(sub.seed, sealedAt(realms.rootSeed, sub.realmId)),
     } as unknown as RealmRow;
 
     return { realm };
   };
 
   /**
-   * A sealer that only wraps, and an insert that returns what it was given.
-   * `resignable` is whether the guardian can still re-sign the sub-realm.
+   * An insert that returns what it was given. `resignable` is whether the
+   * guardian can still re-sign the sub-realm.
    */
   const service = (resignable = true) => {
-    const sealer = {
-      seal: (value: Buffer) => ({ sealed: value.toString('base64') }),
-      open: (sealed: { sealed: string }) =>
-        Buffer.from(sealed.sealed, 'base64'),
-    } as unknown as SealService;
     const inserted: Record<string, unknown>[] = [];
     const tx = {
       insert: () => ({
@@ -115,7 +114,7 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       }),
     } as unknown as Pick<Database, 'insert'>;
 
-    const realms = new RealmService(
+    const service = new RealmService(
       {} as Database,
       signer,
       new RealmChainVerifier(signer),
@@ -123,9 +122,9 @@ describe('RealmService admitting an admin node, against a real signer', () => {
       new ConfigService({}),
     );
     // Read from the guardian realm's row, which this suite has no database for.
-    jest.spyOn(realms, 'resignable').mockResolvedValue(resignable);
+    jest.spyOn(service, 'resignable').mockResolvedValue(resignable);
 
-    return { realms, tx, inserted };
+    return { realms: service, tx, inserted };
   };
 
   const grantsWith = (telemetry: boolean): Grants => ({
@@ -148,6 +147,13 @@ describe('RealmService admitting an admin node, against a real signer', () => {
     expect(inserted).toHaveLength(1);
     expect(row.realmId).toBe('realm-1');
     expect(row.taint).toMatch(/^guardian-admin-[0-9a-f]{32}$/);
+    // Its seed sealed for its own row, where the admin node service opens it.
+    expect(
+      sealer.open(
+        row.identitySeed,
+        sealedAt(adminNodes.identitySeed, row.anchorId),
+      ),
+    ).toHaveLength(64);
     expect(row.notAfter.getTime()).toBeGreaterThan(Date.now());
 
     const read = await signer.inspectCredential(

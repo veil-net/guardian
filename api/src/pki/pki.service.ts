@@ -280,7 +280,7 @@ export class PkiService
           crlDays: dto.crlDays,
           passphrase: this.sealer.seal(
             Buffer.from(passphrase, 'utf8'),
-            sealedAt('cert_authorities', 'passphrase', slug),
+            sealedAt(certAuthorities.passphrase, slug),
           ),
           ...made.files,
           tiers: made.tiers,
@@ -974,10 +974,7 @@ export class PkiService
         if (!row)
           throw new NotFoundException('Certificate authority not found.');
         const passphrase = this.sealer
-          .open(
-            row.passphrase,
-            sealedAt('cert_authorities', 'passphrase', row.slug),
-          )
+          .open(row.passphrase, sealedAt(certAuthorities.passphrase, row.slug))
           .toString('utf8');
         return inWorkspace(async (ws) => {
           await layOut(ws, filesOf(row), issued);

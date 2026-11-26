@@ -116,7 +116,7 @@ export class SigningService implements OnApplicationBootstrap {
           }) as string,
           privateKey: this.seal.seal(
             privateKey.export({ type: 'pkcs8', format: 'der' }),
-            sealedAt('signing_keys', 'private_key', id),
+            sealedAt(signingKeys.privateKey, id),
           ),
         })
         .onConflictDoNothing();
@@ -152,7 +152,7 @@ export class SigningService implements OnApplicationBootstrap {
       const privateKey = createPrivateKey({
         key: this.seal.open(
           key.privateKey,
-          sealedAt('signing_keys', 'private_key', key.id),
+          sealedAt(signingKeys.privateKey, key.id),
         ),
         format: 'der',
         type: 'pkcs8',

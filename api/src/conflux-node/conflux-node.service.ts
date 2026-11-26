@@ -58,10 +58,6 @@ import {
   renewalUrl,
 } from './conflux-node.manifest';
 
-/** Where a node's sealed values belong: its row, named by its AnchorID. */
-const at = (column: string, anchorId: string) =>
-  sealedAt('nodes', column, anchorId);
-
 /** Who a node is, as `ConfluxNodeService.roster` reads it. */
 export type NodeRosterRow = Pick<
   NodeRow,
@@ -380,7 +376,7 @@ export class ConfluxNodeService {
             anchorId: identity.id,
             identitySeed: this.sealer.seal(
               Buffer.from(identity.identity),
-              at('identity_seed', identity.id),
+              sealedAt(nodes.identitySeed, identity.id),
             ),
             role,
             publicAddr: options.publicAddr ?? null,
@@ -389,11 +385,11 @@ export class ConfluxNodeService {
             notAfter: new Date(credential.notAfter),
             renewalSecret: this.sealer.seal(
               Buffer.from(renewalSecret, 'utf8'),
-              at('renewal_secret', identity.id),
+              sealedAt(nodes.renewalSecret, identity.id),
             ),
             collectorSecret: this.sealer.seal(
               Buffer.from(collectorSecret, 'utf8'),
-              at('collector_secret', identity.id),
+              sealedAt(nodes.collectorSecret, identity.id),
             ),
             exports,
             flows: exports && options.flows !== false,
@@ -404,7 +400,7 @@ export class ConfluxNodeService {
             taints: options.taints?.length
               ? this.sealer.seal(
                   Buffer.from(JSON.stringify(options.taints)),
-                  at('taints', identity.id),
+                  sealedAt(nodes.taints, identity.id),
                 )
               : null,
             issuedBy: options.issuedBy.subject,
@@ -473,11 +469,14 @@ export class ConfluxNodeService {
         genesis: guardianRow.genesis,
         identitySeed: this.sealer.open(
           node.identitySeed,
-          at('identity_seed', node.anchorId),
+          sealedAt(nodes.identitySeed, node.anchorId),
         ),
         taints,
         renewalSecret: `${node.id}.${this.sealer
-          .open(node.renewalSecret, at('renewal_secret', node.anchorId))
+          .open(
+            node.renewalSecret,
+            sealedAt(nodes.renewalSecret, node.anchorId),
+          )
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
@@ -489,7 +488,7 @@ export class ConfluxNodeService {
                 this.sealer
                   .open(
                     node.collectorSecret,
-                    at('collector_secret', node.anchorId),
+                    sealedAt(nodes.collectorSecret, node.anchorId),
                   )
                   .toString('utf8'),
               ),
@@ -637,7 +636,7 @@ export class ConfluxNodeService {
     if (
       !secretMatches(
         this.sealer
-          .open(row.renewalSecret, at('renewal_secret', row.anchorId))
+          .open(row.renewalSecret, sealedAt(nodes.renewalSecret, row.anchorId))
           .toString('utf8'),
         secret,
       )
@@ -1081,7 +1080,7 @@ export class ConfluxNodeService {
     const moved = node.taintGrant
       ? (JSON.parse(
           this.sealer
-            .open(node.taintGrant, at('taint_grant', node.anchorId))
+            .open(node.taintGrant, sealedAt(nodes.taintGrant, node.anchorId))
             .toString('utf8'),
         ) as {
           gen: string;
@@ -1140,7 +1139,7 @@ export class ConfluxNodeService {
             Buffer.from(
               JSON.stringify({ gen: move.gen.toString(), taints: move.taints }),
             ),
-            at('taint_grant', held.anchorId),
+            sealedAt(nodes.taintGrant, held.anchorId),
           ),
           taintsMovedAt: new Date(),
           taintsMovedBy: move.by,
@@ -1158,7 +1157,7 @@ export class ConfluxNodeService {
     try {
       const { gen } = JSON.parse(
         this.sealer
-          .open(node.taintGrant, at('taint_grant', node.anchorId))
+          .open(node.taintGrant, sealedAt(nodes.taintGrant, node.anchorId))
           .toString('utf8'),
       ) as { gen: string };
       return BigInt(gen);
@@ -1196,7 +1195,7 @@ export class ConfluxNodeService {
     try {
       return JSON.parse(
         this.sealer
-          .open(node.taints, at('taints', node.anchorId))
+          .open(node.taints, sealedAt(nodes.taints, node.anchorId))
           .toString('utf8'),
       ) as string[];
     } catch (error) {
@@ -1428,7 +1427,10 @@ export class ConfluxNodeService {
       collectorToken(
         row.id,
         this.sealer
-          .open(row.collectorSecret, at('collector_secret', row.anchorId))
+          .open(
+            row.collectorSecret,
+            sealedAt(nodes.collectorSecret, row.anchorId),
+          )
           .toString('utf8'),
       ),
     );

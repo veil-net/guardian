@@ -39,10 +39,6 @@ import {
   type VerifiedChain,
 } from './realm.chain';
 
-/** Where a realm's root seed belongs: its row, named by its realm ID. */
-export const rootSeedAt = (realmId: string) =>
-  sealedAt('realms', 'root_seed', realmId);
-
 /** What a credential's own chain was verified to say: its realm, and the rest. */
 export type Verified = Omit<VerifiedChain, 'realmPath'> & { realmId: string };
 
@@ -168,7 +164,10 @@ export class RealmService {
 
   /** The root seed, unsealed. The only exit, and it never reaches a response. */
   rootSeed(realm: Pick<RealmRow, 'rootSeed' | 'realmId'>): Buffer {
-    return this.sealer.open(realm.rootSeed, rootSeedAt(realm.realmId));
+    return this.sealer.open(
+      realm.rootSeed,
+      sealedAt(realms.rootSeed, realm.realmId),
+    );
   }
 
   // --- ingestion -----------------------------------------------------------
@@ -253,7 +252,7 @@ export class RealmService {
         rootPublicKey: credential.pub,
         rootSeed: this.sealer.seal(
           Buffer.from(credential.key, 'hex'),
-          rootSeedAt(verified.realmId),
+          sealedAt(realms.rootSeed, verified.realmId),
         ),
         chain: credential.chain,
         notAfter: verified.notAfter,
@@ -385,7 +384,10 @@ export class RealmService {
       notAfter,
       parentRealmId: parent.id,
       realmId: child.realmId,
-      rootSeed: this.sealer.seal(child.seed, rootSeedAt(child.realmId)),
+      rootSeed: this.sealer.seal(
+        child.seed,
+        sealedAt(realms.rootSeed, child.realmId),
+      ),
     };
 
     // Its admin node, signed before anything is written: no anchord call inside
@@ -492,7 +494,7 @@ export class RealmService {
       anchorId: identity.id,
       identitySeed: this.sealer.seal(
         Buffer.from(identity.identity),
-        sealedAt('admin_nodes', 'identity_seed', identity.id),
+        sealedAt(adminNodes.identitySeed, identity.id),
       ),
       taint,
       chain: credential.chain,

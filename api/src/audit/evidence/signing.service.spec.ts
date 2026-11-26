@@ -1,9 +1,9 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { createPublicKey } from 'node:crypto';
 
-import type { SealService } from '../../crypto/seal.service';
 import type { Database } from '../../database/database.module';
 import type { SigningKeyRow } from '../../database/schema';
+import { testSealer } from '../../testing/sealer';
 import {
   fingerprint,
   hasMlDsa,
@@ -67,10 +67,8 @@ function keyStore() {
   return { db: db as unknown as Database, rows };
 }
 
-const seal = {
-  seal: (b: Buffer) => ({ v: 1, iv: '', tag: '', ct: b.toString('base64') }),
-  open: (s: { ct: string }) => Buffer.from(s.ct, 'base64'),
-} as unknown as SealService;
+/** Each private half sealed for its key's row, and opened from there to sign. */
+const seal = testSealer();
 
 describe('SigningService', () => {
   it('makes one key per algorithm once, its id the SPKI fingerprint, its private half sealed', async () => {

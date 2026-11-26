@@ -1,4 +1,13 @@
 import { randomBytes } from 'node:crypto';
+
+import {
+  adminNodes,
+  certAuthorities,
+  guardian,
+  nodes,
+  realms,
+  signingKeys,
+} from '../database/schema';
 import { seal, sealedAt, toSealKey, unseal } from './seal';
 
 /**
@@ -9,7 +18,7 @@ import { seal, sealedAt, toSealKey, unseal } from './seal';
  */
 
 const key = toSealKey(randomBytes(32).toString('base64'), 1);
-const at = sealedAt('nodes', 'taint_grant', 'anchorabc');
+const at = sealedAt(nodes.taintGrant, 'anchorabc');
 
 describe('toSealKey', () => {
   it('refuses a key that is not 32 bytes', () => {
@@ -92,10 +101,43 @@ describe('seal / unseal', () => {
 
     expect(unseal(sealed, key, at)).toEqual(secret);
     expect(() =>
-      unseal(sealed, key, sealedAt('nodes', 'taint_grant', 'anchorxyz')),
+      unseal(sealed, key, sealedAt(nodes.taintGrant, 'anchorxyz')),
     ).toThrow();
     expect(() =>
-      unseal(sealed, key, sealedAt('nodes', 'taints', 'anchorabc')),
+      unseal(sealed, key, sealedAt(nodes.taints, 'anchorabc')),
     ).toThrow();
+  });
+});
+
+describe('sealedAt', () => {
+  // Every value a deployment holds was sealed for these words: a change to
+  // them leaves each one unopenable. They are the column's table and name in
+  // SQL, so a property renamed in schema.ts changes none.
+  it('names each sealed column by its table and its name in SQL, then the row', () => {
+    expect([
+      sealedAt(guardian.renewalToken, 'guardian'),
+      sealedAt(guardian.telemetrySecret, 'guardian'),
+      sealedAt(realms.rootSeed, 'realmabc'),
+      sealedAt(nodes.identitySeed, 'anchorabc'),
+      sealedAt(nodes.renewalSecret, 'anchorabc'),
+      sealedAt(nodes.collectorSecret, 'anchorabc'),
+      sealedAt(nodes.taints, 'anchorabc'),
+      sealedAt(nodes.taintGrant, 'anchorabc'),
+      sealedAt(adminNodes.identitySeed, 'anchorabc'),
+      sealedAt(certAuthorities.passphrase, 'issuing'),
+      sealedAt(signingKeys.privateKey, 'ab12'),
+    ]).toEqual([
+      'guardian.renewal_token/guardian',
+      'guardian.telemetry_secret/guardian',
+      'realms.root_seed/realmabc',
+      'nodes.identity_seed/anchorabc',
+      'nodes.renewal_secret/anchorabc',
+      'nodes.collector_secret/anchorabc',
+      'nodes.taints/anchorabc',
+      'nodes.taint_grant/anchorabc',
+      'admin_nodes.identity_seed/anchorabc',
+      'cert_authorities.passphrase/issuing',
+      'signing_keys.private_key/ab12',
+    ]);
   });
 });

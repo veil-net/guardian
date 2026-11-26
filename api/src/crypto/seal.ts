@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { getTableName, type Column } from 'drizzle-orm';
 
 /**
  * AES-256-GCM sealing, for the secrets this deployment holds at rest (the list
@@ -63,12 +64,15 @@ export function toSealKey(base64: string, version: number): SealKey {
 }
 
 /**
- * Where a sealed value belongs: its table and column, and the key that names
- * its row for good (a realm's ID, a node's AnchorID, ...), never one a row can
- * change. Sealed as GCM's associated data, so the value opens only there.
+ * Where a sealed value belongs: its column, the schema's own, which names its
+ * table and itself in SQL (`<table>.<column>`), and the key that names its row
+ * for good (a realm's ID, a node's AnchorID, ...), never one a row can change.
+ * Sealed as GCM's associated data, so the value opens only there. The one
+ * place helper: every seal and every open names its column here, the schema's
+ * own, so the two cannot spell its place apart.
  */
-export function sealedAt(table: string, column: string, row: string): string {
-  return `${table}.${column}/${row}`;
+export function sealedAt(column: Column, row: string): string {
+  return `${getTableName(column.table)}.${column.name}/${row}`;
 }
 
 export function seal(

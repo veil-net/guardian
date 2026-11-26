@@ -2,9 +2,10 @@ import { ConflictException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
-import type { SealService } from '../crypto/seal.service';
+import { sealedAt } from '../crypto/seal';
 import type { Database } from '../database/database.module';
-import type { RealmRow } from '../database/schema';
+import { realms, type RealmRow } from '../database/schema';
+import { testSealer } from '../testing/sealer';
 import type { RealmChainVerifier } from './realm.chain';
 import { RealmService } from './realm.service';
 
@@ -15,11 +16,18 @@ import { RealmService } from './realm.service';
  * could not see the new row, and nothing would ever re-sign it.
  */
 describe('RealmService.mint, against a renewal adopted while it signs', () => {
+  /** The root's seed opened from its row, and the sub-realm's sealed for its own. */
+  const sealer = testSealer();
   const root = {
     id: 'root',
     parentRealmId: null,
     depth: 0,
     pathLen: 1,
+    realmId: 'realm-root',
+    rootSeed: sealer.seal(
+      Buffer.alloc(32),
+      sealedAt(realms.rootSeed, 'realm-root'),
+    ),
     chain: Buffer.from('chain-before').toString('base64'),
     notAfter: new Date('2027-01-01T00:00:00.000Z'),
   } as unknown as RealmRow;
@@ -69,11 +77,6 @@ describe('RealmService.mint, against a renewal adopted while it signs', () => {
     const config = {
       getOrThrow: () => 180,
     } as unknown as ConfigService;
-    const sealer = {
-      seal: () => ({ v: 1, iv: '', tag: '', ct: '' }),
-      open: () => Buffer.alloc(32),
-    } as unknown as SealService;
-
     const service = new RealmService(db, anchor, verifier, sealer, config);
     // What mint does around the race, stood in: the tree's root, a free range,
     // the guardian row, the root's grants, and the admin node beside the realm.
@@ -107,6 +110,11 @@ describe('RealmService.mint, against a renewal adopted while it signs', () => {
 
     await expect(mint()).resolves.toMatchObject({ id: 'new' });
     expect(inserted).toHaveLength(1);
+    // Its seed sealed for its own row, where every later signing opens it.
+    const [{ rootSeed }] = inserted as RealmRow[];
+    expect(
+      sealer.open(rootSeed, sealedAt(realms.rootSeed, 'realm-new')),
+    ).toEqual(Buffer.alloc(32));
     // Held for share, so a renewal still to be adopted waits, then sees it.
     expect(locks).toEqual(['share']);
   });

@@ -550,7 +550,7 @@ export class AdminNodeService
           identity: inline(
             this.sealer.open(
               running.row.identitySeed,
-              sealedAt('admin_nodes', 'identity_seed', running.row.anchorId),
+              sealedAt(adminNodes.identitySeed, running.row.anchorId),
             ),
           ),
           realmRoot: inline(Buffer.from(guardianRow.genesis, 'hex')),

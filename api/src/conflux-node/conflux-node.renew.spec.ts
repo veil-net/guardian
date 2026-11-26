@@ -8,11 +8,13 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import type { AnchorClient } from '../anchor/anchor.client';
+import { sealedAt } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
-import type { RealmRow } from '../database/schema';
+import { nodes, type RealmRow } from '../database/schema';
 import type { RealmChainVerifier } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
+import { testSealer } from '../testing/sealer';
 import { RenewNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -47,13 +49,18 @@ describe('RenewNodeDto', () => {
  * handed over.
  */
 describe('ConfluxNodeService.renew, against a revoke', () => {
+  /** The node's secret sealed for its row, where a renewal opens it. */
+  const sealer = testSealer();
   const NODE = {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
     realmId: 'realm',
     name: 'gateway-1',
     anchorId: 'anchornode',
     status: 'active',
-    renewalSecret: Buffer.from('secret'),
+    renewalSecret: sealer.seal(
+      Buffer.from('secret'),
+      sealedAt(nodes.renewalSecret, 'anchornode'),
+    ),
     taints: null,
     notAfter: new Date(Date.now() + 86_400_000),
   };
@@ -117,7 +124,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
       db as unknown as Database,
       anchor as unknown as AnchorClient,
       realms,
-      { open: (b: Buffer) => b } as unknown as SealService,
+      sealer,
       { getOrThrow: () => 90 } as unknown as ConfigService,
     );
     jest.spyOn(service, 'bootstrap').mockResolvedValue([]);
@@ -179,10 +186,17 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     expect(recorded).toEqual([]);
   });
 
-  // Compartments that will not unseal (a rotated key, a damaged row) have no
-  // safe stand-in: empty is the realm's default compartment, a wider set than
-  // the one the node was commissioned into.
-  const unreadable = { ...NODE, taints: Buffer.from('not the sealed set') };
+  // Compartments that will not unseal (a rotated key, a damaged row, another
+  // node's copied onto this one) have no safe stand-in: empty is the realm's
+  // default compartment, a wider set than the one the node was commissioned
+  // into.
+  const unreadable = {
+    ...NODE,
+    taints: sealer.seal(
+      Buffer.from(JSON.stringify(['finance'])),
+      sealedAt(nodes.taints, 'anchorother'),
+    ),
+  };
 
   it('signs nothing, and records why, for a node whose compartments will not unseal', async () => {
     const { renew, anchor, recorded, where } = setup(

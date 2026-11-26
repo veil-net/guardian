@@ -7,9 +7,12 @@ import {
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
+import { sealedAt } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
+import { guardian } from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
+import { testSealer } from '../testing/sealer';
 import { GuardianService } from './guardian.service';
 
 /**
@@ -87,11 +90,19 @@ describe('GuardianService.renewDelegation', () => {
     tier = 'tier2',
   ) => {
     const updates: Record<string, unknown>[] = [];
+    // Sealed where ingestion seals it, so the bearer sent is the one opened
+    // from there.
+    const sealer = testSealer();
     const row = {
       id: 'row',
       tier,
       renewalUrl: renewal?.url ?? null,
-      renewalToken: renewal ? renewal.token : null,
+      renewalToken: renewal
+        ? sealer.seal(
+            Buffer.from(renewal.token, 'utf8'),
+            sealedAt(guardian.renewalToken, 'guardian'),
+          )
+        : null,
     };
     const db = {
       select: () => ({ from: () => ({ limit: () => Promise.resolve([row]) }) }),
@@ -105,9 +116,6 @@ describe('GuardianService.renewDelegation', () => {
       }),
     } as unknown as Database;
     const realms = { adoptRenewedChain: jest.fn(adopt) };
-    const sealer = {
-      open: (value: string) => Buffer.from(value, 'utf8'),
-    } as unknown as SealService;
 
     return {
       guardian: new GuardianService(
