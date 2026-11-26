@@ -296,10 +296,11 @@ exporters:
   # into the API and nowhere else, read at start by the `file` provider.
   #
   # Uncompressed: a hop between two containers on one host, where gzip would
-  # cost CPU at both ends to save nothing that matters. Retried on failure --
-  # the API restarting, Postgres busy -- from a queue bounded at 64 batches, so
-  # an API that is down for long costs records rather than the collector's
-  # memory, which the node metrics share.
+  # cost CPU at both ends to save nothing that matters. Sent again when the API
+  # cannot be reached, or answers 503 because Postgres could not take the batch
+  # (OTLP/HTTP retries a 429, 502, 503 or 504 and drops anything else), from a
+  # queue bounded at 64 batches, so an API that is down for long costs records
+  # rather than the collector's memory, which the node metrics share.
   otlp_http/inventory:
     endpoint: http://api:3001/otlp
     encoding: json

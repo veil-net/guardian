@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   HttpCode,
@@ -98,6 +99,20 @@ describe('OtlpController', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({});
     expect(ingest).toHaveBeenCalledWith(BATCH);
+  });
+
+  it('is 503 when the batch could not be written, which the collector sends again', async () => {
+    // OTLP/HTTP's exporter retries a 429, 502, 503 or 504, and drops a batch
+    // answered anything else.
+    ingest.mockRejectedValueOnce(new Error('connection terminated'));
+
+    expect((await post().send(BATCH)).status).toBe(503);
+  });
+
+  it('is 400 for a body that is not an OTLP batch, which it would not take again', async () => {
+    ingest.mockRejectedValueOnce(new BadRequestException('not OTLP'));
+
+    expect((await post().send(BATCH)).status).toBe(400);
   });
 
   it('is never throttled, and needs no session', async () => {

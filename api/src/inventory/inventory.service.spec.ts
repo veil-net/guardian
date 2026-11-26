@@ -129,8 +129,8 @@ describe('InventoryService', () => {
     });
 
     it('loses only the row the database refuses, not the rest of the batch', async () => {
-      // The collector does not send a batch the API failed again, so one bad
-      // row would otherwise cost every other node's records in it.
+      // A batch the API failed is sent again and fails again, so one bad row
+      // would otherwise cost every other node's records in it.
       refuses = (text, values) =>
         text.startsWith('insert into "inventory_flows"') &&
         values.includes('refused.example');
@@ -187,6 +187,23 @@ describe('InventoryService', () => {
       // `flows` is the first column after the shape in each row's values.
       const flows = (s: { values: unknown[] }) => s.values[13];
       expect(inserts().map(flows)).toEqual([1, 0]);
+    });
+
+    it('counts a flow whose batch failed to write when the collector sends it again', async () => {
+      const inventory = service();
+      const batch = exportLogs({ id: A }, [
+        observedFlow({ [`${P}end_reason`]: 'active' }),
+      ]);
+      refuses = (text) => text.startsWith('insert into "inventory_flows"');
+      await expect(inventory.ingest(batch)).rejects.toThrow();
+
+      refuses = () => false;
+      await inventory.ingest(batch);
+      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+
+      const flows = (s: { values: unknown[] }) => s.values[13];
+      // The refused statement, then the one sent again, then the flow's end.
+      expect(inserts().map(flows)).toEqual([1, 1, 0]);
     });
 
     it('splits a batch only where Postgres’s parameter limit would', async () => {

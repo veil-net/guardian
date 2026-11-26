@@ -136,10 +136,18 @@ export class InventoryService
       );
     }
 
-    const rows = fold(kept, this.running, now);
+    const running = this.running.batch();
+    const rows = fold(kept, running, now);
     let refused = 0;
-    for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-      refused += await this.upsertEach(rows.slice(i, i + ROWS_PER_STATEMENT));
+    try {
+      for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
+        refused += await this.upsertEach(rows.slice(i, i + ROWS_PER_STATEMENT));
+      }
+    } catch (error) {
+      // Not written, so not counted: the collector sends the batch again on
+      // the 503 this becomes (`OtlpController`), and counts it then.
+      running.undo();
+      throw error;
     }
 
     return {
@@ -152,9 +160,10 @@ export class InventoryService
   /**
    * A statement for the rows, and if the database refuses it, each row on its
    * own: one row it will not take must not cost the batch every other node's
-   * records with it, since the collector does not send a batch the API failed
+   * records with it, since a batch the API failed is sent again and would fail
    * again. Answers how many rows were refused. When every one is, the fault is
-   * not in a row, and the first error is thrown as it came.
+   * not in a row, and the first error is thrown as it came: the batch is sent
+   * again.
    */
   private async upsertEach(rows: RowDelta[]): Promise<number> {
     try {

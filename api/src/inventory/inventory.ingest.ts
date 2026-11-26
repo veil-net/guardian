@@ -62,6 +62,9 @@ export function shapeKey(s: RowShape): string {
   ]);
 }
 
+/** A record, as `RunningFlows` reads it. */
+type FlowRecord = Pick<ObservedFlow, 'nodeId' | 'flowId' | 'endReason'>;
+
 /**
  * Which flows are under way, so a flow is counted once, from its first record,
  * however many intervals it is reported for — as anchor's own inventory counts
@@ -81,15 +84,36 @@ export class RunningFlows {
   static readonly STALE_MS = 60 * 60 * 1000;
 
   /** Whether this record begins a flow not already counted, and notes it. */
-  first(
-    flow: Pick<ObservedFlow, 'nodeId' | 'flowId' | 'endReason'>,
-    now: number,
-  ): boolean {
+  first(flow: FlowRecord, now: number): boolean {
     const key = `${flow.nodeId} ${flow.flowId}`;
     const running = this.seen.has(key);
     if (flow.endReason === 'active') this.seen.set(key, now);
     else this.seen.delete(key);
     return !running;
+  }
+
+  /**
+   * One batch's notes: `first` as above, keeping what each flow it touches was
+   * before, so a batch whose rows were not written is taken back (`undo`) and
+   * counted when the collector sends it again. Noted at once rather than when
+   * the write lands, so a batch in flight beside it -- the collector sends two
+   * at a time -- does not count the same flow again.
+   */
+  batch(): Pick<RunningFlows, 'first'> & { undo(): void } {
+    const before = new Map<string, number | undefined>();
+    return {
+      first: (flow, now) => {
+        const key = `${flow.nodeId} ${flow.flowId}`;
+        if (!before.has(key)) before.set(key, this.seen.get(key));
+        return this.first(flow, now);
+      },
+      undo: () => {
+        for (const [key, at] of before) {
+          if (at === undefined) this.seen.delete(key);
+          else this.seen.set(key, at);
+        }
+      },
+    };
   }
 
   /** Forgets flows that have said nothing since `STALE_MS` before `now`. */
@@ -122,7 +146,7 @@ export class RunningFlows {
  */
 export function fold(
   flows: ObservedFlow[],
-  running: RunningFlows,
+  running: Pick<RunningFlows, 'first'>,
   now: number,
 ): RowDelta[] {
   const rows = new Map<string, RowDelta>();

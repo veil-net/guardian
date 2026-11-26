@@ -348,8 +348,9 @@ risk.
 observed flows (`filter/inventory`: a circuit or a daemon line is dropped), drops the
 one list the inventory never reads — every cipher suite the client offered — and
 batches five seconds or 512 records into one request: OTLP over HTTP, as JSON,
-uncompressed, to `http://api:3001/otlp/v1/logs` on the compose network, retried with
-backoff from a queue bounded at 64 batches. It presents `Authorization: Bearer` and
+uncompressed, to `http://api:3001/otlp/v1/logs` on the compose network, sent again
+with backoff, from a queue bounded at 64 batches, when the API cannot be reached or
+answers 503. It presents `Authorization: Bearer` and
 `secrets/inventory_token`, which `setup.sh` draws and compose mounts into the collector
 and the API and nothing else; the API refuses to boot without it. The flows pipeline
 beside it is unchanged.
@@ -359,8 +360,10 @@ beside it is unchanged.
 backend-for-frontend forwards no `otlp` path. The API compares the bearer in constant
 time — 401 for anything else — reads the body with a parser of its own, at most 4 MiB,
 gzip accepted and bounded once inflated too, while every other route keeps the 100 KB
-it had, and answers `{}`. It is not throttled: its one caller batches, and a fleet's
-flows are its volume.
+it had, and answers `{}`. A batch it could not write -- Postgres down or restarting -- is a 503, which the collector sends
+again and which is counted then, as if never seen; a row the database alone refuses
+is dropped and the rest of the batch kept. It is not throttled: its one caller
+batches, and a fleet's flows are its volume.
 
 **What is kept**, in `inventory_flows`: a row per node and handshake shape — the
 node, the source, the host's part (client, server, forwarded), the server's name or
