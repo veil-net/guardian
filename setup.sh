@@ -866,6 +866,7 @@ banner_setting() {
   else return 1
   fi
 }
+# The profile, read as the settings are: for this and for the realm's render.
 declare -A PROFILE_CONF=()
 [ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ] || load_conf "$PROFILE_FILE" PROFILE_CONF
 BANNER_ENABLED="$(banner_setting GUARDIAN_LOGIN_BANNER_ENABLED || echo false)"
@@ -1661,18 +1662,21 @@ stage_volume "${VOLUME_PREFIX}_kctls" "${TLS}/keycloak" 1000 0
 # --------------------------------------------------------------------------
 step "Keycloak realm (${MODE}, profile ${PROFILE})"
 
-# The profile, then the settings over it -- as they were validated, not sourced:
-# compose's env format is not shell. Only the families the realm templates draw
-# on, so nothing in the file reaches this shell's PATH or the like.
-set -a
-# shellcheck disable=SC1090
-. "$PROFILE_FILE"
-set +a
-for key in "${!CONF[@]}"; do
-  case "$key" in
-    GUARDIAN_*|AGENCY_*|KC_*) export "${key}=${CONF[$key]}" ;;
-  esac
-done
+# The profile, then the settings over it -- each as load_conf read and the
+# checks above validated it, never sourced: compose's env format is not shell.
+# Only the families the realm templates draw on, so nothing in either file
+# reaches this shell's PATH or the like. export_conf ARRAY.
+export_conf() {
+  local -n from="$1"
+  local key
+  for key in "${!from[@]}"; do
+    case "$key" in
+      GUARDIAN_*|AGENCY_*|KC_*) export "${key}=${from[$key]}" ;;
+    esac
+  done
+}
+export_conf PROFILE_CONF
+export_conf CONF
 export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
 # The notice as the preflight checked it, from the same three places.
 export GUARDIAN_LOGIN_BANNER_ENABLED="$BANNER_ENABLED" GUARDIAN_LOGIN_BANNER_TITLE="$BANNER_TITLE" \
