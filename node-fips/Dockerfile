@@ -16,7 +16,7 @@
 # OpenSSL while keeping the cryptographic module the one NIST actually certified.
 #
 # Do NOT substitute the 3.0.x FIPS providers (certs #4282 / #4811). Those are
-# FIPS 140-2 and sunset 2026-09-21.
+# FIPS 140-2, historical since 2026-09-21.
 #
 # This image is slow to build (Node from source, ~30-60 min). Build it once,
 # push it to your registry, and reference it by digest from api/ and app/.

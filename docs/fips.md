@@ -52,13 +52,13 @@ licensed would have sunk the whole approach. It is not: the FIPS jars are MIT,
 free for open-source and commercial use. Keyfactor sells support, not the
 library.
 
-## The September 2026 deadline
+## FIPS 140-2 ended on 21 September 2026
 
-**FIPS 140-2 sunsets on 21 September 2026.**
+**Every FIPS 140-2 certificate went historical on 21 September 2026.**
 
 The older OpenSSL FIPS providers — 3.0.8 and 3.0.9, certificates **#4282** and
-**#4811** — are 140-2 and expire on that date. Anything still built against them
-is validated only until then.
+**#4811** — are 140-2, and anything still built against them has run no
+validated module since that date.
 
 This stack pins **OpenSSL FIPS Provider 3.1.2, certificate #4985**, which is
 140-3 and valid to March 2030. `node-fips/Dockerfile` states this in a comment

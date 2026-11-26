@@ -28,7 +28,7 @@
   "maxDeltaTimeSeconds": 43200,
   "failureFactor": ${KC_LOGIN_FAILURE_FACTOR},
 
-  "_comment_password": "IA-5 and SC-13. PBKDF2 is the only FIPS-approved KDF; argon2 and bcrypt are not. Iteration count follows NIST SP 800-132 for SHA-512.",
+  "_comment_password": "IA-5 and SC-13. PBKDF2 is the only FIPS-approved KDF; argon2 and bcrypt are not. 210,000 iterations is OWASP's figure for SHA-512; NIST SP 800-132 sets only a floor far below it (docs/fips.md).",
   "passwordPolicy": "hashAlgorithm(pbkdf2-sha512) and hashIterations(210000) and length(${KC_PASSWORD_MIN_LENGTH}) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername(undefined) and notEmail(undefined) and passwordHistory(${KC_PASSWORD_HISTORY}) and forceExpiredPasswordChange(${KC_PASSWORD_MAX_AGE_DAYS})",
 
   "_comment_otp": "IA-2(1). TOTP with SHA-256 where a hardware credential is unavailable. Smartcard/x509 is configured separately -- see keycloak/scripts/configure-x509.sh.",

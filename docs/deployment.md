@@ -516,7 +516,9 @@ both, when that copy is gone.
    `./secrets/first-admin.env` (0400) — never printed; a file an earlier run
    left there is kept beside it as `first-admin.env.<time>.bak`
 
-It is idempotent. Re-running after a profile change re-renders only the realm.
+It is idempotent. Re-running after a profile change re-renders the realm and,
+with the stack up, holds Keycloak's master and guardian realms to the new
+profile (step 9); nothing else changes.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which
 invalidates existing sessions and strands a database created with the old
 passwords.
@@ -681,10 +683,10 @@ Generate an SBOM per image at build time and transfer it with the credential —
 ## Verifying a deployment
 
 ```bash
-# FIPS active in the Node layer
-docker compose exec api node -e "console.log(require('crypto').getFips())"   # 1
+# FIPS active in the Node layer: 1 on the FIPS base (NODE_BASE), 0 on stock Node
+docker compose exec api node -e "console.log(require('crypto').getFips())"
 
-# Validated provider loaded
+# Validated provider loaded -- the FIPS base only: stock Node has no /opt/openssl
 docker compose exec api /opt/openssl/bin/openssl list -providers
 
 # Keycloak in strict FIPS

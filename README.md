@@ -31,7 +31,7 @@ prometheus 3.16   the anchor_* metrics, under anchor's own names
 |---|---|
 | **[docs/architecture.md](docs/architecture.md)** | The stack, why each component was chosen, what it was chosen against, licence position, trust boundaries |
 | **[docs/compliance.md](docs/compliance.md)** | Control mapping across all three frameworks, jurisdiction profiles, **known gaps**, evidence to collect |
-| **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the September 2026 deadline, the container-crypto trap |
+| **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the end of FIPS 140-2, the container-crypto trap |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone, the four operator tiers, clients, smartcard setup, break-glass |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
@@ -264,9 +264,9 @@ These are covered properly in the docs, but they surprise people:
   on a FIPS host before calling the stack deployable.
   → [fips.md](docs/fips.md#containers-do-not-inherit-host-crypto)
 
-- **FIPS 140-2 sunsets 21 September 2026.** This stack pins the 140-3 provider
+- **FIPS 140-2 ended on 21 September 2026.** This stack pins the 140-3 provider
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
-  → [fips.md](docs/fips.md#the-september-2026-deadline)
+  → [fips.md](docs/fips.md#fips-140-2-ended-on-21-september-2026)
 
 - **A node is commissioned, never enrolled.** Guardian serves no enrolment
   route at all: an operator commissions a node in advance, its identity is drawn
