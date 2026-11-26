@@ -11,15 +11,22 @@ import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 
 import type { GuardianConfig } from '../config/guardian.config';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { guardian, type GuardianRow } from '../database/schema';
 import type { Grants } from '../realm/realm.chain';
-import { RealmService } from '../realm/realm.service';
+import { RealmService, rootSeedAt } from '../realm/realm.service';
 import {
   parseGuardianCredential,
   type GuardianCredential,
 } from './guardian.credential';
+
+/**
+ * Where the guardian row's sealed values belong. It is the one row of its
+ * table, so the table and column name it.
+ */
+const at = (column: string) => sealedAt('guardian', column, 'guardian');
 
 /**
  * How this guardian's one relationship upward stands.
@@ -202,7 +209,11 @@ export class GuardianService implements OnApplicationBootstrap {
         chain: credential.chain,
         notAfter: verified.notAfter,
         parentRealmId: null,
-        rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
+        realmId: verified.realmId,
+        rootSeed: this.sealer.seal(
+          Buffer.from(credential.key, 'hex'),
+          rootSeedAt(verified.realmId),
+        ),
       },
       verified.grants,
     );
@@ -215,6 +226,7 @@ export class GuardianService implements OnApplicationBootstrap {
           guardianName: name,
           telemetrySecret: this.sealer.seal(
             Buffer.from(telemetrySecret, 'utf8'),
+            at('telemetry_secret'),
           ),
         })
         .returning();
@@ -305,7 +317,10 @@ export class GuardianService implements OnApplicationBootstrap {
       severedAt: credential.severedAt ? new Date(credential.severedAt) : null,
       renewalUrl: credential.renewal?.url ?? null,
       renewalToken: credential.renewal
-        ? this.sealer.seal(Buffer.from(credential.renewal.token, 'utf8'))
+        ? this.sealer.seal(
+            Buffer.from(credential.renewal.token, 'utf8'),
+            at('renewal_token'),
+          )
         : null,
       bootstrap: credential.bootstrap,
       issuedAt: new Date(credential.issuedAt),
@@ -458,7 +473,9 @@ export class GuardianService implements OnApplicationBootstrap {
         method: 'POST',
         headers: {
           accept: 'application/json',
-          authorization: `Bearer ${this.sealer.open(row.renewalToken).toString('utf8')}`,
+          authorization: `Bearer ${this.sealer
+            .open(row.renewalToken, at('renewal_token'))
+            .toString('utf8')}`,
         },
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),

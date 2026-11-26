@@ -15,6 +15,7 @@ import {
 } from 'node:crypto';
 import { desc, isNull } from 'drizzle-orm';
 
+import { sealedAt } from '../../crypto/seal';
 import { SealService } from '../../crypto/seal.service';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
@@ -115,6 +116,7 @@ export class SigningService implements OnApplicationBootstrap {
           }) as string,
           privateKey: this.seal.seal(
             privateKey.export({ type: 'pkcs8', format: 'der' }),
+            sealedAt('signing_keys', 'private_key', id),
           ),
         })
         .onConflictDoNothing();
@@ -148,7 +150,10 @@ export class SigningService implements OnApplicationBootstrap {
     for (const key of keys) {
       const { algorithm } = key;
       const privateKey = createPrivateKey({
-        key: this.seal.open(key.privateKey),
+        key: this.seal.open(
+          key.privateKey,
+          sealedAt('signing_keys', 'private_key', key.id),
+        ),
         format: 'der',
         type: 'pkcs8',
       });

@@ -10,8 +10,13 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
  * one must also be handed back whole in that node's manifest, which a hash
  * could not reproduce.
  *
- * GCM rather than CBC: the tag authenticates the ciphertext, so a tampered row
- * fails to open rather than decrypting to something plausible. A fresh 96-bit
+ * GCM rather than CBC: the tag authenticates the ciphertext, so a tampered value
+ * fails to open rather than decrypting to something plausible. And it
+ * authenticates where the value belongs: each is sealed with its place -- the
+ * table, the column and the row's own unchanging key (`sealedAt`) -- as GCM's
+ * associated data, so a value copied into another row, or another column, does
+ * not open there either: one node's compartments cannot be moved onto another,
+ * nor a realm's root seed under another realm. A fresh 96-bit
  * IV per seal, which is what GCM requires — reusing one under the same key
  * loses both confidentiality and authenticity, so it is generated and never
  * derived.
@@ -57,11 +62,25 @@ export function toSealKey(base64: string, version: number): SealKey {
   return { key, version };
 }
 
-export function seal(plaintext: Buffer, { key, version }: SealKey): Sealed {
+/**
+ * Where a sealed value belongs: its table and column, and the key that names
+ * its row for good (a realm's ID, a node's AnchorID, ...), never one a row can
+ * change. Sealed as GCM's associated data, so the value opens only there.
+ */
+export function sealedAt(table: string, column: string, row: string): string {
+  return `${table}.${column}/${row}`;
+}
+
+export function seal(
+  plaintext: Buffer,
+  { key, version }: SealKey,
+  at: string,
+): Sealed {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv, {
     authTagLength: TAG_BYTES,
   });
+  cipher.setAAD(Buffer.from(at, 'utf8'));
   const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
 
   return {
@@ -72,7 +91,11 @@ export function seal(plaintext: Buffer, { key, version }: SealKey): Sealed {
   };
 }
 
-export function unseal(sealed: Sealed, { key, version }: SealKey): Buffer {
+export function unseal(
+  sealed: Sealed,
+  { key, version }: SealKey,
+  at: string,
+): Buffer {
   if (sealed.v !== version) {
     throw new Error(
       `Value was sealed with key version ${sealed.v}; this instance holds version ${version}`,
@@ -87,6 +110,7 @@ export function unseal(sealed: Sealed, { key, version }: SealKey): Buffer {
     Buffer.from(sealed.iv, 'base64'),
     { authTagLength: TAG_BYTES },
   );
+  decipher.setAAD(Buffer.from(at, 'utf8'));
   decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
 
   return Buffer.concat([

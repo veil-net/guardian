@@ -16,6 +16,7 @@ import { AnchorClient } from '../anchor/anchor.client';
 import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -37,6 +38,10 @@ import {
   type Power,
   type VerifiedChain,
 } from './realm.chain';
+
+/** Where a realm's root seed belongs: its row, named by its realm ID. */
+export const rootSeedAt = (realmId: string) =>
+  sealedAt('realms', 'root_seed', realmId);
 
 /** What a credential's own chain was verified to say: its realm, and the rest. */
 export type Verified = Omit<VerifiedChain, 'realmPath'> & { realmId: string };
@@ -162,8 +167,8 @@ export class RealmService {
   }
 
   /** The root seed, unsealed. The only exit, and it never reaches a response. */
-  rootSeed(realm: Pick<RealmRow, 'rootSeed'>): Buffer {
-    return this.sealer.open(realm.rootSeed);
+  rootSeed(realm: Pick<RealmRow, 'rootSeed' | 'realmId'>): Buffer {
+    return this.sealer.open(realm.rootSeed, rootSeedAt(realm.realmId));
   }
 
   // --- ingestion -----------------------------------------------------------
@@ -246,7 +251,10 @@ export class RealmService {
           'The realm delegated to this guardian. Its nodes form the genesis tier.',
         realmId: verified.realmId,
         rootPublicKey: credential.pub,
-        rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
+        rootSeed: this.sealer.seal(
+          Buffer.from(credential.key, 'hex'),
+          rootSeedAt(verified.realmId),
+        ),
         chain: credential.chain,
         notAfter: verified.notAfter,
         pathLen: verified.pathLen,
@@ -376,7 +384,8 @@ export class RealmService {
       chain: Buffer.from(chain).toString('base64'),
       notAfter,
       parentRealmId: parent.id,
-      rootSeed: this.sealer.seal(child.seed),
+      realmId: child.realmId,
+      rootSeed: this.sealer.seal(child.seed, rootSeedAt(child.realmId)),
     };
 
     // Its admin node, signed before anything is written: no anchord call inside
@@ -462,7 +471,10 @@ export class RealmService {
    * takes it.
    */
   async prepareAdminNode(
-    realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
     grants: Grants,
     resignable?: boolean,
   ): Promise<AdminNodeAdmission> {
@@ -478,7 +490,10 @@ export class RealmService {
 
     return {
       anchorId: identity.id,
-      identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+      identitySeed: this.sealer.seal(
+        Buffer.from(identity.identity),
+        sealedAt('admin_nodes', 'identity_seed', identity.id),
+      ),
       taint,
       chain: credential.chain,
       notAfter: credential.notAfter,
@@ -543,7 +558,10 @@ export class RealmService {
    * has just read the root passes it.
    */
   async issueAdminCred(
-    realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
     options: {
       anchorId: string;
       taint: string;

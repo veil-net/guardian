@@ -7,9 +7,11 @@ import { seal, unseal, type Sealed, type SealKey } from './seal';
 /**
  * The one sealing key this deployment holds, loaded and checked at boot
  * (`loadGuardianConfig` refuses to start without it). Everything the database
- * keeps that is secret goes through here: a realm's root seed, the telemetry
- * secret, this guardian's renewal token, and each node's identity seed,
- * renewal secret, collector secret and compartments.
+ * keeps that is secret goes through here, each value sealed for its own row and
+ * column (`sealedAt`): each realm's root seed, each admin node's and each node's
+ * identity seed, each node's renewal secret, collector secret, compartments and
+ * the move it holds, the telemetry secret and this guardian's renewal token,
+ * each certificate authority's key passphrase, and the evidence signing keys.
  */
 @Injectable()
 export class SealService {
@@ -19,12 +21,14 @@ export class SealService {
     this.key = config.getOrThrow<GuardianConfig['sealKey']>('guardian.sealKey');
   }
 
-  seal(plaintext: Buffer): Sealed {
-    return seal(plaintext, this.key);
+  /** Seals `plaintext` for the one place `at` names (`sealedAt`). */
+  seal(plaintext: Buffer, at: string): Sealed {
+    return seal(plaintext, this.key, at);
   }
 
-  open(sealed: Sealed): Buffer {
-    return unseal(sealed, this.key);
+  /** Opens a value sealed for `at`; one sealed for anywhere else throws. */
+  open(sealed: Sealed, at: string): Buffer {
+    return unseal(sealed, this.key, at);
   }
 }
 

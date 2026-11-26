@@ -24,6 +24,7 @@ import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
 import { Config } from '../anchor/gen/anchor/v1/lifecycle';
 import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -546,7 +547,12 @@ export class AdminNodeService
 
       const started = await running.client.start(
         Config.fromPartial({
-          identity: inline(this.sealer.open(running.row.identitySeed)),
+          identity: inline(
+            this.sealer.open(
+              running.row.identitySeed,
+              sealedAt('admin_nodes', 'identity_seed', running.row.anchorId),
+            ),
+          ),
           realmRoot: inline(Buffer.from(guardianRow.genesis, 'hex')),
           realmCred: inline(Buffer.from(running.row.chain, 'base64')),
           listenPort: 0,

@@ -26,6 +26,7 @@ import {
 } from '../common/paging';
 import { secretMatches } from '../auth/machine.token';
 import type { GuardianConfig } from '../config/guardian.config';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -56,6 +57,10 @@ import {
   isPeer,
   renewalUrl,
 } from './conflux-node.manifest';
+
+/** Where a node's sealed values belong: its row, named by its AnchorID. */
+const at = (column: string, anchorId: string) =>
+  sealedAt('nodes', column, anchorId);
 
 /** Who a node is, as `ConfluxNodeService.roster` reads it. */
 export type NodeRosterRow = Pick<
@@ -373,15 +378,22 @@ export class ConfluxNodeService {
             name: options.name,
             description: options.description,
             anchorId: identity.id,
-            identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+            identitySeed: this.sealer.seal(
+              Buffer.from(identity.identity),
+              at('identity_seed', identity.id),
+            ),
             role,
             publicAddr: options.publicAddr ?? null,
             address,
             chain: credential.chain,
             notAfter: new Date(credential.notAfter),
-            renewalSecret: this.sealer.seal(Buffer.from(renewalSecret, 'utf8')),
+            renewalSecret: this.sealer.seal(
+              Buffer.from(renewalSecret, 'utf8'),
+              at('renewal_secret', identity.id),
+            ),
             collectorSecret: this.sealer.seal(
               Buffer.from(collectorSecret, 'utf8'),
+              at('collector_secret', identity.id),
             ),
             exports,
             flows: exports && options.flows !== false,
@@ -390,7 +402,10 @@ export class ConfluxNodeService {
             // decide" and "this guardian decided on nothing" are the same
             // answer, and one representation of it is enough.
             taints: options.taints?.length
-              ? this.sealer.seal(Buffer.from(JSON.stringify(options.taints)))
+              ? this.sealer.seal(
+                  Buffer.from(JSON.stringify(options.taints)),
+                  at('taints', identity.id),
+                )
               : null,
             issuedBy: options.issuedBy.subject,
             ownerSubject: options.issuedBy.subject,
@@ -456,10 +471,13 @@ export class ConfluxNodeService {
         node,
         realm,
         genesis: guardianRow.genesis,
-        identitySeed: this.sealer.open(node.identitySeed),
+        identitySeed: this.sealer.open(
+          node.identitySeed,
+          at('identity_seed', node.anchorId),
+        ),
         taints,
         renewalSecret: `${node.id}.${this.sealer
-          .open(node.renewalSecret)
+          .open(node.renewalSecret, at('renewal_secret', node.anchorId))
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
@@ -468,7 +486,12 @@ export class ConfluxNodeService {
               ...exportConfig,
               headers: this.collectorHeaders(
                 node.id,
-                this.sealer.open(node.collectorSecret).toString('utf8'),
+                this.sealer
+                  .open(
+                    node.collectorSecret,
+                    at('collector_secret', node.anchorId),
+                  )
+                  .toString('utf8'),
               ),
             }
           : null,
@@ -613,7 +636,9 @@ export class ConfluxNodeService {
     // knows a revoked node's id is refused for the secret, not as the machine.
     if (
       !secretMatches(
-        this.sealer.open(row.renewalSecret).toString('utf8'),
+        this.sealer
+          .open(row.renewalSecret, at('renewal_secret', row.anchorId))
+          .toString('utf8'),
         secret,
       )
     ) {
@@ -1054,7 +1079,11 @@ export class ConfluxNodeService {
     node: Omit<NodePlacementRow, 'id' | 'name'>,
   ): NodeCompartments {
     const moved = node.taintGrant
-      ? (JSON.parse(this.sealer.open(node.taintGrant).toString('utf8')) as {
+      ? (JSON.parse(
+          this.sealer
+            .open(node.taintGrant, at('taint_grant', node.anchorId))
+            .toString('utf8'),
+        ) as {
           gen: string;
           taints: string[];
         })
@@ -1111,6 +1140,7 @@ export class ConfluxNodeService {
             Buffer.from(
               JSON.stringify({ gen: move.gen.toString(), taints: move.taints }),
             ),
+            at('taint_grant', held.anchorId),
           ),
           taintsMovedAt: new Date(),
           taintsMovedBy: move.by,
@@ -1127,7 +1157,9 @@ export class ConfluxNodeService {
     if (!node.taintGrant) return -1n;
     try {
       const { gen } = JSON.parse(
-        this.sealer.open(node.taintGrant).toString('utf8'),
+        this.sealer
+          .open(node.taintGrant, at('taint_grant', node.anchorId))
+          .toString('utf8'),
       ) as { gen: string };
       return BigInt(gen);
     } catch (error) {
@@ -1163,7 +1195,9 @@ export class ConfluxNodeService {
 
     try {
       return JSON.parse(
-        this.sealer.open(node.taints).toString('utf8'),
+        this.sealer
+          .open(node.taints, at('taints', node.anchorId))
+          .toString('utf8'),
       ) as string[];
     } catch (error) {
       this.logger.error(
@@ -1382,14 +1416,20 @@ export class ConfluxNodeService {
    */
   async collectorTokens(): Promise<string[]> {
     const rows = await this.db
-      .select({ id: nodes.id, collectorSecret: nodes.collectorSecret })
+      .select({
+        id: nodes.id,
+        anchorId: nodes.anchorId,
+        collectorSecret: nodes.collectorSecret,
+      })
       .from(nodes)
       .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
     return rows.map((row) =>
       collectorToken(
         row.id,
-        this.sealer.open(row.collectorSecret).toString('utf8'),
+        this.sealer
+          .open(row.collectorSecret, at('collector_secret', row.anchorId))
+          .toString('utf8'),
       ),
     );
   }

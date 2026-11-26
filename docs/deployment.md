@@ -833,8 +833,9 @@ recreates the roles and databases the first start already made, so psql's
 > signing keys, and the telemetry secret — so every node
 > in the fleet is commissioned again, and the inventory starts empty and fills as
 > their observers report. The guardian row's `release` column, the credential's
-> anchor release block that nothing read, is no longer kept: a database built with
-> it starts over.
+> anchor release block that nothing read, is no longer kept, and every sealed
+> value is now sealed for its own row and column, so one sealed before does not
+> open: a database built before either starts over.
 
 > ### Changing the Keycloak realm needs its database dropped
 >

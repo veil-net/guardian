@@ -26,6 +26,7 @@ import {
   type Range,
 } from '../common/paging';
 import type { GuardianConfig } from '../config/guardian.config';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -277,7 +278,10 @@ export class PkiService
           intermediate: dto.intermediate,
           leafDays: dto.leafDays,
           crlDays: dto.crlDays,
-          passphrase: this.sealer.seal(Buffer.from(passphrase, 'utf8')),
+          passphrase: this.sealer.seal(
+            Buffer.from(passphrase, 'utf8'),
+            sealedAt('cert_authorities', 'passphrase', slug),
+          ),
           ...made.files,
           tiers: made.tiers,
           crlNumber: made.crl.number,
@@ -969,7 +973,12 @@ export class PkiService
           .for('update');
         if (!row)
           throw new NotFoundException('Certificate authority not found.');
-        const passphrase = this.sealer.open(row.passphrase).toString('utf8');
+        const passphrase = this.sealer
+          .open(
+            row.passphrase,
+            sealedAt('cert_authorities', 'passphrase', row.slug),
+          )
+          .toString('utf8');
         return inWorkspace(async (ws) => {
           await layOut(ws, filesOf(row), issued);
           return fn({ tx, row, authority: row, ws, passphrase });

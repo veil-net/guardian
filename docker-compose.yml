@@ -324,8 +324,9 @@ services:
       # docs/overlay.md.
       GUARDIAN_CONSOLE_CONTROL: "${GUARDIAN_CONSOLE_CONTROL:-on}"
 
-      # Seals what this deployment holds at rest: a realm root seed, and every
-      # node's identity seed, renewal secret and collector secret. Without it
+      # Seals what this deployment holds at rest, each value for its own row and
+      # column: every root seed, identity seed, bearer and node secret, node
+      # compartments, the CA passphrases and the evidence signing keys. Without it
       # nothing can be minted, which is deliberate -- a secret stored in clear
       # would work and be quietly worthless.
       SEAL_KEY_FILE: /run/secrets/guardian_seal_key
