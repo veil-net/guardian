@@ -26,7 +26,6 @@ test("offline: a credential with no renewal pair is a fact, not an alarm", async
   await expect(destructive(page)).toHaveCount(0)
 
   await page.goto("/protect/realms")
-  if (!isMobile(page))
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
   await expect(destructive(page)).toHaveCount(0)
 })
