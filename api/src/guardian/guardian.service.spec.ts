@@ -530,7 +530,7 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
           at: expect.any(String) as unknown,
         },
       });
-      guardian.onApplicationShutdown();
+      guardian.onModuleDestroy();
     },
   );
 
@@ -578,10 +578,77 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
       return Promise.reject(new ServiceUnavailableException('down'));
     });
 
-    guardian.onApplicationShutdown();
+    guardian.onModuleDestroy();
     await jest.advanceTimersByTimeAsync(60_000);
 
     expect(asked).toBe(1);
+  });
+
+  it('adopts it at a later reading, and reads it no more', async () => {
+    jest.useFakeTimers();
+    const guardian = await boot(() =>
+      Promise.reject(new ServiceUnavailableException('down')),
+    );
+    const ingest = jest
+      .spyOn(guardian, 'ingest')
+      .mockResolvedValue({} as never);
+
+    await jest.advanceTimersByTimeAsync(400);
+
+    expect(ingest).toHaveBeenCalledTimes(1);
+    expect(guardian.checking).toBe(false);
+    await expect(said(guardian)).resolves.toEqual({
+      credentialRefused: null,
+      credentialUnchecked: null,
+    });
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(ingest).toHaveBeenCalledTimes(1);
+  });
+
+  /** A first boot the signer did not answer, its next reading held on `ingest` until the spec settles it. */
+  const heldReading = async () => {
+    jest.useFakeTimers();
+    const guardian = await boot(() =>
+      Promise.reject(new ServiceUnavailableException('down')),
+    );
+    const settle: { adopt?: () => void; fail?: (error: Error) => void } = {};
+    jest.spyOn(guardian, 'ingest').mockReturnValue(
+      new Promise((resolve, reject) => {
+        settle.adopt = () => resolve({} as never);
+        settle.fail = reject;
+      }),
+    );
+    await jest.advanceTimersByTimeAsync(400);
+
+    return { guardian, ...(settle as Required<typeof settle>) };
+  };
+
+  it("holds the scheduler's work until a reading under way has ended", async () => {
+    const { guardian, adopt } = await heldReading();
+    const ran: string[] = [];
+
+    const tick = guardian.exclusively(() => {
+      ran.push('tick');
+      return Promise.resolve();
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ran).toEqual([]);
+
+    adopt();
+    await tick;
+    expect(ran).toEqual(['tick']);
+  });
+
+  it('says nothing of a reading the API stopped under, the database going with it', async () => {
+    const { guardian, fail } = await heldReading();
+
+    guardian.onModuleDestroy();
+    fail(new Error('Cannot use a pool after calling end on the pool'));
+    await jest.advanceTimersByTimeAsync(0);
+
+    await expect(said(guardian)).resolves.toMatchObject({
+      credentialRefused: null,
+    });
   });
 
   it('refuses a credential whose chain does not verify', async () => {

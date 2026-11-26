@@ -19,15 +19,21 @@ describe('GuardianScheduler', () => {
     heldFor: number;
     outcome?: RenewalOutcome;
     upstream?: () => Promise<RenewalOutcome>;
+    adopted?: boolean;
+    checking?: boolean;
   }) => {
     const renewDelegations = jest.fn(() => Promise.resolve(2));
     const renewDelegation = jest.fn(
       options.upstream ?? (() => Promise.resolve(options.outcome!)),
     );
     const scheduler = new GuardianScheduler(
-      { renewDelegation } as unknown as GuardianService,
       {
-        adopted: jest.fn(() => Promise.resolve(true)),
+        renewDelegation,
+        checking: options.checking ?? false,
+        exclusively: <T>(work: () => Promise<T>) => work(),
+      } as unknown as GuardianService,
+      {
+        adopted: jest.fn(() => Promise.resolve(options.adopted ?? true)),
         renewDelegations,
         root: jest.fn(() =>
           Promise.resolve({ notAfter: new Date(Date.now() + options.heldFor) }),
@@ -108,6 +114,15 @@ describe('GuardianScheduler', () => {
     });
 
     expect(await scheduler.tick()).toBe(TICK);
+  });
+
+  it('asks again in a minute while the mounted credential is still being read, and in six hours once none is', async () => {
+    const checking = setup({ heldFor: HOUR, adopted: false, checking: true });
+    const none = setup({ heldFor: HOUR, adopted: false });
+
+    expect(await checking.scheduler.tick()).toBe(60_000);
+    expect(await none.scheduler.tick()).toBe(TICK);
+    expect(checking.renewDelegations).not.toHaveBeenCalled();
   });
 
   it('renews the sub-realms even when the delegation above cannot be asked for', async () => {

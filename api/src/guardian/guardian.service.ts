@@ -4,7 +4,7 @@ import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
-  OnApplicationShutdown,
+  OnModuleDestroy,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 
 import { backoff } from '../common/backoff';
+import { Turns } from '../common/turns';
 import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
@@ -146,7 +147,7 @@ export interface RenewalOutcome {
  */
 @Injectable()
 export class GuardianService
-  implements OnApplicationBootstrap, OnApplicationShutdown
+  implements OnApplicationBootstrap, OnModuleDestroy
 {
   private readonly logger = new Logger(GuardianService.name);
 
@@ -161,6 +162,12 @@ export class GuardianService
   /** The next reading of a credential the signer did not answer for. */
   private recheck?: NodeJS.Timeout;
   private stopped = false;
+  /**
+   * The readings of the mounted credential and the scheduler's ticks, one at a
+   * time: a reading may replace the root chain the tick renews from, and a
+   * tick reads the renewal pair a reading may replace (`exclusively`).
+   */
+  private readonly turns = new Turns();
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -173,14 +180,20 @@ export class GuardianService
     return this.ready();
   }
 
-  onApplicationShutdown(): void {
+  /**
+   * The readings stop before the database does: Nest destroys modules in the
+   * reverse of their start, and the global DatabaseModule started first. A
+   * reading under way meanwhile ends saying nothing (`checkMounted`).
+   */
+  onModuleDestroy(): void {
     this.stopped = true;
     clearTimeout(this.recheck);
   }
 
   /**
    * Settles once the mounted credential has been ingested, adopted or refused,
-   * or the signer has not answered for it (it is then read again on its own).
+   * or the signer has not answered for it (it is then read again on its own,
+   * and the scheduler asks again soon: `checking`).
    *
    * Idempotent, and what the scheduler waits on before its first tick: Nest
    * runs one module's bootstrap hooks side by side, so a tick that did not wait
@@ -216,7 +229,21 @@ export class GuardianService
       return;
     }
 
-    await this.checkMounted(raw, 1);
+    await this.turns.run(() => this.checkMounted(raw, 1));
+  }
+
+  /** Whether a mounted credential is still to be read to a verdict: see `credentialUnchecked`. */
+  get checking(): boolean {
+    return this.unchecked !== null;
+  }
+
+  /**
+   * Runs `work` once no reading of the mounted credential is under way, and
+   * holds the next reading until it ends: the scheduler's tick, which renews
+   * the chain and uses the renewal pair a reading may replace.
+   */
+  exclusively<T>(work: () => Promise<T>): Promise<T> {
+    return this.turns.run(work);
   }
 
   /**
@@ -227,9 +254,12 @@ export class GuardianService
    * which the console would have the operator replace: it is read again at the
    * daemon's own backoff until the signer answers (`credentialUnchecked`).
    * Ingesting and re-adopting verify before they write, so a reading the
-   * signer did not answer wrote nothing.
+   * signer did not answer wrote nothing. Run in turn with the scheduler's ticks
+   * (`exclusively`); once the API is stopping, it reads nothing, and a failure
+   * then is the database going, not the credential.
    */
   private async checkMounted(raw: string, attempt: number): Promise<void> {
+    if (this.stopped) return;
     try {
       const credential = parseGuardianCredential(
         raw,
@@ -248,6 +278,7 @@ export class GuardianService
       // container restarting every five seconds instead of a UI that says what
       // is wrong -- the status route answers it (`credentialRefused`). A
       // refused re-adoption leaves the realm already held running.
+      if (this.stopped) return;
       const message = (error as Error).message;
       if (signerUnanswered(error)) {
         if (!this.unchecked) {
@@ -260,13 +291,11 @@ export class GuardianService
           message,
           at: this.unchecked?.at ?? new Date().toISOString(),
         };
-        if (!this.stopped) {
-          this.recheck = setTimeout(
-            () => void this.checkMounted(raw, attempt + 1),
-            backoff(attempt),
-          );
-          this.recheck.unref();
-        }
+        this.recheck = setTimeout(
+          () => void this.turns.run(() => this.checkMounted(raw, attempt + 1)),
+          backoff(attempt),
+        );
+        this.recheck.unref();
         return;
       }
       this.unchecked = null;
