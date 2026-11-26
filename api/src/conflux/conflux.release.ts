@@ -647,10 +647,15 @@ export async function sha256File(
 
 /**
  * Writes `file` whole: to a `.tmp` beside it, then renamed into place, so a crash
- * mid-write leaves the previous file, or none, rather than half of a new one. The
- * `.tmp` is removed first because `mode` applies only when a file is created, so a
- * leftover would keep its own, and a write opens whatever is at that name, so a
- * leftover link would be written through.
+ * mid-write leaves the previous file, or none, rather than half of a new one, and
+ * nothing reading it meets half. The `.tmp` is created afresh (`wx`, once a
+ * leftover is removed): `mode` applies only when a file is created, and a write
+ * that opened whatever is at that name would write through a link put there. It
+ * is removed again when the write fails, as it can hold a secret.
+ *
+ * The one way this API writes a file whole: a release's files, the daemons' token
+ * and pid, the collector's credentials. Here because this module imports nothing
+ * but Node's own, so everything else can import it.
  */
 export function writeWhole(
   file: string,
@@ -659,8 +664,13 @@ export function writeWhole(
 ): void {
   const tmp = `${file}.tmp`;
   rmSync(tmp, { force: true });
-  writeFileSync(tmp, data, { mode });
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, data, { mode, flag: 'wx' });
+    renameSync(tmp, file);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------

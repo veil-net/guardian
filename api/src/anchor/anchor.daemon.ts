@@ -8,16 +8,11 @@ import {
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createConnection } from 'node:net';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { Subject } from 'rxjs';
 
+import { writeWhole } from '../conflux/conflux.release';
 import type { AnchordSource } from './anchor.binary';
 import { ANCHOR_CONFIG, type AnchorConfig } from './anchor.config';
 
@@ -187,7 +182,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       // A file rather than the environment, following the daemon's own
       // preference: a token on a command line is in every `ps` listing, and one
       // in the environment is readable by anything running as the same user.
-      writeFile(this.config.tokenFile, this.currentToken);
+      writeWhole(this.config.tokenFile, this.currentToken, 0o600);
       child = this.start(binary);
     } catch (error) {
       // No child, so no 'exit' is coming to carry the backoff: this is the
@@ -220,7 +215,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     // process, and the child is already running.
     if (child.pid) {
       try {
-        writeFile(this.config.pidFile, String(child.pid));
+        writeWhole(this.config.pidFile, String(child.pid), 0o600);
       } catch (error) {
         this.logger.warn(
           `Could not record anchord's pid (${(error as Error).message}); a ` +
@@ -540,16 +535,6 @@ function connects(path: string): Promise<boolean> {
         resolve(false);
       });
   });
-}
-
-/**
- * Writes a 0600 file afresh. Unlinked first, because `mode` is honoured only
- * when a file is created: writing over an existing one keeps whatever mode it
- * already had.
- */
-function writeFile(path: string, contents: string): void {
-  rmSync(path, { force: true });
-  writeFileSync(path, contents, { mode: 0o600, flag: 'wx' });
 }
 
 function readFileIfExists(path: string): string {

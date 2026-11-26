@@ -1,4 +1,4 @@
-import {
+import fs, {
   appendFileSync,
   copyFileSync,
   existsSync,
@@ -725,6 +725,38 @@ describe('conflux releases', () => {
       expect(readFileSync(elsewhere, 'utf8')).toBe('not this file');
       expect(lstatSync(file).isFile()).toBe(true);
       expect(readFileSync(file, 'utf8')).toBe('written\n');
+      expect(existsSync(`${file}.tmp`)).toBe(false);
+    });
+
+    it('never writes through a link put at its .tmp once a leftover is removed', () => {
+      const file = join(dir, 'token');
+      const elsewhere = join(dir, 'elsewhere');
+      writeFileSync(elsewhere, 'not this file');
+      // Planted in the moment between the leftover's removal and the write.
+      const remove = fs.rmSync;
+      jest.spyOn(fs, 'rmSync').mockImplementationOnce((path, options) => {
+        remove(path, options);
+        symlinkSync(elsewhere, `${file}.tmp`);
+      });
+
+      try {
+        expect(() => writeWhole(file, 'secret\n', 0o600)).toThrow(/EEXIST/);
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(readFileSync(elsewhere, 'utf8')).toBe('not this file');
+      expect(existsSync(file)).toBe(false);
+      expect(() => lstatSync(`${file}.tmp`)).toThrow(/ENOENT/);
+    });
+
+    it('leaves no .tmp behind when it cannot be put in place', () => {
+      // A directory holds the name, so the rename fails after the write.
+      const file = join(dir, 'nodes.tokens');
+      mkdirSync(join(file, 'held'), { recursive: true });
+
+      expect(() => writeWhole(file, 'every node’s secret\n', 0o600)).toThrow();
+
       expect(existsSync(`${file}.tmp`)).toBe(false);
     });
 
