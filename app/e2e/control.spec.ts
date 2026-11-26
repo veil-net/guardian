@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
-import { cliMode, dialog, expect, expectRefusal, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { asRole, cliMode, dialog, expect, expectRefusal, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 const card = (page: Page, title: string) =>
   page.locator("[data-slot=card]").filter({ has: page.getByText(title, { exact: true }) })
@@ -301,6 +301,17 @@ test.describe("with console control off", () => {
     await expect(activity.getByRole("listitem").first()).toContainText("r.okafor issued a control credential")
     await expect(activity.getByRole("listitem").first()).toContainText("block for ")
     await expect(activity.getByRole("listitem").first()).toContainText("· 4 h")
+  })
+
+  test("a manager is offered only the permissions a manager may grant", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/protect/realms/office")
+    await card(page, "Control from the CLI").getByRole("button", { name: "Issue control credential" }).click()
+    const form = dialog(page, "Control credential for office")
+    await expect(form.getByRole("checkbox", { name: "Networks" })).toBeEnabled()
+    // Block and compartments are an admin's: absent, not disabled.
+    await expect(form.getByRole("checkbox")).toHaveCount(1)
+    await expect(form).not.toContainText("requires the Admin role")
   })
 
   test("a credential that lands after its dialog was closed is never shown", async ({ page }) => {
