@@ -392,9 +392,10 @@ line names (a person, a certificate) is the link or button in it. A table inside
   records as one, newest first, an `ActivityTable` beside `Facets` (record,
   outcome, actor). Logs paged apart are merged only down to the oldest entry
   read of a log that has more, so nothing reads as missing between them; Load
-  older asks each log for its next page. The control log is every realm's in
-  one `useInfiniteQuery` (`useAllControlEvents`), narrowed to the realm scope
-  in the browser. Each log's CSV is a link, the whole record, beside its
+  older asks the log the merged record stops at for its next page, and no
+  other (`mergedRecord`, as Renewals merges each realm's). The control log is
+  every realm's in one `useInfiniteQuery` (`useAllControlEvents`), narrowed to
+  the realm scope in the browser. Each log's CSV is a link, the whole record, beside its
   record's box (control's the scope's: one realm's file, or every realm's),
   and in the toolbar below `lg`.
 - A person's page reads their recent sign-ins and Keycloak's changes from the
