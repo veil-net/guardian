@@ -4,12 +4,14 @@ import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
+  OnApplicationShutdown,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 
+import { backoff } from '../common/backoff';
 import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
@@ -38,7 +40,10 @@ const GUARDIAN_ROW = 'guardian';
  */
 export type RenewalState = 'online' | 'offline' | 'failed';
 
-/** Why the mounted credential was refused, in the words the log gives, and when. */
+/**
+ * Why the mounted credential was refused, or could not be checked, in the
+ * words the log gives, and when.
+ */
 export interface CredentialRefusal {
   message: string;
   at: string;
@@ -64,10 +69,16 @@ export interface GuardianStatus {
    * parse or verify, or another realm's. A refused first credential leaves
    * nothing adopted; a refused re-adoption leaves the realm already held
    * running. Null when the mounted one was adopted, was the one held, or there
-   * is none, and when the signer did not answer: that refuses nothing, and the
-   * next start reads the credential again.
+   * is none, and while the signer does not answer: that refuses nothing.
    */
   credentialRefused: CredentialRefusal | null;
+  /**
+   * The mounted credential the signer has not answered for yet, since when,
+   * and its last answer: restarting, or slow. It is read again at the
+   * daemon's backoff until the signer answers, and is then adopted or
+   * refused. Null once it has been, or when none is mounted.
+   */
+  credentialUnchecked: CredentialRefusal | null;
   guardianId?: string | null;
   guardianName?: string;
   tier?: string | null;
@@ -134,7 +145,9 @@ export interface RenewalOutcome {
  *    their own tree.
  */
 @Injectable()
-export class GuardianService implements OnApplicationBootstrap {
+export class GuardianService
+  implements OnApplicationBootstrap, OnApplicationShutdown
+{
   private readonly logger = new Logger(GuardianService.name);
 
   /** Memoised: see `ready`. */
@@ -142,6 +155,12 @@ export class GuardianService implements OnApplicationBootstrap {
 
   /** The mounted credential this boot refused, if it refused one: see `status`. */
   private refused: CredentialRefusal | null = null;
+
+  /** The mounted credential the signer has not answered for yet: see `status`. */
+  private unchecked: CredentialRefusal | null = null;
+  /** The next reading of a credential the signer did not answer for. */
+  private recheck?: NodeJS.Timeout;
+  private stopped = false;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -154,8 +173,14 @@ export class GuardianService implements OnApplicationBootstrap {
     return this.ready();
   }
 
+  onApplicationShutdown(): void {
+    this.stopped = true;
+    clearTimeout(this.recheck);
+  }
+
   /**
-   * Settles once the mounted credential has been ingested, adopted or refused.
+   * Settles once the mounted credential has been ingested, adopted or refused,
+   * or the signer has not answered for it (it is then read again on its own).
    *
    * Idempotent, and what the scheduler waits on before its first tick: Nest
    * runs one module's bootstrap hooks side by side, so a tick that did not wait
@@ -191,6 +216,20 @@ export class GuardianService implements OnApplicationBootstrap {
       return;
     }
 
+    await this.checkMounted(raw, 1);
+  }
+
+  /**
+   * One reading of the mounted credential: adopted, or refused for a fault of
+   * its own. Never throws, since a later reading runs on a timer.
+   *
+   * A signer restarting or slow to answer says nothing about the credential,
+   * which the console would have the operator replace: it is read again at the
+   * daemon's own backoff until the signer answers (`credentialUnchecked`).
+   * Ingesting and re-adopting verify before they write, so a reading the
+   * signer did not answer wrote nothing.
+   */
+  private async checkMounted(raw: string, attempt: number): Promise<void> {
     try {
       const credential = parseGuardianCredential(
         raw,
@@ -202,6 +241,7 @@ export class GuardianService implements OnApplicationBootstrap {
       } else {
         await this.ingest(credential);
       }
+      this.unchecked = null;
     } catch (error) {
       // Logged rather than thrown. A bad credential is a deployment that an
       // operator has to look at, and a process that exits on boot gives them a
@@ -209,15 +249,27 @@ export class GuardianService implements OnApplicationBootstrap {
       // is wrong -- the status route answers it (`credentialRefused`). A
       // refused re-adoption leaves the realm already held running.
       const message = (error as Error).message;
-      // A signer restarting or slow to answer says nothing about the
-      // credential, which the console would have the operator replace.
       if (signerUnanswered(error)) {
-        this.logger.error(
-          `The mounted realm credential could not be checked: ${message}. ` +
-            'Nothing is refused; the next start of the API reads it again.',
-        );
+        if (!this.unchecked) {
+          this.logger.error(
+            `The mounted realm credential could not be checked: ${message}. ` +
+              'Nothing is refused; it is read again until the signer answers.',
+          );
+        }
+        this.unchecked = {
+          message,
+          at: this.unchecked?.at ?? new Date().toISOString(),
+        };
+        if (!this.stopped) {
+          this.recheck = setTimeout(
+            () => void this.checkMounted(raw, attempt + 1),
+            backoff(attempt),
+          );
+          this.recheck.unref();
+        }
         return;
       }
+      this.unchecked = null;
       this.refused = { message, at: new Date().toISOString() };
       this.logger.error(`The mounted realm credential was refused: ${message}`);
     }
@@ -435,7 +487,8 @@ export class GuardianService implements OnApplicationBootstrap {
         throw error;
       }),
     ]);
-    // Said adopted or not: the windows it signs with, and a refused credential.
+    // Said adopted or not: the windows it signs with, and a refused or
+    // unchecked credential.
     const always = {
       nodeCredentialDays: this.config.getOrThrow<
         GuardianConfig['nodeCredentialDays']
@@ -447,6 +500,7 @@ export class GuardianService implements OnApplicationBootstrap {
         GuardianConfig['renewalLeadDays']
       >('guardian.renewalLeadDays'),
       credentialRefused: this.refused,
+      credentialUnchecked: this.unchecked,
     };
     if (!found || !realm) return { adopted: false, ...always };
 

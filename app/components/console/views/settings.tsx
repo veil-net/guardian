@@ -149,6 +149,17 @@ export function SettingsView() {
           },
         ]
       : []),
+    ...(deployment.credentialUnchecked
+      ? [
+          {
+            k: "Mounted credential",
+            d: "The signer has not answered for it since the API started. The API asks again until it does, then adopts or refuses it.",
+            st: { tone: "warn" as const, word: "Not checked" },
+            note: `${deployment.credentialUnchecked.message} · since ${ftime(deployment.credentialUnchecked.at)}`,
+            src: "secrets/guardian_credential",
+          },
+        ]
+      : []),
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
     { k: "Tier", d: "For display only. The delegation depth (pathLen) is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
     {

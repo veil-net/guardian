@@ -16,6 +16,8 @@ export interface ApiGuardian {
   renewalLeadDays: number
   /** The mounted credential the API refused at its last start, and why; null when it refused none. */
   credentialRefused: CredentialRefusal | null
+  /** The mounted credential the signer has not answered for yet, since when, and its last answer; the API asks again until it does. */
+  credentialUnchecked: CredentialRefusal | null
   guardianId?: string | null
   guardianName?: string
   tier?: string | null

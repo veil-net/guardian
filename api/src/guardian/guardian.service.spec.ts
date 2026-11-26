@@ -359,6 +359,7 @@ describe('GuardianService.status', () => {
       delegationDays: 60,
       renewalLeadDays: 7,
       credentialRefused: null,
+      credentialUnchecked: null,
     });
   });
 
@@ -455,7 +456,7 @@ describe('GuardianService, booting with another realm’s credential', () => {
 /**
  * Only the credential's own fault is a refusal: the console tells an operator
  * to replace a refused one, and a signer that did not answer says nothing about
- * it.
+ * it. It is read again until the signer answers.
  */
 describe('GuardianService, booting when the credential cannot be checked', () => {
   const mounted = Buffer.from(
@@ -499,8 +500,17 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
     const guardian = new GuardianService(db, realms, {} as SealService, config);
     await guardian.ready();
 
-    return (await guardian.status()).credentialRefused;
+    return guardian;
   };
+
+  /** What the status route says of the mounted credential. */
+  const said = async (guardian: GuardianService) => {
+    const { credentialRefused, credentialUnchecked } = await guardian.status();
+
+    return { credentialRefused, credentialUnchecked };
+  };
+
+  afterEach(() => jest.useRealTimers());
 
   it.each([
     [
@@ -508,16 +518,81 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
       new ServiceUnavailableException('The anchor is not reachable'),
     ],
     ['slow', new GatewayTimeoutException('The anchor did not respond in time')],
-  ])('refuses nothing when the signer is %s', async (_, unanswered) => {
-    await expect(boot(() => Promise.reject(unanswered))).resolves.toBeNull();
+  ])(
+    'refuses nothing when the signer is %s, and says it is unchecked',
+    async (_, unanswered) => {
+      const guardian = await boot(() => Promise.reject(unanswered));
+
+      await expect(said(guardian)).resolves.toEqual({
+        credentialRefused: null,
+        credentialUnchecked: {
+          message: unanswered.message,
+          at: expect.any(String) as unknown,
+        },
+      });
+      guardian.onApplicationShutdown();
+    },
+  );
+
+  it('reads it again once the signer answers, and keeps to its verdict', async () => {
+    jest.useFakeTimers();
+    const message =
+      'The delegation does not verify against the genesis root it names';
+    const answers = [
+      new ServiceUnavailableException('The anchor is not reachable'),
+      new GatewayTimeoutException('The anchor did not respond in time'),
+      new Error(message),
+    ];
+    let asked = 0;
+    const guardian = await boot(() => Promise.reject(answers[asked++]));
+    const first = (await said(guardian)).credentialUnchecked;
+    expect(first).not.toBeNull();
+
+    // Unanswered again: still unchecked, since the first time, in its latest words.
+    await jest.advanceTimersByTimeAsync(400);
+    expect(asked).toBe(2);
+    await expect(said(guardian)).resolves.toEqual({
+      credentialRefused: null,
+      credentialUnchecked: {
+        message: 'The anchor did not respond in time',
+        at: first!.at,
+      },
+    });
+
+    // Answered: refused for its own fault, and read no more.
+    await jest.advanceTimersByTimeAsync(700);
+    expect(asked).toBe(3);
+    await expect(said(guardian)).resolves.toEqual({
+      credentialRefused: { message, at: expect.any(String) as unknown },
+      credentialUnchecked: null,
+    });
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(asked).toBe(3);
+  });
+
+  it('is read no more once the API stops', async () => {
+    jest.useFakeTimers();
+    let asked = 0;
+    const guardian = await boot(() => {
+      asked++;
+      return Promise.reject(new ServiceUnavailableException('down'));
+    });
+
+    guardian.onApplicationShutdown();
+    await jest.advanceTimersByTimeAsync(60_000);
+
+    expect(asked).toBe(1);
   });
 
   it('refuses a credential whose chain does not verify', async () => {
     const message =
       'The delegation does not verify against the genesis root it names';
 
-    await expect(
-      boot(() => Promise.reject(new Error(message))),
-    ).resolves.toMatchObject({ message });
+    const guardian = await boot(() => Promise.reject(new Error(message)));
+
+    await expect(said(guardian)).resolves.toEqual({
+      credentialRefused: { message, at: expect.any(String) as unknown },
+      credentialUnchecked: null,
+    });
   });
 });

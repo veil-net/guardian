@@ -89,7 +89,7 @@ export interface RealmView extends OverlayRealm {
  * nothing adopted, no window known. The console's first read waits for the
  * answer, so nothing is measured against these.
  */
-const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, credentialRefused: null }
+const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, credentialRefused: null, credentialUnchecked: null }
 
 /**
  * How the guardian realm credential's last renewal stands: its mark, its word,

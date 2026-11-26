@@ -12,11 +12,26 @@ import { ftime } from "@/lib/guardian/format"
 /**
  * What a guardian with no realm credential shows in place of the fleet. It is a
  * supported state, not a broken one: the stack is up and waiting for one
- * artifact. A mounted one the API refused is said first, in its words.
+ * artifact. A mounted one the API refused is said first, in its words; one the
+ * signer has not answered for yet needs no step, and says only that.
  */
 function FirstRun() {
   const { deployment } = useConsole()
   const refused = deployment.credentialRefused
+  const unchecked = deployment.credentialUnchecked
+  if (unchecked) {
+    return (
+      <Page className="max-w-3xl">
+        <PageHeader
+          title="Checking the realm credential"
+          description="The stack is running. A realm credential is mounted; commissioning and renewal start once the signer has checked it."
+        />
+        <Banner title="The signer has not answered yet." detail={unchecked.message}>
+          Since {ftime(unchecked.at)}. The API asks again until it answers; nothing needs replacing.
+        </Banner>
+      </Page>
+    )
+  }
   const steps = [
     {
       t: "Copy the realm credential to the host",

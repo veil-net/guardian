@@ -87,6 +87,22 @@ test("a mounted credential the API refused is said, with why: on Settings, and i
   await expect(page.getByRole("row", { name: /^Mounted credential/ })).toContainText(message)
 })
 
+test("a mounted credential the signer has not answered for is said as being checked, never as missing", async ({ page }) => {
+  const unchecked = { message: "The anchor is not reachable", at: "2026-09-23T05:40:00Z" }
+  await guardianAs(page, { adopted: false, credentialUnchecked: unchecked })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { level: 1, name: "Checking the realm credential" })).toBeVisible()
+  await expect(page.getByRole("status").filter({ hasText: "The signer has not answered yet." })).toContainText(unchecked.message)
+  await expect(page.getByText("Realm credential required")).toHaveCount(0)
+  await expect(page.getByText("Copy the realm credential to the host")).toHaveCount(0)
+
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Status/ })).toContainText("Not adopted")
+  const row = page.getByRole("row", { name: /^Mounted credential/ })
+  await expect(row).toContainText("Not checked")
+  await expect(row).toContainText(unchecked.message)
+})
+
 test("failing: said where the tree is shown, and commissioning goes on", async ({ page }) => {
   await guardianAs(page, {
     renewal: "failed",

@@ -212,8 +212,9 @@ nodes and the telemetry secret stay as they are. One for another realm is refuse
 and the realm already held goes on running; a credential refused at start, for that
 or any other reason, is named with why on Settings, and on the first-run page while
 none is adopted (`GET /guardian` `credentialRefused`), as well as in the API's log.
-A signer that did not answer at start refuses nothing: the log says so, and the
-next start reads the credential again.
+A signer that does not answer refuses nothing: the API reads the credential again,
+at its daemon's backoff, until the signer does, and Settings and the first-run page
+say it is being checked (`credentialUnchecked`) rather than missing.
 
 **Genesis-node UDP listeners are not this host's.** They are on the operator's
 own machines, and this stack opens no port for them. The admin nodes dial them
