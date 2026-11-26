@@ -31,7 +31,9 @@ export class HealthService {
    * Whether the signer keeps failing.
    *
    * `AnchorDaemon` restarts anchord with backoff, and marks itself degraded
-   * after enough consecutive failures until a spawn reaches its socket again.
+   * after enough consecutive failures until a spawn has stayed up a minute
+   * (`STABLE_MS`): one that comes up for seconds between failures is still
+   * degraded.
    * Without this a deployment that could not mint or renew anything would
    * report itself ready, and the first sign of it would be a node failing to
    * renew days later.

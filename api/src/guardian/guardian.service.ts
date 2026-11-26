@@ -428,9 +428,11 @@ export class GuardianService implements OnApplicationBootstrap {
    * ingested one is before it replaces the one held, and `bootstrap` replaces
    * the issuer's list. `link` — the renewed edge on its own, for installing on
    * one running anchor so it spreads by gossip — is **deliberately ignored**:
-   * the signing daemon hosts no anchor, the admin nodes' credentials are re-issued
-   * from the realm's chain daily (see `AdminNodeService`), and a sub-realm's stored
-   * chain is re-signed from the fresh one, so each node leaves its next
+   * the signing daemon hosts no anchor, and the guardian realm's admin node,
+   * whose standing credential is the fresh chain and a leaf, is re-signed at
+   * its next round once the root chain changes (`AdminNodeService.reconcile`),
+   * so anchor takes the fresher link from it at once. A sub-realm's stored
+   * chain is re-signed from the fresh one too, so each node leaves its next
    * renewal with the fresher link inside its new chain.
    *
    * Bounded every way the threat model asks: thirty seconds, a 1 MiB answer,
