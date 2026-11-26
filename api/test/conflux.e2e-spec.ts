@@ -227,12 +227,12 @@ describe('guardian and conflux', () => {
     expect(wrong.out).toMatch(/--api and the document disagree/);
     // Refused before anything was written: the machine enrols later as itself.
     expect(
-      peer.run('test', '-e', '/var/lib/conflux/manifest.b64').code,
+      peer.run('test', '-e', '/var/lib/.conflux/manifest.b64').code,
     ).not.toBe(0);
   });
 
   it('seeds the address and the export block guardian allocated, once', () => {
-    const config = node.must('cat', '/etc/conflux/conflux.json');
+    const config = node.must('cat', '/var/lib/.conflux/conflux.json');
     const parsed = JSON.parse(config) as {
       apiBaseUrl: string;
       ipv4?: string;
