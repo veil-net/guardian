@@ -10,7 +10,9 @@ import { validate } from 'class-validator';
 import type { AnchorClient } from '../anchor/anchor.client';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
-import type { RealmService } from '../realm/realm.service';
+import type { RealmRow } from '../database/schema';
+import type { RealmChainVerifier } from '../realm/realm.chain';
+import { RealmService } from '../realm/realm.service';
 import { RenewNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -67,6 +69,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
   const setup = (
     written: { id: string }[],
     node: Record<string, unknown> = NODE,
+    realm: Record<string, unknown> = REALM,
   ) => {
     const where = jest.fn(() => ({
       returning: jest.fn(() => Promise.resolve(written)),
@@ -78,7 +81,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
           // The renewal reads the node with its realm; the manifest, the node.
           innerJoin: () => ({
             where: () => ({
-              limit: () => Promise.resolve([{ node, realm: REALM }]),
+              limit: () => Promise.resolve([{ node, realm }]),
             }),
           }),
           where: () => ({ limit: () => Promise.resolve([node]) }),
@@ -97,15 +100,23 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
         Promise.resolve({ chain: Buffer.from('chain') }),
       ),
     };
-    const realms = {
-      findActive: () => Promise.resolve(REALM),
-      rootSeed: () => Buffer.alloc(32),
-      resignable: () => Promise.resolve(true),
-    };
+    // The real `resignable`, over a guardian realm that can re-sign.
+    const realms = new RealmService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmChainVerifier,
+      {} as SealService,
+      {} as ConfigService,
+    );
+    jest.spyOn(realms, 'findActive').mockResolvedValue(realm as RealmRow);
+    jest.spyOn(realms, 'rootSeed').mockReturnValue(Buffer.alloc(32));
+    const root = jest
+      .spyOn(realms, 'root')
+      .mockResolvedValue({ pathLen: 1 } as RealmRow);
     const service = new ConfluxNodeService(
       db as unknown as Database,
       anchor as unknown as AnchorClient,
-      realms as unknown as RealmService,
+      realms,
       { open: (b: Buffer) => b } as unknown as SealService,
       { getOrThrow: () => 90 } as unknown as ConfigService,
     );
@@ -117,6 +128,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
       where,
       recorded,
       anchor,
+      root,
     };
   };
 
@@ -127,6 +139,19 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
       chain: Buffer.from('chain').toString('base64'),
     });
     expect(recorded).toEqual([expect.objectContaining({ outcome: 'renewed' })]);
+  });
+
+  it('reads the guardian realm only for a sub-realm, the one whose window it clamps', async () => {
+    const genesis = setup([{ id: NODE.id }], NODE, {
+      ...REALM,
+      parentRealmId: null,
+    });
+    await expect(genesis.renew()).resolves.toMatchObject({});
+    expect(genesis.root).not.toHaveBeenCalled();
+
+    const member = setup([{ id: NODE.id }]);
+    await expect(member.renew()).resolves.toMatchObject({});
+    expect(member.root).toHaveBeenCalledTimes(1);
   });
 
   it('refuses, and records why, when a revoke committed while it signed', async () => {

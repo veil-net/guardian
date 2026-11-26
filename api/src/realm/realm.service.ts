@@ -150,13 +150,15 @@ export class RealmService {
   }
 
   /**
-   * Whether this guardian can still re-sign its sub-realms' delegations: its
-   * own carries a level to spend (`pathLen` ≥ 1). After a downgrade to 0 it
+   * Whether this guardian can still re-sign a realm's delegation, which is
+   * what `credentialWindow` clamps a credential in it by. A sub-realm's, while
+   * its own carries a level to spend (`pathLen` ≥ 1): after a downgrade to 0 it
    * cannot (`renewDelegations`), and their nodes then run cut at the
-   * sub-realm's edge rather than stop (`credentialWindow`).
+   * sub-realm's edge rather than stop. Never the guardian realm's, which is
+   * the delegation from above, so the root is read only for a sub-realm.
    */
-  async resignable(): Promise<boolean> {
-    return (await this.root()).pathLen >= 1;
+  async resignable(realm: Pick<RealmRow, 'parentRealmId'>): Promise<boolean> {
+    return realm.parentRealmId !== null && (await this.root()).pathLen >= 1;
   }
 
   /** The root seed, unsealed. The only exit, and it never reaches a response. */
@@ -537,8 +539,8 @@ export class RealmService {
    * if it grants the taints the running anchor started with (`ErrCredTaints`),
    * so a credential in any other would be refused by the node it is for.
    *
-   * `resignable` is `RealmService.resignable`, read here for a sub-realm unless
-   * a caller that has just read the root passes it.
+   * `resignable` is `RealmService.resignable`, read here unless a caller that
+   * has just read the root passes it.
    */
   async issueAdminCred(
     realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
@@ -553,9 +555,7 @@ export class RealmService {
     const window = credentialWindow({
       realm,
       days: options.days,
-      resignable:
-        realm.parentRealmId === null ||
-        (options.resignable ?? (await this.resignable())),
+      resignable: options.resignable ?? (await this.resignable(realm)),
     });
 
     const { chain } = await this.anchor.issueAnchorCred({

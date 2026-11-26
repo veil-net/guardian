@@ -618,9 +618,8 @@ export class AdminNodeService
     // again would only write the same date, every round. One nothing can
     // renew is not clamped (`credentialWindow`, the run cut), so it is signed.
     if (
-      running.realm.parentRealmId !== null &&
       running.row.notAfter.getTime() >= running.realm.notAfter.getTime() &&
-      (await this.realms.resignable())
+      (await this.realms.resignable(running.realm))
     ) {
       return;
     }
