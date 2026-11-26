@@ -43,7 +43,7 @@ jobs:
     steps:
       # The base branch, which is what pull_request_target checks out, with every branch for
       # origin/main. The script that runs is the base's.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -55,7 +55,7 @@ jobs:
       - name: a token that can read anchor
         id: app
         if: github.base_ref == 'main' && github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.ANCHOR_APP_ID }}
           private-key: ${{ secrets.ANCHOR_APP_PRIVATE_KEY }}

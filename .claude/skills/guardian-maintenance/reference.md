@@ -264,7 +264,7 @@ exists. Remove the `guardian-ci/*` tags afterwards.
 
 ## Version pins: bump together
 
-Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-guardian\})/(keycloak|postgres|collector|prometheus|api|app|caddy|node-fips):|caddy:2|cloudflared:|shellcheck:v|pnpm@|PNPM_VERSION=|actions/[a-z-]+@v|_VERSION=|_IMAGE=|DOCKER_CLI=' -- ':!*.png' ':!*pnpm-lock.yaml'`.
+Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-guardian\})/(keycloak|postgres|collector|prometheus|api|app|caddy|node-fips):|caddy:2|cloudflared:|shellcheck:v|pnpm@|PNPM_VERSION=|uses: |COREPACK=|_VERSION=|_IMAGE=|DOCKER_CLI=' -- ':!*.png' ':!*pnpm-lock.yaml'`.
 
 | Pin | Lives in |
 |---|---|
@@ -285,7 +285,7 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
 | Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
 | corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
-| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `branch-flow.yml`, `actions/checkout` in `back-merge.yml` |
+| Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `branch-flow.yml`, `actions/checkout` in `back-merge.yml`: each `uses:` pinned to its release's full commit SHA with the tag in a comment (`@<sha> # vX.Y.Z`), bumped by moving both. The commit is the tag's in `git ls-remote --tags https://github.com/<owner>/<repo>` (a `^{}` line, where there is one, is an annotated tag's commit). After a major bump, check the self-hosted runner runs the Node the action's `action.yml` names |
 
 Re-resolve each `@sha256:` digest for the new tag
 (`docker buildx imagetools inspect <image>:<tag>`). Latest releases: `gh api
