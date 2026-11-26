@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { Subject } from 'rxjs';
 
+import { backoff } from '../common/backoff';
 import { writeWhole } from '../conflux/conflux.release';
 import type { AnchordSource } from './anchor.binary';
 import { ANCHOR_CONFIG, type AnchorConfig } from './anchor.config';
@@ -510,13 +511,6 @@ const STABLE_MS = 60_000;
 
 /** After this many consecutive failures, report the daemon degraded. */
 const DEGRADED_AFTER = 8;
-
-/** Exponential with jitter, so a restarting fleet does not synchronise. */
-function backoff(attempt: number): number {
-  const base = Math.min(30_000, 250 * 2 ** (attempt - 1));
-
-  return Math.round(base * (0.8 + Math.random() * 0.4));
-}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
