@@ -508,6 +508,10 @@ describe('ConfluxUpdater', () => {
     expect(result).toMatchObject({ changed: false, anchordRestarted: true });
     expect(result.status.refused).toBeNull();
     expect(binary.path()).toBe(before);
+    // No going back once stopping: Nest stops the updater before the daemon,
+    // and a restart then would end the signer under requests still being
+    // served, and could be spawned again before the shutdown stops it.
+    expect(daemon.recycles).toBe(1);
     expect(readdirSync(config.confluxDir)).toEqual([]);
   });
 

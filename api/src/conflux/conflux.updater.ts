@@ -410,27 +410,30 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       }
     }
 
-    const stopping = this.stop.signal.aborted;
-    if (!stopping) {
-      this.logger.error(
-        `The signer would not take the anchord of conflux ${short(next)}: ` +
-          `${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}. ` +
-          `Going back to ${short(live)}.`,
-      );
-    }
+    this.binary.endTrial();
+    // No going back once the API is stopping. The updater stops in
+    // `onModuleDestroy`, which Nest runs before the daemon's
+    // `onApplicationShutdown`: a restart now would end the signer under
+    // requests still being served, and its supervisor could spawn it again
+    // before the shutdown stops it. The shutdown stops the daemon itself.
+    if (this.stop.signal.aborted) return failure;
+    this.logger.error(
+      `The signer would not take the anchord of conflux ${short(next)}: ` +
+        `${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}. ` +
+        `Going back to ${short(live)}.`,
+    );
     const back = this.firstStartAfter(
       this.daemon.generation,
       join(live.dir, ANCHORD_FILE),
     );
-    this.binary.endTrial();
     // A daemon still running the new anchord is restarted; one between spawns,
     // because the new one would not listen, runs the live one at its next spawn.
     if (this.daemon.runs(tried)) {
       this.daemon.recycle(this.daemon.generation);
     }
-    if (stopping) return failure;
     const again = await back;
-    if (again) {
+    // The API stopping while it comes back is no failure of the live anchord.
+    if (again && !this.stop.signal.aborted) {
       this.logger.error(
         `The signer did not come back on ${short(live)} either: ${again.message}. ` +
           `The supervisor goes on restarting it.`,
