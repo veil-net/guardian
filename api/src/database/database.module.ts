@@ -10,11 +10,14 @@ import { ConfigService } from '@nestjs/config';
 // types from emitted metadata; a type-only import erases to Object and DI
 // then fails to resolve the dependency at runtime.
 import { ModuleRef } from '@nestjs/core';
+import { sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Pool } from 'pg';
+
+import type { Transaction } from '../common/csv';
 import * as schema from './schema';
 
 export const PG_POOL = Symbol('PG_POOL');
@@ -22,6 +25,21 @@ export const DRIZZLE = Symbol('DRIZZLE');
 
 /** The database handle every service is given. */
 export type Database = NodePgDatabase<typeof schema>;
+
+/**
+ * Holds `key` until the caller's transaction ends (`pg_advisory_xact_lock`
+ * on its hash), for what no one row stands for: a second transaction asking
+ * for the same key waits for the first, then sees what it wrote. The one
+ * advisory lock the API takes -- an account's (`account:<subject>`), between
+ * its deletion and a node handed to it, and the audit tests' record, between
+ * two runs at once.
+ */
+export async function lockUntilCommit(
+  tx: Pick<Transaction, 'execute'>,
+  key: string,
+): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
+}
 
 /**
  * Where the committed migration SQL lives, relative to the compiled output.

@@ -31,7 +31,11 @@ import {
   revokes,
   TokenRevocations,
 } from '../auth/token-revocations';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  lockUntilCommit,
+  type Database,
+} from '../database/database.module';
 import { accountEvents, nodes, type AccountAction } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
 import {
@@ -809,13 +813,11 @@ export class AccountsService {
  * under it, and `holdOwner` takes it before a node is given to the account.
  * Two at once wait for each other, and the second sees what the first wrote.
  */
-async function lockAccount(
+function lockAccount(
   tx: Pick<Transaction, 'execute'>,
   subject: string,
 ): Promise<void> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtext(${`account:${subject}`}))`,
-  );
+  return lockUntilCommit(tx, `account:${subject}`);
 }
 
 /**
