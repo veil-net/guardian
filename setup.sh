@@ -2124,6 +2124,9 @@ run() {
   while IFS= read -r line; do printf '%s! %s\n' "$1" "$line"; done </tmp/kcadm.err
 }
 
+# field REALM FIELDS: the realm's fields (a comma-separated list) as one line,
+# their values in the order asked, joined by commas. Every kcadm call starts a
+# JVM, so a step reads what it compares in one.
 field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
 
 # A client's id in realm guardian, or a failure naming it.
@@ -2180,9 +2183,11 @@ admin_scope() {
 
 # The app's client, at the current address, with the profile's idle timeout.
 step_app() {
-  local id
+  local id have
   id="$(client_id guardian-app)"
-  if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
+  # Both in one get, as field reads: the timeout, a number, after the last comma.
+  have="$(kc get "clients/${id}" -r guardian --fields 'rootUrl,attributes(client.session.idle.timeout)' --format csv --noquotes)"
+  if [ "${have%,*}" = "$APP_URL" ]; then
     echo "app=unchanged"
   else
     kc update "clients/${id}" -r guardian \
@@ -2192,7 +2197,7 @@ step_app() {
       -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
     echo "app=updated"
   fi
-  if [ "$(kc get "clients/${id}" -r guardian --fields 'attributes(client.session.idle.timeout)' --format csv --noquotes)" = "$APP_IDLE" ]; then
+  if [ "${have##*,}" = "$APP_IDLE" ]; then
     echo "app_idle=unchanged"
   else
     kc update "clients/${id}" -r guardian -s "attributes.\"client.session.idle.timeout\"=${APP_IDLE}" >/dev/null
@@ -2234,18 +2239,22 @@ step_banner() {
 # events (AC-7, IA-5, AC-11/12, AU-2), set when any one differs: master, where
 # the bootstrap and break-glass administrators sign in, and guardian's own, so
 # a profile changed after the first start applies where operators sign in too,
-# with no re-import and so no account lost. step_policy REALM CHECK JSON.
+# with no re-import and so no account lost. step_policy REALM CHECK JSON. The
+# realm's line against CHECK's values joined alike: each is a number, a
+# boolean, a fixed word or the password policy, none with a comma in it, so the
+# lines agree only where every value does.
 step_policy() {
-  local key want moved=0
+  local key want keys="" line=""
   while IFS='=' read -r key want; do
     [ -n "$key" ] || continue
-    [ "$(field "$1" "$key")" = "$want" ] || moved=1
+    keys+=",${key}"
+    line+=",${want}"
   done <<<"$2"
-  if [ "$moved" -eq 1 ]; then
+  if [ "$(field "$1" "${keys#,}")" = "${line#,}" ]; then
+    echo "$1_policy=unchanged"
+  else
     printf '%s' "$3" | kc update "realms/$1" --merge -f - >/dev/null
     echo "$1_policy=set"
-  else
-    echo "$1_policy=unchanged"
   fi
 }
 
