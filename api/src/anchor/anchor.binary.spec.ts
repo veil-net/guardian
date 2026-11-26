@@ -271,10 +271,9 @@ describe('AnchorBinary', () => {
     ).rejects.toThrow(/built for another channel/);
   });
 
-  it('keeps a fetched release for the next boot, and forgets one rolled back to the image’s', async () => {
+  it('keeps a fetched release for the next boot', async () => {
     await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
     const binary = await AnchorBinary.resolve(config);
-    const image = binary.live!;
     const set = join(config.confluxDir, 'dev-latest-2');
     const fetched = await release(2, '2026-11-02T00:00:00Z', set);
 
@@ -282,11 +281,6 @@ describe('AnchorBinary', () => {
     expect(binary.liveAnchord.path()).toBe(join(set, 'anchord'));
     await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
       live: { dir: set },
-    });
-
-    binary.use(image);
-    await expect(AnchorBinary.resolve(config)).resolves.toMatchObject({
-      live: { source: 'image' },
     });
   });
 });

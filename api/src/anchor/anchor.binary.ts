@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { Subject } from 'rxjs';
 
@@ -186,17 +186,12 @@ export class AnchorBinary implements AnchordSource {
   }
 
   /**
-   * Makes `next` the live release, and what a restart boots (a kept release once
-   * GitHub vouches for it again): it is served at once, and the daemons run its
-   * `anchord` from their next spawn. Ends any trial.
+   * Makes `next`, a release the updater fetched, the live release, and what a
+   * restart boots (once GitHub vouches for it again): it is served at once, and
+   * the daemons run its `anchord` from their next spawn. Ends any trial.
    */
   use(next: LiveRelease): void {
-    const file = join(this.config.confluxDir, 'current');
-    if (next.source === 'update') {
-      writeWhole(file, `${next.dir}\n`);
-    } else {
-      rmSync(file, { force: true });
-    }
+    writeWhole(join(this.config.confluxDir, 'current'), `${next.dir}\n`);
     this.liveValue = next;
     this.trial = null;
     Object.assign(this.status, {
