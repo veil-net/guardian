@@ -1,13 +1,14 @@
 /**
- * conflux, stood in for: a build that answers the three things guardian asks of
- * one, and a server that answers for GitHub. traveller's `testing/release.fake.ts`
- * stands in for GitHub the same way, for anchor's release.
+ * conflux, stood in for: a build that answers what guardian asks of one, and a
+ * server that answers for GitHub. traveller's `testing/release.fake.ts` stands in
+ * for GitHub the same way, for anchor's release.
  *
  * The real builds embed an `anchord` pinned to a genesis these specs do not hold,
- * so `fakeConfluxBuild` writes a script that behaves as a conflux build does where
- * guardian looks (`version`, and `anchorctl` run from memory, the lockdown build
+ * so `fakeConfluxBuild` writes a script that answers as a conflux build does where
+ * staging looks (`version`, and `anchorctl` asked for `root`, the lockdown build
  * or not) and carries its pair as a build does, whole after the code that runs:
- * the CI-pinned pair in `bin/`, or the ELF stand-ins `fakePair` writes.
+ * the ELF stand-ins `fakePair` writes, whose `anchord` answers `-h`. A spec that
+ * needs a real build runs the one CI builds (`givenConflux`).
  *
  * For the specs only: `src/testing/` is outside the build (tsconfig.build.json).
  */
@@ -22,8 +23,9 @@ export const sha256Of = (path: string): string =>
 
 /**
  * Writes a stand-in conflux build to `path`, carrying `anchord` and `anchorctl`
- * (absolute paths, embedded whole). Its `anchorctl` answers as the lockdown
- * build unless `lockdown` is false.
+ * (absolute paths, embedded whole). Its `anchorctl`, asked for `root` as staging
+ * asks it (`extractPair`), answers as the lockdown build unless `lockdown` is
+ * false; asked anything else, it fails.
  */
 export function fakeConfluxBuild(
   path: string,
@@ -49,7 +51,6 @@ case "\${1:-}" in
     ;;
   anchorctl)
     for a in "$@"; do [ "$a" = root ] && { ${root}; }; done
-    echo "anchorctl — drive an anchor daemon"
     ;;
   *)
     echo "conflux: this stand-in answers version and anchorctl" >&2
