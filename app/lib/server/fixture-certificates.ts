@@ -457,7 +457,7 @@ export function createFixturePki() {
       if (!id && method === "POST") {
         const ask = body as { name: string; organization?: string; purpose?: string; intermediate: boolean; rootAlgorithm?: KeyAlgorithm; issuingAlgorithm?: KeyAlgorithm; leafDays: number; crlDays: number }
         if (authorities.some((x) => x.name === ask.name)) throw new PkiRefusal(409, `A certificate authority named ${ask.name} already exists.`)
-        const slug = ask.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "ca"
+        const slug = caSlug(ask.name, authorities.map((x) => x.slug))
         const o = ask.organization ? `,O=${ask.organization}` : ""
         const root = ALG[ask.rootAlgorithm ?? "ml-dsa-87"].name
         const issuing = ALG[ask.issuingAlgorithm ?? "ml-dsa-65"].name
@@ -684,4 +684,24 @@ export function createFixturePki() {
   }
 
   return route
+}
+
+/**
+ * An authority's slug, its address under `/ca/`, as the API makes one
+ * (`pki.service.ts` `slugOf` and `freeSlug`): the name decomposed, lower case,
+ * dashes, at most 40 characters, and `-2`, `-3`… on a slug already taken.
+ */
+function caSlug(name: string, taken: string[]): string {
+  const base =
+    name
+      .normalize("NFKD")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40)
+      .replace(/-+$/, "") || "ca"
+  for (let n = 1; ; n++) {
+    const slug = n === 1 ? base : `${base}-${n}`
+    if (!taken.includes(slug)) return slug
+  }
 }
