@@ -68,8 +68,8 @@ and CI reads it with the organisation's App (`ANCHOR_APP_ID`).
 - `renewalUrl` (`${API_PUBLIC_URL}/guardians/<id>/delegation`), `renewalToken`
   (`<id>.<secret>`)
 - `release{manifestUrl, channel, tag, commit, pin, binaries[{name, program, os, arch, bytes, sha256}]}`:
-  guardian keeps `manifestUrl`, `pin` and `binaries[{name, bytes, sha256}]` and drops
-  the rest (`release()` in `guardian.credential.ts`), storing it for the operator to read
+  not read (`guardian.credential.ts`): guardian runs the conflux release of its own
+  channel, its pin proven against `genesis` (`ConfluxPin`)
 - `issuedAt`
 
 The window is `min(now + 30d, periodEnd)` (`anchor/anchor.lifetime.ts`
@@ -78,7 +78,7 @@ date, which the scheduler handles by retrying just after `notAfter`. The schema
 requires the renewal pair. An offline credential with no pair and a long
 lifetime isn't expressible in traveller today. Guardian accepts one anyway
 (Rule 3's relaxation), and the gap is flagged as a coordinated change for
-traveller. `release.pin` has been seen `null` on a traveller-issued credential.
+traveller.
 
 **Conventions guardian mirrors.** Diff these and carry fixes over:
 
