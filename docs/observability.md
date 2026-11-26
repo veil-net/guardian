@@ -417,7 +417,7 @@ Prometheus is on `guardian-internal` and nothing outside the stack reaches it: i
 holds every node's operational detail and has no authentication of its own. The
 API is the only thing that queries it, and the only thing that asks the admin nodes,
 over these routes — `guardian-user`, which through the composites is every role and is
-the tier they are for, except flows and the inventory, which Postgres holds:
+the tier they are for, except flows, which are `guardian-auditor`'s and up:
 
 ```
 GET /realms/:realmId/telemetry                every active node, and what it reports
