@@ -17,8 +17,7 @@ import type {
   ApiSignIn,
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
-import { fixtureRole, OUTSIDE_AUDITOR } from "@/lib/guardian/fixtures"
-import { roleRank, type Role } from "@/lib/guardian/types"
+import { OUTSIDE_AUDITOR } from "@/lib/guardian/fixtures"
 import { getNow } from "@/lib/guardian/format"
 import type { Attachment } from "@/lib/server/fixture-inventory"
 
@@ -235,9 +234,11 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
   return (method: string, parts: string[], query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown => {
     const [, what, id] = parts
     const outsider = caller.role === "external-auditor"
-    const rank = outsider ? -1 : roleRank(fixtureRole(caller.role))
-    const may = (least: Role) => {
-      if (rank < roleRank(least)) throw new AuditRefusal(403, "Forbidden resource")
+    // The least role of the ladder each route asks is the fixture backend's to
+    // check (`LEAST`), as the API's roles guard checks it; here, what in an
+    // audit an outside auditor may not do.
+    const insiders = () => {
+      if (outsider) throw new AuditRefusal(403, "Forbidden resource")
     }
     const b = (body ?? {}) as Record<string, unknown>
 
@@ -245,7 +246,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       const [, , aid, sub, rid, act] = parts
       if (method === "GET" && !aid) return audits.filter((a) => !outsider || isMember(a)).map(auditOf)
       if (method === "POST" && !aid) {
-        may("admin")
+        insiders()
         const name = String(b.name ?? "").trim()
         const frameworks = (b.frameworks as string[] | undefined) ?? []
         if (!name || !frameworks.length || !b.from || !b.to) throw new AuditRefusal(400, "A name, at least one framework and a period are required.")
@@ -281,12 +282,12 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       }
       if (audit.status !== "open") throw new AuditRefusal(409, "This audit is closed.")
       if (method === "POST" && sub === "close" && !rid) {
-        may("admin")
+        insiders()
         Object.assign(audit, { status: "closed", closedBy: me().username, closedAt: at() })
         return audit
       }
       if (sub === "members") {
-        may("admin")
+        insiders()
         if (method === "POST" && !rid) {
           const account = accounts().find((a) => a.id === b.account)
           if (!account) throw new AuditRefusal(404, "Account not found.")
@@ -306,7 +307,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       if (sub === "requests") {
         const by = outsider ? OUTSIDE_AUDITOR.username : me().username
         if (method === "POST" && !rid) {
-          if (!outsider) throw new AuditRefusal(403, "Forbidden resource")
           const request: ApiAuditRequest = {
             id: `5f1c0a2e-0000-4000-8000-${String(0xd100 + ++raised).padStart(12, "0")}`,
             title: String(b.title ?? "").trim(),
@@ -329,12 +329,11 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         const request = audit.requests.find((r) => r.id === rid)
         if (!request) throw new AuditRefusal(404, "Request not found in this audit.")
         if (method === "POST" && act === "comments") {
-          if (!outsider) may("manager")
           request.comments.push({ at: at(), author: by, body: String(b.body ?? "").trim() })
           return request
         }
         if (method === "POST" && act === "answer") {
-          may("manager")
+          insiders()
           const allowed = new Set(evidenceOf(audit.frameworks).map((e) => e.id))
           const evidence = (b.evidence as string[] | undefined) ?? []
           const outside = evidence.filter((e) => !allowed.has(e))
@@ -343,7 +342,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
           return request
         }
         if (method === "POST" && act === "decision") {
-          if (!outsider) throw new AuditRefusal(403, "Forbidden resource")
           if (request.status !== "answered") throw new AuditRefusal(409, "Only an answered request can be accepted or rejected.")
           Object.assign(request, { status: b.decision === "rejected" ? "rejected" : "accepted", decidedBy: by, decidedAt: at() })
           return request
@@ -357,7 +355,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     if (what === "tests") {
       const [, , tid, sub] = parts
       if (method === "POST" && tid === "run") {
-        may("manager")
         for (const t of tests) t.checkedAt = AUDIT_NOW
         return tests.map(testView)
       }
@@ -366,7 +363,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       if (!test) return undefined
       if (method === "GET" && !sub) return testDetail(test)
       if (method === "PATCH") {
-        may("admin")
         if (b.owner !== undefined) {
           if (b.owner === null) Object.assign(test, { owner: null, ownerId: null })
           else {
@@ -389,7 +385,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       const [, , rid, sub, accountId] = parts
       const review = reviews.find((r) => r.id === rid)
       if (method === "POST" && !rid) {
-        may("admin")
         const r: ApiReviewDetail = {
           id: `5f1c0a2e-0000-4000-8000-${String(0xb000 + reviews.length + 1).padStart(12, "0")}`,
           title: String(b.title ?? "").trim() || "Access review 2026-11-03",
@@ -424,7 +419,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         })
       }
       if (method === "PATCH" && sub === "items") {
-        may("admin")
         if (review.status !== "open") throw new AuditRefusal(409, "This access review is closed.")
         const row = review.rows.find((r) => r.accountId === accountId)
         if (!row) throw new AuditRefusal(404, "This account is not part of the access review.")
@@ -437,7 +431,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         return row
       }
       if (method === "POST" && sub === "close") {
-        may("admin")
         if (review.status !== "open") throw new AuditRefusal(409, "This access review is already closed.")
         const starter = review.startedBy
         const admins = adminsNow()
@@ -454,7 +447,6 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       return undefined
     }
     if (method === "POST" && what === "signing-keys" && id === "rotate") {
-      may("admin")
       const now = at()
       keys = [
         ...keys.filter((k) => !k.retiredAt).map((k) => ({ ...k, id: k.id.split("").reverse().join(""), createdAt: now })),

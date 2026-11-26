@@ -99,6 +99,46 @@ test.describe("an outside auditor's every route @sweep", () => {
   }
 })
 
+/**
+ * Every route as each role below admin: the console asks nothing the role may
+ * not read, so the API -- and the fixtures, which refuse as it does -- refuses
+ * it nothing.
+ */
+test.describe("every route asks only what the role may read @desktop", () => {
+  for (const role of ["user", "auditor", "manager"] as const) {
+    for (const r of ROUTES.filter((x) => x.path !== "/login")) {
+      test(`${role} ${r.path}`, async ({ page }) => {
+        if (r.heading === "Audit not found") expectRefusal(page, 404)
+        const refused: string[] = []
+        page.on("response", (res) => {
+          if (res.status() === 403) refused.push(`${res.request().method()} ${new URL(res.url()).pathname}`)
+        })
+        await asRole(page, role)
+        await page.goto(r.path)
+        await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible()
+        await page.waitForLoadState("networkidle")
+        expect(refused, `refused ${role}`).toEqual([])
+      })
+    }
+  }
+})
+
+test("the fixtures refuse a role below the least its route asks, as the API does", async ({ page, baseURL }) => {
+  const origin = { origin: new URL(baseURL!).origin }
+  await asRole(page, "user")
+  expect((await page.request.get("/api/guardian/realms")).status()).toBe(200)
+  for (const path of ["/api/guardian/accounts", "/api/guardian/pki/certificates", "/api/guardian/realms/office/renewals", "/api/guardian/audit/catalogue"]) {
+    expect((await page.request.get(path)).status(), path).toBe(403)
+  }
+  await asRole(page, "auditor")
+  expect((await page.request.get("/api/guardian/accounts")).status()).toBe(200)
+  expect((await page.request.post("/api/guardian/realms/office/nodes", { headers: origin, data: {} })).status()).toBe(403)
+  await asRole(page, "manager")
+  expect((await page.request.get("/api/guardian/realms/office/compartments")).status()).toBe(403)
+  expect((await page.request.post("/api/guardian/realms", { headers: origin, data: {} })).status()).toBe(403)
+  expect((await page.request.post("/api/guardian/pki/authorities", { headers: origin, data: {} })).status()).toBe(403)
+})
+
 test("no page can be framed, sniffed or name itself to the sites it links", async ({ page }) => {
   for (const path of ["/login", "/overview", "/api/guardian/guardian"]) {
     const headers = (await page.request.get(path, { maxRedirects: 0 })).headers()

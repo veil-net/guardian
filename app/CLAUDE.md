@@ -227,7 +227,9 @@ httpOnly cookie; `app/api/guardian/[...path]` forwards the operator routes to
 the API with the bearer attached and the operator's address in
 `X-Forwarded-For`. With no `API_INTERNAL_URL` the same route answers from the
 fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
-`pnpm dev` and the UI suite need no stack.
+`pnpm dev` and the UI suite need no stack. They refuse a role of the ladder
+what the API refuses it: each route's least role (`LEAST`) is the API's
+`@Roles`, ranked by `ROLE_LADDER`.
 
 - **The mode is decided at request time.** One image serves fixtures and live, so
   a Server Component awaits

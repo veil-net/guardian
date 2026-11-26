@@ -58,7 +58,7 @@ import {
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
-import { ROLE_LADDER, type ConfluxNode, type OverlayRealm } from "@/lib/guardian/types"
+import { ROLE_LADDER, roleRank, type ConfluxNode, type OverlayRealm, type Role } from "@/lib/guardian/types"
 
 function toApiRealm(r: Omit<OverlayRealm, "anchorRealmId">): ApiRealm {
   return {
@@ -168,6 +168,70 @@ class Refusal extends Error {
     super(message)
   }
 }
+
+const ID = "[^/]+"
+const pathOf = (pattern: string) => new RegExp(`^/${pattern.replaceAll(":id", ID)}$`)
+
+/**
+ * The least role of the ladder each operator route asks, as the API's
+ * `@Roles` on its controllers set it: a role below it is refused 403, as the
+ * API's roles guard refuses it. Null: no role of the ladder, only an outside
+ * auditor's (raising a request, deciding one). `auth/me`, health and anything
+ * not listed ask none.
+ */
+const LEAST: [method: string, path: RegExp, least: Role | null][] = [
+  ["GET", pathOf("guardian"), "user"],
+  ["GET", pathOf("auth/admin-check"), "admin"],
+  ["GET", pathOf("conflux(/:id)?"), "user"],
+  ["POST", pathOf("conflux/check"), "admin"],
+
+  ["GET", pathOf("realms(/:id)?"), "user"],
+  ["POST", pathOf("realms"), "admin"],
+  ["PATCH", pathOf("realms/:id"), "admin"],
+  ["DELETE", pathOf("realms/:id"), "admin"],
+  ["GET", pathOf("realms/:id/nodes(/:id)?"), "user"],
+  ["POST", pathOf("realms/:id/nodes"), "manager"],
+  ["PATCH", pathOf("realms/:id/nodes/:id"), "manager"],
+  ["DELETE", pathOf("realms/:id/nodes/:id"), "manager"],
+  ["GET", pathOf("realms/:id/nodes/:id/manifest"), "manager"],
+  ["GET", pathOf("realms/:id/renewals(/history|/history\\.csv)?"), "auditor"],
+  ["GET", pathOf("realms/:id/(telemetry|telemetry/hour|telemetry/series)"), "user"],
+  ["GET", pathOf("realms/:id/nodes/:id/(telemetry|in-band|metrics)"), "user"],
+  ["GET", pathOf("realms/:id/(nodes/:id/)?flows"), "auditor"],
+  ["GET", pathOf("realms/:id/blocks"), "user"],
+  ["POST", pathOf("realms/:id/nodes/:id/block"), "admin"],
+  ["DELETE", pathOf("realms/:id/nodes/:id/block"), "admin"],
+  ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), "admin"],
+  ["PUT", pathOf("realms/:id/nodes/:id/taints"), "admin"],
+  ["GET", pathOf("realms/:id/nodes/:id/subnets"), "manager"],
+  ["PUT", pathOf("realms/:id/nodes/:id/subnets"), "manager"],
+  ["POST", pathOf("realms/:id/control-credentials"), "manager"],
+  ["GET", pathOf("(realms/:id/)?control-events(\\.csv)?"), "auditor"],
+  ["GET", pathOf("(realms/:id/)?inventory(/.+)?"), "auditor"],
+
+  ["GET", pathOf("accounts(/events|/events\\.csv)?"), "auditor"],
+  ["POST", pathOf("accounts(/:id/(unlock|password|sign-out))?"), "admin"],
+  ["PATCH", pathOf("accounts/:id"), "admin"],
+  ["DELETE", pathOf("accounts/:id"), "admin"],
+
+  ["GET", pathOf("pki/.+"), "auditor"],
+  ["POST", pathOf("pki/(authorities|authorities/:id/crl|certificates/:id/revoke)"), "admin"],
+  ["PATCH", pathOf("pki/authorities/:id"), "admin"],
+  ["POST", pathOf("pki/(certificates|requests|certificates/:id/renew|endpoints|endpoints/probe|endpoints/:id/probe)"), "manager"],
+  ["DELETE", pathOf("pki/endpoints/:id"), "manager"],
+
+  ["POST", pathOf("audit/(audits|audits/:id/members|audits/:id/close)"), "admin"],
+  ["DELETE", pathOf("audit/audits/:id/members/:id"), "admin"],
+  ["POST", pathOf("audit/audits/:id/requests(/:id/decision)?"), null],
+  ["POST", pathOf("audit/audits/:id/requests/:id/(comments|answer)"), "manager"],
+  ["POST", pathOf("audit/(reviews|reviews/:id/close|signing-keys/rotate)"), "admin"],
+  ["PATCH", pathOf("audit/(reviews/:id/items/:id|tests/:id)"), "admin"],
+  ["POST", pathOf("audit/tests/run"), "manager"],
+  ["GET", pathOf("audit/.+"), "auditor"],
+]
+
+/** The least role a route asks of the ladder; undefined for one that asks none. */
+const leastRole = (method: string, path: string) => LEAST.find(([m, p]) => m === method && p.test(path))?.[2]
 
 /** An answer with a status of its own and a body that is not an error's. */
 class Answer {
@@ -321,6 +385,12 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "GET" && a === "auth" && id === "me")
         return { subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0007", username: "e.marsh", roles: ["guardian-external-auditor"] }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
+    } else {
+      // A role of the ladder, refused below the least its route asks, as the API's roles guard refuses it.
+      const least = leastRole(method, path)
+      if (least !== undefined && (least === null || roleRank(fixtureRole(caller.role)) < roleRank(least))) {
+        throw new Refusal(403, "Forbidden resource")
+      }
     }
 
     if (a === "audit") {
