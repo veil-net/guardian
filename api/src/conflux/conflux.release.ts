@@ -653,9 +653,13 @@ export async function sha256File(
  * that opened whatever is at that name would write through a link put there. It
  * is removed again when the write fails, as it can hold a secret.
  *
- * The one way this API writes a file whole: a release's files, the daemons' token
- * and pid, the collector's credentials. Here because this module imports nothing
- * but Node's own, so everything else can import it.
+ * The one way this API writes a small file whole: a release's `release.json`,
+ * the `current` that names it and the updater's `refused.json`, the daemons'
+ * token and pid, the collector's credentials. A release's files arrive as
+ * `.part` files renamed once their digest matches, and a local release's
+ * SHA256SUMS is written into its staging directory, which nothing reads before
+ * `release.json` is. Here because this module imports nothing but Node's own,
+ * so everything else can import it.
  */
 export function writeWhole(
   file: string,
