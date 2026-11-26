@@ -444,8 +444,8 @@ both, when that copy is gone.
    `secrets/.env` or, before the first run, `.env.example`, reporting every
    problem at once — the login banner among them, `true` or `false` and, on,
    with a title and text ([below](#the-login-banner)); the realm credential —
-   `formatVersion` and `kind` by **equality**, then every required field; and,
-   with
+   `formatVersion` and `kind` by **equality**, then every required field, and
+   its `genesis`, `pub` and `key` as hex, as the API reads them; and, with
    `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a tunnel
    token. Prints the pin the credential needs conflux's `anchord` to carry.
    Warns loudly when the tier's

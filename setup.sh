@@ -767,10 +767,16 @@ if doc.get('kind') != 'realm':
 # because a credential handed over for an offline deployment is anchor's alone.
 # The API applies the same rules (api/src/guardian/guardian.credential.ts).
 required = ['genesis', 'parent', 'pub', 'key', 'chain', 'notAfter', 'issuedAt']
-missing = [f for f in required if not doc.get(f)]
+missing = [f for f in required if not isinstance(doc.get(f), str) or not doc[f]]
 if missing:
     sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
              'truncated download or the wrong file entirely.')
+
+# The keys, as the API reads them: whole bytes of hex, nothing between them.
+not_hex = [f for f in ('genesis', 'pub', 'key') if not re.fullmatch(r'(?:[0-9a-fA-F]{2})+', doc[f])]
+if not_hex:
+    sys.exit(f"{path} has a {' and a '.join(not_hex)} that is not hex. That is "
+             'usually a damaged copy: take the file again as it was issued.')
 
 from datetime import datetime, timezone
 def when(field):
@@ -811,10 +817,7 @@ if url and token:
 # byte a key of that length has. The anchord this guardian runs must be pinned
 # to it, and the API proves it is at boot (api/src/conflux/conflux.pin.ts).
 import base64, hashlib
-try:
-    genesis = bytes.fromhex(doc['genesis'])
-except ValueError:
-    sys.exit(f'{path} has a genesis that is not hex.')
+genesis = bytes.fromhex(doc['genesis'])
 suite = {2592: 0x01, 1952: 0x02}.get(len(genesis))
 if suite is None:
     sys.exit(f'{path} names a {len(genesis)}-byte genesis, which is no ML-DSA '
