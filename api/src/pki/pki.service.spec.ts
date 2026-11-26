@@ -3,6 +3,7 @@ import type { CertificateView } from './pki.dto';
 import {
   algorithmOf,
   commonNameOf,
+  crlDue,
   escapeDn,
   EXPIRING_MS,
   issuerName,
@@ -59,6 +60,25 @@ describe('the certificate service’s rules', () => {
     expect(algorithmOf('ECDSA P-384')).toBe('ecdsa-p384');
     expect(algorithmOf('RSA 3072')).toBe('rsa-3072');
     expect(algorithmOf('Ed25519')).toBe('ed25519');
+  });
+
+  it('publishes a list again daily, and before its nextUpdate passes', () => {
+    const now = Date.parse('2030-01-02T12:00:00Z');
+    const hours = (h: number) => new Date(now + h * 3_600_000);
+    // A list made for a day (crlDays 1), 23.5 hours ago: hourly looks would
+    // otherwise first take it half an hour after its nextUpdate.
+    expect(
+      crlDue({ crlPublishedAt: hours(-23.5), crlNextUpdate: hours(0.5) }, now),
+    ).toBe(true);
+    expect(
+      crlDue({ crlPublishedAt: hours(-25), crlNextUpdate: hours(143) }, now),
+    ).toBe(true);
+    expect(
+      crlDue({ crlPublishedAt: hours(-1), crlNextUpdate: hours(23) }, now),
+    ).toBe(false);
+    expect(
+      crlDue({ crlPublishedAt: hours(-20), crlNextUpdate: hours(148) }, now),
+    ).toBe(false);
   });
 
   it('calls a certificate expiring within 30 days of its end', () => {

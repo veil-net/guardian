@@ -12,7 +12,7 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AnchorBinary } from '../anchor/anchor.binary';
@@ -89,11 +89,26 @@ export interface PkiActor {
 /** A certificate this close to its end is expiring, and the console says renew. */
 export const EXPIRING_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** How often a list is published again: daily, well inside any `crlDays`. */
+/** How often a list is published again: daily, and sooner for one made for a day (`crlDue`). */
 const REPUBLISH_MS = 24 * 60 * 60 * 1000;
 
 /** How often the lists due are looked for. */
 const CRL_TICK_MS = 60 * 60 * 1000;
+
+/**
+ * Whether an authority's lists are published again at this look: once a day,
+ * and also before the list's `nextUpdate` comes within two looks -- a list made
+ * for a day would otherwise pass its `nextUpdate` until the look after it.
+ */
+export function crlDue(
+  row: { crlPublishedAt: Date; crlNextUpdate: Date },
+  now: number,
+): boolean {
+  return (
+    row.crlPublishedAt.getTime() < now - REPUBLISH_MS ||
+    row.crlNextUpdate.getTime() <= now + 2 * CRL_TICK_MS
+  );
+}
 
 /** The defaults `conflux cert ca init` makes a CA with. */
 const ROOT_ALGORITHM: Algorithm = 'ml-dsa-87';
@@ -363,15 +378,20 @@ export class PkiService
     return this.authority(id);
   }
 
-  /** The lists a day old or more, published again. */
+  /** The lists due (`crlDue`), published again. */
   async republishDue(): Promise<void> {
     if (await this.tool.unavailable()) return;
-    const due = await this.db
-      .select({ id: certAuthorities.id, name: certAuthorities.name })
-      .from(certAuthorities)
-      .where(
-        lt(certAuthorities.crlPublishedAt, new Date(Date.now() - REPUBLISH_MS)),
-      );
+    const now = Date.now();
+    const due = (
+      await this.db
+        .select({
+          id: certAuthorities.id,
+          name: certAuthorities.name,
+          crlPublishedAt: certAuthorities.crlPublishedAt,
+          crlNextUpdate: certAuthorities.crlNextUpdate,
+        })
+        .from(certAuthorities)
+    ).filter((row) => crlDue(row, now));
     for (const { id, name } of due) {
       await this.publishCrl(id, null).catch((error: Error) =>
         this.logger.warn(
