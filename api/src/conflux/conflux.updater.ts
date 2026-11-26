@@ -373,8 +373,9 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     const live = this.binary.live!;
     const short = (r: LiveRelease) =>
       `${r.release.tag} (${r.release.commit.slice(0, 12)})`;
+    const tried = join(next.dir, ANCHORD_FILE);
     const from = this.daemon.generation;
-    const started = this.firstStartAfter(from);
+    const started = this.firstStartAfter(from, tried);
     this.logger.log(
       `Restarting the signer onto the anchord of conflux ${short(next)}`,
     );
@@ -415,11 +416,14 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
           `Going back to ${short(live)}.`,
       );
     }
-    const back = this.firstStartAfter(this.daemon.generation);
+    const back = this.firstStartAfter(
+      this.daemon.generation,
+      join(live.dir, ANCHORD_FILE),
+    );
     this.binary.endTrial();
     // A daemon still running the new anchord is restarted; one between spawns,
     // because the new one would not listen, runs the live one at its next spawn.
-    if (this.daemon.runs(join(next.dir, ANCHORD_FILE))) {
+    if (this.daemon.runs(tried)) {
       this.daemon.recycle(this.daemon.generation);
     }
     if (stopping) return failure;
@@ -435,10 +439,15 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * The first spawn of the signer newer than `generation` to reach its socket:
-   * null, or why none did in time. Settles at once when the API is stopping.
+   * The first spawn of the signer newer than `generation` and running `anchord`
+   * to reach its socket: null, or why none did in time. A spawn running another
+   * (one begun before the switch, which came up after it) is no answer about
+   * this one. Settles at once when the API is stopping.
    */
-  private firstStartAfter(generation: number): Promise<Error | null> {
+  private firstStartAfter(
+    generation: number,
+    anchord: string,
+  ): Promise<Error | null> {
     if (this.stop.signal.aborted) {
       return Promise.resolve(new Error('the API is stopping'));
     }
@@ -449,7 +458,9 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     return firstValueFrom(
       race(
         this.daemon.started$.pipe(
-          filter((started) => started > generation),
+          filter(
+            (started) => started > generation && this.daemon.runs(anchord),
+          ),
           map(() => null),
         ),
         stopped,

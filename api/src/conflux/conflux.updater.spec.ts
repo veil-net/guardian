@@ -56,6 +56,11 @@ describe('ConfluxUpdater', () => {
     shelf: number[];
     /** Whether a restarted daemon stays silent, as one that never listens. */
     silent: boolean;
+    /**
+     * The restarts (1 for the first) that a spawn begun before them comes up
+     * ahead of, on the anchord it read then: the one running before.
+     */
+    late: Set<number>;
   };
   let started$: Subject<number>;
   /** Which anchords prove pinned to this guardian's genesis; any other is refused. */
@@ -106,6 +111,12 @@ describe('ConfluxUpdater', () => {
           if (generation !== daemon.generation) return;
           daemon.recycles += 1;
           daemon.shelf.push(binary.live!.release.id);
+          if (daemon.late.has(daemon.recycles)) {
+            setImmediate(() => {
+              daemon.generation += 1;
+              started$.next(daemon.generation);
+            });
+          }
           // The next spawn reads the binary then, as AnchorDaemon does.
           setImmediate(() => {
             daemon.running = binary.path();
@@ -160,6 +171,7 @@ describe('ConfluxUpdater', () => {
       running: binary.path(),
       shelf: [],
       silent: false,
+      late: new Set(),
     };
     prove = jest.fn(() =>
       pinned.has(daemon.running)
@@ -256,6 +268,33 @@ describe('ConfluxUpdater', () => {
     expect(result.status.updatedAt).toBeNull();
     // Nothing of the refused release is left, and `current` never named it.
     expect(readdirSync(config.confluxDir)).toEqual(['refused.json']);
+  });
+
+  it('takes no start of the anchord before for the trial of a new one', async () => {
+    const before = binary.path();
+    publish(build(true));
+    // A spawn begun before the trial, on the anchord before, comes up first.
+    daemon.late.add(1);
+
+    const result = await updater.update();
+
+    expect(result).toMatchObject({ changed: false, anchordRestarted: true });
+    expect(result.status.refused?.reason).toMatch(/is pinned to realmb/);
+    expect(binary.live?.release.id).toBe(1);
+    expect(daemon.running).toBe(before);
+  });
+
+  it('takes no start of the new anchord for the return to the live one', async () => {
+    const before = binary.path();
+    publish(build(true));
+    // Going back, a spawn begun on the new anchord comes up first.
+    daemon.late.add(2);
+
+    const result = await updater.update();
+
+    expect(result.status.refused?.reason).toMatch(/is pinned to realmb/);
+    expect(daemon.recycles).toBe(2);
+    expect(daemon.running).toBe(before);
   });
 
   it('refuses nothing for a trial that failed with no verdict, and takes the release at the next check', async () => {
