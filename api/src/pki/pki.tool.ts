@@ -167,6 +167,12 @@ interface Ran {
   stderr: string;
 }
 
+/** What a build's `cert ca help` came to, and whether the build gave it. */
+interface Toolkit {
+  answered: boolean;
+  reason: string | null;
+}
+
 export interface RunOptions {
   /** The workspace: the child's working directory, and every path it is named. */
   cwd: string;
@@ -185,8 +191,7 @@ export interface RunOptions {
  * command; or null where this API runs no conflux.
  */
 export class CertTool {
-  private checked: { path: string; answer: Promise<string | null> } | null =
-    null;
+  private checked: { path: string; answer: Promise<Toolkit> } | null = null;
 
   constructor(private readonly binary: () => string | null) {}
 
@@ -194,32 +199,52 @@ export class CertTool {
    * Why this conflux cannot make certificates, or null when it can: asked once
    * per build, by its own `cert ca help`. A conflux before 1.1.0 has no `cert`
    * (it hands an unknown word to its anchorctl, which refuses it), and one built
-   * without the Go Cryptographic Module answers 70.
+   * without the Go Cryptographic Module answers 70. Kept only once the build
+   * answered: a run that failed to start or was stopped says nothing of it,
+   * and is tried again at the next ask rather than refusing until a restart.
    */
   async unavailable(): Promise<string | null> {
     const path = this.binary();
     if (!path) {
       return 'this API runs no conflux release (build it with a conflux channel, or set CONFLUX_BIN)';
     }
-    if (this.checked?.path !== path) {
-      this.checked = { path, answer: this.probeToolkit(path) };
+    let entry = this.checked;
+    if (entry?.path !== path) {
+      const probing = { path, answer: this.probeToolkit(path) };
+      void probing.answer.then(({ answered }) => {
+        if (!answered && this.checked === probing) this.checked = null;
+      });
+      this.checked = entry = probing;
     }
-    return this.checked.answer;
+    return (await entry.answer).reason;
   }
 
-  private async probeToolkit(path: string): Promise<string | null> {
+  private async probeToolkit(path: string): Promise<Toolkit> {
     const ran = await spawn(path, ['cert', 'ca', 'help'], {
       cwd: '/',
       timeoutMs: 10_000,
     }).catch((error: Error) => error);
-    if (ran instanceof Error) return `conflux failed to run: ${ran.message}`;
+    if (ran instanceof Error) {
+      return {
+        answered: false,
+        reason: `conflux failed to run: ${ran.message}`,
+      };
+    }
     if (ran.code === EXIT_NOT_FIPS) {
-      return 'this conflux release does not run in FIPS 140-3 mode and cannot issue certificates';
+      return {
+        answered: true,
+        reason:
+          'this conflux release does not run in FIPS 140-3 mode and cannot issue certificates',
+      };
     }
     if (ran.code !== 0 || !ran.stdout.toString('utf8').includes('cert ca')) {
-      return 'this conflux release has no certificate toolkit (conflux cert requires conflux 1.1.0 or later)';
+      return {
+        answered: true,
+        reason:
+          'this conflux release has no certificate toolkit (conflux cert requires conflux 1.1.0 or later)',
+      };
     }
-    return null;
+    return { answered: true, reason: null };
   }
 
   /** Runs `conflux cert ARGS…`; stdout, or a refusal in conflux's words. */
