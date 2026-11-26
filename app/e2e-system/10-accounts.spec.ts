@@ -44,7 +44,7 @@ test("every sign-in page shows the profile's notice, and asks for nothing until 
   ])
 
   // Guardian's realm, as the console's sign-in link reaches it.
-  await page.getByRole("link", { name: "Sign in" }).click()
+  await page.getByRole("link", { name: "Sign in", exact: true }).click()
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await expect(page.getByRole("region", { name: title })).toContainText(text)
   await expect(page.locator("#username")).toBeHidden()
