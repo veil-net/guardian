@@ -231,5 +231,7 @@ period. Outside auditors join it by an admin admitting their account
 - **Kept.** Membership only grows -- a removal keeps the row, with who removed
   it and when -- and so do requests and comments: an answer that replaces
   another keeps the one before, and how it was decided, as a comment. A closed
-  audit is read, not written.
+  audit is read, not written: every write asks for it open as it writes, so a
+  close that lands while a write is under way refuses that write (409), and an
+  audit closes once.
 
