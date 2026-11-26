@@ -78,7 +78,6 @@ describe('assess', () => {
         risk: 'critical',
         reason: 'RSA key transport, no forward secrecy',
       });
-      expect(assess(tls12('0x009C', 'rsa'), 'nist').reason).toBe(REASONS.rsa);
       expect(
         assess(
           handshake({
@@ -104,18 +103,40 @@ describe('assess', () => {
       }
     });
 
-    // What anchor really sends for a suite Go does not implement: its number.
+    // anchor names every suite IANA assigns, and sends the key exchange's
+    // family as the group wherever no curve was read.
     it.each([
-      ['0x003D', 'RSA key transport, no forward secrecy'], // TLS_RSA_WITH_AES_256_CBC_SHA256
-      ['0xC005', 'No forward secrecy'], // TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA
-      ['0x00A8', 'No forward secrecy'], // TLS_PSK_WITH_AES_128_GCM_SHA256
-      ['0x0031', 'No forward secrecy'], // TLS_DH_RSA_WITH_AES_128_CBC_SHA
-      ['0x0034', 'Unauthenticated key exchange'], // TLS_DH_anon_WITH_AES_128_CBC_SHA
-      ['0xc006', 'NULL cipher suite: traffic not encrypted'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA, any case
+      ['TLS_RSA_WITH_AES_256_CBC_SHA256', 'rsa', REASONS.rsa],
+      [
+        'TLS_RSA_PSK_WITH_AES_128_GCM_SHA256',
+        'rsa_psk',
+        REASONS.noForwardSecrecy,
+      ],
+      ['TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA', 'ecdh', REASONS.noForwardSecrecy],
+      ['TLS_PSK_WITH_AES_128_GCM_SHA256', 'psk', REASONS.noForwardSecrecy],
+      ['TLS_KRB5_WITH_3DES_EDE_CBC_SHA', 'krb5', REASONS.noForwardSecrecy],
+      ['TLS_DH_RSA_WITH_AES_128_CBC_SHA', 'dh', REASONS.noForwardSecrecy],
+      ['TLS_DH_anon_WITH_AES_128_CBC_SHA', 'dh_anon', REASONS.anonymous],
+      ['TLS_ECDH_anon_WITH_AES_128_CBC_SHA', 'x25519', REASONS.anonymous],
+      ['TLS_ECDHE_ECDSA_WITH_NULL_SHA', 'x25519', REASONS.nullCipher],
+      ['TLS_NULL_WITH_NULL_NULL', 'null', REASONS.nullCipher],
+    ])('is TLS 1.2 with %s, group %s', (suite, group, reason) => {
+      expect(assess(tls12(suite, group), 'nist')).toEqual({
+        risk: 'critical',
+        reason,
+      });
+    });
+
+    // An unassigned codepoint anchor can only number: its group says how the
+    // keys were agreed.
+    it.each([
+      ['rsa', REASONS.rsa],
+      ['psk', REASONS.noForwardSecrecy],
+      ['dh_anon', REASONS.anonymous],
     ])(
-      'is TLS 1.2 with a suite anchor names by number: %s',
-      (suite, reason) => {
-        expect(assess(tls12(suite, null), 'nist')).toEqual({
+      'is TLS 1.2 with a suite nobody has named, group %s',
+      (group, reason) => {
+        expect(assess(tls12('0xFAFA', group), 'nist')).toEqual({
           risk: 'critical',
           reason,
         });
@@ -161,12 +182,30 @@ describe('assess', () => {
         tls12('TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256', 'x25519'),
       ],
       ['TLS 1.2 with DHE', tls12('TLS_DHE_RSA_WITH_AES_128_GCM_SHA256', null)],
-      // Known only by number, and ephemeral: TLS_DHE_RSA_WITH_AES_128_GCM_SHA256.
-      ['TLS 1.2 with a DHE suite known by number', tls12('0x009E', null)],
+      [
+        'TLS 1.2 with a DHE PSK suite',
+        tls12('TLS_DHE_PSK_WITH_AES_128_GCM_SHA256', 'dhe_psk'),
+      ],
+      // Password-authenticated, and ephemeral: SRP and ECCPWD, and GOST's,
+      // whose names say nothing of the family.
+      [
+        'TLS 1.2 with SRP',
+        tls12('TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA', 'srp'),
+      ],
+      [
+        'TLS 1.2 with ECCPWD',
+        tls12('TLS_ECCPWD_WITH_AES_128_GCM_SHA256', 'eccpwd'),
+      ],
+      [
+        'TLS 1.2 with GOST',
+        tls12('TLS_GOSTR341112_256_WITH_KUZNYECHIK_CTR_OMAC', null),
+      ],
       // A number IANA has not assigned settles nothing either.
       ['TLS 1.2 with a suite nobody has named', tls12('0xFAFA', null)],
-      // anchor's group for TLS 1.2 where no curve was read.
-      ['TLS 1.2 with "ecdhe"', tls12('0xC02B', 'ecdhe')],
+      [
+        'TLS 1.2 with a suite nobody has named, "ecdhe"',
+        tls12('0xFAFA', 'ecdhe'),
+      ],
       [
         'SSH with curve25519',
         handshake({

@@ -27,8 +27,6 @@
  * parameter and a change to these rules applies to everything kept.
  */
 
-import { SUITES, type SuiteClass } from './inventory.suites';
-
 export type Risk =
   'critical' | 'high' | 'medium' | 'safe' | 'none' | 'unassessed';
 export type Policy = 'nist' | 'cnsa';
@@ -127,8 +125,7 @@ function classical(h: Handshake): Assessment {
   const version = tlsVersion(h.tlsVersion);
   if (version?.legacy) return { risk: 'critical', reason: version.label };
 
-  // TLS 1.2 and older choose their key exchange with the cipher suite. anchor
-  // names the group "rsa" for RSA key transport where the suite showed no curve.
+  // TLS 1.2 and older choose their key exchange with the cipher suite.
   if (version && !version.tls13) {
     switch (suiteClass(h.cipher ?? '', h.group)) {
       case 'null':
@@ -151,32 +148,104 @@ function classical(h: Handshake): Assessment {
   return { risk: 'high', reason: REASONS.classical };
 }
 
+/** What a TLS 1.2 key exchange settles on its own. */
+type SuiteClass = 'rsa' | 'static' | 'anon' | 'null';
+
 /**
  * What a TLS 1.2 suite settles on its own, or null for an ephemeral,
- * authenticated key exchange (classical, High). By IANA codepoint for a suite
- * anchor names only by number (`0x003D`), which is every one Go does not
- * implement; by name otherwise.
+ * authenticated key exchange (classical, High): read off how the suite agrees
+ * its keys, as anchor reads it (`tls12KeyExchange` in internal/inspect/tls.go).
+ *
+ * anchor names every suite IANA assigns, and sends a TLS 1.2 flow's group as
+ * that family wherever its ServerKeyExchange showed no curve: so the family is
+ * read off the suite's name, and off the group for a codepoint nobody has
+ * named.
+ *
+ * - `null`: a NULL cipher: the traffic is not encrypted at all.
+ * - `anon`: ephemeral, but unauthenticated, so anybody in the path agrees it.
+ * - `rsa`: RSA key transport.
+ * - `static`: no ephemeral key: static (EC)DH, a pre-shared key alone or with
+ *   RSA, Kerberos.
+ *
+ * Every other family -- (EC)DHE and their PSK forms, SRP, ECCPWD, GOST's and a
+ * suite nobody has named -- is an ephemeral, authenticated exchange.
  */
 function suiteClass(cipher: string, group: string | null): SuiteClass | null {
-  if (/^0x[0-9a-f]{4}$/i.test(cipher)) {
-    return SUITES.get(parseInt(cipher.slice(2), 16)) ?? null;
-  }
   if (cipher === 'TLS_NULL_WITH_NULL_NULL' || cipher.includes('_WITH_NULL_')) {
     return 'null';
   }
-  if (/^TLS_(DH|ECDH)_anon_/.test(cipher)) return 'anon';
-  if (group === 'rsa' || cipher.startsWith('TLS_RSA_')) return 'rsa';
-  // Named for what it is and agreeing no ephemeral key: static (EC)DH, PSK
-  // alone.
-  if (
-    cipher.startsWith('TLS_') &&
-    !/_(ECDHE|DHE)_/.test(cipher) &&
-    group !== 'ecdhe' &&
-    group !== 'dhe'
-  ) {
-    return 'static';
+  switch (keyExchangeFamily(cipher) ?? group) {
+    case 'null':
+      return 'null';
+    case 'ecdh_anon':
+    case 'dh_anon':
+      return 'anon';
+    case 'rsa':
+      return 'rsa';
+    case 'rsa_psk':
+    case 'ecdh':
+    case 'dh':
+    case 'psk':
+    case 'krb5':
+      return 'static';
+    default:
+      return null;
   }
-  return null;
+}
+
+/**
+ * anchor's word for how a TLS 1.2 suite agrees its keys, from the part of its
+ * IANA name between `TLS_` and `_WITH_`; null for a suite named some other way
+ * (GOST's) or known only by number.
+ */
+function keyExchangeFamily(cipher: string): string | null {
+  const kx = /^TLS_(.+?)_WITH_/.exec(cipher)?.[1];
+  switch (kx) {
+    case 'ECDHE_ECDSA':
+    case 'ECDHE_RSA':
+      return 'ecdhe';
+    case 'ECDHE_PSK':
+      return 'ecdhe_psk';
+    case 'DHE_RSA':
+    case 'DHE_DSS':
+    case 'DHE_RSA_EXPORT':
+    case 'DHE_DSS_EXPORT':
+      return 'dhe';
+    case 'DHE_PSK':
+    case 'PSK_DHE':
+      return 'dhe_psk';
+    case 'RSA':
+    case 'RSA_EXPORT':
+      return 'rsa';
+    case 'RSA_PSK':
+      return 'rsa_psk';
+    case 'ECDH_ECDSA':
+    case 'ECDH_RSA':
+      return 'ecdh';
+    case 'DH_DSS':
+    case 'DH_RSA':
+    case 'DH_DSS_EXPORT':
+    case 'DH_RSA_EXPORT':
+      return 'dh';
+    case 'ECDH_anon':
+      return 'ecdh_anon';
+    case 'DH_anon':
+    case 'DH_anon_EXPORT':
+      return 'dh_anon';
+    case 'PSK':
+      return 'psk';
+    case 'KRB5':
+    case 'KRB5_EXPORT':
+      return 'krb5';
+    case 'SRP_SHA':
+    case 'SRP_SHA_RSA':
+    case 'SRP_SHA_DSS':
+      return 'srp';
+    case 'ECCPWD':
+      return 'eccpwd';
+    default:
+      return null;
+  }
 }
 
 function postQuantum(h: Handshake, policy: Policy): Assessment {
