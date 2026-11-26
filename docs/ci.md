@@ -119,7 +119,9 @@ What runs under it is built here:
 Both build in Go's image at the version the source's `go.mod` names (the pair in one with
 `patch` added, `guardian-ci/golang:<version>`, which anchor's Makefile needs to build garble), so
 the runner needs Docker and nothing else, and both are kept under `GUARDIAN_CI_CACHE` by commit
-and pin: a pull request that moves neither anchor's lock nor the channel builds nothing.
+and pin: a pull request that moves neither anchor's lock nor the channel builds nothing. The
+`anchor` job asks for the kept pair first (`ci/anchor-pair.sh --kept bin`, keyed by the lock's
+commit and the pin alone), and only when none is kept mints the App token and checks anchor out.
 `GUARDIAN_CI_DOCKER_ARGS` adds to the builds' `docker run`, and `GUARDIAN_CI_DOCKER_BUILD_ARGS`
 to that image's `docker build`, for a host that reaches the network through a proxy.
 
@@ -127,6 +129,7 @@ The same scripts run locally:
 
 ```console
 $ ci/anchor-pair.sh ../anchor bin                     # anchor checked out at the lock's commit
+$ ci/anchor-pair.sh --kept bin                        # the pair kept for the lock and the pin, or exit 3
 $ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at its release's commit
 $ ci/run.sh node:26-trixie-slim api pnpm test         # the unit suite, on bin/ and ci/tree/
 $ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on that conflux and ci/tree/

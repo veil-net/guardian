@@ -4,6 +4,8 @@
 # pinned to the CI tree's genesis (ci/tree/genesis.pin), into OUT:
 #
 #   ci/anchor-pair.sh ANCHOR_SRC OUT
+#   ci/anchor-pair.sh --kept OUT       the pair kept for the lock's commit and the pin, into OUT;
+#                                      exit 3, writing nothing, when none is kept
 #
 # What guardian's suites run. A pinned anchord signs and starts only beneath its own genesis,
 # and every anchord anchor publishes is pinned to the production or the dev genesis, whose
@@ -15,37 +17,54 @@
 # Built as anchor's own `make release` builds a release, garbled, for linux/amd64 alone, in
 # Go's image at the version anchor's go.mod names, with `patch` added (the Makefile patches
 # garble before it builds it): the runner needs Docker and nothing else. Kept under
-# GUARDIAN_CI_CACHE by commit and pin, so the same pair a second time is a copy.
+# GUARDIAN_CI_CACHE by commit and pin, so the same pair a second time is a copy, and --kept
+# takes it with no source at all: CI's anchor job asks that first, and checks anchor out only
+# when it answers 3.
 # GUARDIAN_CI_DOCKER_ARGS is added to the build's `docker run`, and
 # GUARDIAN_CI_DOCKER_BUILD_ARGS to the `docker build` of that image (a proxy, say).
 set -euo pipefail
 
-SRC="$(cd "${1:?usage: ci/anchor-pair.sh ANCHOR_SRC OUT}" && pwd)"
-OUT="${2:?usage: ci/anchor-pair.sh ANCHOR_SRC OUT}"
+usage="usage: ci/anchor-pair.sh ANCHOR_SRC OUT, or ci/anchor-pair.sh --kept OUT"
+if [ "${1:-}" = --kept ]; then
+  SRC=""
+else
+  SRC="$(cd "${1:?$usage}" && pwd)"
+fi
+OUT="${2:?$usage}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 die() { echo "anchor-pair: $*" >&2; exit 1; }
 
 pin="$(tr -d '[:space:]' < "${REPO}/ci/tree/genesis.pin")"
 lock="$(sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' "${REPO}/api/proto/anchor.lock.json")"
-commit="$(git -C "$SRC" rev-parse HEAD)"
 [ -n "$lock" ] || die "api/proto/anchor.lock.json names no commit"
-[ "$commit" = "$lock" ] || die "${SRC} is at anchor ${commit}, and api/proto/anchor.lock.json names ${lock}"
-go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
-[ -n "$go" ] || die "${SRC}/go.mod names no Go version"
 
+# The pair's key: the commit the lock names, and the pin.
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
-kept="${CACHE}/anchor-pair/${commit:0:12}-$(printf '%s' "$pin" | sha256sum | cut -c1-12)"
-mkdir -p "$OUT" "${CACHE}/go" "$(dirname "$kept")"
+kept="${CACHE}/anchor-pair/${lock:0:12}-$(printf '%s' "$pin" | sha256sum | cut -c1-12)"
+built() { [ -x "${kept}/anchord-linux-amd64" ] && [ -x "${kept}/anchorctl-linux-amd64" ]; }
 
-if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd64" ]; then
+if [ -n "$SRC" ]; then
+  commit="$(git -C "$SRC" rev-parse HEAD)"
+  [ "$commit" = "$lock" ] || die "${SRC} is at anchor ${commit}, and api/proto/anchor.lock.json names ${lock}"
+  go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
+  [ -n "$go" ] || die "${SRC}/go.mod names no Go version"
+fi
+
+if built; then
+  echo "anchor-pair: anchor ${lock:0:12}, pinned to ${pin}, already built (${kept})"
+elif [ -z "$SRC" ]; then
+  echo "anchor-pair: none kept for anchor ${lock:0:12}, pinned to ${pin}"
+  exit 3
+else
+  mkdir -p "${CACHE}/go" "$(dirname "$kept")"
   image="guardian-ci/golang:${go}"
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     # shellcheck disable=SC2086 # GUARDIAN_CI_DOCKER_BUILD_ARGS is a list of arguments
     printf 'FROM golang:%s\nRUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf /var/lib/apt/lists/*\n' "$go" |
       docker build -q ${GUARDIAN_CI_DOCKER_BUILD_ARGS:-} -t "$image" - >/dev/null
   fi
-  echo "anchor-pair: building anchor ${commit:0:12} for linux/amd64, pinned to ${pin}, in ${image}"
+  echo "anchor-pair: building anchor ${lock:0:12} for linux/amd64, pinned to ${pin}, in ${image}"
   # make release builds anchoradmin beside the pair, into ANCHOR_SRC's release/, and in CI
   # that checkout sits inside guardian's workspace. It is removed whatever the build does:
   # anchoradmin never enters guardian (rules.md, Rule 15).
@@ -66,10 +85,8 @@ if [ ! -x "${kept}/anchord-linux-amd64" ] || [ ! -x "${kept}/anchorctl-linux-amd
   staged="$(mktemp -d "${kept}.new.XXXXXX")"
   cp "${SRC}/release/anchord-linux-amd64" "${SRC}/release/anchorctl-linux-amd64" "${staged}/"
   rm -f "${SRC}"/release/anchoradmin-*
-  [ -x "${kept}/anchord-linux-amd64" ] && [ -x "${kept}/anchorctl-linux-amd64" ] || rm -rf "$kept"
+  built || rm -rf "$kept"
   mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
-else
-  echo "anchor-pair: anchor ${commit:0:12}, pinned to ${pin}, already built (${kept})"
 fi
 
 # The lockdown anchorctl answers `root` as an unknown command, exit 2: a pair whose anchorctl
@@ -83,5 +100,6 @@ if [ "$status" -ne 2 ] || ! grep -q 'unknown command "root"' <<<"$out"; then
   die "the anchorctl built is not the lockdown build: asked for 'root', it answered (exit ${status}) ${out}"
 fi
 
+mkdir -p "$OUT"
 install -m 0755 "${kept}/anchord-linux-amd64" "${kept}/anchorctl-linux-amd64" "$OUT/"
 echo "anchor-pair: ${OUT}/anchord-linux-amd64 and anchorctl-linux-amd64, pinned to ${pin}"

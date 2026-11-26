@@ -27,7 +27,8 @@
 # request that changes neither builds nothing.
 #
 # One credential: the anchor GitHub App's one-hour token, which reads anchor's
-# source (secrets ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY). Anybody who can push a
+# source (secrets ANCHOR_APP_ID and ANCHOR_APP_PRIVATE_KEY), minted only when the
+# runner keeps no pair for the lock's commit and the pin. Anybody who can push a
 # branch to this repository can read it, as with any repository secret; it never
 # goes near a fork.
 #
@@ -71,14 +72,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The pair kept on this runner for the lock's commit and the pin, when there is
+      # one: then no token is minted and anchor is not checked out. Exit 3 is none kept.
+      - name: the pair kept for the lock's commit and pin
+        id: kept
+        run: |
+          status=0
+          ci/anchor-pair.sh --kept bin || status=$?
+          case "$status" in
+            0) echo "hit=true" >> "$GITHUB_OUTPUT" ;;
+            3) ;;
+            *) exit "$status" ;;
+          esac
       - name: the anchor commit the proto lock names
         id: lock
+        if: steps.kept.outputs.hit != 'true'
         run: |
           echo "commit=$(sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' api/proto/anchor.lock.json)" >> "$GITHUB_OUTPUT"
       # anchor is private: a one-hour token from the organisation's GitHub App, which
       # reads its contents and nothing else.
       - name: a token that can read anchor
         id: app
+        if: steps.kept.outputs.hit != 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.ANCHOR_APP_ID }}
@@ -87,13 +102,15 @@ jobs:
           repositories: anchor
           permission-contents: read
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.kept.outputs.hit != 'true'
         with:
           repository: veil-net/anchor
           ref: ${{ steps.lock.outputs.commit }}
           token: ${{ steps.app.outputs.token }}
           path: .anchor-src
           persist-credentials: false
-      - name: build the pair, or take the one kept for this commit and pin
+      - name: build the pair
+        if: steps.kept.outputs.hit != 'true'
         run: ci/anchor-pair.sh .anchor-src bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
