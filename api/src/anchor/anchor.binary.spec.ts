@@ -1,9 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +35,19 @@ import { loadAnchorConfig, type AnchorConfig } from './anchor.config';
  * that GitHub still vouches for, and never one it does not. traveller's
  * anchor.binary.spec.ts covers the same.
  */
+/**
+ * Settles once `test` holds, asked again every few milliseconds; throws if it
+ * has not in four seconds, so a spec waiting on it fails, and lets go of what
+ * it holds, inside Jest's five.
+ */
+async function until(test: () => boolean): Promise<void> {
+  const by = Date.now() + 4_000;
+  while (!test()) {
+    if (Date.now() > by) throw new Error('what was waited for never held');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 describe('AnchorBinary', () => {
   let dir: string;
   let github: Awaited<ReturnType<typeof confluxStandIn>>;
@@ -178,6 +198,45 @@ describe('AnchorBinary', () => {
     const binary = await AnchorBinary.resolve(config);
 
     expect(binary.live?.source).toBe('image');
+  });
+
+  it('stops reading a kept release once GitHub has listed another', async () => {
+    await release(1, '2026-11-01T00:00:00Z', config.confluxSeedDir);
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await release(2, '2026-11-02T00:00:00Z', set);
+    keep(set);
+    // GitHub lists a newer one now: the kept release is not run, and nothing
+    // it hashes is wanted.
+    await release(3, '2026-11-03T00:00:00Z', join(dir, 'unkept'));
+    // Its anchorctl a pipe that never ends, held open for writing here: its
+    // reader is open for as long as it goes on reading.
+    const pipe = join(set, 'anchorctl');
+    rmSync(pipe);
+    execFileSync('mkfifo', [pipe]);
+    const writer = openSync(pipe, 'r+');
+    const path = realpathSync(pipe);
+    const readers = () =>
+      readdirSync('/proc/self/fd').filter((fd) => {
+        try {
+          return readlinkSync(join('/proc/self/fd', fd)) === path;
+        } catch {
+          return false;
+        }
+      }).length - 1;
+    try {
+      // GitHub answers once the pipe is being read.
+      github.answerAfter(until(() => readers() === 1));
+
+      const binary = await AnchorBinary.resolve(config);
+
+      expect(binary.live?.source).toBe('image');
+      // A byte ends the read under way; a reader that went on would wait for
+      // the next one, holding the pipe open.
+      writeSync(writer, 'x');
+      await until(() => readers() === 0);
+    } finally {
+      closeSync(writer);
+    }
   });
 
   it('runs the image’s when GitHub cannot be asked', async () => {

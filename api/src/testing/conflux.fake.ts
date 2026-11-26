@@ -14,7 +14,12 @@
  */
 import { createHash } from 'node:crypto';
 import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 
@@ -205,13 +210,19 @@ export async function confluxStandIn(): Promise<{
   failNext: (count: number, status?: number) => void;
   /** Every request, as `METHOD path [if-none-match]`. */
   requests: string[];
+  /** Every later request is answered once `gate` has settled: GitHub slow to answer, for as long as a spec needs. */
+  answerAfter: (gate: Promise<unknown>) => void;
   close: () => Promise<void>;
 }> {
   const releases = new Map<string, FakeRelease>();
   const requests: string[] = [];
   const failing = { count: 0, status: 504 };
+  let gate: Promise<unknown> = Promise.resolve();
 
   const server: Server = createServer((req, res) => {
+    void gate.then(() => answer(req, res));
+  });
+  const answer = (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://stand-in');
     requests.push(
       `${req.method} ${url.pathname} ${req.headers['if-none-match'] ?? ''}`.trim(),
@@ -256,7 +267,7 @@ export async function confluxStandIn(): Promise<{
     if (!path) return void res.writeHead(404).end();
     res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
     res.end(readFileSync(path));
-  });
+  };
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -271,6 +282,9 @@ export async function confluxStandIn(): Promise<{
       failing.status = status;
     },
     requests,
+    answerAfter: (next) => {
+      gate = next;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
