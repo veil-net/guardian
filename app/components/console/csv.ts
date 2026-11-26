@@ -4,8 +4,9 @@
  * route, which is a link instead.
  */
 import { saveFile } from "@/components/console/save-file"
-import { csvCell } from "@/lib/guardian/exports"
+import { csvLine } from "@/lib/guardian/exports"
 
+/** Each row a line as the API writes one (`csvLine`), the last ending CRLF too. */
 export function downloadCsv(file: string, rows: string[][]) {
-  saveFile(file, new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }))
+  saveFile(file, new Blob([rows.map(csvLine).join("")], { type: "text/csv;charset=utf-8" }))
 }
