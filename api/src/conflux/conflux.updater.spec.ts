@@ -519,6 +519,67 @@ describe('ConfluxUpdater', () => {
     expect(readdirSync(config.confluxDir)).toEqual([]);
   });
 
+  describe('stopped before the signer is asked', () => {
+    /** Nothing moved: what runs, what is served, and what a restart boots. */
+    const unmoved = (before: string) => {
+      expect(daemon.recycles).toBe(0);
+      expect(binary.path()).toBe(before);
+      expect(binary.live?.release.id).toBe(1);
+      expect(existsSync(join(config.confluxDir, 'current'))).toBe(false);
+      expect(readdirSync(config.confluxDir)).toEqual([]);
+    };
+
+    it('restarts nothing onto a new anchord when the API stops as the realm is read', async () => {
+      const before = binary.path();
+      publish(build(true));
+      pinned.add(join(config.confluxDir, 'dev-latest-2', 'anchord'));
+      (pin as { tree: () => Promise<Tree | null> }).tree = () => {
+        updater.onModuleDestroy();
+        return Promise.resolve(tree);
+      };
+
+      const result = await updater.update();
+
+      expect(result).toMatchObject({ changed: false, anchordRestarted: false });
+      expect(result.status.refused).toBeNull();
+      unmoved(before);
+    });
+
+    it('serves nothing new when the API stops while the release is checked', async () => {
+      const before = binary.path();
+      // Its build waits when staging asks its version, after every download
+      // and before staging is done, until the API has been stopped.
+      const path = build(false);
+      const asked = join(dir, 'asked');
+      const go = join(dir, 'go');
+      const bytes = readFileSync(path);
+      const after = bytes.indexOf('\n') + 1;
+      writeFileSync(
+        path,
+        Buffer.concat([
+          bytes.subarray(0, after),
+          Buffer.from(
+            `[ "\${1:-}" = version ] && { : > '${asked}'; ` +
+              `while [ ! -e '${go}' ]; do sleep 0.01; done; }\n`,
+          ),
+          bytes.subarray(after),
+        ]),
+      );
+      publish(path);
+
+      const pending = updater.update();
+      while (!existsSync(asked)) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      updater.onModuleDestroy();
+      writeFileSync(go, '');
+      const result = await pending;
+
+      expect(result).toMatchObject({ changed: false, anchordRestarted: false });
+      unmoved(before);
+    });
+  });
+
   it('reports GitHub not answering, and changes nothing', async () => {
     await github.close();
 

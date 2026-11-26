@@ -309,15 +309,24 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       return outcome(false, false);
     }
 
-    if (next.release.anchordSha256 === live.release.anchordSha256) {
+    // A new anchord is taken only once it has signed beneath this guardian's
+    // realm, and with no realm there is nothing to sign beneath.
+    const same = next.release.anchordSha256 === live.release.anchordSha256;
+    const tree = same ? null : await this.pin.tree().catch(() => null);
+    // Stopped while it was staged (running its build heeds no signal) or the
+    // tree was read: nothing moves and nothing restarts under a shutdown, which
+    // is no verdict on the release. The next boot asks again.
+    if (this.stop.signal.aborted) {
+      rmSync(dir, { recursive: true, force: true });
+
+      return outcome(false, false);
+    }
+
+    if (same) {
       this.take(next);
 
       return outcome(true, false);
     }
-
-    // A new anchord is taken only once it has signed beneath this guardian's
-    // realm, and with no realm there is nothing to sign beneath.
-    const tree = await this.pin.tree().catch(() => null);
     if (!tree) {
       rmSync(dir, { recursive: true, force: true });
 
