@@ -525,8 +525,11 @@ both, when that copy is gone.
    left there is kept beside it as `first-admin.env.<time>.bak`
 
 It is idempotent. Re-running after a profile change re-renders the realm and,
-with the stack up, holds Keycloak's master and guardian realms to the new
-profile (step 9); nothing else changes.
+with the stack up, holds Keycloak's master and guardian realms, the
+`guardian-app` client's idle timeout and both realms' banner to the new profile
+(step 9). The app is recreated with the new `GUARDIAN_PROFILE`, and with the
+`GUARDIAN_LOGIN_BANNER` setup derives (step 2), which moves where the new
+profile turns the notice on or off. Nothing else changes.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which
 invalidates existing sessions and strands a database created with the old
 passwords.
