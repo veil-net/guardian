@@ -32,13 +32,19 @@ import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock } from "@/lib/guardian/api-types"
-import { EXTERNAL_AUDITOR, type ConfluxNode, type NodeTelemetry, type OverlayRealm, type Role } from "@/lib/guardian/types"
+import {
+  EXTERNAL_AUDITOR,
+  ROLE_LADDER,
+  roleRank,
+  type ConfluxNode,
+  type NodeTelemetry,
+  type OverlayRealm,
+  type Role,
+} from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
 import { useScopeStore } from "@/stores/scope"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
-
-const ROLES: Role[] = ["user", "auditor", "manager", "admin"]
 
 export interface NodeView extends ConfluxNode {
   realmName: string
@@ -92,14 +98,14 @@ export function useOperator() {
   const live = mode === "live"
   const me = useMe(live, { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
-  const rank = role ? ROLES.indexOf(role) : -1
+  const rank = roleRank(role)
   return {
     live,
     session,
     me,
     role,
     rank,
-    can: { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 },
+    can: { audit: rank >= roleRank("auditor"), commission: rank >= roleRank("manager"), realm: rank >= roleRank("admin") },
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
     flash: (title: string) => toast.add({ title }),
@@ -130,7 +136,7 @@ export function useConsole() {
 
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const { live, session, me, role, rank, externalAuditor } = useOperator()
+  const { live, session, me, role, rank, can, externalAuditor } = useOperator()
   // With no role the API refuses every read of the fleet: none is asked.
   const fleet = role !== null
 
@@ -140,7 +146,7 @@ export function useConsole() {
   const allRealms = Object.values(realmsQ.data ?? {})
   const activeIds = fleet ? activeIdsOf(allRealms) : []
   const nodesQ = useRealmNodes(activeIds)
-  const renewalsQ = useRenewals(activeIds, rank >= 1)
+  const renewalsQ = useRenewals(activeIds, can.audit)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
   const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
 
@@ -152,7 +158,6 @@ export function useConsole() {
   )
   const credDays = deployment.nodeCredentialDays
   const pathLen = deployment.pathLen
-  const can = { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 }
   const allNodes = nodesQ.data
   const renewals = renewalsQ.data
 
@@ -240,7 +245,7 @@ export function useConsole() {
     pathLen,
     rank,
     can,
-    roleId: role ? `guardian-${role}` : "no role",
+    roleId: ROLE_LADDER.find((r) => r.role === role)?.id ?? "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,
     /** Holds guardian-external-auditor: with no role of the ladder, its console is the outside auditor's. */

@@ -32,6 +32,7 @@ import {
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureControlManifest,
   fixtureManifest,
+  fixtureRole,
   makeNode,
   NODES,
   REALMS,
@@ -57,7 +58,7 @@ import {
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
-import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
+import { ROLE_LADDER, type ConfluxNode, type OverlayRealm } from "@/lib/guardian/types"
 
 function toApiRealm(r: Omit<OverlayRealm, "anchorRealmId">): ApiRealm {
   return {
@@ -375,11 +376,12 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (method === "GET" && a === "auth" && id === "me") {
-      const ladder = ["admin", "manager", "auditor", "user"]
+      const role = fixtureRole(caller.role)
       return {
         subject: me.id,
         username: SESSION.username,
-        roles: ladder.slice(ladder.indexOf(caller.role && ladder.includes(caller.role) ? caller.role : (SESSION.role ?? "user"))).map((r) => `guardian-${r}`),
+        // The role and every one below it, as Keycloak's composites give them.
+        roles: ROLE_LADDER.slice(ROLE_LADDER.findIndex((r) => r.role === role)).map((r) => r.id),
       }
     }
 

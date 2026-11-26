@@ -4,7 +4,7 @@
  * Keycloak realm.
  */
 
-import type { Powers } from "./types"
+import type { Powers, RoleId } from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
@@ -48,7 +48,7 @@ export interface ApiAccount {
   email: string | null
   enabled: boolean
   /** The highest guardian role held, or none. */
-  role: "guardian-admin" | "guardian-manager" | "guardian-auditor" | "guardian-user" | null
+  role: RoleId | null
   createdAt: string | null
   /** What Keycloak still asks at sign-in: CONFIGURE_TOTP, UPDATE_PASSWORD. */
   pending: string[]

@@ -6,6 +6,7 @@ import type { ApiGuardian, ApiHealth, ApiNode, ApiRealm, ApiRenewal, ApiTelemetr
 import { ago, uptime } from "./format"
 import {
   REACHABILITY,
+  ROLE_LADDER,
   type ConfluxNode,
   type Deployment,
   type MetricsStore,
@@ -31,11 +32,9 @@ export interface DeploymentSettings {
   nodeBase: string
 }
 
-const ROLE_ORDER: Role[] = ["admin", "manager", "auditor", "user"]
-
 /** The highest Keycloak realm role a token carries; the roles are cumulative. */
 export function highestRole(roles: string[]): Role | undefined {
-  return ROLE_ORDER.find((r) => roles.includes(`guardian-${r}`))
+  return ROLE_LADDER.find((r) => roles.includes(r.id))?.role
 }
 
 export function realmFromApi(r: ApiRealm): OverlayRealm {

@@ -13,19 +13,30 @@
  * realm, matching the API's `/realms/...` paths.
  */
 
-/** Keycloak realm roles, lowest first. Each includes everything below it. */
-export type Role = "user" | "auditor" | "manager" | "admin"
-
 /**
- * The four operator roles, highest first, and what each one is for: what the
- * account dialogs offer and what a signed-in account with none is told to ask for.
+ * The four operator roles, highest first: each includes everything below it.
+ * The one ladder the console ranks by -- what the account dialogs offer, what
+ * a signed-in account with none is told to ask for, what a role may do here
+ * and what the fixtures let it reach -- as the API's roles guard ranks them.
  */
 export const ROLE_LADDER = [
-  { id: "guardian-admin", what: "Manages realms, accounts and certificate authorities." },
-  { id: "guardian-manager", what: "Commissions and revokes nodes, and issues certificates." },
-  { id: "guardian-auditor", what: "Read-only access to all records." },
-  { id: "guardian-user", what: "Deploys nodes with the credentials issued to them." },
+  { role: "admin", id: "guardian-admin", what: "Manages realms, accounts and certificate authorities." },
+  { role: "manager", id: "guardian-manager", what: "Commissions and revokes nodes, and issues certificates." },
+  { role: "auditor", id: "guardian-auditor", what: "Read-only access to all records." },
+  { role: "user", id: "guardian-user", what: "Deploys nodes with the credentials issued to them." },
 ] as const
+
+/** A role of the ladder, as the console names it. */
+export type Role = (typeof ROLE_LADDER)[number]["role"]
+
+/** The same role as Keycloak names it. */
+export type RoleId = (typeof ROLE_LADDER)[number]["id"]
+
+/** A role's height on the ladder: user 0 to admin 3, and -1 for none or one off it. */
+export function roleRank(role: string | null | undefined): number {
+  const i = ROLE_LADDER.findIndex((r) => r.role === role)
+  return i < 0 ? -1 : ROLE_LADDER.length - 1 - i
+}
 
 /**
  * The role an auditor from outside holds, apart from the ladder: it reaches

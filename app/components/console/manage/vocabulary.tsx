@@ -13,17 +13,15 @@ import { personName } from "@/components/console/protect/vocabulary"
 import type { ApiAccount, ApiCertificate } from "@/lib/guardian/api-types"
 import { fdate, ftime } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
-import type { ConfluxNode } from "@/lib/guardian/types"
+import { ROLE_LADDER, type ConfluxNode, type RoleId } from "@/lib/guardian/types"
 
-export { personName }
+export { personName, type RoleId }
 
 /** A role's value when there is none: the select's and the address's word for it. */
 export const NO_ROLE = "none"
 
-export type RoleId = NonNullable<ApiAccount["role"]>
-
-/** The roles, highest first: each includes the ones below it. */
-export const ROLE_ORDER: RoleId[] = ["guardian-admin", "guardian-manager", "guardian-auditor", "guardian-user"]
+/** The roles, highest first, as Keycloak names them: each includes the ones below it. */
+export const ROLE_ORDER: RoleId[] = ROLE_LADDER.map((r) => r.id)
 
 /** A role as a person reads it; Keycloak's own name is in the role's tip. */
 export const ROLE_WORD: Record<RoleId | typeof NO_ROLE, string> = {
@@ -48,13 +46,10 @@ export const roleSaid = (role: string | null | undefined) =>
   !role || role === NO_ROLE ? "without a role" : (ROLE_SAID[role as RoleId] ?? role)
 
 /** What a role may do, beside its name. */
-export const ROLE_WHAT: Record<RoleId | typeof NO_ROLE, string> = {
-  "guardian-admin": "Manages realms, accounts and certificate authorities.",
-  "guardian-manager": "Commissions and revokes nodes, and issues certificates.",
-  "guardian-auditor": "Read-only access to all records.",
-  "guardian-user": "Deploys nodes with the credentials issued to them.",
+export const ROLE_WHAT = {
+  ...Object.fromEntries(ROLE_LADDER.map((r) => [r.id, r.what])),
   none: "Can sign in, with no access.",
-}
+} as Record<RoleId | typeof NO_ROLE, string>
 
 /** What Keycloak still asks of someone at their first sign-in. */
 export function pendingWord(action: string) {
