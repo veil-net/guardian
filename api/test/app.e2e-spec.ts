@@ -1760,7 +1760,9 @@ describe('Guardian (e2e)', () => {
 
       // A good token pointed at somebody else's anchor is the same refusal. This
       // is what stops a valid bearer minting a chain for another machine.
-      await renew(manifest.renewalSecret, 'anchorsomebodyelse').expect(403);
+      await renew(manifest.renewalSecret, `anchor${'a'.repeat(51)}q`).expect(
+        403,
+      );
 
       // A malformed header is a 400: it is not a failed authentication attempt,
       // and answering it identically would tell a caller with a good token

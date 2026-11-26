@@ -272,6 +272,16 @@ export function dialPort(publicAddr: string): number | null {
 }
 
 /**
+ * An AnchorID as anchor prints it (`internal/id`): `anchor`, then 32 bytes in
+ * unpadded lower-case base32, whose last character carries one bit. Exact, as
+ * a node renewing presents it and its row is compared.
+ */
+export const ANCHOR_ID = /^anchor[a-z2-7]{51}[aq]$/;
+
+/** As conflux's `ValidateAnchorID` reads one in a bootstrap entry: any case. */
+const PEER_ANCHOR_ID = new RegExp(ANCHOR_ID.source, 'i');
+
+/**
  * Whether conflux keeps a bootstrap entry the issuer handed us: its
  * `ValidatePeer`, `[<AnchorID>@]host:port` with no comma and a decimal 16-bit
  * port, the host bracketed when it is an IPv6 literal. One entry it cannot read
@@ -282,7 +292,7 @@ export function isPeer(entry: string): boolean {
   if (!entry || entry.includes(',')) return false;
 
   const at = entry.lastIndexOf('@');
-  if (at >= 0 && !/^anchor[a-z2-7]{51}[aq]$/i.test(entry.slice(0, at))) {
+  if (at >= 0 && !PEER_ANCHOR_ID.test(entry.slice(0, at))) {
     return false;
   }
 

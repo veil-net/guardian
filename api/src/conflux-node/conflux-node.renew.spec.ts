@@ -4,12 +4,39 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 import type { AnchorClient } from '../anchor/anchor.client';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import type { RealmService } from '../realm/realm.service';
+import { RenewNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
+
+/**
+ * What a machine presents, refused at the pipe unless it is an AnchorID as
+ * anchor prints it: a refusal past it is recorded in the node's renewal
+ * history, so nothing longer reaches that row.
+ */
+describe('RenewNodeDto', () => {
+  it('takes an AnchorID only as anchor prints it', async () => {
+    const id = `anchor${'a'.repeat(51)}q`;
+    const problems = (anchorId: string) =>
+      validate(plainToInstance(RenewNodeDto, { anchorId }));
+
+    expect(await problems(id)).toEqual([]);
+    for (const bad of [
+      `anchor${'a'.repeat(54)}`,
+      `${id}a`,
+      `anchor${'a'.repeat(51)}b`,
+      id.toUpperCase(),
+      'anchornode',
+    ]) {
+      expect(await problems(bad)).not.toEqual([]);
+    }
+  });
+});
 
 /**
  * A renewal racing a revoke. The chain is signed between reading the node and

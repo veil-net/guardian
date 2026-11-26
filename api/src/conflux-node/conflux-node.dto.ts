@@ -15,6 +15,7 @@ import {
 import { NAME, trim } from '../common/dto';
 import { RangeQueryDto } from '../common/paging';
 import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
+import { ANCHOR_ID } from './conflux-node.manifest';
 
 /**
  * What conflux will carry as a compartment label (`internal/config/spec.go`,
@@ -36,8 +37,6 @@ import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
-/** An AnchorID as anchor prints it: `anchor` and its lower-case base32. */
-const ANCHOR_ID = /^anchor[a-z0-9]+$/;
 
 /**
  * Commissioning one machine.
@@ -175,7 +174,8 @@ export class RenewalHistoryQueryDto extends RangeQueryDto {
 
 /**
  * What a machine presents to renew, as conflux sends it: `{anchorId, taints}`.
- * Its bearer is in the header.
+ * Its bearer is in the header. A refusal past here records `anchorId` in the
+ * node's history, so only an AnchorID's exact form gets that far.
  */
 export class RenewNodeDto {
   @IsString()
