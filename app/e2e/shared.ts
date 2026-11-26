@@ -72,8 +72,11 @@ export async function consent(page: Page) {
  */
 export async function fillSignIn(page: Page, username: string, password: string) {
   await page.goto("/login")
-  // "Sign in", or "Sign in with agency SSO" where Keycloak brokers to an agency.
-  await page.getByRole("link", { name: "Sign in" }).click()
+  // A standalone stack's "Sign in", and nothing else: the accounts the suites
+  // sign in as are in its Keycloak (setup.sh seeds test users in standalone
+  // mode only), and a brokered stack's "Sign in with agency SSO" leads to the
+  // agency, which holds none of them.
+  await page.getByRole("link", { name: "Sign in", exact: true }).click()
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await consent(page)
   await page.fill("#username", username)
