@@ -61,7 +61,7 @@ describe('loadGuardianConfig', () => {
     ).toBeNull();
   });
 
-  it('refuses a credential path it cannot read', () => {
+  it('refuses a credential path it cannot read, naming the setting and the path', () => {
     // A mount that did not happen. Treating it as absent would start a
     // deployment that silently cannot do the thing it was configured for.
     expect(() =>
@@ -69,7 +69,9 @@ describe('loadGuardianConfig', () => {
         ...base(),
         GUARDIAN_CREDENTIAL_FILE: '/nonexistent/credential',
       }),
-    ).toThrow(/unreadable/);
+    ).toThrow(
+      'GUARDIAN_CREDENTIAL_FILE points at /nonexistent/credential, which is unreadable',
+    );
   });
 
   it('requires a public URL, because every manifest carries it', () => {
@@ -129,7 +131,9 @@ describe('loadGuardianConfig', () => {
         ...base(),
         GUARDIAN_OTLP_CA_FILE: '/nonexistent/ca.crt',
       }),
-    ).toThrow(/unreadable/);
+    ).toThrow(
+      'GUARDIAN_OTLP_CA_FILE points at /nonexistent/ca.crt, which is unreadable',
+    );
   });
 
   it('signs node credentials for ninety days and sub-realms for longer, by default', () => {
@@ -246,6 +250,14 @@ describe('loadGuardianConfig', () => {
     expect(() =>
       loadGuardianConfig({ ...base(), SEAL_KEY_FILE: undefined }),
     ).toThrow(/SEAL_KEY_FILE/);
+    expect(() =>
+      loadGuardianConfig({
+        ...base(),
+        SEAL_KEY_FILE: '/nonexistent/seal.key',
+      }),
+    ).toThrow(
+      'SEAL_KEY_FILE points at /nonexistent/seal.key, which is unreadable',
+    );
     expect(() =>
       loadGuardianConfig({ ...base(), SEAL_KEY_VERSION: 'x' }),
     ).toThrow(/SEAL_KEY_VERSION/);
