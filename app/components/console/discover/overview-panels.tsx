@@ -15,6 +15,7 @@ import { algorithmsOf } from "@/components/console/inventory/algorithms"
 import { safePct, TrendChart } from "@/components/console/inventory/charts"
 import { WhoMustChange } from "@/components/console/inventory/connections"
 import {
+  CRITICAL_WHY,
   cryptographicPairs,
   inventoryHref,
   kexClass,
@@ -146,8 +147,7 @@ export function ReadinessCard({ inv, scope }: { inv: ScopedInventory; scope: Dis
       <CardLabel id={id}>
         Quantum readiness
         <InfoTip label="About the risk tiers">
-          Critical: exposed now (NULL cipher suite, TLS 1.1 or earlier, RSA key transport). High: classical key
-          exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is
+          Critical: exposed now. {CRITICAL_WHY} High: classical key exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is
           never counted as quantum-safe. Pairs with no cryptography, such as ICMP or DNS, are excluded from the share.
         </InfoTip>
       </CardLabel>

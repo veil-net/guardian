@@ -194,7 +194,9 @@ const useUiStore = create<UiState>()((set) => ({ drawer: null, openNode: (id) =>
 
 - `stores/session.ts`: who is signed in, live or fixtures, and the deployment
   settings no route reports. `stores/ui.ts`: the open sheet, the open dialog,
-  dismissed banners.
+  dismissed banners. `stores/scope.ts`: the realm scope the top bar chooses for
+  every page, one realm's id or every realm (`ALL_REALMS`), kept in step with
+  the address's `?realm=` (`components/console/realm-scope.tsx`).
 - Select narrowly; a selector that builds an object or array is wrapped in
   [`useShallow`](https://zustand.docs.pmnd.rs/learn/guides/beginner-typescript).
 - **A store never holds an API record.** It holds the pointer — an id — and the

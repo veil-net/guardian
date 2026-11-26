@@ -1,4 +1,4 @@
-import { protocolFamily } from "@/components/console/inventory/vocabulary"
+import { CRITICAL_WHY, protocolFamily } from "@/components/console/inventory/vocabulary"
 import type { ApiPlanStep, PlanPhase } from "@/lib/guardian/api-types"
 
 /**
@@ -15,7 +15,7 @@ export const PHASES: { key: PlanPhase; name: string; tone: "bad" | "warn"; about
     key: "now",
     name: "Exposed now",
     tone: "bad",
-    about: "Broken without a quantum computer: a NULL cipher suite, TLS 1.1 or older, or RSA key transport. Change these first.",
+    about: `Broken without a quantum computer. ${CRITICAL_WHY} Change these first.`,
   },
   {
     key: "later",

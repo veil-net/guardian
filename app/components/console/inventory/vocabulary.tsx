@@ -35,6 +35,14 @@ export const observeCommand = (otlpEndpoint: string) =>
 /** Worst first: the order every filter reads in. */
 export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]
 
+/**
+ * What rates a pair critical -- exposed now, no quantum computer needed -- as
+ * the API rates it (`inventory.risk.ts`): the one sentence every page that
+ * says why says.
+ */
+export const CRITICAL_WHY =
+  "A NULL cipher suite, TLS 1.1 or earlier, TLS 1.2 or earlier with RSA key transport or a key exchange without forward secrecy or authentication, or an SHA-1 SSH key exchange."
+
 /** In a filter, where "risk" is already said. */
 export const RISK_SHORT: Record<InventoryRisk, string> = {
   critical: "Critical",

@@ -9,7 +9,7 @@ import { AttentionList, type AttentionItem, type AttentionLevel } from "@/compon
 import { cnOf, PROFILE_KIND } from "@/components/console/certificates/vocabulary"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
-import { cryptographicPairs, inventoryHref } from "@/components/console/inventory/vocabulary"
+import { CRITICAL_WHY, cryptographicPairs, inventoryHref } from "@/components/console/inventory/vocabulary"
 import { testsHref } from "@/components/console/audit/vocabulary"
 import { accountNeed, peopleHref, personHref, personName } from "@/components/console/manage/vocabulary"
 import { Page, PageHeader } from "@/components/console/primitives"
@@ -129,7 +129,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
           level: "critical",
           area: "Discover",
           title: `${plural(r.summary.critical, "service pair")} at critical risk in ${g.realmLabel(realm)}`,
-          sub: "TLS 1.1 or earlier, or RSA key transport.",
+          sub: CRITICAL_WHY,
           action: "Review pairs",
           name: `at critical risk in ${g.realmLabel(realm)}`,
           href: inventoryHref({ realm: realm.id, risk: ["critical"] }),
