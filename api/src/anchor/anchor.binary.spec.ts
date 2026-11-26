@@ -197,20 +197,30 @@ describe('AnchorBinary', () => {
     const set = join(config.confluxDir, 'dev-latest-2');
     await release(2, '2026-11-02T00:00:00Z', set);
     keep(set);
-    await github.close();
+
+    // Where nothing listens: a stand-in closed before anything asked it. Not
+    // the one the releases came from, closed: a connection kept alive to it is
+    // reset, which is no answer, and asked again.
+    const gone = await confluxStandIn();
+    await gone.close();
 
     // The policy every fetch from GitHub runs under, which asks a 5xx again
     // over half a minute: a deployment with no way out does not spend the
-    // boot's ten seconds on it.
-    const started = Date.now();
-    const binary = await AnchorBinary.resolve({
-      ...config,
-      confluxRetry: RETRY,
-    });
+    // boot's ten seconds on it, but asks once.
+    const fetches = jest.spyOn(globalThis, 'fetch');
+    try {
+      const binary = await AnchorBinary.resolve({
+        ...config,
+        confluxApi: gone.api,
+        confluxRetry: RETRY,
+      });
 
-    expect(binary.live?.source).toBe('image');
-    expect(Date.now() - started).toBeLessThan(2_000);
-    expect(binary.etag).toBeNull();
+      expect(binary.live?.source).toBe('image');
+      expect(fetches).toHaveBeenCalledTimes(1);
+      expect(binary.etag).toBeNull();
+    } finally {
+      fetches.mockRestore();
+    }
   }, 20_000);
 
   it('runs the image’s when what is kept does not read: a torn release.json, or `current` not a file', async () => {
