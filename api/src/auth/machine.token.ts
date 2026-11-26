@@ -40,12 +40,10 @@ export function parseMachineToken(
   const [scheme, value] = (header ?? '').split(' ');
   if (!/^bearer$/i.test(scheme ?? '') || !value) throw malformed();
 
-  // The first dot only. A node id is a UUID and the secret is base64url, so
-  // neither contains one — but reading it as "everything after the first dot"
-  // means a malformed token is refused by the comparison below rather than
-  // silently truncated into a shorter one that might match.
+  // One dot. A node id is a UUID and the secret is base64url, so neither
+  // contains one; a second makes the bearer a JWT's shape, which is no node's.
   const separator = value.indexOf('.');
-  if (separator <= 0) throw malformed();
+  if (separator <= 0 || value.includes('.', separator + 1)) throw malformed();
 
   // A node id is a UUID, and anything else is malformed here rather than a
   // query Postgres refuses with a 500.
