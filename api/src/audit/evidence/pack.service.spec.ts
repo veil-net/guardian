@@ -89,8 +89,10 @@ describe('PackService', () => {
 
   it('builds a zip whose every file the signed manifest names by hash, and says what it could not make', async () => {
     const { db, row } = packStore();
+    const shared = new Set<object>();
     const evidence = {
-      produce: (id: string) => {
+      produce: (id: string, _q: unknown, reads: object) => {
+        shared.add(reads);
         if (id === 'access-review')
           return Promise.reject(
             new EvidenceUnavailable('Not in this version.'),
@@ -169,6 +171,8 @@ describe('PackService', () => {
       status: 'complete',
       manifest: manifestBytes.toString('utf8'),
     });
+    // Every item was made with the pack's one set of shared reads.
+    expect([...shared]).toEqual([expect.any(Object)]);
   });
 
   it('fails the download and records the pack aborted when an item fails part way', async () => {

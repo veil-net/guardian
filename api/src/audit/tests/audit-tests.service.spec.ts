@@ -1,9 +1,12 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+
 import type { Database } from '../../database/database.module';
 import {
   auditState,
   auditTestSettings,
   auditTestTransitions,
 } from '../../database/schema';
+import { CATALOGUE } from '../catalogue';
 import type { Gathered } from './checks';
 import { AuditTestsService } from './audit-tests.service';
 
@@ -183,5 +186,43 @@ describe('AuditTestsService', () => {
       await tests.onApplicationShutdown();
       expect(await next(tests)).toBeNull();
     });
+  });
+});
+
+describe("an audit test's owner", () => {
+  it('is the account named, read alone, and an enabled one', async () => {
+    const one = jest.fn((id: string) =>
+      id === 'sub-gone'
+        ? Promise.reject(new NotFoundException('Account not found.'))
+        : Promise.resolve({
+            id,
+            username: 'k.lowe',
+            enabled: id !== 'sub-disabled',
+          }),
+    );
+    const tests = new AuditTestsService(
+      store().db,
+      { one } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const [{ id }] = CATALOGUE.tests;
+
+    await expect(
+      tests.configure(id, { owner: 'sub-ops' }, 'admin'),
+    ).resolves.toMatchObject({ id });
+    // Gone, a service account, or disabled: one refusal for each.
+    for (const owner of ['sub-gone', 'sub-disabled']) {
+      await expect(tests.configure(id, { owner }, 'admin')).rejects.toThrow(
+        new BadRequestException('The owner must be an enabled account.'),
+      );
+    }
+    expect(one.mock.calls.map(([owner]) => owner)).toEqual([
+      'sub-ops',
+      'sub-gone',
+      'sub-disabled',
+    ]);
   });
 });

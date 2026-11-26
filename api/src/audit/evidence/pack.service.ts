@@ -26,6 +26,7 @@ import {
   type AsOf,
   type EvidenceOutput,
   type EvidenceQuery,
+  type PackReads,
 } from './evidence.service';
 import { SigningService } from './signing.service';
 
@@ -226,11 +227,13 @@ export class PackService implements OnApplicationBootstrap {
           Buffer.from(JSON.stringify(catalogue, null, 2), 'utf8'),
         );
 
+        // One account listing for every item that reads it.
+        const reads: PackReads = {};
         for (const id of PackService.itemsFor(frameworks)) {
           if (gone.signal.aborted) throw gone.signal.reason;
           let output: EvidenceOutput;
           try {
-            output = await this.evidence.produce(id, q);
+            output = await this.evidence.produce(id, q, reads);
           } catch (error) {
             // An item this guardian cannot make, or whose source would not
             // answer, is said so in the manifest; anything else stops the pack.

@@ -39,6 +39,57 @@ describe('the evidence registry', () => {
     expect(producers).toEqual(CATALOGUE.evidence.map((e) => e.id).sort());
   });
 
+  it("lists Keycloak's accounts once for every item of a pack that reads them", async () => {
+    const person = {
+      id: 'sub-1',
+      username: 'k.lowe',
+      firstName: 'Kai',
+      lastName: 'Lowe',
+      email: null,
+      role: 'guardian-admin',
+      enabled: true,
+      pending: [],
+      federated: false,
+      protected: null,
+      createdAt: null,
+      lastSignInAt: null,
+      lockedOut: null,
+    };
+    const list = jest.fn(() =>
+      Promise.resolve({ mode: 'standalone', accounts: [person] }),
+    );
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({ groupBy: () => Promise.resolve([]) }),
+        }),
+      }),
+    };
+    const evidence = new EvidenceService(
+      db as never,
+      { list } as never,
+      { configured: true } as never,
+      none,
+      none,
+      none,
+      none,
+      none,
+      none,
+      new ConfigService({}),
+    );
+
+    const reads = {};
+    for (const id of ['people-roles', 'privileged-accounts']) {
+      const { files } = await evidence.produce(id, { realmIds: [] }, reads);
+      expect((files[0].body as Buffer).toString()).toContain('k.lowe');
+    }
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // An item made on its own lists them for itself.
+    await evidence.produce('people-roles', { realmIds: [] });
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses an item there is no such thing as', async () => {
     await expect(
       service.produce('nothing', { realmIds: ['r'] }),

@@ -188,8 +188,14 @@ export class AuditTestsService
     if (body.owner !== undefined) {
       if (body.owner === null) owner = null;
       else {
-        const { accounts } = await this.accounts.list('');
-        const a = accounts.find((x) => x.id === body.owner);
+        // The one account, read alone: one that is none, or a service
+        // account (which the list leaves out), is refused as a disabled one.
+        const a = await this.accounts
+          .one(body.owner, '')
+          .catch((error: unknown) => {
+            if (error instanceof NotFoundException) return null;
+            throw error;
+          });
         if (!a || !a.enabled)
           throw new BadRequestException(
             'The owner must be an enabled account.',
