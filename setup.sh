@@ -548,7 +548,7 @@ esac
 # How browsers and nodes reach caddy: directly, on the published 443, or through
 # a Cloudflare tunnel. The tunnel is compose's `tunnel` profile, derived into
 # secrets/.env below, so a `docker compose` typed by hand runs it too. Unset is
-# direct, which is what every deployment before the setting was.
+# direct.
 INGRESS="${CONF[GUARDIAN_INGRESS]:-direct}"
 PROFILES=""
 TUNNEL_TOKEN="${SECRETS}/cloudflared_token"
@@ -997,7 +997,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
     | sed -n 's/^CONFLUX_CHANNEL=//p' | head -n 1)"
   case "$CONFLUX_CHANNEL" in
     latest|dev-latest|local) info "conflux      ${CONFLUX_CHANNEL}, as the loaded API image was built" ;;
-    *) die "the loaded API image ${UID_IMAGE} carries no conflux channel: it was built before guardian took its anchord from conflux. Build it again from this checkout (./setup.sh, or --conflux on a host with no way out), save it, and load that." ;;
+    *) die "the loaded API image ${UID_IMAGE} carries no conflux channel, so this checkout's api/Dockerfile did not build it. Build it from this checkout (./setup.sh, or --conflux on a host with no way out), save it, and load that." ;;
   esac
   export CONFLUX_CHANNEL
 else
@@ -2143,16 +2143,15 @@ service_roles() {
 }
 
 # A client's default scopes: kc-admin-api, and no other: admin_scope ID RECORD.
-# Keycloak's admin API takes only a token carrying it (26.8.2 on); a realm
-# imported earlier has the scope, made by Keycloak's upgrade, but given to its
-# own admin clients alone. Plain bash: Keycloak's image has no awk.
+# Keycloak's admin API takes only a token carrying it. Plain bash: Keycloak's
+# image has no awk.
 admin_scope() {
   local scopes have scope="" sid sname changed=0
   scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
     [ "$sname" = kc-admin-api ] && scope="$sid"
   done <<< "$scopes"
-  [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope: Keycloak is older than 26.8.2" >&2; return 1; }
+  [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope, which Keycloak's admin API requires" >&2; return 1; }
   have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
     [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue

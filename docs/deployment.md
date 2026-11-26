@@ -257,9 +257,8 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
   console present Cloudflare's certificate, so no node or workstation needs
   `ca-public/ca.crt` at all. conflux copies the block, endpoint and CA, into
   `conflux.json` at enrolment and never reads it again. A node enrolled before
-  `GUARDIAN_HOST_IP` changed, or before manifests carried the CA, keeps what it
-  had until that file is edited or the node is re-enrolled. setup.sh warns when
-  the endpoint changes.
+  `GUARDIAN_HOST_IP` changed keeps what it had until that file is edited or the
+  node is re-enrolled. setup.sh warns when the endpoint changes.
 - **Every request arrives from the tunnel**, and the client's address with it,
   in the `CF-Connecting-IP` header Cloudflare's edge writes. caddy believes that
   header on 8444 alone, the listener only containers on the stack's networks
@@ -752,29 +751,6 @@ recreates the roles and databases the first start already made, so psql's
 > banner, each profile setting with its new value — for a Keycloak administrator
 > to set by hand, and on a run that draws `guardian-audit`'s secret it names
 > that client and the role too, since it cannot see whether Keycloak has them.
->
-> **Keycloak 26.8.2** makes its admin API refuse any token without the
-> `kc-admin-api` scope. A realm imported before it has that scope but not on
-> `guardian-accounts`, so the console's People page answers that Keycloak
-> refused the client until setup gives it the scope, or, with `bootstrap-admin`
-> disabled, an admin adds it in Keycloak's admin console: realm guardian,
-> Clients, `guardian-accounts`, Client scopes, Add client scope, `kc-admin-api`,
-> as Default ([identity](identity.md#accounts-in-the-console)).
->
-> **The `guardian-audit` client** reads Keycloak's own sign-in and change
-> records into guardian ([identity](identity.md#keycloaks-own-records)). A realm
-> imported before it existed has no such client, and setup creates it, with its
-> secret in `./secrets/keycloak_audit_client_secret`. With `bootstrap-admin`
-> disabled, setup says what to create by hand; until it exists the sign-in
-> records answer 503 and accounts show no last sign-in.
->
-> **The `guardian-external-auditor` role** is the outside auditor's
-> ([audit](audit.md#the-auditor-workspace)). A realm imported before it existed
-> has no such role, and setup creates it; one where it was given associated
-> roles, or made one of another role's, setup puts back outside the ladder. With
-> `bootstrap-admin` disabled, an admin creates it in Keycloak's admin console,
-> realm guardian, Realm roles, with no associated roles; until it exists no
-> outside auditor can be admitted to an audit.
 
 > ### A schema change starts guardian's database over
 >
@@ -853,20 +829,6 @@ recreates the roles and databases the first start already made, so psql's
 > their observers report. The guardian row's `release` column, the credential's
 > anchor release block that nothing read, is no longer kept: a database built with
 > it starts over.
-
-> ### A database's audit settings are set when it is created
->
-> `postgres/init/01-init-databases.sh` runs on a first boot only, so what pgaudit
-> records for each database — its `ALTER DATABASE … SET pgaudit.*` lines — reaches
-> a deployment set up before a change to them only when those lines are run by
-> hand. A Keycloak database set up before its bound values were kept out of the
-> audit log goes on writing client secrets and password hashes into it until this
-> is run:
->
-> ```bash
-> docker compose exec -T postgres psql -U postgres -c \
->   "ALTER DATABASE keycloak SET pgaudit.log_parameter = off"
-> ```
 
 > ### Changing the Keycloak realm needs its database dropped
 >
