@@ -86,7 +86,8 @@ channel: conflux `latest` into `main`, `dev-latest` into `dev`.
 
 Lint, format, ShellCheck, actionlint, dependency and licence scans and the proto check run
 locally, in the maintenance pass, not here. The API's e2e suite and the app's live suite stay
-manual: one writes the stack's named volumes, the other needs a deployed stack.
+manual: one needs `setup.sh`'s secrets and the stack's TLS volumes, which it reads and never
+writes (on a shared runner, a deployment's own), the other needs a deployed stack.
 
 ## The CI tree
 

@@ -16,7 +16,7 @@ import {
   type Server,
 } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { AnchorClient } from '../../src/anchor/anchor.client';
 import {
@@ -646,6 +646,33 @@ export interface Deployment {
   stop(): Promise<void>;
 }
 
+/**
+ * The API image's build context, in the run's own directory: `api/`'s files as
+ * `git ls-files` lists them -- tracked, and untracked but not ignored, as
+ * ci/system/inside.sh copies the tree -- with the conflux checkout's build in
+ * its `conflux-local/`, where the image's conflux-local stage takes a conflux
+ * given, as `setup.sh --conflux` puts one in the checkout's. That one, a
+ * conflux a deployment was handed, is never read or replaced.
+ */
+function apiContext(work: string): string {
+  const files = execFileSync(
+    'git',
+    ['-C', ROOT, 'ls-files', '-co', '--exclude-standard', '-z', '--', 'api'],
+    { encoding: 'utf8' },
+  )
+    .split('\0')
+    // A tracked file deleted from the working tree is listed all the same.
+    .filter((file) => file && existsSync(join(ROOT, file)));
+  for (const file of files) {
+    mkdirSync(dirname(join(work, file)), { recursive: true });
+    copyFileSync(join(ROOT, file), join(work, file));
+  }
+  const local = join(work, 'api', 'conflux-local');
+  mkdirSync(local);
+  copyFileSync(join(confluxSource(), 'bin', 'conflux'), join(local, 'conflux'));
+  return join(work, 'api');
+}
+
 export async function deploy(): Promise<Deployment> {
   const work = mkdtempSync(join(tmpdir(), 'guardian-e2e-'));
   const forwarders: Forwarder[] = [];
@@ -677,15 +704,6 @@ export async function deploy(): Promise<Deployment> {
     // the machine would pass just as happily against last week's tree. Docker's
     // layer cache makes an unchanged one cheap.
     const tree = await givenTree();
-    // Where the image's conflux-local stage takes a conflux given, as
-    // `setup.sh --conflux` puts one there.
-    const local = join(ROOT, 'api', 'conflux-local');
-    rmSync(local, { recursive: true, force: true });
-    mkdirSync(local);
-    copyFileSync(
-      join(confluxSource(), 'bin', 'conflux'),
-      join(local, 'conflux'),
-    );
     docker(
       'build',
       '-q',
@@ -695,7 +713,7 @@ export async function deploy(): Promise<Deployment> {
       'CONFLUX_CHANNEL=local',
       '-t',
       API_IMAGE,
-      join(ROOT, 'api'),
+      apiContext(work),
     );
     docker(
       'build',

@@ -143,9 +143,10 @@ ci/anchor-pair.sh ../anchor bin                    # anchor checked out at the l
 ci/conflux-build.sh ../conflux bin /tmp/conflux    # conflux at its release's commit
 ```
 
-The API's e2e suite and the app's live suite stay manual: one writes the
-stack's named volumes, the other needs a deployed stack. The system suite needs
-neither: it brings up its own, under its own names, and leaves this host's
+The API's e2e suite and the app's live suite stay manual: one needs `setup.sh`'s
+secrets and the stack's TLS volumes, which it reads and never writes (on a shared
+runner, a deployment's own), the other needs a deployed stack. The system suite
+needs neither: it brings up its own, under its own names, and leaves this host's
 alone.
 
 ## Status
