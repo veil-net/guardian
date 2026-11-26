@@ -28,7 +28,7 @@ import { useRefresh } from "@/hooks/use-refresh"
 import { useRenewals } from "@/hooks/use-renewals"
 import { telemetryKeys, useRealmTelemetry, type SeriesRange } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
-import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
+import { ago, barPct, daysLeft, fdate, ftime, plural, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock, ApiGuardian } from "@/lib/guardian/api-types"
@@ -37,6 +37,7 @@ import {
   ROLE_LADDER,
   roleRank,
   type ConfluxNode,
+  type Deployment,
   type NodeTelemetry,
   type OverlayRealm,
   type Role,
@@ -89,6 +90,19 @@ export interface RealmView extends OverlayRealm {
  * answer, so nothing is measured against these.
  */
 const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, credentialRefused: null }
+
+/**
+ * How the guardian realm credential's last renewal stands: its mark, its word,
+ * and what follows the word -- offline, failing (and when it last succeeded),
+ * renewed (when), or not yet due (from when).
+ */
+function lastRenewalOf(d: Deployment): { tone: Tone; word: string; detail: string } {
+  const at = d.lastRenewalAt
+  if (d.upstream === "offline") return { tone: "muted", word: "Offline", detail: "the credential has no renewal endpoint" }
+  if (d.upstream === "failing") return { tone: "bad", word: "Failing", detail: at ? `last succeeded ${ftime(at)}` : "never succeeded" }
+  if (at) return { tone: "ok", word: "OK", detail: ftime(at) }
+  return { tone: "muted", word: "Not yet due", detail: `renews in its last ${plural(d.renewalLeadDays, "day")}` }
+}
 
 /** The overlay realms whose fleet is read: every one not archived. */
 const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)
@@ -272,12 +286,14 @@ export function useConsole() {
      * What renews the guardian realm's credential, as every page says it:
      * Traveller online; offline, a re-issued credential put in place on the
      * host. `with` follows "renews with", `source` stands alone, `said` is the
-     * sentence.
+     * sentence. `last` is how its last renewal stands (`lastRenewalOf`).
      */
-    renewal:
-      deployment.upstream === "offline"
+    renewal: {
+      ...(deployment.upstream === "offline"
         ? { with: "a re-issued credential", source: "Re-issued credential", said: "Renews with a re-issued credential, put in place on the host." }
-        : { with: "Traveller", source: "Traveller", said: "Renews automatically with Traveller." },
+        : { with: "Traveller", source: "Traveller", said: "Renews automatically with Traveller." }),
+      last: lastRenewalOf(deployment),
+    },
     cut: deployment.cut,
     store: deployment.metricsStore,
     /**

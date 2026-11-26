@@ -118,13 +118,19 @@ export function SettingsView() {
     { k: "Renewal endpoint", d: "The only route nodes call. Accepts expired credentials; every refusal returns the same response.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
   ]
 
-  const lastRenewal: Row = g.upstreamOffline
-    ? { k: "Last renewal", d: "This credential has no renewal endpoint, so this guardian makes no outbound calls. Replacement credentials are installed manually.", st: { tone: "muted", word: "Offline" }, src: "credential" }
-    : g.upstreamFailing
-      ? { k: "Last renewal", d: "Renewal is failing. Realms and nodes in this tree are unaffected.", st: { tone: "bad", word: "Failing" }, note: credential.error ?? undefined, src: "guardian.last_renewal_at" }
-      : deployment.lastRenewalAt
-        ? { k: "Last renewal", d: "Renewal is automatic.", st: { tone: "ok", word: "OK" }, note: ftime(deployment.lastRenewalAt), src: "guardian.last_renewal_at" }
-        : { k: "Last renewal", d: `Renewal is automatic, in the credential’s last ${plural(deployment.renewalLeadDays, "day")}.`, st: { tone: "muted", word: "Not yet due" }, src: "guardian.last_renewal_at" }
+  const last = g.renewal.last
+  const lastRenewal = {
+    k: "Last renewal",
+    d: g.upstreamOffline
+      ? "This credential has no renewal endpoint, so this guardian makes no outbound calls. Replacement credentials are installed manually."
+      : g.upstreamFailing
+        ? "Renewal is failing. Realms and nodes in this tree are unaffected."
+        : "Renewal is automatic.",
+    st: { tone: last.tone, word: last.word },
+    // Failing, why too: the banners that say so lead here.
+    note: g.upstreamFailing && credential.error ? `${last.detail} · ${credential.error}` : last.detail,
+    src: g.upstreamOffline ? "credential" : "guardian.last_renewal_at",
+  } satisfies Row
 
   const delegation: Row[] = [
     g.adopted
@@ -154,7 +160,7 @@ export function SettingsView() {
       src: "chain",
     },
     lastRenewal,
-    { k: "Renews with", d: "The only outbound connection this guardian makes. Air-gapped deployments make none.", v: g.upstreamOffline ? "None · offline" : "Traveller", src: "credential · renewalUrl" },
+    { k: "Renews with", d: "The only outbound connection this guardian makes. Air-gapped deployments make none.", v: g.renewal.source, src: "credential · renewalUrl" },
     { k: "Root key", d: "The realm root private key. No route returns it.", st: { tone: "ok", word: "Sealed" }, note: "AES-256-GCM", src: "guardian_seal_key" },
   ]
 
@@ -289,9 +295,9 @@ export function SettingsView() {
                     <div className="flex flex-col gap-2.5 px-5 py-4">
                       <span className="text-xs font-medium text-muted-foreground">Last renewal</span>
                       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium">
-                        <StatusDot tone={lastRenewal.st!.tone} className="size-2" />
-                        {lastRenewal.st!.word}
-                        {lastRenewal.note && <span className="font-mono text-sm font-normal text-foreground/60 wrap-anywhere">· {lastRenewal.note}</span>}
+                        <StatusDot tone={last.tone} className="size-2" />
+                        {last.word}
+                        <span className="font-mono text-sm font-normal text-foreground/60 wrap-anywhere">· {lastRenewal.note}</span>
                       </span>
                       <span className="text-xs text-muted-foreground">
                         If the credential lapses, only the link to the parent tree is lost; realms and nodes in this tree are

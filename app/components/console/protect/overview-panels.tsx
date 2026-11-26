@@ -522,18 +522,8 @@ export function CredentialCard({ className }: { className?: string }) {
             { k: "Guardian ID", v: g.deployment.guardianId },
             { k: "Parent", v: g.deployment.parent },
             { k: "pathLen", v: `${g.pathLen} · from the verified chain` },
-            g.upstreamOffline
-              ? { k: "Last renewal", v: "Offline · the credential has no renewal endpoint" }
-              : g.upstreamFailing
-                ? {
-                    k: "Last renewal",
-                    v: g.deployment.lastRenewalAt ? `Failing · last succeeded ${ftime(g.deployment.lastRenewalAt)}` : "Failing · never succeeded",
-                    tone: "bad",
-                  }
-                : g.deployment.lastRenewalAt
-                  ? { k: "Last renewal", v: `${ftime(g.deployment.lastRenewalAt)} · OK`, tone: "ok" }
-                  : { k: "Last renewal", v: `Not yet due · renews in its last ${plural(g.deployment.renewalLeadDays, "day")}` },
-            { k: "Renews with", v: g.upstreamOffline ? "None · replaced manually with a new credential" : "Traveller · renewalUrl from the credential" },
+            { k: "Last renewal", v: `${g.renewal.last.word} · ${g.renewal.last.detail}`, tone: g.renewal.last.tone },
+            { k: "Renews with", v: g.renewal.source },
             ...(g.deployment.severedAt ? [{ k: "Severed at", v: ftime(g.deployment.severedAt) }] : []),
           ]}
         />
