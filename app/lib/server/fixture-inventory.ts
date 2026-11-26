@@ -20,7 +20,7 @@ import type {
   InventoryWindow,
   PlanChangeKind,
 } from "@/lib/guardian/api-types"
-import { csvCell, inventoryExportName, RISK_LABEL, WHO_LABEL, WORST } from "@/lib/guardian/exports"
+import { csvLine, inventoryExportName, RISK_LABEL, WHO_LABEL, WORST } from "@/lib/guardian/exports"
 import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32, ms } from "@/lib/guardian/format"
 
@@ -323,7 +323,7 @@ export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name:
   const seen = seenIn(nodes, realm.id, q)
   const lines = seen.map((s) => {
     const r = row(s, seen)
-    return [
+    return csvLine([
       s.by.map((b) => b.node.name).sort().join("; "),
       r.server,
       r.port,
@@ -337,14 +337,12 @@ export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name:
       r.blocker ? WHO_LABEL[r.blocker] : null,
       r.firstSeen,
       r.lastSeen,
-    ]
-      .map(csvCell)
-      .join(",")
+    ])
   })
   return {
     type: "text/csv; charset=utf-8",
     filename: `${inventoryExportName(realm.name)}-inventory.csv`,
-    text: `${[CSV_HEADER.join(","), ...lines].join("\r\n")}\r\n`,
+    text: [csvLine(CSV_HEADER), ...lines].join(""),
   }
 }
 

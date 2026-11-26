@@ -42,7 +42,8 @@ import {
   StateMark,
 } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
-import { getNow, plural } from "@/lib/guardian/format"
+import { today } from "@/lib/guardian/exports"
+import { plural } from "@/lib/guardian/format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type Row = { n: NodeView; t: NodeTelemetry }
@@ -116,7 +117,7 @@ function Machines() {
     g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
 
   const exportCsv = () => {
-    const file = `nodes-${new Date(getNow()).toISOString().slice(0, 10)}.csv`
+    const file = `nodes-${today()}.csv`
     downloadCsv(file, [
       ["Node", "Realm", "Overlay address", "Public address", "Status", "Reached", "Peers", "Credential", "Not after", "Owner", "Observer", "AnchorID"],
       ...rows.map(({ n, t }) => [

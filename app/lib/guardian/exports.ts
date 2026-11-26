@@ -1,7 +1,7 @@
 /**
  * What the API's files say, written once for the console and for the fixtures
- * that answer in the API's place: a CSV cell, the names exports are saved
- * under, and the inventory's words and order. Pure, so a page and the fixture
+ * that answer in the API's place: a CSV cell and line, the names exports are
+ * saved under, and the inventory's words and order. Pure, so a page and the fixture
  * backend import the same.
  */
 import type { InventoryBlocker, InventoryRisk } from "./api-types"
@@ -18,12 +18,22 @@ export function csvCell(value: unknown): string {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
+/** One CSV line as the API writes one (`common/files.ts` `csvLine`): every cell escaped, the header's too, ending CRLF. */
+export const csvLine = (values: unknown[]) => `${values.map(csvCell).join(",")}\r\n`
+
+/** A name as part of a file's name, as the API makes one (`common/files.ts` `slug`): lower case, dashes, at most 48 characters. */
+export const slug = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "realm"
+
 /** Today, as an export's name dates it: `2026-09-23`. */
-const today = () => new Date(getNow()).toISOString().slice(0, 10)
+export const today = () => new Date(getNow()).toISOString().slice(0, 10)
 
 /** `pqc-<realm>-<date>`: the name the API gives a realm's inventory export, before its kind and extension. */
-export const inventoryExportName = (realm: string) =>
-  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${today()}`
+export const inventoryExportName = (realm: string) => `pqc-${slug(realm)}-${today()}`
 
 /** `certificates-<date>.csv`: the name the API gives every certificate's CSV. */
 export const certificatesCsvName = () => `certificates-${today()}.csv`

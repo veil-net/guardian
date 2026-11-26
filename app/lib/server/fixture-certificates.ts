@@ -13,7 +13,7 @@ import type {
   CertStatus,
   KeyAlgorithm,
 } from "@/lib/guardian/api-types"
-import { certificatesCsvName, csvCell } from "@/lib/guardian/exports"
+import { certificatesCsvName, csvLine } from "@/lib/guardian/exports"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import type { Attachment } from "@/lib/server/fixture-inventory"
 
@@ -552,7 +552,7 @@ export function createFixturePki() {
           x.issuedBy,
           x.servedOn.map((e) => `${e.host}:${e.port}`).join(" "),
         ])
-        const text = [CERTIFICATES_CSV_HEADER, ...rows].map((line) => `${line.map(csvCell).join(",")}\r\n`).join("")
+        const text = [CERTIFICATES_CSV_HEADER, ...rows].map(csvLine).join("")
         return new PkiFile({ type: "text/csv; charset=utf-8", filename: certificatesCsvName(), text })
       }
       if (!id && method === "POST") {

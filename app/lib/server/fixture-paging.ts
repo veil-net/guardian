@@ -4,7 +4,7 @@
  * and a cursor naming the last row of the page. The fixture's cursor is its
  * own; the console hands it back unread, as it does the API's.
  */
-import { csvCell } from "@/lib/guardian/exports"
+import { csvLine } from "@/lib/guardian/exports"
 
 export interface PagedRow {
   at: string
@@ -49,7 +49,7 @@ export function fixtureCsv<T extends PagedRow>(
   query: URLSearchParams,
   cells: (row: T) => unknown[]
 ): string {
-  return [header, ...inRange(rows, query).map(cells)].map((line) => line.map(csvCell).join(",") + "\r\n").join("")
+  return [header, ...inRange(rows, query).map(cells)].map(csvLine).join("")
 }
 
 /** `<what>-<from>-to-<to>.csv`, as the API names an export. */
