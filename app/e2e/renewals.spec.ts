@@ -86,6 +86,37 @@ test("reads older entries a page at a time, merging every realm's in order", asy
   await expect(older).toHaveCount(0)
 })
 
+test("a realm in scope reads that realm's record alone", async ({ page }) => {
+  const asked: string[] = []
+  page.on("request", (r) => {
+    const path = new URL(r.url()).pathname
+    if (path.endsWith("/renewals/history")) asked.push(path)
+  })
+  await page.goto("/protect/renewals?realm=office")
+  await expect(page.getByText(/^Showing \d+–\d+ of \d+$/)).toBeVisible()
+  expect([...new Set(asked)]).toEqual(["/api/guardian/realms/office/renewals/history"])
+})
+
+test("Load older reads the next page of the realm the record stops at, and no other", async ({ page }) => {
+  // Ten to a page: every realm's record has more than its first.
+  await page.route("**/api/guardian/realms/*/renewals/history?*", async (route) => {
+    const url = new URL(route.request().url())
+    url.searchParams.set("limit", "10")
+    await route.continue({ url: url.toString() })
+  })
+  await page.goto("/protect/renewals")
+  const older = page.getByRole("button", { name: "Load older" })
+  await expect(older).toBeVisible()
+  const pages: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).searchParams.has("cursor")) pages.push(new URL(r.url()).pathname)
+  })
+  await older.click()
+  await expect.poll(() => pages.length).toBeGreaterThan(0)
+  await expect(older).toBeEnabled()
+  expect(pages).toHaveLength(1)
+})
+
 test("searches the record, and a node name opens that node", async ({ page }) => {
   await page.getByRole("searchbox", { name: "Search renewals" }).fill("names anchor")
   await expect(page.getByRole("tab", { name: "Refused 1" })).toBeVisible()

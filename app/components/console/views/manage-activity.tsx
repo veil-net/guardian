@@ -140,7 +140,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
 
   // Every log read, as one: each log's lines down to the oldest entry read of
   // any log with more to read, since below it another log's entries would sit
-  // among ones not read yet; Load older brings the next page of each. The
+  // among ones not read yet; Load older brings the next page of the log it stops at. The
   // control log's edge is its own oldest entry read, in whichever realm.
   const reads = [
     { kind: "accounts" as const, read: accounts },
@@ -259,7 +259,8 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   const more = reads.some(({ read }) => read.hasNextPage)
   const reading = reads.some(({ read }) => read.isFetchingNextPage)
   const readOlder = () => {
-    for (const { read } of reads) if (read.hasNextPage) void read.fetchNextPage()
+    // Only the log the merged record stops at: another with more already has entries read below it.
+    for (const { read } of reads) if (read.hasNextPage && edge(read.data, true) === cutoff) void read.fetchNextPage()
   }
   const pending = reads.some(({ read }) => read.isPending)
   const error = reads.find(({ read }) => read.error)?.read.error ?? null

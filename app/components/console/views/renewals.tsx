@@ -236,7 +236,8 @@ function RenewalRecordCard({ params, set }: { params: RenewalsParams; set: SetPa
   const g = useConsole()
   const [query, setQuery] = React.useState("")
   return (
-    <RealmLogs ids={g.realms.map((r) => r.id)} logs={[]}>
+    // The scope's realm alone when it names one; every realm's otherwise.
+    <RealmLogs ids={params.realm ? [params.realm] : g.realms.map((r) => r.id)} logs={[]}>
       {(logs) => <RecordCard logs={logs} query={query} setQuery={setQuery} params={params} set={set} />}
     </RealmLogs>
   )
@@ -324,7 +325,8 @@ function RecordCard({
   const more = wanted.some(({ read }) => read.hasNextPage)
   const reading = wanted.some(({ read }) => read.isFetchingNextPage)
   const readOlder = () => {
-    for (const { read } of wanted) if (read.hasNextPage) void read.fetchNextPage()
+    // Only the log the merged record stops at: another with more already has entries read below it.
+    for (const log of wanted) if (log.read.hasNextPage && edge(log) === cutoff) void log.read.fetchNextPage()
   }
   const pending = wanted.some(({ read }) => read.isPending)
   const error = wanted.find(({ read }) => read.error)?.read.error ?? null
