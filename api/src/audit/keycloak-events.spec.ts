@@ -1,5 +1,4 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 
 import type { Database } from '../database/database.module';
 import { auditState, keycloakEvents } from '../database/schema';
@@ -193,7 +192,6 @@ function fakeDb() {
 }
 
 describe('KeycloakEventsService', () => {
-  const config = new ConfigService({ audit: { syncIntervalMs: 300_000 } });
   const audit = (over: Partial<KeycloakAudit>) =>
     ({
       configured: true,
@@ -212,7 +210,7 @@ describe('KeycloakEventsService', () => {
         );
       },
     });
-    const service = new KeycloakEventsService(unset, fakeDb().db, config);
+    const service = new KeycloakEventsService(unset, fakeDb().db);
     await expect(service.fresh()).rejects.toThrow(/guardian-audit/);
   });
 
@@ -231,7 +229,7 @@ describe('KeycloakEventsService', () => {
             ]),
     });
     const { db, rows } = fakeDb();
-    const service = new KeycloakEventsService(keycloak, db, config);
+    const service = new KeycloakEventsService(keycloak, db);
 
     await expect(service.fresh()).rejects.toThrow(
       /denied this call to the guardian-audit/,
@@ -260,7 +258,7 @@ describe('KeycloakEventsService', () => {
         return new Promise((resolve) => setTimeout(() => resolve([]), 20));
       },
     });
-    const service = new KeycloakEventsService(keycloak, fakeDb().db, config);
+    const service = new KeycloakEventsService(keycloak, fakeDb().db);
     await Promise.all([service.sync(), service.sync(), service.sync()]);
     expect(calls).toBe(1);
   });

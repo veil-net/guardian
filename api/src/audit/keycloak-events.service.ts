@@ -6,7 +6,6 @@ import {
   type OnApplicationShutdown,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { eq, max } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
@@ -15,7 +14,6 @@ import {
   keycloakEvents,
   type KeycloakEventKind,
 } from '../database/schema';
-import { AUDIT_CONFIG, type AuditConfig } from './audit.config';
 import {
   KeycloakAudit,
   type EventWindow,
@@ -38,6 +36,9 @@ export const SYNC_PAGE = 100;
 /** Requests per record per run: 100,000 records, after which the next run carries on. */
 const MAX_PAGES = 1000;
 
+/** How often both records are read: well inside Keycloak's own expiry, and light on it. */
+const SYNC_INTERVAL_MS = 5 * 60_000;
+
 /** A read on behalf of a route waits this long for Keycloak, then answers from what is held. */
 const READ_WAIT_MS = 5000;
 
@@ -51,7 +52,7 @@ export type NewKeycloakEvent = typeof keycloakEvents.$inferInsert;
 /**
  * Keycloak's records of the guardian realm, read into `keycloak_events`.
  *
- * Every `AUDIT_SYNC_INTERVAL_SECONDS`, and on a route's read when the last is
+ * Every five minutes, and on a route's read when the last is
  * more than half a minute old, both records -- sign-ins (`/events`) and admin
  * changes (`/admin-events`) -- are read oldest first from the newest instant
  * already held, inclusive: Keycloak's `dateFrom` takes milliseconds, and a
@@ -65,7 +66,6 @@ export class KeycloakEventsService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(KeycloakEventsService.name);
-  private readonly intervalMs: number;
   private timer?: NodeJS.Timeout;
   private running?: Promise<KeycloakSyncState>;
   private finishedAt = 0;
@@ -73,11 +73,7 @@ export class KeycloakEventsService
   constructor(
     private readonly keycloak: KeycloakAudit,
     @Inject(DRIZZLE) private readonly db: Database,
-    config: ConfigService,
-  ) {
-    this.intervalMs =
-      config.getOrThrow<AuditConfig>(AUDIT_CONFIG).syncIntervalMs;
-  }
+  ) {}
 
   get configured(): boolean {
     return this.keycloak.configured;
@@ -92,7 +88,7 @@ export class KeycloakEventsService
       return;
     }
     void this.sync();
-    this.timer = setInterval(() => void this.sync(), this.intervalMs);
+    this.timer = setInterval(() => void this.sync(), SYNC_INTERVAL_MS);
     this.timer.unref();
   }
 
