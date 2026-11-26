@@ -210,6 +210,38 @@ describe('InventoryService', () => {
       expect(inserts()).toHaveLength(1);
     });
 
+    it('writes none of a batch past one statement when the database goes after the first', async () => {
+      // 2,001 rows are two statements; the database goes at the second.
+      refuses = (text) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        inserts().length === 2;
+      refusal = terminated;
+
+      const failed = await service()
+        .ingest(
+          exportLogs(
+            { id: A },
+            Array.from({ length: 2_001 }, (_, i) =>
+              observedFlow({ 'server.address': `s${i}.example` }),
+            ),
+          ),
+        )
+        .then(
+          () => null,
+          (error: Error) => error,
+        );
+
+      expect(failed).not.toBeNull();
+      expect(inserts()).toHaveLength(2);
+      // The first statement's rows went with the transaction it was part of.
+      const texts = statements.map((s) => s.text);
+      expect(texts.indexOf('begin')).toBeLessThan(
+        texts.findIndex((t) => t.startsWith('insert into "inventory_flows"')),
+      );
+      expect(texts).not.toContain('commit');
+      expect(texts.at(-1)).toBe('rollback');
+    });
+
     it('writes none of a batch whose rows the database stopped taking part way, so it is counted once when sent again', async () => {
       // The batch refused for a row; then, row by row, the database goes.
       refuses = (text, values) =>

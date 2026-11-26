@@ -19,6 +19,7 @@ import {
 
 import { Turns } from '../common/turns';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import type { Transaction } from '../common/csv';
 import {
   DRIZZLE,
   pgErrorCode,
@@ -179,11 +180,18 @@ export class InventoryService
   ): Promise<{ rows: number; refused: number }> {
     const running = this.running.batch();
     const rows = fold(kept, running, now);
-    let refused = 0;
+    if (rows.length === 0) return { rows: 0, refused: 0 };
+    let refused: number;
     try {
-      for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-        refused += await this.upsertEach(rows.slice(i, i + ROWS_PER_STATEMENT));
-      }
+      // One transaction for the batch, however many statements it takes, so a
+      // database lost after the first leaves none of it written.
+      refused = await this.db.transaction(async (tx) => {
+        let n = 0;
+        for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
+          n += await this.upsertEach(tx, rows.slice(i, i + ROWS_PER_STATEMENT));
+        }
+        return n;
+      });
     } catch (error) {
       // Not written, so not counted: the collector sends the batch again on
       // the 503 this becomes (`OtlpController`), and counts it then.
@@ -202,30 +210,29 @@ export class InventoryService
    * many rows were refused.
    *
    * Anything else -- the database down, restarting or out of connections --
-   * fails the batch with none of it written: its rows one by one are written
-   * in one transaction, each under a savepoint, so the 503 the collector
-   * sends the batch again on is counted then as if never seen.
+   * fails the batch with none of it written: the statement, and its rows one
+   * by one, each run under a savepoint of the batch's one transaction, so the
+   * 503 the collector sends the batch again on is counted then as if never
+   * seen.
    */
-  private async upsertEach(rows: RowDelta[]): Promise<number> {
+  private async upsertEach(tx: Transaction, rows: RowDelta[]): Promise<number> {
     try {
-      await this.upsert(this.db, rows);
+      await tx.transaction((all) => this.upsert(all, rows));
       return 0;
     } catch (error) {
       if (!refusedRow(error)) throw error;
       if (rows.length === 1) return this.dropped(rows[0], error);
     }
-    return this.db.transaction(async (tx) => {
-      let refused = 0;
-      for (const row of rows) {
-        try {
-          await tx.transaction((one) => this.upsert(one, [row]));
-        } catch (error) {
-          if (!refusedRow(error)) throw error;
-          refused += this.dropped(row, error);
-        }
+    let refused = 0;
+    for (const row of rows) {
+      try {
+        await tx.transaction((one) => this.upsert(one, [row]));
+      } catch (error) {
+        if (!refusedRow(error)) throw error;
+        refused += this.dropped(row, error);
       }
-      return refused;
-    });
+    }
+    return refused;
   }
 
   /** Says a row was dropped, and why; counts it. */
