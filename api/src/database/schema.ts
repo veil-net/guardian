@@ -890,12 +890,18 @@ export const accountEvents = pgTable(
       sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out', 'unlocked')`,
     ),
     // The history, newest first, and the window TokenRevocations reads back at
-    // boot. What is read by account -- who disabled each disabled account
-    // (`AccountsService.disables`), and each account's changes over an access
-    // review's period (`ReviewsService.start`) -- is an admin's occasional
-    // read of a small table, so nothing is indexed for it: an index read that
-    // rarely is a cost on every write to an append-only table.
+    // boot.
     index('account_events_at').on(table.at.desc(), table.id.desc()),
+    // What is read by account, newest first: whether an account being handed
+    // a node is being deleted (`holdOwner`, at every commissioning and every
+    // hand-over, so never a scan of a table that only grows), who disabled
+    // each disabled account (`AccountsService.disables`), and each account's
+    // changes over an access review's period (`ReviewsService.start`).
+    index('account_events_target').on(
+      table.targetSubject,
+      table.at.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 

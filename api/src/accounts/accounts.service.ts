@@ -493,8 +493,7 @@ export class AccountsService {
    * newest such row of `account_events`, in one read, and none when no
    * account is disabled. One disabled in Keycloak's own console has no row
    * here, and one enabled here since has an `enabled` row: neither is named.
-   * Nothing is indexed for one account's rows (`account_events_at` says why),
-   * and the table is small and written only by admins.
+   * Each account's rows newest first are `account_events_target`'s.
    */
   private async disables(
     users: Pick<KeycloakUser, 'id' | 'enabled'>[],

@@ -466,6 +466,7 @@ ALTER TABLE "realms" ADD CONSTRAINT "realms_parent_realm_id_realms_id_fk" FOREIG
 CREATE UNIQUE INDEX "access_review_items_account" ON "access_review_items" USING btree ("review_id","account_subject");--> statement-breakpoint
 CREATE INDEX "access_reviews_started" ON "access_reviews" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "account_events_target" ON "account_events" USING btree ("target_subject","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "audit_members_current" ON "audit_members" USING btree ("audit_id","subject") WHERE "audit_members"."removed_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "audit_request_comments_request" ON "audit_request_comments" USING btree ("request_id","at");--> statement-breakpoint

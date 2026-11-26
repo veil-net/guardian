@@ -1,5 +1,5 @@
 {
-  "id": "df61229f-666d-4521-ba17-9472961b14ea",
+  "id": "6a08549a-a272-4f42-a55b-fb92c34928aa",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -355,6 +355,33 @@
         "account_events_at": {
           "name": "account_events_at",
           "columns": [
+            {
+              "expression": "at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "account_events_target": {
+          "name": "account_events_target",
+          "columns": [
+            {
+              "expression": "target_subject",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "at",
               "isExpression": false,
