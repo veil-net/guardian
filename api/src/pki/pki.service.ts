@@ -151,10 +151,18 @@ export class PkiService
 
   onApplicationBootstrap(): void {
     // A first look a minute after boot, then hourly. `unref`, so neither holds
-    // the process open at shutdown.
-    this.first = setTimeout(() => void this.republishDue(), 60_000);
+    // the process open at shutdown. A look that fails is logged and the next
+    // tries again: nothing awaits a timer, and a rejection nothing handles
+    // ends the process.
+    const look = () =>
+      void this.republishDue().catch((error: Error) =>
+        this.logger.warn(
+          `The revocation lists due were not looked for: ${error.message}`,
+        ),
+      );
+    this.first = setTimeout(look, 60_000);
     this.first.unref();
-    this.timer = setInterval(() => void this.republishDue(), CRL_TICK_MS);
+    this.timer = setInterval(look, CRL_TICK_MS);
     this.timer.unref();
   }
 

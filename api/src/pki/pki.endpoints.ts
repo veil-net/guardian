@@ -77,7 +77,16 @@ export class EndpointsService
   ) {}
 
   onApplicationBootstrap(): void {
-    this.timer = setInterval(() => void this.probeDue(), TICK_MS);
+    // Logged and tried at the next tick, as the lists are (`PkiService`).
+    this.timer = setInterval(
+      () =>
+        void this.probeDue().catch((error: Error) =>
+          this.logger.warn(
+            `The endpoints due were not looked for: ${error.message}`,
+          ),
+        ),
+      TICK_MS,
+    );
     this.timer.unref();
   }
 

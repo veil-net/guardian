@@ -1,5 +1,12 @@
+import { Logger } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+
+import type { AnchorBinary } from '../anchor/anchor.binary';
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
 import { certificatesCsv } from './pki.controller';
 import type { CertificateView } from './pki.dto';
+import { EndpointsService } from './pki.endpoints';
 import {
   algorithmOf,
   commonNameOf,
@@ -7,11 +14,75 @@ import {
   escapeDn,
   EXPIRING_MS,
   issuerName,
+  PkiService,
   slugOf,
   statusOf,
   typedName,
   watchable,
 } from './pki.service';
+import type { CertTool } from './pki.tool';
+
+/**
+ * The daily lists and the probes run on timers, which nothing awaits: a look
+ * that fails -- the database restarting -- is logged and tried at the next,
+ * never left a rejection nothing handles, which ends the process.
+ */
+describe('the certificate service’s timers, against a database that fails', () => {
+  // Jest fails a test that leaves a rejection unhandled, as Node ends a
+  // process that does.
+  beforeEach(() => jest.useFakeTimers());
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  /** Every read fails when it is awaited, with or without a `where`. */
+  const down = () => {
+    const failed = () =>
+      Promise.reject(new Error('the database is restarting'));
+    const read = {
+      where: failed,
+      then: (resolve: () => void, reject: (e: unknown) => void) =>
+        failed().then(resolve, reject),
+    };
+    return { select: () => ({ from: () => read }) } as unknown as Database;
+  };
+  const tool = {
+    unavailable: () => Promise.resolve(null),
+  } as unknown as CertTool;
+
+  it('logs a look for the lists or the endpoints due that failed', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const db = down();
+    const endpoints = new EndpointsService(db, tool);
+    const pki = new PkiService(
+      db,
+      {} as SealService,
+      tool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      endpoints,
+    );
+
+    pki.onApplicationBootstrap();
+    endpoints.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    pki.onApplicationShutdown();
+    endpoints.onApplicationShutdown();
+    jest.useRealTimers();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/revocation lists due.*the database is restarting/),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/endpoints due.*the database is restarting/),
+    );
+  });
+});
 
 describe('the certificate service’s rules', () => {
   it('names the CA that signs, as conflux names it', () => {
