@@ -28,10 +28,9 @@ export const OTLP_BODY_LIMIT = 4 * 1024 * 1024;
  * **The bearer first**, with `OtlpTokenGuard`'s own comparison: the guard runs
  * only once a body is parsed, so without this any container on the stack's
  * networks could have the API buffer and parse 4 MiB a request without the
- * token. A request without it is 401 before a byte is read. With no token
- * configured it goes on to the guard, whose 503 says what is missing.
+ * token. A request without it is 401 before a byte is read.
  */
-export function otlpJsonBody(token: string | null, limit = OTLP_BODY_LIMIT) {
+export function otlpJsonBody(token: string, limit = OTLP_BODY_LIMIT) {
   const logger = new Logger('OtlpTokenGuard');
 
   return function otlpBody(req: Request, res: Response, next: NextFunction) {
@@ -47,7 +46,7 @@ export function otlpJsonBody(token: string | null, limit = OTLP_BODY_LIMIT) {
       req.resume();
     };
 
-    if (token && !bearerMatches(req.headers.authorization, token)) {
+    if (!bearerMatches(req.headers.authorization, token)) {
       // AU-2, as the guard records it: where from, and nothing presented.
       logger.warn(
         `Inventory ingestion refused: no valid bearer, from ${req.ip ?? 'unknown'}`,

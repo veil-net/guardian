@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
-
 import { registerAs } from '@nestjs/config';
+
+import { keycloakInternalUrl } from '../common/keycloak';
+import { readOptionalFile } from '../config/guardian.config';
 
 /**
  * How the API reaches Keycloak's admin API for account management.
@@ -39,24 +40,11 @@ export function loadAccountsConfig(
     );
   }
 
-  const path = env.KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE;
-  let clientSecret: string | null = null;
-  if (path) {
-    try {
-      clientSecret = readFileSync(path, 'utf8').trim() || null;
-    } catch (cause) {
-      throw new Error(
-        `KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE points at ${path}, which is unreadable`,
-        { cause },
-      );
-    }
-  }
-
   return {
-    keycloakUrl: (env.KEYCLOAK_INTERNAL_URL ?? '').replace(/\/+$/, '') || null,
+    keycloakUrl: keycloakInternalUrl(env),
     realm: 'guardian',
     clientId: env.KEYCLOAK_ACCOUNTS_CLIENT_ID ?? 'guardian-accounts',
-    clientSecret,
+    clientSecret: readOptionalFile(env, 'KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE'),
     mode,
   };
 }

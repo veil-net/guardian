@@ -351,15 +351,16 @@ batches five seconds or 512 records into one request: OTLP over HTTP, as JSON,
 uncompressed, to `http://api:3001/otlp/v1/logs` on the compose network, retried with
 backoff from a queue bounded at 64 batches. It presents `Authorization: Bearer` and
 `secrets/inventory_token`, which `setup.sh` draws and compose mounts into the collector
-and the API and nothing else. The flows pipeline beside it is unchanged.
+and the API and nothing else; the API refuses to boot without it. The flows pipeline
+beside it is unchanged.
 
 **The route is not reachable from outside the stack.** caddy forwards nothing under
 `/otlp` (its OTLP paths are the collector's gRPC ones), and the console's
 backend-for-frontend forwards no `otlp` path. The API compares the bearer in constant
-time — 401 for anything else, 503 when it was started without the secret — reads the
-body with a parser of its own, at most 4 MiB, gzip accepted and bounded once inflated
-too, while every other route keeps the 100 KB it had, and answers `{}`. It is not
-throttled: its one caller batches, and a fleet's flows are its volume.
+time — 401 for anything else — reads the body with a parser of its own, at most 4 MiB,
+gzip accepted and bounded once inflated too, while every other route keeps the 100 KB
+it had, and answers `{}`. It is not throttled: its one caller batches, and a fleet's
+flows are its volume.
 
 **What is kept**, in `inventory_flows`: a row per node and handshake shape — the
 node, the source, the host's part (client, server, forwarded), the server's name or

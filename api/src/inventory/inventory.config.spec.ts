@@ -11,8 +11,11 @@ describe('loadInventoryConfig', () => {
     return path;
   };
 
-  it('runs without the token, which the ingestion route answers 503 for', () => {
-    expect(loadInventoryConfig({})).toEqual({ token: null });
+  it('refuses to boot without the token, which setup.sh always draws', () => {
+    expect(() => loadInventoryConfig({})).toThrow(/secrets\/inventory_token/);
+    expect(() =>
+      loadInventoryConfig({ GUARDIAN_INVENTORY_TOKEN_FILE: file('\n') }),
+    ).toThrow(/secrets\/inventory_token/);
   });
 
   it('reads the token from its file, without the newline', () => {

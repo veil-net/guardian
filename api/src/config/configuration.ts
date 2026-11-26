@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readOptionalFile } from './guardian.config';
 
 /**
  * Resolves a value that may be supplied either directly or via a `*_FILE`
@@ -10,21 +10,14 @@ import { readFileSync } from 'node:fs';
  */
 function fromEnvOrFile(name: string): string | undefined {
   const fileVar = `${name}_FILE`;
-  const filePath = process.env[fileVar];
 
-  if (filePath) {
+  if (process.env[fileVar]) {
     if (process.env[name]) {
       throw new Error(
         `Both ${name} and ${fileVar} are set. Refusing to guess which wins.`,
       );
     }
-    try {
-      return readFileSync(filePath, 'utf8').trim();
-    } catch (cause) {
-      throw new Error(`${fileVar} points at ${filePath}, which is unreadable`, {
-        cause,
-      });
-    }
+    return readOptionalFile(process.env, fileVar) ?? undefined;
   }
 
   return process.env[name];

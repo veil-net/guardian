@@ -140,29 +140,36 @@ export interface GuardianConfig {
 export const GUARDIAN_CONFIG = 'guardian';
 
 /**
- * Reads a secret from a file, or returns null.
+ * Reads the secret in the file the setting `name` points at, trimmed, or
+ * returns null: the one reader for every `*_FILE` setting the API takes.
  *
- * A configured-but-unreadable path throws: that is a mount that did not happen,
- * and treating it as "absent" would start a deployment that silently cannot do
- * the thing it was configured for.
+ * A configured-but-unreadable path throws, naming the setting: that is a mount
+ * that did not happen, and treating it as "absent" would start a deployment
+ * that silently cannot do the thing it was configured for.
  *
- * An *empty* file is null rather than an error: the API boots with nothing
- * adopted and says so. `setup.sh` refuses to run without a credential, so only
- * a stack started around it gets here.
+ * An unset setting or an *empty* file is null rather than an error, and the
+ * caller decides whether it runs without one: with no credential the API boots
+ * with nothing adopted and says so (`setup.sh` refuses to run without one, so
+ * only a stack started around it gets there); without a sealing key it does not
+ * boot.
  */
-function readOptionalFile(path: string | undefined): string | null {
+export function readOptionalFile(
+  env: NodeJS.ProcessEnv,
+  name: string,
+): string | null {
+  const path = env[name];
   if (!path) return null;
 
   let contents: string;
   try {
     contents = readFileSync(path, 'utf8');
-  } catch {
-    throw new Error(`${path} is configured but unreadable`);
+  } catch (cause) {
+    throw new Error(`${name} points at ${path}, which is unreadable`, {
+      cause,
+    });
   }
 
-  const trimmed = contents.trim();
-
-  return trimmed === '' ? null : trimmed;
+  return contents.trim() || null;
 }
 
 export function loadGuardianConfig(
@@ -171,7 +178,7 @@ export function loadGuardianConfig(
   // Required: setup.sh always generates it and compose always mounts it, and
   // nothing this API keeps can be written without it. Refused at boot rather
   // than as a 503 at the first thing that needed it.
-  const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
+  const sealKeyRaw = readOptionalFile(env, 'SEAL_KEY_FILE');
   if (!sealKeyRaw) {
     throw new Error(
       'SEAL_KEY_FILE names no sealing key. setup.sh generates one at ' +
@@ -230,7 +237,7 @@ export function loadGuardianConfig(
   // Checked here rather than by every node: each would be handed it in its
   // manifest, and one that is not a CA fails every export there, long after the
   // manifest was issued.
-  const otlpCaCert = readOptionalFile(env.GUARDIAN_OTLP_CA_FILE);
+  const otlpCaCert = readOptionalFile(env, 'GUARDIAN_OTLP_CA_FILE');
   if (otlpCaCert) {
     let isCa = false;
     try {
@@ -287,7 +294,7 @@ export function loadGuardianConfig(
   }
 
   return {
-    credential: readOptionalFile(env.GUARDIAN_CREDENTIAL_FILE),
+    credential: readOptionalFile(env, 'GUARDIAN_CREDENTIAL_FILE'),
     // The version every value is sealed under. Rotation is not implemented
     // (docs/compliance.md, gap 17), so anything but the version the database
     // was sealed under leaves every sealed value unopenable; a typo is refused.

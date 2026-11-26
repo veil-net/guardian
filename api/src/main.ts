@@ -53,8 +53,8 @@ async function bootstrap() {
   app.use(
     OTLP_LOGS_PATH,
     otlpJsonBody(
-      app.get(ConfigService).get<InventoryConfig>(INVENTORY_CONFIG)?.token ??
-        null,
+      app.get(ConfigService).getOrThrow<InventoryConfig>(INVENTORY_CONFIG)
+        .token,
     ),
   );
 

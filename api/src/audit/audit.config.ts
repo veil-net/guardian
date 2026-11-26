@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
-
 import { registerAs } from '@nestjs/config';
+
+import { keycloakInternalUrl } from '../common/keycloak';
+import { readOptionalFile } from '../config/guardian.config';
 
 /**
  * How the API reads Keycloak's own records of the guardian realm.
@@ -28,18 +29,10 @@ const DEFAULT_SYNC_SECONDS = 300;
 export function loadAuditConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): AuditConfig {
-  const path = env.KEYCLOAK_AUDIT_CLIENT_SECRET_FILE;
-  let clientSecret: string | null = null;
-  if (path) {
-    try {
-      clientSecret = readFileSync(path, 'utf8').trim() || null;
-    } catch (cause) {
-      throw new Error(
-        `KEYCLOAK_AUDIT_CLIENT_SECRET_FILE points at ${path}, which is unreadable`,
-        { cause },
-      );
-    }
-  }
+  const clientSecret = readOptionalFile(
+    env,
+    'KEYCLOAK_AUDIT_CLIENT_SECRET_FILE',
+  );
 
   const raw = env.AUDIT_SYNC_INTERVAL_SECONDS ?? String(DEFAULT_SYNC_SECONDS);
   const seconds = Number(raw);
@@ -50,7 +43,7 @@ export function loadAuditConfig(
   }
 
   return {
-    keycloakUrl: (env.KEYCLOAK_INTERNAL_URL ?? '').replace(/\/+$/, '') || null,
+    keycloakUrl: keycloakInternalUrl(env),
     realm: 'guardian',
     clientId: env.KEYCLOAK_AUDIT_CLIENT_ID ?? 'guardian-audit',
     clientSecret,

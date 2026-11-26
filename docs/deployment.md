@@ -840,9 +840,7 @@ recreates the roles and databases the first start already made, so psql's
 > issued (relying parties then trust new roots), the audit area's records and its
 > signing keys, and the telemetry secret — so every node
 > in the fleet is commissioned again, and the inventory starts empty and fills as
-> their observers report. The `inventory_flows` table is such a change, and with it
-> comes the `inventory_token` secret, which compose will not start without and
-> `./setup.sh` draws.
+> their observers report.
 
 > ### A database's audit settings are set when it is created
 >

@@ -1,19 +1,18 @@
-import { readFileSync } from 'node:fs';
-
 import { registerAs } from '@nestjs/config';
+
+import { readOptionalFile } from '../config/guardian.config';
 
 /**
  * The bearer the collector presents when it hands over observed flows:
  * `secrets/inventory_token`, which setup.sh generates and compose mounts into
  * the API and the collector and nothing else.
  *
- * **Absent is a supported state**, as it is for the accounts client: an API
- * started without it (the unit specs, a stack from before the secret) boots,
- * and the ingestion route answers 503 naming the fix. Shorter than 32
- * characters is refused at boot rather than accepted as a credential.
+ * Required: setup.sh always draws it and compose will not start without it, so
+ * an API without one is refused at boot, as one with a token shorter than 32
+ * characters is, rather than accepting either as a credential.
  */
 export interface InventoryConfig {
-  token: string | null;
+  token: string;
 }
 
 export const INVENTORY_CONFIG = 'inventory';
@@ -21,16 +20,11 @@ export const INVENTORY_CONFIG = 'inventory';
 export function loadInventoryConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): InventoryConfig {
-  const path = env.GUARDIAN_INVENTORY_TOKEN_FILE;
-  if (!path) return { token: null };
-
-  let token: string;
-  try {
-    token = readFileSync(path, 'utf8').trim();
-  } catch (cause) {
+  const token = readOptionalFile(env, 'GUARDIAN_INVENTORY_TOKEN_FILE');
+  if (!token) {
     throw new Error(
-      `GUARDIAN_INVENTORY_TOKEN_FILE points at ${path}, which is unreadable`,
-      { cause },
+      'GUARDIAN_INVENTORY_TOKEN_FILE names no token. setup.sh generates one ' +
+        'at secrets/inventory_token and compose mounts it; re-run setup.sh.',
     );
   }
   if (token.length < 32) {

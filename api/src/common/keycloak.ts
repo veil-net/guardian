@@ -32,6 +32,14 @@ export interface KeycloakClientSpec {
   conflict: string;
 }
 
+/**
+ * `KEYCLOAK_INTERNAL_URL` without its trailing slashes, or null when unset: the
+ * `keycloakUrl` of every client guardian holds.
+ */
+export function keycloakInternalUrl(env: NodeJS.ProcessEnv): string | null {
+  return (env.KEYCLOAK_INTERNAL_URL ?? '').replace(/\/+$/, '') || null;
+}
+
 /** Every call's deadline. */
 const TIMEOUT_MS = 10_000;
 

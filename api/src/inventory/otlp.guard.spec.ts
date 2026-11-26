@@ -1,8 +1,4 @@
-import {
-  ServiceUnavailableException,
-  UnauthorizedException,
-  type ExecutionContext,
-} from '@nestjs/common';
+import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import { bearerMatches, OtlpTokenGuard } from './otlp.guard';
@@ -33,9 +29,9 @@ describe('bearerMatches', () => {
 });
 
 describe('OtlpTokenGuard', () => {
-  const guard = (token: string | null) =>
+  const guard = (token: string) =>
     new OtlpTokenGuard({
-      get: () => ({ token }),
+      getOrThrow: () => ({ token }),
     } as unknown as ConfigService);
   const context = (authorization?: string) =>
     ({
@@ -55,14 +51,5 @@ describe('OtlpTokenGuard', () => {
     expect(() =>
       guard(TOKEN).canActivate(context(`Bearer ${'z'.repeat(43)}`)),
     ).toThrow(UnauthorizedException);
-  });
-
-  it('is a 503 naming the fix when the API was started without the token', () => {
-    expect(() => guard(null).canActivate(context(`Bearer ${TOKEN}`))).toThrow(
-      ServiceUnavailableException,
-    );
-    expect(() => guard(null).canActivate(context())).toThrow(
-      /secrets\/inventory_token/,
-    );
   });
 });
