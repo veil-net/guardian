@@ -58,11 +58,13 @@ export const CREDENTIAL_KIND = 'realm';
 /**
  * The release shelf: where to fetch the binaries, and how to know they are right.
  *
- * Traveller's block also names the conflux `channel`, `tag` and `commit` it
- * resolved, and each binary's `os` and `arch`. Guardian keeps none of them: it
- * runs the conflux release its own channel names, and stores this block only
- * for the operator to read (the guardian row's `release`). `release()` keeps the fields
- * below and drops the rest, so a field traveller adds later breaks nothing.
+ * Traveller's block describes anchor's release, which traveller stages and
+ * serves, and also names its `channel`, `tag` and `commit`, and each binary's
+ * `program`, `os` and `arch`. Guardian keeps none of them: it runs the conflux
+ * release its own channel names, and stores this block only for the operator to
+ * read (the guardian row's `release`). `release()` keeps the fields below, each
+ * as the type it is read as, and drops the rest, a binary with a field of
+ * another type among them, so a field traveller adds later breaks nothing.
  */
 export interface CredentialRelease {
   manifestUrl: string;
@@ -329,12 +331,28 @@ function release(value: unknown): CredentialRelease {
   const doc = (
     typeof value === 'object' && value !== null ? value : {}
   ) as Record<string, unknown>;
+  const binaries: CredentialRelease['binaries'] = [];
+  for (const entry of Array.isArray(doc.binaries) ? doc.binaries : []) {
+    const binary = (entry ?? {}) as Record<string, unknown>;
+    if (
+      typeof binary.name === 'string' &&
+      typeof binary.bytes === 'number' &&
+      Number.isSafeInteger(binary.bytes) &&
+      binary.bytes >= 0 &&
+      typeof binary.sha256 === 'string' &&
+      /^[0-9a-f]{64}$/.test(binary.sha256)
+    ) {
+      binaries.push({
+        name: binary.name,
+        bytes: binary.bytes,
+        sha256: binary.sha256,
+      });
+    }
+  }
 
   return {
     manifestUrl: typeof doc.manifestUrl === 'string' ? doc.manifestUrl : '',
     pin: typeof doc.pin === 'string' ? doc.pin : null,
-    binaries: Array.isArray(doc.binaries)
-      ? (doc.binaries as CredentialRelease['binaries'])
-      : [],
+    binaries,
   };
 }

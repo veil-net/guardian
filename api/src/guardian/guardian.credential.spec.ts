@@ -185,4 +185,44 @@ describe('parseGuardianCredential', () => {
     expect(parsed.severedAt).toBe('2026-11-01T00:00:00.000Z');
     expect(parsed.notAfter).toBe(credential.notAfter);
   });
+
+  it("keeps each release binary's name, size and digest, and nothing else of the block", () => {
+    // Stored for the operator to read, so only what guardian reads is kept, and
+    // only as the types it reads them as.
+    const sha256 = 'ab'.repeat(32);
+    const parsed = parseGuardianCredential(
+      encoded({
+        ...credential,
+        release: {
+          manifestUrl: 'https://api.example.com/anchor/release',
+          channel: 'dev-latest',
+          tag: 'dev-latest',
+          commit: 'c0ffee'.padEnd(40, '0'),
+          pin: `realm${'a'.repeat(52)}`,
+          binaries: [
+            {
+              name: 'anchord-linux-amd64',
+              program: 'anchord',
+              os: 'linux',
+              arch: 'amd64',
+              bytes: 4096,
+              sha256,
+            },
+            { name: 'anchorctl-linux-amd64', bytes: '4096', sha256 },
+            { name: 7, bytes: 4096, sha256 },
+            { name: 'anchord-darwin-arm64', bytes: 4096, sha256: 'not hex' },
+            { name: 'anchord-windows-amd64.exe', bytes: 4096 },
+            null,
+          ],
+        },
+      }),
+      'test',
+    );
+
+    expect(parsed.release).toEqual({
+      manifestUrl: 'https://api.example.com/anchor/release',
+      pin: `realm${'a'.repeat(52)}`,
+      binaries: [{ name: 'anchord-linux-amd64', bytes: 4096, sha256 }],
+    });
+  });
 });
