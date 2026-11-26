@@ -45,6 +45,8 @@ into its `main`), then guardian.
 
 **[`branch-flow.yml`](../.github/workflows/branch-flow.yml) holds the branches to that**
 (`.github/scripts/branch-flow.sh`), on every pull request:
+- one from a fork fails, whatever its base: `ci.yml` runs nothing for a fork's, and a skipped
+  required check counts as passing;
 - one into `main` whose head is not this repository's `dev` fails;
 - one into `main` locked to an anchor commit anchor's `main` does not hold fails. It asks
   GitHub with the organisation's anchor read App, as `ci.yml`'s `anchor` job does;

@@ -1,8 +1,8 @@
 name: branch-flow
 
-# Whether a pull request goes where this repository's branches allow: work into dev, main from dev
-# alone, dev never behind main, and main only on an anchor that anchor has released (docs/ci.md,
-# "Branches"; .github/scripts/branch-flow.sh).
+# Whether a pull request goes where this repository's branches allow: from this repository, never a
+# fork, work into dev, main from dev alone, dev never behind main, and main only on an anchor that
+# anchor has released (docs/ci.md, "Branches"; .github/scripts/branch-flow.sh).
 #
 # A workflow of its own rather than a job in ci.yml, for its triggers. Moving an open pull
 # request's base from dev to main fires `edited` and nothing else, so this has to run on it, and

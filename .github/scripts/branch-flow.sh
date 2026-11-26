@@ -8,6 +8,9 @@
 # Run by branch-flow.yml in a pull request's checkout, whose HEAD is the pull request merged into
 # its base. The branches (docs/ci.md, "Branches"):
 #
+#   - Every pull request comes from this repository: a fork's is refused, whatever its base. Its
+#     ci.yml run is skipped for a fork, and a skipped required check counts as passing, so this is
+#     the check that fails one.
 #   - Work goes into dev, and only into dev: a feature or maintenance branch is cut from dev and
 #     its pull request is opened against it.
 #   - main takes dev and nothing else: its pull request's head is this repository's dev.
@@ -35,26 +38,34 @@ anchor_status() {
     answer=$(cat "$ANCHOR_COMPARE")
   else
     [ -n "${ANCHOR_TOKEN:-}" ] || die "no anchor read token (ANCHOR_TOKEN), to ask whether anchor has released $lock"
-    local get=(curl -fsS
-      -H "Authorization: Bearer $ANCHOR_TOKEN"
-      -H 'Accept: application/vnd.github+json'
-      -H 'X-GitHub-Api-Version: 2022-11-28')
+    # The token goes to curl on stdin, as a header line (-H @-), never on its command line,
+    # where every process on the machine can read it.
+    get() {
+      printf 'Authorization: Bearer %s\n' "$ANCHOR_TOKEN" |
+        curl -fsS -H @- \
+          -H 'Accept: application/vnd.github+json' \
+          -H 'X-GitHub-Api-Version: 2022-11-28' \
+          "$1"
+    }
     # The branch, resolved to its commit first: a bare `main` in a compare
     # would take a tag of that name as readily as the branch.
-    main=$("${get[@]}" "https://api.github.com/repos/veil-net/anchor/git/ref/heads/main" |
+    main=$(get "https://api.github.com/repos/veil-net/anchor/git/ref/heads/main" |
       node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).object?.sha ?? "")') &&
       [ -n "$main" ] ||
       die "could not ask GitHub where anchor's main branch is"
-    answer=$("${get[@]}" "https://api.github.com/repos/veil-net/anchor/compare/$lock...$main") ||
+    answer=$(get "https://api.github.com/repos/veil-net/anchor/compare/$lock...$main") ||
       die "could not ask GitHub where anchor $lock stands against anchor's main"
   fi
   node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).status ?? "")' <<<"$answer"
 }
 
+[ "$HEAD_REPO" = "$REPO" ] ||
+  die "this pull request is from $HEAD_REPO, a fork. A change reaches $REPO from a branch of $REPO itself, cut from dev."
+
 case "$BASE" in
   main)
-    [ "$HEAD_REF" = dev ] && [ "$HEAD_REPO" = "$REPO" ] ||
-      die "main takes dev and nothing else, and this pull request is from $HEAD_REPO:$HEAD_REF. Open it against dev; main takes dev by its own pull request."
+    [ "$HEAD_REF" = dev ] ||
+      die "main takes dev and nothing else, and this pull request is from $HEAD_REF. Open it against dev; main takes dev by its own pull request."
     lock=$(node -p "require('./api/proto/anchor.lock.json').commit")
     status=$(anchor_status "$lock")
     case "$status" in
