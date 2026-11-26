@@ -102,7 +102,8 @@ Caddy, actionlint, a `postgres -C` check in the pinned image).
 
 **Reading CI's proof** (the job logs, through the GitHub MCP tools where `gh`
 cannot read them), before a merge:
-- `System`: its Playwright summary, `N passed` with no `skipped`.
+- `System`: after its Playwright summary, `N tests ran of the N the suite holds,
+  none skipped` (`ci/system/inside.sh` fails a whole run that skipped one or ran fewer).
 - `API · unit`: `Test Suites: N passed`, the four real-`anchord` specs among them
   (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`: the
   ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`),
