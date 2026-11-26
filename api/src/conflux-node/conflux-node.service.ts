@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { and, desc, eq, getTableColumns, gte, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
+import { holdOwner } from '../accounts/accounts.service';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { Actor } from '../common/actor';
 import { streamCsv } from '../common/csv';
@@ -352,6 +353,8 @@ export class ConfluxNodeService {
     );
 
     const row = await this.db.transaction(async (tx) => {
+      // The commissioner owns it: not an account being deleted meanwhile.
+      await holdOwner(tx, options.issuedBy);
       const locked = await this.realms.lockForAllocation(tx, options.realm.id);
       const address = options.address
         ? await this.claimAddress(
@@ -977,8 +980,9 @@ export class ConfluxNodeService {
    * One transaction, with the row locked: the change and its control event
    * are written together or not at all, so two managers at once cannot both
    * win while only one is on the record. The account is the caller's to
-   * check (an enabled person, `AccountsService.ownerFor`). Naming the owner it
-   * already has changes nothing and records nothing.
+   * check (an enabled person, `AccountsService.ownerFor`), and is held in it
+   * against its deletion (`holdOwner`). Naming the owner it already has
+   * changes nothing and records nothing.
    *
    * A revoked node keeps the owner it had: the record says whose it was when
    * it was withdrawn, which is the question an assessor asks of it.
@@ -990,6 +994,7 @@ export class ConfluxNodeService {
     actor: Actor,
   ): Promise<NodeRow> {
     return this.db.transaction(async (tx) => {
+      await holdOwner(tx, owner);
       const [row] = await tx
         .select()
         .from(nodes)

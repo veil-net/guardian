@@ -210,8 +210,29 @@ function setup(
   const machines: Record<string, number> = {};
   /** How many times the record was read for who disabled whom. */
   const disableReads = { count: 0 };
+  /** Each transaction's statements, in order: a lock by its SQL. */
+  const transactions: string[][] = [];
   const dialect = new PgDialect();
   const db = {
+    transaction: (run: (tx: unknown) => Promise<unknown>) => {
+      const steps: string[] = [];
+      transactions.push(steps);
+      return run({
+        execute: (query: Parameters<typeof dialect.sqlToQuery>[0]) => {
+          const { sql: text, params } = dialect.sqlToQuery(query);
+          steps.push(`${text} ${JSON.stringify(params)}`);
+          return Promise.resolve({ rows: [] });
+        },
+        select: (...args: unknown[]) => {
+          steps.push('select');
+          return (db.select as (...a: unknown[]) => unknown)(...args);
+        },
+        insert: (...args: unknown[]) => {
+          steps.push('insert');
+          return (db.insert as (...a: unknown[]) => unknown)(...args);
+        },
+      });
+    },
     select: () => ({
       from: () => ({
         where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
@@ -321,6 +342,7 @@ function setup(
     recorded,
     askedBefore,
     machines,
+    transactions,
     disableReads,
     store,
     revocations,
@@ -951,6 +973,27 @@ describe('AccountsService', () => {
 
       machines[mgr] = 0;
       await service.remove(mgr, actor);
+      expect(keycloak.users.has(mgr)).toBe(false);
+    });
+
+    it('holds the account while it counts its machines and records the deletion, before Keycloak is asked', async () => {
+      // The lock a node's new owner takes (`holdOwner`): a hand-over to this
+      // account either commits before the count, which then sees the node, or
+      // waits and finds the deletion recorded.
+      const { keycloak, service, actor, transactions, askedBefore } = setup();
+      const mgr = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      const asked = keycloak.calls;
+
+      await service.remove(mgr, actor);
+
+      expect(transactions).toEqual([
+        [
+          `select pg_advisory_xact_lock(hashtext($1)) ${JSON.stringify([`account:${mgr}`])}`,
+          'select',
+          'insert',
+        ],
+      ]);
+      expect(askedBefore).toEqual([asked]);
       expect(keycloak.users.has(mgr)).toBe(false);
     });
 

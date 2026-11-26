@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -331,10 +332,20 @@ export class AccountsService {
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
       }
-      await this.assertOwnsNoMachines(id, user.username);
 
-      await this.change(actor, 'deleted', user, { role: inspected.role }, () =>
-        this.keycloak.deleteUser(id),
+      await this.change(
+        actor,
+        'deleted',
+        user,
+        { role: inspected.role },
+        () => this.keycloak.deleteUser(id),
+        // Counted and recorded under the account's lock, which a node's new
+        // owner takes too (`holdOwner`): a hand-over that commits first is
+        // counted here, and one that waits finds the deletion recorded.
+        async (tx) => {
+          await lockAccount(tx, id);
+          await this.assertOwnsNoMachines(tx, id, user.username);
+        },
       );
     });
   }
@@ -349,10 +360,11 @@ export class AccountsService {
    * nothing.
    */
   private async assertOwnsNoMachines(
+    tx: Pick<Transaction, 'select'>,
     id: string,
     username: string,
   ): Promise<void> {
-    const [{ owned }] = await this.db
+    const [{ owned }] = await tx
       .select({ owned: sql<number>`count(*)::int` })
       .from(nodes)
       .where(and(eq(nodes.ownerSubject, id), eq(nodes.status, 'active')));
@@ -671,12 +683,16 @@ export class AccountsService {
     target: Pick<KeycloakUser, 'id' | 'username'>,
     details: Record<string, unknown>,
     act: () => Promise<T>,
+    /**
+     * Checked in one transaction with the pending record, before it is
+     * written: a refusal there writes nothing and is answered as it is.
+     */
+    claim?: (tx: Transaction) => Promise<void>,
   ): Promise<T> {
     const by = actor.username ?? actor.subject;
     const what = `${by} ${action} ${target.username}`;
-    let id: string;
-    try {
-      [{ id }] = await this.db
+    const pending = (db: Pick<Database, 'insert'>) =>
+      db
         .insert(accountEvents)
         .values({
           actorSubject: actor.subject,
@@ -688,7 +704,16 @@ export class AccountsService {
           sourceAddr: actor.sourceAddr,
         })
         .returning({ id: accountEvents.id });
+    let id: string;
+    try {
+      [{ id }] = claim
+        ? await this.db.transaction(async (tx) => {
+            await claim(tx);
+            return pending(tx);
+          })
+        : await pending(this.db);
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       this.logger.error(
         `Could not record that ${what}, so it was not done: ${String(error)}`,
       );
@@ -775,6 +800,51 @@ export class AccountsService {
     const run = this.queue.then(work, work);
     this.queue = run.catch(() => undefined);
     return run;
+  }
+}
+
+/**
+ * Holds an account until the transaction ends, between its deletion and a
+ * node handed to it: `remove` counts its machines and records the deletion
+ * under it, and `holdOwner` takes it before a node is given to the account.
+ * Two at once wait for each other, and the second sees what the first wrote.
+ */
+async function lockAccount(
+  tx: Pick<Transaction, 'execute'>,
+  subject: string,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`account:${subject}`}))`,
+  );
+}
+
+/**
+ * Lets a node be given to an account in the caller's transaction, which
+ * commits the node's owner: holds the account (`lockAccount`) and refuses one
+ * whose deletion has begun or is done -- recorded pending before Keycloak is
+ * asked, so one in flight is seen. A deletion that failed left the account,
+ * which may own again. `ownerFor` has checked it in Keycloak beforehand.
+ */
+export async function holdOwner(
+  tx: Pick<Transaction, 'execute' | 'select'>,
+  owner: { subject: string; username: string | null },
+): Promise<void> {
+  await lockAccount(tx, owner.subject);
+  const [deletion] = await tx
+    .select({ id: accountEvents.id })
+    .from(accountEvents)
+    .where(
+      and(
+        eq(accountEvents.targetSubject, owner.subject),
+        eq(accountEvents.action, 'deleted'),
+        sql`${accountEvents.details}->>'outcome' in ('pending', 'done')`,
+      ),
+    )
+    .limit(1);
+  if (deletion) {
+    throw new ConflictException(
+      `${owner.username ?? owner.subject} is being deleted, or was. Choose another account.`,
+    );
   }
 }
 

@@ -198,10 +198,12 @@ those records have been read both read as unknown.
 - **Leave no enabled admin.** Demoting, disabling or deleting the last one is
   refused, and changes run one at a time so two admins demoting each other
   cannot both succeed.
-- **Delete an account that still owns a running node.** Every node answers
-  to an enabled person; a manager hands it on first (Nodes, Owner, recorded),
-  then the account goes. A revoked node keeps its owner as a record and
-  holds up nothing.
+- **Delete an account that still owns a running node,** or hand a node to
+  one being deleted. Every node answers to an enabled person; a manager hands
+  it on first (Nodes, Owner, recorded), then the account goes. The deletion
+  is counted and recorded under a lock on the account that handing it a node,
+  or commissioning as it, takes too, so neither slips past the other. A
+  revoked node keeps its owner as a record and holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak
