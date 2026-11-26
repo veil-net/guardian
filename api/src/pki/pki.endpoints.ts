@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { eq, inArray, isNull, lt, or } from 'drizzle-orm';
 
+import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -37,13 +38,6 @@ const HANDSHAKE_TIMEOUT_MS = 10_000;
 
 /** How many endpoints are probed at once. */
 const AT_ONCE = 4;
-
-/** Who added an endpoint, or probed one by hand. */
-export interface EndpointActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
 
 /**
  * The TLS endpoints this guardian watches: probed with `conflux cert probe`
@@ -102,10 +96,7 @@ export class EndpointsService
     return this.views(rows);
   }
 
-  async watch(
-    dto: WatchEndpointDto,
-    actor: EndpointActor,
-  ): Promise<EndpointView> {
+  async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
     const serverName =
       dto.serverName && dto.serverName !== dto.host ? dto.serverName : '';
     const [row] = await this.db
@@ -131,7 +122,7 @@ export class EndpointsService
       : this.probe(row.id);
   }
 
-  async unwatch(id: string, actor: EndpointActor): Promise<void> {
+  async unwatch(id: string, actor: Actor): Promise<void> {
     const [row] = await this.db
       .delete(certEndpoints)
       .where(eq(certEndpoints.id, id))
@@ -298,7 +289,7 @@ export class EndpointsService
 
   private async record(
     action: PkiAction,
-    actor: EndpointActor | null,
+    actor: Actor | null,
     row: CertEndpointRow,
     serial: string | null,
     details: Record<string, unknown>,

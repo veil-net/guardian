@@ -16,6 +16,7 @@ import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AnchorBinary } from '../anchor/anchor.binary';
+import type { Actor } from '../common/actor';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
@@ -78,13 +79,6 @@ import {
   readBack,
   type Workspace,
 } from './pki.workspace';
-
-/** Who acted, as every record here names them. */
-export interface PkiActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
 
 /** A certificate this close to its end is expiring, and the console says renew. */
 export const EXPIRING_MS = 30 * 24 * 60 * 60 * 1000;
@@ -218,7 +212,7 @@ export class PkiService
 
   async createAuthority(
     dto: CreateAuthorityDto,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<AuthorityView> {
     await this.requireToolkit();
     const [taken] = await this.db
@@ -312,7 +306,7 @@ export class PkiService
   async updateAuthority(
     id: string,
     dto: UpdateAuthorityDto,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<AuthorityView> {
     await this.db.transaction(async (tx) => {
       const [row] = await tx
@@ -353,7 +347,7 @@ export class PkiService
   }
 
   /** Publishes an authority's lists again, numbered on: by hand, or daily. */
-  async publishCrl(id: string, actor: PkiActor | null): Promise<AuthorityView> {
+  async publishCrl(id: string, actor: Actor | null): Promise<AuthorityView> {
     await this.withAuthority(
       id,
       { action: 'crl-published', actor },
@@ -526,7 +520,7 @@ export class PkiService
     );
   }
 
-  async issue(dto: IssueDto, actor: PkiActor): Promise<IssuedView> {
+  async issue(dto: IssueDto, actor: Actor): Promise<IssuedView> {
     if ((dto.request === undefined) === (dto.algorithm === undefined)) {
       throw new BadRequestException(
         'Provide either a certificate signing request or a key algorithm, not both.',
@@ -562,7 +556,7 @@ export class PkiService
   async renew(
     serial: string,
     dto: RenewDto,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<IssuedView> {
     const row = await this.findCertificate(serial);
     if (row.revokedAt) {
@@ -599,7 +593,7 @@ export class PkiService
   async revoke(
     serial: string,
     reason: RevocationReason,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<CertificateView> {
     const row = await this.findCertificate(serial);
     if (row.revokedAt) {
@@ -756,7 +750,7 @@ export class PkiService
       profile: CertificateRow['profile'];
       days?: number;
     },
-    actor: PkiActor,
+    actor: Actor,
     replaces: CertificateRow | null,
   ): Promise<IssuedView> {
     const action: PkiAction = replaces ? 'renewed' : 'issued';
@@ -953,7 +947,7 @@ export class PkiService
     id: string,
     record: {
       action: PkiAction;
-      actor: PkiActor | null;
+      actor: Actor | null;
       serial?: string;
       details?: Record<string, unknown>;
     },
@@ -993,7 +987,7 @@ export class PkiService
   private async refusals<T>(
     record: {
       action: PkiAction;
-      actor: PkiActor | null;
+      actor: Actor | null;
       authorityId?: string;
       serial?: string;
       details?: Record<string, unknown>;
@@ -1296,7 +1290,7 @@ export function certificateRow(
     profile: CertificateRow['profile'];
     keyOrigin: CertificateRow['keyOrigin'];
     replaces: string | null;
-    actor: PkiActor;
+    actor: Actor;
   },
 ): typeof certificates.$inferInsert {
   const subject = leaf.subject ?? '';
@@ -1419,7 +1413,7 @@ function groupServed(rows: CertEndpointRow[]): Map<string, EndpointRef[]> {
 
 function event(
   action: PkiAction,
-  actor: PkiActor | null,
+  actor: Actor | null,
   what: {
     authorityId?: string;
     serial?: string;
