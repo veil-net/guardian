@@ -1,5 +1,5 @@
 import { call } from "./support/bff"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, sidebar, test } from "./support/fixtures"
 import { kcadm } from "./support/keycloak"
 import { person, save } from "./support/state"
 
@@ -41,7 +41,7 @@ test("an outside auditor's account reaches nothing until admitted to an audit", 
   await outsider.goto("/overview")
   await expect(outsider).toHaveURL(/\/audit\/audits$/)
   await expect(outsider.getByText("You are not a member of any audit. An admin can admit your account.")).toBeVisible()
-  await expect(outsider.locator("[data-slot=sidebar-container]")).toHaveCount(0)
+  await expect(sidebar(outsider)).toHaveCount(0)
   await evidence(outsider, "99-workspace-empty")
 })
 

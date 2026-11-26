@@ -28,7 +28,7 @@ export async function signIn(page: Page, role: Role) {
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
 }
 
-export { openPage } from "../e2e/shared"
+export { openPage, sidebar } from "../e2e/shared"
 
 /**
  * Revokes and archives whatever the suite created that is still active -- this

@@ -56,5 +56,5 @@ export const test = base.extend<{ as: As }>({
 
 export { expect }
 
-export { openPage, rail } from "../../e2e/shared"
+export { openPage, rail, sidebar } from "../../e2e/shared"
 export { evidence } from "./evidence"
