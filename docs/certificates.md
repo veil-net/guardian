@@ -56,8 +56,7 @@ nothing about one outlives a command on any disk.
   how it went — a refusal by conflux in its own words — and what the probes found each time an
   endpoint's outcome or the certificate it serves changed.
 
-The schema is in `api/src/database/schema.ts`; a deployment created before these tables starts
-its database over, as every schema change does (`docs/deployment.md`).
+The schema is in `api/src/database/schema.ts`.
 
 ## The distribution point
 
