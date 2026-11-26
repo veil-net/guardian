@@ -51,7 +51,10 @@ into its `main`), then guardian.
 - one into `main` locked to an anchor commit anchor's `main` does not hold fails. It asks
   GitHub with the organisation's anchor read App, as `ci.yml`'s `anchor` job does;
 - one into `dev` whose merge does not hold `main`'s tip fails: a back-merge did not land;
-- one into any other base fails.
+- one into any other base fails;
+- one whose base was just moved fails until it is pushed again, or closed and reopened: `ci.yml`
+  does not run on an edit, so its checks are still those of a run against the old base's conflux
+  channel. A later edit that runs `branch-flow` again (a title, say) lifts that, so push first.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
 request's base fires, and an edit should cost a checkout rather than the suite. It runs on
@@ -59,7 +62,8 @@ request's base fires, and an edit should cost a checkout rather than the suite. 
 branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
 pull request is checked out or run, and its head is read as data, its commit for git to compare
 and the anchor lock in it. `main` is still the default branch, so a pull request opened from the
-web lands against `main` and is failed there until it is retargeted.
+web lands against `main` and is failed there until it is retargeted, and then until it is pushed
+again.
 
 **Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
 checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,

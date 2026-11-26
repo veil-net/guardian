@@ -22,6 +22,9 @@
 #   - main is what is deployed, so it holds only an anchor that anchor has released: a pull request
 #     into main whose head's api/proto/anchor.lock.json names a commit not yet on anchor's main
 #     fails. That check asks GitHub, with ANCHOR_TOKEN (read access to anchor's contents).
+#   - A pull request whose base was just moved (BASE_FROM, the base it had) fails until it is
+#     pushed again: ci.yml does not run on an edit, and its last run was against the old base's
+#     conflux channel, which a required check would otherwise keep passing.
 #
 # Each refusal names what to do instead. Fails, rather than skips, on every other base: a skipped
 # required check counts as passing.
@@ -86,7 +89,7 @@ case "$BASE" in
       *)
         die "GitHub's compare of anchor $lock with anchor's main answered status \"$status\"" ;;
     esac
-    echo "branch-flow: dev into main, locked to anchor $lock, which anchor has released"
+    verdict="dev into main, locked to anchor $lock, which anchor has released"
     ;;
   dev)
     head_commit
@@ -94,9 +97,13 @@ case "$BASE" in
     git merge-base --is-ancestor origin/main HEAD ||
       git merge-base --is-ancestor origin/main "$HEAD_SHA" ||
       die "dev is behind main: main holds a commit dev does not, so the last merge into main was not merged back into dev. Merge main into dev, by pull request, before this one."
-    echo "branch-flow: $HEAD_REF into dev, which holds main"
+    verdict="$HEAD_REF into dev, which holds main"
     ;;
   *)
     die "a pull request goes into dev, and this one goes into $BASE. Retarget it to dev."
     ;;
 esac
+
+[ -z "${BASE_FROM:-}" ] ||
+  die "this pull request's base moved from $BASE_FROM to $BASE, and ci.yml, which an edit does not run, last ran against $BASE_FROM. Push to it again, or close and reopen it, so that ci.yml runs against $BASE."
+echo "branch-flow: $verdict"
