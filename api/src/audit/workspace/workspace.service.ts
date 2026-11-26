@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  type HttpException,
   Inject,
   Injectable,
   Logger,
@@ -122,9 +121,9 @@ const CLOSED = 'This audit is closed.';
  *
  * Members raise requests and accept or reject the answers; managers and
  * above answer, pointing at evidence; both comment. A closed audit is read,
- * not written: every write asks for the audit open as it writes, so a close
- * that lands after the write's own check still refuses it. Membership and
- * comments only grow.
+ * not written: every write holds the audit open until it commits
+ * (`whileOpen`), so a close that lands after the write's own check refuses
+ * it, or waits for it. Membership and comments only grow.
  */
 @Injectable()
 export class WorkspaceService {
@@ -216,7 +215,7 @@ export class WorkspaceService {
         `${account.username} also holds ${account.role}. An external auditor cannot hold a guardian role.`,
       );
     }
-    const inserted = await this.intoOpen(audit.id, (tx) =>
+    const inserted = await this.whileOpen(audit.id, (tx) =>
       tx
         .insert(auditMembers)
         .values({
@@ -245,27 +244,25 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<AuditDetail> {
     await this.writable(id, user);
-    const removed = await this.db
-      .update(auditMembers)
-      .set({
-        removedAt: new Date(),
-        removedBySubject: user.subject,
-        removedByUsername: user.username ?? null,
-      })
-      .where(
-        and(
-          eq(auditMembers.auditId, id),
-          eq(auditMembers.subject, subject),
-          isNull(auditMembers.removedAt),
-          this.openNow(id),
-        ),
-      )
-      .returning({ id: auditMembers.id });
+    const removed = await this.whileOpen(id, (tx) =>
+      tx
+        .update(auditMembers)
+        .set({
+          removedAt: new Date(),
+          removedBySubject: user.subject,
+          removedByUsername: user.username ?? null,
+        })
+        .where(
+          and(
+            eq(auditMembers.auditId, id),
+            eq(auditMembers.subject, subject),
+            isNull(auditMembers.removedAt),
+          ),
+        )
+        .returning({ id: auditMembers.id }),
+    );
     if (!removed.length)
-      throw await this.refusal(
-        id,
-        new NotFoundException('This account is not a member of the audit.'),
-      );
+      throw new NotFoundException('This account is not a member of the audit.');
     return this.detail(id, user);
   }
 
@@ -293,7 +290,7 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<RequestView> {
     await this.writable(id, user, { memberOnly: true });
-    const [row] = await this.intoOpen(id, (tx) =>
+    const [row] = await this.whileOpen(id, (tx) =>
       tx
         .insert(auditRequests)
         .values({
@@ -316,7 +313,7 @@ export class WorkspaceService {
   ): Promise<RequestView> {
     await this.writable(id, user);
     await this.request(id, requestId);
-    await this.intoOpen(id, (tx) =>
+    await this.whileOpen(id, (tx) =>
       tx.insert(auditRequestComments).values({
         requestId,
         authorSubject: user.subject,
@@ -345,11 +342,10 @@ export class WorkspaceService {
       throw new ConflictException(
         'This request has been accepted and can no longer be answered.',
       );
-    // The request as it was read, and nothing since: a second answer, a
-    // decision or a close landing between the read and this write refuses
-    // this one. What it replaces is kept in the request's comments, which
-    // only grow.
-    const replaced = await this.db.transaction(async (tx) => {
+    // The request as it was read, and nothing since: a second answer or a
+    // decision landing between the read and this write refuses this one.
+    // What it replaces is kept in the request's comments, which only grow.
+    const replaced = await this.whileOpen(id, async (tx) => {
       const [row] = await tx
         .update(auditRequests)
         .set({
@@ -370,7 +366,6 @@ export class WorkspaceService {
             request.answeredAt
               ? eq(auditRequests.answeredAt, request.answeredAt)
               : isNull(auditRequests.answeredAt),
-            this.openNow(id),
           ),
         )
         .returning({ id: auditRequests.id });
@@ -386,11 +381,8 @@ export class WorkspaceService {
       return true;
     });
     if (!replaced)
-      throw await this.refusal(
-        id,
-        new ConflictException(
-          'This request has changed since it was loaded. Reload it and try again.',
-        ),
+      throw new ConflictException(
+        'This request has changed since it was loaded. Reload it and try again.',
       );
     return this.oneRequest(id, requestId);
   }
@@ -411,31 +403,28 @@ export class WorkspaceService {
       throw new ConflictException(
         'You answered this request. Another auditor on the audit must accept or reject it.',
       );
-    // The answer that was read, not one that replaced it since, and the audit
-    // still open.
-    const [row] = await this.db
-      .update(auditRequests)
-      .set({
-        status: decision,
-        decidedAt: new Date(),
-        decidedBySubject: user.subject,
-        decidedByUsername: user.username ?? null,
-      })
-      .where(
-        and(
-          eq(auditRequests.id, requestId),
-          eq(auditRequests.status, 'answered'),
-          eq(auditRequests.answeredAt, request.answeredAt!),
-          this.openNow(id),
-        ),
-      )
-      .returning({ id: auditRequests.id });
+    // The answer that was read, not one that replaced it since.
+    const [row] = await this.whileOpen(id, (tx) =>
+      tx
+        .update(auditRequests)
+        .set({
+          status: decision,
+          decidedAt: new Date(),
+          decidedBySubject: user.subject,
+          decidedByUsername: user.username ?? null,
+        })
+        .where(
+          and(
+            eq(auditRequests.id, requestId),
+            eq(auditRequests.status, 'answered'),
+            eq(auditRequests.answeredAt, request.answeredAt!),
+          ),
+        )
+        .returning({ id: auditRequests.id }),
+    );
     if (!row)
-      throw await this.refusal(
-        id,
-        new ConflictException(
-          'This answer has changed since it was loaded. Reload it and try again.',
-        ),
+      throw new ConflictException(
+        'This answer has changed since it was loaded. Reload it and try again.',
       );
     return this.oneRequest(id, requestId);
   }
@@ -559,27 +548,16 @@ export class WorkspaceService {
   }
 
   /**
-   * In an update's own statement, as an access review's decision has it: the
-   * audit is still open. `writable` read it open; a close landing between that
-   * read and the write leaves the row as the audit closed.
+   * A write to an open audit, in a transaction that holds the audit open
+   * (`FOR SHARE`) until it commits: a close that came first refuses it, and
+   * one that lands while it is under way waits for it, since closing takes
+   * the audit's row for update. `writable` read it open; a close landing
+   * since is seen here. Every statement `write` makes is in it, so nothing of
+   * a write lands after the audit closed.
    */
-  private openNow(id: string): SQL {
-    return exists(
-      this.db
-        .select({ id: audits.id })
-        .from(audits)
-        .where(and(eq(audits.id, id), eq(audits.status, 'open'))),
-    );
-  }
-
-  /**
-   * An insert into an open audit. An insert has no WHERE to carry `openNow`,
-   * so its transaction holds the audit open instead (`FOR SHARE`): a close
-   * that came first refuses it, and one that comes after waits for it.
-   */
-  private intoOpen<T>(
+  private whileOpen<T>(
     id: string,
-    insert: (tx: Transaction) => Promise<T>,
+    write: (tx: Transaction) => Promise<T>,
   ): Promise<T> {
     return this.db.transaction(async (tx) => {
       const [open] = await tx
@@ -588,23 +566,8 @@ export class WorkspaceService {
         .where(and(eq(audits.id, id), eq(audits.status, 'open')))
         .for('share');
       if (!open) throw new ConflictException(CLOSED);
-      return insert(tx);
+      return write(tx);
     });
-  }
-
-  /**
-   * Why an update guarded by `openNow` wrote nothing: the audit closed under
-   * it, or else what the update's own conditions refuse.
-   */
-  private async refusal(
-    id: string,
-    otherwise: HttpException,
-  ): Promise<HttpException> {
-    const [audit] = await this.db
-      .select({ status: audits.status })
-      .from(audits)
-      .where(eq(audits.id, id));
-    return audit?.status === 'open' ? otherwise : new ConflictException(CLOSED);
   }
 
   private async isMember(

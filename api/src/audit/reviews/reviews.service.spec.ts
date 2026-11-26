@@ -1,5 +1,8 @@
+import type { AccountsService } from '../../accounts/accounts.service';
 import { GuardianRole } from '../../auth/roles';
-import { closing, refusalToDecide } from './reviews.service';
+import type { Database } from '../../database/database.module';
+import { accessReviews } from '../../database/schema';
+import { closing, ReviewsService, refusalToDecide } from './reviews.service';
 
 const starter = { subject: 'admin-a', username: 'r.okafor' };
 const other = { subject: 'admin-b', username: 'm.hale' };
@@ -102,5 +105,74 @@ describe('access review separation of duties', () => {
         [row('user-1', GuardianRole.User)],
       ).refused,
     ).toBe('1 account is still undecided.');
+  });
+});
+
+/**
+ * A decision against tables where the review stays open, recording whether
+ * the transaction that wrote it had taken the review for share first: a close
+ * takes the review's row for update, so a decision made holding it commits
+ * before any close that lands while it is under way, and a closed review's
+ * rows do not change.
+ */
+describe('an access review decision', () => {
+  const REVIEW = '5f1c0a2e-0000-4000-8000-00000000e001';
+  const item = {
+    id: 'item-1',
+    reviewId: REVIEW,
+    accountSubject: 'user-1',
+    username: 'p.ng',
+    role: GuardianRole.User,
+    decision: null,
+  };
+
+  it('holds the review open until it commits, so a close landing meanwhile waits for it', async () => {
+    const written: { held: boolean }[] = [];
+    const handle = (inTransaction: boolean) => {
+      let held = false;
+      const query = (table: unknown) => {
+        const rows =
+          table === accessReviews
+            ? [{ id: REVIEW, status: 'open', startedBySubject: 'admin-a' }]
+            : [item];
+        const q = {
+          where: () => q,
+          for: (strength: string) => {
+            if (
+              inTransaction &&
+              table === accessReviews &&
+              strength === 'share'
+            )
+              held = true;
+            return q;
+          },
+          then: (resolve: (r: unknown[]) => unknown) => resolve(rows),
+        };
+        return q;
+      };
+      return {
+        select: () => ({ from: query }),
+        update: () => ({
+          set: (values: object) => ({
+            where: () => ({
+              returning: () => {
+                written.push({ held });
+                return Promise.resolve([{ ...item, ...values }]);
+              },
+            }),
+          }),
+        }),
+        transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(handle(true)),
+      };
+    };
+    const reviews = new ReviewsService(
+      handle(false) as unknown as Database,
+      {} as AccountsService,
+    );
+
+    await expect(
+      reviews.decide(REVIEW, 'user-1', { decision: 'keep' }, other),
+    ).resolves.toMatchObject({ accountId: 'user-1', decision: 'keep' });
+    expect(written).toEqual([{ held: true }]);
   });
 });

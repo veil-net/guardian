@@ -130,6 +130,66 @@ function closingDb() {
   return { db: db as unknown as Database, written };
 }
 
+/**
+ * The workspace's tables with the audit open throughout, recording each write
+ * and whether the transaction it was made in had taken the audit for share
+ * first: a close takes the audit's row for update, so a write made holding it
+ * commits before any close that lands while it is under way, and one made
+ * without it can commit after.
+ */
+function holdingDb() {
+  const written: { held: boolean }[] = [];
+  const handle = (inTransaction: boolean) => {
+    let held = false;
+    const rowsOf = (table: unknown, fields: object): unknown[] => {
+      if (table === audits) return [audit];
+      if (table === auditRequests) return [answered];
+      return Object.keys(fields).join() === 'id' ? [{ id: 'member-1' }] : [];
+    };
+    const write = (rows: unknown[]) => () => {
+      written.push({ held });
+      return rows;
+    };
+    const statement = (run: () => unknown[]) => ({
+      onConflictDoNothing: () => ({
+        returning: () => ({ then: settles(run) }),
+      }),
+      returning: () => ({ then: settles(run) }),
+      then: settles(run),
+    });
+    const db = {
+      select: (fields: object = {}) => ({
+        from: (table: unknown) => {
+          const query = {
+            where: () => query,
+            orderBy: () => query,
+            limit: () => query,
+            for: (strength: string) => {
+              if (inTransaction && table === audits && strength === 'share')
+                held = true;
+              return query;
+            },
+            then: settles(() => rowsOf(table, fields)),
+          };
+          return query;
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => statement(write([{ id: 'written' }])),
+        }),
+      }),
+      insert: () => ({
+        values: (value: object) =>
+          statement(write([{ ...answered, ...value }])),
+      }),
+      transaction: <T>(fn: (tx: unknown) => Promise<T>) => fn(handle(true)),
+    };
+    return db;
+  };
+  return { db: handle(false) as unknown as Database, written };
+}
+
 describe('WorkspaceService writes', () => {
   const manager = {
     subject: 'manager-b',
@@ -187,6 +247,24 @@ describe('WorkspaceService writes', () => {
         new ConflictException('This audit is closed.'),
       );
       expect(written).toEqual([]);
+    },
+  );
+
+  // Closing is the write that takes the audit's row, not one that holds it.
+  it.each(writes.filter(([what]) => what !== 'closing it again'))(
+    'holds the audit open until %s commits, so a close landing while it is under way waits for it',
+    async (_what, write) => {
+      const { db, written } = holdingDb();
+      const service = new WorkspaceService(
+        db,
+        accounts,
+        {} as EvidenceService,
+        {} as PackService,
+      );
+
+      await write(service);
+      expect(written).not.toEqual([]);
+      expect(written).toEqual(written.map(() => ({ held: true })));
     },
   );
 });

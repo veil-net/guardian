@@ -11,7 +11,6 @@ import {
   count,
   desc,
   eq,
-  exists,
   inArray,
   isNull,
   type SQL,
@@ -206,32 +205,30 @@ export class ReviewsService {
     }
     const refused = refusalToDecide(item, actor, review.startedBySubject);
     if (refused) throw new ConflictException(refused);
-    // Only while the review is still open, in the same statement: a close that
-    // lands between the read above and this write leaves the row as it closed.
-    const [updated] = await this.db
-      .update(accessReviewItems)
-      .set({
-        decision: body.decision,
-        note: body.note?.trim() || null,
-        decidedBySubject: actor.subject,
-        decidedByUsername: actor.username,
-        decidedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(accessReviewItems.id, item.id),
-          exists(
-            this.db
-              .select({ id: accessReviews.id })
-              .from(accessReviews)
-              .where(
-                and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')),
-              ),
-          ),
-        ),
-      )
-      .returning();
-    if (!updated) throw new ConflictException('This access review is closed.');
+    // With the review held open until the decision commits (`FOR SHARE`): a
+    // close that lands since the read above refuses it, and one that lands
+    // while it is written waits for it, since closing takes the review's row
+    // for update. A closed review's rows do not change.
+    const updated = await this.db.transaction(async (tx) => {
+      const [open] = await tx
+        .select({ id: accessReviews.id })
+        .from(accessReviews)
+        .where(and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')))
+        .for('share');
+      if (!open) throw new ConflictException('This access review is closed.');
+      const [row] = await tx
+        .update(accessReviewItems)
+        .set({
+          decision: body.decision,
+          note: body.note?.trim() || null,
+          decidedBySubject: actor.subject,
+          decidedByUsername: actor.username,
+          decidedAt: new Date(),
+        })
+        .where(eq(accessReviewItems.id, item.id))
+        .returning();
+      return row;
+    });
     return toItemView(updated);
   }
 

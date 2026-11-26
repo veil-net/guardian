@@ -160,7 +160,8 @@ Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up
   `noIndependentReviewer` set: with one admin, the starter's own row; with two,
   the other admin's, which only the starter is left to decide. The gap is in
   the evidence, named, rather than the review never ending. A closed review's
-  rows do not change.
+  rows do not change: a decision holds the review open until it commits, so a
+  close that lands while one is written waits for it.
 - **A decision changes nothing.** Removing someone, or changing their role, is
   done in People and recorded there; the review records the decision.
 
@@ -231,7 +232,7 @@ period. Outside auditors join it by an admin admitting their account
 - **Kept.** Membership only grows -- a removal keeps the row, with who removed
   it and when -- and so do requests and comments: an answer that replaces
   another keeps the one before, and how it was decided, as a comment. A closed
-  audit is read, not written: every write asks for it open as it writes, so a
-  close that lands while a write is under way refuses that write (409), and an
-  audit closes once.
+  audit is read, not written: every write holds it open until the write
+  commits, so a close that came first refuses the write (409), one that lands
+  while it is under way waits for it, and an audit closes once.
 
