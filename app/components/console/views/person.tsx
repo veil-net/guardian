@@ -52,6 +52,7 @@ import {
   FactList,
   linkText,
   Loading,
+  LoadOlder,
   Page,
   PageHeader,
   PanelHeader,
@@ -71,6 +72,7 @@ import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import type { ApiAccount, ApiCertificate, ApiSignIn } from "@/lib/guardian/api-types"
 import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
 import { timeLeftTone, type Tone } from "@/lib/guardian/tone"
+import { mergedRecord } from "@/lib/query"
 import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
 
 /** Rows a person's table shows before it pages, with a search and a refresh above it. */
@@ -161,7 +163,7 @@ function useTheirSignIns(a: ApiAccount) {
   const signIns = useSignIns({ user: a.id }, g.can.audit)
   const theirs = signIns.data ?? []
   const refused = theirs.filter((s) => s.type.endsWith("_ERROR") || !!s.error)
-  return { theirs, refused, more: signIns.hasNextPage, pending: signIns.isPending }
+  return { theirs, refused, more: signIns.hasNextPage, pending: signIns.isPending, read: signIns }
 }
 
 /** Where a refused sign-in came from and when: "29 Oct 07:42 UTC from 10.4.0.31". */
@@ -741,18 +743,21 @@ const ACTIVITY_SHOWN = 12
 
 /**
  * Their recent sign-ins as Keycloak keeps them, what they did and what was
- * done to their account: the latest page of their own sign-ins, and of the
- * accounts', the certificates' and Keycloak's changes, and each node's own
- * commissioning and revocation.
+ * done to their account: their own sign-ins, the accounts', the certificates'
+ * and Keycloak's changes, each read a page at a time and merged as far as
+ * every one is read, and each node's own commissioning and revocation. Until
+ * each log is read to its end, none of it says there is nothing, or nothing
+ * more: Load older reads on.
  */
 function Activity({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const ctx = useActivityContext()
   const accountEvents = useAccountEvents(g.can.audit)
   const pkiEvents = usePkiEvents(g.can.audit)
-  const { theirs } = useTheirSignIns(a)
+  const { theirs, read: signIns } = useTheirSignIns(a)
   const changes = useKeycloakChanges({}, g.can.audit)
   const nodes = g.nodes.map(g.nodeView)
+  const record = mergedRecord([accountEvents, pkiEvents, signIns, changes])
 
   const entries = [
     ...(accountEvents.data ?? []).filter((e) => e.actor === a.username || e.target === a.username).map((e) => accountEntry(e, ctx)),
@@ -762,8 +767,9 @@ function Activity({ a }: { a: ApiAccount }) {
       .filter((c) => c.actorId === a.id || c.resourcePath === `users/${a.id}` || !!c.resourcePath?.startsWith(`users/${a.id}/`))
       .flatMap((c) => keycloakEntry(c, a) ?? []),
     ...machineEntries(nodes, a, ctx),
-  ].sort(newestFirst)
-  const pending = accountEvents.isPending || pkiEvents.isPending
+  ]
+    .filter((e) => e.at >= record.cutoff)
+    .sort(newestFirst)
   const shown = entries.slice(0, ACTIVITY_SHOWN)
 
   return (
@@ -777,16 +783,22 @@ function Activity({ a }: { a: ApiAccount }) {
           </Link>
         }
       />
-      {pending ? (
+      {record.pending ? (
         <Loading label="Loading activity…" shape="rows" lines={4} />
-      ) : entries.length === 0 ? (
+      ) : entries.length === 0 && !record.more ? (
         <NoMatch className="py-6">No activity recorded.</NoMatch>
       ) : (
         <>
-          <ActivityTable entries={shown} ctx={ctx} label="Latest activity" self={a.username} />
-          <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
-            {entries.length > ACTIVITY_SHOWN ? `The newest ${ACTIVITY_SHOWN} entries. Activity has the full record.` : "Every entry recorded for this account."}
-          </p>
+          {entries.length > 0 && <ActivityTable entries={shown} ctx={ctx} label="Latest activity" self={a.username} />}
+          {entries.length > ACTIVITY_SHOWN ? (
+            <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
+              The newest {ACTIVITY_SHOWN} entries. Activity has the full record.
+            </p>
+          ) : record.more ? (
+            <LoadOlder framed reading={record.reading} onLoad={record.readOlder} />
+          ) : (
+            <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">Every entry recorded for this account.</p>
+          )}
         </>
       )}
     </Card>

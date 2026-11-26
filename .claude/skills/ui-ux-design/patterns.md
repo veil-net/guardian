@@ -398,10 +398,12 @@ line names (a person, a certificate) is the link or button in it. A table inside
   the realm scope in the browser. Each log's CSV is a link, the whole record, beside its
   record's box (control's the scope's: one realm's file, or every realm's),
   and in the toolbar below `lg`.
-- A person's page reads their recent sign-ins and Keycloak's changes from the
-  newest page of each (the API filters neither by person), their account and
-  certificate entries, and their nodes' commissioning and revocation, and
-  shows the newest twelve; Activity has the rest.
+- A person's page reads their own sign-ins (`?user=`), Keycloak's changes,
+  and the account and certificate records a page at a time, merged as far as
+  each is read (`mergedRecord`), with their nodes' commissioning and
+  revocation, and shows the newest twelve; Activity has the rest. While a log
+  has more, it says neither "No activity recorded" nor that every entry is
+  there: Load older reads on.
 - Certificates is a fitted table under one line (how many, from how many
   authorities, what expired and what ends within 30 days), Export CSV and
   Issue certificate in the header: the key and its class, the time left in the
