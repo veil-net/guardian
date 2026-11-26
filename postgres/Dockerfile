@@ -45,14 +45,18 @@ RUN mkdir -p /var/log/postgresql \
 
 USER postgres
 
-# Over TCP, not the socket: on a first boot the image's init runs a temporary
-# server that listens on the socket alone, and a probe that took that for ready
-# would let Keycloak and the API start against a port still refusing them.
-# pg_isready counts any answer as up, pg_hba's refusal included.
+# Two halves. pg_isready on the socket, where pg_hba lets the postgres user in
+# by peer, so the server is accepting connections; and a TCP connect to 5432
+# that sends nothing, so it is the real server: on a first boot the image's
+# init runs a temporary one that listens on the socket alone, and a probe that
+# took that for ready would let Keycloak and the API start against a port
+# still refusing them. pg_isready over TCP would ask pg_hba, which refuses it
+# twice (with TLS and without) into the audit log at every probe; a connection
+# that sends no startup packet the server drops without a word.
 # Probed every second until it first passes (--start-interval, Docker 25 and
 # later; older engines ignore it), then at the interval: whatever waits on this
 # being healthy starts as soon as it is, not up to an interval later.
 HEALTHCHECK --interval=10s --start-interval=1s --timeout=5s --start-period=30s --retries=5 \
-  CMD pg_isready -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" -d postgres || exit 1
+  CMD pg_isready -q -U "${POSTGRES_USER:-postgres}" -d postgres && bash -c ': </dev/tcp/127.0.0.1/5432' || exit 1
 
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
