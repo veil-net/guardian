@@ -7,13 +7,12 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
-  Req,
   StreamableFile,
 } from '@nestjs/common';
-import type { Request } from 'express';
 
 import { CurrentUser, Roles } from '../../auth/decorators';
 import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
+import { CurrentActor, type Actor } from '../../common/actor';
 import {
   attachment,
   rangeFilename,
@@ -28,7 +27,7 @@ import {
 } from './evidence.dto';
 import { EvidenceService } from './evidence.service';
 import { asDownload } from './download';
-import { PackService, type EvidenceActor, type PackView } from './pack.service';
+import { PackService, type PackView } from './pack.service';
 import { SigningService, type SigningKeyView } from './signing.service';
 
 const ALGORITHMS: Record<string, PackSignature['algorithm']> = {
@@ -63,11 +62,10 @@ export class EvidenceController {
   async item(
     @Param('item') item: string,
     @Query() query: EvidenceQueryDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<StreamableFile> {
     const q = toEvidenceQuery(query);
-    const output = await this.packs.download(item, q, actorOf(user, request));
+    const output = await this.packs.download(item, q, actor);
     return asDownload(output, (ext) => rangeFilename(item, q.from, q.to, ext));
   }
 
@@ -79,14 +77,13 @@ export class EvidenceController {
   @Roles(GuardianRole.Auditor)
   async build(
     @Query() query: PackQueryDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<StreamableFile> {
     const q = toEvidenceQuery(query);
     const { stream } = await this.packs.build(
       q,
       query.frameworks ?? FRAMEWORKS,
-      actorOf(user, request),
+      actor,
     );
     return streamedAttachment(
       stream,
@@ -159,12 +156,4 @@ export class EvidenceController {
   rotate(@CurrentUser() user: GuardianPrincipal): Promise<SigningKeyView[]> {
     return this.signing.rotate(user);
   }
-}
-
-function actorOf(user: GuardianPrincipal, request: Request): EvidenceActor {
-  return {
-    subject: user.subject,
-    username: user.username ?? null,
-    sourceAddr: request.ip ?? null,
-  };
 }

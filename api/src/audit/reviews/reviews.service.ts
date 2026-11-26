@@ -20,6 +20,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import { AccountsService } from '../../accounts/accounts.service';
 import { GuardianRole } from '../../auth/roles';
+import type { Actor } from '../../common/actor';
 import { csvLine } from '../../common/files';
 import { period } from '../../common/paging';
 import { DRIZZLE, type Database } from '../../database/database.module';
@@ -33,12 +34,6 @@ import {
   type AccessReviewRow,
   type ReviewDecision,
 } from '../../database/schema';
-
-/** Who acts, as the request carried them. */
-export interface ReviewActor {
-  subject: string;
-  username: string | null;
-}
 
 export interface ReviewView {
   id: string;
@@ -104,7 +99,7 @@ export class ReviewsService {
 
   async start(
     body: { title?: string; from?: Date; to?: Date },
-    actor: ReviewActor,
+    actor: Pick<Actor, 'subject' | 'username'>,
   ): Promise<ReviewDetail> {
     const { accounts } = await this.accounts.list(actor.subject);
     const ids = accounts.map((a) => a.id);
@@ -189,7 +184,7 @@ export class ReviewsService {
     id: string,
     accountId: string,
     body: { decision: ReviewDecision; note?: string },
-    actor: ReviewActor,
+    actor: Pick<Actor, 'subject' | 'username'>,
   ): Promise<ReviewItemView> {
     const review = await this.review(id);
     if (review.status !== 'open') {
@@ -243,7 +238,7 @@ export class ReviewsService {
   async close(
     id: string,
     body: { note?: string },
-    actor: ReviewActor,
+    actor: Pick<Actor, 'subject' | 'username'>,
   ): Promise<ReviewDetail> {
     const review = await this.review(id);
     if (review.status !== 'open') {
@@ -408,7 +403,7 @@ export class ReviewsService {
  */
 export function refusalToDecide(
   item: { accountSubject: string; username: string; role: string | null },
-  actor: ReviewActor,
+  actor: Pick<Actor, 'subject' | 'username'>,
   startedBy: string,
 ): string | null {
   if (item.accountSubject === actor.subject) {
@@ -429,7 +424,7 @@ export function refusalToDecide(
  * open, and the review closes saying it had no independent reviewer.
  */
 export function closing(
-  actor: ReviewActor,
+  actor: Pick<Actor, 'subject' | 'username'>,
   startedBy: string,
   admins: string[],
   undecided: { accountSubject: string; role: string | null }[],

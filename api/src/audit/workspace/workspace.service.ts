@@ -15,6 +15,7 @@ import {
   GuardianRole,
   type GuardianPrincipal,
 } from '../../auth/roles';
+import type { Actor } from '../../common/actor';
 import { checkPeriod } from '../../common/paging';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
@@ -30,7 +31,7 @@ import {
   EvidenceService,
   type EvidenceOutput,
 } from '../evidence/evidence.service';
-import { PackService, type EvidenceActor } from '../evidence/pack.service';
+import { PackService } from '../evidence/pack.service';
 
 export interface AuditView {
   id: string;
@@ -430,7 +431,7 @@ export class WorkspaceService {
     id: string,
     item: string,
     user: GuardianPrincipal,
-    sourceAddr: string | null,
+    actor: Actor,
   ): Promise<{ audit: AuditRow; output: EvidenceOutput }> {
     const audit = await this.access(id, user);
     if (!itemsOf(audit).has(item))
@@ -438,23 +439,20 @@ export class WorkspaceService {
         `This audit's frameworks do not include the evidence item ${item}.`,
       );
     const q = { from: audit.periodFrom, to: audit.periodTo, realmIds: [] };
-    return {
-      audit,
-      output: await this.packs.download(item, q, actorOf(user, sourceAddr)),
-    };
+    return { audit, output: await this.packs.download(item, q, actor) };
   }
 
   /** A pack for the audit's frameworks and period. */
   async pack(
     id: string,
     user: GuardianPrincipal,
-    sourceAddr: string | null,
+    actor: Actor,
   ): Promise<{ audit: AuditRow; stream: Readable }> {
     const audit = await this.access(id, user);
     const { stream } = await this.packs.build(
       { from: audit.periodFrom, to: audit.periodTo, realmIds: [] },
       audit.frameworks as Framework['id'][],
-      actorOf(user, sourceAddr),
+      actor,
     );
     return { audit, stream };
   }
@@ -656,13 +654,6 @@ function superseded(r: AuditRequestRow): string {
       ? ` It was ${r.status} by ${r.decidedByUsername ?? r.decidedBySubject} on ${r.decidedAt.toISOString()}.`
       : '';
   return `Answer replaced. Previous answer by ${by} on ${r.answeredAt?.toISOString() ?? 'an unknown date'}, citing ${cited}: ${r.answer}${decided}`;
-}
-
-function actorOf(
-  user: GuardianPrincipal,
-  sourceAddr: string | null,
-): EvidenceActor {
-  return { subject: user.subject, username: user.username ?? null, sourceAddr };
 }
 
 function toView(r: AuditRow): AuditView {

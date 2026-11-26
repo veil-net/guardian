@@ -11,6 +11,7 @@ import { PassThrough, Readable, Transform } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { ZipFile } from 'yazl';
 
+import type { Actor } from '../../common/actor';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
   evidenceDownloads,
@@ -27,13 +28,6 @@ import {
   type EvidenceQuery,
 } from './evidence.service';
 import { SigningService } from './signing.service';
-
-/** Who asked, as the request carried them. */
-export interface EvidenceActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
 
 /** One file in a manifest. */
 export interface ManifestFile {
@@ -142,7 +136,7 @@ export class PackService implements OnApplicationBootstrap {
   async build(
     q: EvidenceQuery,
     frameworks: Framework['id'][],
-    actor: EvidenceActor,
+    actor: Actor,
   ): Promise<{ id: string; stream: Readable }> {
     const [pack] = await this.db
       .insert(evidencePacks)
@@ -377,7 +371,7 @@ export class PackService implements OnApplicationBootstrap {
   async download(
     item: string,
     q: EvidenceQuery,
-    actor: EvidenceActor,
+    actor: Actor,
   ): Promise<EvidenceOutput> {
     let output: EvidenceOutput;
     try {

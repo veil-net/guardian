@@ -10,14 +10,14 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles } from '../../auth/decorators';
-import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
+import { Roles } from '../../auth/decorators';
+import { GuardianRole } from '../../auth/roles';
+import { CurrentActor, type Actor } from '../../common/actor';
 import { attachment, slug } from '../../common/files';
 import { toPeriod } from '../../common/paging';
 import { CloseReviewDto, DecideDto, StartReviewDto } from './reviews.dto';
 import {
   ReviewsService,
-  type ReviewActor,
   type ReviewDetail,
   type ReviewItemView,
   type ReviewView,
@@ -36,11 +36,11 @@ export class ReviewsController {
   @Roles(GuardianRole.Admin)
   start(
     @Body() body: StartReviewDto,
-    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<ReviewDetail> {
     return this.reviews.start(
       { title: body.title, ...toPeriod(body.from, body.to) },
-      actorOf(user),
+      actor,
     );
   }
 
@@ -75,9 +75,9 @@ export class ReviewsController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('accountId', new ParseUUIDPipe()) accountId: string,
     @Body() body: DecideDto,
-    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<ReviewItemView> {
-    return this.reviews.decide(id, accountId, body, actorOf(user));
+    return this.reviews.decide(id, accountId, body, actor);
   }
 
   @Post(':id/close')
@@ -86,12 +86,8 @@ export class ReviewsController {
   close(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: CloseReviewDto,
-    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<ReviewDetail> {
-    return this.reviews.close(id, body, actorOf(user));
+    return this.reviews.close(id, body, actor);
   }
-}
-
-function actorOf(user: GuardianPrincipal): ReviewActor {
-  return { subject: user.subject, username: user.username ?? null };
 }

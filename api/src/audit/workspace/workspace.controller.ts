@@ -7,7 +7,6 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
-  Req,
   StreamableFile,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
@@ -22,7 +21,6 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import type { Request } from 'express';
 
 import { CurrentUser, Roles } from '../../auth/decorators';
 import {
@@ -30,6 +28,7 @@ import {
   GuardianRole,
   type GuardianPrincipal,
 } from '../../auth/roles';
+import { CurrentActor, type Actor } from '../../common/actor';
 import { rangeFilename, streamedAttachment } from '../../common/files';
 import type { EvidenceItem, Framework } from '../catalogue';
 import { asDownload } from '../evidence/download';
@@ -221,13 +220,13 @@ export class WorkspaceController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('item') item: string,
     @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<StreamableFile> {
     const { audit, output } = await this.workspace.evidenceItem(
       id,
       item,
       user,
-      request.ip ?? null,
+      actor,
     );
     return asDownload(output, (ext) =>
       rangeFilename(item, audit.periodFrom, audit.periodTo, ext),
@@ -255,13 +254,9 @@ export class WorkspaceController {
   async pack(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<StreamableFile> {
-    const { audit, stream } = await this.workspace.pack(
-      id,
-      user,
-      request.ip ?? null,
-    );
+    const { audit, stream } = await this.workspace.pack(id, user, actor);
     return streamedAttachment(
       stream,
       'application/zip',
