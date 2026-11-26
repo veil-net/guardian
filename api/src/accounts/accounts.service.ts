@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -40,6 +41,7 @@ import {
   type UpdateAccountDto,
 } from './accounts.dto';
 import {
+  isServiceAccount,
   KeycloakAdmin,
   type KeycloakRole,
   type KeycloakUser,
@@ -104,18 +106,39 @@ export class AccountsService {
 
   async list(caller: string): Promise<AccountsView> {
     const users = await this.keycloak.listUsers();
+    return {
+      mode: this.mode,
+      accounts: (await this.views(users, caller)).sort((a, b) =>
+        a.username.localeCompare(b.username),
+      ),
+    };
+  }
+
+  /**
+   * One account, as the list shows it, read for it alone: a 404 for one that
+   * does not exist, and for a service account, which the list leaves out.
+   */
+  async one(id: string, caller: string): Promise<AccountView> {
+    const user = await this.keycloak.getUser(id);
+    if (isServiceAccount(user))
+      throw new NotFoundException('Account not found.');
+    const [view] = await this.views([user], caller);
+    return view;
+  }
+
+  /** The list's view of each of these accounts: one pipeline for many or one. */
+  private async views(
+    users: KeycloakUser[],
+    caller: string,
+  ): Promise<AccountView[]> {
     const [inspected, signIns, disables] = await Promise.all([
       inBatches(users, (user) => this.inspect(user)),
       this.signIns(users.map((user) => user.id)),
       this.disables(users),
     ]);
-
-    return {
-      mode: this.mode,
-      accounts: users
-        .map((user, i) => toView(user, inspected[i], caller, signIns, disables))
-        .sort((a, b) => a.username.localeCompare(b.username)),
-    };
+    return users.map((user, i) =>
+      toView(user, inspected[i], caller, signIns, disables),
+    );
   }
 
   /**
@@ -125,10 +148,7 @@ export class AccountsService {
    */
   async ownerFor(id: string): Promise<{ subject: string; username: string }> {
     const user = await this.keycloak.getUser(id);
-    if (
-      user.serviceAccountClientId ||
-      user.username.startsWith('service-account-')
-    ) {
+    if (isServiceAccount(user)) {
       throw new BadRequestException(
         `${user.username} is a service account and cannot own a node. Choose a person's account.`,
       );

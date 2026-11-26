@@ -500,6 +500,35 @@ describe('AccountsService', () => {
       // One call, not one per account.
       expect(keycloak.lockAsked).toEqual([keycloakIds.locked]);
     });
+
+    it('reads one account as the list shows it, and is a 404 for a service account or nobody', async () => {
+      const signIns: SignInRows = {};
+      const { keycloak, service, adminId } = setup('standalone', {
+        read: true,
+        signIns,
+      });
+      const aud = keycloak.add('aud', {
+        realm: [GuardianRole.Auditor],
+        enabled: false,
+      });
+      signIns[aud] = {
+        last_sign_in: '2026-11-01T08:00:00.000Z',
+        last_failure: '2026-11-06T09:10:00.000Z',
+      };
+      keycloak.locked.add(aud);
+      const robot = keycloak.add('service-account-guardian-accounts');
+
+      const { accounts } = await service.list(adminId);
+      expect(await service.one(aud, adminId)).toEqual(
+        accounts.find((a) => a.id === aud),
+      );
+      await expect(service.one(robot, adminId)).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(service.one(randomUUID(), adminId)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
   });
 
   describe('unlocking', () => {

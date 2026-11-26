@@ -142,17 +142,13 @@ describe('WorkspaceService writes', () => {
     roles: [EXTERNAL_AUDITOR],
   };
   const accounts = {
-    list: () =>
+    one: (id: string) =>
       Promise.resolve({
-        accounts: [
-          {
-            id: 'auditor-d',
-            username: 'p.ng',
-            enabled: true,
-            externalAuditor: true,
-            role: null,
-          },
-        ],
+        id,
+        username: 'p.ng',
+        enabled: true,
+        externalAuditor: true,
+        role: null,
       }),
   } as unknown as AccountsService;
 

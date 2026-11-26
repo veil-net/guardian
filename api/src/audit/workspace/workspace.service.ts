@@ -200,9 +200,8 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<AuditDetail> {
     const audit = await this.writable(id, user);
-    const { accounts } = await this.accounts.list(user.subject);
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new NotFoundException('Account not found.');
+    // 404 for an account that is not one, as it was absent from the list.
+    const account = await this.accounts.one(accountId, user.subject);
     if (!account.enabled)
       throw new BadRequestException(`${account.username} is disabled.`);
     if (!account.externalAuditor) {
