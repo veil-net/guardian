@@ -95,9 +95,10 @@ export class RunningFlows {
   /**
    * One batch's notes: `first` as above, keeping what each flow it touches was
    * before, so a batch whose rows were not written is taken back (`undo`) and
-   * counted when the collector sends it again. Noted at once rather than when
-   * the write lands, so a batch in flight beside it -- the collector sends two
-   * at a time -- does not count the same flow again.
+   * counted when the collector sends it again. The undoing restores what was
+   * there before the batch, which is exact only while no other batch's notes
+   * lie between: batches are folded and written one at a time
+   * (`InventoryService`), each one's undo before the next one's notes.
    */
   batch(): Pick<RunningFlows, 'first'> & { undo(): void } {
     const before = new Map<string, number | undefined>();

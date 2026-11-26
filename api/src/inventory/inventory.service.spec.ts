@@ -25,10 +25,21 @@ describe('InventoryService', () => {
   let deleted: number;
   /** A statement the stand-in refuses, as Postgres would a row it cannot take. */
   let refuses: (text: string, values: unknown[]) => boolean;
+  /**
+   * While set, each write waits here until the spec fails it: a write in
+   * flight, as long as the spec needs.
+   */
+  let held: (() => void)[] | null;
 
   const client = {
     query: jest.fn((config: { text: string }, values: unknown[] = []) => {
       statements.push({ text: config.text, values });
+      if (held && config.text.startsWith('insert into "inventory_flows"')) {
+        const waiting = held;
+        return new Promise((_, reject) =>
+          waiting.push(() => reject(new Error('the database is gone'))),
+        );
+      }
       if (refuses(config.text, values)) {
         return Promise.reject(new Error('the database refused it'));
       }
@@ -62,6 +73,7 @@ describe('InventoryService', () => {
     active = [A];
     deleted = 0;
     refuses = () => false;
+    held = null;
     jest.clearAllMocks();
   });
 
@@ -204,6 +216,39 @@ describe('InventoryService', () => {
       const flows = (s: { values: unknown[] }) => s.values[13];
       // The refused statement, then the one sent again, then the flow's end.
       expect(inserts().map(flows)).toEqual([1, 1, 0]);
+    });
+
+    it('counts a flow once when two batches carrying it both fail to write, the first first', async () => {
+      // The collector sends two batches at once. Were the second folded while
+      // the first's write was in flight, the first's undo would put back what
+      // was there before it, then the second's what the first had noted, and
+      // the flow would be left noted as counted when neither was written.
+      const inventory = service();
+      const batch = () =>
+        exportLogs({ id: A }, [observedFlow({ [`${P}end_reason`]: 'active' })]);
+      /** Every write that can be in flight now is. */
+      const settle = () => new Promise((resolve) => setImmediate(resolve));
+      held = [];
+      const both = Promise.allSettled([
+        inventory.ingest(batch()),
+        inventory.ingest(batch()),
+      ]);
+
+      await settle();
+      held.shift()!();
+      await settle();
+      held.shift()!();
+      expect((await both).map((r) => r.status)).toEqual([
+        'rejected',
+        'rejected',
+      ]);
+
+      // Both sent again, once the database is back: counted once.
+      held = null;
+      await inventory.ingest(batch());
+      await inventory.ingest(batch());
+      const flows = (s: { values: unknown[] }) => s.values[13];
+      expect(inserts().slice(-2).map(flows)).toEqual([1, 0]);
     });
 
     it('splits a batch only where Postgres’s parameter limit would', async () => {
