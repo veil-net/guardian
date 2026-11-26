@@ -23,8 +23,10 @@ Five rules, and nothing else talks to the API:
    (`useFollowPack`). Logs shown as one record (Manage's Activity: the
    account and certificate logs, and every realm's control log narrowed to
    the realm scope in the browser; Protect's Renewals: each realm's in the
-   scope) are merged by `mergedRecord` only down to the oldest entry read of
-   a log that has more; Load older is that log's `fetchNextPage`.
+   scope; a person's Activity: the account and certificate logs, their
+   sign-ins and Keycloak's changes) are merged by `mergedRecord` only down to
+   the oldest entry read of a log that has more; Load older is that log's
+   `fetchNextPage`, and a log that could not be read is the record's error.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 

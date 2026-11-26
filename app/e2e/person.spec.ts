@@ -274,6 +274,27 @@ test("their record is read a page at a time, and says it is whole only once it i
   await expect(activity.getByRole("button", { name: "Load older" })).toHaveCount(0)
 })
 
+test("a log that could not be read says so, and the rest is not called the whole record", async ({ page }) => {
+  expectRefusal(page, 503)
+  let refused = true
+  await page.route(
+    (url) => url.pathname === "/api/guardian/audit/keycloak-changes",
+    (route) => (refused ? route.fulfill({ status: 503, json: { message: "Keycloak is unreachable." } }) : route.fallback())
+  )
+  await page.goto(`/manage/people/${BREAK_GLASS}`)
+  const activity = region(page, "Activity")
+  await expect(activity.getByRole("alert")).toContainText("Activity could not be loaded")
+  await expect(activity.getByRole("alert")).toContainText("Keycloak is unreachable.")
+  await expect(activity).not.toContainText("No activity recorded.")
+  await expect(activity).not.toContainText("Every entry recorded for this account.")
+
+  // Retry asks every log again, and the record shows once each is read.
+  refused = false
+  await activity.getByRole("button", { name: "Retry" }).click()
+  await expect(activity.getByRole("alert")).toHaveCount(0)
+  await expect(activity.getByText(/^(Every entry recorded for this account\.|The newest 12 entries\. .*|No activity recorded\.)$/)).toBeVisible()
+})
+
 test("a long list of nodes pages, with its search", async ({ page }) => {
   await page.goto(`/manage/people/${RHEA}`)
   const machines = region(page, "Nodes")

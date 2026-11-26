@@ -73,7 +73,7 @@ import type { ApiAccount, ApiCertificate, ApiSignIn } from "@/lib/guardian/api-t
 import { daysLeft, fdate, ftime, plural } from "@/lib/guardian/format"
 import { timeLeftTone, type Tone } from "@/lib/guardian/tone"
 import { mergedRecord } from "@/lib/query"
-import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
+import { emptyCard, EmptyState, ReadError, retryAll } from "@/components/console/states"
 
 /** Rows a person's table shows before it pages, with a search and a refresh above it. */
 const PAGE = 10
@@ -747,7 +747,8 @@ const ACTIVITY_SHOWN = 12
  * and Keycloak's changes, each read a page at a time and merged as far as
  * every one is read, and each node's own commissioning and revocation. Until
  * each log is read to its end, none of it says there is nothing, or nothing
- * more: Load older reads on.
+ * more: Load older reads on. A log that could not be read says so, and none of
+ * the rest is shown as the whole record.
  */
 function Activity({ a }: { a: ApiAccount }) {
   const g = useConsole()
@@ -757,7 +758,8 @@ function Activity({ a }: { a: ApiAccount }) {
   const { theirs, read: signIns } = useTheirSignIns(a)
   const changes = useKeycloakChanges({}, g.can.audit)
   const nodes = g.nodes.map(g.nodeView)
-  const record = mergedRecord([accountEvents, pkiEvents, signIns, changes])
+  const logs = [accountEvents, pkiEvents, signIns, changes]
+  const record = mergedRecord(logs)
 
   const entries = [
     ...(accountEvents.data ?? []).filter((e) => e.actor === a.username || e.target === a.username).map((e) => accountEntry(e, ctx)),
@@ -785,6 +787,8 @@ function Activity({ a }: { a: ApiAccount }) {
       />
       {record.pending ? (
         <Loading label="Loading activity…" shape="rows" lines={4} />
+      ) : record.error ? (
+        <ReadError title="Activity could not be loaded" error={record.error} retry={retryAll(logs)} />
       ) : entries.length === 0 && !record.more ? (
         <NoMatch className="py-6">No activity recorded.</NoMatch>
       ) : (
