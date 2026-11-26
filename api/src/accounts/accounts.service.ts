@@ -151,9 +151,10 @@ export class AccountsService {
   }
 
   /**
-   * An account a machine can be handed to: one that exists, is enabled, and is
-   * a person rather than a service account. Its username as it is now, for
-   * the record. Read-only: naming an owner changes nothing in Keycloak.
+   * An account a machine can be handed to, or an audit test: one that exists,
+   * is enabled, and is a person rather than a service account. Its username as
+   * it is now, for the record. Read-only: naming an owner changes nothing in
+   * Keycloak.
    */
   async ownerFor(id: string): Promise<{ subject: string; username: string }> {
     const user = await this.keycloak.getUser(id);

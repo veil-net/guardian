@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 
 import type { Database } from '../../database/database.module';
 import {
@@ -190,19 +194,20 @@ describe('AuditTestsService', () => {
 });
 
 describe("an audit test's owner", () => {
-  it('is the account named, read alone, and an enabled one', async () => {
-    const one = jest.fn((id: string) =>
-      id === 'sub-gone'
-        ? Promise.reject(new NotFoundException('Account not found.'))
-        : Promise.resolve({
-            id,
-            username: 'k.lowe',
-            enabled: id !== 'sub-disabled',
-          }),
+  it('is the account named, read alone, and an enabled person', async () => {
+    const refusals: Record<string, Error> = {
+      'sub-gone': new NotFoundException('Account not found.'),
+      'sub-robot': new BadRequestException('robot is a service account.'),
+      'sub-disabled': new ConflictException('k.lowe is disabled.'),
+    };
+    const ownerFor = jest.fn((id: string) =>
+      id in refusals
+        ? Promise.reject(refusals[id])
+        : Promise.resolve({ subject: id, username: 'k.lowe' }),
     );
     const tests = new AuditTestsService(
       store().db,
-      { one } as never,
+      { ownerFor } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -214,15 +219,14 @@ describe("an audit test's owner", () => {
       tests.configure(id, { owner: 'sub-ops' }, 'admin'),
     ).resolves.toMatchObject({ id });
     // Gone, a service account, or disabled: one refusal for each.
-    for (const owner of ['sub-gone', 'sub-disabled']) {
+    for (const owner of Object.keys(refusals)) {
       await expect(tests.configure(id, { owner }, 'admin')).rejects.toThrow(
         new BadRequestException('The owner must be an enabled account.'),
       );
     }
-    expect(one.mock.calls.map(([owner]) => owner)).toEqual([
+    expect(ownerFor.mock.calls.map(([owner]) => owner)).toEqual([
       'sub-ops',
-      'sub-gone',
-      'sub-disabled',
+      ...Object.keys(refusals),
     ]);
   });
 });

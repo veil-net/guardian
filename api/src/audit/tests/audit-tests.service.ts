@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -192,19 +193,21 @@ export class AuditTestsService
     if (body.owner !== undefined) {
       if (body.owner === null) owner = null;
       else {
-        // The one account, read alone: one that is none, or a service
-        // account (which the list leaves out), is refused as a disabled one.
-        const a = await this.accounts
-          .one(body.owner, '')
+        // Who a node may be handed to may own a test: one that is none, a
+        // service account or a disabled one is refused alike.
+        owner = await this.accounts
+          .ownerFor(body.owner)
           .catch((error: unknown) => {
-            if (error instanceof NotFoundException) return null;
+            if (
+              error instanceof NotFoundException ||
+              error instanceof BadRequestException ||
+              error instanceof ConflictException
+            )
+              throw new BadRequestException(
+                'The owner must be an enabled account.',
+              );
             throw error;
           });
-        if (!a || !a.enabled)
-          throw new BadRequestException(
-            'The owner must be an enabled account.',
-          );
-        owner = { subject: a.id, username: a.username };
       }
     }
     const patch = {
