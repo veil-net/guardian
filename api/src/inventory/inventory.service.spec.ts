@@ -214,6 +214,36 @@ describe('InventoryService', () => {
       expect(inserts()).toHaveLength(1);
     });
 
+    it('drops a refused row of a batch past one statement, in the batch transaction alone', async () => {
+      // 2,001 rows are two statements; the first is refused for one row.
+      refuses = (text, values) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        values.includes('s7.example');
+
+      const result = await service().ingest(
+        exportLogs(
+          { id: A },
+          Array.from({ length: 2_001 }, (_, i) =>
+            observedFlow({ 'server.address': `s${i}.example` }),
+          ),
+        ),
+      );
+
+      expect(result).toEqual({ accepted: 2_001, dropped: 1, rows: 2_000 });
+      const texts = statements.map((s) => s.text);
+      expect(texts.filter((t) => t === 'begin')).toHaveLength(1);
+      // A savepoint for the refused statement, then one per row: no third
+      // level around the rows.
+      const first = texts.findIndex((t) =>
+        t.startsWith('insert into "inventory_flows"'),
+      );
+      expect(texts[first - 1]).toMatch(/^savepoint/);
+      expect(texts[first + 1]).toMatch(/^rollback to savepoint/);
+      expect(texts[first + 2]).toMatch(/^savepoint/);
+      expect(texts[first + 3]).toMatch(/^insert into "inventory_flows"/);
+      expect(texts.at(-1)).toBe('commit');
+    });
+
     it('writes none of a batch past one statement when the database goes after the first', async () => {
       // 2,001 rows are two statements; the database goes at the second.
       refuses = (text) =>

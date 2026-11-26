@@ -236,7 +236,9 @@ export class InventoryService
       if (!refusedRow(error)) throw error;
       if (rows.length === 1) return this.dropped(rows[0], error);
     }
-    return db.transaction(async (tx) => {
+    // Row by row, each under a savepoint, in a transaction of their own, or
+    // in the batch's: it already holds them all or none.
+    const each = async (tx: Transaction) => {
       let refused = 0;
       for (const row of rows) {
         try {
@@ -247,7 +249,8 @@ export class InventoryService
         }
       }
       return refused;
-    });
+    };
+    return db === this.db ? this.db.transaction(each) : each(db as Transaction);
   }
 
   /** Says a row was dropped, and why; counts it. */
