@@ -65,6 +65,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   private stable?: NodeJS.Timeout;
   private degradedReason: string | null = null;
 
+  /** Each child asked to stop, and when it has: see `stop`. */
+  private readonly stops = new WeakMap<Anchord, Promise<void>>();
+
   /**
    * Memoised, so that hook ordering cannot decide whether the daemon is up.
    * Nest happens to initialise providers in dependency order today; that is not
@@ -141,13 +144,16 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   /**
    * Restarts the daemon of one generation through the ordinary crash path, so
    * the backoff, the failure count and `degraded` all apply, and the next spawn
-   * runs whatever `binary` names then.
+   * runs whatever `binary` names then. It is stopped as a shutdown stops it
+   * (`stop`): once, and killed if it does not go.
    *
    * Named by generation, so a caller acting on a daemon that has since been
-   * replaced restarts nothing.
+   * replaced restarts nothing. Nothing once the API is stopping: the shutdown
+   * is stopping the daemon itself, and no successor is coming.
    */
   recycle(generation: number): void {
-    if (generation === this.generationValue) this.child?.kill('SIGTERM');
+    if (this.stopping || generation !== this.generationValue) return;
+    if (this.child) void this.stop(this.child);
   }
 
   // --- starting ------------------------------------------------------------
@@ -295,8 +301,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // one thing it authenticates with.
         env: { PATH: process.env.PATH ?? '' },
         // A process group of its own, so a Ctrl-C at the terminal reaches this
-        // process alone and the SIGTERM `onApplicationShutdown` sends is the
-        // only signal the daemon gets.
+        // process alone and the one SIGTERM `stop` sends is the only signal the
+        // daemon gets.
         detached: true,
       },
     );
@@ -408,37 +414,54 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     this.stopping = true;
     clearTimeout(this.stable);
 
-    // Cleared by `onExit` the moment it exits; one that has exited without its
-    // 'exit' handled yet is no longer running either.
-    const child = this.child;
-    if (!child || child.exitCode !== null) {
-      rmSync(this.config.pidFile, { force: true });
-      rmSync(this.config.tokenFile, { force: true });
-      return;
-    }
-
-    // SIGTERM: the daemon's own handler stops serving and removes the socket,
-    // and closes the anchor an admin node's daemon hosts on the way. A gRPC
-    // call first would add nothing but a call that can hang on the way out.
-    const exited = new Promise<void>((resolve) =>
-      child.once('exit', () => resolve()),
-    );
-    child.kill('SIGTERM');
-
-    const kill = setTimeout(() => {
-      this.logger.error(
-        `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it.`,
-      );
-      child.kill('SIGKILL');
-    }, this.config.shutdownGraceMs);
-
     try {
-      await exited;
+      if (this.child) await this.stop(this.child);
     } finally {
-      clearTimeout(kill);
       rmSync(this.config.pidFile, { force: true });
       rmSync(this.config.tokenFile, { force: true });
     }
+  }
+
+  /**
+   * Asks one daemon to stop, once, and settles when it has exited.
+   *
+   * SIGTERM: the daemon's own handler stops serving and removes the socket, and
+   * closes the anchor an admin node's daemon hosts on the way, saying goodbye to
+   * the realm. A gRPC call first would add nothing but a call that can hang on
+   * the way out.
+   *
+   * **Once per daemon.** anchord catches the first signal only and takes a second
+   * as its default action, which ends it on the spot and cuts the goodbye short;
+   * so a shutdown arriving during a recycle, or a second recycle of one
+   * generation, waits on the stop already under way rather than signalling
+   * again. SIGKILL follows if it has not exited within `shutdownGraceMs`, so a
+   * daemon whose stop wedges is not left running whoever asked.
+   */
+  private stop(child: Anchord): Promise<void> {
+    const asked = this.stops.get(child);
+    if (asked) return asked;
+
+    const stopped = new Promise<void>((resolve) => {
+      // One that has exited without its 'exit' handled yet is not running.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve();
+        return;
+      }
+      const kill = setTimeout(() => {
+        this.logger.error(
+          `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it.`,
+        );
+        child.kill('SIGKILL');
+      }, this.config.shutdownGraceMs);
+      child.once('exit', () => {
+        clearTimeout(kill);
+        resolve();
+      });
+      child.kill('SIGTERM');
+    });
+    this.stops.set(child, stopped);
+
+    return stopped;
   }
 
   /**
