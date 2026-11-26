@@ -503,38 +503,25 @@ export class WorkspaceService {
 
   /** The audits the principal may read, newest first: every one, or those it is a current member of. */
   private async readable(user: GuardianPrincipal): Promise<AuditRow[]> {
-    if (internal(user))
-      return this.db.select().from(audits).orderBy(desc(audits.createdAt));
-    const mine = await this.db
-      .select({ auditId: auditMembers.auditId })
-      .from(auditMembers)
-      .where(
-        and(
-          eq(auditMembers.subject, user.subject),
-          isNull(auditMembers.removedAt),
-        ),
-      );
-    if (!mine.length) return [];
     return this.db
       .select()
       .from(audits)
-      .where(
-        inArray(
-          audits.id,
-          mine.map((m) => m.auditId),
-        ),
-      )
+      .where(internal(user) ? undefined : this.memberNow(user))
       .orderBy(desc(audits.createdAt));
   }
 
-  /** The audit, if the principal may read it; 404 to anyone else. */
+  /** The audit, if the principal may read it, in one read; 404 to anyone else. */
   async access(id: string, user: GuardianPrincipal): Promise<AuditRow> {
-    const [audit] = await this.db
-      .select()
-      .from(audits)
-      .where(eq(audits.id, id));
-    if (audit && (internal(user) || (await this.isMember(id, user))))
-      return audit;
+    const outside = !internal(user);
+    if (!outside || user.roles.includes(EXTERNAL_AUDITOR)) {
+      const [audit] = await this.db
+        .select()
+        .from(audits)
+        .where(
+          and(eq(audits.id, id), outside ? this.memberNow(user) : undefined),
+        );
+      if (audit) return audit;
+    }
     throw new NotFoundException('Audit not found.');
   }
 
@@ -545,13 +532,31 @@ export class WorkspaceService {
     { memberOnly = false } = {},
   ): Promise<AuditRow> {
     const audit = await this.access(id, user);
-    if (memberOnly && !(await this.isMember(id, user))) {
+    // An outside auditor's access was its current membership; only someone
+    // let in by a ladder role is asked again.
+    if (memberOnly && internal(user) && !(await this.isMember(id, user))) {
       throw new ConflictException(
         "Only the audit's external auditors can do this.",
       );
     }
     if (audit.status !== 'open') throw new ConflictException(CLOSED);
     return audit;
+  }
+
+  /** On a read of `audits`: the principal is one of each audit's current members. */
+  private memberNow(user: GuardianPrincipal): SQL {
+    return exists(
+      this.db
+        .select({ id: auditMembers.id })
+        .from(auditMembers)
+        .where(
+          and(
+            eq(auditMembers.auditId, audits.id),
+            eq(auditMembers.subject, user.subject),
+            isNull(auditMembers.removedAt),
+          ),
+        ),
+    );
   }
 
   /**
@@ -638,11 +643,12 @@ export class WorkspaceService {
     return row;
   }
 
+  /** One request as the detail shows it: it and its comments, nothing else of the audit's. */
   private async oneRequest(
     auditId: string,
     requestId: string,
   ): Promise<RequestView> {
-    return (await this.requests(auditId)).find((r) => r.id === requestId)!;
+    return (await this.requests(auditId, requestId))[0];
   }
 
   /** Each audit's members and requests, counted for the list. */
@@ -682,11 +688,20 @@ export class WorkspaceService {
     return tallies;
   }
 
-  private async requests(auditId: string): Promise<RequestView[]> {
+  /** The audit's requests with their comments, newest first; or the one `requestId` names. */
+  private async requests(
+    auditId: string,
+    requestId?: string,
+  ): Promise<RequestView[]> {
     const rows = await this.db
       .select()
       .from(auditRequests)
-      .where(eq(auditRequests.auditId, auditId))
+      .where(
+        and(
+          eq(auditRequests.auditId, auditId),
+          requestId ? eq(auditRequests.id, requestId) : undefined,
+        ),
+      )
       .orderBy(desc(auditRequests.raisedAt));
     if (!rows.length) return [];
     const comments = await this.db
