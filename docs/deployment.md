@@ -190,9 +190,13 @@ commissions, issues, renews, revokes and collects telemetry.
   guardian is subscribed is `tier0`, already expired as it is issued: the stack
   deploys and runs its own tree, and renewal is refused (`403`) until a
   subscription is in place, then picked up by the next attempt.
-- **Offline** — it carries none. Guardian never calls out, and the status route
-  reports renewal as `offline`, which is a state rather than an error. A fresh
-  credential is handed over before the old one lapses.
+- **Offline** — it carries none. Guardian never calls traveller, and the status
+  route reports renewal as `offline`, which is a state rather than an error. A
+  fresh credential is handed over before the old one lapses. The conflux updater
+  is the one call out left: unless `GUARDIAN_CONFLUX_UPDATES=off`, or the
+  conflux was handed over with `--conflux`, the API asks GitHub for a newer
+  release every hour, each failed ask changing nothing. Setup warns when it
+  sets up a credential with no renewal pair and updates on.
 - **Expired** — the delegation passed `notAfter`, or the link above was severed.
   The status route reports the tree as **cut**: guardian keeps commissioning,
   issuing, renewing and revoking everything beneath it, and every anchor in a

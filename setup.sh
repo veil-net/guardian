@@ -1035,6 +1035,16 @@ case "$NODE_BASE_IMAGE" in
 esac
 fi
 
+# A credential with no renewal pair is the one handed over for a deployment with
+# no egress, and the API's updater would still ask GitHub for a newer conflux
+# of its channel every hour. Each ask that fails changes nothing, but it is a
+# call out of a deployment meant to make none. Said rather than refused: a host
+# may reach GitHub and not traveller. A local conflux is never updated.
+if [ "$GUARDIAN_RENEWAL" = offline ] && [ "$CONFLUX_CHANNEL" != local ] \
+   && [ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ]; then
+  warn "the credential carries no renewal pair, as one for a deployment with no egress does, and GUARDIAN_CONFLUX_UPDATES is on: the API asks GitHub for a newer conflux ${CONFLUX_CHANNEL} every hour. If this host is to reach nothing outside, set GUARDIAN_CONFLUX_UPDATES=off in secrets/.env and run setup again."
+fi
+
 # Read off the configured base and written into secrets/.env, because compose
 # reads it in two places and both fail in ways nobody notices.
 #
