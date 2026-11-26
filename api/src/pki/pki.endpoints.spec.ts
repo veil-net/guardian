@@ -11,7 +11,7 @@ import {
 /**
  * A round of probes, against a database that counts what it is asked: the
  * roots a served chain is verified against are read once for the round, not
- * once an endpoint.
+ * once an endpoint, and every endpoint is probed against them.
  */
 describe('a round of probes', () => {
   it('reads the roots once for every endpoint it probes', async () => {
@@ -54,14 +54,23 @@ describe('a round of probes', () => {
       }),
       insert: () => ({ values: () => Promise.resolve() }),
     } as unknown as Database;
+    const probe = jest.fn<Promise<never>, [string[]]>(() =>
+      Promise.reject(new CertToolRefused('nothing answered')),
+    );
     const tool = {
       unavailable: () => Promise.resolve(null),
-      probe: () => Promise.reject(new CertToolRefused('nothing answered')),
+      probe,
     } as unknown as CertTool;
 
     await new EndpointsService(db, tool).probeAll();
 
     expect(rootReads).toBe(1);
+    // Each endpoint probed, each against the round's roots.
+    expect(probe.mock.calls.map(([args]) => args[0]).sort()).toEqual(
+      ids.map((id) => `${id}.office.example.gov:443`),
+    );
+    for (const [args] of probe.mock.calls)
+      expect(args.slice(-2)).toEqual(['--ca', 'roots.pem']);
   });
 });
 
