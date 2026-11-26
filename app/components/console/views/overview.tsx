@@ -263,7 +263,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         g.credential.days < 0
           ? `Guardian realm credential expired ${plural(-g.credential.days, "day")} ago`
           : `Guardian realm credential expires in ${plural(g.credential.days, "day")}`,
-      sub: "Renews automatically with Traveller.",
+      sub: g.renewal.said,
       due: dueIn(g.credential.days),
       action: "Open Protect",
       href: "/protect",

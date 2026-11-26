@@ -30,6 +30,20 @@ test("offline: a credential with no renewal pair is a fact, not an alarm", async
   await expect(destructive(page)).toHaveCount(0)
 })
 
+test("offline: what renews the realm credential is a re-issued credential, never Traveller", async ({ page }) => {
+  // In its last fortnight, so the Overview asks for it too.
+  await guardianAs(page, { renewal: "offline", notAfter: "2026-10-01T00:00:00Z", lastRenewalAt: null, lastRenewalError: null })
+  for (const [path, said] of [
+    ["/overview", "Renews with a re-issued credential, put in place on the host."],
+    ["/protect/realms", "The guardian realm renews with a re-issued credential;"],
+    ["/protect/realms/g", "Renews with a re-issued credential"],
+  ]) {
+    await page.goto(path)
+    await expect(page.getByRole("main"), path).toContainText(said)
+    await expect(page.getByRole("main"), path).not.toContainText("Traveller")
+  }
+})
+
 test("failing: said where the tree is shown, and commissioning goes on", async ({ page }) => {
   await guardianAs(page, {
     renewal: "failed",

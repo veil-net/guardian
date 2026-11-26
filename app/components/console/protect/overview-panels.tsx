@@ -491,8 +491,7 @@ export function CredentialCard({ className }: { className?: string }) {
           <span className="flex items-center gap-1.5">
             Realm credential
             <InfoTip label="About the realm credential">
-              Renewed automatically with Traveller. If a renewal fails, nodes in this tree continue to renew
-              here.
+              {g.renewal.said} If it lapses, nodes in this tree continue to renew here.
             </InfoTip>
           </span>
         }

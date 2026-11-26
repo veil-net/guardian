@@ -273,7 +273,7 @@ function RealmTree({
       heard,
       days,
       tone: timeLeftTone(days),
-      until: r.isRoot ? `${g.credential.notAfterLabel} · Traveller` : r.notAfterLabel,
+      until: r.isRoot ? `${g.credential.notAfterLabel} · ${g.renewal.source}` : r.notAfterLabel,
       pct: r.isRoot ? g.credential.pct : r.pct,
       connected: of ? `of ${of}${of - heard ? ` · ${of - heard} not reporting` : ""}` : "No nodes",
     }
@@ -399,7 +399,7 @@ function RealmTree({
         </Table>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2.5 text-xs text-foreground/60">
-          <span>The guardian realm renews with Traveller; each sub-realm renews here, with the root key held on this guardian.</span>
+          <span>The guardian realm renews with {g.renewal.with}; each sub-realm renews here, with the root key held on this guardian.</span>
           <span className="ml-auto flex gap-3.5">
             <span className="flex items-center gap-1.5">
               <StatusDot tone="warn" />

@@ -134,7 +134,7 @@ export function SettingsView() {
     { k: "Tier", d: "For display only. The delegation depth (pathLen) is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
     {
       k: "Not after",
-      d: "Extended at each renewal with Traveller. If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.",
+      d: `${g.renewal.said} If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.`,
       v: credential.notAfterLabel,
       // In the dashboard's words: a lapsed delegation is days since, never "-7 days".
       note: `${days < 0 ? `expired ${plural(-days, "day")} ago` : `${plural(days, "day")} remaining`}${g.cut ? " · disconnected from the genesis tree" : ""}`,
@@ -246,7 +246,7 @@ export function SettingsView() {
             <TabsContent value="delegation" className="flex flex-col gap-4">
               <SettingsCard
                 title="Realm credential"
-                meta="This guardian’s delegation and its renewal with Traveller"
+                meta={`This guardian’s delegation and its renewal with ${g.renewal.with}`}
                 action={
                   <span className="inline-flex items-center gap-2 text-xs">
                     <StatusDot tone={g.adopted ? "ok" : "warn"} className="size-2" />
@@ -270,9 +270,7 @@ export function SettingsView() {
                       </div>
                       <Meter value={credential.pct} tone={level} label="Realm credential remaining" />
                       <span className="text-xs text-muted-foreground">
-                        {g.upstreamOffline
-                          ? "Replaced manually with a new credential: this deployment renews with nothing."
-                          : "Extended at each renewal with Traveller. Renewal is automatic."}
+                        {g.renewal.said}
                       </span>
                     </div>
                     <div className="flex flex-col gap-2.5 px-5 py-4">

@@ -257,6 +257,16 @@ export function useConsole() {
     cliControl: deployment.control === "cli",
     upstreamFailing: deployment.upstream === "failing",
     upstreamOffline: deployment.upstream === "offline",
+    /**
+     * What renews the guardian realm's credential, as every page says it:
+     * Traveller online; offline, a re-issued credential put in place on the
+     * host. `with` follows "renews with", `source` stands alone, `said` is the
+     * sentence.
+     */
+    renewal:
+      deployment.upstream === "offline"
+        ? { with: "a re-issued credential", source: "Re-issued credential", said: "Renews with a re-issued credential, put in place on the host." }
+        : { with: "Traveller", source: "Traveller", said: "Renews automatically with Traveller." },
     cut: deployment.cut,
     store: deployment.metricsStore,
     /**

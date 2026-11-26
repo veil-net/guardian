@@ -161,7 +161,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
           { key: "gone", value: 100 - (r.isRoot ? g.credential.pct : r.pct), tone: "muted" },
         ],
       },
-      counts: [{ key: "renews", n: r.isRoot ? "Renews with Traveller" : "Renews here", word: r.isRoot ? "as the realm credential" : "with the root key on this guardian" }],
+      counts: [{ key: "renews", n: r.isRoot ? `Renews with ${g.renewal.with}` : "Renews here", word: r.isRoot ? "as the realm credential" : "with the root key on this guardian" }],
     },
     // The renewal record is an auditor's: a user sees no figure from it.
     ...(g.can.audit
@@ -416,7 +416,7 @@ function RealmFacts({ r }: { r: OverlayRealmView }) {
             Realm
             <InfoTip label="About the delegation">
               {r.isRoot
-                ? "Renewed automatically with Traveller."
+                ? g.renewal.said
                 : "Renewed here with the root key held on this guardian. No node credential in this realm can outlast it."}
             </InfoTip>
           </span>
@@ -444,7 +444,7 @@ function RealmFacts({ r }: { r: OverlayRealmView }) {
             v: (
               <>
                 {r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}
-                <span className="font-sans"> · {r.isRoot ? "renews with Traveller" : "renews here"}</span>
+                <span className="font-sans"> · {r.isRoot ? `renews with ${g.renewal.with}` : "renews here"}</span>
               </>
             ),
           },
