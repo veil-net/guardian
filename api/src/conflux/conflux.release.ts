@@ -797,12 +797,18 @@ async function extractPair(
 
     const reported = await embeddedDigests(conflux, env);
 
-    const images = elfImages(readFileSync(conflux));
+    // Each image hashed once, and held to both digests.
+    const images = elfImages(readFileSync(conflux)).map((image) => ({
+      image,
+      sha256: sha256Of(image),
+    }));
     for (const [name, sha256] of [
       [ANCHORD_FILE, reported.anchord],
       [ANCHORCTL_FILE, reported.anchorctl],
     ] as const) {
-      const found = images.filter((image) => sha256Of(image) === sha256);
+      const found = images
+        .filter((candidate) => candidate.sha256 === sha256)
+        .map((candidate) => candidate.image);
       if (found.length !== 1) {
         throw new ReleaseRefused(
           `it carries ${found.length} ${name} matching the ${sha256} it declares, not one`,
