@@ -426,13 +426,16 @@ runs the image's release until the next build.
 `./setup.sh --conflux FILE` takes one linux/amd64 build, `--conflux DIR` a release
 directory — `SHA256SUMS` and every build it lists, so the console serves every
 platform. It is checked as a fetched one is, marked `local`, and never replaced by
-the updater.
+the updater. A later `./setup.sh` that names neither `--conflux` nor `--channel`
+builds from it again (the copy in `api/conflux-local/`), and refuses, naming
+both, when that copy is gone.
 
 ### What setup.sh does
 
 1. Checks, changing nothing: docker, compose, openssl and python3; the conflux
-   channel, from the branch, `--channel` or `--conflux`
-   ([above](#conflux-and-the-anchor-pair)), refusing any other branch — or, with
+   channel, from `--channel`, `--conflux`, the conflux an earlier run was given,
+   or the branch ([above](#conflux-and-the-anchor-pair)), refusing any other
+   branch — or, with
    `--skip-build`, the one the loaded API image was built with; every setting, from
    `secrets/.env` or, before the first run, `.env.example`, reporting every
    problem at once; the realm credential — `formatVersion` and `kind` by

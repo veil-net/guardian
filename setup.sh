@@ -34,7 +34,8 @@
 # The API's anchord, and the conflux its machines are handed, come from conflux's
 # release for the branch this checkout is on: `latest` on main, `dev-latest` on
 # dev. --channel names one for any other checkout; --conflux builds from a conflux
-# given instead, with no channel at all.
+# given instead, with no channel at all, and every later run that names neither
+# builds from that one again.
 #
 # See docs/deployment.md.
 
@@ -129,6 +130,8 @@ Options:
                        lockdown build, its pair cut out, its anchord run --
                        handed out to the machines, and never replaced by the
                        API: for CI, and an install with no way out to GitHub.
+                       A later run builds from it again, until --conflux gives
+                       another or --channel names a channel.
   --first-admin NAME   Create the first guardian admin, NAME, if there is no
                        account by that name yet: standalone only, once the
                        stack is up. Its temporary password is written to
@@ -211,9 +214,16 @@ info "openssl $(openssl version | awk '{print $2}')"
 # With --skip-build nothing is built: the conflux is whatever the loaded API
 # image was built with, read off it below.
 #
+# A conflux once given stays: a later run that names neither builds again from
+# the copy in api/conflux-local/, as the last one did, rather than fetching a
+# channel over it -- which a host with no way out could not do anyway.
+#
 # Only checked here. api/conflux-local/, where a given conflux is copied for the
 # build, is written once every check has passed.
 CONFLUX_CHANNEL=""
+CONFLUX_LOCAL="${ROOT}/api/conflux-local"
+PRIOR_CHANNEL=""
+[ ! -f "$CONFIG" ] || PRIOR_CHANNEL="$(sed -n 's/^CONFLUX_CHANNEL=//p' "$CONFIG" | tail -n 1)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   [ -z "$CHANNEL_FLAG" ] && [ -z "$CONFLUX_FROM" ] \
     || die "--channel and --conflux choose what the API image is built with, and --skip-build builds nothing: the conflux is the one the loaded image carries."
@@ -249,6 +259,11 @@ elif [ -n "$CHANNEL_FLAG" ]; then
     *) die "--channel ${CHANNEL_FLAG}: the channels are latest (guardian's main) and dev-latest (its dev)" ;;
   esac
   info "conflux      ${CONFLUX_CHANNEL}, named by --channel"
+elif [ "$PRIOR_CHANNEL" = local ]; then
+  [ -f "${CONFLUX_LOCAL}/conflux" ] || [ -f "${CONFLUX_LOCAL}/SHA256SUMS" ] \
+    || die "this deployment's API is built from a conflux given with --conflux, and api/conflux-local/, where the last run copied it, no longer holds it. Hand it over again with --conflux, or name a channel with --channel to fetch one instead."
+  CONFLUX_CHANNEL=local
+  info "conflux      local: the one an earlier run was given, in api/conflux-local/"
 else
   command -v git >/dev/null 2>&1 \
     || die "git is not installed, so this checkout's branch cannot be read. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
@@ -1174,11 +1189,11 @@ esac
 
 # A given conflux, copied into the API's build context: the image's conflux-local
 # stage takes it from api/conflux-local/ (gitignored), and checks it there as it
-# would a fetched one. Cleared for a channel build, which never reads it, so a
-# conflux given once is not left behind. Untouched by --skip-build, which builds
-# nothing.
-CONFLUX_LOCAL="${ROOT}/api/conflux-local"
-if [ "$SKIP_BUILD" -eq 0 ]; then
+# would a fetched one. Replaced by a conflux given now; cleared for a channel
+# build, which never reads it, so a conflux given once is not left behind; kept
+# by a run that names neither, which builds from it again. Untouched by
+# --skip-build, which builds nothing.
+if [ "$SKIP_BUILD" -eq 0 ] && { [ "$CONFLUX_CHANNEL" != local ] || [ -n "$CONFLUX_FROM" ]; }; then
   rm -rf "$CONFLUX_LOCAL"
   if [ "$CONFLUX_CHANNEL" = local ]; then
     mkdir -p "$CONFLUX_LOCAL"
