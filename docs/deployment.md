@@ -438,8 +438,10 @@ both, when that copy is gone.
    branch — or, with
    `--skip-build`, the one the loaded API image was built with; every setting, from
    `secrets/.env` or, before the first run, `.env.example`, reporting every
-   problem at once; the realm credential — `formatVersion` and `kind` by
-   **equality**, then every required field; and, with
+   problem at once — the login banner among them, `true` or `false` and, on,
+   with a title and text ([below](#the-login-banner)); the realm credential —
+   `formatVersion` and `kind` by **equality**, then every required field; and,
+   with
    `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a tunnel
    token. Prints the pin the credential needs conflux's `anchord` to carry.
    Warns loudly when the tier's
@@ -482,8 +484,7 @@ both, when that copy is gone.
    factory by, and which makes every login against the realm a 500 when it is
    absent — and dropping `forceExpiredPasswordChange(0)`, because a profile
    saying "0" means never and Keycloak reads it as "already expired". Writes
-   the profile's login banner into it, refusing one turned on with no text
-   ([below](#the-login-banner)).
+   the profile's login banner into it ([below](#the-login-banner)).
    With `--seed-test-users`, also seeds one local account per operator tier;
    standalone only, and see [identity.md](identity.md#seeded-test-operators)
    for what that costs
@@ -545,7 +546,8 @@ sign-in, appear only once the person ticks that they have read it and consent.
 Each profile turns it on and words it: `GUARDIAN_LOGIN_BANNER_ENABLED`,
 `GUARDIAN_LOGIN_BANNER_TITLE` and `GUARDIAN_LOGIN_BANNER_TEXT` in
 `profiles/*.env`, which the same three in `secrets/.env` override. Setup refuses
-one turned on with no title or text.
+one turned on with no title or text, or a switch neither `true` nor `false`,
+before it changes anything.
 
 The console's own sign-in page lists what Keycloak will ask for, and lists
 consenting to the notice first only when the notice is on. It learns that from

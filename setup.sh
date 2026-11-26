@@ -851,6 +851,35 @@ PYEOF
   problem "secrets/guardian_credential was refused -- see above"
 fi
 
+# The system-use notice (AC-8) Keycloak's sign-in pages show, which the realm
+# render below writes in, and which the console's sign-in page lists consenting
+# to only when it is on. Each of the three from secrets/.env, else the profile,
+# else this shell; the switch false where none sets it. Turned on with no text,
+# it would claim the control and show nothing.
+#
+# banner_setting KEY: that value, or status 1 where none sets KEY.
+banner_setting() {
+  if [ -n "${CONF[$1]+set}" ]; then printf '%s' "${CONF[$1]}"
+  elif [ -n "${PROFILE_CONF[$1]+set}" ]; then printf '%s' "${PROFILE_CONF[$1]}"
+  elif [ -n "${!1+set}" ]; then printf '%s' "${!1}"
+  else return 1
+  fi
+}
+declare -A PROFILE_CONF=()
+[ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ] || load_conf "$PROFILE_FILE" PROFILE_CONF
+BANNER_ENABLED="$(banner_setting GUARDIAN_LOGIN_BANNER_ENABLED || echo false)"
+BANNER_TITLE="$(banner_setting GUARDIAN_LOGIN_BANNER_TITLE || true)"
+BANNER_TEXT="$(banner_setting GUARDIAN_LOGIN_BANNER_TEXT || true)"
+LOGIN_BANNER=off
+case "$BANNER_ENABLED" in
+  true)
+    LOGIN_BANNER=on
+    [[ "$BANNER_TITLE" =~ [^[:space:]] ]] && [[ "$BANNER_TEXT" =~ [^[:space:]] ]] \
+      || problem "GUARDIAN_LOGIN_BANNER_ENABLED=true wants GUARDIAN_LOGIN_BANNER_TITLE and GUARDIAN_LOGIN_BANNER_TEXT -- a login banner with nothing in it is no AC-8 notice" ;;
+  false) ;;
+  *) problem "GUARDIAN_LOGIN_BANNER_ENABLED=${BANNER_ENABLED} must be true or false" ;;
+esac
+
 if [ "${#problems[@]}" -gt 0 ]; then
   printf '%sfatal%s nothing was changed. Fix these and run setup again:\n' "$R" "$N" >&2
   printf '  - %s\n' "${problems[@]}" >&2
@@ -880,19 +909,6 @@ KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
 # when it builds, so `NODE_BASE=... ./setup.sh` checks and measures the base the
 # images are then built on.
 NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
-
-# Whether Keycloak's sign-in pages show the system-use notice (AC-8), for the
-# console's sign-in page, which lists consenting to it only then: on exactly
-# when the realm render below turns the notice on, from the setting it reads
-# and in its order -- secrets/.env's over the profile's, and where neither sets
-# it this shell's, else false. The profile is read here with load_conf rather
-# than sourced ahead of the render; the render checks the value itself, and
-# refuses one that is neither true nor false.
-declare -A PROFILE_CONF=()
-load_conf "$PROFILE_FILE" PROFILE_CONF
-LOGIN_BANNER=off
-[ "${CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${PROFILE_CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${GUARDIAN_LOGIN_BANNER_ENABLED-false}}}" = true ] &&
-  LOGIN_BANNER=on
 
 # secrets/.env is kept, so a change made in .env.example after the first run
 # goes nowhere. Said, rather than left to be discovered -- but only once that
@@ -1645,6 +1661,9 @@ for key in "${!CONF[@]}"; do
   esac
 done
 export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
+# The notice as the preflight checked it, from the same three places.
+export GUARDIAN_LOGIN_BANNER_ENABLED="$BANNER_ENABLED" GUARDIAN_LOGIN_BANNER_TITLE="$BANNER_TITLE" \
+  GUARDIAN_LOGIN_BANNER_TEXT="$BANNER_TEXT"
 # Assigned, then exported: `export X="$(…)"` would report export's success and
 # hide a failed read.
 KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
@@ -1730,21 +1749,12 @@ if policy:
     parsed["passwordPolicy"] = " and ".join(kept)
 
 # AC-8: the system-use notice the realm's login theme shows before anybody signs
-# in (keycloak/themes/guardian/login/login.ftl), from the profile or from
-# GUARDIAN_LOGIN_BANNER_* in secrets/.env over it. Set here rather than through
-# a placeholder because it is prose: a quote in it would end the JSON string.
-# Turned on with no text, it would claim the control and show nothing.
-banner = os.environ.get("GUARDIAN_LOGIN_BANNER_ENABLED", "false")
-title = os.environ.get("GUARDIAN_LOGIN_BANNER_TITLE", "").strip()
-text = os.environ.get("GUARDIAN_LOGIN_BANNER_TEXT", "").strip()
-if banner not in ("true", "false"):
-    print("GUARDIAN_LOGIN_BANNER_ENABLED=%s must be true or false" % banner, file=sys.stderr)
-    sys.exit(1)
-if banner == "true" and not (title and text):
-    print("GUARDIAN_LOGIN_BANNER_ENABLED=true wants GUARDIAN_LOGIN_BANNER_TITLE and "
-          "GUARDIAN_LOGIN_BANNER_TEXT -- a login banner with nothing in it is no AC-8 notice",
-          file=sys.stderr)
-    sys.exit(1)
+# in (keycloak/themes/guardian/login/login.ftl), as the preflight checked it.
+# Set here rather than through a placeholder because it is prose: a quote in it
+# would end the JSON string.
+banner = os.environ["GUARDIAN_LOGIN_BANNER_ENABLED"]
+title = os.environ["GUARDIAN_LOGIN_BANNER_TITLE"].strip()
+text = os.environ["GUARDIAN_LOGIN_BANNER_TEXT"].strip()
 attributes = parsed.setdefault("attributes", {})
 attributes["guardianLoginBannerTitle"] = title if banner == "true" else ""
 attributes["guardianLoginBannerText"] = text if banner == "true" else ""
@@ -1906,8 +1916,6 @@ chmod 755 "$REALMS"
 # Whether the login banner moved since the realm last rendered: a Keycloak that
 # has imported its realm takes a new one only from the reconcile further down,
 # and is told by hand when that cannot run.
-BANNER_ON=0
-[ "${GUARDIAN_LOGIN_BANNER_ENABLED:-false}" = true ] && BANNER_ON=1
 BANNER_MOVED=0
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ] && ! python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" <<'SAME'
 import json, sys
@@ -2331,7 +2339,7 @@ report_reconciled() {
   got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
   got accounts=failed && warn "could not hold Keycloak's guardian-accounts client to its secret, service account roles and scope ($(said accounts)). ${ACCOUNTS_BY_HAND}"
   if got banner_guardian=set || got banner_master=set; then
-    if [ "$BANNER_ON" -eq 1 ]; then
+    if [ "$LOGIN_BANNER" = on ]; then
       info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
     else
       info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
@@ -2476,7 +2484,7 @@ cat <<EOF
 ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.")${N}
 
   address     https://${HOST}
-  profile     ${PROFILE} (${MODE}), $([ "$BANNER_ON" -eq 1 ] && echo "its login banner before every sign-in" || echo "no login banner")
+  profile     ${PROFILE} (${MODE}), $([ "$LOGIN_BANNER" = on ] && echo "its login banner before every sign-in" || echo "no login banner")
   credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
