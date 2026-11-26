@@ -421,7 +421,9 @@ kept as the fallback in any case.
 agency's smartcard CA, `header_up` of the certificate to Keycloak only, and
 `--spi-x509cert-lookup-provider` in `kc.sh build` — tested with a real card.
 `configure-x509.sh` needs the same: it adds the x509 step disabled and last in
-the flow, where it never runs, and turns its confirmation page off. A card
+the flow, where it never runs, and turns its confirmation page off. Its
+certificate-to-user mapping (`--identity-source`, set by the names Keycloak
+26.8.2 gives each source) has never met a card either. A card
 holder would then sign in without meeting a page, and so without the AC-8
 notice; the confirmation page, `login-x509-info.ftl`, wants the guardian
 theme's notice as `login.ftl` has it.

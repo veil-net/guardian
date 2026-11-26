@@ -473,7 +473,7 @@ for what closing it takes. What follows is the Keycloak half, for when it is.
 ```bash
 ./keycloak/scripts/configure-x509.sh
 # US DoD CACs commonly key on the SAN UPN rather than the subject CN:
-./keycloak/scripts/configure-x509.sh --identity-source SUBJECTALTNAME_OTHERNAME
+./keycloak/scripts/configure-x509.sh --identity-source upn
 ```
 
 This is a post-import step rather than part of the realm JSON, deliberately.
