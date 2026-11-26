@@ -220,6 +220,49 @@ export async function notWhiteOnAccent(page: Page) {
   })
 }
 
+/** How the console saved a file it made itself, by the blob link it clicked. */
+export interface Save {
+  href: string
+  /** The link was in the document when clicked: Firefox follows no other. */
+  attached: boolean
+  /** Its address was let go in the click's own task, which can be before the browser has read it. */
+  revokedInClick: boolean
+}
+
+/**
+ * Records every file the console makes and saves through a blob link (a
+ * manifest, a key, a table's export): call it before the first navigation and
+ * read the record with `savesOf`. A click's task is over once a timer set
+ * during it fires, so a revoke that comes before that is in the click's task.
+ */
+export async function watchSaves(page: Page) {
+  await page.addInitScript(() => {
+    const saves: Save[] = []
+    ;(window as unknown as { __saves: Save[] }).__saves = saves
+    let clicking: Save | null = null
+    const click = HTMLAnchorElement.prototype.click
+    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+      if (this.href.startsWith("blob:")) {
+        const save = { href: this.href, attached: this.isConnected, revokedInClick: false }
+        saves.push(save)
+        clicking = save
+        setTimeout(() => {
+          if (clicking === save) clicking = null
+        }, 0)
+      }
+      return click.call(this)
+    }
+    const revoke = URL.revokeObjectURL.bind(URL)
+    URL.revokeObjectURL = (url: string) => {
+      if (clicking?.href === url) clicking.revokedInClick = true
+      revoke(url)
+    }
+  })
+}
+
+/** The files saved since `watchSaves`, in order. */
+export const savesOf = (page: Page) => page.evaluate(() => (window as unknown as { __saves: Save[] }).__saves)
+
 /** Commissioning walked to its review: the realm as it opened, a name, and the rest as offered. */
 export async function commissionToReview(form: Locator, name: string) {
   await form.getByRole("button", { name: "Next" }).click()

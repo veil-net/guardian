@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 
-import { asRole, chooseRealm, dialog, expect, expectNoOverlay, expectRefusal, expectScope, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { asRole, chooseRealm, dialog, expect, expectNoOverlay, expectRefusal, expectScope, nodeSheet, savesOf, tableRows, test, toast, watchSaves } from "./fixtures"
 
 /** Morgan Hale's Keycloak id, as the fixture accounts carry it. */
 const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
@@ -277,4 +277,18 @@ test("the manifest can be downloaded again for a rebuilt machine", async ({ page
   await expect(manifest).toContainText("Every download is logged.")
   const [download] = await Promise.all([page.waitForEvent("download"), manifest.getByRole("button", { name: /Download gateway-2\.b64/ }).click()])
   expect(download.suggestedFilename()).toBe("gateway-2.b64")
+})
+
+test("a file the console makes is saved from a link in the page, its address kept past the click", async ({ page }) => {
+  await watchSaves(page)
+  await page.reload()
+  // A table's export and a node's manifest: every file made here is saved one way.
+  await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()])
+  await page.getByRole("button", { name: "Open gateway-2" }).click()
+  await nodeSheet(page, "gateway-2").getByRole("button", { name: "Download manifest again" }).click()
+  const manifest = dialog(page, "Manifest for gateway-2")
+  const [download] = await Promise.all([page.waitForEvent("download"), manifest.getByRole("button", { name: /Download gateway-2\.b64/ }).click()])
+  expect((await readFile((await download.path())!, "utf8")).length).toBeGreaterThan(0)
+  const saved = { href: expect.stringMatching(/^blob:/), attached: true, revokedInClick: false }
+  expect(await savesOf(page)).toEqual([saved, saved])
 })

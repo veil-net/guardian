@@ -57,6 +57,7 @@ the code is the reference, and this page says when to reach for which.
 | What a dialog showed, kept while it closes and forgotten after; one that hands something over once (a key, a credential) | `useLatest` (its `forget` from `onOpenChangeComplete`), `useOnce` (`hold`, `done`, `dialog`) | `hooks/use-latest.ts` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
+| Save a file the console made itself: a manifest, a key, a table's export (one the API serves is a link) | `saveFile`; a table's rows as CSV, `downloadCsv` | `save-file.ts`, `csv.ts` |
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
 | A PQC risk tier | `RiskBadge` (the soft badge of its tier, `riskBadge` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
 | Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (`stack` in a table's cell), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx` |

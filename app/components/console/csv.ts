@@ -3,16 +3,9 @@
  * of the rows on screen. A record the API keeps whole has its own `.csv`
  * route, which is a link instead.
  */
+import { saveFile } from "@/components/console/save-file"
 import { csvCell } from "@/lib/guardian/exports"
 
 export function downloadCsv(file: string, rows: string[][]) {
-  const csv = rows.map((r) => r.map(csvCell).join(",")).join("\r\n")
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }))
-  const a = document.createElement("a")
-  a.href = url
-  a.download = file
-  document.body.append(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 0)
+  saveFile(file, new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }))
 }

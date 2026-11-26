@@ -4,6 +4,7 @@ import * as React from "react"
 import { DownloadIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { saveFile } from "@/components/console/save-file"
 import { useConsole } from "@/hooks/use-console"
 
 /**
@@ -16,12 +17,7 @@ export function ManifestFile({ blob, file, pending }: { blob: string; file: stri
   const [copied, setCopied] = React.useState(false)
 
   function download() {
-    const url = URL.createObjectURL(new Blob([blob], { type: "text/plain" }))
-    const a = document.createElement("a")
-    a.href = url
-    a.download = file
-    a.click()
-    URL.revokeObjectURL(url)
+    saveFile(file, new Blob([blob], { type: "text/plain" }))
     g.flash(`${file} downloaded.`)
   }
 
