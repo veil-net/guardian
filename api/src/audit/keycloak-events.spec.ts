@@ -250,6 +250,32 @@ describe('KeycloakEventsService', () => {
     });
   });
 
+  it('never throws, the database failing around the read included', async () => {
+    const lost = () => Promise.reject(new Error('Connection terminated'));
+    // Its own state unreadable: nothing is read from Keycloak either.
+    const down = {
+      select: () => ({ from: () => ({ where: lost }) }),
+      insert: () => ({ values: () => ({ onConflictDoUpdate: lost }) }),
+    } as unknown as Database;
+    const service = new KeycloakEventsService(audit({}), down);
+    await expect(service.sync()).resolves.toMatchObject({
+      error: 'Connection terminated',
+    });
+
+    // Read through, and the state it reached unwritable.
+    const { db } = fakeDb();
+    const unwritable = {
+      ...db,
+      insert: (table: unknown) =>
+        table === auditState
+          ? { values: () => ({ onConflictDoUpdate: lost }) }
+          : db.insert(table as never),
+    } as unknown as Database;
+    await expect(
+      new KeycloakEventsService(audit({}), unwritable).sync(),
+    ).resolves.toMatchObject({ error: 'Connection terminated' });
+  });
+
   it('runs one read at a time, and a caller during one shares it', async () => {
     let calls = 0;
     const keycloak = audit({

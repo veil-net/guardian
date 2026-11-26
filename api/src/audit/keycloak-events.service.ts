@@ -98,12 +98,27 @@ export class KeycloakEventsService
     await this.running?.catch(() => undefined);
   }
 
-  /** One read of both records. Never throws: how it went is the state it returns. */
+  /**
+   * One read of both records. Never throws: how it went is the state it
+   * returns. The database failing around the read -- its state unreadable, or
+   * the state it reached unwritable -- is logged and answered as a failed
+   * read, so the timer's reads, which nothing awaits, never reject unhandled.
+   */
   sync(): Promise<KeycloakSyncState> {
-    this.running ??= this.run().finally(() => {
-      this.running = undefined;
-      this.finishedAt = Date.now();
-    });
+    this.running ??= this.run()
+      .catch((error: unknown): KeycloakSyncState => {
+        const message = (error as Error).message;
+        this.logger.warn(`Could not keep Keycloak's records: ${message}`);
+        return {
+          syncedAt: null,
+          error: message,
+          failedAt: new Date().toISOString(),
+        };
+      })
+      .finally(() => {
+        this.running = undefined;
+        this.finishedAt = Date.now();
+      });
     return this.running;
   }
 
