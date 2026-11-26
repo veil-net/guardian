@@ -134,7 +134,9 @@ export class AnchorBinary implements AnchordSource {
     }
 
     // Read while GitHub is asked; nothing kept is run until it has answered.
-    const hashed = hashRelease(kept.dir, kept.release);
+    // Stopped once the boot has decided, which it may without the hashes.
+    const decided = new AbortController();
+    const hashed = hashRelease(kept.dir, kept.release, decided.signal);
     try {
       const fetched = await fetchReleaseDocument({
         channel,
@@ -160,6 +162,8 @@ export class AnchorBinary implements AnchordSource {
         `GitHub could not vouch for the conflux release in ${kept.dir} ` +
           `(${(error as Error).message}); running the image's until the next update.`,
       );
+    } finally {
+      decided.abort();
     }
 
     return new AnchorBinary(config, image);

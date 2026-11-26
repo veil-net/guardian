@@ -24,6 +24,7 @@ import {
 import { givenConflux, PINNED_BIN } from '../testing/credential';
 import {
   fetchReleaseDocument,
+  hashRelease,
   readRelease,
   ReleaseRefused,
   type RetryPolicy,
@@ -456,6 +457,23 @@ describe('conflux releases', () => {
       await expect(
         verifyRelease(join(dir, 'set'), release, await doc()),
       ).resolves.toBe(true);
+    });
+
+    it('is read no further once its caller has decided without the hashes', async () => {
+      publish();
+      const release = await stage();
+
+      const read = await hashRelease(join(dir, 'set'), release);
+      const unread = await hashRelease(
+        join(dir, 'set'),
+        release,
+        AbortSignal.abort(),
+      );
+
+      expect([...read.values()]).not.toContain(null);
+      expect(Object.fromEntries(unread)).toEqual(
+        Object.fromEntries([...read.keys()].map((name) => [name, null])),
+      );
     });
 
     it('is not, once its anchord or its anchorctl has been swapped', async () => {

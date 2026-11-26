@@ -544,11 +544,14 @@ export function readRelease(dir: string): ConfluxRelease | null {
 /**
  * What the files of a release kept in `dir` hash to, a missing one as null: read
  * while GitHub is asked about them, and running nothing. Only `SHA256SUMS`, the
- * builds `release.json` names and the pair are read.
+ * builds `release.json` names and the pair are read, and none once `signal` is
+ * aborted (each file not yet hashed then is null): a caller that has decided
+ * without the hashes stops reading the builds.
  */
 export async function hashRelease(
   dir: string,
   release: ConfluxRelease,
+  signal?: AbortSignal,
 ): Promise<Map<string, string | null>> {
   const names = [
     SUMS,
@@ -561,7 +564,10 @@ export async function hashRelease(
     await Promise.all(
       names.map(
         async (name) =>
-          [name, await sha256File(join(dir, name)).catch(() => null)] as const,
+          [
+            name,
+            await sha256File(join(dir, name), signal).catch(() => null),
+          ] as const,
       ),
     ),
   );
@@ -624,10 +630,13 @@ export async function verifyRelease(
   );
 }
 
-/** SHA-256 of a file, hex, streamed. */
-export async function sha256File(path: string): Promise<string> {
+/** SHA-256 of a file, hex, streamed: rejected once `signal` is aborted. */
+export async function sha256File(
+  path: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const hash = createHash('sha256');
-  await pipeline(createReadStream(path), hash);
+  await pipeline(createReadStream(path), hash, { signal });
 
   return hash.digest('hex');
 }
