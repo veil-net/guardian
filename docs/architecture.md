@@ -112,8 +112,9 @@ elsewhere.
 The residual case — the few fields that genuinely need protection from a
 privileged OS reader, which volume encryption does not give — is the API's
 rather than the database's: it seals the realm roots, every identity seed,
-bearer and secret, node compartments, the CA passphrases and the evidence
-signing keys with AES-256-GCM before they reach Postgres
+bearer and secret, node compartments and the move each node holds, the CA
+passphrases and the evidence signing keys with AES-256-GCM before they reach
+Postgres
 (`api/src/crypto/seal.ts`), under a key Postgres never holds, each for its own
 row and column, so a value copied elsewhere in the database does not open. `pgcrypto` is
 installed, and nothing calls it.
