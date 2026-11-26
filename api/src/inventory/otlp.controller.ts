@@ -32,10 +32,12 @@ import { OtlpTokenGuard } from './otlp.guard';
  * Its body is read by its own parser, up to 4 MiB, mounted in `main.ts`
  * (`otlp.body.ts`). Answers `{}`, OTLP's empty `ExportLogsServiceResponse`:
  * records it could not use are dropped, not refused, so the collector does not
- * retry what would be dropped again. A batch that could not be written -- the
- * database down or restarting -- is a 503, which the collector sends again
- * (OTLP/HTTP retries a 429, 502, 503 or 504, and drops one answered anything
- * else); a body that is not OTLP stays the 400 it is.
+ * retry what would be dropped again -- a row the database refuses for what it
+ * holds among them. A batch that could not be written -- the database down,
+ * restarting or out of connections -- is a 503, with none of it written,
+ * which the collector sends again (OTLP/HTTP retries a 429, 502, 503 or 504,
+ * and drops one answered anything else); a body that is not OTLP stays the
+ * 400 it is.
  */
 @Controller('otlp')
 @Public()

@@ -360,9 +360,11 @@ beside it is unchanged.
 backend-for-frontend forwards no `otlp` path. The API compares the bearer in constant
 time — 401 for anything else — reads the body with a parser of its own, at most 4 MiB,
 gzip accepted and bounded once inflated too, while every other route keeps the 100 KB
-it had, and answers `{}`. A batch it could not write -- Postgres down or restarting -- is a 503, which the collector sends
-again and which is counted then, as if never seen; a row the database alone refuses
-is dropped and the rest of the batch kept. It is not throttled: its one caller
+it had, and answers `{}`. A row the database refuses for what it holds (SQLSTATE class 22
+or 23) is dropped and the rest of the batch kept, even when it is the batch's only row or
+every row is: sent again, it would be refused again. A batch it could not write at all --
+Postgres down, restarting or out of connections -- is a 503 with none of it written, which
+the collector sends again and which is counted then, as if never seen. It is not throttled: its one caller
 batches, and a fleet's flows are its volume.
 
 **What is kept**, in `inventory_flows`: a row per node and handshake shape — the

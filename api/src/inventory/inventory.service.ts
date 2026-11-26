@@ -58,6 +58,22 @@ const ROWS_PER_STATEMENT = 2_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Whether the database refused a statement for what a row holds -- SQLSTATE
+ * class 22, a data exception (a sum past a bigint), or 23, an integrity
+ * constraint -- which it would refuse again however often it was sent.
+ * Anything else is the database unable to take a statement at all: a
+ * connection lost or refused (08), resources short (53), an operator's
+ * shutdown (57P0x), a connection ended under a query, which carries no code.
+ * Drizzle wraps the driver's error, whose code is its cause's.
+ */
+function refusedRow(error: unknown): boolean {
+  const code =
+    (error as { cause?: { code?: unknown } }).cause?.code ??
+    (error as { code?: unknown }).code;
+  return typeof code === 'string' && /^2[23]/.test(code);
+}
+
 /** The value `ON CONFLICT DO UPDATE` would have inserted, for a column. */
 const excluded = (column: string) => sql.raw(`excluded."${column}"`);
 
@@ -183,34 +199,47 @@ export class InventoryService
   }
 
   /**
-   * A statement for the rows, and if the database refuses it, each row on its
-   * own: one row it will not take must not cost the batch every other node's
-   * records with it, since a batch the API failed is sent again and would fail
-   * again. Answers how many rows were refused. When every one is, the fault is
-   * not in a row, and the first error is thrown as it came: the batch is sent
-   * again.
+   * A statement for the rows. Refused for what a row holds (`refusedRow`),
+   * each row is written again on its own, and one the database refuses is
+   * dropped: it would be refused again however often the collector sent it,
+   * and must not cost the batch every other node's records with it -- nor,
+   * alone in its batch, have the batch sent again for minutes. Answers how
+   * many rows were refused.
+   *
+   * Anything else -- the database down, restarting or out of connections --
+   * fails the batch with none of it written: its rows one by one are written
+   * in one transaction, each under a savepoint, so the 503 the collector
+   * sends the batch again on is counted then as if never seen.
    */
   private async upsertEach(rows: RowDelta[]): Promise<number> {
     try {
-      await this.upsert(rows);
+      await this.upsert(this.db, rows);
       return 0;
     } catch (error) {
-      if (rows.length < 2) throw error;
+      if (!refusedRow(error)) throw error;
+      if (rows.length === 1) return this.dropped(rows[0], error);
+    }
+    return this.db.transaction(async (tx) => {
       let refused = 0;
       for (const row of rows) {
         try {
-          await this.upsert([row]);
-        } catch (one) {
-          refused += 1;
-          this.logger.warn(
-            `Dropped an inventory row for node ${row.nodeId} the database ` +
-              `refused: ${(one as Error).message}`,
-          );
+          await tx.transaction((one) => this.upsert(one, [row]));
+        } catch (error) {
+          if (!refusedRow(error)) throw error;
+          refused += this.dropped(row, error);
         }
       }
-      if (refused === rows.length) throw error;
       return refused;
-    }
+    });
+  }
+
+  /** Says a row was dropped, and why; counts it. */
+  private dropped(row: RowDelta, error: unknown): number {
+    this.logger.warn(
+      `Dropped an inventory row for node ${row.nodeId} the database ` +
+        `refused: ${(error as Error).message}`,
+    );
+    return 1;
   }
 
   /**
@@ -218,7 +247,10 @@ export class InventoryService
    * added to — flows, bytes and packets summed, `client_offered_pq` OR'd, the
    * first and last sightings widened, and the latest record's facts kept.
    */
-  private async upsert(rows: RowDelta[]): Promise<void> {
+  private async upsert(
+    db: Pick<Database, 'insert'>,
+    rows: RowDelta[],
+  ): Promise<void> {
     if (rows.length === 0) return;
     const t = inventoryFlows;
     const sum = (held: SQLWrapper, column: string) =>
@@ -227,7 +259,7 @@ export class InventoryService
     const latest = (held: SQLWrapper, column: string) =>
       sql`CASE WHEN ${excluded('last_seen')} >= ${t.lastSeen} THEN COALESCE(${excluded(column)}, ${held}) ELSE COALESCE(${held}, ${excluded(column)}) END`;
 
-    await this.db
+    await db
       .insert(t)
       .values(rows)
       .onConflictDoUpdate({

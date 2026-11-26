@@ -25,6 +25,13 @@ describe('InventoryService', () => {
   let deleted: number;
   /** A statement the stand-in refuses, as Postgres would a row it cannot take. */
   let refuses: (text: string, values: unknown[]) => boolean;
+  /** How it refuses: by default for what the row holds, as Postgres says it. */
+  let refusal: () => Error;
+  /** Postgres's refusal of a value: bigint out of range, SQLSTATE 22003. */
+  const outOfRange = () =>
+    Object.assign(new Error('bigint out of range'), { code: '22003' });
+  /** pg's word for a connection the server ended: no SQLSTATE at all. */
+  const terminated = () => new Error('Connection terminated unexpectedly');
   /**
    * While set, each write waits here until the spec fails it: a write in
    * flight, as long as the spec needs.
@@ -41,7 +48,7 @@ describe('InventoryService', () => {
         );
       }
       if (refuses(config.text, values)) {
-        return Promise.reject(new Error('the database refused it'));
+        return Promise.reject(refusal());
       }
       if (config.text.startsWith('select "id" from "nodes"')) {
         const rows = active.filter((id) => values.includes(id));
@@ -73,6 +80,7 @@ describe('InventoryService', () => {
     active = [A];
     deleted = 0;
     refuses = () => false;
+    refusal = outOfRange;
     held = null;
     jest.clearAllMocks();
   });
@@ -155,12 +163,33 @@ describe('InventoryService', () => {
       );
 
       expect(result).toEqual({ accepted: 3, dropped: 1, rows: 2 });
-      // The batch's statement, then each row on its own.
+      // The batch's statement, then each row on its own, in one transaction.
       expect(inserts()).toHaveLength(4);
+      expect(statements.at(-1)?.text).toBe('commit');
     });
 
-    it('fails the batch when the database refuses every row, as when it is down', async () => {
+    it('drops a lone row, and every row, the database refuses for what it holds: the batch is not sent again', async () => {
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
+
+      await expect(
+        service().ingest(exportLogs({ id: A }, [observedFlow()])),
+      ).resolves.toEqual({ accepted: 1, dropped: 1, rows: 0 });
+      // Refused once, and not asked again on its own.
+      expect(inserts()).toHaveLength(1);
+
+      await expect(
+        service().ingest(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'b.example' }),
+          ]),
+        ),
+      ).resolves.toEqual({ accepted: 2, dropped: 2, rows: 0 });
+    });
+
+    it('fails the batch when the database cannot take it, as when it is down, and asks no row again', async () => {
+      refuses = (text) => text.startsWith('insert into "inventory_flows"');
+      refusal = terminated;
 
       const failed = await service()
         .ingest(
@@ -176,8 +205,32 @@ describe('InventoryService', () => {
 
       // Drizzle wraps the driver's error; the statement's own is its cause.
       expect((failed?.cause as Error | undefined)?.message).toBe(
-        'the database refused it',
+        'Connection terminated unexpectedly',
       );
+      expect(inserts()).toHaveLength(1);
+    });
+
+    it('writes none of a batch whose rows the database stopped taking part way, so it is counted once when sent again', async () => {
+      // The batch refused for a row; then, row by row, the database goes.
+      refuses = (text, values) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        (inserts().length === 1 || values.includes('c.example'));
+      refusal = () => (inserts().length === 1 ? outOfRange() : terminated());
+
+      await expect(
+        service().ingest(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'c.example' }),
+          ]),
+        ),
+      ).rejects.toThrow();
+      // The row written before it went is rolled back with the rest.
+      const after = statements
+        .slice(statements.findIndex((s) => s.text === 'begin'))
+        .map((s) => s.text);
+      expect(after).toContain('rollback');
+      expect(after).not.toContain('commit');
     });
 
     it('drops a record older than the inventory keeps', async () => {
@@ -207,6 +260,7 @@ describe('InventoryService', () => {
         observedFlow({ [`${P}end_reason`]: 'active' }),
       ]);
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
+      refusal = terminated;
       await expect(inventory.ingest(batch)).rejects.toThrow();
 
       refuses = () => false;
