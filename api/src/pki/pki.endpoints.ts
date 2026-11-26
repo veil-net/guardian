@@ -140,11 +140,16 @@ export class EndpointsService
     await this.record('endpoint-removed', actor, row, null, {});
   }
 
-  /** Probes one endpoint now; a probe of it already running is joined. */
-  probe(id: string): Promise<EndpointView> {
+  /**
+   * Probes one endpoint now; a probe of it already running is joined. `roots`
+   * as a round read them, or read for this probe alone.
+   */
+  probe(id: string, roots?: string[]): Promise<EndpointView> {
     const running = this.running.get(id);
     if (running) return running;
-    const next = this.probeOne(id).finally(() => this.running.delete(id));
+    const next = this.probeOne(id, roots).finally(() =>
+      this.running.delete(id),
+    );
     this.running.set(id, next);
     return next;
   }
@@ -185,14 +190,25 @@ export class EndpointsService
   }
 
   private async inTurn(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    // Once for the round: no root is made or dropped by a probe.
+    const roots = await this.roots();
     await inBatches(ids, AT_ONCE, (id) =>
-      this.probe(id).catch((error: Error) =>
+      this.probe(id, roots).catch((error: Error) =>
         this.logger.warn(`An endpoint was not probed: ${error.message}`),
       ),
     );
   }
 
-  private async probeOne(id: string): Promise<EndpointView> {
+  /** Every authority's root here, PEM: what a served chain is verified against. */
+  private async roots(): Promise<string[]> {
+    const rows = await this.db
+      .select({ rootPem: certAuthorities.rootPem })
+      .from(certAuthorities);
+    return rows.map((r) => r.rootPem);
+  }
+
+  private async probeOne(id: string, given?: string[]): Promise<EndpointView> {
     await this.requireToolkit();
     const [row] = await this.db
       .select()
@@ -200,9 +216,7 @@ export class EndpointsService
       .where(eq(certEndpoints.id, id));
     if (!row) throw new NotFoundException('Endpoint not found.');
 
-    const roots = await this.db
-      .select({ rootPem: certAuthorities.rootPem })
-      .from(certAuthorities);
+    const roots = given ?? (await this.roots());
     const result = await inWorkspace(async (ws) => {
       const args = [
         `${row.host.includes(':') ? `[${row.host}]` : row.host}:${row.port}`,
@@ -211,7 +225,7 @@ export class EndpointsService
       ];
       if (row.serverName) args.push('--name', row.serverName);
       if (roots.length > 0) {
-        await ws.write('roots.pem', roots.map((r) => r.rootPem).join(''));
+        await ws.write('roots.pem', roots.join(''));
         args.push('--ca', 'roots.pem');
       }
       return this.tool.probe(args, ws.dir, HANDSHAKE_TIMEOUT_MS);
