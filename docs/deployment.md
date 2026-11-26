@@ -496,7 +496,8 @@ both, when that copy is gone.
    earlier `cloudflare` run left, since compose leaves a container whose profile
    is off running. Then, as the bootstrap admin, it brings
    Keycloak in line with what setup decided since its realm was imported: the
-   `guardian-app` client names the current address; the `guardian-accounts`
+   `guardian-app` client names the current address and holds the profile's
+   idle timeout; the `guardian-accounts`
    client holds the secret in `./secrets/` and exactly the `kc-admin-api`
    client scope, without which Keycloak's admin API refuses its tokens; its
    service account holds exactly
@@ -739,7 +740,7 @@ recreates the roles and databases the first start already made, so psql's
 > A release may add a secret, and compose refuses to start a stack whose secret
 > file is missing. `./setup.sh` generates what is new, keeps everything already in
 > `./secrets/`, and applies to Keycloak what its realm, imported once, does not
-> take from a re-render: the app client's address, the account-management
+> take from a re-render: the app client's address and idle timeout, the account-management
 > client's secret, scope and service account's roles, the login theme and banner,
 > the lockout, password, session and event settings of both realms, master and
 > guardian, the `guardian-audit` client, and the `guardian-external-auditor`

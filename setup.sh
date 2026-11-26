@@ -1937,8 +1937,8 @@ fi
 # that cannot run.
 POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
   waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
-  ssoSessionIdleTimeout ssoSessionMaxLifespan eventsEnabled eventsExpiration adminEventsEnabled
-  adminEventsDetailsEnabled passwordPolicy"
+  ssoSessionIdleTimeout ssoSessionMaxLifespan clientSessionMaxLifespan eventsEnabled eventsExpiration
+  adminEventsEnabled adminEventsDetailsEnabled passwordPolicy"
 POLICY_MOVED=""
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
   POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
@@ -1989,7 +1989,9 @@ fi
 #
 #   - app: the app's client names the current address. Only its URLs name it --
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
-#     sign-in failing with "invalid redirect_uri".
+#     sign-in failing with "invalid redirect_uri". And it holds the profile's
+#     idle timeout (client.session.idle.timeout), which overrides the realm's
+#     for the console's sessions.
 #   - accounts: guardian-accounts holds the secret in ./secrets/, its service
 #     account exactly view-users, query-users, manage-users and view-clients,
 #     and its client exactly the kc-admin-api scope: a secret --force drew is
@@ -2047,22 +2049,25 @@ if realm.get("passwordPolicy"):
 print("OWN=%s" % shlex.quote(json.dumps(own)))
 print("OWN_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in own.items())))
+# The console's client idle timeout, which the realm's import alone set.
+app = next((c for c in realm["clients"] if c.get("clientId") == "guardian-app"), {})
+print("APP_IDLE=%s" % shlex.quote(app.get("attributes", {}).get("client.session.idle.timeout", "")))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK APP_IDLE
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
        KC_TS="$(cat "${SECRETS}/keycloak_truststore_password")" \
        KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
-       APP_URL="$GUARDIAN_APP_URL" \
+       APP_URL="$GUARDIAN_APP_URL" APP_IDLE="$APP_IDLE" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
        AUDIT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
-       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
+       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e APP_IDLE \
          -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
@@ -2154,7 +2159,7 @@ admin_scope() {
   [ "$changed" -eq 1 ] && echo "$2=set" || echo "$2=unchanged"
 }
 
-# The app's client, at the current address.
+# The app's client, at the current address, with the profile's idle timeout.
 step_app() {
   local id
   id="$(client_id guardian-app)"
@@ -2167,6 +2172,12 @@ step_app() {
       -s "webOrigins=[\"${APP_URL}\"]" \
       -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
     echo "app=updated"
+  fi
+  if [ "$(kc get "clients/${id}" -r guardian --fields 'attributes(client.session.idle.timeout)' --format csv --noquotes)" = "$APP_IDLE" ]; then
+    echo "app_idle=unchanged"
+  else
+    kc update "clients/${id}" -r guardian -s "attributes.\"client.session.idle.timeout\"=${APP_IDLE}" >/dev/null
+    echo "app_idle=set"
   fi
 }
 
@@ -2313,10 +2324,10 @@ KCADM
 }
 
 # What a Keycloak administrator does by hand for a step setup could not do.
-APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
+APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}; and under Advanced, Client Session Idle to the realm's SSO Session Idle."
 ACCOUNTS_BY_HAND="Until it is right, the console's People page answers 503, or that Keycloak refused the client. In Keycloak's admin console, realm guardian, Clients, guardian-accounts: Credentials: the client secret is the contents of ./secrets/keycloak_accounts_client_secret; Service accounts roles: realm-management view-users, query-users, manage-users and view-clients, and nothing else; Client scopes: kc-admin-api the only Default. See docs/identity.md#accounts-in-the-console."
 BANNER_BY_HAND="Until a Keycloak administrator puts it there, the sign-in pages show the old one, or none. See docs/deployment.md#the-login-banner."
-POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
+POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. In realm guardian also Clients, guardian-app, Advanced: Client Session Idle, the realm's SSO Session Idle. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
 AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
 ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
 
@@ -2335,7 +2346,8 @@ said() {
 # and what a Keycloak administrator does instead.
 report_reconciled() {
   got app=updated && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
-  got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} ($(said app)). ${APP_BY_HAND}"
+  got app_idle=set && info "held Keycloak's guardian-app client to the ${PROFILE} idle timeout"
+  got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} and holds the ${PROFILE} idle timeout ($(said app)). ${APP_BY_HAND}"
   got accounts_client=secret && info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret"
   got accounts_roles=set && info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients"
   got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
