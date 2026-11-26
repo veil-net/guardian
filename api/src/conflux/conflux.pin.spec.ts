@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { status } from '@grpc/grpc-js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -87,6 +88,20 @@ describe('ConfluxPin against a real anchord', () => {
     expect(proven).toBe(realmIdOf(given.credential.genesis));
     expect(pin.pinOf('a'.repeat(64))).toBe(proven);
     expect(pin.pinOf('b'.repeat(64))).toBeNull();
+  });
+
+  it('logs no fault for the refusal it asks for, at every boot and trial', async () => {
+    const errors = jest
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+
+    try {
+      await pin.prove(tree, 'a'.repeat(64));
+
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('refuses it for a realm under another genesis, naming both', async () => {

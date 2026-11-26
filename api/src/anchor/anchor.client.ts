@@ -24,6 +24,7 @@ import {
 import { ANCHOR_CONFIG, type AnchorConfig } from './anchor.config';
 import { AnchorDaemon } from './anchor.daemon';
 import { mapGrpcError } from './anchor.errors';
+import type { Reason } from './gen/anchor/v1/common';
 import {
   CredentialsClient,
   type GenerateIdentityResponse,
@@ -128,16 +129,20 @@ export class AnchorClient implements OnModuleInit, OnApplicationShutdown {
     );
   }
 
-  /** One call with the deadline, its failure mapped to an HTTP error. */
+  /**
+   * One call with the deadline, its failure mapped to an HTTP error: `expected`
+   * as `mapGrpcError` takes it.
+   */
   private unary<Res>(
     invoke: (
       metadata: Metadata,
       options: Partial<CallOptions>,
       callback: (error: ServiceError | null, response: Res) => void,
     ) => ClientUnaryCall,
+    expected?: Reason,
   ): Promise<Res> {
     return unary(this.config.callTimeoutMs, invoke).catch((error: unknown) => {
-      throw mapGrpcError(error as ServiceError);
+      throw mapGrpcError(error as ServiceError, expected);
     });
   }
 
@@ -180,12 +185,18 @@ export class AnchorClient implements OnModuleInit, OnApplicationShutdown {
     );
   }
 
-  /** Admits one anchor to the issuer's realm. */
+  /**
+   * Admits one anchor to the issuer's realm. `expected` names a refusal the
+   * caller is asking for (`ConfluxPin` asks a pinned daemon to refuse a
+   * stranger's root): thrown as any other, and not logged as a fault.
+   */
   issueAnchorCred(
     request: IssueAnchorCredRequest,
+    expected?: Reason,
   ): Promise<IssueAnchorCredResponse> {
-    return this.unary<IssueAnchorCredResponse>((md, opts, cb) =>
-      this.credentials.issueAnchorCred(request, md, opts, cb),
+    return this.unary<IssueAnchorCredResponse>(
+      (md, opts, cb) => this.credentials.issueAnchorCred(request, md, opts, cb),
+      expected,
     );
   }
 

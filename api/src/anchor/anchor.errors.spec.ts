@@ -98,6 +98,40 @@ describe('mapGrpcError', () => {
     expect(errors).toEqual([]);
   });
 
+  it('logs nothing for the refusal a caller asked for, and anything else as ever', () => {
+    // ConfluxPin asks a pinned daemon to refuse a stranger's root at every boot
+    // and trial: that refusal is the answer, mapped as ever.
+    const pinned = mapGrpcError(
+      refusal(
+        status.INVALID_ARGUMENT,
+        'realm root is not the pinned genesis',
+        Reason.REASON_REALM_ROOT_PINNED,
+      ),
+      Reason.REASON_REALM_ROOT_PINNED,
+    );
+    expect(pinned).toBeInstanceOf(InternalServerErrorException);
+    expect(isPinnedRefusal(pinned)).toBe(true);
+    expect(errors).toEqual([]);
+
+    // The same call failing any other way is a fault, logged.
+    mapGrpcError(
+      refusal(status.UNAUTHENTICATED, 'bad token'),
+      Reason.REASON_REALM_ROOT_PINNED,
+    );
+    mapGrpcError(
+      refusal(
+        status.FAILED_PRECONDITION,
+        'the realm credential does not grant this anchor’s taints',
+        Reason.REASON_CRED_TAINTS,
+      ),
+      Reason.REASON_REALM_ROOT_PINNED,
+    );
+    expect(errors).toEqual([
+      'anchord call failed (UNAUTHENTICATED): bad token',
+      'anchord call failed (FAILED_PRECONDITION): the realm credential does not grant this anchor’s taints',
+    ]);
+  });
+
   it('reads a pinned refusal as a deployment fault, and names the fix', () => {
     // Every root and chain guardian signs with is its own, so a pinned daemon
     // refusing one means the conflux it runs is pinned to another genesis.

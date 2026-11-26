@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 
 import { AnchorClient } from '../anchor/anchor.client';
 import { isPinnedRefusal } from '../anchor/anchor.errors';
+import { Reason } from '../anchor/gen/anchor/v1/common';
 import type { GuardianConfig } from '../config/guardian.config';
 import { parseGuardianCredential } from '../guardian/guardian.credential';
 import { inline, RealmChainVerifier, toNanos } from '../realm/realm.chain';
@@ -168,22 +169,26 @@ export class ConfluxPin {
     const member = await this.probe();
     const now = new Date();
 
-    // Pinned at all: a root of no tree may not issue as a genesis.
+    // Pinned at all: a root of no tree may not issue as a genesis. The refusal
+    // is the answer asked for, so it is not logged as a fault.
     const stranger = await this.anchor.generateRealmRoot();
     let refused = false;
     let pinnedTo: string | null = null;
     try {
-      await this.anchor.issueAnchorCred({
-        root: inline(stranger.seed),
-        rootPassphrase: undefined,
-        parentChain: Buffer.alloc(0),
-        member,
-        notBeforeUnixNanos: toNanos(now),
-        // A minute: discarded before it could be used.
-        notAfterUnixNanos: toNanos(new Date(now.getTime() + 60_000)),
-        caps: [],
-        taints: [],
-      });
+      await this.anchor.issueAnchorCred(
+        {
+          root: inline(stranger.seed),
+          rootPassphrase: undefined,
+          parentChain: Buffer.alloc(0),
+          member,
+          notBeforeUnixNanos: toNanos(now),
+          // A minute: discarded before it could be used.
+          notAfterUnixNanos: toNanos(new Date(now.getTime() + 60_000)),
+          caps: [],
+          taints: [],
+        },
+        Reason.REASON_REALM_ROOT_PINNED,
+      );
     } catch (error) {
       if (!isPinnedRefusal(error)) throw error;
       refused = true;
