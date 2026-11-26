@@ -15,6 +15,7 @@ import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
 import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
+import { inBatches } from '../common/batches';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
@@ -132,7 +133,7 @@ export class AccountsService {
     caller: string,
   ): Promise<AccountView[]> {
     const [inspected, signIns, disables] = await Promise.all([
-      inBatches(users, (user) => this.inspect(user)),
+      inBatches(users, CONCURRENCY, (user) => this.inspect(user)),
       this.signIns(users.map((user) => user.id)),
       this.disables(users),
     ]);
@@ -463,7 +464,7 @@ export class AccountsService {
       );
     });
     const locked = new Map<string, boolean | null>();
-    await inBatches(suspects, async (id) => {
+    await inBatches(suspects, CONCURRENCY, async (id) => {
       try {
         locked.set(id, (await this.keycloak.bruteForceStatus(id)).disabled);
       } catch {
@@ -619,7 +620,7 @@ export class AccountsService {
     const others = users.filter((user) => user.id !== id && user.enabled);
     // Stops at the first other admin found, rather than asking after everyone.
     let found = false;
-    await inBatches(others, async (user) => {
+    await inBatches(others, CONCURRENCY, async (user) => {
       if (found) return;
       const held = await this.keycloak.effectiveRealmRoles(user.id);
       if (held.some((role) => role.name === ADMIN)) found = true;
@@ -849,27 +850,3 @@ function toView(
 
 /** Keycloak calls at once, per listing: Keycloak is shared with every sign-in. */
 const CONCURRENCY = 8;
-
-/**
- * `work` over every item, at most `CONCURRENCY` at a time, in order: each worker
- * takes the next item as it finishes one, so a slow call holds up nothing but
- * itself.
- */
-async function inBatches<T, R>(
-  items: T[],
-  work: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await work(items[i]);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker),
-  );
-
-  return out;
-}

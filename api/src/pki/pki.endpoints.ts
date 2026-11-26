@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { eq, inArray, isNull, lt, or } from 'drizzle-orm';
 
+import { inBatches } from '../common/batches';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   certAuthorities,
@@ -175,15 +176,11 @@ export class EndpointsService
   }
 
   private async inTurn(ids: string[]): Promise<void> {
-    const queue = [...ids];
-    const worker = async () => {
-      for (let id = queue.shift(); id; id = queue.shift()) {
-        await this.probe(id).catch((error: Error) =>
-          this.logger.warn(`An endpoint was not probed: ${error.message}`),
-        );
-      }
-    };
-    await Promise.all(Array.from({ length: AT_ONCE }, worker));
+    await inBatches(ids, AT_ONCE, (id) =>
+      this.probe(id).catch((error: Error) =>
+        this.logger.warn(`An endpoint was not probed: ${error.message}`),
+      ),
+    );
   }
 
   private async probeOne(id: string): Promise<EndpointView> {
