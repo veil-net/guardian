@@ -28,7 +28,12 @@ import { secretMatches } from '../auth/machine.token';
 import type { GuardianConfig } from '../config/guardian.config';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   controlEvents,
   guardian,
@@ -1462,8 +1467,6 @@ export class ConfluxNodeService {
   }
 }
 
-const UNIQUE_VIOLATION = '23505';
-
 /**
  * A node's collector token: the credential half of its `Basic` header, and one
  * line of the collector's file. Exported for the spec; the service is the only
@@ -1471,12 +1474,6 @@ const UNIQUE_VIOLATION = '23505';
  */
 export function collectorToken(nodeId: string, secret: string): string {
   return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
-}
-
-function pgErrorCode(error: unknown): string | undefined {
-  const e = error as { code?: string; cause?: { code?: string } };
-
-  return e?.code ?? e?.cause?.code;
 }
 
 const HOUR_MS = 3_600_000;

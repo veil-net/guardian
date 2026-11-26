@@ -18,7 +18,11 @@ import {
 } from 'drizzle-orm';
 
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  type Database,
+} from '../database/database.module';
 import { inventoryFlows, nodes, type RealmRow } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
 import { cbom, mergeBoms, type CycloneDx } from './inventory.cbom';
@@ -65,13 +69,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Anything else is the database unable to take a statement at all: a
  * connection lost or refused (08), resources short (53), an operator's
  * shutdown (57P0x), a connection ended under a query, which carries no code.
- * Drizzle wraps the driver's error, whose code is its cause's.
  */
 function refusedRow(error: unknown): boolean {
-  const code =
-    (error as { cause?: { code?: unknown } }).cause?.code ??
-    (error as { code?: unknown }).code;
-  return typeof code === 'string' && /^2[23]/.test(code);
+  return /^2[23]/.test(pgErrorCode(error) ?? '');
 }
 
 /** The value `ON CONFLICT DO UPDATE` would have inserted, for a column. */

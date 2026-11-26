@@ -18,7 +18,13 @@ import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
 import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  INVALID_TEXT_REPRESENTATION,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   adminNodes,
   guardian,
@@ -1175,9 +1181,6 @@ export function standingPowers(grants: Grants): Power[] {
   return grants.telemetry ? ['telemetry'] : [];
 }
 
-const UNIQUE_VIOLATION = '23505';
-const INVALID_TEXT_REPRESENTATION = '22P02';
-
 /**
  * What no realm's range may overlap, as one Postgres array literal: this
  * network, loopback, link-local, multicast and broadcast, which conflux refuses
@@ -1185,9 +1188,3 @@ const INVALID_TEXT_REPRESENTATION = '22P02';
  */
 const UNUSABLE_RANGES =
   '{0.0.0.0/8,127.0.0.0/8,169.254.0.0/16,224.0.0.0/4,255.255.255.255/32,198.18.0.0/15}';
-
-function pgErrorCode(error: unknown): string | undefined {
-  const e = error as { code?: string; cause?: { code?: string } };
-
-  return e?.code ?? e?.cause?.code;
-}

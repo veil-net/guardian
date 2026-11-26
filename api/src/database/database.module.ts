@@ -26,6 +26,21 @@ export const DRIZZLE = Symbol('DRIZZLE');
 /** The database handle every service is given. */
 export type Database = NodePgDatabase<typeof schema>;
 
+/** SQLSTATE codes guardian answers by name. */
+export const UNIQUE_VIOLATION = '23505';
+export const INVALID_TEXT_REPRESENTATION = '22P02';
+
+/**
+ * A database error's SQLSTATE: the driver's own, or, where Drizzle wrapped it,
+ * its cause's. Undefined for a connection ended under a query, which carries
+ * none.
+ */
+export function pgErrorCode(error: unknown): string | undefined {
+  const e = error as { code?: string; cause?: { code?: string } };
+
+  return e?.code ?? e?.cause?.code;
+}
+
 /**
  * Holds `key` until the caller's transaction ends (`pg_advisory_xact_lock`
  * on its hash), for what no one row stands for: a second transaction asking
