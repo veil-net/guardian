@@ -567,6 +567,54 @@ describe('conflux releases', () => {
       ).rejects.toThrow(/its anchorctl is not the lockdown build/);
       expect(readRelease(join(dir, 'set'))).toBeNull();
     });
+
+    describe('a build that never ran', () => {
+      /** `build`, killed outright when asked `word`, as a host that stops it would. */
+      const killedOn = (build: string, word: string) => {
+        const bytes = readFileSync(build);
+        const after = bytes.indexOf('\n') + 1;
+        writeFileSync(
+          build,
+          Buffer.concat([
+            bytes.subarray(0, after),
+            Buffer.from(`[ "\${1:-}" = ${word} ] && kill -KILL $$\n`),
+            bytes.subarray(after),
+          ]),
+        );
+      };
+
+      // Ending with no exit status says something about this host for now, not
+      // about the release: a plain error, asked again at the next check.
+      it.each([
+        ['asked for anchorctl root', 'anchorctl', /^its build did not run: /],
+        ['asked its version', 'version', /^its build did not run: /],
+      ])('refuses nothing when it is killed %s', async (_, word, message) => {
+        const build = join(dir, 'conflux-killed');
+        fakeConfluxBuild(build, fakePair(dir));
+        killedOn(build, word);
+
+        const failure = stageLocal({ from: build, dir: join(dir, 'set') });
+
+        await expect(failure).rejects.toThrow(message);
+        await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+        expect(readRelease(join(dir, 'set'))).toBeNull();
+      });
+
+      it('refuses nothing when its anchord is killed asked for -h', async () => {
+        const pair = fakePair(dir);
+        // ud2 where its code begins: SIGILL, before it writes a byte.
+        const anchord = readFileSync(pair.anchord);
+        anchord.set([0x0f, 0x0b], 120);
+        writeFileSync(pair.anchord, anchord);
+        const build = join(dir, 'conflux-illegal');
+        fakeConfluxBuild(build, pair);
+
+        const failure = stageLocal({ from: build, dir: join(dir, 'set') });
+
+        await expect(failure).rejects.toThrow(/^its anchord did not run: /);
+        await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+      });
+    });
   });
 
   it('reads nothing from a directory a crash left without release.json', () => {

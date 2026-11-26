@@ -135,8 +135,9 @@ export type ReleaseDocument = {
  *
  * Only a positive answer refuses. Anything that could pass on another try is a plain
  * `Error`, which the next check asks again from scratch: GitHub or a download not
- * answering, and a release still being uploaded (conflux deletes a release and
- * creates it again, then uploads its files one by one under the new id).
+ * answering, a build that could not be run at all, and a release still being
+ * uploaded (conflux deletes a release and creates it again, then uploads its files
+ * one by one under the new id).
  *
  * `message` is shown to operators (`GET /conflux`), so it names what failed and
  * never a local path; `detail` is for the log.
@@ -655,6 +656,10 @@ function localBuilds(
  *   headers, of which exactly one must be each digest it declares;
  * - that `anchord` runs here and is the daemon (`-h` names `-socket`).
  *
+ * Only an answer refuses. A build that ended with no exit status (it would not
+ * spawn, it was killed, or it ran past the timeout) says something about this host
+ * for now, not about the release: a plain error, asked again at the next check.
+ *
  * Run with `PATH` and a scratch `HOME` and nothing else of this process's
  * environment, which holds every secret the API has.
  */
@@ -681,6 +686,9 @@ async function extractPair(
       ],
       env,
     );
+    if (root.status === null) {
+      throw new Error(`its build did not run: ${root.output.slice(-400)}`);
+    }
     if (root.status !== 2 || !root.output.includes('unknown command "root"')) {
       throw new ReleaseRefused(
         `its anchorctl is not the lockdown build (the root command exited ${root.status})`,
@@ -708,6 +716,9 @@ async function extractPair(
     const daemon = await run(join(dir, ANCHORD_FILE), ['-h'], {
       PATH: env.PATH,
     });
+    if (daemon.status === null) {
+      throw new Error(`its anchord did not run: ${daemon.output.slice(-400)}`);
+    }
     if (!daemon.output.includes('-socket')) {
       throw new ReleaseRefused(
         'its anchord does not run here',
@@ -785,7 +796,8 @@ const sha256Of = (bytes: Buffer): string =>
 
 /**
  * The `anchord` and `anchorctl` digests a conflux build prints in `version`, and the
- * commit it names itself by.
+ * commit it names itself by. A build that ended with no exit status is a plain
+ * error, as in `extractPair`.
  */
 async function embeddedDigests(
   conflux: string,
@@ -801,6 +813,9 @@ async function embeddedDigests(
       ['version'],
       env ?? { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch! },
     );
+    if (answer.status === null) {
+      throw new Error(`its build did not run: ${answer.output.slice(-400)}`);
+    }
     const anchord = /^\s*anchord\s+([0-9a-f]{64})\s*$/m.exec(
       answer.output,
     )?.[1];
@@ -823,6 +838,7 @@ async function embeddedDigests(
   }
 }
 
+/** A build's exit status and output: status null when it ended without one. */
 function run(
   file: string,
   args: string[],
