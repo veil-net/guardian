@@ -40,8 +40,14 @@ export function keycloakInternalUrl(env: NodeJS.ProcessEnv): string | null {
   return (env.KEYCLOAK_INTERNAL_URL ?? '').replace(/\/+$/, '') || null;
 }
 
-/** Every call's deadline. */
+/** Every request's deadline. */
 const TIMEOUT_MS = 10_000;
+
+/**
+ * The longest one admin call can be under way: a token and the call, each
+ * under its deadline, and both again when Keycloak refuses the token (`call`).
+ */
+export const CALL_MS = 4 * TIMEOUT_MS;
 
 /**
  * Keycloak's admin API as one service account: a client-credentials token,

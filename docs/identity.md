@@ -206,7 +206,10 @@ those records have been read both read as unknown.
   it on first (Nodes, Owner, recorded), then the account goes. The deletion
   is counted and recorded under a lock on the account that handing it a node,
   or commissioning as it, takes too, so neither slips past the other. A
-  revoked node keeps its owner as a record and holds up nothing.
+  deletion whose record still reads pending a minute after it was asked --
+  the API stopped while Keycloak answered -- holds nothing up: Keycloak says
+  whether the account is still there. A revoked node keeps its owner as a
+  record and holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak

@@ -18,6 +18,7 @@ import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
 import { streamCsv, type Transaction } from '../common/csv';
+import { CALL_MS } from '../common/keycloak';
 import {
   newestFirst,
   rangeWhere,
@@ -818,19 +819,33 @@ async function lockAccount(
 }
 
 /**
+ * How long a deletion recorded `pending` may still be under way: Keycloak's
+ * longest answer to the call (`CALL_MS`), and a margin for the record's own
+ * writes around it. One older was answered, and its record not settled -- the
+ * API stopped, or its database failed under the settle -- so Keycloak alone
+ * says whether the account is there, as `ownerFor` asked it.
+ */
+export const DELETION_UNDER_WAY_MS = CALL_MS + 20_000;
+
+/**
  * Lets a node be given to an account in the caller's transaction, which
  * commits the node's owner: holds the account (`lockAccount`) and refuses one
- * whose deletion has begun or is done -- recorded pending before Keycloak is
+ * whose deletion is done, or under way -- recorded pending before Keycloak is
  * asked, so one in flight is seen. A deletion that failed left the account,
- * which may own again. `ownerFor` has checked it in Keycloak beforehand.
+ * which may own again, and so did one still pending past the longest
+ * Keycloak takes to answer (`DELETION_UNDER_WAY_MS`), which would otherwise
+ * refuse it for good. `ownerFor` has checked it in Keycloak beforehand.
  */
 export async function holdOwner(
   tx: Pick<Transaction, 'execute' | 'select'>,
   owner: { subject: string; username: string | null },
 ): Promise<void> {
   await lockAccount(tx, owner.subject);
-  const [deletion] = await tx
-    .select({ id: accountEvents.id })
+  const deletions = await tx
+    .select({
+      outcome: sql<string>`${accountEvents.details}->>'outcome'`,
+      at: accountEvents.at,
+    })
     .from(accountEvents)
     .where(
       and(
@@ -838,9 +853,9 @@ export async function holdOwner(
         eq(accountEvents.action, 'deleted'),
         sql`${accountEvents.details}->>'outcome' in ('pending', 'done')`,
       ),
-    )
-    .limit(1);
-  if (deletion) {
+    );
+  const since = Date.now() - DELETION_UNDER_WAY_MS;
+  if (deletions.some((d) => d.outcome === 'done' || d.at.getTime() > since)) {
     throw new ConflictException(
       `${owner.username ?? owner.subject} is being deleted, or was. Choose another account.`,
     );

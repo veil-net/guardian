@@ -8,7 +8,10 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-import { AccountsService } from '../accounts/accounts.service';
+import {
+  AccountsService,
+  DELETION_UNDER_WAY_MS,
+} from '../accounts/accounts.service';
 import type { KeycloakAdmin } from '../accounts/keycloak-admin.client';
 import type { AnchorClient } from '../anchor/anchor.client';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
@@ -37,11 +40,16 @@ describe('a node’s owner', () => {
   };
   const ACTOR = { subject: 'sub-mgr', username: 'mo', sourceAddr: '10.0.0.9' };
   const NEW_OWNER = { subject: 'sub-ops', username: 'ops-lead' };
+  /** A deletion of the new owner's account, recorded `ago` ms before now. */
+  const deleting = (outcome: 'pending' | 'done', ago = 1_000) => ({
+    outcome,
+    at: new Date(Date.now() - ago),
+  });
 
   const setup = (
     node: Record<string, unknown> | null = NODE,
-    /** What the read for the new owner's deletion finds. */
-    deletion: { id: string }[] = [],
+    /** What the read for the new owner's deletions finds. */
+    deletions: { outcome: string; at: Date }[] = [],
   ) => {
     const written: unknown[] = [];
     const recorded: unknown[] = [];
@@ -55,17 +63,19 @@ describe('a node’s owner', () => {
       },
       select: () => ({
         from: (table: unknown) => ({
-          where: () => ({
-            limit: () =>
-              table === accountEvents
-                ? Promise.resolve(deletion)
-                : {
+          where: () =>
+            table === accountEvents
+              ? Object.assign(Promise.resolve(deletions), {
+                  limit: (n: number) => Promise.resolve(deletions.slice(0, n)),
+                })
+              : {
+                  limit: () => ({
                     for: (strength: string) => {
                       locks.push(strength);
                       return Promise.resolve(node ? [node] : []);
                     },
-                  },
-          }),
+                  }),
+                },
         }),
       }),
       update: () => ({
@@ -126,19 +136,36 @@ describe('a node’s owner', () => {
     expect(row).toMatchObject({ ownerSubject: 'sub-ops' });
   });
 
-  it('refuses an account whose deletion has begun or is done, and writes nothing', async () => {
-    const { service, written, recorded, locks } = setup(NODE, [{ id: 'e1' }]);
+  it('refuses an account whose deletion is under way or done, and writes nothing', async () => {
+    for (const deletion of [deleting('pending'), deleting('done', 3_600_000)]) {
+      const { service, written, recorded, locks } = setup(NODE, [deletion]);
 
-    await expect(
-      service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
-    ).rejects.toThrow(
-      new ConflictException(
-        'ops-lead is being deleted, or was. Choose another account.',
-      ),
-    );
-    expect(locks).toEqual(['account:sub-ops']);
-    expect(written).toEqual([]);
-    expect(recorded).toEqual([]);
+      await expect(
+        service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
+      ).rejects.toThrow(
+        new ConflictException(
+          'ops-lead is being deleted, or was. Choose another account.',
+        ),
+      );
+      expect(locks).toEqual(['account:sub-ops']);
+      expect(written).toEqual([]);
+      expect(recorded).toEqual([]);
+    }
+  });
+
+  it('hands it to an account whose deletion is still pending past the longest Keycloak takes to answer', async () => {
+    // Answered long ago and never settled -- the API stopped, or its
+    // database failed under the settle -- so Keycloak alone says whether the
+    // account is there, and `ownerFor` found it.
+    const { service, written } = setup(NODE, [
+      deleting('pending', DELETION_UNDER_WAY_MS + 1_000),
+      deleting('pending', 3_600_000),
+    ]);
+
+    await service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR);
+    expect(written).toEqual([
+      { ownerSubject: 'sub-ops', ownerUsername: 'ops-lead' },
+    ]);
   });
 
   it('writes and records nothing when the owner named is the owner it has', async () => {
@@ -171,7 +198,7 @@ describe('a node’s owner', () => {
   it('is not given to a commissioner whose account’s deletion has begun or is done', async () => {
     // Signed before the transaction, refused inside it under the account's
     // lock, where a deletion of it waits or is seen: no node is written.
-    const { db, recorded, locks } = setup(NODE, [{ id: 'e1' }]);
+    const { db, recorded, locks } = setup(NODE, [deleting('pending')]);
     const service = new ConfluxNodeService(
       db as unknown as Database,
       {
