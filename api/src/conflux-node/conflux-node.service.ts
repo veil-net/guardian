@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, getTableColumns, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { holdOwner } from '../accounts/accounts.service';
@@ -227,13 +227,14 @@ export class ConfluxNodeService {
   }
 
   /**
-   * Every node's name by its AnchorID, revoked ones included: what a flow table
-   * shows in place of a peer's id when the peer is one of ours.
+   * The names of the nodes among these AnchorIDs, revoked ones included: what
+   * a flow table shows in place of a peer's id when the peer is one of ours.
    */
-  async namesByAnchorId(): Promise<Map<string, string>> {
+  async namesByAnchorId(anchorIds: string[]): Promise<Map<string, string>> {
     const rows = await this.db
       .select({ anchorId: nodes.anchorId, name: nodes.name })
-      .from(nodes);
+      .from(nodes)
+      .where(inArray(nodes.anchorId, anchorIds));
 
     return new Map(rows.map((r) => [r.anchorId, r.name]));
   }
