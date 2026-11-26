@@ -142,7 +142,8 @@ ENV KC_HTTPS_TRUST_STORE_TYPE=bcfks
 
 # The Keycloak image carries no curl or wget, so the readiness probe is done
 # with bash's /dev/tcp against the management port (9000), which is where
-# KC_HEALTH_ENABLED exposes /health/ready. start-period is generous because the
+# --health-enabled, built in above, exposes /health/ready. start-period is
+# generous because the
 # first boot runs Liquibase migrations and the realm import.
 # Probed every second until it first passes (--start-interval, Docker 25 and
 # later; older engines ignore it), then at the interval: whatever waits on this

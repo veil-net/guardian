@@ -123,8 +123,7 @@ services:
       - guardian-edge
     # No published port: browsers reach Keycloak through caddy, at /auth.
     environment:
-      # --- database ---
-      KC_DB: postgres
+      # --- database (the dialect, postgres, is built into the image) ---
       KC_DB_URL: "jdbc:postgresql://postgres:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/opt/keycloak/tls/ca.crt"
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
@@ -134,12 +133,11 @@ services:
       # to start if the BC-FIPS jars are absent.
       KC_FIPS_MODE: strict
 
-      # --- TLS (BCFKS keystores are mandatory under strict FIPS) ---
+      # --- TLS (BCFKS keystores are mandatory under strict FIPS; the image
+      # sets both stores' type) ---
       KC_HTTPS_KEY_STORE_FILE: /opt/keycloak/tls/keycloak.bcfks
-      KC_HTTPS_KEY_STORE_TYPE: bcfks
       KC_HTTPS_KEY_STORE_PASSWORD_FILE: /run/secrets/keycloak_keystore_password
       KC_HTTPS_TRUST_STORE_FILE: /opt/keycloak/tls/truststore.bcfks
-      KC_HTTPS_TRUST_STORE_TYPE: bcfks
       KC_HTTPS_TRUST_STORE_PASSWORD_FILE: /run/secrets/keycloak_truststore_password
       KC_HTTP_ENABLED: "false"
       # General trust for the internal CA. Needed by kcadm (which talks to the
@@ -156,13 +154,13 @@ services:
       KC_PROXY_HEADERS: xforwarded
 
       # --- health on the management port (9000) ---
-      # Health only: metrics are off, since nothing scrapes them and they would
-      # be served unauthenticated to every container on both networks. The
-      # management interface would otherwise inherit HTTPS from the main
-      # listener, and the container healthcheck (bash /dev/tcp, since the image
-      # has no curl) cannot speak TLS. Port 9000 is never published, and what it
-      # tells another container on these networks is whether Keycloak is up.
-      KC_HEALTH_ENABLED: "true"
+      # Health only, built into the image: metrics are off, since nothing
+      # scrapes them and they would be served unauthenticated to every
+      # container on both networks. The management interface would otherwise
+      # inherit HTTPS from the main listener, and the container healthcheck
+      # (bash /dev/tcp, since the image has no curl) cannot speak TLS. Port 9000
+      # is never published, and what it tells another container on these
+      # networks is whether Keycloak is up.
       KC_HTTP_MANAGEMENT_SCHEME: http
 
       # --- bootstrap admin ---
