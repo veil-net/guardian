@@ -442,9 +442,8 @@ export interface StatusResponse {
    */
   reverseProxies: ReverseProxy[];
   /**
-   * Observer is what the daemon's observer is doing, where the daemon serves the Observer
-   * (-allow-observer), whether an anchor runs or not; absent where it does not. Here as well as
-   * behind GetObserver for the reason the proxies are: status is what an operator runs to see
+   * Observer is what the daemon's observer is doing, whether an anchor runs or not. Here as well
+   * as behind GetObserver for the reason the proxies are: status is what an operator runs to see
    * what the daemon is doing, and reading the start of every flow the host carries is that.
    */
   observer?:

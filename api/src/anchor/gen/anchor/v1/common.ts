@@ -191,13 +191,15 @@ export enum Reason {
   REASON_MESSAGE_TOO_LARGE = 9,
   REASON_PROTOCOL_NAME_TOO_LONG = 10,
   /**
-   * REASON_CRED_MOVED - A valid credential for a different position in the realm tree. Re-delegating an
-   * anchor is a restart, not a renewal. FAILED_PRECONDITION.
+   * REASON_CRED_MOVED - A valid credential for a different position in the realm tree, at SetRealmCred or
+   * SetObserverCred. Re-delegating an anchor is a restart, and moving an observer a stop and a
+   * start, not a renewal. FAILED_PRECONDITION.
    */
   REASON_CRED_MOVED = 14,
   /**
-   * REASON_CRED_REFUSED - The credential did not verify, or none was supplied: at Start, Restart and
-   * SetRealmCred, checked exactly as a peer would check it. INVALID_ARGUMENT. Also an
+   * REASON_CRED_REFUSED - The credential did not verify, or none was supplied: at Start, Restart, SetRealmCred,
+   * StartObserver and SetObserverCred, checked exactly as a peer would check it.
+   * INVALID_ARGUMENT. Also an
    * OfferRealmLinks delegation refused, INVALID_ARGUMENT for one that does not verify and
    * FAILED_PRECONDITION for one that would narrow the depth the realms below rely on.
    */
@@ -285,8 +287,8 @@ export enum Reason {
    */
   REASON_EXPORT_CONFIG_INVALID = 29,
   /**
-   * REASON_REALM_ROOT_PINNED - This build is pinned to one genesis and the request names another tree: a Start or
-   * Restart whose realm root is not that genesis, or an issuing call whose root or parent
+   * REASON_REALM_ROOT_PINNED - This build is pinned to one genesis and the request names another tree: a Start, Restart or
+   * StartObserver whose realm root is not that genesis, or an issuing call whose root or parent
    * chain does not descend from it. Nothing about the request's shape fixes it; it needs a
    * root and a chain from the tree this build serves. INVALID_ARGUMENT.
    */
@@ -350,6 +352,11 @@ export enum Reason {
    * as whom, decides it, not the request. FAILED_PRECONDITION.
    */
   REASON_CAPTURE_UNAVAILABLE = 39,
+  /**
+   * REASON_NOT_OBSERVING - SetObserverCred with no observer running: there is no credential to renew. Start the
+   * observer with the credential instead. FAILED_PRECONDITION.
+   */
+  REASON_NOT_OBSERVING = 40,
   UNRECOGNIZED = -1,
 }
 
@@ -457,6 +464,9 @@ export function reasonFromJSON(object: any): Reason {
     case 39:
     case "REASON_CAPTURE_UNAVAILABLE":
       return Reason.REASON_CAPTURE_UNAVAILABLE;
+    case 40:
+    case "REASON_NOT_OBSERVING":
+      return Reason.REASON_NOT_OBSERVING;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -534,6 +544,8 @@ export function reasonToJSON(object: Reason): string {
       return "REASON_PEER_BLOCKED";
     case Reason.REASON_CAPTURE_UNAVAILABLE:
       return "REASON_CAPTURE_UNAVAILABLE";
+    case Reason.REASON_NOT_OBSERVING:
+      return "REASON_NOT_OBSERVING";
     case Reason.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -666,7 +678,10 @@ export interface Route {
 
 /** Subnets is what an anchor offers to forward for its realm, and where the list came from. */
 export interface Subnets {
-  /** Entries is the list as it was named: interface names, networks, or "all". */
+  /**
+   * Entries is the list as it was named: interface names, networks, and "*" for every private
+   * network on the host.
+   */
   entries: string[];
   /**
    * By is the member whose Subnets order wrote the list, and AtUnixNanos when it signed the

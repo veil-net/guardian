@@ -374,7 +374,6 @@ $ sudo conflux uninstall --yes
 
 The orders are anchorctl's: conflux passes every word it does not own to the anchorctl
 it embeds, over its own daemon's socket, so they need root as conflux does.
-anchorctl's own help for `subnets` says `all` for every network; anchor takes `*`.
 A move or a list set from the CLI is the node's and the realm's: guardian's record of
 where a node sits shows only what was done from the console.
 

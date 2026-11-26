@@ -95,8 +95,10 @@ export enum EventKind {
    * EVENT_KIND_BLOCKED - A block on peer has taken force on this anchor: the realm's knowledge says it is an
    * outsider, and this anchor has ended whatever it held with it. detail is the reason of the
    * block in force on it. On every member a block reaches, the one that issued it included;
-   * and for an anchor a block of another member brought back, since what a blocked member
-   * signed after its block counts for nothing, its unblocks included.
+   * for an anchor a block of another member brought back, since what a blocked member signed
+   * after its block counts for nothing, its unblocks included; and for one the end of a block on
+   * a member that holds block brought back, since what that member signed while blocked counts
+   * again.
    */
   EVENT_KIND_BLOCKED = 14,
   /**
@@ -113,6 +115,17 @@ export enum EventKind {
    * anchor out of a compartment an entry binds its networks to.
    */
   EVENT_KIND_SUBNETS_WITHHELD = 16,
+  /**
+   * EVENT_KIND_PEER_RELAYED - peer, which this anchor had lost its way to, can be reached through a relay again: an
+   * advertisement of it newer than the one held when it was lost named a relay this anchor
+   * holds a connection to. A newer record alone says nothing, since the relays it would be read
+   * with are from before the loss. Lost means this anchor's own way to it ended in failure —
+   * its last connection ended, or an open or a send to it failed for want of a path while no
+   * connection to it was held — never a peer it has merely not talked to. Once for each return:
+   * the return no other kind marks, since a peer reached only through a relay brings no
+   * connection of its own.
+   */
+  EVENT_KIND_PEER_RELAYED = 17,
   UNRECOGNIZED = -1,
 }
 
@@ -169,6 +182,9 @@ export function eventKindFromJSON(object: any): EventKind {
     case 16:
     case "EVENT_KIND_SUBNETS_WITHHELD":
       return EventKind.EVENT_KIND_SUBNETS_WITHHELD;
+    case 17:
+    case "EVENT_KIND_PEER_RELAYED":
+      return EventKind.EVENT_KIND_PEER_RELAYED;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -212,6 +228,8 @@ export function eventKindToJSON(object: EventKind): string {
       return "EVENT_KIND_UNBLOCKED";
     case EventKind.EVENT_KIND_SUBNETS_WITHHELD:
       return "EVENT_KIND_SUBNETS_WITHHELD";
+    case EventKind.EVENT_KIND_PEER_RELAYED:
+      return "EVENT_KIND_PEER_RELAYED";
     case EventKind.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
@@ -652,7 +670,10 @@ export interface ReadPeerSubnetsResponse {
 
 export interface SetPeerSubnetsRequest {
   peer: string;
-  /** Subnets is the whole list to serve: interface names, networks, or "all". */
+  /**
+   * Subnets is the whole list to serve: interface names, networks, and "*" for every private
+   * network on the member's host.
+   */
   subnets: string[];
 }
 
@@ -4647,7 +4668,8 @@ export const NodeService = {
   /**
    * BlockPeer blocks one anchor of this realm: every member treats it as an outsider, as it
    * treats an anchor of another tree, until not_after or until a member unblocks it. It is
-   * not stopped and is told nothing.
+   * not stopped: each member closes its connections with it, and ignores its dials, refused at
+   * their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
    *
    * A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
    * its credential chain, held by every member, written down by each and handed to a member
@@ -4670,7 +4692,8 @@ export const NodeService = {
   },
   /**
    * UnblockPeer lifts a block: the anchor is a member again on every member the unblock
-   * reaches. Any member whose credential grants block may, whoever issued the block.
+   * reaches, and its dials pass the knock again. Any member whose credential grants block may,
+   * whoever issued the block.
    * PERMISSION_DENIED with REASON_BLOCK_REFUSED without the capability or for an anchor that
    * is not blocked.
    */
@@ -4713,9 +4736,10 @@ export const NodeService = {
    * SetPeerTaints moves another member to the compartments named: a Taints order, which the
    * member carries out by writing the grant down, moving to it, and publishing it to the realm,
    * so every member holds it to the new set. Its current generation is read first and the
-   * grant is the next. PERMISSION_DENIED with REASON_ORDER_REFUSED when this anchor's credential
-   * does not grant taint, when the member was started without a directory, or when another
-   * grant reached it first; the message names which.
+   * grant is the next. INVALID_ARGUMENT for a name that cannot be a compartment's, or more
+   * names than an anchor may carry. PERMISSION_DENIED with REASON_ORDER_REFUSED when this
+   * anchor's credential does not grant taint, when the member was started without a directory,
+   * or when another grant reached it first; the message names which.
    */
   setPeerTaints: {
     path: "/anchor.v1.Node/SetPeerTaints" as const,
@@ -4747,11 +4771,12 @@ export const NodeService = {
    * SetPeerSubnets overwrites what another member offers to forward with the entries given,
    * whole: a Subnets order, which the member writes down and serves in place of its configured
    * list, from then on and across restarts, starting to forward if it was not. Empty offers
-   * nothing. INVALID_ARGUMENT for a list past what an order carries. PERMISSION_DENIED with
-   * REASON_ORDER_REFUSED without the capability, for a member started without a directory, for
-   * an entry its host is not on, and for a member whose host interface was adopted; the message
-   * names which. UNAVAILABLE with REASON_ORDER_FAILED when its host would not be set up to
-   * forward, and it goes on serving what it did.
+   * nothing. INVALID_ARGUMENT for a list past what an order carries, or an entry bound to a
+   * name that cannot be a compartment's. PERMISSION_DENIED with REASON_ORDER_REFUSED without
+   * the capability, for a member started without a directory, for an entry its host is not on,
+   * and for a member whose host interface was adopted; the message names which. UNAVAILABLE
+   * with REASON_ORDER_FAILED when its host would not be set up to forward, and it goes on
+   * serving what it did.
    */
   setPeerSubnets: {
     path: "/anchor.v1.Node/SetPeerSubnets" as const,
@@ -4946,7 +4971,8 @@ export interface NodeServer extends UntypedServiceImplementation {
   /**
    * BlockPeer blocks one anchor of this realm: every member treats it as an outsider, as it
    * treats an anchor of another tree, until not_after or until a member unblocks it. It is
-   * not stopped and is told nothing.
+   * not stopped: each member closes its connections with it, and ignores its dials, refused at
+   * their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
    *
    * A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
    * its credential chain, held by every member, written down by each and handed to a member
@@ -4961,7 +4987,8 @@ export interface NodeServer extends UntypedServiceImplementation {
   blockPeer: handleUnaryCall<BlockPeerRequest, BlockPeerResponse>;
   /**
    * UnblockPeer lifts a block: the anchor is a member again on every member the unblock
-   * reaches. Any member whose credential grants block may, whoever issued the block.
+   * reaches, and its dials pass the knock again. Any member whose credential grants block may,
+   * whoever issued the block.
    * PERMISSION_DENIED with REASON_BLOCK_REFUSED without the capability or for an anchor that
    * is not blocked.
    */
@@ -4978,9 +5005,10 @@ export interface NodeServer extends UntypedServiceImplementation {
    * SetPeerTaints moves another member to the compartments named: a Taints order, which the
    * member carries out by writing the grant down, moving to it, and publishing it to the realm,
    * so every member holds it to the new set. Its current generation is read first and the
-   * grant is the next. PERMISSION_DENIED with REASON_ORDER_REFUSED when this anchor's credential
-   * does not grant taint, when the member was started without a directory, or when another
-   * grant reached it first; the message names which.
+   * grant is the next. INVALID_ARGUMENT for a name that cannot be a compartment's, or more
+   * names than an anchor may carry. PERMISSION_DENIED with REASON_ORDER_REFUSED when this
+   * anchor's credential does not grant taint, when the member was started without a directory,
+   * or when another grant reached it first; the message names which.
    */
   setPeerTaints: handleUnaryCall<SetPeerTaintsRequest, SetPeerTaintsResponse>;
   /**
@@ -4993,11 +5021,12 @@ export interface NodeServer extends UntypedServiceImplementation {
    * SetPeerSubnets overwrites what another member offers to forward with the entries given,
    * whole: a Subnets order, which the member writes down and serves in place of its configured
    * list, from then on and across restarts, starting to forward if it was not. Empty offers
-   * nothing. INVALID_ARGUMENT for a list past what an order carries. PERMISSION_DENIED with
-   * REASON_ORDER_REFUSED without the capability, for a member started without a directory, for
-   * an entry its host is not on, and for a member whose host interface was adopted; the message
-   * names which. UNAVAILABLE with REASON_ORDER_FAILED when its host would not be set up to
-   * forward, and it goes on serving what it did.
+   * nothing. INVALID_ARGUMENT for a list past what an order carries, or an entry bound to a
+   * name that cannot be a compartment's. PERMISSION_DENIED with REASON_ORDER_REFUSED without
+   * the capability, for a member started without a directory, for an entry its host is not on,
+   * and for a member whose host interface was adopted; the message names which. UNAVAILABLE
+   * with REASON_ORDER_FAILED when its host would not be set up to forward, and it goes on
+   * serving what it did.
    */
   setPeerSubnets: handleUnaryCall<SetPeerSubnetsRequest, SetPeerSubnetsResponse>;
   /**
@@ -5224,7 +5253,8 @@ export interface NodeClient extends Client {
   /**
    * BlockPeer blocks one anchor of this realm: every member treats it as an outsider, as it
    * treats an anchor of another tree, until not_after or until a member unblocks it. It is
-   * not stopped and is told nothing.
+   * not stopped: each member closes its connections with it, and ignores its dials, refused at
+   * their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
    *
    * A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
    * its credential chain, held by every member, written down by each and handed to a member
@@ -5253,7 +5283,8 @@ export interface NodeClient extends Client {
   ): ClientUnaryCall;
   /**
    * UnblockPeer lifts a block: the anchor is a member again on every member the unblock
-   * reaches. Any member whose credential grants block may, whoever issued the block.
+   * reaches, and its dials pass the knock again. Any member whose credential grants block may,
+   * whoever issued the block.
    * PERMISSION_DENIED with REASON_BLOCK_REFUSED without the capability or for an anchor that
    * is not blocked.
    */
@@ -5312,9 +5343,10 @@ export interface NodeClient extends Client {
    * SetPeerTaints moves another member to the compartments named: a Taints order, which the
    * member carries out by writing the grant down, moving to it, and publishing it to the realm,
    * so every member holds it to the new set. Its current generation is read first and the
-   * grant is the next. PERMISSION_DENIED with REASON_ORDER_REFUSED when this anchor's credential
-   * does not grant taint, when the member was started without a directory, or when another
-   * grant reached it first; the message names which.
+   * grant is the next. INVALID_ARGUMENT for a name that cannot be a compartment's, or more
+   * names than an anchor may carry. PERMISSION_DENIED with REASON_ORDER_REFUSED when this
+   * anchor's credential does not grant taint, when the member was started without a directory,
+   * or when another grant reached it first; the message names which.
    */
   setPeerTaints(
     request: SetPeerTaintsRequest,
@@ -5355,11 +5387,12 @@ export interface NodeClient extends Client {
    * SetPeerSubnets overwrites what another member offers to forward with the entries given,
    * whole: a Subnets order, which the member writes down and serves in place of its configured
    * list, from then on and across restarts, starting to forward if it was not. Empty offers
-   * nothing. INVALID_ARGUMENT for a list past what an order carries. PERMISSION_DENIED with
-   * REASON_ORDER_REFUSED without the capability, for a member started without a directory, for
-   * an entry its host is not on, and for a member whose host interface was adopted; the message
-   * names which. UNAVAILABLE with REASON_ORDER_FAILED when its host would not be set up to
-   * forward, and it goes on serving what it did.
+   * nothing. INVALID_ARGUMENT for a list past what an order carries, or an entry bound to a
+   * name that cannot be a compartment's. PERMISSION_DENIED with REASON_ORDER_REFUSED without
+   * the capability, for a member started without a directory, for an entry its host is not on,
+   * and for a member whose host interface was adopted; the message names which. UNAVAILABLE
+   * with REASON_ORDER_FAILED when its host would not be set up to forward, and it goes on
+   * serving what it did.
    */
   setPeerSubnets(
     request: SetPeerSubnetsRequest,

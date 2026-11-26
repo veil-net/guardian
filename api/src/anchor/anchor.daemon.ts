@@ -265,12 +265,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // daemon to dial an arbitrary network address and ship it this realm's
         // operational detail, and nothing here needs it: guardian reads nodes'
         // telemetry rather than producing its own.
+        // anchord always serves its Observer, which captures only once started
+        // with a credential: guardian never starts it -- it would inventory this
+        // container's own traffic, which nothing here reads -- and takes its
+        // machines' records from the collector.
         `-allow-credentials=${this.config.allowCredentials}`,
         '-allow-observability=false',
-        // And the observer off: it would capture this container's traffic for
-        // an inventory of guardian's own, which nothing here reads -- guardian
-        // takes its machines' records from the collector.
-        '-allow-observer=false',
         // Confines every path a control-socket caller can name to one
         // directory: a Credentials `save_path`, every Secret path, an
         // ExportConfig's certificates, a Start config's key files, dir,
