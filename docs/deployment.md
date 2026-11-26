@@ -106,6 +106,7 @@ is set, and routes by path:
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
 | `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the node has no overlay to come over |
+| `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | api, with no session | anyone relying on a certificate this guardian issued: each authority's revocation lists and CA certificates, public by design ([certificates.md](certificates.md)) |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
 
@@ -621,9 +622,13 @@ Smartcard sign-in is not available behind caddy yet; see
 ## Air-gapped install
 
 The stack is built to run with no outbound network, but **the build is not**.
-Building pulls base images, BC-FIPS jars from Maven Central, packages from the npm
-registry, the console's two typefaces from Google Fonts (`next/font/google`, at
-`next build`), and, for the FIPS base, OpenSSL and Node tarballs.
+Building pulls base images (Docker Hub, and quay.io for Keycloak's), Debian
+packages (Debian's mirrors for Keycloak's build stages and the FIPS base, and
+PGDG, `apt.postgresql.org`, for pgaudit in the Postgres image), BC-FIPS jars
+from Maven Central, packages from the npm registry, the console's two typefaces
+from Google Fonts (`next/font/google`, at `next build`), the channel's conflux
+release from GitHub unless `setup.sh --conflux` hands one over, and, for the
+FIPS base, OpenSSL's tarballs from GitHub and Node's from nodejs.org.
 
 Build on a connected host, then transfer:
 
