@@ -54,9 +54,12 @@ into its `main`), then guardian.
 - one into any other base fails.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
-request's base fires, and an edit should cost a checkout rather than the suite. `main` is still
-the default branch, so a pull request opened from the web lands against `main` and is failed
-there until it is retargeted.
+request's base fires, and an edit should cost a checkout rather than the suite. It runs on
+`pull_request_target`, so the workflow and the script that judge a pull request are its base
+branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
+pull request is checked out or run, and its head is read as data, its commit for git to compare
+and the anchor lock in it. `main` is still the default branch, so a pull request opened from the
+web lands against `main` and is failed there until it is retargeted.
 
 **Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
 checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,
