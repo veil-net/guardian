@@ -105,11 +105,11 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   }
 
   /**
-   * The bearer token, as a value read at call time rather than captured.
+   * The bearer token of the daemon spawned last.
    *
-   * A restart mints a fresh one, so anything holding the string would go on
-   * authenticating against the corpse. The gRPC interceptor takes this method,
-   * not its result.
+   * A spawn draws a fresh one, so it is read when a channel is opened, which
+   * happens in the tick a daemon starts listening (`started$`), and never held
+   * longer than that channel.
    */
   token(): string {
     return this.currentToken;

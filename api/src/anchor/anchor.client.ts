@@ -116,7 +116,7 @@ export class AnchorClient implements OnModuleInit, OnApplicationShutdown {
     this.credentials = new CredentialsClient(
       '',
       ChannelCredentials.createInsecure(),
-      stubOptions(this.channel, () => this.daemon.token()),
+      stubOptions(this.channel, this.daemon.token()),
     );
   }
 

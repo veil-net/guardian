@@ -87,7 +87,7 @@ export class AdminNodeClient {
 
   private open(): void {
     this.channel = openChannel(this.config.socketPath);
-    const token = () => this.daemon.token();
+    const token = this.daemon.token();
     this.lifecycle = new LifecycleClient(
       '',
       ChannelCredentials.createInsecure(),

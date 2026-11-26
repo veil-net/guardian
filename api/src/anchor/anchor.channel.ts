@@ -52,7 +52,8 @@ export function openChannel(socketPath: string): Channel {
 }
 
 /**
- * The options a stub is built with: the channel, and the token on every call.
+ * The options a stub is built with: the channel, and on every call the token of
+ * the daemon it was opened for (`bearer`).
  *
  * **A fresh object per stub.** `Client`'s constructor reads
  * `options.interceptors` and then deletes the key from the object it was
@@ -61,7 +62,7 @@ export function openChannel(socketPath: string): Channel {
  * the client, not the channel: `Channel` never looks at them, so putting them
  * beside the keepalive settings compiles, runs, and authenticates nothing.
  */
-export function stubOptions(channel: Channel, token: () => string) {
+export function stubOptions(channel: Channel, token: string) {
   return { channelOverride: channel, interceptors: [bearer(token)] };
 }
 
@@ -126,15 +127,19 @@ export function unary<Res>(
 /**
  * Puts the bearer token on every call.
  *
- * A function rather than the string, because a restart mints a fresh token and
- * anything holding the old one would go on authenticating against the corpse.
+ * The token is the one the channel was opened for. A spawn draws a new one, and
+ * the stubs are rebuilt with every channel, at the daemon's `started$`, so each
+ * channel presents its own daemon's token and no other. A call still made on
+ * the channel of a daemon that has gone cannot act on the one that replaced it
+ * at the same socket path before that one's `started$`: it is refused rather
+ * than reaching a daemon whose admin node's anchor has not been started yet.
  */
 const bearer =
-  (token: () => string): Interceptor =>
+  (token: string): Interceptor =>
   (options, nextCall) =>
     new InterceptingCall(nextCall(options), {
       start(metadata, listener, next) {
-        metadata.set('authorization', `Bearer ${token()}`);
+        metadata.set('authorization', `Bearer ${token}`);
         next(metadata, listener);
       },
     });
