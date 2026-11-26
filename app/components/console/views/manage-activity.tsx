@@ -6,7 +6,6 @@ import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Spinner } from "@/components/ui/spinner"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
@@ -22,7 +21,7 @@ import {
   type RecordKind,
 } from "@/components/console/manage/activity"
 import { personName } from "@/components/console/manage/vocabulary"
-import { dataPanel, dataPanelBody, filterRail, Loading, Page, PageHeader, StatusDot } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, filterRail, Loading, LoadOlder, Page, PageHeader, StatusDot } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { accountEventsCsvHref, useAccountEvents } from "@/hooks/use-accounts"
 import { pkiEventsCsvHref, usePkiEvents } from "@/hooks/use-certificates"
@@ -329,22 +328,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
         </div>
 
         <DataPager pager={pager} />
-        {more && (
-          <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-            Older entries are available.
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-auto data-disabled:opacity-50"
-              disabled={reading}
-              focusableWhenDisabled
-              onClick={readOlder}
-            >
-              {reading && <Spinner data-icon="inline-start" aria-hidden />}
-              {reading ? "Loading…" : "Load older"}
-            </Button>
-          </div>
-        )}
+        {more && <LoadOlder framed reading={reading} onLoad={readOlder} />}
       </Card>
     </div>
   )

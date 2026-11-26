@@ -11,8 +11,10 @@ import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
 import { motion, type HTMLMotionProps } from "motion/react"
 import { cn } from "cn"
 
+import { Button } from "@/components/ui/button"
 import { ProgressIndicator, ProgressTrack } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { InfoTip } from "@/components/console/info-tip"
@@ -770,6 +772,41 @@ export const dataPanelBody = cn(
  */
 export const filterRail =
   "lg:sticky lg:top-[calc(4.5rem+var(--page-header,0px))] lg:max-h-[calc(100svh-6rem-var(--page-header,0px))] lg:overflow-y-auto lg:pr-1"
+
+/**
+ * Under a log read a page at a time, while it has more: that older entries are
+ * there, and Load older, which reads the next page (`onLoad`), pending while
+ * it does (`reading`). `framed` rules it off under a card's table; in a
+ * sheet's section it is a line of its own.
+ */
+export function LoadOlder({
+  what = "entries",
+  reading,
+  onLoad,
+  framed,
+}: {
+  what?: string
+  reading: boolean
+  onLoad: () => void
+  framed?: boolean
+}) {
+  return (
+    <div className={cn("flex flex-wrap items-center gap-3 text-xs text-muted-foreground", framed && "border-t px-4 py-2.5")}>
+      Older {what} are available.
+      <Button
+        variant="outline"
+        size="sm"
+        className="ml-auto data-disabled:opacity-50"
+        disabled={reading}
+        focusableWhenDisabled
+        onClick={onLoad}
+      >
+        {reading && <Spinner data-icon="inline-start" aria-hidden />}
+        {reading ? "Loading…" : "Load older"}
+      </Button>
+    </div>
+  )
+}
 
 /**
  * A table's body whose rows fade in when the operator's own filter, search or

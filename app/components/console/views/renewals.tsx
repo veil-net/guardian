@@ -14,7 +14,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { CompactStrip, HourBars } from "@/components/console/compact-strip"
 import { DataPager, usePager } from "@/components/console/data-pager"
@@ -26,6 +25,7 @@ import {
   dataPanelBody,
   linkText,
   Loading,
+  LoadOlder,
   Page,
   PageHeader,
   rowOpenProps,
@@ -448,22 +448,7 @@ function RecordCard({
         </div>
 
         <DataPager pager={pager} />
-        {more && (
-          <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-            Older entries are available.
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-auto data-disabled:opacity-50"
-              disabled={reading}
-              focusableWhenDisabled
-              onClick={readOlder}
-            >
-              {reading && <Spinner data-icon="inline-start" aria-hidden />}
-              {reading ? "Loading…" : "Load older"}
-            </Button>
-          </div>
-        )}
+        {more && <LoadOlder framed reading={reading} onLoad={readOlder} />}
       </Card>
     </section>
   )

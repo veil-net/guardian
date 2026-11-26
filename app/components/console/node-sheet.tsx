@@ -9,7 +9,6 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { TabsContent } from "@/components/ui/tabs"
 import { Algorithm } from "@/components/console/class-mark"
@@ -21,6 +20,7 @@ import {
   FactList,
   linkText,
   Loading,
+  LoadOlder,
   Meter,
   SheetSection,
   StatusDot,
@@ -467,22 +467,7 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
           ))}
         </TableBody>
       </Table>
-      {record.hasNextPage && (
-        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          Older renewals are available.
-          <Button
-            variant="outline"
-            size="sm"
-            className="ml-auto data-disabled:opacity-50"
-            disabled={record.isFetchingNextPage}
-            focusableWhenDisabled
-            onClick={() => void record.fetchNextPage()}
-          >
-            {record.isFetchingNextPage && <Spinner data-icon="inline-start" aria-hidden />}
-            {record.isFetchingNextPage ? "Loading…" : "Load older"}
-          </Button>
-        </div>
-      )}
+      {record.hasNextPage && <LoadOlder what="renewals" reading={record.isFetchingNextPage} onLoad={() => void record.fetchNextPage()} />}
     </div>
   )
 }
