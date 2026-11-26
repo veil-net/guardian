@@ -333,6 +333,38 @@ describe('ConfluxUpdater', () => {
     expect(existsSync(join(config.confluxDir, 'dev-latest-2'))).toBe(false);
   });
 
+  it('refuses nothing for a release still being uploaded, and takes it once it is whole', async () => {
+    const path = build(false);
+    release += 1;
+    const whole = {
+      tag: 'dev-latest',
+      id: release,
+      commit: `${release}`.padEnd(40, '0'),
+      publishedAt: `2026-11-0${release}T00:00:00Z`,
+      files: withSums(mkdtempSync(join(dir, 'sums-')), {
+        'conflux-linux-amd64': path,
+      }),
+    };
+    // Its build is up, and its SHA256SUMS not yet.
+    github.publish({ ...whole, files: { 'conflux-linux-amd64': path } });
+
+    const first = await updater.update();
+
+    expect(first).toMatchObject({ changed: false, anchordRestarted: false });
+    expect(first.status.refused).toBeNull();
+    expect(first.status.lastError).toBe(
+      'conflux dev-latest could not be fetched and checked; it will be retried at the next check',
+    );
+    expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(false);
+
+    github.publish(whole);
+    const second = await updater.update();
+
+    expect(second).toMatchObject({ changed: true, anchordRestarted: false });
+    expect(second.status.lastError).toBeNull();
+    expect(binary.live?.release.id).toBe(2);
+  });
+
   it('refuses nothing when a download fails, and fetches the release afresh at the next check', async () => {
     publish(build(false));
     const downloads = config.confluxDownloads;
@@ -343,7 +375,7 @@ describe('ConfluxUpdater', () => {
     expect(failed).toMatchObject({ changed: false, anchordRestarted: false });
     expect(failed.status.refused).toBeNull();
     expect(failed.status.lastError).toBe(
-      'conflux dev-latest could not be downloaded; it will be retried at the next check',
+      'conflux dev-latest could not be fetched and checked; it will be retried at the next check',
     );
     expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(false);
 

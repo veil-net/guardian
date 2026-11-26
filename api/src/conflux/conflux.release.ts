@@ -131,8 +131,12 @@ export type ReleaseDocument = {
 
 /**
  * A release that failed a check: what it holds is not what it says, or not what
- * this deployment may run. Kept refused until the channel moves, where any other
- * failure (GitHub or a download not answering) is tried again at the next check.
+ * this deployment may run. Kept refused until the channel moves.
+ *
+ * Only a positive answer refuses. Anything that could pass on another try is a plain
+ * `Error`, which the next check asks again from scratch: GitHub or a download not
+ * answering, and a release still being uploaded (conflux deletes a release and
+ * creates it again, then uploads its files one by one under the new id).
  *
  * `message` is shown to operators (`GET /conflux`), so it names what failed and
  * never a local path; `detail` is for the log.
@@ -292,8 +296,9 @@ export async function fetchReleaseDocument(options: {
  *
  * `dir` must not exist: a staged release is never written over, so a crash leaves a
  * directory without `release.json`, which nothing reads. `only` narrows the assets
- * fetched; `HOST_BUILD` is always among them when the release has one, and is the
- * one run, so the pair it carries is extracted beside it and checked.
+ * fetched; `HOST_BUILD` is always among them, and is the one run, so the pair it
+ * carries is extracted beside it and checked. The document is checked whole either
+ * way: a release still being uploaded is a plain `Error`, fetched afresh next time.
  */
 export async function stageRelease(options: {
   doc: ReleaseDocument;
@@ -308,34 +313,15 @@ export async function stageRelease(options: {
   const retry = options.retry ?? RETRY;
   const base = `${options.downloads ?? CONFLUX_DOWNLOADS}/${doc.tag_name}`;
 
-  if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
-    // conflux carries the lockdown anchorctl and never anchoradmin, the one build
-    // that can create a realm root. A release holding one is refused whole.
-    throw new ReleaseRefused('it lists an anchoradmin build');
-  }
-  const pending = doc.assets.filter((a) => a.state !== 'uploaded');
-  if (pending.length > 0) {
-    throw new Error(
-      `conflux ${doc.tag_name} is being republished: ${pending.map((a) => a.name).join(', ')} not uploaded yet`,
-    );
-  }
-
-  // Every file is held to the digest GitHub lists for it, SHA256SUMS included:
-  // a file with none rests on nothing but the bytes that arrived.
-  const sumsAsset = doc.assets.find((a) => a.name === SUMS);
-  const wanted = buildsOf(doc).filter(
+  checkListing(doc);
+  // Every file is held to the digest GitHub lists for it, SHA256SUMS included,
+  // which `checkListing` has seen listed for each.
+  const sumsAsset = doc.assets.find((a) => a.name === SUMS)!;
+  const builds = buildsOf(doc);
+  const wanted = builds.filter(
     (a) =>
       !options.only || options.only.includes(a.name) || a.name === HOST_BUILD,
   );
-  if (!sumsAsset) throw new ReleaseRefused(`it has no ${SUMS}`);
-  if (!wanted.some((a) => a.name === HOST_BUILD)) {
-    throw new ReleaseRefused(`it has no ${HOST_BUILD}, which this API runs`);
-  }
-  for (const asset of [sumsAsset, ...wanted]) {
-    if (!digestOf(asset)) {
-      throw new ReleaseRefused(`GitHub lists no digest for ${asset.name}`);
-    }
-  }
 
   // One signal for every download, so the first that fails stops the rest
   // before the caller removes the directory they are writing into.
@@ -352,6 +338,15 @@ export async function stageRelease(options: {
     retry,
   });
   const sums = parseSums(readFileSync(join(dir, SUMS), 'utf8'));
+  const missing = [...sums.keys()].filter(
+    (name) => BUILD.test(name) && !builds.some((a) => a.name === name),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `conflux ${doc.tag_name} (release ${doc.id}) is not all uploaded yet: its ` +
+        `${SUMS} names ${missing.join(', ')}, which GitHub does not list`,
+    );
+  }
 
   const fetching = wanted.map(async (asset): Promise<ConfluxAsset> => {
     const listed = sums.get(asset.name);
@@ -563,6 +558,39 @@ export async function sha256File(path: string): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
+
+/**
+ * What GitHub's release document must list before anything is fetched or run, read
+ * off the document alone.
+ *
+ * An `anchoradmin` build refuses the release whole: conflux carries the lockdown
+ * `anchorctl` and never `anchoradmin`, the one build that can create a realm root.
+ * Anything else missing is a release not yet whole, which a later check may find
+ * complete: an asset still uploading, no `SHA256SUMS`, no linux build, or a file
+ * GitHub lists no digest for yet (each file is held to that digest, and with none
+ * it would rest on nothing but the bytes that arrived).
+ */
+function checkListing(doc: ReleaseDocument): void {
+  if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
+    throw new ReleaseRefused('it lists an anchoradmin build');
+  }
+  const unready = doc.assets
+    .filter(
+      (a) =>
+        (a.name === SUMS || BUILD.test(a.name)) &&
+        (a.state !== 'uploaded' || !digestOf(a)),
+    )
+    .map((a) => a.name);
+  for (const name of [SUMS, HOST_BUILD]) {
+    if (!doc.assets.some((a) => a.name === name)) unready.push(name);
+  }
+  if (unready.length > 0) {
+    throw new Error(
+      `conflux ${doc.tag_name} (release ${doc.id}) is not all uploaded yet: ` +
+        `${unready.join(', ')} not listed as uploaded, with a digest`,
+    );
+  }
+}
 
 /** Writes `release.json` last, and whole: its presence is what says the rest is there. */
 function writeRelease(dir: string, release: ConfluxRelease): ConfluxRelease {

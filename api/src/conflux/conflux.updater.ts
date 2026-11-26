@@ -105,7 +105,8 @@ const TRIALS_BEFORE_REFUSAL = 3;
  * `TRIALS_BEFORE_REFUSAL` trials. One such failure is no verdict -- a call that
  * timed out under load says nothing about the release -- so it is reported
  * (`lastError`) and tried again at the next check. GitHub or a download not
- * answering refuses nothing either: the next check asks again from scratch.
+ * answering, or a release still being uploaded, refuses nothing either: the next
+ * check asks again from scratch.
  *
  * Checked at boot, hourly, and when an admin asks (`POST /conflux/check`), one check
  * at a time, while updates are on (`GUARDIAN_CONFLUX_UPDATES`). Off, or with a local
@@ -294,7 +295,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       if (this.stop.signal.aborted) return outcome(false, false);
       if (!(error instanceof ReleaseRefused)) {
         return failed(
-          `conflux ${doc.tag_name} could not be downloaded`,
+          `conflux ${doc.tag_name} could not be fetched and checked`,
           error as Error,
         );
       }

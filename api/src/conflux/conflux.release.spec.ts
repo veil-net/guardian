@@ -152,21 +152,93 @@ describe('conflux releases', () => {
     expect(readRelease(join(dir, 'set'))).toBeNull();
   });
 
-  it('refuses a release whose GitHub listing gives a file no digest', async () => {
-    publish();
-    const listed = await doc();
-    listed.assets.find((a) => a.name === 'conflux-darwin-arm64')!.digest = null;
+  describe('a release still being uploaded', () => {
+    // conflux deletes a release and creates it again, then uploads its files
+    // one by one: until the last is up, the document lists only part of it.
+    const unready: [string, (listed: ReleaseDocument) => void][] = [
+      [
+        'a file GitHub lists no digest for yet',
+        (listed) => {
+          listed.assets.find((a) => a.name === 'conflux-darwin-arm64')!.digest =
+            null;
+        },
+      ],
+      [
+        'a file still uploading',
+        (listed) => {
+          Object.assign(
+            listed.assets.find((a) => a.name === 'SHA256SUMS')!,
+            {
+              state: 'starter',
+              digest: null,
+            },
+          );
+        },
+      ],
+      [
+        'no SHA256SUMS',
+        (listed) => {
+          listed.assets = listed.assets.filter((a) => a.name !== 'SHA256SUMS');
+        },
+      ],
+      [
+        'no linux build',
+        (listed) => {
+          listed.assets = listed.assets.filter(
+            (a) => a.name !== 'conflux-linux-amd64',
+          );
+        },
+      ],
+    ];
 
-    await expect(
-      stageRelease({
-        doc: listed,
-        channel: 'dev-latest',
-        dir: join(dir, 'set'),
-        downloads: github.downloads,
-      }),
-    ).rejects.toThrow(
-      new ReleaseRefused('GitHub lists no digest for conflux-darwin-arm64'),
+    it.each(unready)(
+      'is tried again later, not refused, when it lists %s, and nothing is fetched',
+      async (_, change) => {
+        publish();
+        const listed = await doc();
+        change(listed);
+        const before = github.requests.length;
+
+        const failure = stageRelease({
+          doc: listed,
+          channel: 'dev-latest',
+          dir: join(dir, 'set'),
+          downloads: github.downloads,
+          retry: QUICK,
+        });
+
+        await expect(failure).rejects.toThrow(
+          /^conflux dev-latest \(release 1\) is not all uploaded yet: /,
+        );
+        await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+        expect(github.requests).toHaveLength(before);
+        expect(existsSync(join(dir, 'set'))).toBe(false);
+      },
     );
+
+    it('is tried again later when its SHA256SUMS names a build GitHub does not list yet', async () => {
+      const { files } = publish();
+      // Its SHA256SUMS is up, and the darwin build it names is not yet.
+      github.publish({
+        tag: 'dev-latest',
+        id: 1,
+        commit: 'c0ffee'.padEnd(40, '0'),
+        publishedAt: '2026-11-01T16:33:17Z',
+        files: Object.fromEntries(
+          Object.entries(files).filter(
+            ([name]) => name !== 'conflux-darwin-arm64',
+          ),
+        ),
+      });
+
+      const failure = stage();
+
+      await expect(failure).rejects.toThrow(
+        'conflux dev-latest (release 1) is not all uploaded yet: its SHA256SUMS ' +
+          'names conflux-darwin-arm64, which GitHub does not list',
+      );
+      await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+    });
   });
 
   it('refuses nothing when a download does not answer: that is tried again', async () => {
