@@ -13,6 +13,7 @@ import type {
   CertStatus,
   KeyAlgorithm,
 } from "@/lib/guardian/api-types"
+import { certificatesCsvName, csvCell } from "@/lib/guardian/exports"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import type { Attachment } from "@/lib/server/fixture-inventory"
 
@@ -22,6 +23,27 @@ import type { Attachment } from "@/lib/server/fixture-inventory"
  * endpoints it probes, with dates around `FIXTURE_NOW`. What the API's conflux
  * would compute — a fingerprint, a chain check — is made up here, stable per name.
  */
+
+/** `GET /pki/certificates/export.csv`'s columns, as the API names them (`pki.controller.ts` `certificatesCsv`). */
+const CERTIFICATES_CSV_HEADER = [
+  "serial",
+  "common_name",
+  "names",
+  "used_by",
+  "key",
+  "key_class",
+  "authentication",
+  "issuer",
+  "not_before",
+  "not_after",
+  "status",
+  "revoked_at",
+  "revocation_reason",
+  "key_origin",
+  "issued_at",
+  "issued_by",
+  "served_on",
+]
 
 /** A refusal, as the API's would arrive. */
 export class PkiRefusal extends Error {
@@ -290,6 +312,8 @@ export function createFixturePki() {
       .filter((e) => e.served?.serial === c.serial)
       .map((e) => ({ id: e.id, host: e.host, port: e.port, serverName: e.serverName })),
   })
+  /** Every certificate as `GET /pki/certificates` lists it: the soonest to end first. */
+  const listed = () => [...certs].sort((x, y) => x.notAfter.localeCompare(y.notAfter)).map(certificateView)
 
   const authorityOf = (id: string) => {
     const a = authorities.find((x) => x.id === id)
@@ -506,10 +530,30 @@ export function createFixturePki() {
     }
 
     if (a === "certificates") {
-      if (!id && method === "GET") return [...certs].sort((x, y) => x.notAfter.localeCompare(y.notAfter)).map(certificateView)
+      if (!id && method === "GET") return listed()
+      // As the API writes it: a line per certificate in the list's order, every cell escaped.
       if (id === "export.csv" && method === "GET") {
-        const lines = certs.map((x) => [x.serial, x.commonName, x.names.join(" "), x.profile, x.keyAlgorithm, x.keyClass, x.authentication, x.issuer, x.notBefore, x.notAfter, statusOf(x)].join(","))
-        return new PkiFile({ type: "text/csv; charset=utf-8", filename: "certificates.csv", text: ["serial,common_name,names,used_by,key,key_class,authentication,issuer,not_before,not_after,status", ...lines].join("\r\n") + "\r\n" })
+        const rows = listed().map((x) => [
+          x.serial,
+          x.commonName,
+          x.names.join(" "),
+          x.profile,
+          x.keyAlgorithm,
+          x.keyClass,
+          x.authentication,
+          x.issuer,
+          x.notBefore,
+          x.notAfter,
+          x.status,
+          x.revokedAt,
+          x.revocationReason,
+          x.keyOrigin,
+          x.issuedAt,
+          x.issuedBy,
+          x.servedOn.map((e) => `${e.host}:${e.port}`).join(" "),
+        ])
+        const text = [CERTIFICATES_CSV_HEADER, ...rows].map((line) => `${line.map(csvCell).join(",")}\r\n`).join("")
+        return new PkiFile({ type: "text/csv; charset=utf-8", filename: certificatesCsvName(), text })
       }
       if (!id && method === "POST") {
         const ask = body as { authorityId: string; request?: string; algorithm?: KeyAlgorithm; passphrase?: string; commonName?: string; names?: string[]; profile: CertProfile; days?: number }

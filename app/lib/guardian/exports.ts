@@ -25,6 +25,9 @@ const today = () => new Date(getNow()).toISOString().slice(0, 10)
 export const inventoryExportName = (realm: string) =>
   `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${today()}`
 
+/** `certificates-<date>.csv`: the name the API gives every certificate's CSV. */
+export const certificatesCsvName = () => `certificates-${today()}.csv`
+
 /** The order the API lists the inventory in: worst first, what could not be assessed before what is safe, no cryptography last. */
 export const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 

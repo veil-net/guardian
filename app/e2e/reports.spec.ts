@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises"
 import type { Page } from "@playwright/test"
 
 import { asRole, discoverScope, expect, expectRealm, isMobile, openPage, sidebar, tabBar, test } from "./fixtures"
@@ -29,6 +30,29 @@ test("one realm: each download is a link over the choices, in its format's colum
 
   const [download] = await Promise.all([page.waitForEvent("download"), file(page, "Download office CBOM").click()])
   expect(download.suggestedFilename()).toMatch(/^pqc-office-.*-cbom\.json$/)
+})
+
+test("the certificates CSV is the API's: named for the day, every column, each cell escaped", async ({ page, baseURL }) => {
+  await page.goto("/discover/reports")
+  // A certificate whose name a spreadsheet would run as a formula, comma and all.
+  const issued = await page.request.post("/api/guardian/pki/certificates", {
+    headers: { origin: new URL(baseURL!).origin },
+    data: { authorityId: "a7c1e2d4-5b6f-4a81-9c0d-1e2f3a4b5c01", algorithm: "ml-dsa-65", passphrase: "a passphrase", commonName: "=SUM(1,2)", names: ["a.example.gov"], profile: "server" },
+  })
+  expect(issued.ok()).toBe(true)
+
+  const csv = page.getByRole("link", { name: "Download the certificates CSV" })
+  await expect(csv).toHaveAttribute("title", "certificates-2026-09-23.csv")
+  await expect(page.getByRole("region", { name: "Certificates", exact: true })).toContainText("certificates-2026-09-23.csv")
+  const [download] = await Promise.all([page.waitForEvent("download"), csv.click()])
+  expect(download.suggestedFilename()).toBe("certificates-2026-09-23.csv")
+  const [header, ...lines] = (await readFile((await download.path())!, "utf8")).trimEnd().split("\r\n")
+  expect(header).toBe(
+    "serial,common_name,names,used_by,key,key_class,authentication,issuer,not_before,not_after,status,revoked_at,revocation_reason,key_origin,issued_at,issued_by,served_on"
+  )
+  expect(lines.find((l) => l.includes("SUM"))).toMatch(/^[0-9A-F:]+,"'=SUM\(1,2\)",a\.example\.gov,server,ML-DSA-65,/)
+  // Served where the probe found it, as the API lists the endpoints.
+  expect(lines.find((l) => l.startsWith("41:24:71:9C"))).toMatch(/,intranet\.office\.example\.gov:443$/)
 })
 
 test("every realm: the API's one CBOM, and a CSV for each realm", async ({ page }) => {

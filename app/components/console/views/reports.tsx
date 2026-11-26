@@ -61,7 +61,7 @@ import {
   type ScopedInventory,
 } from "@/hooks/use-inventory"
 import type { ApiCertificate, InventorySource } from "@/lib/guardian/api-types"
-import { inventoryExportName } from "@/lib/guardian/exports"
+import { certificatesCsvName, inventoryExportName } from "@/lib/guardian/exports"
 import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
@@ -305,7 +305,7 @@ function CertificatesExport({
           title={<span id="certificates-export">Certificates</span>}
           meta="CSV · all authorities"
           action={
-            <a href={certificatesCsvHref} download title="certificates.csv" aria-label="Download the certificates CSV" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            <a href={certificatesCsvHref} download title={certificatesCsvName()} aria-label="Download the certificates CSV" className={buttonVariants({ variant: "outline", size: "sm" })}>
               <DownloadIcon data-icon="inline-start" />
               CSV
             </a>
@@ -342,7 +342,7 @@ function CertificatesExport({
               <dt className="text-muted-foreground">Realm scope</dt>
               <dd>Not applied</dd>
               <dt className="text-muted-foreground">File</dt>
-              <dd className="font-mono">certificates.csv</dd>
+              <dd className="font-mono">{certificatesCsvName()}</dd>
             </dl>
           </div>
         )}
