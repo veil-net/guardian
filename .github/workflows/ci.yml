@@ -299,14 +299,16 @@ jobs:
                 })'
       - name: The system suite's scripts parse
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'for f in ci/system/run.sh ci/system/inside.sh ci/system/sweep.sh; do bash -n "$f" || exit 1; done && bash ./ci/system/run.sh --help >/dev/null'
+      # In the caddy the edge image is built from, read off its Dockerfile.
       - name: Caddyfile adapts in each certificate mode
         run: |
+          image="$(sed -n 's/^ARG CADDY_IMAGE=//p' caddy/Dockerfile)"
+          [ -n "$image" ] || { echo "::error file=caddy/Dockerfile::no ARG CADDY_IMAGE"; exit 1; }
           for tls in internal own acme; do
             docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
               -e GUARDIAN_HOST=guardian.example.gov -e GUARDIAN_TLS="$tls" \
               -e GUARDIAN_ACME_EMAIL=ops@example.gov \
-              caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee \
-              caddy adapt --config /etc/caddy/Caddyfile >/dev/null
+              "$image" caddy adapt --config /etc/caddy/Caddyfile >/dev/null
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done
 

@@ -17,10 +17,9 @@ ARG POSTGRES_IMAGE=postgres:18.7-trixie@sha256:c699303802144847d238196173655dbbe
 
 FROM ${POSTGRES_IMAGE} AS runtime
 
-ARG PG_MAJOR=18
-
 # pgaudit is maintained per-PostgreSQL-major on its own branch, mirroring the
-# PostgreSQL project's own model. Packaged from PGDG rather than built here.
+# PostgreSQL project's own model. Packaged from PGDG rather than built here, for
+# the major the base image sets in its PG_MAJOR, so it cannot name another.
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \

@@ -84,7 +84,8 @@ Caddy, actionlint, a `postgres -C` check in the pinned image).
 - pnpm at the pinned version from npm (`npm i --prefix "$S/pnpm" pnpm@<ver>`, then
   that `node_modules/.bin` first on `PATH`; corepack 0.34 cannot run pnpm 12,
   0.36 can, and Node 25 and later ship no corepack at all, which is why
-  `ci/run.sh` installs `corepack@0.36.0` from npm into an image that lacks it).
+  `ci/run.sh` installs the corepack its `COREPACK` line names from npm into an
+  image that lacks it, and the system runner's image the same one).
 - protoc from Maven Central as `PROTOC=`
   (`com/google/protobuf/protoc/4.<ver>/protoc-4.<ver>-linux-x86_64.exe`), checked
   against its `.sha1` and `--version`; `proto:check` then proves it byte for byte.
@@ -224,7 +225,7 @@ printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guar
   GUARDIAN_API_URL=https://guardian.example.gov KEYCLOAK_PUBLIC_URL=https://guardian.example.gov/auth \
   GUARDIAN_OTLP_ENDPOINT=guardian.example.gov:443 NODE_UID=1000 GUARDIAN_LOGIN_BANNER=on >> "$env"
 docker compose --env-file "$env" config --quiet 2>&1 | grep 'variable is not set' && echo FAIL
-C=caddy:2.11.9-alpine   # the tag caddy/Dockerfile pins
+C=$(sed -n 's/^ARG CADDY_IMAGE=//p' caddy/Dockerfile)   # the caddy the edge image is built from
 docker run --rm -v "$PWD/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" $C caddy fmt --diff /etc/caddy/Caddyfile \
   | grep -E '^[-+] ' && echo FAIL           # exits 0 either way; a -/+ line is drift
 for tls in internal own acme; do for ip in "" 192.0.2.10; do   # GUARDIAN_HOST alone, and with GUARDIAN_HOST_IP
@@ -274,15 +275,16 @@ Find them with `git grep -nE 'node:2[0-9]-|(guardian|GUARDIAN_IMAGE_NAMESPACE:-g
 | NestJS | a major moves with its official migration guide (docs.nestjs.com/migration-guide) and the release notes of each `@nestjs/*` package, read item by item against `src/`; then the installed source where the guide is vague. For 12 (2026-11-03): ESM only, so Jest needs Node ≥ 24.9 **and** `--experimental-vm-modules` (the `test` scripts); passport's `defaultStrategy` belongs in `PassportModule.register` (it is); config 12 changed only the `validationSchema`/`validationOptions` path, which guardian does not use; and lifecycle hooks within a module now run by dependency level (`hierarchyLevel`, one more than the deepest constructor dependency): init and bootstrap dependencies first, shutdown dependents first, where 11 ran a module's hooks in parallel. A hook may await what it depends on (`daemon.ensureStarted()`, `guardian.ready()`, `adminNodes.firstRound`), never a provider that depends on it, which would now deadlock. |
 | FIPS base | `node-fips/Dockerfile` (`NODE_VERSION`+`NODE_SHA256`, `OPENSSL_LIB_VERSION`+SHA on the 3.5 LTS line, `OPENSSL_FIPS_VERSION=3.1.2` which stays as the validated module, `DEBIAN_BASE` digest; `build-node-fips.sh` reads its default tag off `NODE_VERSION`), `.env.example`, `api/Dockerfile` comment, `app/components/console/views/deployment.tsx`, `docs/fips.md`, `docs/deployment.md`, README. Keep it on a Node LTS line, at that line's newest release; move it to another line deliberately, never just because the stock base moved (it may trail it). Hash the tarballs yourself. |
 | Keycloak | `keycloak/Dockerfile` (`KEYCLOAK_IMAGE` tag@digest, `DEBIAN_BASE`, and each BC-FIPS jar's version + SHA-256 — the versions in that Keycloak release's `pom.xml`, `bouncycastle.*fips.version`; `UPSTREAM_LOGIN_FTL_SHA256`, with `keycloak/themes/guardian/login/login.ftl` re-copied from the new release's keycloak.v2 and its guardian blocks put back — the build names the new hash), compose `image:` (`setup.sh` reads its `KC_IMAGE` from compose), `docs/deployment.md` `docker save` list, `docs/architecture.md`, README |
-| Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest, `PG_MAJOR`; PGDG's `postgresql-18-pgaudit` must exist for that Debian), compose (`PG_MAJOR` arg, `image:`), `docs/deployment.md`, `docs/architecture.md`, README |
+| Postgres + pgaudit | `postgres/Dockerfile` (`POSTGRES_IMAGE` `postgres:<18.x>-trixie`@digest; pgaudit's package follows the major the base image sets in `PG_MAJOR`, and PGDG's `postgresql-<major>-pgaudit` must exist for that Debian), compose (`image:`), `docs/deployment.md`, `docs/architecture.md`, README |
 | Collector, Prometheus | their `Dockerfile` `ARG …_IMAGE` tag@digest, compose `image:`, `docs/deployment.md`. Validate after a bump: `validate --config /etc/otelcol-contrib/config.yaml` (with an empty `/etc/otelcol/credentials/nodes.tokens` and a dummy `/run/secrets/inventory_token` mounted: the `file` provider reads it, and validate fails without it) and `promtool check config /etc/prometheus/prometheus.yml` in the built images. A valid config proves neither the metric names nor the auth reload: the conflux e2e's "shows every machine exporting over OTLP on the telemetry routes" does, because its collector starts before any node is commissioned and guardian queries anchor's names verbatim. It caught `basicauth` reading its htpasswd only at start and the exporter's default `_ratio` suffix (2026-10-08). |
-| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, `ci.yml` (`deploy` job, the same tag@digest), this file's deployment checks |
+| Caddy | `caddy/Dockerfile` `CADDY_IMAGE` tag@digest, which `ci.yml`'s `deploy` job and this file's deployment checks read from it |
 | cloudflared | compose `image:` (`cloudflare/cloudflared:<ver>@sha256:…`, pulled, not built). Traveller's compose takes `cloudflare/cloudflared:latest`, so there is no release of its to match: take the newest, by digest |
 | Docker CLI | `ci/system/runner.Dockerfile` `DOCKER_CLI` tag@digest: the system runner's client, talking to the host daemon (API 1.44, Docker 25, the floor `inside.sh` checks) |
 | conflux | nothing pinned: the API image takes the newest release of its channel, the updater the newest after that, and CI builds the commit the channel's release names. The release must carry contract §8 (`93-cli-control`) and the observer (`conflux up --observe`, which flows need) |
 | Go (CI builds) | none here: `ci/anchor-pair.sh` and `ci/conflux-build.sh` run `golang:<the go line of the source's go.mod>` |
 | ShellCheck | this file's deployment checks (`koalaman/shellcheck:v…`) |
-| Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh`, so bump `@playwright/test` |
+| Playwright image | derived from `app/pnpm-lock.yaml` by `app/e2e/docker.sh` (`--image` prints it for the system runner), so bump `@playwright/test` |
+| corepack | `COREPACK` in `ci/run.sh`, which the system runner's image is built with (`ci/system/run.sh`) |
 | Actions | `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/create-github-app-token` in `ci.yml` and `branch-flow.yml`, `actions/checkout` in `back-merge.yml` |
 
 Re-resolve each `@sha256:` digest for the new tag

@@ -715,15 +715,7 @@ export async function deploy(): Promise<Deployment> {
       API_IMAGE,
       apiContext(work),
     );
-    docker(
-      'build',
-      '-q',
-      '--build-arg',
-      'PG_MAJOR=18',
-      '-t',
-      PG_IMAGE,
-      join(ROOT, 'postgres'),
-    );
+    docker('build', '-q', '-t', PG_IMAGE, join(ROOT, 'postgres'));
     for (const [tag, dir] of [
       [COLLECTOR_IMAGE, 'collector'],
       [PROMETHEUS_IMAGE, 'prometheus'],

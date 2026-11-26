@@ -55,8 +55,6 @@ services:
   postgres:
     build:
       context: ./postgres
-      args:
-        PG_MAJOR: "18"
     image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/postgres:18.7
     <<: *hardening
     logging: *logging
