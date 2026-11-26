@@ -232,27 +232,31 @@ function refuseAnswer(url: string, res: Response): never {
  * ("fetch failed", "terminated") and a socket error carries its code.
  */
 function noAnswer(error: unknown): boolean {
-  if (error instanceof TypeError) return true;
-  const code = (error as { code?: unknown; cause?: { code?: unknown } }).code;
-  const cause = (error as { cause?: { code?: unknown } }).cause?.code;
-  return [code, cause].some(
-    (c) =>
-      typeof c === 'string' &&
+  return (
+    error instanceof TypeError ||
+    codesOf(error).some((code) =>
       /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|UND_ERR)/.test(
-        c,
+        code,
       ),
+    )
   );
 }
 
 /** Whether a failure is no way to GitHub at all: no such host, or no listener. */
 function unreachable(error: unknown): boolean {
-  const code = (error as { code?: unknown; cause?: { code?: unknown } }).code;
-  const cause = (error as { cause?: { code?: unknown } }).cause?.code;
-  return [code, cause].some(
-    (c) =>
-      typeof c === 'string' &&
-      /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/.test(c),
+  return codesOf(error).some((code) =>
+    /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/.test(code),
   );
+}
+
+/** The codes a failure carries, its own and its cause's, where undici puts a socket's. */
+function codesOf(error: unknown): string[] {
+  const { code, cause } = error as {
+    code?: unknown;
+    cause?: { code?: unknown };
+  };
+
+  return [code, cause?.code].filter((c): c is string => typeof c === 'string');
 }
 
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
