@@ -45,6 +45,14 @@ const READ_WAIT_MS = 5000;
 /** A route reads Keycloak again only when the last read is older than this. */
 const FRESH_MS = 30_000;
 
+/**
+ * How far before the newest record held a read starts. Keycloak stamps a
+ * record when it happens and commits it after, so one can land behind a newer
+ * one already read; reading from the newest instant alone would pass it by for
+ * good.
+ */
+const LOOKBACK_MS = 5 * 60_000;
+
 const STATE_KEY = 'keycloak-sync';
 
 export type NewKeycloakEvent = typeof keycloakEvents.$inferInsert;
@@ -52,14 +60,14 @@ export type NewKeycloakEvent = typeof keycloakEvents.$inferInsert;
 /**
  * Keycloak's records of the guardian realm, read into `keycloak_events`.
  *
- * Every five minutes, and on a route's read when the last is
- * more than half a minute old, both records -- sign-ins (`/events`) and admin
- * changes (`/admin-events`) -- are read oldest first from the newest instant
- * already held, inclusive: Keycloak's `dateFrom` takes milliseconds, and a
- * record read twice is kept once (`kind`, Keycloak's id). On an empty table
- * that is everything Keycloak still holds, so a database started over fills
- * again with as much as Keycloak kept. One run at a time; a caller during a
- * run shares it.
+ * Every five minutes, and on a route's read when the last is more than half a
+ * minute old, both records -- sign-ins (`/events`) and admin changes
+ * (`/admin-events`) -- are read oldest first from five minutes before the
+ * newest instant already held (`LOOKBACK_MS`): Keycloak's `dateFrom` takes
+ * milliseconds, and a record read twice is kept once (`kind`, Keycloak's id).
+ * On an empty table that is everything Keycloak still holds, so a database
+ * started over fills again with as much as Keycloak kept. One run at a time; a
+ * caller during a run shares it.
  */
 @Injectable()
 export class KeycloakEventsService
@@ -200,7 +208,7 @@ export class KeycloakEventsService
     return next;
   }
 
-  /** One record, from the newest instant held; see `readForward`. */
+  /** One record, from `LOOKBACK_MS` before the newest instant held; see `readForward`. */
   private async pull(
     kind: KeycloakEventKind,
     read: (window: EventWindow) => Promise<NewKeycloakEvent[]>,
@@ -209,7 +217,8 @@ export class KeycloakEventsService
       .select({ newest: max(keycloakEvents.at) })
       .from(keycloakEvents)
       .where(eq(keycloakEvents.kind, kind));
-    return readForward(held?.newest?.getTime(), read, async (rows) => {
+    const from = held?.newest ? held.newest.getTime() - LOOKBACK_MS : undefined;
+    return readForward(from, read, async (rows) => {
       const added = await this.db
         .insert(keycloakEvents)
         .values(rows)

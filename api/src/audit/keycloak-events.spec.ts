@@ -152,7 +152,7 @@ describe('what is kept of a record', () => {
  * Enough of drizzle for the service: the newest instant held per kind, the
  * inserts, and `audit_state`'s one row.
  */
-function fakeDb() {
+function fakeDb(newest: Date | null = null) {
   let state: Record<string, unknown> | undefined;
   const rows: NewKeycloakEvent[] = [];
   const db = {
@@ -164,7 +164,7 @@ function fakeDb() {
               ? state
                 ? [{ value: state }]
                 : []
-              : [{ newest: null }],
+              : [{ newest }],
           ),
       }),
     }),
@@ -248,6 +248,29 @@ describe('KeycloakEventsService', () => {
     await expect(service.fresh()).resolves.toMatchObject({
       syncedAt: synced.syncedAt,
     });
+  });
+
+  it('reads again from a few minutes before the newest record held, so one committed late is kept', async () => {
+    // Held: everything up to `at`. Keycloak stamped `late` a second before it,
+    // and committed it only after that read.
+    const events = [event(1, at - 1000), event(2, at), event(3, at + 1000)];
+    const asked: EventWindow[] = [];
+    const keycloak = audit({
+      userEvents: (window: EventWindow) => {
+        asked.push(window);
+        return Promise.resolve(
+          events
+            .filter((e) => e.time >= (window.from ?? -Infinity))
+            .slice(window.first, window.first + window.max),
+        );
+      },
+    });
+    const { db, rows } = fakeDb(new Date(at));
+
+    await new KeycloakEventsService(keycloak, db).sync();
+
+    expect(asked[0].from).toBe(at - 5 * 60_000);
+    expect(rows.map((r) => r.kcId)).toContain('ev-1');
   });
 
   it('never throws, the database failing around the read included', async () => {

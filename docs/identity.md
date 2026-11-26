@@ -283,9 +283,11 @@ nothing else: it reads both records and cannot read a user, a client or a role,
 let alone change one. Its one client scope is `kc-admin-api`, as
 `guardian-accounts`' is. Every five minutes, and when a route is read and the
 last read is more than half a minute old, the API reads both records oldest
-first from the newest instant it holds (Keycloak's `dateFrom`, in
-milliseconds); a record read twice is kept once, by Keycloak's own id. On an
-empty table that is everything Keycloak still holds, so a guardian database
+first from five minutes before the newest instant it holds (Keycloak's
+`dateFrom`, in milliseconds): Keycloak stamps a record when it happens and
+commits it after, so one can land behind a newer one already read, and the five
+minutes take it in. A record read twice is kept once, by Keycloak's own id. On
+an empty table that is everything Keycloak still holds, so a guardian database
 started over fills again with as much as Keycloak kept. What is kept is what
 Keycloak wrote, less an admin event's `representation`, which can carry what was
 set. A route answers 503 until a read has once succeeded -- no client, or one

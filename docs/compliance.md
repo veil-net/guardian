@@ -512,8 +512,8 @@ shown a year of them where Keycloak keeps 90 days.
   guardian's.
 - **A record Keycloak expires before guardian reads it is lost.** That takes a
   guardian down for longer than Keycloak's expiry, or a reset after it: the read
-  carries on from the newest record held, and an empty table takes whatever
-  Keycloak still has.
+  carries on from five minutes before the newest record held, and an empty table
+  takes whatever Keycloak still has.
 
 **Contained by:** auditor-only reading; the read-only client; the reset's
 pre-reset export ([deployment](deployment.md#upgrades)).
