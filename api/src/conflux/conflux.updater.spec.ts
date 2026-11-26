@@ -457,7 +457,9 @@ describe('ConfluxUpdater', () => {
 
     expect(result).toMatchObject({ changed: false, anchordRestarted: false });
     expect(result.status.refused).toBeNull();
-    expect(result.status.lastError).toMatch(/^GitHub did not respond/);
+    expect(result.status.lastError).toBe(
+      'GitHub answered no release this reads for conflux dev-latest; it will be retried at the next check',
+    );
     expect(readFileSync(join(outside, 'kept'), 'utf8')).toBe(
       'a file of its own',
     );
@@ -587,6 +589,18 @@ describe('ConfluxUpdater', () => {
 
     expect(result.changed).toBe(false);
     expect(result.status.lastError).toMatch(/GitHub did not respond/);
+  });
+
+  it('reports GitHub answering no release apart from not answering', async () => {
+    github.failNext(1, 404);
+
+    const result = await updater.update();
+
+    expect(result.changed).toBe(false);
+    expect(result.status.refused).toBeNull();
+    expect(result.status.lastError).toMatch(
+      /^GitHub answered no release this reads for conflux dev-latest/,
+    );
   });
 
   it('refuses a check where updates are off, the conflux is local, or there is none', () => {

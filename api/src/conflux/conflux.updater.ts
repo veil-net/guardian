@@ -37,6 +37,7 @@ import { ConfluxPin, PinRefused, type Tree } from './conflux.pin';
 import {
   ANCHORD_FILE,
   fetchReleaseDocument,
+  NotARelease,
   ReleaseRefused,
   stageRelease,
   writeWhole,
@@ -104,8 +105,8 @@ const TRIALS_BEFORE_REFUSAL = 3;
  * `TRIALS_BEFORE_REFUSAL` trials. One such failure is no verdict -- a call that
  * timed out under load says nothing about the release -- so it is reported
  * (`lastError`) and tried again at the next check. GitHub or a download not
- * answering, or a release still being uploaded, refuses nothing either: the next
- * check asks again from scratch.
+ * answering, GitHub answering no release this reads, or a release still being
+ * uploaded, refuses nothing either: the next check asks again from scratch.
  *
  * Checked at boot, hourly, and when an admin asks (`POST /conflux/check`), one check
  * at a time, while updates are on (`GUARDIAN_CONFLUX_UPDATES`). Off, or with a local
@@ -264,7 +265,9 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       doc = fetched.doc;
     } catch (error) {
       return failed(
-        `GitHub did not respond for conflux ${channel}`,
+        error instanceof NotARelease
+          ? `GitHub answered no release this reads for conflux ${channel}`
+          : `GitHub did not respond for conflux ${channel}`,
         error as Error,
       );
     }

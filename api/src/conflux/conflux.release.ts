@@ -201,6 +201,19 @@ class Transient extends Error {
   }
 }
 
+/**
+ * GitHub's answer, when it is not what was asked for: a 4xx other than 408 and
+ * 429, or a release document this does not read, or another tag's. Not asked
+ * again, and not GitHub failing to answer, which a caller tells it apart from
+ * (`ConfluxUpdater`'s `lastError`).
+ */
+export class NotARelease extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotARelease';
+  }
+}
+
 /** Throws the answer a fetch got when it is not a success, as one to ask again for or not. */
 function refuseAnswer(url: string, res: Response): never {
   const message = `${url} answered ${res.status} ${res.statusText}`;
@@ -211,7 +224,7 @@ function refuseAnswer(url: string, res: Response): never {
       Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : null,
     );
   }
-  throw new Error(message);
+  throw new NotARelease(message);
 }
 
 /**
@@ -313,10 +326,12 @@ export async function fetchReleaseDocument(options: {
 
     const doc = documentOf(await res.json());
     if (!doc) {
-      throw new Error(`${url} answered a release document this does not read`);
+      throw new NotARelease(
+        `${url} answered a release document this does not read`,
+      );
     }
     if (doc.tag_name !== options.channel) {
-      throw new Error(`${url} answered the release ${doc.tag_name}`);
+      throw new NotARelease(`${url} answered the release ${doc.tag_name}`);
     }
 
     return { status: 'found', doc, etag: res.headers.get('etag') } as const;
