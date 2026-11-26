@@ -11,14 +11,15 @@ import {
 import { seal, sealedAt, toSealKey, unseal } from './seal';
 
 /**
- * What matters about sealing is not that it round-trips — it is that the three
+ * What matters about sealing is not that it round-trips — it is that the four
  * ways it can go wrong all fail loudly: a key of the wrong size, a value from
  * another key version, a value somebody edited, and a value moved to another
  * row or column.
  */
 
 const key = toSealKey(randomBytes(32).toString('base64'), 1);
-const at = sealedAt(nodes.taintGrant, 'anchorabc');
+/** A node's compartments, which its every renewal carries. */
+const at = sealedAt(nodes.taints, 'anchorabc');
 
 describe('toSealKey', () => {
   it('refuses a key that is not 32 bytes', () => {
@@ -101,10 +102,10 @@ describe('seal / unseal', () => {
 
     expect(unseal(sealed, key, at)).toEqual(secret);
     expect(() =>
-      unseal(sealed, key, sealedAt(nodes.taintGrant, 'anchorxyz')),
+      unseal(sealed, key, sealedAt(nodes.taints, 'anchorxyz')),
     ).toThrow();
     expect(() =>
-      unseal(sealed, key, sealedAt(nodes.taints, 'anchorabc')),
+      unseal(sealed, key, sealedAt(nodes.taintGrant, 'anchorabc')),
     ).toThrow();
   });
 });
