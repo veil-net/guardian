@@ -1,6 +1,8 @@
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { PgDialect, QueryBuilder } from 'drizzle-orm/pg-core';
 import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
@@ -27,7 +29,13 @@ import { CATALOGUE, type EvidenceItem } from '../catalogue';
 import { EvidenceService } from '../evidence/evidence.service';
 import { PackService } from '../evidence/pack.service';
 import { SigningService } from '../evidence/signing.service';
-import { WorkspaceController } from './workspace.controller';
+import {
+  AnswerDto,
+  CommentDto,
+  CreateAuditDto,
+  RaiseDto,
+  WorkspaceController,
+} from './workspace.controller';
 import {
   WorkspaceService,
   type AuditDetail,
@@ -408,4 +416,38 @@ describe('WorkspaceController', () => {
     await outsider(`/audit/audits/${ISO}/evidence`).expect(404);
     await outsider('/audit/audits/not-an-id/evidence').expect(400);
   });
+});
+
+/**
+ * What an audit's text fields hold: what was typed, without the spaces around
+ * it, and nothing at all refused as empty rather than kept as ''.
+ */
+describe("an audit's text, as the pipe takes it", () => {
+  const audit = {
+    frameworks: ['soc2'],
+    from: '2026-01-01T00:00:00Z',
+    to: '2027-01-01T00:00:00Z',
+  };
+  const cases: [string, string, new () => object, object][] = [
+    ['an audit', 'name', CreateAuditDto, audit],
+    ['a request', 'title', RaiseDto, { body: 'Show them.' }],
+    ['a request', 'body', RaiseDto, { title: 'Logs' }],
+    ['a comment', 'body', CommentDto, {}],
+    ['an answer', 'answer', AnswerDto, { evidence: [] }],
+  ];
+
+  it.each(cases)(
+    "%s's %s is trimmed before it is checked",
+    async (_what, field, dto, rest) => {
+      const padded = plainToInstance(dto, {
+        ...rest,
+        [field]: '  Q3 access  ',
+      });
+      expect(await validate(padded)).toEqual([]);
+      expect((padded as Record<string, unknown>)[field]).toBe('Q3 access');
+
+      const blank = plainToInstance(dto, { ...rest, [field]: ' \n\t ' });
+      expect((await validate(blank)).map((e) => e.property)).toEqual([field]);
+    },
+  );
 });

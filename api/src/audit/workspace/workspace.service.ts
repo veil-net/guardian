@@ -145,7 +145,7 @@ export class WorkspaceService {
     const [row] = await this.db
       .insert(audits)
       .values({
-        name: body.name.trim(),
+        name: body.name,
         frameworks: body.frameworks,
         periodFrom: body.from,
         periodTo: body.to,
@@ -295,8 +295,8 @@ export class WorkspaceService {
         .insert(auditRequests)
         .values({
           auditId: id,
-          title: body.title.trim(),
-          body: body.body.trim(),
+          title: body.title,
+          body: body.body,
           raisedBySubject: user.subject,
           raisedByUsername: user.username ?? null,
         })
@@ -318,7 +318,7 @@ export class WorkspaceService {
         requestId,
         authorSubject: user.subject,
         authorUsername: user.username ?? null,
-        body: body.trim(),
+        body,
       }),
     );
     return this.oneRequest(id, requestId);
@@ -350,7 +350,7 @@ export class WorkspaceService {
         .update(auditRequests)
         .set({
           status: 'answered',
-          answer: body.answer.trim(),
+          answer: body.answer,
           evidence: body.evidence,
           answeredAt: new Date(),
           answeredBySubject: user.subject,
