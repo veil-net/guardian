@@ -22,7 +22,7 @@
 # push it to your registry, and reference it by digest from api/ and app/.
 # See docs/fips.md.
 
-ARG DEBIAN_BASE=debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # ---------------------------------------------------------------------------
 # Stage 1: build OpenSSL 3.5.9 (the runtime library)
@@ -102,8 +102,8 @@ FROM ${DEBIAN_BASE} AS node-build
 #
 #   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.version | startswith("v24.")))[0].version'
 #   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
-ARG NODE_VERSION=24.22.2
-ARG NODE_SHA256=8fe2ec1723bb9f8d0b683907c82708debbeda64af21cb2aa214c4241eed0a061
+ARG NODE_VERSION=24.22.3
+ARG NODE_SHA256=48ca3aa8a9b02133356922ef4fc80200e00598c80a4ef446f7c39a459222593d
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

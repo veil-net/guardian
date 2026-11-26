@@ -13,7 +13,7 @@ whatever happens to the one edge that reaches upward.
 
 ```
 keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
-postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
+postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
   │               no anchor: no listener, no membership, no peers
@@ -82,8 +82,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
-# NODE_BASE=registry.example/node-fips:24.22.2
+./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.22.3
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the

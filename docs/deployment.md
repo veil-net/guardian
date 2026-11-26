@@ -364,14 +364,14 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
+./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # your registry
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
 and re-run setup.sh. It checks the image is present or pullable and stops if it
 is not — and pulls only a name with a registry host in it, since one without is
 Docker Hub's; it never builds one, so a deployment can be timed. On the host that
-built it, the local name (`--tag guardian/node-fips:24.22.2`, no `--push`) does
+built it, the local name (`--tag guardian/node-fips:24.22.3`, no `--push`) does
 too. Keycloak runs in strict FIPS regardless of this choice.
 
 **Behind a proxy that inspects TLS**, the image builds fetch over a connection
@@ -628,11 +628,11 @@ Build on a connected host, then transfer:
 ```bash
 docker save \
   guardian/keycloak:26.8.2 \
-  guardian/postgres:18.6 \
+  guardian/postgres:18.7 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/caddy:0.1.0 \
-  guardian/collector:0.165.0 \
+  guardian/collector:0.166.0 \
   guardian/prometheus:3.16.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```

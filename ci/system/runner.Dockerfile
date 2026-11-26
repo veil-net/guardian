@@ -7,7 +7,7 @@
 # needs -- python3, openssl, git -- plus curl for the conflux release and
 # util-linux for flock.
 ARG PLAYWRIGHT_VERSION
-ARG DOCKER_CLI=docker:29-cli@sha256:5e6baf67325a79f64ed3bed6863954d5e05d0f3d4e57cbdb14809346814bbfdb
+ARG DOCKER_CLI=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
 
 FROM ${DOCKER_CLI} AS docker
 

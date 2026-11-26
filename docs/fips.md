@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # release job, your registry
-# NODE_BASE=registry.example/node-fips:24.22.2                          # in secrets/.env
+./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # release job, your registry
+# NODE_BASE=registry.example/node-fips:24.22.3                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It

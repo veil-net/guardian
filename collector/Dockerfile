@@ -13,7 +13,7 @@
 # server-side authenticator that can tell two callers apart.
 #
 # Pinned by digest, as every base image here is: a tag can be moved.
-ARG COLLECTOR_IMAGE=otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+ARG COLLECTOR_IMAGE=otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
 
 FROM ${COLLECTOR_IMAGE}
 

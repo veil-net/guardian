@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Kept in step with node-fips/Dockerfile. The Node version is in the tag because
 # the image *is* that Node build -- there is no floating "latest" worth having
 # for a base whose whole value is being a known, auditable artifact.
-DEFAULT_TAG="guardian/node-fips:24.22.2"
+DEFAULT_TAG="guardian/node-fips:24.22.3"
 
 TAG="$DEFAULT_TAG"
 PUSH=0
@@ -59,7 +59,7 @@ it errors if the image is missing. Produce it here, push it, deploy from the
 registry.
 
 Options:
-  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.22.2
+  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.22.3
   --push             Push after a successful build and verify.
   --force            Rebuild from source even if the image is already present.
   --platform P       Build for a specific platform, e.g. linux/arm64. Requires
@@ -133,7 +133,7 @@ if [ "$PUSH" -eq 1 ]; then
   case "$TAG" in */*) registry="${TAG%%/*}" ;; esac
   case "$registry" in
     *.* | *:* | localhost) : ;;
-    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:24.22.2
+    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:24.22.3
     '${TAG}' would go to Docker Hub, into a namespace this project does not own." ;;
   esac
   info "will push to ${TAG}"
