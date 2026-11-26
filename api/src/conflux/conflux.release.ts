@@ -307,17 +307,16 @@ export async function fetchReleaseDocument(options: {
  * Fetches a release into `dir`, checks it, and writes `release.json` last.
  *
  * `dir` must not exist: a staged release is never written over, so a crash leaves a
- * directory without `release.json`, which nothing reads. `only` narrows the assets
- * fetched; `HOST_BUILD` is always among them, and is the one run, so the pair it
- * carries is extracted beside it and checked. The document is checked whole either
- * way: a release still being uploaded is a plain `Error`, fetched afresh next time.
+ * directory without `release.json`, which nothing reads. Every build is fetched;
+ * `HOST_BUILD` is the one run, so the pair it carries is extracted beside it and
+ * checked. A release still being uploaded is a plain `Error`, fetched afresh next
+ * time.
  */
 export async function stageRelease(options: {
   doc: ReleaseDocument;
   channel: Channel;
   dir: string;
   downloads?: string;
-  only?: string[];
   signal?: AbortSignal;
   retry?: RetryPolicy;
 }): Promise<ConfluxRelease> {
@@ -330,10 +329,6 @@ export async function stageRelease(options: {
   // which `checkListing` has seen listed for each.
   const sumsAsset = doc.assets.find((a) => a.name === SUMS)!;
   const builds = buildsOf(doc);
-  const wanted = builds.filter(
-    (a) =>
-      !options.only || options.only.includes(a.name) || a.name === HOST_BUILD,
-  );
 
   // One signal for every download, so the first that fails stops the rest
   // before the caller removes the directory they are writing into.
@@ -360,7 +355,7 @@ export async function stageRelease(options: {
     );
   }
 
-  const fetching = wanted.map(async (asset): Promise<ConfluxAsset> => {
+  const fetching = builds.map(async (asset): Promise<ConfluxAsset> => {
     const listed = sums.get(asset.name);
     if (!listed) {
       throw new ReleaseRefused(`${asset.name} is not in its ${SUMS}`);

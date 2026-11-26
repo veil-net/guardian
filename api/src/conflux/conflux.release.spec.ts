@@ -88,13 +88,12 @@ describe('conflux releases', () => {
     return fetched.doc;
   };
 
-  const stage = async (into = join(dir, 'set'), only?: string[]) =>
+  const stage = async (into = join(dir, 'set')) =>
     stageRelease({
       doc: await doc(),
       channel: 'dev-latest',
       dir: into,
       downloads: github.downloads,
-      only,
       retry: QUICK,
     });
 
@@ -131,17 +130,6 @@ describe('conflux releases', () => {
     expect(release).toMatchObject({ channel: 'dev-latest', id: 1 });
     expect(release.local).toBeUndefined();
     expect(readRelease(join(dir, 'set'))).toEqual(release);
-  });
-
-  it('stages the linux build whatever else it is asked for', async () => {
-    publish();
-
-    const release = await stage(join(dir, 'set'), ['conflux-darwin-arm64']);
-
-    expect(release.assets.map((a) => a.name)).toEqual([
-      'conflux-darwin-arm64',
-      'conflux-linux-amd64',
-    ]);
   });
 
   it('refuses a build whose anchorctl can mint a realm root, and leaves no release', async () => {
