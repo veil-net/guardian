@@ -29,7 +29,7 @@ test("one realm: each download is a link over the choices, in its format's colum
   await expect(downloads(page)).toContainText("30 days to 23 Sep 2026 · CNSA 2.0 · overlay")
 
   const [download] = await Promise.all([page.waitForEvent("download"), file(page, "Download office CBOM").click()])
-  expect(download.suggestedFilename()).toMatch(/^pqc-office-.*-cbom\.json$/)
+  expect(download.suggestedFilename()).toBe("pqc-office-2026-09-23-cbom.json")
 })
 
 test("the certificates CSV is the API's: named for the day, every column, each cell escaped", async ({ page, baseURL }) => {
