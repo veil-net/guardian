@@ -18,7 +18,7 @@
 #   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.2 api
 
 ARG NODE_BASE=node:26-trixie-slim
-ARG PNPM_VERSION=12.18.0
+ARG PNPM_VERSION=12.23.0
 
 # Where this deployment's anchord, and the conflux its machines are handed, come
 # from: `latest` (guardian's main) or `dev-latest` (its dev), fetched from
