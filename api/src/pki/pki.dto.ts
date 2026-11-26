@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -18,6 +17,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
+import { trim } from '../common/dto';
 import type {
   AuthorityTier,
   CertProfile,
@@ -68,12 +68,9 @@ export const HOST =
 /** A common name: printable, no control characters, at most X.509's 64. */
 const COMMON_NAME = /^[^\p{Cc}\p{Cf}]{1,64}$/u;
 
-const trim = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim() : value;
-
 export class CreateAuthorityDto {
   /** Its name: the root becomes `NAME Root CA`, the issuing CA `NAME Issuing CA`. */
-  @Transform(trim)
+  @trim()
   @IsString()
   @Length(1, 48)
   @Matches(/^[^\p{Cc}\p{Cf}/\\]+$/u, {
@@ -82,7 +79,7 @@ export class CreateAuthorityDto {
   name!: string;
 
   @IsOptional()
-  @Transform(trim)
+  @trim()
   @IsString()
   @Length(1, 64)
   @Matches(/^[^\p{Cc}\p{Cf}/\\]+$/u, {
@@ -92,7 +89,7 @@ export class CreateAuthorityDto {
   organization?: string;
 
   @IsOptional()
-  @Transform(trim)
+  @trim()
   @IsString()
   @MaxLength(120)
   purpose?: string;
@@ -123,7 +120,7 @@ export class CreateAuthorityDto {
 export class UpdateAuthorityDto {
   @IsOptional()
   @ValidateIf((_, v) => v !== null)
-  @Transform(trim)
+  @trim()
   @IsString()
   @MaxLength(120)
   purpose?: string | null;
@@ -175,7 +172,7 @@ export class IssueDto {
   @ValidateIf(
     (o: IssueDto) => o.algorithm !== undefined || o.commonName !== undefined,
   )
-  @Transform(trim)
+  @trim()
   @IsString()
   @Matches(COMMON_NAME, {
     message: 'commonName must be 1 to 64 printable characters',
@@ -225,7 +222,7 @@ export class RevokeDto {
 }
 
 export class WatchEndpointDto {
-  @Transform(trim)
+  @trim()
   @IsString()
   @Length(1, 253)
   @Matches(HOST, {
@@ -240,7 +237,7 @@ export class WatchEndpointDto {
 
   /** The name to send and check, where it is not the host. */
   @IsOptional()
-  @Transform(trim)
+  @trim()
   @IsString()
   @Length(1, 253)
   @Matches(HOST, { message: 'serverName must be a DNS name or an IP address' })

@@ -1,20 +1,14 @@
-import { Transform } from 'class-transformer';
 import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
 
+import { NAME, trim } from '../common/dto';
 import type { RealmRow } from '../database/schema';
 
-const NAME = /^[A-Za-z0-9 _-]+$/;
 /**
  * IPv4 only: an anchor derives its IPv6 address from its identity, and the
  * address allocated here travels in the manifest's `ipv4`, which conflux
  * refuses for anything else.
  */
 const CIDR_SHAPE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
-
-const trim = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  );
 
 /**
  * Minting a sub-realm.

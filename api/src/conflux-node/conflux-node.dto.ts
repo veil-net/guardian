@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -13,10 +12,9 @@ import {
   Matches,
 } from 'class-validator';
 
+import { NAME, trim } from '../common/dto';
 import { RangeQueryDto } from '../common/paging';
 import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
-
-const NAME = /^[A-Za-z0-9 _-]+$/;
 
 /**
  * What conflux will carry as a compartment label (`internal/config/spec.go`,
@@ -40,11 +38,6 @@ export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
 
 /** An AnchorID as anchor prints it: `anchor` and its lower-case base32. */
 const ANCHOR_ID = /^anchor[a-z0-9]+$/;
-
-const trim = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  );
 
 /**
  * Commissioning one machine.
