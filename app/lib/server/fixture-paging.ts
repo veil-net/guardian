@@ -4,8 +4,7 @@
  * and a cursor naming the last row of the page. The fixture's cursor is its
  * own; the console hands it back unread, as it does the API's.
  */
-import { csvLine } from "@/lib/guardian/exports"
-import { getNow } from "@/lib/guardian/format"
+import { csvLine, today } from "@/lib/guardian/exports"
 
 export interface PagedRow {
   at: string
@@ -58,5 +57,5 @@ export function fixtureCsvName(what: string, query: URLSearchParams): string {
   const day = (iso: string) => iso.slice(0, 10)
   const from = query.get("from")
   const to = query.get("to")
-  return `${what}-${from ? day(new Date(from).toISOString()) : "start"}-to-${day((to ? new Date(to) : new Date(getNow())).toISOString())}.csv`
+  return `${what}-${from ? day(new Date(from).toISOString()) : "start"}-to-${to ? day(new Date(to).toISOString()) : today()}.csv`
 }
