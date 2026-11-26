@@ -1,9 +1,10 @@
 import type { Page } from "@playwright/test"
 
+import { CONSENT } from "../e2e/shared"
 import { call } from "./support/bff"
 import { BASE, firstAdmin, profileSetting } from "./support/env"
 import { evidence, expect, openPage, rail, test } from "./support/fixtures"
-import { CONSENT, signIn } from "./support/keycloak"
+import { signIn } from "./support/keycloak"
 import { load, person, save } from "./support/state"
 
 /**

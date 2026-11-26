@@ -9,7 +9,7 @@
  *
  * **No secret ever reaches an `expect`, a log line, a step title or an
  * attachment.** Values are compared by what they look like, never echoed;
- * passwords and codes are typed through `fillSecret` (keycloak.ts), since a
+ * passwords and codes are typed through `fillSecret` (e2e/shared.ts), since a
  * fill step is titled with what it typed; a failing test attaches
  * one screenshot per page with every `[data-sensitive]` element masked, and
  * nothing else is captured (no trace, no video).
@@ -56,22 +56,5 @@ export const test = base.extend<{ as: As }>({
 
 export { expect }
 
-/** The rail: the products the signed-in role may use, and Stack & compliance and Settings at its foot. */
-export const rail = (page: Page) =>
-  page.locator("[data-slot=sidebar-container]").getByRole("navigation", { name: "Products", exact: true })
-
-/**
- * Goes to a product, and to one of its pages, by the rail and the sidebar
- * beside it, as an operator would. A page's link may carry a count after its name.
- */
-export async function openPage(page: Page, product: string, title?: string) {
-  await rail(page).getByRole("link", { name: product, exact: true }).click()
-  if (title)
-    await page
-      .locator("[data-slot=sidebar-container]")
-      .getByRole("navigation", { name: product, exact: true })
-      .getByRole("link", { name: new RegExp(`^${title}( |$)`) })
-      .click()
-}
-
+export { openPage, rail } from "../../e2e/shared"
 export { evidence } from "./evidence"

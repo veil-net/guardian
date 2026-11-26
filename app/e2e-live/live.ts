@@ -3,6 +3,7 @@ import { join } from "node:path"
 
 import { expect, test as base, type Page } from "@playwright/test"
 
+import { fillSignIn } from "../e2e/shared"
 import { ROOT } from "./env"
 
 type Role = "admin" | "manager" | "auditor" | "user"
@@ -21,31 +22,13 @@ function password(role: Role): string {
  * consenting to the profile's system-use notice where it shows one.
  */
 export async function signIn(page: Page, role: Role) {
-  await page.goto("/login")
-  await page.getByRole("link", { name: "Sign in", exact: true }).click()
-  await page.waitForURL(/\/realms\/guardian\/protocol\/openid-connect\/auth|\/login-actions\//)
-  const consent = page.getByRole("checkbox", { name: "I have read this notice and consent to its conditions" })
-  if (await consent.count()) await consent.check()
-  await page.locator("#username").fill(`test-${role}`)
-  await page.locator("#password").fill(password(role))
+  await fillSignIn(page, `test-${role}`, password(role))
   await page.locator("#kc-login").click()
   await page.waitForURL(/\/overview$/)
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
 }
 
-/**
- * Goes to a product, and to one of its pages, by the rail and the sidebar
- * beside it, as an operator would. A page's link may carry a count after its name.
- */
-export async function openPage(page: Page, product: string, title?: string) {
-  const sidebar = page.locator("[data-slot=sidebar-container]")
-  await sidebar.getByRole("navigation", { name: "Products", exact: true }).getByRole("link", { name: product, exact: true }).click()
-  if (title)
-    await sidebar
-      .getByRole("navigation", { name: product, exact: true })
-      .getByRole("link", { name: new RegExp(`^${title}( |$)`) })
-      .click()
-}
+export { openPage } from "../e2e/shared"
 
 /**
  * Revokes and archives whatever the suite created that is still active -- this
