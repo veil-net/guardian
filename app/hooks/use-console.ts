@@ -150,9 +150,13 @@ export function useConsole() {
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
   const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
 
+  // The readiness probe's last answer, unless it has failed to answer since: an
+  // API out of reach says nothing of its dependencies, the signer among them,
+  // and its last answer is no longer theirs.
+  const ready = health.isError && health.errorUpdatedAt > health.dataUpdatedAt ? null : (health.data ?? null)
   const deployment = deploymentFrom(
     guardian.data ?? { adopted: false },
-    health.data ?? { status: "unknown", checks: {} },
+    ready ?? { status: "unknown", checks: {} },
     settings,
     telemetryQ.store
   )
@@ -272,9 +276,9 @@ export function useConsole() {
     /**
      * `GET /health/ready` as it last answered — each dependency's state and how
      * long it took to answer, and whether that made the API ready — or null
-     * when it has not answered.
+     * when it has not answered, or has stopped answering since: "No response".
      */
-    health: health.data ?? null,
+    health: ready,
     /** The blocks in force in a realm, and why they cannot be read when they cannot. */
     blocksOf: (realmId: string) => ({
       blocks: blocksQ.byRealm[realmId] ?? [],
