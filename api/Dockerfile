@@ -52,7 +52,7 @@ ARG CONFLUX_CHANNEL=unset
 # What staging checks (src/conflux/conflux.release.ts, which the running API's
 # updater uses too): every fetched file against the release document's digest
 # and against SHA256SUMS; then the linux build run and asked, so its anchorctl
-# must refuse `root` (exit 2, `unknown command "root"`), the pair it extracts
+# must refuse `root` (exit 2, `unknown command "root"`), the pair cut out of it
 # must be the one `conflux version` names, and that anchord's -h must name
 # -socket. Any of it failing fails the build.
 # ---------------------------------------------------------------------------

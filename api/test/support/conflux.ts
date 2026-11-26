@@ -90,8 +90,7 @@ export function buildConfluxImage(): void {
  * Starts one machine on the deployment's network.
  *
  * `CAP_NET_ADMIN` and `/dev/net/tun`, because TUN mode is what a real node runs
- * and a userspace stand-in would not exercise the same bring-up. `CONFLUX_DIR`
- * roots everything under one directory, which is what conflux's own tests do.
+ * and a userspace stand-in would not exercise the same bring-up.
  */
 export function startConfluxNode(
   network: string,

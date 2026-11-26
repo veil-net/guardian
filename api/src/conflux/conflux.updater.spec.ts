@@ -1,6 +1,5 @@
 import { ConflictException } from '@nestjs/common';
 import {
-  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -67,9 +66,10 @@ describe('ConfluxUpdater', () => {
 
   /** A build of its own: `fresh` gives it an anchord with bytes no other has. */
   const build = (fresh: boolean): string => {
-    const pair = fakePair(mkdtempSync(join(dir, 'pair-')));
-    if (fresh) appendFileSync(pair.anchord, `# ${release}\n`);
-    else copyFileSync(join(dir, 'base-anchord'), pair.anchord);
+    const pair = fakePair(mkdtempSync(join(dir, 'pair-')), {
+      mark: `${release}`,
+    });
+    if (!fresh) copyFileSync(join(dir, 'base-anchord'), pair.anchord);
     const path = join(dir, `build-${release}`);
     fakeConfluxBuild(path, pair);
 

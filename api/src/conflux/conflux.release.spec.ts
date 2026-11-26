@@ -19,6 +19,7 @@ import {
   sha256Of,
   withSums,
 } from '../testing/conflux.fake';
+import { givenConflux, PINNED_BIN } from '../testing/credential';
 import {
   fetchReleaseDocument,
   readRelease,
@@ -445,6 +446,44 @@ describe('conflux releases', () => {
       await expect(
         stageLocal({ from: release, dir: join(dir, 'set') }),
       ).rejects.toThrow(new ReleaseRefused('it holds an anchoradmin build'));
+    });
+
+    // conflux runs its pair from memory and writes it nowhere (1.2.0), so the
+    // pair is cut out of the build: the real one, as CI builds it.
+    it('stages a real conflux, its pair cut out byte for byte', async () => {
+      const release = await stageLocal({
+        from: givenConflux(),
+        dir: join(dir, 'set'),
+      });
+
+      for (const name of ['anchord', 'anchorctl']) {
+        expect(sha256Of(join(dir, 'set', name))).toBe(
+          sha256Of(join(PINNED_BIN, `${name}-linux-amd64`)),
+        );
+      }
+      expect(release.anchordSha256).toBe(
+        sha256Of(join(PINNED_BIN, 'anchord-linux-amd64')),
+      );
+    });
+
+    it('refuses a build that does not carry the anchord it declares', async () => {
+      const declared = fakePair(mkdtempSync(join(dir, 'a-')), { mark: 'a' });
+      const carried = fakePair(mkdtempSync(join(dir, 'b-')), { mark: 'b' });
+      const build = join(dir, 'conflux-swapped');
+      fakeConfluxBuild(build, declared);
+      const bytes = readFileSync(build);
+      const at = bytes.indexOf(readFileSync(declared.anchord));
+      readFileSync(carried.anchord).copy(bytes, at);
+      writeFileSync(build, bytes);
+
+      await expect(
+        stageLocal({ from: build, dir: join(dir, 'set') }),
+      ).rejects.toThrow(
+        new ReleaseRefused(
+          `it carries 0 anchord matching the ${sha256Of(declared.anchord)} it declares, not one`,
+        ),
+      );
+      expect(readRelease(join(dir, 'set'))).toBeNull();
     });
 
     it('refuses a build whose anchorctl can mint a realm root', async () => {

@@ -126,7 +126,7 @@ Options:
                        fetching one: a linux/amd64 build, or a release directory
                        (SHA256SUMS and every build it lists, as conflux's dist/
                        is). It is checked as a fetched one is -- its anchorctl the
-                       lockdown build, its pair extracted, its anchord run --
+                       lockdown build, its pair cut out, its anchord run --
                        handed out to the machines, and never replaced by the
                        API: for CI, and an install with no way out to GitHub.
   --first-admin NAME   Create the first guardian admin, NAME, if there is no

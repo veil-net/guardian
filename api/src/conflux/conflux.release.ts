@@ -615,18 +615,19 @@ function localBuilds(
 }
 
 /**
- * Runs the linux build and takes its pair out.
+ * Takes the linux build's pair out of it, and runs what it took.
  *
  * Three answers are required, and each is asked rather than read:
  *
  * - its `anchorctl` is the lockdown build: asked for `root`, it answers
  *   `unknown command "root"` with exit status 2. Anything else is refused;
- * - it extracts its pair (`conflux anchorctl -h`, with `CONFLUX_DIR` a scratch
- *   directory, puts it in `bin/<set>/`, which is how conflux runs it), and the pair
- *   there is the one `conflux version` names;
+ * - the pair it carries is the one `conflux version` names. conflux embeds
+ *   each binary whole and writes neither to disk (it runs them from memory),
+ *   so they are cut out of the build: every ELF image in it, sized by its own
+ *   headers, of which exactly one must be each digest it declares;
  * - that `anchord` runs here and is the daemon (`-h` names `-socket`).
  *
- * Run with `PATH` and the scratch directory and nothing else of this process's
+ * Run with `PATH` and a scratch `HOME` and nothing else of this process's
  * environment, which holds every secret the API has.
  */
 async function extractPair(
@@ -638,11 +639,7 @@ async function extractPair(
   mkdirSync(scratch, { mode: 0o700 });
 
   try {
-    const env = {
-      PATH: process.env.PATH ?? '/usr/bin:/bin',
-      HOME: scratch,
-      CONFLUX_DIR: scratch,
-    };
+    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch };
 
     const root = await run(
       conflux,
@@ -665,38 +662,21 @@ async function extractPair(
 
     const reported = await embeddedDigests(conflux, env);
 
-    const help = await run(conflux, ['anchorctl', '-h'], env);
-    if (help.status !== 0) {
-      throw new ReleaseRefused(
-        'its anchorctl does not run here',
-        help.output.slice(-400),
-      );
-    }
-    const sets = existsSync(join(scratch, 'bin'))
-      ? readdirSync(join(scratch, 'bin')).filter((name) =>
-          existsSync(join(scratch, 'bin', name, ANCHORD_FILE)),
-        )
-      : [];
-    if (sets.length !== 1) {
-      throw new ReleaseRefused(
-        `it extracted ${sets.length} anchor sets, not one`,
-      );
-    }
-    const set = join(scratch, 'bin', sets[0]);
-    if (
-      (await sha256File(join(set, ANCHORD_FILE))) !== reported.anchord ||
-      !existsSync(join(set, ANCHORCTL_FILE)) ||
-      (await sha256File(join(set, ANCHORCTL_FILE))) !== reported.anchorctl
-    ) {
-      throw new ReleaseRefused(
-        'it extracted an anchord and anchorctl pair other than the one it declares',
-      );
-    }
-
-    for (const name of [ANCHORD_FILE, ANCHORCTL_FILE]) {
-      copyFileSync(join(set, name), join(dir, name));
+    const images = elfImages(readFileSync(conflux));
+    for (const [name, sha256] of [
+      [ANCHORD_FILE, reported.anchord],
+      [ANCHORCTL_FILE, reported.anchorctl],
+    ] as const) {
+      const found = images.filter((image) => sha256Of(image) === sha256);
+      if (found.length !== 1) {
+        throw new ReleaseRefused(
+          `it carries ${found.length} ${name} matching the ${sha256} it declares, not one`,
+        );
+      }
+      writeFileSync(join(dir, name), found[0], { mode: 0o555 });
       chmodSync(join(dir, name), 0o555);
     }
+
     const daemon = await run(join(dir, ANCHORD_FILE), ['-h'], {
       PATH: env.PATH,
     });
@@ -714,6 +694,68 @@ async function extractPair(
 }
 
 /**
+ * Every 64-bit little-endian ELF image embedded in `build` past its own header,
+ * each cut to the extent its headers give: the furthest of its program
+ * segments, its sections' contents and its section header table. A candidate
+ * whose headers run past the build is no image; one that is not what a build
+ * declares is never used (`extractPair` holds each to a digest).
+ */
+export function elfImages(build: Buffer): Buffer[] {
+  const MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+  const images: Buffer[] = [];
+  for (
+    let at = build.indexOf(MAGIC, 1);
+    at !== -1;
+    at = build.indexOf(MAGIC, at + 1)
+  ) {
+    const end = elfExtent(build, at);
+    if (end !== null) images.push(build.subarray(at, at + end));
+  }
+
+  return images;
+}
+
+/** How far the ELF64 image at `at` reaches, or null if it is not one. */
+function elfExtent(build: Buffer, at: number): number | null {
+  const fits = (offset: number, length: number) =>
+    Number.isSafeInteger(offset) && at + offset + length <= build.length;
+  if (!fits(0, 64) || build[at + 4] !== 2 || build[at + 5] !== 1) return null;
+  const phoff = Number(build.readBigUInt64LE(at + 0x20));
+  const shoff = Number(build.readBigUInt64LE(at + 0x28));
+  const phentsize = build.readUInt16LE(at + 0x36);
+  const phnum = build.readUInt16LE(at + 0x38);
+  const shentsize = build.readUInt16LE(at + 0x3a);
+  const shnum = build.readUInt16LE(at + 0x3c);
+  if (phentsize !== 56 || shentsize !== 64 || phnum === 0) return null;
+  if (!fits(phoff, phnum * 56) || !fits(shoff, shnum * 64)) return null;
+
+  let end = shoff + shnum * 64;
+  for (let i = 0; i < phnum; i++) {
+    const ph = at + phoff + i * 56;
+    end = Math.max(
+      end,
+      Number(build.readBigUInt64LE(ph + 8)) +
+        Number(build.readBigUInt64LE(ph + 32)),
+    );
+  }
+  for (let i = 0; i < shnum; i++) {
+    const sh = at + shoff + i * 64;
+    // SHT_NOBITS (.bss) takes no room in the file.
+    if (build.readUInt32LE(sh + 4) === 8) continue;
+    end = Math.max(
+      end,
+      Number(build.readBigUInt64LE(sh + 24)) +
+        Number(build.readBigUInt64LE(sh + 32)),
+    );
+  }
+
+  return fits(0, end) ? end : null;
+}
+
+const sha256Of = (bytes: Buffer): string =>
+  createHash('sha256').update(bytes).digest('hex');
+
+/**
  * The `anchord` and `anchorctl` digests a conflux build prints in `version`, and the
  * commit it names itself by.
  */
@@ -729,11 +771,7 @@ async function embeddedDigests(
     const answer = await run(
       conflux,
       ['version'],
-      env ?? {
-        PATH: process.env.PATH ?? '/usr/bin:/bin',
-        HOME: scratch!,
-        CONFLUX_DIR: scratch!,
-      },
+      env ?? { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch! },
     );
     const anchord = /^\s*anchord\s+([0-9a-f]{64})\s*$/m.exec(
       answer.output,
