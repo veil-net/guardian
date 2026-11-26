@@ -1,5 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 
+import { Turns } from '../common/turns';
 import type { RealmService } from '../realm/realm.service';
 import { GuardianScheduler } from './guardian.scheduler';
 import type { GuardianService, RenewalOutcome } from './guardian.service';
@@ -21,6 +22,8 @@ describe('GuardianScheduler', () => {
     upstream?: () => Promise<RenewalOutcome>;
     adopted?: boolean;
     checking?: boolean;
+    /** The turns `exclusively` takes, as GuardianService keeps them. */
+    turns?: Turns;
   }) => {
     const renewDelegations = jest.fn(() => Promise.resolve(2));
     const renewDelegation = jest.fn(
@@ -30,7 +33,8 @@ describe('GuardianScheduler', () => {
       {
         renewDelegation,
         checking: options.checking ?? false,
-        exclusively: <T>(work: () => Promise<T>) => work(),
+        exclusively: <T>(work: () => Promise<T>) =>
+          (options.turns ?? new Turns()).run(work),
       } as unknown as GuardianService,
       {
         adopted: jest.fn(() => Promise.resolve(options.adopted ?? true)),
@@ -123,6 +127,21 @@ describe('GuardianScheduler', () => {
     expect(await checking.scheduler.tick()).toBe(60_000);
     expect(await none.scheduler.tick()).toBe(TICK);
     expect(checking.renewDelegations).not.toHaveBeenCalled();
+  });
+
+  it('waits for a reading of the mounted credential under way before it renews anything', async () => {
+    const turns = new Turns();
+    let read!: () => void;
+    void turns.run(() => new Promise<void>((resolve) => (read = resolve)));
+    const { scheduler, renewDelegations } = setup({ heldFor: HOUR, turns });
+
+    const tick = scheduler.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(renewDelegations).not.toHaveBeenCalled();
+
+    read();
+    await tick;
+    expect(renewDelegations).toHaveBeenCalledTimes(1);
   });
 
   it('renews the sub-realms even when the delegation above cannot be asked for', async () => {
