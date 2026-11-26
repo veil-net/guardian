@@ -1,4 +1,5 @@
 import { firstValueFrom } from 'rxjs';
+import { ChildProcess } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -16,8 +17,9 @@ import { AnchorDaemon } from './anchor.daemon';
 
 /**
  * How a stand-in `anchord` behaves: it listens until SIGTERM (`listens`), exits
- * at once (`exits`), takes a while to stop after SIGTERM, as anchord saying an
- * admin node's goodbye does (`slow`), or never stops for one (`stubborn`).
+ * at once (`exits`), stops after SIGTERM only once its goodbye is over, as
+ * anchord saying an admin node's goodbye does (`slow`: until the test writes
+ * `goodbye` beside its socket), or never stops for one (`stubborn`).
  */
 type Behaviour = 'listens' | 'exits' | 'slow' | 'stubborn';
 
@@ -33,7 +35,12 @@ process.on('SIGTERM', () => {
   slow: `listen();
 process.on('SIGTERM', () => {
   record('terms');
-  setTimeout(() => server.close(() => process.exit(0)), 300);
+  const over = path.join(path.dirname(socket), 'goodbye');
+  const saying = setInterval(() => {
+    if (!fs.existsSync(over)) return;
+    clearInterval(saying);
+    server.close(() => process.exit(0));
+  }, 10);
 });`,
   stubborn: `listen();
 process.on('SIGTERM', () => record('terms'));`,
@@ -76,6 +83,12 @@ describe('AnchorDaemon', () => {
   };
   const runs = () => count('runs');
   const terms = () => count('terms');
+  /** Ends a `slow` stand-in's goodbye. */
+  const goodbye = () => writeFileSync(join(dir, 'goodbye'), '');
+  /** Settles once `done` holds, however long the host takes to get there. */
+  const until = async (done: () => boolean) => {
+    while (!done()) await wait(10);
+  };
 
   const build = (
     behaviour: Behaviour,
@@ -234,6 +247,20 @@ describe('AnchorDaemon', () => {
   });
 
   describe('stopping a daemon', () => {
+    /**
+     * The SIGTERMs the supervisor sent, counted as it sends them: the stand-in
+     * may end its goodbye before it has handled a second, and miss it.
+     */
+    let sent: () => number;
+
+    beforeEach(() => {
+      const kills = jest.spyOn(ChildProcess.prototype, 'kill');
+      sent = () =>
+        kills.mock.calls.filter(([signal]) => signal === 'SIGTERM').length;
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
     // anchord takes a second signal as its default action, which ends it on the
     // spot and cuts an admin node's goodbye short.
     it('signals it once however often it is recycled', async () => {
@@ -242,12 +269,14 @@ describe('AnchorDaemon', () => {
 
       const restarted = firstValueFrom(daemon.started$);
       daemon.recycle(1);
-      // Asked again while the first is still saying goodbye, not before it has
-      // seen the first: two signals sent at once arrive as one.
-      await wait(100);
+      // Asked again while the first is still saying goodbye, once it has seen
+      // the first: two signals sent at once arrive as one.
+      await until(() => terms() === 1);
       daemon.recycle(1);
+      goodbye();
 
       await expect(restarted).resolves.toBe(2);
+      expect(sent()).toBe(1);
       expect(terms()).toBe(1);
     });
 
@@ -259,9 +288,7 @@ describe('AnchorDaemon', () => {
       daemon.recycle(1);
 
       // Only SIGKILL ends this one, after the grace.
-      await expect(
-        Promise.race([restarted, wait(3_000).then(() => 'never restarted')]),
-      ).resolves.toBe(2);
+      await expect(restarted).resolves.toBe(2);
       expect(terms()).toBe(1);
     });
 
@@ -271,13 +298,17 @@ describe('AnchorDaemon', () => {
       const pid = Number(readFileSync(join(dir, 'anchord.pid'), 'utf8'));
 
       daemon.recycle(1);
-      await wait(100);
-      await daemon.onApplicationShutdown();
+      // Shut down while it is still saying goodbye, once it has seen the signal.
+      await until(() => terms() === 1);
+      const stopped = daemon.onApplicationShutdown();
+      goodbye();
+      await stopped;
       // Recycling once stopping does nothing: no successor is coming.
       daemon.recycle(1);
       await wait(600);
 
       expect(alive(pid)).toBe(false);
+      expect(sent()).toBe(1);
       expect(terms()).toBe(1);
       expect(runs()).toBe(1);
     });
