@@ -1132,9 +1132,10 @@ fi
 # with, the uid read off the base image, whether the sign-in pages show the
 # use notice. It is
 # recomputed on every run, and written only when it comes out different, so a
-# run over an unchanged file leaves it untouched. COMPOSE_PROFILES and
-# GUARDIAN_OTLP_CA_FILE are written empty rather than left out, so that a
-# setting that no longer applies is taken away rather than left behind.
+# run over an unchanged file leaves it untouched. Every key in DERIVED_KEYS is
+# taken out first, wherever it is, so one this run derives nothing for -- a
+# CONFLUX_RELEASE with no channel to read, a NODE_UID it could not -- is taken
+# away rather than left for compose to build with.
 DERIVED=(
   "KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}"
   "GUARDIAN_APP_URL=${GUARDIAN_APP_URL}"
@@ -1154,20 +1155,21 @@ for pair in "${DERIVED[@]}"; do
 done
 
 rc=0
-python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
+python3 - "$CONFIG" "${DERIVED_KEYS[*]}" "${DERIVED[@]}" <<'DERIVE' || rc=$?
 import os, sys, tempfile
 
-path, pairs = sys.argv[1], sys.argv[2:]
+path, derived, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
 MARK = "# --- derived by setup.sh "
 NOTE = "# Recomputed from the settings above on every run; edit those, not these."
-keys = tuple(p.split("=", 1)[0] + "=" for p in pairs)
+keys = tuple(k + "=" for k in derived.split())
 
 old = open(path, encoding="utf-8").read()
 lines = old.splitlines()
 
-# Only the block's own lines go -- its heading and the derived keys, wherever
-# they are. A setting added below the block is the operator's, and is kept: it
-# ends up above the block, which goes back at the bottom.
+# Only the block's own lines go -- its heading and every derived key, written
+# this run or not, wherever they are. A setting added below the block is the
+# operator's, and is kept: it ends up above the block, which goes back at the
+# bottom.
 kept, i = [], 0
 while i < len(lines):
     if lines[i].startswith(MARK):
