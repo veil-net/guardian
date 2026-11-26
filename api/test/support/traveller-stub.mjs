@@ -13,21 +13,42 @@
  * assert what guardian sent. The bearer is recorded as presented: it is a
  * throwaway minted for the run.
  *
- * As traveller does, a bearer that is malformed or names another guardian is a
- * 400 before the state is consulted, and so is a path id of any shape: traveller
- * routes every single segment and refuses it at the token's id check, so a
- * malformed id is a 400 there too, never a 404.
+ * As traveller does (`parseRenewalToken` in its `api/src/auth/machine.token.ts`),
+ * a bearer that is malformed or names another guardian is a 400 before the state
+ * is consulted, in traveller's words and with Nest's body, and so is a path id of
+ * any shape: traveller routes every single segment and refuses it at the token's
+ * id check, so a malformed id is a 400 there too, never a 404.
  */
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 
 const DIR = process.env.STUB_DIR ?? '/stub';
 const ROUTE = /^\/guardians\/([^/?]+)\/delegation$/;
-const BEARER = /^Bearer ([A-Za-z0-9]{20})\.(\S+)$/;
+/** A guardian id as traveller draws one: a Firestore auto id. */
+const GUARDIAN_ID = /^[A-Za-z0-9]{20}$/;
+const MALFORMED = 'Expected `Authorization: Bearer <id>.<secret>`';
+const ANOTHER = 'The token does not name this resource';
 
 const reply = (res, status, body) => {
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
+};
+
+/** Nest's body for a `BadRequestException`, as traveller answers one. */
+const badRequest = (res, message) =>
+  reply(res, 400, { message, error: 'Bad Request', statusCode: 400 });
+
+/**
+ * The guardian id a header's token names, or null when it is malformed: the
+ * scheme in any case, the id up to the first dot.
+ */
+const tokenId = (header) => {
+  const [scheme, value] = (header ?? '').split(' ');
+  const token = /^bearer$/i.test(scheme ?? '') && value ? value : '';
+  const dot = token.indexOf('.');
+  const id = token.slice(0, dot);
+
+  return dot > 0 && GUARDIAN_ID.test(id) ? id : null;
 };
 
 createServer(
@@ -46,10 +67,9 @@ createServer(
       return reply(res, 404, { statusCode: 404, message: 'Not Found' });
     }
 
-    const bearer = BEARER.exec(req.headers.authorization ?? '');
-    if (!bearer || bearer[1] !== route[1]) {
-      return reply(res, 400, { statusCode: 400, message: 'Malformed bearer' });
-    }
+    const id = tokenId(req.headers.authorization);
+    if (!id) return badRequest(res, MALFORMED);
+    if (id !== route[1]) return badRequest(res, ANOTHER);
 
     const state = JSON.parse(readFileSync(`${DIR}/state.json`, 'utf8'));
     setTimeout(() => reply(res, state.status, state.body), state.delayMs ?? 0);
