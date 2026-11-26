@@ -197,10 +197,10 @@ jobs:
       - run: chmod 0755 bin/* conflux-ci/conflux
       # Nothing else reads the specs' types or the e2e suite's: the build's
       # tsconfig leaves both out, and ts-jest only transpiles (isolatedModules).
-      - name: Typecheck, the specs and the e2e suite included
-        run: ci/run.sh "$NODE_IMAGE" api pnpm exec tsc --noEmit -p tsconfig.json
-      - name: Unit tests
-        run: ci/run.sh "$NODE_IMAGE" api pnpm test
+      # One container for both, as the app job's typecheck: each ci/run.sh is a
+      # container, corepack and a frozen install before its command.
+      - name: Typecheck, the specs and the e2e suite included, then the unit tests
+        run: ci/run.sh "$NODE_IMAGE" api sh -c 'pnpm exec tsc --noEmit -p tsconfig.json && pnpm test'
 
   app:
     name: App · typecheck
