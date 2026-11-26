@@ -15,6 +15,7 @@ import {
   withSigner,
   type Deployment,
 } from './support/deployment';
+import { body, caller } from './support/api';
 import { confluxSource } from './support/conflux';
 import {
   claims,
@@ -116,8 +117,6 @@ interface RenewalView {
   presentedAnchorId: string | null;
 }
 
-const body = <T>(response: request.Response): T => response.body as T;
-
 const openManifest = (encoded: string): Manifest =>
   JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')) as Manifest;
 
@@ -125,21 +124,7 @@ describe('Guardian (e2e)', () => {
   let deployment: Deployment;
   let keycloak: Keycloak;
 
-  /** The deployed API, with the token of whoever is calling. */
-  const as = (who: Who) => {
-    const bearer = keycloak.tokens[who];
-    const agent = request(deployment.apiUrl);
-    const call =
-      (method: 'get' | 'post' | 'patch' | 'delete') => (url: string) =>
-        agent[method](url).set('Authorization', `Bearer ${bearer}`);
-
-    return {
-      get: call('get'),
-      post: call('post'),
-      patch: call('patch'),
-      delete: call('delete'),
-    };
-  };
+  const as = (who: Who) => caller(deployment, keycloak, who);
 
   /** No token at all, for the machine routes and the health probes. */
   const anonymous = () => request(deployment.apiUrl);
