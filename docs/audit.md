@@ -77,7 +77,7 @@ Each item says how far it reaches:
 
 | `asOf` | Meaning | Items |
 |---|---|---|
-| `period` | every record in the period asked for | access changes, credential renewals, revocations, network control changes, key management record, sign-ins, identity provider changes |
+| `period` | every record in the period asked for | access changes, credential renewals, revocations, network control changes, key management record, sign-ins, identity provider changes, and the access review: the latest closed in the period |
 | `build` | as at the moment it is made | people and roles, privileged accounts, node inventory, blocks in force, certificate inventory, monitoring coverage, platform configuration, known gaps |
 | `inventory-window` | what the observers reported over the last 90 days | the CBOM |
 | `latest-probe` | each endpoint's latest probe | encryption-in-transit tests |
