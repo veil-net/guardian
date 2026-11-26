@@ -1,4 +1,4 @@
-import { field } from '../common/files';
+import { csvLine } from '../common/files';
 import type { InventoryQuery } from './inventory.dto';
 import type { Blocker, Risk } from './inventory.risk';
 import { pairId, serviceRows, type Scope } from './inventory.view';
@@ -61,7 +61,7 @@ export function csv(scope: Scope, q: InventoryQuery): string {
   }
 
   const lines = serviceRows(scope, q).map((s) =>
-    [
+    csvLine([
       [...(systems.get(s.id) ?? [])].sort().join('; '),
       s.server,
       s.port,
@@ -75,10 +75,8 @@ export function csv(scope: Scope, q: InventoryQuery): string {
       s.blocker ? BLOCKER_WORDS[s.blocker] : null,
       s.firstSeen,
       s.lastSeen,
-    ]
-      .map(field)
-      .join(','),
+    ]),
   );
 
-  return [CSV_HEADER.map(field).join(','), ...lines].join('\r\n') + '\r\n';
+  return csvLine([...CSV_HEADER]) + lines.join('');
 }

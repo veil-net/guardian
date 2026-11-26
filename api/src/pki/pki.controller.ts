@@ -20,7 +20,7 @@ import { CurrentUser, Roles } from '../auth/decorators';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import {
   attachment,
-  field,
+  csvLine,
   rangeFilename,
   streamedAttachment,
 } from '../common/files';
@@ -152,7 +152,7 @@ export class PkiController {
   async csv(): Promise<StreamableFile> {
     const rows = await this.pki.certificates();
     return attachment({
-      body: Buffer.from(certificatesCsv(rows), 'utf8'),
+      body: certificatesCsv(rows),
       type: 'text/csv; charset=utf-8',
       name: `certificates-${new Date().toISOString().slice(0, 10)}.csv`,
     });
@@ -328,7 +328,7 @@ export function certificatesCsv(rows: CertificateView[]): string {
     'served_on',
   ];
   const lines = rows.map((r) =>
-    [
+    csvLine([
       r.serial,
       r.commonName,
       r.names.join(' '),
@@ -346,9 +346,7 @@ export function certificatesCsv(rows: CertificateView[]): string {
       r.issuedAt,
       r.issuedBy,
       r.servedOn.map((e) => `${e.host}:${e.port}`).join(' '),
-    ]
-      .map(field)
-      .join(','),
+    ]),
   );
-  return `${[header.join(','), ...lines].join('\r\n')}\r\n`;
+  return csvLine(header) + lines.join('');
 }
