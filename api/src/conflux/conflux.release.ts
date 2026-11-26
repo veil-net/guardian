@@ -568,6 +568,24 @@ export async function sha256File(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
+/**
+ * Writes `file` whole: to a `.tmp` beside it, then renamed into place, so a crash
+ * mid-write leaves the previous file, or none, rather than half of a new one. The
+ * `.tmp` is removed first because `mode` applies only when a file is created, so a
+ * leftover would keep its own, and a write opens whatever is at that name, so a
+ * leftover link would be written through.
+ */
+export function writeWhole(
+  file: string,
+  data: string | Uint8Array,
+  mode = 0o666,
+): void {
+  const tmp = `${file}.tmp`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, data, { mode });
+  renameSync(tmp, file);
+}
+
 // ---------------------------------------------------------------------------
 
 /**
@@ -605,9 +623,7 @@ function checkListing(doc: ReleaseDocument): void {
 
 /** Writes `release.json` last, and whole: its presence is what says the rest is there. */
 function writeRelease(dir: string, release: ConfluxRelease): ConfluxRelease {
-  const file = join(dir, RELEASE_FILE);
-  writeFileSync(`${file}.tmp`, `${JSON.stringify(release, null, 2)}\n`);
-  renameSync(`${file}.tmp`, file);
+  writeWhole(join(dir, RELEASE_FILE), `${JSON.stringify(release, null, 2)}\n`);
 
   return release;
 }

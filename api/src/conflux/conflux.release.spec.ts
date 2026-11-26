@@ -2,11 +2,13 @@ import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +30,7 @@ import {
   stageLocal,
   stageRelease,
   verifyRelease,
+  writeWhole,
   type ConfluxRelease,
   type ReleaseDocument,
 } from './conflux.release';
@@ -700,6 +703,32 @@ describe('conflux releases', () => {
         await expect(failure).rejects.toThrow(/^its anchord did not run: /);
         await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
       });
+    });
+  });
+
+  describe('a file written whole', () => {
+    it('is written afresh over a .tmp a crash left, never through it', () => {
+      const file = join(dir, 'current');
+      const elsewhere = join(dir, 'elsewhere');
+      writeFileSync(elsewhere, 'not this file');
+      symlinkSync(elsewhere, `${file}.tmp`);
+
+      writeWhole(file, 'written\n');
+
+      expect(readFileSync(elsewhere, 'utf8')).toBe('not this file');
+      expect(lstatSync(file).isFile()).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe('written\n');
+      expect(existsSync(`${file}.tmp`)).toBe(false);
+    });
+
+    it('has the mode it is written with, whatever a leftover .tmp had', () => {
+      const file = join(dir, 'refused.json');
+      writeFileSync(`${file}.tmp`, '[1', { mode: 0o600 });
+
+      writeWhole(file, '[1]\n', 0o644);
+
+      expect(statSync(file).mode & 0o777).toBe(0o644);
+      expect(readFileSync(file, 'utf8')).toBe('[1]\n');
     });
   });
 

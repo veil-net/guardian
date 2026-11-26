@@ -11,9 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
@@ -41,6 +39,7 @@ import {
   fetchReleaseDocument,
   ReleaseRefused,
   stageRelease,
+  writeWhole,
   type Channel,
   type ReleaseDocument,
 } from './conflux.release';
@@ -506,9 +505,10 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     );
     try {
       mkdirSync(this.config.confluxDir, { recursive: true, mode: 0o700 });
-      const file = join(this.config.confluxDir, 'refused.json');
-      writeFileSync(`${file}.tmp`, `${JSON.stringify(this.refused)}\n`);
-      renameSync(`${file}.tmp`, file);
+      writeWhole(
+        join(this.config.confluxDir, 'refused.json'),
+        `${JSON.stringify(this.refused)}\n`,
+      );
     } catch (error) {
       this.logger.warn(
         `Could not keep the refusal: ${(error as Error).message}`,

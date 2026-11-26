@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { Subject } from 'rxjs';
 
@@ -9,6 +9,7 @@ import {
   fetchReleaseDocument,
   readRelease,
   verifyRelease,
+  writeWhole,
   type ConfluxRelease,
 } from '../conflux/conflux.release';
 import type { AnchorConfig } from './anchor.config';
@@ -192,8 +193,7 @@ export class AnchorBinary implements AnchordSource {
   use(next: LiveRelease): void {
     const file = join(this.config.confluxDir, 'current');
     if (next.source === 'update') {
-      writeFileSync(`${file}.tmp`, `${next.dir}\n`);
-      renameSync(`${file}.tmp`, file);
+      writeWhole(file, `${next.dir}\n`);
     } else {
       rmSync(file, { force: true });
     }
