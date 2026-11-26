@@ -181,15 +181,7 @@ export class PkiService
   async authorities(): Promise<AuthorityView[]> {
     const [rows, counts] = await Promise.all([
       this.db.select().from(certAuthorities).orderBy(certAuthorities.createdAt),
-      this.db
-        .select({
-          authorityId: certificates.authorityId,
-          issued: sql<number>`count(*)::int`,
-          revoked: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NOT NULL)::int`,
-          expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
-        })
-        .from(certificates)
-        .groupBy(certificates.authorityId),
+      this.certificateCounts(),
     ]);
     const byId = new Map(counts.map((c) => [c.authorityId, c]));
     return rows.map((row) => this.authorityView(row, byId.get(row.id)));
@@ -197,7 +189,13 @@ export class PkiService
 
   async authority(id: string): Promise<AuthorityView> {
     const row = await this.findAuthority(id);
-    const [count] = await this.db
+    const [count] = await this.certificateCounts(id);
+    return this.authorityView(row, count);
+  }
+
+  /** What each authority issued, by how it stands now; or one authority's. */
+  private certificateCounts(authorityId?: string) {
+    return this.db
       .select({
         authorityId: certificates.authorityId,
         issued: sql<number>`count(*)::int`,
@@ -205,9 +203,10 @@ export class PkiService
         expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
       })
       .from(certificates)
-      .where(eq(certificates.authorityId, id))
+      .where(
+        authorityId ? eq(certificates.authorityId, authorityId) : undefined,
+      )
       .groupBy(certificates.authorityId);
-    return this.authorityView(row, count);
   }
 
   async createAuthority(
