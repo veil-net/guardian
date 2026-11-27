@@ -37,5 +37,15 @@ COPY guardian-http.service guardian-echo.service guardian-dns.service guardian-t
 COPY guardian-traffic /usr/local/bin/guardian-traffic
 COPY conflux /usr/local/bin/conflux
 
+# conflux's unit names User=root and Group=root, so systemd switches to root
+# before it starts conflux, keeping CAP_SYS_ADMIN for the unit's sandbox --
+# which a container without that capability refuses ("Failed to keep
+# CAP_SYS_ADMIN", status 217/USER). Unset, a system service runs as root all
+# the same, and every other line of conflux's unit holds as conflux wrote it.
+# Under /usr/local/lib, the image's own: conflux removes the drop-ins in /etc
+# and /run, an administrator's, so the unit that runs is the one it wrote.
+RUN mkdir -p /usr/local/lib/systemd/system/conflux.service.d \
+    && printf '[Service]\nUser=\nGroup=\n' > /usr/local/lib/systemd/system/conflux.service.d/container.conf
+
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]
