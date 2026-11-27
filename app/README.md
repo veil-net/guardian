@@ -32,6 +32,7 @@ first. Against the stack, rebuild the container:
 | `app/api/auth/`, `app/api/guardian/` | The BFF: Keycloak's authorization-code flow, and the one route the browser reaches the API through |
 | `lib/server/` | Server-only: sessions, the OIDC exchange, the API client, the fixture backend |
 | `lib/guardian/tone.ts` | How status maps onto the theme's colours |
+| `lib/guardian/canvas-colour.ts` | The theme's colours as numbers, for what draws on a canvas |
 
 The theme is `app/globals.css` and nothing else: no colour or size token is
 added anywhere. Secondary text on a `bg-muted` surface is `text-foreground/60`,

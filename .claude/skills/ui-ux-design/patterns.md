@@ -73,6 +73,7 @@ the code is the reference, and this page says when to reach for which.
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
 | A status badge, by its level | `Badge variant="outline" className={toneBadge[tone]}` | `lib/guardian/tone.ts` |
 | A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent); what a person renews (a certificate, the realm credential), `timeLeftTone` and its badge's words, `timeLeftWord` | `primitives.tsx`, `lib/guardian/tone.ts` |
+| A theme colour on a canvas, which takes numbers rather than a class (the sign-in mark) | `themeRgb` (a theme variable as RGB, read off the element the canvas sits in) | `lib/guardian/canvas-colour.ts` |
 | A part whose read is in flight | `Loading` in the shape of what is coming (`shape`: `lines`, a table's `rows`, a strip's `figures`, a sheet's `facts`); the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
 | Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) |
 | Settings' sections, and a link to one | `SettingsView`'s tabs in its pinned header (`?section=`), `settingsHref` | `views/settings.tsx` | `command-palette.tsx` |

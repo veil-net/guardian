@@ -13,8 +13,9 @@
 import * as React from "react"
 import { cn } from "cn"
 
+import { themeRgb, type Rgb } from "@/lib/guardian/canvas-colour"
+
 type Vec = [number, number, number]
-type Rgb = [number, number, number]
 
 interface ShellNode {
   phi: number
@@ -84,21 +85,6 @@ const mix = (a: Rgb, b: Rgb, k: number): Rgb => [
   Math.round(a[1] + (b[1] - a[1]) * k),
   Math.round(a[2] + (b[2] - a[2]) * k),
 ]
-
-/** Resolve a theme variable on `el` to RGB, whatever colour syntax the theme uses. */
-function themeRgb(el: Element, name: string, fallback: Rgb): Rgb {
-  const value = getComputedStyle(el).getPropertyValue(name).trim()
-  if (!value) return fallback
-  const probe = document.createElement("canvas")
-  probe.width = probe.height = 1
-  const ctx = probe.getContext("2d", { willReadFrequently: true })
-  if (!ctx) return fallback
-  ctx.fillStyle = `rgb(${fallback.join(",")})`
-  ctx.fillStyle = value
-  ctx.fillRect(0, 0, 1, 1)
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-  return [r, g, b]
-}
 
 /** Points spread evenly over a sphere by the golden angle, jittered by `seed`. */
 function shell(n: number, seed: number, spin: number): ShellNode[] {
