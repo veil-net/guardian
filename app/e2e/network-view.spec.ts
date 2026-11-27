@@ -134,7 +134,12 @@ test("a pinch zooms by as much as it moved, not a step an event", async ({ page 
   expect(await spread(page), "not to the limit").toBeLessThan(start * 1.5)
 })
 
-test("a context the browser takes away leaves the list, and nothing said in the console", async ({ page }) => {
+test("a context the browser takes away leaves the list, with no warning or error from three", async ({ page }) => {
+  // Errors fail every test (fixtures.ts); three's warnings fail this one.
+  const warned: string[] = []
+  page.on("console", (m) => {
+    if (m.type() === "warning" && m.text().startsWith("THREE.")) warned.push(m.text())
+  })
   await page.goto("/protect")
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
@@ -148,6 +153,10 @@ test("a context the browser takes away leaves the list, and nothing said in the 
   await expect(picture(page)).toHaveCount(0)
   await expect(card.getByRole("group", { name: "View" })).toHaveCount(0)
   await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
+  // Leaving tears the scene down, which must not ask a lost context to be lost.
+  await page.goto("/discover")
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
+  expect(warned).toEqual([])
 })
 
 test("nothing is drawn while nothing changes", async ({ page }) => {
