@@ -32,8 +32,9 @@ import {
 import {
   inventoryView,
   machinesView,
-  pairId,
+  detailIndex,
   serviceDetail,
+  type DetailIndex,
   serviceRows,
   type CoverageScope,
 } from './inventory.view';
@@ -278,6 +279,12 @@ export function readinessReport(input: ReportInput): ReadinessReport {
   const deadlines = deadlinesFor(input.profile, q.policy);
   const due = (scopes: DeadlineScope[]): Due => dueBy(deadlines, scopes);
 
+  // Each realm's rows by pair and by server, read once for every finding's
+  // nodes and examples.
+  const indexes = new Map<RealmScope, DetailIndex>(
+    input.realms.map((r) => [r, detailIndex(r.scope, q)]),
+  );
+
   const rated: Rated[] = input.realms.map((r) => {
     const plan = planView(r.scope, q, input.profile);
     return {
@@ -473,7 +480,7 @@ export function readinessReport(input: ReportInput): ReadinessReport {
       pairs: pairs.length,
       endpoints: ownEndpoints.length,
       certificates: ownCertificates.length,
-      nodes: nodesOf(pairs),
+      nodes: nodesOf(pairs, indexes),
       realms: [...new Set(pairs.map((p) => p.realm.realm.name))],
       who,
       owner: spec.owner,
@@ -483,7 +490,7 @@ export function readinessReport(input: ReportInput): ReadinessReport {
       significance: spec.significance,
       remediation: spec.remediation,
       fixCheck: spec.fixCheck,
-      examples: examples(pairs, q),
+      examples: examples(pairs, q, indexes),
       affected: {
         endpoints: ownEndpoints,
         certificates: ownCertificates.map((c) => c.certificate),
@@ -614,12 +621,14 @@ const day = (iso: string) => {
 };
 
 /** The nodes that saw any of these pairs. */
-function nodesOf(pairs: { realm: RealmScope; row: ServiceRow }[]): number {
+function nodesOf(
+  pairs: { realm: RealmScope; row: ServiceRow }[],
+  indexes: Map<RealmScope, DetailIndex>,
+): number {
   const ids = new Set<string>();
-  const wanted = new Set(pairs.map((p) => key(p.realm.realm.id, p.row.id)));
-  for (const realm of new Set(pairs.map((p) => p.realm))) {
-    for (const row of realm.scope.rows) {
-      if (wanted.has(key(realm.realm.id, pairId(row)))) ids.add(row.nodeId);
+  for (const { realm, row } of pairs) {
+    for (const r of indexes.get(realm)!.byPair.get(row.id) ?? []) {
+      ids.add(r.nodeId);
     }
   }
   return ids.size;
@@ -629,12 +638,13 @@ function nodesOf(pairs: { realm: RealmScope; row: ServiceRow }[]): number {
 function examples(
   pairs: { realm: RealmScope; row: ServiceRow }[],
   q: InventoryQuery,
+  indexes: Map<RealmScope, DetailIndex>,
 ): ReportExample[] {
   return [...pairs]
     .sort((a, b) => b.row.flows - a.row.flows)
     .slice(0, EXAMPLES)
     .flatMap(({ realm, row }) => {
-      const detail = serviceDetail(realm.scope, q, row.id);
+      const detail = serviceDetail(realm.scope, q, row.id, indexes.get(realm));
       if (!detail) return [];
       return [
         {
