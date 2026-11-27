@@ -71,7 +71,9 @@ test("each role reaches exactly what its tier allows", async ({ as }) => {
     ["GET", `/realms/${office}/inventory/services/${"0".repeat(32)}`, undefined, 1, 404],
     ["GET", `/realms/${office}/inventory/cbom`, undefined, 1, 200],
     ["GET", `/realms/${office}/inventory/csv`, undefined, 1, 200],
+    ["GET", `/realms/${office}/inventory/report`, undefined, 1, 200],
     ["GET", "/inventory/cbom", undefined, 1, 200],
+    ["GET", "/inventory/report", undefined, 1, 200],
     ["GET", "/conflux", undefined, 0, 200],
     // The run's conflux is one handed over (setup.sh --conflux), which no check replaces.
     ["POST", "/conflux/check", undefined, 3, 409],

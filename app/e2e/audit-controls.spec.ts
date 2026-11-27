@@ -24,7 +24,7 @@ test("a framework's requirements, each with the status the server gives it, and 
   await expect(frameworks.getByRole("tab")).toHaveText([/^SOC 2\s*13$/, /^ISO 27001\s*15$/, /^CPS 234\s*5$/, /^CPS 230\s*2$/, /^ASD ISM\s*6$/, /^NIST 800-53\s*31$/])
   await expect(frameworks.getByRole("tab", { name: "SOC 2" })).toHaveAttribute("aria-selected", "true")
   if (!isMobile(page)) await expect(page.getByText("Guardian's mapping, for your auditor to review")).toBeVisible()
-  await expect(page.getByText("Mapping 2026.11.3")).toBeVisible()
+  await expect(page.getByText("Mapping 2026.11.4")).toBeVisible()
   await page.getByRole("button", { name: "About the mapping" }).hover()
   await expect(page.locator("[data-slot=tooltip-content]")).toHaveText(
     "Guardian's mapping is guidance for your compliance owner and auditor to review. It does not assert that any requirement is met."
@@ -100,7 +100,7 @@ test("a requirement opens with its evidence to download, its tests and the gaps 
   await expect(s).toContainText("Full coverage · 4 evidence items · 6 audit tests · 3 known gaps")
   await expect(s).toContainText("Summarised by guardian; the framework's own text is authoritative.")
   await expect(s).toContainText(/Test status\s*Failing, the worst of its 6 audit tests/)
-  await expect(s).toContainText(/Mapping\s*2026\.11\.3 · guidance for your compliance owner and auditor to review/)
+  await expect(s).toContainText(/Mapping\s*2026\.11\.4 · guidance for your compliance owner and auditor to review/)
 
   const evidence = s.getByRole("list", { name: "Evidence" }).getByRole("listitem")
   await expect(evidence).toHaveCount(4)

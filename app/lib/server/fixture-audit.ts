@@ -176,7 +176,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     return found.includes("failing") ? "failing" : found.includes("attention") ? "attention" : "passing"
   }
   const catalogue = (): ApiCatalogue => ({
-    version: "2026.11.3",
+    version: "2026.11.4",
     frameworks: FRAMEWORKS.map((f) => ({ ...f, controls: f.controls.map((c) => ({ ...c, status: statusOf(c.tests) })) })),
     evidence: EVIDENCE,
     tests: tests.map(({ id, title, area }) => ({ id, title, area })),
@@ -469,7 +469,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       if (!file) return pack
       if (pack.status !== "complete") throw new AuditRefusal(404, "This pack has no manifest because it did not complete.")
       if (file === "manifest.json") {
-        return new AuditFile({ type: "application/json", filename: `manifest-${id}.json`, text: `${JSON.stringify({ pack: id, catalogue: "2026.11.3", frameworks: pack.frameworks, period: pack.period }, null, 2)}\n` })
+        return new AuditFile({ type: "application/json", filename: `manifest-${id}.json`, text: `${JSON.stringify({ pack: id, catalogue: "2026.11.4", frameworks: pack.frameworks, period: pack.period }, null, 2)}\n` })
       }
       if (file === "signatures" && algorithm) {
         const known = { es384: "ES384", "ml-dsa-87": "ML-DSA-87" }[algorithm]
@@ -519,7 +519,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
 type Framework = Omit<ApiCatalogue["frameworks"][number], "controls"> & { controls: Omit<ApiCatalogueControl, "status">[] }
 
 /**
- * The API's catalogue (`api/src/audit/catalogue/`), version 2026.11.3, as data:
+ * The API's catalogue (`api/src/audit/catalogue/`), version 2026.11.4, as data:
  * the API's is the one that counts, and is reviewed there.
  */
 const FRAMEWORKS: Framework[] = [
@@ -622,7 +622,7 @@ const FRAMEWORKS: Framework[] = [
       { id: "AU-11", title: "Audit record retention", coverage: "partial", evidence: ["sign-ins", "credential-renewals"], tests: [], gaps: [11, 19] },
       { id: "AU-12", title: "Audit record generation", coverage: "evidence", evidence: ["access-changes", "network-control-changes", "key-management-record", "credential-renewals"], tests: [], gaps: [] },
       { id: "CA-5", title: "Plan of action and milestones", coverage: "evidence", evidence: ["known-gaps"], tests: [], gaps: [] },
-      { id: "CA-7", title: "Continuous monitoring", coverage: "partial", evidence: ["monitoring-coverage", "tls-probes"], tests: ["no-refused-renewals", "no-weak-transport"], gaps: [] },
+      { id: "CA-7", title: "Continuous monitoring", coverage: "partial", evidence: ["monitoring-coverage", "tls-probes"], tests: ["no-refused-renewals", "no-weak-transport"], gaps: [21] },
       { id: "CM-2", title: "Baseline configuration", coverage: "evidence", evidence: ["platform-configuration"], tests: [], gaps: [] },
       { id: "CM-3", title: "Configuration change control", coverage: "evidence", evidence: ["network-control-changes", "keycloak-changes"], tests: [], gaps: [10] },
       { id: "CM-8", title: "System component inventory", coverage: "evidence", evidence: ["machine-inventory", "certificate-inventory", "cbom"], tests: ["named-commissioner"], gaps: [] },
@@ -698,6 +698,7 @@ const GAPS: ApiCatalogue["gaps"] = [
   { number: 18, title: "Certificates: no OCSP, revocation lists over HTTPS, ML-DSA outside the validated module", status: "open", against: ["nist-800-53:SC-17", "iso27001:8.24"] },
   { number: 19, title: "Keycloak sign-in records are retained past Keycloak's expiry, but not for the master realm", status: "open", against: ["nist-800-53:AU-11", "nist-800-53:AU-2", "iso27001:8.15"] },
   { number: 20, title: "Evidence packs are signed by keys guardian itself holds", status: "open", against: ["nist-800-53:AU-9", "nist-800-53:SC-12"] },
+  { number: 21, title: "The readiness report is unsigned", status: "open", against: ["nist-800-53:CA-7"] },
 ]
 
 /** An empty zip, as fixtures answer a pack: its end-of-directory record alone. */

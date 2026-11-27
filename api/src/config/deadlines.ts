@@ -131,3 +131,19 @@ export function deadlinesFor(
     .filter((d) => !d.policy || d.policy === policy)
     .sort((a, b) => a.at.localeCompare(b.at));
 }
+
+/**
+ * When a change is due: the first deadline that applies to any of `scopes`,
+ * or else the first that applies to everything; null when the profile sets
+ * neither.
+ */
+export function dueBy(
+  deadlines: Deadline[],
+  scopes: DeadlineScope[],
+): Deadline | null {
+  return (
+    deadlines.find((d) => d.applies.some((a) => scopes.includes(a))) ??
+    deadlines.find((d) => d.applies.includes('all')) ??
+    null
+  );
+}

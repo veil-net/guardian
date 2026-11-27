@@ -73,6 +73,22 @@ export type PrincipalRole = GuardianRole | typeof EXTERNAL_AUDITOR;
 export const onTheLadder = (roles: readonly PrincipalRole[]): boolean =>
   roles.some((r) => r !== EXTERNAL_AUDITOR);
 
+/** The ladder's tiers, lowest first. */
+export const LADDER: readonly GuardianRole[] = [
+  GuardianRole.User,
+  GuardianRole.Auditor,
+  GuardianRole.Manager,
+  GuardianRole.Admin,
+];
+
+/** The highest tier of the ladder among `names`, or null for none. */
+export function highest(names: readonly string[]): GuardianRole | null {
+  for (let i = LADDER.length - 1; i >= 0; i--) {
+    if (names.includes(LADDER[i])) return LADDER[i];
+  }
+  return null;
+}
+
 /** The authenticated principal attached to a request after JWT validation. */
 export interface GuardianPrincipal {
   /** Keycloak `sub` -- stable across username changes, so this is the identity. */

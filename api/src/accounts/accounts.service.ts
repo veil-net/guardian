@@ -15,7 +15,7 @@ import type { Readable } from 'node:stream';
 import { Turns } from '../common/turns';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
-import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
+import { EXTERNAL_AUDITOR, GuardianRole, highest, LADDER } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
 import { streamCsv, type Transaction } from '../common/csv';
@@ -861,14 +861,7 @@ export async function holdOwner(
   }
 }
 
-/** The roles guardian grants, lowest first. */
-const LADDER: GuardianRole[] = [
-  GuardianRole.User,
-  GuardianRole.Auditor,
-  GuardianRole.Manager,
-  GuardianRole.Admin,
-];
-
+/** The roles guardian grants. */
 const GRANTABLE = new Set<string>(LADDER);
 
 const ADMIN: string = GuardianRole.Admin;
@@ -879,13 +872,6 @@ const IMPLICIT = new Set([
   'offline_access',
   'uma_authorization',
 ]);
-
-function highest(names: string[]): GuardianRole | null {
-  for (let i = LADDER.length - 1; i >= 0; i--) {
-    if (names.includes(LADDER[i])) return LADDER[i];
-  }
-  return null;
-}
 
 /** Sign-in facts for a set of accounts, and which of them are locked out. */
 interface SignInsOf {

@@ -71,7 +71,10 @@ own audit.
 `GET /audit/evidence` lists the items the catalogue names; `GET
 /audit/evidence/:item?from&to&realms` downloads one, a CSV or a document, or a
 zip where an item has a file per realm (the CBOM). Each download is recorded
-(`evidence_downloads`): who, when, which item, for what period.
+(`evidence_downloads`): who, when, which item, for what period. So is each readiness
+report Discover reads (`readiness-report`, its window as the period, its realm or none
+for every realm), whose ID is that row's ([observability](observability.md)): the one
+writer of the table is `recordDownload`.
 
 Each item says how far it reaches:
 

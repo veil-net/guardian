@@ -7,9 +7,10 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
-import { attachment, slug } from '../common/files';
+import { CurrentUser, Roles } from '../auth/decorators';
+import { GuardianRole, highest, type GuardianPrincipal } from '../auth/roles';
+import { CurrentActor, type Actor } from '../common/actor';
+import { attachment } from '../common/files';
 import {
   InventoryQueryDto,
   withDefaults,
@@ -19,6 +20,8 @@ import {
 } from './inventory.dto';
 import type { PlanView } from './inventory.plan';
 import { InventoryService } from './inventory.service';
+import { exportName, type ReadinessReport } from './report';
+import { ReportService } from './report.service';
 
 /**
  * A realm's post-quantum inventory: every service its machines' observers saw
@@ -35,7 +38,10 @@ import { InventoryService } from './inventory.service';
  */
 @Controller('realms/:realmId/inventory')
 export class InventoryController {
-  constructor(private readonly inventory: InventoryService) {}
+  constructor(
+    private readonly inventory: InventoryService,
+    private readonly reports: ReportService,
+  ) {}
 
   /** Coverage, the summary, the services worst first, changes and the trend. */
   @Get()
@@ -81,6 +87,26 @@ export class InventoryController {
     return this.inventory.service(realmId, id, withDefaults(query));
   }
 
+  /**
+   * The realm's readiness report, as one document; recorded, under the id
+   * it carries, before it is answered.
+   */
+  @Get('report')
+  @Roles(GuardianRole.Auditor)
+  report(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentActor() actor: Actor,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<ReadinessReport> {
+    return this.reports.report(
+      realmId,
+      withDefaults(query),
+      actor,
+      highest(user.roles),
+    );
+  }
+
   /** The inventory as a CycloneDX 1.6 CBOM, to save. */
   @Get('cbom')
   @Roles(GuardianRole.Auditor)
@@ -96,7 +122,7 @@ export class InventoryController {
     return attachment({
       body: JSON.stringify(bom, null, 2),
       type: 'application/vnd.cyclonedx+json',
-      name: `${filename(realm.name)}-cbom.json`,
+      name: `${exportName(realm.name, new Date())}-cbom.json`,
     });
   }
 
@@ -115,23 +141,37 @@ export class InventoryController {
     return attachment({
       body: csv,
       type: 'text/csv; charset=utf-8',
-      name: `${filename(realm.name)}-inventory.csv`,
+      name: `${exportName(realm.name, new Date())}-inventory.csv`,
     });
   }
 }
 
-/** `pqc-<realm>-<date>`, in characters no header or file system minds. */
-function filename(realm: string): string {
-  return `pqc-${slug(realm)}-${new Date().toISOString().slice(0, 10)}`;
-}
-
 /**
  * The inventory across every realm this guardian holds: `GET /inventory/cbom`,
- * one CycloneDX 1.6 BOM, each realm a platform and its services its own.
+ * one CycloneDX 1.6 BOM, each realm a platform and its services its own; and
+ * `GET /inventory/report`, every active realm's readiness report in one.
  */
 @Controller('inventory')
 export class AllRealmsInventoryController {
-  constructor(private readonly inventory: InventoryService) {}
+  constructor(
+    private readonly inventory: InventoryService,
+    private readonly reports: ReportService,
+  ) {}
+
+  @Get('report')
+  @Roles(GuardianRole.Auditor)
+  report(
+    @Query() query: InventoryQueryDto,
+    @CurrentActor() actor: Actor,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<ReadinessReport> {
+    return this.reports.report(
+      null,
+      withDefaults(query),
+      actor,
+      highest(user.roles),
+    );
+  }
 
   @Get('cbom')
   @Roles(GuardianRole.Auditor)
@@ -140,7 +180,7 @@ export class AllRealmsInventoryController {
     return attachment({
       body: JSON.stringify(bom, null, 2),
       type: 'application/vnd.cyclonedx+json',
-      name: `${filename('all realms')}-cbom.json`,
+      name: `${exportName('all realms', new Date())}-cbom.json`,
     });
   }
 }

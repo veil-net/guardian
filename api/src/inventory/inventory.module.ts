@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { ConfluxNodeModule } from '../conflux-node/conflux-node.module';
+import { PkiModule } from '../pki/pki.module';
 import { RealmModule } from '../realm/realm.module';
 import {
   AllRealmsInventoryController,
@@ -9,20 +10,23 @@ import {
 import { InventoryService } from './inventory.service';
 import { OtlpController } from './otlp.controller';
 import { OtlpTokenGuard } from './otlp.guard';
+import { ReportService } from './report.service';
 
 /**
  * The post-quantum inventory: the collector's observed flows in, through
  * `OtlpController`, and a realm's inventory out to auditors, through
- * `InventoryController`. Its own table, and nothing depends on it.
+ * `InventoryController`, with the readiness report, which reads guardian's
+ * probed endpoints and issued certificates beside it (`PkiModule`, which
+ * depends on nothing here). Its own table, and nothing depends on it.
  */
 @Module({
-  imports: [ConfluxNodeModule, RealmModule],
+  imports: [ConfluxNodeModule, PkiModule, RealmModule],
   controllers: [
     OtlpController,
     InventoryController,
     AllRealmsInventoryController,
   ],
-  providers: [InventoryService, OtlpTokenGuard],
+  providers: [InventoryService, OtlpTokenGuard, ReportService],
   exports: [InventoryService],
 })
 export class InventoryModule {}

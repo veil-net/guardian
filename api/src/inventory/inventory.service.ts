@@ -445,15 +445,15 @@ export class InventoryService
    * since coverage and machines count either. With `newest`, each node's
    * newest row whatever the window as well, which only coverage and the
    * machines say. The realm itself (its 404) is the caller's to read, beside
-   * this.
+   * this. A readiness report reads each realm's through it too.
    */
-  private scope(realmId: string, q: InventoryQuery): Promise<Scope>;
-  private scope(
+  scope(realmId: string, q: InventoryQuery): Promise<Scope>;
+  scope(
     realmId: string,
     q: InventoryQuery,
     newest: true,
   ): Promise<CoverageScope>;
-  private async scope(
+  async scope(
     realmId: string,
     q: InventoryQuery,
     newest = false,

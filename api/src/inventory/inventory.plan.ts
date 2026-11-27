@@ -5,7 +5,12 @@ import type {
   InventoryView,
   ServiceRow,
 } from './inventory.dto';
-import { SEVERITY, type Blocker, type Policy } from './inventory.risk';
+import {
+  SEVERITY,
+  type Blocker,
+  type Policy,
+  type Risk,
+} from './inventory.risk';
 import { serviceRows, type Scope } from './inventory.view';
 
 /**
@@ -129,9 +134,13 @@ const planPair = (s: ServiceRow): PlanPair => ({
 
 /**
  * The plan's order: exposed now first, then the change that fixes the most
- * flows, then by subject. The console puts several realms' steps in the same.
+ * flows, then by subject. The console puts several realms' steps in the same,
+ * and a readiness report its own steps among them.
  */
-const byPlanOrder = (a: PlanStep, b: PlanStep): number =>
+export const byPlanOrder = (
+  a: Pick<PlanStep, 'flows' | 'subject'> & { worst: Risk },
+  b: Pick<PlanStep, 'flows' | 'subject'> & { worst: Risk },
+): number =>
   SEVERITY[a.worst] - SEVERITY[b.worst] ||
   b.flows - a.flows ||
   a.subject.localeCompare(b.subject);

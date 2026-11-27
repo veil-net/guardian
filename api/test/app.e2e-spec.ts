@@ -1069,6 +1069,52 @@ describe('Guardian (e2e)', () => {
       expect(csv.text).toContain('observer,legacy.example.gov,443,');
     });
 
+    it('reads it as a readiness report, each read recorded under the id it carries', async () => {
+      interface Report {
+        id: string;
+        generatedAt: string;
+        marking: string;
+        profile: { id: string };
+        posture: { level: string };
+        findings: { id: string; count: number; examples: object[] }[];
+      }
+      const read = async () =>
+        body<Report>(
+          await as('auditor')
+            .get(`/realms/${realmId}/inventory/report?window=24h`)
+            .expect(200),
+        );
+      const first = await read();
+      const second = await read();
+
+      // Each read its own record: a fresh id, from the database's own rows.
+      expect(first.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(second.id).not.toBe(first.id);
+      expect(Date.parse(second.generatedAt)).toBeGreaterThanOrEqual(
+        Date.parse(first.generatedAt),
+      );
+      // No profile is set here: us-dod's, and its marking.
+      expect(first).toMatchObject({
+        marking: 'CUI',
+        profile: { id: 'us-dod' },
+        posture: { level: 'high' },
+      });
+      expect(first.findings.find((f) => f.id === 'PQ-07')).toMatchObject({
+        count: 1,
+        examples: [
+          expect.objectContaining({ service: 'legacy.example.gov:443' }),
+        ],
+      });
+
+      const all = body<Report & { scope: { all: boolean } }>(
+        await as('auditor').get('/inventory/report?window=24h').expect(200),
+      );
+      expect(all.scope.all).toBe(true);
+      expect(all.id).not.toBe(second.id);
+    });
+
     it('is no route for a user', async () => {
       for (const path of [
         '',
@@ -1076,9 +1122,11 @@ describe('Guardian (e2e)', () => {
         `/services/${'0'.repeat(32)}`,
         '/cbom',
         '/csv',
+        '/report',
       ]) {
         await as('user').get(`/realms/${realmId}/inventory${path}`).expect(403);
       }
+      await as('user').get('/inventory/report').expect(403);
     });
   });
 

@@ -88,7 +88,7 @@ its new value, and a Keycloak administrator sets it in both realms
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, every control credential issued for the CLI, and every change of a node's owner, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, every control credential issued for the CLI, and every change of a node's owner, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`; every evidence item downloaded and every readiness report read, by person, period and realm, in `evidence_downloads`, a report under the ID it carries. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/`, `api/src/audit/evidence/download.ts` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-7 | Every record guardian keeps -- account, control and certificate events, every renewal attempt, and Keycloak's sign-ins and admin changes as `keycloak_events` holds them -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
@@ -110,6 +110,12 @@ was written, to which table, by which role and when, and Keycloak's own admin
 events say who changed what. The API's statements are audited with their values,
 since what it binds that is secret is sealed first. No statement's values reach the
 server log either (`log_parameter_max_length = 0`).
+
+### Media protection
+
+| Control | Implementation | Where |
+|---|---|---|
+| MP-3 | The readiness report carries its handling marking on every printed page and in its cover's designation block, with who controls it, its point of contact, its date and its ID: the profile's own (CUI under 32 CFR 2002 for US DoD; OFFICIAL: Sensitive, as the PSPF and the ISM mark it, for Australia; OFFICIAL-SENSITIVE under the UK's Government Security Classifications), or `GUARDIAN_REPORT_MARKING` where a deployment's handling instructions differ. Checked at boot. The files guardian hands out otherwise (CBOM, CSV, evidence) carry none | `api/src/config/profiles.ts`, `api/src/inventory/report.ts` |
 
 ### System and communications protection
 
@@ -555,6 +561,22 @@ fingerprints shown to the auditor's own account rather than taken from the pack.
 must sit in a hardware module or with a separate custodian.
 **To close:** signing through an HSM or a key the deployer holds apart from the
 stack.
+
+### 21. The readiness report is unsigned
+
+Discover's readiness report is a page the browser prints or saves as a PDF. Nothing
+signs it. Its ID names the record of who opened it, when, and over what period and
+realm (`evidence_downloads`), but the record does not keep what it said, and nothing
+in the PDF shows it is guardian's, unaltered. No digest of the API's answer is given
+either: nobody could recompute one from a printed page or a PDF the browser laid out,
+and guardian signs exact bytes only, as a pack's manifest.
+
+**Contained by:** auditor-only reading, every read recorded under the ID the report
+carries, and the same findings' evidence in signed form: the CBOM, the TLS probes and
+the certificate inventory in an evidence pack.
+**Against:** CA-7, whose monitoring results reach those who act on them as a document
+anyone holding it could have changed.
+**To close:** the report's data as an evidence item, signed in a pack beside the CBOM.
 
 ## Evidence to collect
 

@@ -463,7 +463,9 @@ GET /realms/:realmId/inventory/machines       which nodes observe, and how ready
 GET /realms/:realmId/inventory/plan           the migration plan, and what the other policy moves
 GET /realms/:realmId/inventory/cbom           a CycloneDX 1.6 CBOM, to save
 GET /realms/:realmId/inventory/csv            one line per service pair, to save
+GET /realms/:realmId/inventory/report         the readiness report, recorded
 GET /inventory/cbom                           every realm's CBOM in one file, to save
+GET /inventory/report                         every active realm's readiness report in one, recorded
 ```
 
 The all-realm CBOM is the realms' own merged: one `platform` component per realm, each
@@ -486,6 +488,46 @@ traditional asymmetric cryptography gone by the end of 2030; uk-mod's NCSC 2028,
 2031 and 2035. Beside the steps, `other`
 compares the same rows under the policy not asked for: the pairs quantum-safe under NIST
 and not under CNSA 2.0, by the group NIST read.
+
+The **readiness report** is one realm's, or every active realm's, as one document for an
+assessor (`api/src/inventory/report.ts`, built from what the routes above already answer,
+over the same query): who it is for (the deployment, its profile, the handling marking,
+who opened it), its scope and what it left out and why (a node not reporting or not
+observing, the pairs with no cryptography, the network not asked for, the realms outside
+it, an endpoint unreachable or not yet probed), the posture (the worst open finding and
+the quantum-safe share, nothing weighed or scored), the findings, the plan's steps
+against the profile's deadlines, what already holds, the catalogue's controls that call on
+the inventory, the probes, the certificates or the coverage (the profile's framework
+first), the changes and the trend, and an appendix of node coverage, endpoints and
+certificates with the names of the CBOM and CSV that hold the full pair list.
+
+Its **findings** are numbered by the risk function's codes (`findings.ts`, which also holds
+each one's words: what was seen, why it matters, what to do, how to see it done):
+
+| Finding | Codes | Severity |
+|---|---|---|
+| PQ-01 to PQ-06 | `null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`, `ssh-sha1` | Critical |
+| PQ-07 | `classical` | High |
+| PQ-08 | `endpoint-classical`: a probed TLS endpoint, guardian-wide | High |
+| PQ-09 | `not-nist` | Medium |
+| PQ-10 | `below-cnsa`, under that policy alone | Medium |
+| PQ-11 | `classical-signature`: live issued certificates and endpoints that hold, guardian-wide | Medium |
+| PQ-12 | `resumed`, `not-observed` | Informational |
+
+Each names its pairs, endpoints or certificates, the nodes and realms that saw them, who
+must change (each pair's blocker; the issuer for a certificate), its steps, when it is
+due (critical now; the rest by the profile's first deadline for its change), and up to
+three of its busiest pairs as the detail sheet reads them. A failing endpoint whose server
+the flows already put in PQ-07 is named at PQ-08 and counted at PQ-07 alone. The steps
+are each realm's plan, unchanged, then a step for a failing endpoint no plan step names
+and one to re-issue what PQ-11 found, all in the plan's order and numbered S-01 on.
+
+**Each read is recorded before it is answered**, in `evidence_downloads` as
+`readiness-report` with its period and realm (none for every realm), by the evidence
+items' one writer (`recordDownload`); the row's id is the report's ID and its time the
+report's. A record that fails answers nothing. Nothing hashes the answer: nobody could
+recompute a digest from a printed page, and the printout is unsigned
+([gap 21](compliance.md#21-the-readiness-report-is-unsigned)).
 
 Each takes `?window=24h|7d|30d|90d` (7d), `source=interfaces|overlay|all` (interfaces)
 and `policy=nist|cnsa` (nist), and is scoped as the realm's telemetry is: the realm's
