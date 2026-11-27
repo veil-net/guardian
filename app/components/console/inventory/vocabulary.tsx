@@ -2,6 +2,7 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import type {
+  ApiInventoryMachine,
   ApiInventoryService,
   InventoryBlocker,
   InventoryPolicy,
@@ -10,10 +11,18 @@ import type {
   InventoryWindow,
 } from "@/lib/guardian/api-types"
 import { RISK_LABEL, WHO_LABEL } from "@/lib/guardian/exports"
-import { riskBadge } from "@/lib/guardian/tone"
+import { riskBadge, type Tone } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
 
 export { RISK_LABEL, WHO_LABEL }
+
+/** A machine's observer state, as Discover and the readiness report say it. */
+export const MACHINE_STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
+  observing: { label: "Observing", tone: "ok" },
+  "not-observing": { label: "Not observing", tone: "muted" },
+  // As Discover's coverage says it: asked and silent is Medium, never the red of a risk.
+  silent: { label: "Not reporting", tone: "default" },
+}
 
 /**
  * The PQC inventory's words, in one place so every screen says them alike: a

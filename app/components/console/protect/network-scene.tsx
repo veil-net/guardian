@@ -426,7 +426,7 @@ function createEngine(
   canvas.addEventListener("pointerup", onUp)
   canvas.addEventListener("pointerleave", onLeave)
   canvas.addEventListener("webglcontextlost", onLost)
-  host.addEventListener("wheel", onWheel, { capture: true, passive: false })
+  host.addEventListener("wheel", onWheel, { capture: true, passive: true })
   host.addEventListener("pointerdown", onPress, { capture: true })
 
   return {

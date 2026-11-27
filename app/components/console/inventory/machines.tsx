@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { InfoTip } from "@/components/console/info-tip"
-import { observeCommand, type InventoryParams } from "@/components/console/inventory/vocabulary"
+import { MACHINE_STATE, observeCommand, type InventoryParams } from "@/components/console/inventory/vocabulary"
 import {
   dataPanel,
   dataPanelBody,
@@ -29,18 +29,10 @@ import { useConsole } from "@/hooks/use-console"
 import type { Refresh } from "@/hooks/use-refresh"
 import type { ApiInventoryMachine } from "@/lib/guardian/api-types"
 import { ago } from "@/lib/guardian/format"
-import type { Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 
 type Coverage = InventoryParams["coverage"]
 
-/** A machine's observer state, as Discover and the readiness report say it. */
-export const MACHINE_STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
-  observing: { label: "Observing", tone: "ok" },
-  "not-observing": { label: "Not observing", tone: "muted" },
-  // As Discover's coverage says it: asked and silent is Medium, never the red of a risk.
-  silent: { label: "Not reporting", tone: "default" },
-}
 
 /** Those that need something done first: the observer off, then not reporting, then the rest by name. */
 const ORDER: ApiInventoryMachine["state"][] = ["not-observing", "silent", "observing"]
