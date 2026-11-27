@@ -90,7 +90,9 @@ export function buildConfluxImage(): void {
  * Starts one machine on the deployment's network.
  *
  * `CAP_NET_ADMIN` and `/dev/net/tun`, because TUN mode is what a real node runs
- * and a userspace stand-in would not exercise the same bring-up.
+ * and a userspace stand-in would not exercise the same bring-up; `CAP_SYS_ADMIN`
+ * because conflux's unit asks systemd for a sandbox it sets up with it, and
+ * fails the start without (as the system suite's machines, `Machine`).
  */
 export function startConfluxNode(
   network: string,
@@ -109,6 +111,8 @@ export function startConfluxNode(
       network,
       '--cap-add',
       'NET_ADMIN',
+      '--cap-add',
+      'SYS_ADMIN',
       '--device',
       '/dev/net/tun',
       '--tmpfs',

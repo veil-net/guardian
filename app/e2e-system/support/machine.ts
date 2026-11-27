@@ -24,7 +24,12 @@ export interface AnchorStatus {
  * (`genesis-1:4700`) resolve, for the other machines and for the admin nodes.
  *
  * NET_ADMIN and /dev/net/tun because the anchor runs a real TUN; systemd
- * because a restart is a reboot and conflux must come back by itself.
+ * because a restart is a reboot and conflux must come back by itself; and
+ * SYS_ADMIN because conflux's unit (1.2.0 on) asks systemd for its sandbox --
+ * a /tmp of its own, home read-only, the hostname out of reach -- which systemd
+ * sets up with it, and fails the start without (status 217/USER, "Failed to
+ * keep CAP_SYS_ADMIN"). A namespace the container's own confinement refuses,
+ * systemd skips, as on any containerised host.
  */
 export class Machine {
   readonly container: string
@@ -46,7 +51,7 @@ export class Machine {
       "run", "-d", "--name", this.container, "--hostname", this.name,
       "--label", `guardian-system.run=${RUN}`, "--label", `guardian-system.machine=${this.name}`,
       "--network", NETWORK, "--network-alias", this.name,
-      "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
+      "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--device", "/dev/net/tun",
       ...(opts.forwarding ? ["--sysctl", "net.ipv4.ip_forward=1", "--sysctl", "net.ipv6.conf.all.forwarding=1"] : []),
       "--tmpfs", "/run:exec", "--tmpfs", "/run/lock",
       "--volume", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--cgroupns", "host",
