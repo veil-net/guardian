@@ -226,6 +226,7 @@ necessity — Next.js server components cannot read `localStorage`.
 | PostgreSQL | PostgreSQL | No |
 | pgaudit / pgcrypto | PostgreSQL | No |
 | NestJS / Next.js | MIT | No |
+| three.js (the console's network view) | MIT | No |
 | Drizzle ORM | Apache 2.0 | No |
 | anchord / anchorctl | proprietary, ours | No |
 | @grpc/grpc-js | Apache 2.0 | No |
