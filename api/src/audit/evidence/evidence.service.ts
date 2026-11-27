@@ -727,6 +727,8 @@ export class EvidenceService {
       note: 'As declared by setup.sh and the API configuration; not verified from outside the stack.',
       publishedPorts: [443],
       identityMode: accounts.mode,
+      profile: guardian.profile,
+      reportMarking: guardian.reportMarking,
       consoleControl: guardian.consoleControl,
       nodeCredentialDays: guardian.nodeCredentialDays,
       delegationDays: guardian.delegationDays,

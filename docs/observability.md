@@ -477,7 +477,13 @@ The plan gathers the at-risk pairs into the changes that fix them: every pair at
 or high risk, one change per server that must change and one per application that must,
 those with a critical pair (exposed now) first, then each by the at-risk flows it fixes.
 It is worked out over every pair in scope, not the 1,000 an inventory lists, and each
-step names its pairs by id, so a pair's sheet names its step. Beside the steps, `other`
+step names its pairs by id, so a pair's sheet names its step. Its `deadlines` are the
+deployment's profile's (`GUARDIAN_PROFILE`, `api/src/config/deadlines.ts`), soonest
+first: us-dod's OMB M-26-15 and EO 14412 dates (TLS 1.3 by 2 January 2030,
+post-quantum key establishment by the end of 2030, signatures by the end of 2031,
+the migration done by 2035), with CNSA 2.0's 2033 under that policy; au-ism's ISM,
+traditional asymmetric cryptography gone by the end of 2030; uk-mod's NCSC 2028,
+2031 and 2035. Beside the steps, `other`
 compares the same rows under the policy not asked for: the pairs quantum-safe under NIST
 and not under CNSA 2.0, by the group NIST read.
 

@@ -5,6 +5,7 @@
  * written beside each pair; the console never works one out.
  */
 import type {
+  ApiDeadline,
   ApiInventory,
   ApiInventoryChange,
   ApiInventoryMachine,
@@ -232,7 +233,22 @@ function planOf(services: ApiInventoryService[]) {
   return { steps, atRisk: risky.length, flows: risky.reduce((n, s) => n + s.flows, 0) }
 }
 
-/** `GET /realms/:id/inventory/plan`: the plan over the realm's pairs, and what the other policy moves. */
+/**
+ * The fixture deployment's profile's dates, us-dod's, as the API answers them
+ * (`api/src/config/deadlines.ts`): the CNSA 2.0 one under that policy alone.
+ */
+const DEADLINES: ApiDeadline[] = [
+  { key: "tls-1.3", label: "TLS 1.3 required", at: "2030-01-02", text: "2 Jan 2030", source: "OMB M-26-15", applies: ["tls"] },
+  { key: "key-establishment", label: "Post-quantum key establishment", at: "2030-12-31", text: "31 Dec 2030", source: "EO 14412", applies: ["key-exchange"] },
+  { key: "signatures", label: "Post-quantum signatures", at: "2031-12-31", text: "31 Dec 2031", source: "EO 14412", applies: ["signatures"] },
+  { key: "cnsa", label: "CNSA 2.0 alone in servers and cloud services", at: "2033-12-31", text: "2033", source: "CNSA 2.0", applies: ["cnsa"], policy: "cnsa" },
+  { key: "complete", label: "Migration complete", at: "2035-12-31", text: "2035", source: "OMB M-26-15", applies: ["all"] },
+]
+
+/** The deadlines under a policy, as the plan answers them. */
+export const fixtureDeadlines = (policy: InventoryPolicy) => DEADLINES.filter((d) => !d.policy || d.policy === policy)
+
+/** `GET /realms/:id/inventory/plan`: the plan over the realm's pairs, what the other policy moves, and the deadlines. */
 export function fixtureInventoryPlan(nodes: ApiNode[], realmId: string, q: InventoryQuery): ApiInventoryPlan {
   const other: InventoryPolicy = q.policy === "nist" ? "cnsa" : "nist"
   const asked = fixtureInventory(nodes, realmId, q).services
@@ -254,6 +270,7 @@ export function fixtureInventoryPlan(nodes: ApiNode[], realmId: string, q: Inven
     policy: q.policy,
     ...planOf(asked),
     other: { policy: other, pairs: moved.length, groups: [...groups.values()].sort((a, b) => b.pairs - a.pairs) },
+    deadlines: fixtureDeadlines(q.policy),
   }
 }
 

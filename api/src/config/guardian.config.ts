@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { registerAs } from '@nestjs/config';
 
 import { toSealKey, type SealKey } from '../crypto/seal';
+import { MARKING, PROFILES, type Profile } from './profiles';
 
 /**
  * Everything this deployment needs that is not the database or the identity
@@ -135,6 +136,22 @@ export interface GuardianConfig {
    * enrolled after it.
    */
   metricIntervalSeconds: number;
+
+  /**
+   * The jurisdiction profile, `GUARDIAN_PROFILE`, as setup.sh rendered
+   * Keycloak from it: what a readiness report is marked and dated by.
+   * `us-dod` unless set, as the console reads it; anything not a profile is
+   * refused.
+   */
+  profile: Profile;
+
+  /**
+   * The handling marking every readiness report carries on every page:
+   * `GUARDIAN_REPORT_MARKING`, or the profile's own (`MARKING`). At most 64
+   * printable characters, none of `<`, `"` or `\`, since it is written into
+   * the page's print styles.
+   */
+  reportMarking: string;
 }
 
 export const GUARDIAN_CONFIG = 'guardian';
@@ -293,6 +310,22 @@ export function loadGuardianConfig(
     );
   }
 
+  const profile = (env.GUARDIAN_PROFILE?.trim() || 'us-dod') as Profile;
+  if (!PROFILES.includes(profile)) {
+    throw new Error(
+      `GUARDIAN_PROFILE is ${profile}, and wants one of ${PROFILES.join(', ')}`,
+    );
+  }
+  const reportMarking = env.GUARDIAN_REPORT_MARKING?.trim() || MARKING[profile];
+  if (!/^[^\p{C}<"\\]{1,64}$/u.test(reportMarking)) {
+    throw new Error(
+      `GUARDIAN_REPORT_MARKING is ${JSON.stringify(reportMarking)}, and wants ` +
+        'at most 64 printable characters, none of them <, " or \\: it is ' +
+        "written on every page of a readiness report, into the page's print " +
+        'styles.',
+    );
+  }
+
   return {
     credential: readOptionalFile(env, 'GUARDIAN_CREDENTIAL_FILE'),
     // The version every value is sealed under. Rotation is not implemented
@@ -329,6 +362,8 @@ export function loadGuardianConfig(
       max: 3600,
       unit: 'seconds',
     }),
+    profile,
+    reportMarking,
   };
 }
 

@@ -323,6 +323,12 @@ services:
       # each realm's admin node; off, they do it from conflux. See
       # docs/overlay.md.
       GUARDIAN_CONSOLE_CONTROL: "${GUARDIAN_CONSOLE_CONTROL:-on}"
+      # The jurisdiction profile, which dates the migration plan and marks the
+      # readiness report: CUI, OFFICIAL: Sensitive or OFFICIAL-SENSITIVE, by
+      # profile, unless GUARDIAN_REPORT_MARKING names another. The API checks
+      # both at boot.
+      GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
+      GUARDIAN_REPORT_MARKING: "${GUARDIAN_REPORT_MARKING:-}"
 
       # Seals what this deployment holds at rest, each value for its own row and
       # column: every root seed, identity seed, bearer and node secret, the

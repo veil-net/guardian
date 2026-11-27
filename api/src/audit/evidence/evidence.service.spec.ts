@@ -109,6 +109,41 @@ describe('the evidence registry', () => {
     }
   });
 
+  it('says the profile and the marking every readiness report carries in the platform configuration', async () => {
+    const platform = new EvidenceService(
+      none,
+      none,
+      { configured: true } as never,
+      none,
+      none,
+      none,
+      none,
+      { view: () => ({ channel: 'dev-latest' }) } as never,
+      none,
+      new ConfigService({
+        guardian: {
+          profile: 'uk-mod',
+          reportMarking: 'OFFICIAL-SENSITIVE',
+          consoleControl: true,
+          nodeCredentialDays: 90,
+          delegationDays: 180,
+          apiUrl: 'https://guardian.example.gov',
+        },
+        accounts: { mode: 'standalone' },
+      }),
+    );
+
+    const { files } = await platform.produce('platform-configuration', {
+      realmIds: [],
+    });
+    expect(
+      JSON.parse((files[0].body as Buffer).toString('utf8')),
+    ).toMatchObject({
+      profile: 'uk-mod',
+      reportMarking: 'OFFICIAL-SENSITIVE',
+    });
+  });
+
   it('dates the certificate each endpoint served in the probes file, whoever issued it', async () => {
     const base = {
       serverName: null,

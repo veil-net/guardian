@@ -322,6 +322,8 @@ function mergePlans(realmIds: string[], plans: (ApiInventoryPlan | undefined)[])
       pairs: sum((p) => p.other.pairs),
       groups: all.flatMap((p) => p.other.groups),
     },
+    // The deployment's, the same in every realm.
+    deadlines: all[0].deadlines,
   }
 }
 

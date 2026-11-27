@@ -574,10 +574,26 @@ export interface ApiPlanStep {
 }
 
 /**
+ * A date the migration is measured against, by the deployment's profile
+ * (`api/src/config/deadlines.ts`): what is due, the day (UTC), as its source
+ * writes it, who set it, and what it applies to.
+ */
+export interface ApiDeadline {
+  key: string
+  label: string
+  at: string
+  text: string
+  source: string
+  applies: ("tls" | "key-exchange" | "signatures" | "cnsa" | "all")[]
+  policy?: "cnsa"
+}
+
+/**
  * `GET /realms/:id/inventory/plan?window&source&policy`: the migration plan,
  * worked out by the API over every pair, auditor and up. `other` is what the
  * other policy moves: the pairs quantum-safe under NIST and not under CNSA
  * 2.0, by the group NIST read (or, with none, the kind of key exchange).
+ * `deadlines` are the deployment's profile's, under the policy, soonest first.
  */
 export interface ApiInventoryPlan {
   window: InventoryWindow
@@ -594,6 +610,7 @@ export interface ApiInventoryPlan {
     pairs: number
     groups: { group: string | null; keyExchange: string; pairs: number }[]
   }
+  deadlines: ApiDeadline[]
 }
 
 /** A machine that observed a pair, in the pair's sheet. */

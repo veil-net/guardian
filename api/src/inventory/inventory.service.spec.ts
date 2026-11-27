@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
@@ -62,12 +63,17 @@ describe('InventoryService', () => {
   };
   const realms = { findOne: jest.fn(), findAll: jest.fn() };
   const nodes = { roster: jest.fn() };
+  let profile = 'us-dod';
 
   const service = () =>
     new InventoryService(
       drizzle({ client, schema } as never) as unknown as Database,
       realms as unknown as RealmService,
       nodes as unknown as ConfluxNodeService,
+      {
+        getOrThrow: (key: string) =>
+          key === 'guardian.profile' ? profile : undefined,
+      } as unknown as ConfigService,
     );
 
   const inserts = () =>
@@ -82,6 +88,7 @@ describe('InventoryService', () => {
     refuses = () => false;
     refusal = outOfRange;
     held = null;
+    profile = 'us-dod';
     jest.clearAllMocks();
   });
 
@@ -483,6 +490,13 @@ describe('InventoryService', () => {
           { name: 'guardian:inventory:window', value: '7d' },
         ]),
       );
+    });
+
+    it('dates the plan by the deployment’s profile', async () => {
+      profile = 'au-ism';
+      const plan = await service().plan(REALM, Q);
+
+      expect(plan.deadlines.map((d) => d.source)).toEqual(['ASD ISM']);
     });
 
     it('asks the database nothing for a realm with no active node', async () => {

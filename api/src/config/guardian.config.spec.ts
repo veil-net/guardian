@@ -262,4 +262,59 @@ describe('loadGuardianConfig', () => {
       loadGuardianConfig({ ...base(), SEAL_KEY_VERSION: 'x' }),
     ).toThrow(/SEAL_KEY_VERSION/);
   });
+
+  it("marks a report with the profile's own marking, us-dod's unless one is set", () => {
+    const marking = (env: NodeJS.ProcessEnv) => {
+      const c = loadGuardianConfig({ ...base(), ...env });
+      return [c.profile, c.reportMarking];
+    };
+    expect(marking({})).toEqual(['us-dod', 'CUI']);
+    expect(marking({ GUARDIAN_PROFILE: 'us-dod' })).toEqual(['us-dod', 'CUI']);
+    expect(marking({ GUARDIAN_PROFILE: 'au-ism' })).toEqual([
+      'au-ism',
+      'OFFICIAL: Sensitive',
+    ]);
+    expect(marking({ GUARDIAN_PROFILE: 'uk-mod' })).toEqual([
+      'uk-mod',
+      'OFFICIAL-SENSITIVE',
+    ]);
+  });
+
+  it('refuses a profile that is none of the three', () => {
+    expect(() =>
+      loadGuardianConfig({ ...base(), GUARDIAN_PROFILE: 'nz-gcsb' }),
+    ).toThrow(/GUARDIAN_PROFILE is nz-gcsb, and wants one of us-dod/);
+  });
+
+  it('takes GUARDIAN_REPORT_MARKING over the profile, trimmed, empty as unset', () => {
+    const marking = (value: string) =>
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_PROFILE: 'au-ism',
+        GUARDIAN_REPORT_MARKING: value,
+      }).reportMarking;
+    expect(marking('  PROTECTED//REL AUS, NZL  ')).toBe(
+      'PROTECTED//REL AUS, NZL',
+    );
+    expect(marking('OFFICIAL: Sensitive — Legal privilege')).toBe(
+      'OFFICIAL: Sensitive — Legal privilege',
+    );
+    expect(marking('   ')).toBe('OFFICIAL: Sensitive');
+    expect(marking('x'.repeat(64))).toHaveLength(64);
+  });
+
+  it('refuses a marking the print styles could not carry: too long, a quote, a backslash, a tag, a control character', () => {
+    for (const value of [
+      'x'.repeat(65),
+      'CUI" } body { display: none',
+      'CUI \\A',
+      'CUI</style>',
+      'CUI\u0000',
+      'CUI\nSECRET',
+    ]) {
+      expect(() =>
+        loadGuardianConfig({ ...base(), GUARDIAN_REPORT_MARKING: value }),
+      ).toThrow(/GUARDIAN_REPORT_MARKING .* at most 64 printable characters/);
+    }
+  });
 });

@@ -23,6 +23,13 @@ Everything jurisdiction-specific lives in `profiles/*.env`:
 | Lockout threshold | 3 | 5 | 5 | AC-7 |
 | Audit retention (hot) | 90d | 90d | 90d | AU-11 |
 | Login banner | USG consent to monitoring | authorised use, consent to monitoring | authorised use, Computer Misuse Act | AC-8 |
+| Readiness report marking | CUI | OFFICIAL: Sensitive | OFFICIAL-SENSITIVE | MP-3 |
+| Post-quantum deadlines | OMB M-26-15, EO 14412 (CNSA 2.0 under that policy) | ASD ISM: end of 2030 | NCSC: 2028, 2031, 2035 | SC-13 |
+
+The last two are the API's, not `profiles/*.env`: nothing outside it reads them
+(`api/src/config/profiles.ts`, `deadlines.ts`). `GUARDIAN_REPORT_MARKING` in
+`secrets/.env` overrides the marking, for a deployment whose own handling
+instructions differ.
 
 Two of those are worth explaining rather than just tabulating:
 

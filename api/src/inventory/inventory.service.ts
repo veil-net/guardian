@@ -6,6 +6,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   and,
   eq,
@@ -18,6 +19,7 @@ import {
 } from 'drizzle-orm';
 
 import { Turns } from '../common/turns';
+import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { Transaction } from '../common/csv';
 import {
@@ -110,6 +112,7 @@ export class InventoryService
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly realms: RealmService,
     private readonly nodes: ConfluxNodeService,
+    private readonly config: ConfigService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -375,7 +378,14 @@ export class InventoryService
       this.realms.findOne(realmId),
       this.scope(realmId, q),
     ]);
-    return planView(scope, q);
+    return planView(scope, q, this.profile());
+  }
+
+  /** The deployment's jurisdiction profile, which dates the plan. */
+  private profile(): GuardianConfig['profile'] {
+    return this.config.getOrThrow<GuardianConfig['profile']>(
+      'guardian.profile',
+    );
   }
 
   async machines(realmId: string, q: InventoryQuery): Promise<MachineView[]> {

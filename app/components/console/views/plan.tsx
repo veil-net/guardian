@@ -233,14 +233,14 @@ function Plan() {
             <Card className="gap-0 py-0">
               <PanelHeader
                 title="Deadlines"
-                meta="US federal, for reference"
+                meta={`${g.deployment.profile} profile`}
                 action={
                   <InfoTip label="About these dates">
-                    OMB M-26-15 for TLS 1.3; EO 14412 for post-quantum key establishment and signatures.
+                    {plan.deadlines.map((d) => `${d.source}: ${d.label.toLowerCase()} by ${d.text}`).join(". ")}.
                   </InfoTip>
                 }
               />
-              <Deadlines list className="p-4" />
+              <Deadlines deadlines={plan.deadlines} list className="p-4" />
             </Card>
           </div>
         </div>

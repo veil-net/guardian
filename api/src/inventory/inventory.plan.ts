@@ -1,3 +1,5 @@
+import { deadlinesFor, type Deadline } from '../config/deadlines';
+import type { Profile } from '../config/profiles';
 import type {
   InventoryQuery,
   InventoryView,
@@ -85,6 +87,8 @@ export interface PlanView extends Pick<
   /** Their flows. */
   flows: number;
   other: PolicyComparison;
+  /** The profile's dates under the policy, soonest first (`deadlines.ts`). */
+  deadlines: Deadline[];
 }
 
 /**
@@ -226,11 +230,16 @@ export function comparisonOf(
 
 /**
  * `GET /realms/:realmId/inventory/plan`: the plan over every pair in the
- * query's source, never only the `MAX_SERVICES` an inventory lists, and the
- * same rows under the other policy for the comparison. The rows are read once,
- * by the caller; each policy only assesses them again.
+ * query's source, never only the `MAX_SERVICES` an inventory lists, the same
+ * rows under the other policy for the comparison, and the deployment's
+ * profile's deadlines. The rows are read once, by the caller; each policy only
+ * assesses them again.
  */
-export function planView(scope: Scope, q: InventoryQuery): PlanView {
+export function planView(
+  scope: Scope,
+  q: InventoryQuery,
+  profile: Profile,
+): PlanView {
   const other: Policy = q.policy === 'nist' ? 'cnsa' : 'nist';
   const asked = serviceRows(scope, q);
   const otherwise = serviceRows(scope, { ...q, policy: other });
@@ -243,5 +252,6 @@ export function planView(scope: Scope, q: InventoryQuery): PlanView {
     policy: q.policy,
     ...planOf(asked),
     other: comparisonOf(nist, cnsa, other),
+    deadlines: deadlinesFor(profile, q.policy),
   };
 }
