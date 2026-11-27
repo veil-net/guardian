@@ -385,6 +385,7 @@ export class AuditTestsService
             risk: s.risk,
             tlsVersion: s.tlsVersion,
             protocol: s.protocol,
+            riskCode: s.riskCode,
             reason: s.riskReason,
           })),
         );

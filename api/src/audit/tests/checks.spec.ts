@@ -80,8 +80,8 @@ describe('the audit tests', () => {
     }
   });
 
-  it('fails a NULL cipher or TLS below 1.2, and lets TLS 1.2, 1.3 and protocols with no cryptography by', () => {
-    const g = {
+  it('fails a NULL cipher, TLS below 1.2 or DTLS 1.0, resumed or not, and lets TLS 1.2, 1.3 and protocols with no cryptography by', () => {
+    const g: Gathered = {
       ...empty(),
       services: [
         {
@@ -91,6 +91,7 @@ describe('the audit tests', () => {
           risk: 'critical',
           tlsVersion: 'TLS 1.2',
           protocol: 'tls',
+          riskCode: 'null-cipher',
           reason: REASONS['null-cipher'],
         },
         {
@@ -100,6 +101,7 @@ describe('the audit tests', () => {
           risk: 'none',
           tlsVersion: null,
           protocol: 'dns',
+          riskCode: 'none',
           reason: REASONS.none,
         },
         {
@@ -109,6 +111,7 @@ describe('the audit tests', () => {
           risk: 'high',
           tlsVersion: 'TLS 1.0',
           protocol: 'tls',
+          riskCode: 'legacy-tls',
           reason: 'old TLS',
         },
         {
@@ -118,6 +121,7 @@ describe('the audit tests', () => {
           risk: 'high',
           tlsVersion: 'TLS 1.2',
           protocol: 'tls',
+          riskCode: 'classical',
           reason: 'classical',
         },
         {
@@ -127,13 +131,40 @@ describe('the audit tests', () => {
           risk: 'safe',
           tlsVersion: 'TLS 1.3',
           protocol: 'tls',
+          riskCode: 'hybrid',
           reason: 'hybrid',
+        },
+        {
+          realm: 'field',
+          server: 'dtls',
+          port: 4433,
+          risk: 'critical',
+          tlsVersion: 'DTLS 1.0',
+          protocol: 'dtls',
+          riskCode: 'legacy-tls',
+          reason: 'DTLS 1.0',
+        },
+        {
+          realm: 'field',
+          server: 'resumed',
+          port: 443,
+          risk: 'unassessed',
+          tlsVersion: 'TLS 1.0',
+          protocol: 'tls',
+          riskCode: 'resumed',
+          reason: 'resumed',
         },
       ],
     };
     const r = CHECKS['no-weak-transport'](g);
-    expect(r).toMatchObject({ status: 'failing', total: 5 });
-    expect(r.items.map((i) => i.label)).toEqual(['db:5432', 'old:443']);
+    expect(r).toMatchObject({ status: 'failing', total: 7 });
+    // DTLS 1.0 is TLS 1.1's, and a resumed session's version is still seen.
+    expect(r.items.map((i) => i.label)).toEqual([
+      'db:5432',
+      'old:443',
+      'dtls:4433',
+      'resumed:443',
+    ]);
   });
 
   it('fails an active machine whose credential has lapsed, and not a revoked one', () => {
