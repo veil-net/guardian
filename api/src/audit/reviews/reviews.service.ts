@@ -11,19 +11,22 @@ import {
   count,
   desc,
   eq,
-  exists,
-  gte,
   inArray,
   isNull,
-  lt,
   type SQL,
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import { AccountsService } from '../../accounts/accounts.service';
 import { GuardianRole } from '../../auth/roles';
+import type { Actor } from '../../common/actor';
 import { csvLine } from '../../common/files';
-import { DRIZZLE, type Database } from '../../database/database.module';
+import { period } from '../../common/paging';
+import {
+  DRIZZLE,
+  heldOpen,
+  type Database,
+} from '../../database/database.module';
 import {
   accessReviewItems,
   accessReviews,
@@ -34,12 +37,6 @@ import {
   type AccessReviewRow,
   type ReviewDecision,
 } from '../../database/schema';
-
-/** Who acts, as the request carried them. */
-export interface ReviewActor {
-  subject: string;
-  username: string | null;
-}
 
 export interface ReviewView {
   id: string;
@@ -105,7 +102,7 @@ export class ReviewsService {
 
   async start(
     body: { title?: string; from?: Date; to?: Date },
-    actor: ReviewActor,
+    actor: Pick<Actor, 'subject' | 'username'>,
   ): Promise<ReviewDetail> {
     const { accounts } = await this.accounts.list(actor.subject);
     const ids = accounts.map((a) => a.id);
@@ -190,7 +187,7 @@ export class ReviewsService {
     id: string,
     accountId: string,
     body: { decision: ReviewDecision; note?: string },
-    actor: ReviewActor,
+    actor: Pick<Actor, 'subject' | 'username'>,
   ): Promise<ReviewItemView> {
     const review = await this.review(id);
     if (review.status !== 'open') {
@@ -212,39 +209,32 @@ export class ReviewsService {
     }
     const refused = refusalToDecide(item, actor, review.startedBySubject);
     if (refused) throw new ConflictException(refused);
-    // Only while the review is still open, in the same statement: a close that
-    // lands between the read above and this write leaves the row as it closed.
-    const [updated] = await this.db
-      .update(accessReviewItems)
-      .set({
-        decision: body.decision,
-        note: body.note?.trim() || null,
-        decidedBySubject: actor.subject,
-        decidedByUsername: actor.username,
-        decidedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(accessReviewItems.id, item.id),
-          exists(
-            this.db
-              .select({ id: accessReviews.id })
-              .from(accessReviews)
-              .where(
-                and(eq(accessReviews.id, id), eq(accessReviews.status, 'open')),
-              ),
-          ),
-        ),
-      )
-      .returning();
-    if (!updated) throw new ConflictException('This access review is closed.');
+    // With the review held open until the decision commits: a close that
+    // lands since the read above refuses it, and one that lands while it is
+    // written waits for it. A closed review's rows do not change.
+    const updated = await this.db.transaction(async (tx) => {
+      if (!(await heldOpen(tx, accessReviews, id)))
+        throw new ConflictException('This access review is closed.');
+      const [row] = await tx
+        .update(accessReviewItems)
+        .set({
+          decision: body.decision,
+          note: body.note?.trim() || null,
+          decidedBySubject: actor.subject,
+          decidedByUsername: actor.username,
+          decidedAt: new Date(),
+        })
+        .where(eq(accessReviewItems.id, item.id))
+        .returning();
+      return row;
+    });
     return toItemView(updated);
   }
 
   async close(
     id: string,
     body: { note?: string },
-    actor: ReviewActor,
+    actor: Pick<Actor, 'subject' | 'username'>,
   ): Promise<ReviewDetail> {
     const review = await this.review(id);
     if (review.status !== 'open') {
@@ -409,7 +399,7 @@ export class ReviewsService {
  */
 export function refusalToDecide(
   item: { accountSubject: string; username: string; role: string | null },
-  actor: ReviewActor,
+  actor: Pick<Actor, 'subject' | 'username'>,
   startedBy: string,
 ): string | null {
   if (item.accountSubject === actor.subject) {
@@ -430,7 +420,7 @@ export function refusalToDecide(
  * open, and the review closes saying it had no independent reviewer.
  */
 export function closing(
-  actor: ReviewActor,
+  actor: Pick<Actor, 'subject' | 'username'>,
   startedBy: string,
   admins: string[],
   undecided: { accountSubject: string; role: string | null }[],
@@ -459,13 +449,6 @@ export function closing(
     refused: null,
     noIndependentReviewer: actor.subject === startedBy || undecided.length > 0,
   };
-}
-
-function period(at: AnyPgColumn, q: { from?: Date; to?: Date }): SQL[] {
-  const where: SQL[] = [];
-  if (q.from) where.push(gte(at, q.from));
-  if (q.to) where.push(lt(at, q.to));
-  return where;
 }
 
 function toView(r: AccessReviewRow, t = { items: 0, decided: 0 }): ReviewView {

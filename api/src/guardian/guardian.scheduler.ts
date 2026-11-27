@@ -97,9 +97,18 @@ export class GuardianScheduler
    * unhandled rejection here would take the process down for a call that is
    * allowed to fail.
    */
-  async tick(): Promise<number> {
+  tick(): Promise<number> {
+    return this.guardian.exclusively(() => this.pass());
+  }
+
+  /** `tick`'s pass, run in turn with the readings of the mounted credential. */
+  private async pass(): Promise<number> {
     try {
-      if (!(await this.realms.adopted())) return TICK_MS;
+      // A credential still being read is adopted at the signer's next answer,
+      // and renewed then rather than six hours on.
+      if (!(await this.realms.adopted())) {
+        return this.guardian.checking ? RETRY_MS : TICK_MS;
+      }
     } catch (error) {
       this.logger.warn(`Could not read the realm: ${(error as Error).message}`);
       return TICK_MS;

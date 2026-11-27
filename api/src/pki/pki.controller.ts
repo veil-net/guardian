@@ -11,16 +11,15 @@ import {
   Patch,
   Post,
   Query,
-  Req,
   StreamableFile,
 } from '@nestjs/common';
-import type { Request } from 'express';
 
-import { CurrentUser, Roles } from '../auth/decorators';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { Roles } from '../auth/decorators';
+import { GuardianRole } from '../auth/roles';
+import { CurrentActor, type Actor } from '../common/actor';
 import {
   attachment,
-  field,
+  csvLine,
   rangeFilename,
   streamedAttachment,
 } from '../common/files';
@@ -47,7 +46,7 @@ import {
   type ToolkitView,
 } from './pki.dto';
 import { EndpointsService } from './pki.endpoints';
-import { PkiService, type PkiActor } from './pki.service';
+import { PkiService } from './pki.service';
 import { parseSerial } from './pki.workspace';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
@@ -90,10 +89,9 @@ export class PkiController {
   @Roles(GuardianRole.Admin)
   createAuthority(
     @Body() body: CreateAuthorityDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
-    return this.pki.createAuthority(body, actorOf(user, request));
+    return this.pki.createAuthority(body, actor);
   }
 
   @Get('authorities/:id')
@@ -107,10 +105,9 @@ export class PkiController {
   updateAuthority(
     @Param('id', uuid) id: string,
     @Body() body: UpdateAuthorityDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
-    return this.pki.updateAuthority(id, body, actorOf(user, request));
+    return this.pki.updateAuthority(id, body, actor);
   }
 
   /** Publishes its lists again now, numbered on, as the daily run does. */
@@ -118,10 +115,9 @@ export class PkiController {
   @Roles(GuardianRole.Admin)
   publishCrl(
     @Param('id', uuid) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
-    return this.pki.publishCrl(id, actorOf(user, request));
+    return this.pki.publishCrl(id, actor);
   }
 
   /** `chain`, `root`, `crl` or `root-crl`, to download. */
@@ -152,7 +148,7 @@ export class PkiController {
   async csv(): Promise<StreamableFile> {
     const rows = await this.pki.certificates();
     return attachment({
-      body: Buffer.from(certificatesCsv(rows), 'utf8'),
+      body: certificatesCsv(rows),
       type: 'text/csv; charset=utf-8',
       name: `certificates-${new Date().toISOString().slice(0, 10)}.csv`,
     });
@@ -163,10 +159,9 @@ export class PkiController {
   @Roles(GuardianRole.Manager)
   issue(
     @Body() body: IssueDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
-    return this.pki.issue(body, actorOf(user, request));
+    return this.pki.issue(body, actor);
   }
 
   /** What a signing request asks for, before anything is issued for it. */
@@ -205,10 +200,9 @@ export class PkiController {
   renew(
     @Param('serial') serial: string,
     @Body() body: RenewDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
-    return this.pki.renew(serialOf(serial), body, actorOf(user, request));
+    return this.pki.renew(serialOf(serial), body, actor);
   }
 
   @Post('certificates/:serial/revoke')
@@ -217,14 +211,9 @@ export class PkiController {
   revoke(
     @Param('serial') serial: string,
     @Body() body: RevokeDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<CertificateView> {
-    return this.pki.revoke(
-      serialOf(serial),
-      body.reason,
-      actorOf(user, request),
-    );
+    return this.pki.revoke(serialOf(serial), body.reason, actor);
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
@@ -259,10 +248,9 @@ export class PkiController {
   @Roles(GuardianRole.Manager)
   watch(
     @Body() body: WatchEndpointDto,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<EndpointView> {
-    return this.endpoints.watch(body, actorOf(user, request));
+    return this.endpoints.watch(body, actor);
   }
 
   @Post('endpoints/probe')
@@ -284,19 +272,10 @@ export class PkiController {
   @Roles(GuardianRole.Manager)
   unwatch(
     @Param('id', uuid) id: string,
-    @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<void> {
-    return this.endpoints.unwatch(id, actorOf(user, request));
+    return this.endpoints.unwatch(id, actor);
   }
-}
-
-function actorOf(user: GuardianPrincipal, request: Request): PkiActor {
-  return {
-    subject: user.subject,
-    username: user.username ?? null,
-    sourceAddr: request.ip ?? request.socket.remoteAddress ?? null,
-  };
 }
 
 /** A serial from a path, with or without its colons. */
@@ -328,7 +307,7 @@ export function certificatesCsv(rows: CertificateView[]): string {
     'served_on',
   ];
   const lines = rows.map((r) =>
-    [
+    csvLine([
       r.serial,
       r.commonName,
       r.names.join(' '),
@@ -346,9 +325,7 @@ export function certificatesCsv(rows: CertificateView[]): string {
       r.issuedAt,
       r.issuedBy,
       r.servedOn.map((e) => `${e.host}:${e.port}`).join(' '),
-    ]
-      .map(field)
-      .join(','),
+    ]),
   );
-  return `${[header.join(','), ...lines].join('\r\n')}\r\n`;
+  return csvLine(header) + lines.join('');
 }

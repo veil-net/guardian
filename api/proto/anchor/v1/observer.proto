@@ -5,9 +5,14 @@ package anchor.v1;
 
 option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
 
+import "anchor/v1/common.proto";
+
 // Observer inventories the cryptography the host's traffic uses, carrying none of it.
 //
-// It joins no realm and needs no anchor. It has two sources, which it observes together:
+// It joins no realm and needs no anchor, but it needs a credential: an identity the realm admits,
+// checked by the rule an anchor starts under. When the credential lapses everything goes on but
+// the export of what it observes, until it is renewed. It has two sources, which it observes
+// together:
 //
 //   - interfaces: the daemon asks the host to copy what its interfaces carry — a packet socket on
 //     Linux, BPF on macOS, ETW on Windows. A running anchor's own connections are among them.
@@ -23,13 +28,26 @@ option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
 // CycloneDX CBOM.
 //
 // Reading the start of every flow on the host is a privilege of its own, beyond anything else
-// here, so the service is registered only when the daemon is started with -allow-observer, which
-// is off unless asked for: without it every call is UNIMPLEMENTED.
+// here, and two gates hold it, neither of them the daemon's to give itself: the credential a start
+// carries, which the realm issued, and the capture, which the host gives the daemon's user or not.
+// The service is always served.
 service Observer {
   // StartObserver starts observing, or with an observer running, starts it again with the
-  // configuration given. Refused with REASON_CAPTURE_UNAVAILABLE where the host will not let the
-  // daemon capture.
+  // configuration and the credential given. A credential that is missing, does not verify to the
+  // realm root given, has lapsed or names another identity is INVALID_ARGUMENT with
+  // REASON_CRED_REFUSED, and a realm root other than the genesis this build is pinned to is
+  // INVALID_ARGUMENT with REASON_REALM_ROOT_PINNED, either leaving an observer that was running
+  // as it was. Refused with REASON_CAPTURE_UNAVAILABLE where the host will not let the daemon
+  // capture.
   rpc StartObserver(StartObserverRequest) returns (StartObserverResponse);
+
+  // SetObserverCred renews the running observer's credential in place, checked against the
+  // identity it was started with, and moves the moment it lapses; a lapse it finds is over, and
+  // the export of what is observed resumes. One that does not verify is INVALID_ARGUMENT with
+  // REASON_CRED_REFUSED, and one for another place in the realm tree FAILED_PRECONDITION with
+  // REASON_CRED_MOVED — a move is a stop and a start — and either changes nothing; with no
+  // observer running it is FAILED_PRECONDITION with REASON_NOT_OBSERVING.
+  rpc SetObserverCred(SetObserverCredRequest) returns (SetObserverCredResponse);
 
   // StopObserver stops observing. Every flow held is recorded, ended, and the inventory kept.
   rpc StopObserver(StopObserverRequest) returns (StopObserverResponse);
@@ -90,6 +108,17 @@ message ObserverState {
   // Overlay is the overlay source while an anchor runs beside the observer, and absent while none
   // does. Flows and Packets above are the interfaces source's.
   ObserverOverlay overlay = 15;
+
+  // Id is the identity the observer's credential admits, RealmPath every realm from the pinned
+  // root down to its own, and CredNotAfterUnixNanos when that credential lapses: while it runs,
+  // and empty once it stops, when it runs under none.
+  string id = 16;
+  repeated string realm_path = 17;
+  int64 cred_not_after_unix_nanos = 18;
+
+  // CredLapsed says the credential's moment has come with no renewal since. Everything goes on,
+  // and the records and metrics of what is observed are not exported until SetObserverCred.
+  bool cred_lapsed = 19;
 }
 
 // ObserverOverlay is what the observer is taking of a running anchor's overlay.
@@ -157,10 +186,32 @@ message InventoryEntry {
 
 message StartObserverRequest {
   ObserverConfig config = 1;
+
+  // The observer's credential, as a Start config carries an anchor's, and required as they are
+  // there: the identity and the passphrase that opens it, the realm root it pins, and the
+  // credential chaining that root to the identity. Not kept: the observer holds the identity's
+  // ID and the realm's public root, and ObserverState echoes none of them.
+  Secret identity = 2;
+  Secret identity_passphrase = 3;
+  Secret realm_root = 4;
+  Secret realm_cred = 5;
 }
 
 message StartObserverResponse {
   ObserverState state = 1;
+}
+
+message SetObserverCredRequest {
+  // RealmCred is the renewed credential chain, for the identity the observer was started with.
+  // Required.
+  Secret realm_cred = 1;
+}
+
+message SetObserverCredResponse {
+  ObserverState state = 1;
+
+  // PreviousNotAfterUnixNanos is when the credential replaced lapsed, or lapses.
+  int64 previous_not_after_unix_nanos = 2;
 }
 
 message StopObserverRequest {}

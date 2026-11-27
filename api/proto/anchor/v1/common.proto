@@ -118,12 +118,14 @@ enum Reason {
   REASON_MESSAGE_TOO_LARGE = 9;
   REASON_PROTOCOL_NAME_TOO_LONG = 10;
 
-  // A valid credential for a different position in the realm tree. Re-delegating an
-  // anchor is a restart, not a renewal. FAILED_PRECONDITION.
+  // A valid credential for a different position in the realm tree, at SetRealmCred or
+  // SetObserverCred. Re-delegating an anchor is a restart, and moving an observer a stop and a
+  // start, not a renewal. FAILED_PRECONDITION.
   REASON_CRED_MOVED = 14;
 
-  // The credential did not verify, or none was supplied: at Start, Restart and
-  // SetRealmCred, checked exactly as a peer would check it. INVALID_ARGUMENT. Also an
+  // The credential did not verify, or none was supplied: at Start, Restart, SetRealmCred,
+  // StartObserver and SetObserverCred, checked exactly as a peer would check it.
+  // INVALID_ARGUMENT. Also an
   // OfferRealmLinks delegation refused, INVALID_ARGUMENT for one that does not verify and
   // FAILED_PRECONDITION for one that would narrow the depth the realms below rely on.
   REASON_CRED_REFUSED = 15;
@@ -199,8 +201,8 @@ enum Reason {
   // INVALID_ARGUMENT.
   REASON_EXPORT_CONFIG_INVALID = 29;
 
-  // This build is pinned to one genesis and the request names another tree: a Start or
-  // Restart whose realm root is not that genesis, or an issuing call whose root or parent
+  // This build is pinned to one genesis and the request names another tree: a Start, Restart or
+  // StartObserver whose realm root is not that genesis, or an issuing call whose root or parent
   // chain does not descend from it. Nothing about the request's shape fixes it; it needs a
   // root and a chain from the tree this build serves. INVALID_ARGUMENT.
   REASON_REALM_ROOT_PINNED = 30;
@@ -254,6 +256,10 @@ enum Reason {
   // Performance Log Users on Windows — or no capture on the platform. Where the daemon runs, and
   // as whom, decides it, not the request. FAILED_PRECONDITION.
   REASON_CAPTURE_UNAVAILABLE = 39;
+
+  // SetObserverCred with no observer running: there is no credential to renew. Start the
+  // observer with the credential instead. FAILED_PRECONDITION.
+  REASON_NOT_OBSERVING = 40;
 }
 
 // Peer is what this anchor knows about another member of its realm.
@@ -356,7 +362,8 @@ message Route {
 
 // Subnets is what an anchor offers to forward for its realm, and where the list came from.
 message Subnets {
-  // Entries is the list as it was named: interface names, networks, or "all".
+  // Entries is the list as it was named: interface names, networks, and "*" for every private
+  // network on the host.
   repeated string entries = 1;
 
   // By is the member whose Subnets order wrote the list, and AtUnixNanos when it signed the

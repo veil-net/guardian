@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 
 import { Public } from '../auth/decorators';
 import { attachment } from '../common/files';
+import { addressTracker } from '../common/throttle';
 import { PkiService } from './pki.service';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -22,11 +23,13 @@ const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  *
  * Throttled, as the other route an unauthenticated caller can reach is: a
  * relying party fetches a list once per its next update, and sixty a minute from
- * one address is far more than a site of them behind one NAT needs.
+ * one address is far more than a site of them behind one NAT needs. By the
+ * address alone, as there: a bearer, which nothing here reads, buys no count of
+ * its own.
  */
 @Controller('ca/:slug')
 @Public()
-@Throttle({ default: { limit: 60, ttl: 60_000 } })
+@Throttle({ default: { limit: 60, ttl: 60_000, getTracker: addressTracker } })
 export class PkiPublicController {
   constructor(private readonly pki: PkiService) {}
 

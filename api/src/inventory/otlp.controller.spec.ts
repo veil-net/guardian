@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   HttpCode,
@@ -48,7 +49,7 @@ describe('OtlpController', () => {
   const ingest = jest.fn().mockResolvedValue({ accepted: 0, dropped: 0 });
   let app: INestApplication<App>;
 
-  const build = async (token: string | null) => {
+  const build = async (token: string) => {
     const module = await Test.createTestingModule({
       imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1 }])],
       controllers: [OtlpController, EchoController],
@@ -57,8 +58,10 @@ describe('OtlpController', () => {
         {
           provide: ConfigService,
           useValue: {
-            get: (key: string) =>
-              key === INVENTORY_CONFIG ? { token } : undefined,
+            getOrThrow: (key: string) => {
+              if (key !== INVENTORY_CONFIG) throw new Error(key);
+              return { token };
+            },
           },
         },
         OtlpTokenGuard,
@@ -98,6 +101,20 @@ describe('OtlpController', () => {
     expect(ingest).toHaveBeenCalledWith(BATCH);
   });
 
+  it('is 503 when the batch could not be written, which the collector sends again', async () => {
+    // OTLP/HTTP's exporter retries a 429, 502, 503 or 504, and drops a batch
+    // answered anything else.
+    ingest.mockRejectedValueOnce(new Error('connection terminated'));
+
+    expect((await post().send(BATCH)).status).toBe(503);
+  });
+
+  it('is 400 for a body that is not an OTLP batch, which it would not take again', async () => {
+    ingest.mockRejectedValueOnce(new BadRequestException('not OTLP'));
+
+    expect((await post().send(BATCH)).status).toBe(400);
+  });
+
   it('is never throttled, and needs no session', async () => {
     for (let i = 0; i < 3; i += 1) {
       expect((await post().send(BATCH)).status).toBe(200);
@@ -126,20 +143,6 @@ describe('OtlpController', () => {
       .send(JSON.stringify({ padding: 'x'.repeat(5 * 1024 * 1024) }));
     expect(res.status).toBe(401);
     expect(ingest).not.toHaveBeenCalled();
-  });
-
-  it('is 503 when the API was started without the token', async () => {
-    const bare = await build(null);
-    try {
-      const res = await supertest(bare.getHttpServer())
-        .post(OTLP_LOGS_PATH)
-        .set('Authorization', `Bearer ${TOKEN}`)
-        .send(BATCH);
-      expect(res.status).toBe(503);
-      expect(ingest).not.toHaveBeenCalled();
-    } finally {
-      await bare.close();
-    }
   });
 
   describe('its own body limit', () => {

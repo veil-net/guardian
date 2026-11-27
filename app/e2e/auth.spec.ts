@@ -67,9 +67,20 @@ test.describe("sign out when idle", () => {
    * for the eye, and a screen reader hears "less than a minute".
    */
   test("warns a minute before, counting down, and Stay signed in keeps the session", async ({ page }) => {
-    await page.clock.install()
+    const start = Date.parse("2026-09-23T05:48:00Z")
+    await page.clock.install({ time: start })
     await page.goto("/overview")
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+
+    // The seconds shown are exact, so the page's clock stops once it has
+    // loaded, however long that took, and moves only when the test moves it.
+    // Stopping runs every timer due by then, which sets the console's
+    // once-a-second check going from that instant; a key pressed there starts
+    // the idle period at it too.
+    const stopped = start + 60_000
+    await page.clock.pauseAt(stopped)
+    await page.keyboard.press("Shift")
+    await expect.poll(() => page.evaluate(() => window.localStorage.getItem("guardian:activity"))).toBe(String(stopped))
 
     await page.clock.runFor("13:58")
     await expect(warning(page)).toBeHidden()
@@ -77,9 +88,11 @@ test.describe("sign out when idle", () => {
     await expect(warning(page)).toBeVisible()
     await expect(warning(page)).toContainText("Due to inactivity, you will be signed out in 0:59")
     await expect(warning(page)).toHaveAccessibleDescription("Due to inactivity, you will be signed out in less than a minute.")
-    await expect(warning(page).getByRole("button", { name: "Stay signed in" })).toBeFocused()
     await page.clock.runFor(10_000)
     await expect(warning(page)).toContainText("0:49")
+    // The focus lands on the dialog's first frame, and a stopped clock draws a
+    // frame only as it runs.
+    await expect(warning(page).getByRole("button", { name: "Stay signed in" })).toBeFocused()
 
     await page.keyboard.press("Enter")
     await page.clock.runFor(1_000)

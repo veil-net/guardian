@@ -29,7 +29,6 @@ export interface LiveConfig {
    * two cannot disagree; anything but `on` is off.
    */
   loginBanner: boolean
-  nodeCredentialDays: number
   otlpEndpoint: string
   bindAddr: string
   tls: "internal" | "own" | "acme"
@@ -79,7 +78,6 @@ export function liveConfig(): LiveConfig {
     profile: process.env.GUARDIAN_PROFILE?.trim() || "us-dod",
     identityMode: mode,
     loginBanner: process.env.GUARDIAN_LOGIN_BANNER?.trim() === "on",
-    nodeCredentialDays: Number(process.env.GUARDIAN_NODE_CREDENTIAL_DAYS ?? 90),
     otlpEndpoint: process.env.GUARDIAN_OTLP_ENDPOINT?.trim() ?? "",
     bindAddr: process.env.GUARDIAN_BIND_ADDR?.trim() || "0.0.0.0",
     tls: tls === "own" || tls === "acme" ? tls : "internal",

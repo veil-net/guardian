@@ -14,7 +14,12 @@ import {
 import { CurrentUser, Roles } from '../auth/decorators';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
-import { RangeQueryDto, toRange, type Page } from '../common/paging';
+import {
+  NodeRangeQueryDto,
+  RangeQueryDto,
+  toRange,
+  type Page,
+} from '../common/paging';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import { ControlEventsService } from './control-events.service';
@@ -178,17 +183,18 @@ export class RealmControlController {
   /**
    * Every action taken in a realm, newest first — refusals included. Auditor,
    * as the other records are: who acted on which machine, and from where.
+   * `?node=` for one node's alone, as its sheet reads it.
    */
   @Get('control-events')
   @Roles(GuardianRole.Auditor)
   async controlEvents(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: RangeQueryDto,
+    @Query() query: NodeRangeQueryDto,
   ): Promise<Page<ControlEventView>> {
     const range = toRange(query);
     const [, events] = await Promise.all([
       this.realms.findOne(realmId),
-      this.events.list(realmId, range),
+      this.events.list(realmId, range, query.node),
     ]);
 
     return events;

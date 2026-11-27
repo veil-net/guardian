@@ -6,14 +6,13 @@
  * stripped.
  *
  *   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
- *     stage --channel dev-latest --out DIR [--only conflux-linux-amd64] [--release sha256:HEX]
+ *     stage --channel dev-latest --out DIR [--release sha256:HEX]
  *
  *   node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/conflux.mjs \
  *     stage-local --from FILE|DIR --out DIR
  *
- * stage        the newest release of a channel, from GitHub.
+ * stage        the newest release of a channel, from GitHub: every build it lists.
  *   --channel  `latest` or `dev-latest`.
- *   --only     comma-separated asset names; the linux build is always fetched.
  *   --release  the release read beforehand (the image build's cache key): the SHA-256
  *              of its SHA256SUMS, `sha256:<hex>`. Refused unless it is the digest GitHub
  *              lists for this release's SHA256SUMS, before anything is fetched, so a
@@ -46,7 +45,6 @@ const { positionals, values } = parseArgs({
     channel: { type: 'string' },
     from: { type: 'string' },
     out: { type: 'string' },
-    only: { type: 'string' },
     release: { type: 'string' },
   },
 });
@@ -95,7 +93,9 @@ if (fetched.status !== 'found')
   fail('the release document came back unchanged with no etag sent');
 
 if (values.release) {
-  const listed = fetched.doc.assets.find((a) => a.name === 'SHA256SUMS')?.digest;
+  const listed = fetched.doc.assets.find(
+    (a) => a.name === 'SHA256SUMS',
+  )?.digest;
   if (listed !== values.release) {
     fail(
       `conflux ${fetched.doc.tag_name} ${fetched.doc.id} is not the release read before the build: ` +
@@ -109,7 +109,6 @@ const release = await stageRelease({
   channel: values.channel,
   dir: values.out,
   downloads: process.env.CONFLUX_DOWNLOADS || undefined,
-  only: values.only ? values.only.split(',').filter(Boolean) : undefined,
 }).catch(refused);
 
 console.log(

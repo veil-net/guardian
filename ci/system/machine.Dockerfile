@@ -16,7 +16,7 @@
 # turns on the ones a machine plays, with /etc/guardian-system/machine.env
 # naming its overlay address and its traffic targets. Every one binds to the
 # overlay address alone, so an answer proves the overlay carried it.
-ARG DEBIAN_BASE=debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+ARG DEBIAN_BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 FROM ${DEBIAN_BASE}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -36,6 +36,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY guardian-http.service guardian-echo.service guardian-dns.service guardian-traffic.service /etc/systemd/system/
 COPY guardian-traffic /usr/local/bin/guardian-traffic
 COPY conflux /usr/local/bin/conflux
+
+# conflux's unit names User=root and Group=root, so systemd switches to root
+# before it starts conflux, keeping CAP_SYS_ADMIN for the unit's sandbox --
+# which a container without that capability refuses ("Failed to keep
+# CAP_SYS_ADMIN", status 217/USER). Unset, a system service runs as root all
+# the same, and every other line of conflux's unit holds as conflux wrote it.
+# Under /usr/local/lib, the image's own: conflux removes the drop-ins in /etc
+# and /run, an administrator's, so the unit that runs is the one it wrote.
+RUN mkdir -p /usr/local/lib/systemd/system/conflux.service.d \
+    && printf '[Service]\nUser=\nGroup=\n' > /usr/local/lib/systemd/system/conflux.service.d/container.conf
 
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]

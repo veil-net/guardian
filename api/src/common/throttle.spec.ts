@@ -6,6 +6,10 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
+import { ConfluxNodeMachineController } from '../conflux-node/conflux-node.machine.controller';
+import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { PkiPublicController } from '../pki/pki.public.controller';
+import { PkiService } from '../pki/pki.service';
 import { operatorTracker, throttlers } from './throttle';
 
 @Controller('ping')
@@ -87,5 +91,62 @@ describe('the throttle', () => {
     expect(operatorTracker(req('Basic Zm9vOmJhcg=='))).toBe(
       'address:203.0.113.12',
     );
+  });
+});
+
+/**
+ * The two routes reachable without a session, at the API's own limits: a
+ * bearer shaped like an operator's token buys no count of its own there, so
+ * however a caller writes one, the address is what is counted.
+ */
+describe('the routes reachable without a session', () => {
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [ThrottlerModule.forRoot(throttlers())],
+      controllers: [ConfluxNodeMachineController, PkiPublicController],
+      providers: [
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
+        { provide: ConfluxNodeService, useValue: { renew: () => ({}) } },
+        {
+          provide: PkiService,
+          useValue: {
+            publicFile: () => ({ body: 'crl', type: 'text/plain', name: 'x' }),
+          },
+        },
+      ],
+    }).compile();
+    const nest = moduleRef.createNestApplication<NestExpressApplication>();
+    nest.set('trust proxy', 1);
+    await nest.init();
+    app = nest;
+  });
+
+  afterEach(() => app.close());
+
+  const ID = '0b9e4d6c-1f2a-4b3c-9d8e-7f6a5b4c3d2e';
+
+  it('holds the node renewal route to ten a minute per address', async () => {
+    const renew = (n: number) =>
+      supertest(app.getHttpServer())
+        .post(`/nodes/${ID}/credential`)
+        .set('X-Forwarded-For', '203.0.113.20')
+        .set('Authorization', `Bearer ${ID}.a.${n}`)
+        .send({});
+    for (let n = 0; n < 10; n++) {
+      expect((await renew(n)).status).not.toBe(429);
+    }
+    await renew(10).expect(429);
+  });
+
+  it('holds the CA distribution point to sixty a minute per address', async () => {
+    const fetch = (n: number) =>
+      supertest(app.getHttpServer())
+        .get('/ca/office/ca.crl')
+        .set('X-Forwarded-For', '203.0.113.21')
+        .set('Authorization', jwt(n));
+    for (let n = 0; n < 60; n++) await fetch(n).expect(200);
+    await fetch(60).expect(429);
   });
 });

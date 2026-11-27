@@ -171,6 +171,13 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=dialog-content]")
   })
 
+  test("the readiness report as it prints", async ({ page, expectAccessible }) => {
+    await page.goto("/discover/reports/readiness?realm=office")
+    await expect(page.getByRole("article", { name: "Readiness report" })).toBeVisible()
+    await page.emulateMedia({ media: "print" })
+    await expectAccessible("[data-report]")
+  })
+
   test("a service pair's sheet, the filters, and the exports", async ({ page, expectAccessible }) => {
     await page.goto("/discover/inventory?q=10.20.0.12")
     // A phone's filters and scope are sheets over the table: checked as they are drawn there.

@@ -6,7 +6,6 @@ import {
   type OnApplicationShutdown,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { eq, max } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
@@ -15,7 +14,6 @@ import {
   keycloakEvents,
   type KeycloakEventKind,
 } from '../database/schema';
-import { AUDIT_CONFIG, type AuditConfig } from './audit.config';
 import {
   KeycloakAudit,
   type EventWindow,
@@ -38,11 +36,22 @@ export const SYNC_PAGE = 100;
 /** Requests per record per run: 100,000 records, after which the next run carries on. */
 const MAX_PAGES = 1000;
 
+/** How often both records are read: well inside Keycloak's own expiry, and light on it. */
+const SYNC_INTERVAL_MS = 5 * 60_000;
+
 /** A read on behalf of a route waits this long for Keycloak, then answers from what is held. */
 const READ_WAIT_MS = 5000;
 
 /** A route reads Keycloak again only when the last read is older than this. */
 const FRESH_MS = 30_000;
+
+/**
+ * How far before the newest record held a read starts. Keycloak stamps a
+ * record when it happens and commits it after, so one can land behind a newer
+ * one already read; reading from the newest instant alone would pass it by for
+ * good.
+ */
+const LOOKBACK_MS = 5 * 60_000;
 
 const STATE_KEY = 'keycloak-sync';
 
@@ -51,21 +60,20 @@ export type NewKeycloakEvent = typeof keycloakEvents.$inferInsert;
 /**
  * Keycloak's records of the guardian realm, read into `keycloak_events`.
  *
- * Every `AUDIT_SYNC_INTERVAL_SECONDS`, and on a route's read when the last is
- * more than half a minute old, both records -- sign-ins (`/events`) and admin
- * changes (`/admin-events`) -- are read oldest first from the newest instant
- * already held, inclusive: Keycloak's `dateFrom` takes milliseconds, and a
- * record read twice is kept once (`kind`, Keycloak's id). On an empty table
- * that is everything Keycloak still holds, so a database started over fills
- * again with as much as Keycloak kept. One run at a time; a caller during a
- * run shares it.
+ * Every five minutes, and on a route's read when the last is more than half a
+ * minute old, both records -- sign-ins (`/events`) and admin changes
+ * (`/admin-events`) -- are read oldest first from five minutes before the
+ * newest instant already held (`LOOKBACK_MS`): Keycloak's `dateFrom` takes
+ * milliseconds, and a record read twice is kept once (`kind`, Keycloak's id).
+ * On an empty table that is everything Keycloak still holds, so a database
+ * started over fills again with as much as Keycloak kept. One run at a time; a
+ * caller during a run shares it.
  */
 @Injectable()
 export class KeycloakEventsService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(KeycloakEventsService.name);
-  private readonly intervalMs: number;
   private timer?: NodeJS.Timeout;
   private running?: Promise<KeycloakSyncState>;
   private finishedAt = 0;
@@ -73,11 +81,7 @@ export class KeycloakEventsService
   constructor(
     private readonly keycloak: KeycloakAudit,
     @Inject(DRIZZLE) private readonly db: Database,
-    config: ConfigService,
-  ) {
-    this.intervalMs =
-      config.getOrThrow<AuditConfig>(AUDIT_CONFIG).syncIntervalMs;
-  }
+  ) {}
 
   get configured(): boolean {
     return this.keycloak.configured;
@@ -92,7 +96,7 @@ export class KeycloakEventsService
       return;
     }
     void this.sync();
-    this.timer = setInterval(() => void this.sync(), this.intervalMs);
+    this.timer = setInterval(() => void this.sync(), SYNC_INTERVAL_MS);
     this.timer.unref();
   }
 
@@ -102,12 +106,27 @@ export class KeycloakEventsService
     await this.running?.catch(() => undefined);
   }
 
-  /** One read of both records. Never throws: how it went is the state it returns. */
+  /**
+   * One read of both records. Never throws: how it went is the state it
+   * returns. The database failing around the read -- its state unreadable, or
+   * the state it reached unwritable -- is logged and answered as a failed
+   * read, so the timer's reads, which nothing awaits, never reject unhandled.
+   */
   sync(): Promise<KeycloakSyncState> {
-    this.running ??= this.run().finally(() => {
-      this.running = undefined;
-      this.finishedAt = Date.now();
-    });
+    this.running ??= this.run()
+      .catch((error: unknown): KeycloakSyncState => {
+        const message = (error as Error).message;
+        this.logger.warn(`Could not keep Keycloak's records: ${message}`);
+        return {
+          syncedAt: null,
+          error: message,
+          failedAt: new Date().toISOString(),
+        };
+      })
+      .finally(() => {
+        this.running = undefined;
+        this.finishedAt = Date.now();
+      });
     return this.running;
   }
 
@@ -189,7 +208,7 @@ export class KeycloakEventsService
     return next;
   }
 
-  /** One record, from the newest instant held; see `readForward`. */
+  /** One record, from `LOOKBACK_MS` before the newest instant held; see `readForward`. */
   private async pull(
     kind: KeycloakEventKind,
     read: (window: EventWindow) => Promise<NewKeycloakEvent[]>,
@@ -198,7 +217,8 @@ export class KeycloakEventsService
       .select({ newest: max(keycloakEvents.at) })
       .from(keycloakEvents)
       .where(eq(keycloakEvents.kind, kind));
-    return readForward(held?.newest?.getTime(), read, async (rows) => {
+    const from = held?.newest ? held.newest.getTime() - LOOKBACK_MS : undefined;
+    return readForward(from, read, async (rows) => {
       const added = await this.db
         .insert(keycloakEvents)
         .values(rows)

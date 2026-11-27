@@ -13,7 +13,7 @@ import {
 import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, Roles } from '../auth/decorators';
 import { CurrentActor, type Actor } from '../common/actor';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
   CommissionNodeDto,
@@ -56,7 +56,7 @@ export class ConfluxNodeController {
   async commission(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Body() body: CommissionNodeDto,
-    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<CommissionedNodeView> {
     const realm = await this.realms.findActive(realmId);
 
@@ -68,7 +68,7 @@ export class ConfluxNodeController {
       address: body.address,
       taints: body.taints,
       flows: body.flows,
-      issuedBy: { subject: user.subject, username: user.username ?? null },
+      issuedBy: actor,
     });
 
     // After the row exists, so the file is a projection of the table. Failure

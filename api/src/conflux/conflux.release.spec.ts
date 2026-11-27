@@ -1,12 +1,14 @@
-import {
+import fs, {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,23 +21,27 @@ import {
   sha256Of,
   withSums,
 } from '../testing/conflux.fake';
+import { givenConflux, PINNED_BIN } from '../testing/credential';
 import {
   fetchReleaseDocument,
+  hashRelease,
   readRelease,
   ReleaseRefused,
   type RetryPolicy,
   stageLocal,
   stageRelease,
   verifyRelease,
+  writeWhole,
   type ConfluxRelease,
   type ReleaseDocument,
 } from './conflux.release';
 
 /**
- * A release fetched from a stand-in GitHub, or handed over, built around script
+ * A release fetched from a stand-in GitHub, or handed over, built around ELF
  * stand-ins for the pair: what is under test is what is asked of a build and what
  * is refused, not the daemon, which conflux.pin.spec.ts runs for real.
- * traveller's conflux.release.spec.ts covers the same fetch.
+ * traveller's release/anchor.release.spec.ts covers the same fetch, of anchor's
+ * release.
  */
 /** Tried again at once, so a case that gives up does not wait out the backoff. */
 const QUICK: RetryPolicy = { attempts: 3, baseMs: 1 };
@@ -83,13 +89,12 @@ describe('conflux releases', () => {
     return fetched.doc;
   };
 
-  const stage = async (into = join(dir, 'set'), only?: string[]) =>
+  const stage = async (into = join(dir, 'set')) =>
     stageRelease({
       doc: await doc(),
       channel: 'dev-latest',
       dir: into,
       downloads: github.downloads,
-      only,
       retry: QUICK,
     });
 
@@ -128,17 +133,6 @@ describe('conflux releases', () => {
     expect(readRelease(join(dir, 'set'))).toEqual(release);
   });
 
-  it('stages the linux build whatever else it is asked for', async () => {
-    publish();
-
-    const release = await stage(join(dir, 'set'), ['conflux-darwin-arm64']);
-
-    expect(release.assets.map((a) => a.name)).toEqual([
-      'conflux-darwin-arm64',
-      'conflux-linux-amd64',
-    ]);
-  });
-
   it('refuses a build whose anchorctl can mint a realm root, and leaves no release', async () => {
     publish({ lockdown: false });
 
@@ -151,21 +145,93 @@ describe('conflux releases', () => {
     expect(readRelease(join(dir, 'set'))).toBeNull();
   });
 
-  it('refuses a release whose GitHub listing gives a file no digest', async () => {
-    publish();
-    const listed = await doc();
-    listed.assets.find((a) => a.name === 'conflux-darwin-arm64')!.digest = null;
+  describe('a release still being uploaded', () => {
+    // conflux deletes a release and creates it again, then uploads its files
+    // one by one: until the last is up, the document lists only part of it.
+    const unready: [string, (listed: ReleaseDocument) => void][] = [
+      [
+        'a file GitHub lists no digest for yet',
+        (listed) => {
+          listed.assets.find((a) => a.name === 'conflux-darwin-arm64')!.digest =
+            null;
+        },
+      ],
+      [
+        'a file still uploading',
+        (listed) => {
+          Object.assign(
+            listed.assets.find((a) => a.name === 'SHA256SUMS')!,
+            {
+              state: 'starter',
+              digest: null,
+            },
+          );
+        },
+      ],
+      [
+        'no SHA256SUMS',
+        (listed) => {
+          listed.assets = listed.assets.filter((a) => a.name !== 'SHA256SUMS');
+        },
+      ],
+      [
+        'no linux build',
+        (listed) => {
+          listed.assets = listed.assets.filter(
+            (a) => a.name !== 'conflux-linux-amd64',
+          );
+        },
+      ],
+    ];
 
-    await expect(
-      stageRelease({
-        doc: listed,
-        channel: 'dev-latest',
-        dir: join(dir, 'set'),
-        downloads: github.downloads,
-      }),
-    ).rejects.toThrow(
-      new ReleaseRefused('GitHub lists no digest for conflux-darwin-arm64'),
+    it.each(unready)(
+      'is tried again later, not refused, when it lists %s, and nothing is fetched',
+      async (_, change) => {
+        publish();
+        const listed = await doc();
+        change(listed);
+        const before = github.requests.length;
+
+        const failure = stageRelease({
+          doc: listed,
+          channel: 'dev-latest',
+          dir: join(dir, 'set'),
+          downloads: github.downloads,
+          retry: QUICK,
+        });
+
+        await expect(failure).rejects.toThrow(
+          /^conflux dev-latest \(release 1\) is not all uploaded yet: /,
+        );
+        await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+        expect(github.requests).toHaveLength(before);
+        expect(existsSync(join(dir, 'set'))).toBe(false);
+      },
     );
+
+    it('is tried again later when its SHA256SUMS names a build GitHub does not list yet', async () => {
+      const { files } = publish();
+      // Its SHA256SUMS is up, and the darwin build it names is not yet.
+      github.publish({
+        tag: 'dev-latest',
+        id: 1,
+        commit: 'c0ffee'.padEnd(40, '0'),
+        publishedAt: '2026-11-01T16:33:17Z',
+        files: Object.fromEntries(
+          Object.entries(files).filter(
+            ([name]) => name !== 'conflux-darwin-arm64',
+          ),
+        ),
+      });
+
+      const failure = stage();
+
+      await expect(failure).rejects.toThrow(
+        'conflux dev-latest (release 1) is not all uploaded yet: its SHA256SUMS ' +
+          'names conflux-darwin-arm64, which GitHub does not list',
+      );
+      await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+    });
   });
 
   it('refuses nothing when a download does not answer: that is tried again', async () => {
@@ -221,6 +287,92 @@ describe('conflux releases', () => {
 
     await expect(failure).rejects.toThrow(/answered 504/);
     await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+  });
+
+  describe('a release document GitHub answers', () => {
+    /** GitHub's answer for the channel as the stand-in gives it, parsed. */
+    const answered = async (): Promise<Record<string, unknown>> => {
+      publish();
+      const res = await fetch(`${github.api}/releases/tags/dev-latest`);
+
+      return (await res.json()) as Record<string, unknown>;
+    };
+    /** Fetches the document as GitHub would answer `body`. */
+    const fetchAnswering = (body: unknown) => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(Response.json(body, { status: 200 }));
+
+      return fetchReleaseDocument({
+        channel: 'dev-latest',
+        api: github.api,
+        retry: QUICK,
+      });
+    };
+    const firstAsset = (raw: Record<string, unknown>) =>
+      (raw.assets as Record<string, unknown>[])[0];
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('keeps only the fields it reads', async () => {
+      const raw = await answered();
+      raw.body = 'release notes';
+      firstAsset(raw).browser_download_url = 'https://elsewhere.example/x';
+
+      const fetched = await fetchAnswering(raw);
+
+      if (fetched.status !== 'found') throw new Error('no release');
+      expect(Object.keys(fetched.doc).sort()).toEqual([
+        'assets',
+        'id',
+        'published_at',
+        'tag_name',
+        'target_commitish',
+      ]);
+      expect(Object.keys(fetched.doc.assets[0]).sort()).toEqual([
+        'digest',
+        'name',
+        'size',
+        'state',
+      ]);
+    });
+
+    // Its id names the directory a release is removed and staged into, and every
+    // other field is compared, served, or names a file.
+    it.each<[string, (raw: Record<string, unknown>) => void]>([
+      ['an id that is no positive integer', (raw) => void (raw.id = 0)],
+      ['an id that is a path', (raw) => void (raw.id = '1/../../elsewhere')],
+      ['an id that is a fraction', (raw) => void (raw.id = 1.5)],
+      [
+        'a target that is a branch, not a commit',
+        (raw) => void (raw.target_commitish = 'version3'),
+      ],
+      [
+        'a publication time that is no timestamp',
+        (raw) => void (raw.published_at = 'yesterday'),
+      ],
+      ['no assets', (raw) => void delete raw.assets],
+      ['an asset with no name', (raw) => void delete firstAsset(raw).name],
+      [
+        'an asset whose size is not a count',
+        (raw) => void (firstAsset(raw).size = '1049'),
+      ],
+      [
+        'an asset whose digest is neither text nor null',
+        (raw) => void (firstAsset(raw).digest = 42),
+      ],
+      ['an asset with no state', (raw) => void delete firstAsset(raw).state],
+    ])('is not read, and is no refusal, when it has %s', async (_, change) => {
+      const raw = await answered();
+      change(raw);
+
+      const failure = fetchAnswering(raw);
+
+      await expect(failure).rejects.toThrow(
+        /answered a release document this does not read$/,
+      );
+      await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+    });
   });
 
   it("takes a 404 as GitHub's answer, and does not ask again", async () => {
@@ -305,6 +457,23 @@ describe('conflux releases', () => {
       await expect(
         verifyRelease(join(dir, 'set'), release, await doc()),
       ).resolves.toBe(true);
+    });
+
+    it('is read no further once its caller has decided without the hashes', async () => {
+      publish();
+      const release = await stage();
+
+      const read = await hashRelease(join(dir, 'set'), release);
+      const unread = await hashRelease(
+        join(dir, 'set'),
+        release,
+        AbortSignal.abort(),
+      );
+
+      expect([...read.values()]).not.toContain(null);
+      expect(Object.fromEntries(unread)).toEqual(
+        Object.fromEntries([...read.keys()].map((name) => [name, null])),
+      );
     });
 
     it('is not, once its anchord or its anchorctl has been swapped', async () => {
@@ -447,6 +616,44 @@ describe('conflux releases', () => {
       ).rejects.toThrow(new ReleaseRefused('it holds an anchoradmin build'));
     });
 
+    // conflux runs its pair from memory and writes it nowhere (1.2.0), so the
+    // pair is cut out of the build: the real one, as CI builds it.
+    it('stages a real conflux, its pair cut out byte for byte', async () => {
+      const release = await stageLocal({
+        from: givenConflux(),
+        dir: join(dir, 'set'),
+      });
+
+      for (const name of ['anchord', 'anchorctl']) {
+        expect(sha256Of(join(dir, 'set', name))).toBe(
+          sha256Of(join(PINNED_BIN, `${name}-linux-amd64`)),
+        );
+      }
+      expect(release.anchordSha256).toBe(
+        sha256Of(join(PINNED_BIN, 'anchord-linux-amd64')),
+      );
+    });
+
+    it('refuses a build that does not carry the anchord it declares', async () => {
+      const declared = fakePair(mkdtempSync(join(dir, 'a-')), { mark: 'a' });
+      const carried = fakePair(mkdtempSync(join(dir, 'b-')), { mark: 'b' });
+      const build = join(dir, 'conflux-swapped');
+      fakeConfluxBuild(build, declared);
+      const bytes = readFileSync(build);
+      const at = bytes.indexOf(readFileSync(declared.anchord));
+      readFileSync(carried.anchord).copy(bytes, at);
+      writeFileSync(build, bytes);
+
+      await expect(
+        stageLocal({ from: build, dir: join(dir, 'set') }),
+      ).rejects.toThrow(
+        new ReleaseRefused(
+          `it carries 0 anchord matching the ${sha256Of(declared.anchord)} it declares, not one`,
+        ),
+      );
+      expect(readRelease(join(dir, 'set'))).toBeNull();
+    });
+
     it('refuses a build whose anchorctl can mint a realm root', async () => {
       const build = join(dir, 'conflux-open');
       fakeConfluxBuild(build, fakePair(dir, { lockdown: false }));
@@ -455,6 +662,112 @@ describe('conflux releases', () => {
         stageLocal({ from: build, dir: join(dir, 'set') }),
       ).rejects.toThrow(/its anchorctl is not the lockdown build/);
       expect(readRelease(join(dir, 'set'))).toBeNull();
+    });
+
+    describe('a build that never ran', () => {
+      /** `build`, killed outright when asked `word`, as a host that stops it would. */
+      const killedOn = (build: string, word: string) => {
+        const bytes = readFileSync(build);
+        const after = bytes.indexOf('\n') + 1;
+        writeFileSync(
+          build,
+          Buffer.concat([
+            bytes.subarray(0, after),
+            Buffer.from(`[ "\${1:-}" = ${word} ] && kill -KILL $$\n`),
+            bytes.subarray(after),
+          ]),
+        );
+      };
+
+      // Ending with no exit status says something about this host for now, not
+      // about the release: a plain error, asked again at the next check.
+      it.each([
+        ['asked for anchorctl root', 'anchorctl', /^its build did not run: /],
+        ['asked its version', 'version', /^its build did not run: /],
+      ])('refuses nothing when it is killed %s', async (_, word, message) => {
+        const build = join(dir, 'conflux-killed');
+        fakeConfluxBuild(build, fakePair(dir));
+        killedOn(build, word);
+
+        const failure = stageLocal({ from: build, dir: join(dir, 'set') });
+
+        await expect(failure).rejects.toThrow(message);
+        await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+        expect(readRelease(join(dir, 'set'))).toBeNull();
+      });
+
+      it('refuses nothing when its anchord is killed asked for -h', async () => {
+        const pair = fakePair(dir);
+        // ud2 where its code begins: SIGILL, before it writes a byte.
+        const anchord = readFileSync(pair.anchord);
+        anchord.set([0x0f, 0x0b], 120);
+        writeFileSync(pair.anchord, anchord);
+        const build = join(dir, 'conflux-illegal');
+        fakeConfluxBuild(build, pair);
+
+        const failure = stageLocal({ from: build, dir: join(dir, 'set') });
+
+        await expect(failure).rejects.toThrow(/^its anchord did not run: /);
+        await expect(failure).rejects.not.toBeInstanceOf(ReleaseRefused);
+      });
+    });
+  });
+
+  describe('a file written whole', () => {
+    it('is written afresh over a .tmp a crash left, never through it', () => {
+      const file = join(dir, 'current');
+      const elsewhere = join(dir, 'elsewhere');
+      writeFileSync(elsewhere, 'not this file');
+      symlinkSync(elsewhere, `${file}.tmp`);
+
+      writeWhole(file, 'written\n');
+
+      expect(readFileSync(elsewhere, 'utf8')).toBe('not this file');
+      expect(lstatSync(file).isFile()).toBe(true);
+      expect(readFileSync(file, 'utf8')).toBe('written\n');
+      expect(existsSync(`${file}.tmp`)).toBe(false);
+    });
+
+    it('never writes through a link put at its .tmp once a leftover is removed', () => {
+      const file = join(dir, 'token');
+      const elsewhere = join(dir, 'elsewhere');
+      writeFileSync(elsewhere, 'not this file');
+      // Planted in the moment between the leftover's removal and the write.
+      const remove = fs.rmSync;
+      jest.spyOn(fs, 'rmSync').mockImplementationOnce((path, options) => {
+        remove(path, options);
+        symlinkSync(elsewhere, `${file}.tmp`);
+      });
+
+      try {
+        expect(() => writeWhole(file, 'secret\n', 0o600)).toThrow(/EEXIST/);
+      } finally {
+        jest.restoreAllMocks();
+      }
+
+      expect(readFileSync(elsewhere, 'utf8')).toBe('not this file');
+      expect(existsSync(file)).toBe(false);
+      expect(() => lstatSync(`${file}.tmp`)).toThrow(/ENOENT/);
+    });
+
+    it('leaves no .tmp behind when it cannot be put in place', () => {
+      // A directory holds the name, so the rename fails after the write.
+      const file = join(dir, 'nodes.tokens');
+      mkdirSync(join(file, 'held'), { recursive: true });
+
+      expect(() => writeWhole(file, 'every node’s secret\n', 0o600)).toThrow();
+
+      expect(existsSync(`${file}.tmp`)).toBe(false);
+    });
+
+    it('has the mode it is written with, whatever a leftover .tmp had', () => {
+      const file = join(dir, 'refused.json');
+      writeFileSync(`${file}.tmp`, '[1', { mode: 0o600 });
+
+      writeWhole(file, '[1]\n', 0o644);
+
+      expect(statSync(file).mode & 0o777).toBe(0o644);
+      expect(readFileSync(file, 'utf8')).toBe('[1]\n');
     });
   });
 

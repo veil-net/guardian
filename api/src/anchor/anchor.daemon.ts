@@ -8,16 +8,12 @@ import {
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createConnection } from 'node:net';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { Subject } from 'rxjs';
 
+import { backoff } from '../common/backoff';
+import { writeWhole } from '../conflux/conflux.release';
 import type { AnchordSource } from './anchor.binary';
 import { ANCHOR_CONFIG, type AnchorConfig } from './anchor.config';
 
@@ -65,6 +61,9 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   private stable?: NodeJS.Timeout;
   private degradedReason: string | null = null;
 
+  /** Each child asked to stop, and when it has: see `stop`. */
+  private readonly stops = new WeakMap<Anchord, Promise<void>>();
+
   /**
    * Memoised, so that hook ordering cannot decide whether the daemon is up.
    * Nest happens to initialise providers in dependency order today; that is not
@@ -102,11 +101,11 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   }
 
   /**
-   * The bearer token, as a value read at call time rather than captured.
+   * The bearer token of the daemon spawned last.
    *
-   * A restart mints a fresh one, so anything holding the string would go on
-   * authenticating against the corpse. The gRPC interceptor takes this method,
-   * not its result.
+   * A spawn draws a fresh one, so it is read when a channel is opened, which
+   * happens in the tick a daemon starts listening (`started$`), and never held
+   * longer than that channel.
    */
   token(): string {
     return this.currentToken;
@@ -141,13 +140,16 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
   /**
    * Restarts the daemon of one generation through the ordinary crash path, so
    * the backoff, the failure count and `degraded` all apply, and the next spawn
-   * runs whatever `binary` names then.
+   * runs whatever `binary` names then. It is stopped as a shutdown stops it
+   * (`stop`): once, and killed if it does not go.
    *
    * Named by generation, so a caller acting on a daemon that has since been
-   * replaced restarts nothing.
+   * replaced restarts nothing. Nothing once the API is stopping: the shutdown
+   * is stopping the daemon itself, and no successor is coming.
    */
   recycle(generation: number): void {
-    if (generation === this.generationValue) this.child?.kill('SIGTERM');
+    if (this.stopping || generation !== this.generationValue) return;
+    if (this.child) void this.stop(this.child);
   }
 
   // --- starting ------------------------------------------------------------
@@ -181,7 +183,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       // A file rather than the environment, following the daemon's own
       // preference: a token on a command line is in every `ps` listing, and one
       // in the environment is readable by anything running as the same user.
-      writeFile(this.config.tokenFile, this.currentToken);
+      writeWhole(this.config.tokenFile, this.currentToken, 0o600);
       child = this.start(binary);
     } catch (error) {
       // No child, so no 'exit' is coming to carry the backoff: this is the
@@ -214,7 +216,7 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     // process, and the child is already running.
     if (child.pid) {
       try {
-        writeFile(this.config.pidFile, String(child.pid));
+        writeWhole(this.config.pidFile, String(child.pid), 0o600);
       } catch (error) {
         this.logger.warn(
           `Could not record anchord's pid (${(error as Error).message}); a ` +
@@ -265,12 +267,12 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // daemon to dial an arbitrary network address and ship it this realm's
         // operational detail, and nothing here needs it: guardian reads nodes'
         // telemetry rather than producing its own.
+        // anchord always serves its Observer, which captures only once started
+        // with a credential: guardian never starts it -- it would inventory this
+        // container's own traffic, which nothing here reads -- and takes its
+        // machines' records from the collector.
         `-allow-credentials=${this.config.allowCredentials}`,
         '-allow-observability=false',
-        // And the observer off: it would capture this container's traffic for
-        // an inventory of guardian's own, which nothing here reads -- guardian
-        // takes its machines' records from the collector.
-        '-allow-observer=false',
         // Confines every path a control-socket caller can name to one
         // directory: a Credentials `save_path`, every Secret path, an
         // ExportConfig's certificates, a Start config's key files, dir,
@@ -295,8 +297,8 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
         // one thing it authenticates with.
         env: { PATH: process.env.PATH ?? '' },
         // A process group of its own, so a Ctrl-C at the terminal reaches this
-        // process alone and the SIGTERM `onApplicationShutdown` sends is the
-        // only signal the daemon gets.
+        // process alone and the one SIGTERM `stop` sends is the only signal the
+        // daemon gets.
         detached: true,
       },
     );
@@ -408,37 +410,54 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
     this.stopping = true;
     clearTimeout(this.stable);
 
-    // Cleared by `onExit` the moment it exits; one that has exited without its
-    // 'exit' handled yet is no longer running either.
-    const child = this.child;
-    if (!child || child.exitCode !== null) {
-      rmSync(this.config.pidFile, { force: true });
-      rmSync(this.config.tokenFile, { force: true });
-      return;
-    }
-
-    // SIGTERM: the daemon's own handler stops serving and removes the socket,
-    // and closes the anchor an admin node's daemon hosts on the way. A gRPC
-    // call first would add nothing but a call that can hang on the way out.
-    const exited = new Promise<void>((resolve) =>
-      child.once('exit', () => resolve()),
-    );
-    child.kill('SIGTERM');
-
-    const kill = setTimeout(() => {
-      this.logger.error(
-        `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it.`,
-      );
-      child.kill('SIGKILL');
-    }, this.config.shutdownGraceMs);
-
     try {
-      await exited;
+      if (this.child) await this.stop(this.child);
     } finally {
-      clearTimeout(kill);
       rmSync(this.config.pidFile, { force: true });
       rmSync(this.config.tokenFile, { force: true });
     }
+  }
+
+  /**
+   * Asks one daemon to stop, once, and settles when it has exited.
+   *
+   * SIGTERM: the daemon's own handler stops serving and removes the socket, and
+   * closes the anchor an admin node's daemon hosts on the way, saying goodbye to
+   * the realm. A gRPC call first would add nothing but a call that can hang on
+   * the way out.
+   *
+   * **Once per daemon.** anchord catches the first signal only and takes a second
+   * as its default action, which ends it on the spot and cuts the goodbye short;
+   * so a shutdown arriving during a recycle, or a second recycle of one
+   * generation, waits on the stop already under way rather than signalling
+   * again. SIGKILL follows if it has not exited within `shutdownGraceMs`, so a
+   * daemon whose stop wedges is not left running whoever asked.
+   */
+  private stop(child: Anchord): Promise<void> {
+    const asked = this.stops.get(child);
+    if (asked) return asked;
+
+    const stopped = new Promise<void>((resolve) => {
+      // One that has exited without its 'exit' handled yet is not running.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve();
+        return;
+      }
+      const kill = setTimeout(() => {
+        this.logger.error(
+          `anchord did not exit within ${this.config.shutdownGraceMs}ms; killing it.`,
+        );
+        child.kill('SIGKILL');
+      }, this.config.shutdownGraceMs);
+      child.once('exit', () => {
+        clearTimeout(kill);
+        resolve();
+      });
+      child.kill('SIGTERM');
+    });
+    this.stops.set(child, stopped);
+
+    return stopped;
   }
 
   /**
@@ -493,13 +512,6 @@ const STABLE_MS = 60_000;
 /** After this many consecutive failures, report the daemon degraded. */
 const DEGRADED_AFTER = 8;
 
-/** Exponential with jitter, so a restarting fleet does not synchronise. */
-function backoff(attempt: number): number {
-  const base = Math.min(30_000, 250 * 2 ** (attempt - 1));
-
-  return Math.round(base * (0.8 + Math.random() * 0.4));
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -517,16 +529,6 @@ function connects(path: string): Promise<boolean> {
         resolve(false);
       });
   });
-}
-
-/**
- * Writes a 0600 file afresh. Unlinked first, because `mode` is honoured only
- * when a file is created: writing over an existing one keeps whatever mode it
- * already had.
- */
-function writeFile(path: string, contents: string): void {
-  rmSync(path, { force: true });
-  writeFileSync(path, contents, { mode: 0o600, flag: 'wx' });
 }
 
 function readFileIfExists(path: string): string {

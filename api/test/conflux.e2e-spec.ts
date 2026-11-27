@@ -1,5 +1,4 @@
-import request from 'supertest';
-
+import { body, caller } from './support/api';
 import {
   buildConfluxImage,
   installManifest,
@@ -7,7 +6,7 @@ import {
   type ConfluxNode,
 } from './support/conflux';
 import { blocker, deploy, type Deployment } from './support/deployment';
-import { provision, type Keycloak } from './support/keycloak';
+import { provision, type Keycloak, type Who } from './support/keycloak';
 
 /**
  * Guardian and the real `conflux`, against each other.
@@ -49,8 +48,6 @@ interface CommissionedNodeView {
   manifest: string;
   renewalUrl: string;
 }
-
-const body = <T>(response: request.Response): T => response.body as T;
 
 describe('guardian and conflux', () => {
   let deployment: Deployment;
@@ -98,19 +95,7 @@ describe('guardian and conflux', () => {
     throw new Error(`\`${probe.join(' ')}\` never succeeded:\n${last.out}`);
   };
 
-  const as = (who: 'admin' | 'auditor' | 'user') => {
-    const bearer = keycloak.tokens[who];
-    const agent = request(deployment.apiUrl);
-
-    return {
-      get: (url: string) =>
-        agent.get(url).set('Authorization', `Bearer ${bearer}`),
-      post: (url: string) =>
-        agent.post(url).set('Authorization', `Bearer ${bearer}`),
-      delete: (url: string) =>
-        agent.delete(url).set('Authorization', `Bearer ${bearer}`),
-    };
-  };
+  const as = (who: Who) => caller(deployment, keycloak, who);
 
   beforeAll(async () => {
     const why = blocker();
@@ -227,12 +212,12 @@ describe('guardian and conflux', () => {
     expect(wrong.out).toMatch(/--api and the document disagree/);
     // Refused before anything was written: the machine enrols later as itself.
     expect(
-      peer.run('test', '-e', '/var/lib/conflux/manifest.b64').code,
+      peer.run('test', '-e', '/var/lib/.conflux/manifest.b64').code,
     ).not.toBe(0);
   });
 
   it('seeds the address and the export block guardian allocated, once', () => {
-    const config = node.must('cat', '/etc/conflux/conflux.json');
+    const config = node.must('cat', '/var/lib/.conflux/conflux.json');
     const parsed = JSON.parse(config) as {
       apiBaseUrl: string;
       ipv4?: string;

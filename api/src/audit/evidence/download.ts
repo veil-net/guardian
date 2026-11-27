@@ -2,8 +2,46 @@ import { StreamableFile } from '@nestjs/common';
 import { PassThrough } from 'node:stream';
 import { ZipFile } from 'yazl';
 
+import type { Actor } from '../../common/actor';
 import { attachment, streamedAttachment } from '../../common/files';
+import type { Database } from '../../database/database.module';
+import { evidenceDownloads } from '../../database/schema';
 import type { EvidenceOutput } from './evidence.service';
+
+/** What one download was of: the item, and the period and realm it covered. */
+export interface Downloaded {
+  item: string;
+  from: Date | null;
+  to: Date | null;
+  /** The realm, when one was named; every realm otherwise. */
+  realmId: string | null;
+}
+
+/**
+ * Records one download in `evidence_downloads`, before a byte of it goes:
+ * who, from where, which item, for what period and realm. The one writer of
+ * the table. Answers the row's id and when it was written, which a download
+ * may carry as its own.
+ */
+export async function recordDownload(
+  db: Pick<Database, 'insert'>,
+  actor: Actor,
+  what: Downloaded,
+): Promise<{ id: string; at: Date }> {
+  const [row] = await db
+    .insert(evidenceDownloads)
+    .values({
+      actorSubject: actor.subject,
+      actorUsername: actor.username,
+      sourceAddr: actor.sourceAddr,
+      item: what.item,
+      periodFrom: what.from,
+      periodTo: what.to,
+      realmId: what.realmId,
+    })
+    .returning({ id: evidenceDownloads.id, at: evidenceDownloads.at });
+  return row;
+}
 
 /**
  * An item's files as one download, wherever it is asked for: the file itself

@@ -12,6 +12,7 @@ import { eq } from 'drizzle-orm';
 import { join } from 'node:path';
 import type { Subscription } from 'rxjs';
 
+import { KeyedTurns, Turns } from '../common/turns';
 import { AnchorBinary } from '../anchor/anchor.binary';
 import {
   ANCHOR_CONFIG,
@@ -24,6 +25,7 @@ import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
 import { Config } from '../anchor/gen/anchor/v1/lifecycle';
 import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -118,7 +120,7 @@ export class AdminNodeService
   private grants: { chain: string; grants: Grants } | null = null;
 
   /** Serialises `sync`: one round at a time, a slow one included. */
-  private syncing: Promise<void> = Promise.resolve();
+  private readonly rounds = new Turns();
 
   /** Settles once the first round has brought the admin nodes up, or tried. */
   readonly firstRound: Promise<void>;
@@ -128,7 +130,7 @@ export class AdminNodeService
    * One queue per realm, so a credential is installed by one thing at a time:
    * an action's power and its putting back, or the daily renewal.
    */
-  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly locks = new KeyedTurns();
 
   private timer?: NodeJS.Timeout;
   private stopping = false;
@@ -305,7 +307,7 @@ export class AdminNodeService
       );
     }
 
-    return this.locked(realmId, async () => {
+    return this.locks.run(realmId, async () => {
       const standing = standingPowers(grants);
       const credential = await this.realms.issueAdminCred(running.realm, {
         anchorId: running.row.anchorId,
@@ -357,9 +359,7 @@ export class AdminNodeService
    * recorded per realm and tried again next time.
    */
   sync(): Promise<void> {
-    this.syncing = this.syncing.then(() => this.reconcile());
-
-    return this.syncing;
+    return this.rounds.run(() => this.reconcile());
   }
 
   private async reconcile(): Promise<void> {
@@ -413,7 +413,7 @@ export class AdminNodeService
       const retiring = [...this.running]
         .filter(([realmId]) => !wanted.has(realmId))
         .map(([realmId, running]) =>
-          this.locked(realmId, () => this.retire(running)),
+          this.locks.run(realmId, () => this.retire(running)),
         );
       const rounds = active.map((realm) =>
         this.reconcileOne(realm, genesis, refresh),
@@ -452,7 +452,7 @@ export class AdminNodeService
       // Its daemon never listened, and an AnchorDaemon keeps its first
       // start's failure: another start on it would fail the same way. A
       // fresh one, as if the realm were new; the row is kept.
-      await this.locked(realm.id, async () => {
+      await this.locks.run(realm.id, async () => {
         await this.stop(running).catch(() => undefined);
         this.running.delete(realm.id);
       });
@@ -460,7 +460,7 @@ export class AdminNodeService
       return;
     }
     if (running.state === 'failed') {
-      await this.locked(realm.id, () => this.startAnchor(running));
+      await this.locks.run(realm.id, () => this.startAnchor(running));
     } else if (
       running.state === 'running' &&
       !sameMembers(running.bootstrap, genesis)
@@ -470,10 +470,10 @@ export class AdminNodeService
       // commissioned — a fresh deployment's always is — would otherwise
       // never find anyone. Restarting costs its connections, and only
       // when the genesis tier changes; it waits for any action in hand.
-      await this.locked(realm.id, () => this.restartAnchor(running));
+      await this.locks.run(realm.id, () => this.restartAnchor(running));
     }
     if (running.state === 'running' && running.standingPending) {
-      await this.locked(realm.id, async () => {
+      await this.locks.run(realm.id, async () => {
         await running.client.setRealmCred(
           Buffer.from(running.row.chain, 'base64'),
         );
@@ -523,7 +523,7 @@ export class AdminNodeService
         // A restarted daemon hosts no anchor: start it again, after any
         // action in hand.
         running.state = 'starting';
-        void this.locked(realm.id, () => this.startAnchor(running));
+        void this.locks.run(realm.id, () => this.startAnchor(running));
       });
       running.connected = true;
     } catch (error) {
@@ -533,7 +533,7 @@ export class AdminNodeService
       return;
     }
 
-    await this.locked(realm.id, () => this.startAnchor(running));
+    await this.locks.run(realm.id, () => this.startAnchor(running));
   }
 
   /** Builds and starts the admin node's anchor in a daemon that is listening. */
@@ -546,7 +546,12 @@ export class AdminNodeService
 
       const started = await running.client.start(
         Config.fromPartial({
-          identity: inline(this.sealer.open(running.row.identitySeed)),
+          identity: inline(
+            this.sealer.open(
+              running.row.identitySeed,
+              sealedAt(adminNodes.identitySeed, running.row.anchorId),
+            ),
+          ),
           realmRoot: inline(Buffer.from(guardianRow.genesis, 'hex')),
           realmCred: inline(Buffer.from(running.row.chain, 'base64')),
           listenPort: 0,
@@ -618,9 +623,8 @@ export class AdminNodeService
     // again would only write the same date, every round. One nothing can
     // renew is not clamped (`credentialWindow`, the run cut), so it is signed.
     if (
-      running.realm.parentRealmId !== null &&
       running.row.notAfter.getTime() >= running.realm.notAfter.getTime() &&
-      (await this.realms.resignable())
+      (await this.realms.resignable(running.realm))
     ) {
       return;
     }
@@ -635,7 +639,7 @@ export class AdminNodeService
    * replaces a control credential mid-action.
    */
   private async refreshStanding(running: Running): Promise<void> {
-    await this.locked(running.realm.id, async () => {
+    await this.locks.run(running.realm.id, async () => {
       try {
         const grants = this.grants?.grants ?? (await this.realms.grants());
         const credential = await this.realms.issueAdminCred(running.realm, {
@@ -672,23 +676,11 @@ export class AdminNodeService
     });
   }
 
-  /** Runs `fn` after everything already queued for the realm, and settles with it. */
-  private locked<T>(realmId: string, fn: () => Promise<T>): Promise<T> {
-    const before = this.locks.get(realmId) ?? Promise.resolve();
-    const next = before.then(fn, fn);
-    this.locks.set(
-      realmId,
-      next.catch(() => undefined),
-    );
-
-    return next;
-  }
-
   /** Stops a realm's admin node and forgets it: the realm was archived. */
   private async retire(running: Running): Promise<void> {
     await this.stop(running);
     this.running.delete(running.realm.id);
-    this.locks.delete(running.realm.id);
+    this.locks.forget(running.realm.id);
     await this.db.delete(adminNodes).where(eq(adminNodes.id, running.row.id));
     this.logger.log(`Retired the admin node of ${running.realm.name}`);
   }
@@ -711,7 +703,7 @@ export class AdminNodeService
     this.stopping = true;
     this.moves?.unsubscribe();
     if (this.timer) clearTimeout(this.timer);
-    await this.syncing.catch(() => undefined);
+    await this.rounds.idle();
     await this.stopAll();
   }
 }

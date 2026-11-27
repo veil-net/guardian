@@ -5,6 +5,7 @@
  * written beside each pair; the console never works one out.
  */
 import type {
+  ApiDeadline,
   ApiInventory,
   ApiInventoryChange,
   ApiInventoryMachine,
@@ -19,12 +20,13 @@ import type {
   InventorySource,
   InventoryWindow,
   PlanChangeKind,
+  RiskCode,
 } from "@/lib/guardian/api-types"
+import { csvLine, inventoryExportName, RISK_LABEL, WHO_LABEL, WORST } from "@/lib/guardian/exports"
 import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
 import { DAY, getNow, h32, ms } from "@/lib/guardian/format"
 
 const MINUTES: Record<InventoryWindow, number> = { "24h": 1440, "7d": 7 * 1440, "30d": 30 * 1440, "90d": 90 * 1440 }
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 const AT_RISK = new Set<InventoryRisk>(["critical", "high", "medium"])
 
 export interface InventoryQuery {
@@ -52,6 +54,31 @@ function judged(risk: InventoryRisk, reason: string, group: string | null, polic
     return { risk: "medium" as const, reason: "Post-quantum, below CNSA 2.0" }
   }
   return { risk, reason }
+}
+
+/**
+ * The API's code for a pair's verdict (`api/src/inventory/inventory.risk.ts`),
+ * read off the tier and the words the fixture writes beside each pair.
+ */
+function codeOf(risk: InventoryRisk, reason: string, keyExchange: ObservedPair["keyExchange"]): RiskCode {
+  switch (risk) {
+    case "none":
+      return "none"
+    case "unassessed":
+      return keyExchange === "resumed" ? "resumed" : "not-observed"
+    case "safe":
+      return keyExchange === "pqc" ? "pqc" : "hybrid"
+    case "medium":
+      return reason.includes("CNSA") ? "below-cnsa" : "not-nist"
+    case "high":
+      return "classical"
+  }
+  if (reason.startsWith("RSA")) return "rsa-key-transport"
+  if (reason.startsWith("NULL")) return "null-cipher"
+  if (reason === "No forward secrecy") return "no-forward-secrecy"
+  if (reason.startsWith("Unauthenticated")) return "anonymous"
+  if (reason.startsWith("SHA-1")) return "ssh-sha1"
+  return "legacy-tls"
 }
 
 interface Seen {
@@ -91,6 +118,7 @@ function row(s: Seen, all: Seen[]): ApiInventoryService {
     application: p.application,
     source: p.source,
     risk: s.risk,
+    riskCode: codeOf(s.risk, s.reason, p.keyExchange),
     riskReason: s.reason,
     keyExchange: p.keyExchange,
     group: p.group,
@@ -232,7 +260,22 @@ function planOf(services: ApiInventoryService[]) {
   return { steps, atRisk: risky.length, flows: risky.reduce((n, s) => n + s.flows, 0) }
 }
 
-/** `GET /realms/:id/inventory/plan`: the plan over the realm's pairs, and what the other policy moves. */
+/**
+ * The fixture deployment's profile's dates, us-dod's, as the API answers them
+ * (`api/src/config/deadlines.ts`): the CNSA 2.0 one under that policy alone.
+ */
+const DEADLINES: ApiDeadline[] = [
+  { key: "tls-1.3", label: "TLS 1.3 required", at: "2030-01-02", text: "2 Jan 2030", source: "OMB M-26-15", applies: ["tls"] },
+  { key: "key-establishment", label: "Post-quantum key establishment", at: "2030-12-31", text: "31 Dec 2030", source: "EO 14412", applies: ["key-exchange"] },
+  { key: "signatures", label: "Post-quantum signatures", at: "2031-12-31", text: "31 Dec 2031", source: "EO 14412", applies: ["signatures"] },
+  { key: "cnsa", label: "CNSA 2.0 alone in servers and cloud services", at: "2033-12-31", text: "2033", source: "CNSA 2.0", applies: ["cnsa"], policy: "cnsa" },
+  { key: "complete", label: "Migration complete", at: "2035-12-31", text: "2035", source: "OMB M-26-15", applies: ["all"] },
+]
+
+/** The deadlines under a policy, as the plan answers them. */
+export const fixtureDeadlines = (policy: InventoryPolicy) => DEADLINES.filter((d) => !d.policy || d.policy === policy)
+
+/** `GET /realms/:id/inventory/plan`: the plan over the realm's pairs, what the other policy moves, and the deadlines. */
 export function fixtureInventoryPlan(nodes: ApiNode[], realmId: string, q: InventoryQuery): ApiInventoryPlan {
   const other: InventoryPolicy = q.policy === "nist" ? "cnsa" : "nist"
   const asked = fixtureInventory(nodes, realmId, q).services
@@ -254,6 +297,7 @@ export function fixtureInventoryPlan(nodes: ApiNode[], realmId: string, q: Inven
     policy: q.policy,
     ...planOf(asked),
     other: { policy: other, pairs: moved.length, groups: [...groups.values()].sort((a, b) => b.pairs - a.pairs) },
+    deadlines: fixtureDeadlines(q.policy),
   }
 }
 
@@ -316,34 +360,14 @@ export interface Attachment {
   text: string
 }
 
-/** `pqc-<realm>-<date>`, as the API names an export. */
-const exportName = (realm: string) =>
-  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${iso(getNow()).slice(0, 10)}`
-
-/** RFC 4180, as the API writes a field: quoted when it must be, and never the start of a formula. */
-const csvField = (v: string | number | null) => {
-  let s = v === null ? "" : String(v)
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`
-  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s
-}
-
 const CSV_HEADER = ["Nodes", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Remediation", "First seen", "Last seen"]
-const RISK_WORDS: Record<InventoryRisk, string> = {
-  critical: "Critical risk",
-  high: "High risk",
-  medium: "Medium risk",
-  safe: "Quantum-safe",
-  unassessed: "Not assessed",
-  none: "No cryptography",
-}
-const BLOCKER_WORDS = { server: "Server", client: "Client", unclear: "Undetermined" } as const
 
 /** `GET /realms/:id/inventory/csv`: a line per service pair, in the spirit of OMB M-23-02's columns. */
 export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {
   const seen = seenIn(nodes, realm.id, q)
   const lines = seen.map((s) => {
     const r = row(s, seen)
-    return [
+    return csvLine([
       s.by.map((b) => b.node.name).sort().join("; "),
       r.server,
       r.port,
@@ -352,19 +376,17 @@ export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name:
       r.application,
       r.keyExchange,
       r.group,
-      RISK_WORDS[r.risk],
+      RISK_LABEL[r.risk],
       r.riskReason,
-      r.blocker ? BLOCKER_WORDS[r.blocker] : null,
+      r.blocker ? WHO_LABEL[r.blocker] : null,
       r.firstSeen,
       r.lastSeen,
-    ]
-      .map(csvField)
-      .join(",")
+    ])
   })
   return {
     type: "text/csv; charset=utf-8",
-    filename: `${exportName(realm.name)}-inventory.csv`,
-    text: `${[CSV_HEADER.join(","), ...lines].join("\r\n")}\r\n`,
+    filename: `${inventoryExportName(realm.name)}-inventory.csv`,
+    text: [csvLine(CSV_HEADER), ...lines].join(""),
   }
 }
 
@@ -443,7 +465,7 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
   }
   return {
     type: "application/vnd.cyclonedx+json",
-    filename: `${exportName(realm.name)}-cbom.json`,
+    filename: `${inventoryExportName(realm.name)}-cbom.json`,
     text: JSON.stringify(bom, null, 2),
   }
 }
@@ -494,7 +516,7 @@ export function fixtureAllRealmsCbom(nodes: ApiNode[], realms: { id: string; nam
   }
   return {
     type: "application/vnd.cyclonedx+json",
-    filename: `${exportName("all realms")}-cbom.json`,
+    filename: `${inventoryExportName("all realms")}-cbom.json`,
     text: JSON.stringify(bom, null, 2),
   }
 }

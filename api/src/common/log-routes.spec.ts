@@ -218,6 +218,19 @@ describe('the paged records', () => {
     }
   });
 
+  it('reads one node’s control actions when asked by id, and refuses anything else', async () => {
+    await auditor(`/realms/${REALM}/control-events?node=${ROW}`).expect(200);
+    expect(events.list).toHaveBeenCalledWith(
+      REALM,
+      { from: undefined, to: undefined, limit: 100, cursor: undefined },
+      ROW,
+    );
+
+    for (const node of ['..', 'not-a-node', '']) {
+      await auditor(`/realms/${REALM}/control-events?node=${node}`).expect(400);
+    }
+  });
+
   it('refuses what is not a range', async () => {
     for (const query of [
       'from=yesterday',

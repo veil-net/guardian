@@ -60,8 +60,9 @@ export interface ConfluxView {
    *
    * Proven, not stated: this API's own signer runs the very `anchord` the linux
    * build carries, refuses a root of no tree, and signs beneath this guardian's
-   * realm. Null until that has been shown — no realm credential yet — and a
-   * release that fails it is never served. A public identifier, not a secret.
+   * realm. Null until that has been shown — no realm credential yet, or the
+   * signer not yet answering for it — and a release that fails it is never
+   * served past the proof: the API stops. A public identifier, not a secret.
    */
   pin: string | null;
 

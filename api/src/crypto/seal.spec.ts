@@ -1,13 +1,25 @@
 import { randomBytes } from 'node:crypto';
-import { seal, toSealKey, unseal } from './seal';
+
+import {
+  adminNodes,
+  certAuthorities,
+  guardian,
+  nodes,
+  realms,
+  signingKeys,
+} from '../database/schema';
+import { seal, sealedAt, toSealKey, unseal } from './seal';
 
 /**
- * What matters about sealing is not that it round-trips — it is that the three
+ * What matters about sealing is not that it round-trips — it is that the four
  * ways it can go wrong all fail loudly: a key of the wrong size, a value from
- * another key version, and a value somebody edited.
+ * another key version, a value somebody edited, and a value moved to another
+ * row or column.
  */
 
 const key = toSealKey(randomBytes(32).toString('base64'), 1);
+/** A node's compartments, which its every renewal carries. */
+const at = sealedAt(nodes.taints, 'anchorabc');
 
 describe('toSealKey', () => {
   it('refuses a key that is not 32 bytes', () => {
@@ -34,49 +46,99 @@ describe('seal / unseal', () => {
   it('round-trips a realm secret', () => {
     const secret = randomBytes(32);
 
-    expect(unseal(seal(secret, key), key)).toEqual(secret);
+    expect(unseal(seal(secret, key, at), key, at)).toEqual(secret);
   });
 
   it('never repeats an IV, so the same value seals differently each time', () => {
     // GCM loses both confidentiality and authenticity if an IV repeats under
     // one key, which is why it is generated rather than derived.
     const secret = randomBytes(32);
-    const ivs = new Set(Array.from({ length: 50 }, () => seal(secret, key).iv));
+    const ivs = new Set(
+      Array.from({ length: 50 }, () => seal(secret, key, at).iv),
+    );
 
     expect(ivs.size).toBe(50);
   });
 
   it('refuses a value sealed under another key version', () => {
-    const sealed = seal(randomBytes(32), key);
+    const sealed = seal(randomBytes(32), key, at);
     const rotated = toSealKey(key.key.toString('base64'), 2);
 
     // Rotation is not implemented. What the version buys today is that the
     // failure names the reason rather than reading as corruption.
-    expect(() => unseal(sealed, rotated)).toThrow(/key version 1/);
+    expect(() => unseal(sealed, rotated, at)).toThrow(/key version 1/);
   });
 
   it('refuses a value that was edited', () => {
-    const sealed = seal(randomBytes(32), key);
+    const sealed = seal(randomBytes(32), key, at);
     const tampered = { ...sealed, ct: randomBytes(32).toString('base64') };
 
     // The GCM tag is what makes this a refusal rather than plausible garbage.
-    expect(() => unseal(tampered, key)).toThrow();
+    expect(() => unseal(tampered, key, at)).toThrow();
   });
 
   it('refuses a value whose tag was cut short', () => {
-    const sealed = seal(randomBytes(32), key);
+    const sealed = seal(randomBytes(32), key, at);
     const truncated = {
       ...sealed,
       tag: Buffer.from(sealed.tag, 'base64').subarray(0, 4).toString('base64'),
     };
 
-    expect(() => unseal(truncated, key)).toThrow();
+    expect(() => unseal(truncated, key, at)).toThrow();
   });
 
   it('refuses a value from a different key entirely', () => {
-    const sealed = seal(randomBytes(32), key);
+    const sealed = seal(randomBytes(32), key, at);
     const other = toSealKey(randomBytes(32).toString('base64'), 1);
 
-    expect(() => unseal(sealed, other)).toThrow();
+    expect(() => unseal(sealed, other, at)).toThrow();
+  });
+
+  // Sealed with no place, a node's compartments copied onto another node's row
+  // opened there, and moved it into them at its next renewal.
+  it('refuses a value moved to another row or another column', () => {
+    const secret = randomBytes(32);
+    const sealed = seal(secret, key, at);
+
+    expect(unseal(sealed, key, at)).toEqual(secret);
+    expect(() =>
+      unseal(sealed, key, sealedAt(nodes.taints, 'anchorxyz')),
+    ).toThrow();
+    expect(() =>
+      unseal(sealed, key, sealedAt(nodes.taintGrant, 'anchorabc')),
+    ).toThrow();
+  });
+});
+
+describe('sealedAt', () => {
+  // Every value a deployment holds was sealed for these words: a change to
+  // them leaves each one unopenable. They are the column's table and name in
+  // SQL, so a property renamed in schema.ts changes none.
+  it('names each sealed column by its table and its name in SQL, then the row', () => {
+    expect([
+      sealedAt(guardian.renewalToken, 'guardian'),
+      sealedAt(guardian.telemetrySecret, 'guardian'),
+      sealedAt(realms.rootSeed, 'realmabc'),
+      sealedAt(nodes.identitySeed, 'anchorabc'),
+      sealedAt(nodes.renewalSecret, 'anchorabc'),
+      sealedAt(nodes.collectorSecret, 'anchorabc'),
+      sealedAt(nodes.taints, 'anchorabc'),
+      sealedAt(nodes.taintGrant, 'anchorabc'),
+      sealedAt(adminNodes.identitySeed, 'anchorabc'),
+      sealedAt(certAuthorities.passphrase, 'issuing'),
+      sealedAt(signingKeys.privateKey, 'ab12'),
+    ]).toEqual([
+      'guardian.renewal_token/guardian',
+      'guardian.telemetry_secret/guardian',
+      'realms.root_seed/realmabc',
+      'nodes.identity_seed/anchorabc',
+      'nodes.renewal_secret/anchorabc',
+      'nodes.collector_secret/anchorabc',
+      'nodes.taints/anchorabc',
+      'nodes.taint_grant/anchorabc',
+      'admin_nodes.identity_seed/anchorabc',
+      'cert_authorities.passphrase/issuing',
+      'signing_keys.private_key/ab12',
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -10,7 +11,11 @@ import {
 import { and, asc, desc, eq, gt, gte, isNotNull, sql } from 'drizzle-orm';
 
 import { AccountsService } from '../../accounts/accounts.service';
-import { DRIZZLE, type Database } from '../../database/database.module';
+import {
+  DRIZZLE,
+  lockUntilCommit,
+  type Database,
+} from '../../database/database.module';
 import {
   accountEvents,
   auditState,
@@ -188,13 +193,21 @@ export class AuditTestsService
     if (body.owner !== undefined) {
       if (body.owner === null) owner = null;
       else {
-        const { accounts } = await this.accounts.list('');
-        const a = accounts.find((x) => x.id === body.owner);
-        if (!a || !a.enabled)
-          throw new BadRequestException(
-            'The owner must be an enabled account.',
-          );
-        owner = { subject: a.id, username: a.username };
+        // Who a node may be handed to may own a test: one that is none, a
+        // service account or a disabled one is refused alike.
+        owner = await this.accounts
+          .ownerFor(body.owner)
+          .catch((error: unknown) => {
+            if (
+              error instanceof NotFoundException ||
+              error instanceof BadRequestException ||
+              error instanceof ConflictException
+            )
+              throw new BadRequestException(
+                'The owner must be an enabled account.',
+              );
+            throw error;
+          });
       }
     }
     const patch = {
@@ -226,9 +239,7 @@ export class AuditTestsService
     // written under one lock: two runs at once -- the hourly one and Run now --
     // store one change once, and a write that fails leaves the record whole.
     const latest = await this.db.transaction(async (tx) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtext(${STATE_KEY}))`,
-      );
+      await lockUntilCommit(tx, STATE_KEY);
       const before = await this.latest(tx);
       const changes: (typeof auditTestTransitions.$inferInsert)[] = [];
       for (const test of CATALOGUE.tests) {
@@ -374,6 +385,7 @@ export class AuditTestsService
             risk: s.risk,
             tlsVersion: s.tlsVersion,
             protocol: s.protocol,
+            riskCode: s.riskCode,
             reason: s.riskReason,
           })),
         );

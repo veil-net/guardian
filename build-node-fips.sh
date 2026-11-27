@@ -25,10 +25,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Kept in step with node-fips/Dockerfile. The Node version is in the tag because
-# the image *is* that Node build -- there is no floating "latest" worth having
-# for a base whose whole value is being a known, auditable artifact.
-DEFAULT_TAG="guardian/node-fips:24.22.2"
+# The Node version node-fips/Dockerfile pins, and the tag named for it: the
+# image *is* that Node build -- there is no floating "latest" worth having for a
+# base whose whole value is being a known, auditable artifact. Read before the
+# preflight, which names a missing Dockerfile, so it must not stop the script.
+PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dockerfile" 2>/dev/null | head -1)" || true
+DEFAULT_TAG="guardian/node-fips:${PINNED_NODE:-?}"
 
 TAG="$DEFAULT_TAG"
 PUSH=0
@@ -48,7 +50,7 @@ warn() { printf '%swarn%s %s\n' "$Y" "$N" "$*" >&2; }
 die()  { printf '%sfatal%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: ./build-node-fips.sh [options]
 
 Builds -- and optionally pushes -- the FIPS-capable Node.js base image that
@@ -59,7 +61,7 @@ it errors if the image is missing. Produce it here, push it, deploy from the
 registry.
 
 Options:
-  --tag IMAGE        Build under this tag. Default: guardian/node-fips:24.22.2
+  --tag IMAGE        Build under this tag. Default: ${DEFAULT_TAG}
   --push             Push after a successful build and verify.
   --force            Rebuild from source even if the image is already present.
   --platform P       Build for a specific platform, e.g. linux/arm64. Requires
@@ -87,6 +89,7 @@ step "Preflight"
 command -v docker >/dev/null 2>&1 || die "docker not found"
 docker info >/dev/null 2>&1 || die "cannot talk to the docker daemon"
 [ -f "${ROOT}/node-fips/Dockerfile" ] || die "node-fips/Dockerfile not found under ${ROOT}"
+[ -n "$PINNED_NODE" ] || die "node-fips/Dockerfile pins no NODE_VERSION"
 
 info "docker $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo '?')"
 info "target ${TAG}"
@@ -98,9 +101,8 @@ info "target ${TAG}"
 # keeps succeeding, and nothing else here would mention a fix it is missing. A
 # newer LTS line is only mentioned: moving the line is deliberate (the policy is
 # in node-fips/Dockerfile).
-PINNED_NODE="$(sed -n 's/^ARG NODE_VERSION=\(.*\)$/\1/p' "${ROOT}/node-fips/Dockerfile" | head -1)"
-info "pinned node ${PINNED_NODE:-?}"
-if [ -n "$PINNED_NODE" ] && command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+info "pinned node ${PINNED_NODE}"
+if command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   # index.json lists the newest release first: the line's newest, then the newest LTS.
   # Unreachable, read meets EOF and fails, which set -e must not take as fatal.
   read -r LINE_NEWEST LATEST_LTS < <(curl -fsS --max-time 10 https://nodejs.org/dist/index.json 2>/dev/null \
@@ -133,7 +135,7 @@ if [ "$PUSH" -eq 1 ]; then
   case "$TAG" in */*) registry="${TAG%%/*}" ;; esac
   case "$registry" in
     *.* | *:* | localhost) : ;;
-    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:24.22.2
+    *) die "--push needs a tag naming a registry host, e.g. registry.example/node-fips:${PINNED_NODE}
     '${TAG}' would go to Docker Hub, into a namespace this project does not own." ;;
   esac
   info "will push to ${TAG}"

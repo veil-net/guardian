@@ -1,6 +1,5 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import {
-  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -8,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,7 +40,7 @@ const TREE: Tree = {
  * for: what is under test is the order of things (stage, restart, prove, keep or
  * go back, refuse), with the real staging and the real `AnchorBinary`.
  * conflux.pin.spec.ts proves a pin against a real anchord, and traveller's
- * conflux.updater.spec.ts covers the same order.
+ * release/release.updater.spec.ts covers the same order, for anchor's release.
  */
 describe('ConfluxUpdater', () => {
   let dir: string;
@@ -56,20 +56,30 @@ describe('ConfluxUpdater', () => {
     shelf: number[];
     /** Whether a restarted daemon stays silent, as one that never listens. */
     silent: boolean;
+    /**
+     * The restarts (1 for the first) that a spawn begun before them comes up
+     * ahead of, on the anchord it read then: the one running before.
+     */
+    late: Set<number>;
+    /** Run at each restart, as it is asked for: the API stopping then, say. */
+    onRecycle: () => void;
   };
   let started$: Subject<number>;
   /** Which anchords prove pinned to this guardian's genesis; any other is refused. */
   let pinned: Set<string>;
   let tree: Tree | null;
   let prove: jest.Mock;
+  /** What `pinOf` says has been proven: null, unless a spec says otherwise. */
+  let proven: string | null;
   let pin: ConfluxPin;
   let release = 0;
 
   /** A build of its own: `fresh` gives it an anchord with bytes no other has. */
   const build = (fresh: boolean): string => {
-    const pair = fakePair(mkdtempSync(join(dir, 'pair-')));
-    if (fresh) appendFileSync(pair.anchord, `# ${release}\n`);
-    else copyFileSync(join(dir, 'base-anchord'), pair.anchord);
+    const pair = fakePair(mkdtempSync(join(dir, 'pair-')), {
+      mark: `${release}`,
+    });
+    if (!fresh) copyFileSync(join(dir, 'base-anchord'), pair.anchord);
     const path = join(dir, `build-${release}`);
     fakeConfluxBuild(path, pair);
 
@@ -91,7 +101,10 @@ describe('ConfluxUpdater', () => {
 
   // The same config object unless something is overridden, so a test can move
   // the download base under a running updater.
-  const make = (overrides?: Partial<AnchorConfig>) =>
+  const make = (
+    overrides?: Partial<AnchorConfig>,
+    guardian: Partial<GuardianService> = { ready: () => Promise.resolve() },
+  ) =>
     new ConfluxUpdater(
       overrides ? { ...config, ...overrides } : config,
       binary,
@@ -105,6 +118,13 @@ describe('ConfluxUpdater', () => {
           if (generation !== daemon.generation) return;
           daemon.recycles += 1;
           daemon.shelf.push(binary.live!.release.id);
+          daemon.onRecycle();
+          if (daemon.late.has(daemon.recycles)) {
+            setImmediate(() => {
+              daemon.generation += 1;
+              started$.next(daemon.generation);
+            });
+          }
           // The next spawn reads the binary then, as AnchorDaemon does.
           setImmediate(() => {
             daemon.running = binary.path();
@@ -115,7 +135,7 @@ describe('ConfluxUpdater', () => {
         },
       } as unknown as AnchorDaemon,
       pin,
-      { ready: () => Promise.resolve() } as unknown as GuardianService,
+      guardian as GuardianService,
     );
 
   beforeEach(async () => {
@@ -159,6 +179,8 @@ describe('ConfluxUpdater', () => {
       running: binary.path(),
       shelf: [],
       silent: false,
+      late: new Set(),
+      onRecycle: () => undefined,
     };
     prove = jest.fn(() =>
       pinned.has(daemon.running)
@@ -170,9 +192,11 @@ describe('ConfluxUpdater', () => {
             ),
           ),
     );
+    proven = null;
     pin = {
       tree: () => Promise.resolve(tree),
       prove,
+      pinOf: () => proven,
     } as unknown as ConfluxPin;
 
     updater = make();
@@ -199,6 +223,35 @@ describe('ConfluxUpdater', () => {
     expect(
       github.requests.filter((r) => r.includes('/releases/tags/')).at(-1),
     ).toMatch(/^GET \S+ "1"$/);
+  });
+
+  it('asks first with the ETag that vouched for the kept release it booted on', async () => {
+    publish(build(false));
+    const fetched = await fetchReleaseDocument({
+      channel: 'dev-latest',
+      api: github.api,
+    });
+    if (fetched.status !== 'found') throw new Error('no release');
+    const set = join(config.confluxDir, 'dev-latest-2');
+    await stageRelease({
+      doc: fetched.doc,
+      channel: 'dev-latest',
+      dir: set,
+      downloads: github.downloads,
+    });
+    writeFileSync(join(config.confluxDir, 'current'), `${set}\n`);
+    binary = await AnchorBinary.resolve(config);
+    updater.onModuleDestroy();
+    updater = make();
+    const asked = github.requests.length;
+
+    await updater.update();
+
+    expect(binary.live?.release.id).toBe(2);
+    expect(
+      github.requests.slice(asked).filter((r) => r.includes('/releases/tags/')),
+    ).toEqual([expect.stringMatching(/^GET \S+ "2"$/)]);
+    expect(daemon.recycles).toBe(0);
   });
 
   it('moves what is served alone onto a release whose anchord is the one running', async () => {
@@ -255,6 +308,33 @@ describe('ConfluxUpdater', () => {
     expect(result.status.updatedAt).toBeNull();
     // Nothing of the refused release is left, and `current` never named it.
     expect(readdirSync(config.confluxDir)).toEqual(['refused.json']);
+  });
+
+  it('takes no start of the anchord before for the trial of a new one', async () => {
+    const before = binary.path();
+    publish(build(true));
+    // A spawn begun before the trial, on the anchord before, comes up first.
+    daemon.late.add(1);
+
+    const result = await updater.update();
+
+    expect(result).toMatchObject({ changed: false, anchordRestarted: true });
+    expect(result.status.refused?.reason).toMatch(/is pinned to realmb/);
+    expect(binary.live?.release.id).toBe(1);
+    expect(daemon.running).toBe(before);
+  });
+
+  it('takes no start of the new anchord for the return to the live one', async () => {
+    const before = binary.path();
+    publish(build(true));
+    // Going back, a spawn begun on the new anchord comes up first.
+    daemon.late.add(2);
+
+    const result = await updater.update();
+
+    expect(result.status.refused?.reason).toMatch(/is pinned to realmb/);
+    expect(daemon.recycles).toBe(2);
+    expect(daemon.running).toBe(before);
   });
 
   it('refuses nothing for a trial that failed with no verdict, and takes the release at the next check', async () => {
@@ -333,6 +413,66 @@ describe('ConfluxUpdater', () => {
     expect(existsSync(join(config.confluxDir, 'dev-latest-2'))).toBe(false);
   });
 
+  it('refuses nothing for a release still being uploaded, and takes it once it is whole', async () => {
+    const path = build(false);
+    release += 1;
+    const whole = {
+      tag: 'dev-latest',
+      id: release,
+      commit: `${release}`.padEnd(40, '0'),
+      publishedAt: `2026-11-0${release}T00:00:00Z`,
+      files: withSums(mkdtempSync(join(dir, 'sums-')), {
+        'conflux-linux-amd64': path,
+      }),
+    };
+    // Its build is up, and its SHA256SUMS not yet.
+    github.publish({ ...whole, files: { 'conflux-linux-amd64': path } });
+
+    const first = await updater.update();
+
+    expect(first).toMatchObject({ changed: false, anchordRestarted: false });
+    expect(first.status.refused).toBeNull();
+    expect(first.status.lastError).toBe(
+      'conflux dev-latest could not be fetched and checked; it will be retried at the next check',
+    );
+    expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(false);
+
+    github.publish(whole);
+    const second = await updater.update();
+
+    expect(second).toMatchObject({ changed: true, anchordRestarted: false });
+    expect(second.status.lastError).toBeNull();
+    expect(binary.live?.release.id).toBe(2);
+  });
+
+  it('stages nothing from a release document it does not read, and removes nothing outside its own directory', async () => {
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'kept'), 'a file of its own');
+    github.publish({
+      tag: 'dev-latest',
+      // Joined to CONFLUX_STATE_DIR, this id names `outside`.
+      id: '1/../../outside' as unknown as number,
+      commit: '2'.padEnd(40, '0'),
+      publishedAt: '2026-11-02T00:00:00Z',
+      files: withSums(mkdtempSync(join(dir, 'sums-')), {
+        'conflux-linux-amd64': build(false),
+      }),
+    });
+
+    const result = await updater.update();
+
+    expect(result).toMatchObject({ changed: false, anchordRestarted: false });
+    expect(result.status.refused).toBeNull();
+    expect(result.status.lastError).toBe(
+      'GitHub answered no release this reads for conflux dev-latest; it will be retried at the next check',
+    );
+    expect(readFileSync(join(outside, 'kept'), 'utf8')).toBe(
+      'a file of its own',
+    );
+    expect(binary.live?.release.id).toBe(1);
+  });
+
   it('refuses nothing when a download fails, and fetches the release afresh at the next check', async () => {
     publish(build(false));
     const downloads = config.confluxDownloads;
@@ -343,7 +483,7 @@ describe('ConfluxUpdater', () => {
     expect(failed).toMatchObject({ changed: false, anchordRestarted: false });
     expect(failed.status.refused).toBeNull();
     expect(failed.status.lastError).toBe(
-      'conflux dev-latest could not be downloaded; it will be retried at the next check',
+      'conflux dev-latest could not be fetched and checked; it will be retried at the next check',
     );
     expect(existsSync(join(config.confluxDir, 'refused.json'))).toBe(false);
 
@@ -372,16 +512,81 @@ describe('ConfluxUpdater', () => {
     const before = binary.path();
     publish(build(true));
     daemon.silent = true;
+    // Stopped once the signer has been asked onto the new anchord, however
+    // long staging it took.
+    daemon.onRecycle = () => updater.onModuleDestroy();
 
-    const pending = updater.update();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    updater.onModuleDestroy();
-    const result = await pending;
+    const result = await updater.update();
 
     expect(result).toMatchObject({ changed: false, anchordRestarted: true });
     expect(result.status.refused).toBeNull();
     expect(binary.path()).toBe(before);
+    // No going back once stopping: Nest stops the updater before the daemon,
+    // and a restart then would end the signer under requests still being
+    // served, and could be spawned again before the shutdown stops it.
+    expect(daemon.recycles).toBe(1);
     expect(readdirSync(config.confluxDir)).toEqual([]);
+  });
+
+  describe('stopped before the signer is asked', () => {
+    /** Nothing moved: what runs, what is served, and what a restart boots. */
+    const unmoved = (before: string) => {
+      expect(daemon.recycles).toBe(0);
+      expect(binary.path()).toBe(before);
+      expect(binary.live?.release.id).toBe(1);
+      expect(existsSync(join(config.confluxDir, 'current'))).toBe(false);
+      expect(readdirSync(config.confluxDir)).toEqual([]);
+    };
+
+    it('restarts nothing onto a new anchord when the API stops as the realm is read', async () => {
+      const before = binary.path();
+      publish(build(true));
+      pinned.add(join(config.confluxDir, 'dev-latest-2', 'anchord'));
+      (pin as { tree: () => Promise<Tree | null> }).tree = () => {
+        updater.onModuleDestroy();
+        return Promise.resolve(tree);
+      };
+
+      const result = await updater.update();
+
+      expect(result).toMatchObject({ changed: false, anchordRestarted: false });
+      expect(result.status.refused).toBeNull();
+      unmoved(before);
+    });
+
+    it('serves nothing new when the API stops while the release is checked', async () => {
+      const before = binary.path();
+      // Its build waits when staging asks its version, after every download
+      // and before staging is done, until the API has been stopped.
+      const path = build(false);
+      const asked = join(dir, 'asked');
+      const go = join(dir, 'go');
+      const bytes = readFileSync(path);
+      const after = bytes.indexOf('\n') + 1;
+      writeFileSync(
+        path,
+        Buffer.concat([
+          bytes.subarray(0, after),
+          Buffer.from(
+            `[ "\${1:-}" = version ] && { : > '${asked}'; ` +
+              `while [ ! -e '${go}' ]; do sleep 0.01; done; }\n`,
+          ),
+          bytes.subarray(after),
+        ]),
+      );
+      publish(path);
+
+      const pending = updater.update();
+      while (!existsSync(asked)) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      updater.onModuleDestroy();
+      writeFileSync(go, '');
+      const result = await pending;
+
+      expect(result).toMatchObject({ changed: false, anchordRestarted: false });
+      unmoved(before);
+    });
   });
 
   it('reports GitHub not answering, and changes nothing', async () => {
@@ -391,6 +596,18 @@ describe('ConfluxUpdater', () => {
 
     expect(result.changed).toBe(false);
     expect(result.status.lastError).toMatch(/GitHub did not respond/);
+  });
+
+  it('reports GitHub answering no release apart from not answering', async () => {
+    github.failNext(1, 404);
+
+    const result = await updater.update();
+
+    expect(result.changed).toBe(false);
+    expect(result.status.refused).toBeNull();
+    expect(result.status.lastError).toMatch(
+      /^GitHub answered no release this reads for conflux dev-latest/,
+    );
   });
 
   it('refuses a check where updates are off, the conflux is local, or there is none', () => {
@@ -429,6 +646,122 @@ describe('ConfluxUpdater', () => {
           `its anchord is pinned to ${ELSEWHERE}, and this guardian's realm ` +
           `descends from ${PIN}`,
       );
+    });
+
+    /** A boot whose mounted credential the signer has not answered for yet, and its verdict to give. */
+    const unchecked = (
+      overrides: Partial<AnchorConfig> = { confluxUpdates: false },
+    ) => {
+      let settle!: () => void;
+      const verdict = new Promise<void>((resolve) => (settle = resolve));
+      const off = make(overrides, {
+        ready: () => Promise.resolve(),
+        checking: true,
+        settled: () => verdict,
+      });
+      return { off, settle };
+    };
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('proves the pin once a credential still being read at boot has its verdict', async () => {
+      const { off, settle } = unchecked();
+
+      await expect(off.onApplicationBootstrap()).resolves.toBeUndefined();
+      expect(prove).not.toHaveBeenCalled();
+
+      settle();
+      await flush();
+      expect(prove).toHaveBeenCalledWith(
+        TREE,
+        binary.live!.release.anchordSha256,
+      );
+      off.onModuleDestroy();
+    });
+
+    it('stops the API on a release found pinned elsewhere then, as the boot would have', async () => {
+      pinned.clear();
+      const logged = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      const end = jest
+        .spyOn(
+          ConfluxUpdater.prototype as unknown as { end: () => void },
+          'end',
+        )
+        .mockImplementation(() => undefined);
+      const { off, settle } = unchecked();
+      await off.onApplicationBootstrap();
+
+      settle();
+      await flush();
+
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining('cannot run this guardian'),
+      );
+      expect(end).toHaveBeenCalledTimes(1);
+      logged.mockRestore();
+      end.mockRestore();
+      off.onModuleDestroy();
+    });
+
+    it('ends as a stop would, and exits on its own if the stop is held open', () => {
+      jest.useFakeTimers();
+      const kill = jest.spyOn(process, 'kill').mockImplementation(() => true);
+      const exit = jest
+        .spyOn(process, 'exit')
+        .mockImplementation((() => undefined) as never);
+      try {
+        (updater as unknown as { end: () => void }).end();
+
+        expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+        jest.advanceTimersByTime(29_999);
+        expect(exit).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(exit).toHaveBeenCalledWith(1);
+      } finally {
+        kill.mockRestore();
+        exit.mockRestore();
+        jest.useRealTimers();
+      }
+    });
+
+    it('proves nothing once the API is stopping, nor what a check has proven since', async () => {
+      const stopping = unchecked();
+      await stopping.off.onApplicationBootstrap();
+      stopping.off.onModuleDestroy();
+      stopping.settle();
+      await flush();
+      expect(prove).not.toHaveBeenCalled();
+
+      proven = PIN;
+      const since = unchecked();
+      await since.off.onApplicationBootstrap();
+      since.settle();
+      await flush();
+      expect(prove).not.toHaveBeenCalled();
+      since.off.onModuleDestroy();
+    });
+
+    it('proves it in turn with a check under way', async () => {
+      let answer!: () => void;
+      github.answerAfter(new Promise<void>((resolve) => (answer = resolve)));
+      const { off, settle } = unchecked({});
+      const asked = github.requests.length;
+      await off.onApplicationBootstrap();
+      // The boot's first check, asking GitHub, which has not answered.
+      while (github.requests.length === asked) await flush();
+
+      settle();
+      await flush();
+      expect(prove).not.toHaveBeenCalled();
+
+      answer();
+      while (prove.mock.calls.length === 0) await flush();
+      expect(prove).toHaveBeenCalledWith(
+        TREE,
+        binary.live!.release.anchordSha256,
+      );
+      off.onModuleDestroy();
     });
 
     it('boots without a realm credential, the pin unproven', async () => {

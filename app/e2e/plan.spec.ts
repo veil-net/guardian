@@ -111,8 +111,14 @@ test("progress, against the dates it is measured by", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible()
   // What changed, each regression placed in the plan.
   await expect(page.getByRole("list", { name: "Changes in 7 days" })).toContainText(/Regressed: now step \d+/)
-  for (const date of ["TLS 1.3 required", "Post-quantum key establishment", "Post-quantum signatures"])
+  // The deployment's profile's dates, as the plan answers them.
+  await expect(page.getByText("us-dod profile", { exact: true })).toBeVisible()
+  for (const date of ["TLS 1.3 required", "Post-quantum key establishment", "Post-quantum signatures", "Migration complete"])
     await expect(page.getByText(date, { exact: true })).toBeVisible()
+  await expect(page.getByText("CNSA 2.0 alone in servers and cloud services", { exact: true })).toHaveCount(0)
+  // Under CNSA 2.0, CNSA 2.0's own as well.
+  await page.goto("/discover/plan?realm=office&policy=cnsa")
+  await expect(page.getByText("CNSA 2.0 alone in servers and cloud services", { exact: true })).toBeVisible()
 })
 
 test("every realm's plan, and the realm each change is in", async ({ page }) => {

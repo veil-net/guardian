@@ -132,7 +132,7 @@ the CI tree (`ci/system/run.sh --conflux FILE`, `docs/ci.md`), so it is proved b
 CI's `system` job on the pull request into `dev`, before the merge.
 
 - The visual baselines (`e2e/__screenshots__/linux/`) drift on purpose after a
-  redesign. Refresh them only through `e2e/docker.sh --update-snapshots` (the
+  redesign. Refresh them only through `e2e/docker.sh --update-snapshots=changed` (the
   same Linux image CI uses), then look at every changed image before committing.
 - Look at each changed screen at 390 and 1440 wide, light and dark, with the
   keyboard alone: every edit, step and tooltip must work without a pointer.

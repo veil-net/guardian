@@ -10,9 +10,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { and, desc, eq, getTableColumns, gte, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
+import { holdOwner } from '../accounts/accounts.service';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { Actor } from '../common/actor';
 import { streamCsv } from '../common/csv';
@@ -25,8 +26,14 @@ import {
 } from '../common/paging';
 import { secretMatches } from '../auth/machine.token';
 import type { GuardianConfig } from '../config/guardian.config';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   controlEvents,
   guardian,
@@ -226,13 +233,14 @@ export class ConfluxNodeService {
   }
 
   /**
-   * Every node's name by its AnchorID, revoked ones included: what a flow table
-   * shows in place of a peer's id when the peer is one of ours.
+   * The names of the nodes among these AnchorIDs, revoked ones included: what
+   * a flow table shows in place of a peer's id when the peer is one of ours.
    */
-  async namesByAnchorId(): Promise<Map<string, string>> {
+  async namesByAnchorId(anchorIds: string[]): Promise<Map<string, string>> {
     const rows = await this.db
       .select({ anchorId: nodes.anchorId, name: nodes.name })
-      .from(nodes);
+      .from(nodes)
+      .where(inArray(nodes.anchorId, anchorIds));
 
     return new Map(rows.map((r) => [r.anchorId, r.name]));
   }
@@ -332,7 +340,7 @@ export class ConfluxNodeService {
       anchorId: identity.id,
       taints: options.taints ?? [],
       days,
-      resignable: await this.realms.resignable(),
+      resignable: await this.realms.resignable(options.realm),
     });
 
     // 32 bytes of CSPRNG output, base64url, in two independent values. The
@@ -352,6 +360,8 @@ export class ConfluxNodeService {
     );
 
     const row = await this.db.transaction(async (tx) => {
+      // The commissioner owns it: not an account being deleted meanwhile.
+      await holdOwner(tx, options.issuedBy);
       const locked = await this.realms.lockForAllocation(tx, options.realm.id);
       const address = options.address
         ? await this.claimAddress(
@@ -369,15 +379,22 @@ export class ConfluxNodeService {
             name: options.name,
             description: options.description,
             anchorId: identity.id,
-            identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+            identitySeed: this.sealer.seal(
+              Buffer.from(identity.identity),
+              sealedAt(nodes.identitySeed, identity.id),
+            ),
             role,
             publicAddr: options.publicAddr ?? null,
             address,
             chain: credential.chain,
             notAfter: new Date(credential.notAfter),
-            renewalSecret: this.sealer.seal(Buffer.from(renewalSecret, 'utf8')),
+            renewalSecret: this.sealer.seal(
+              Buffer.from(renewalSecret, 'utf8'),
+              sealedAt(nodes.renewalSecret, identity.id),
+            ),
             collectorSecret: this.sealer.seal(
               Buffer.from(collectorSecret, 'utf8'),
+              sealedAt(nodes.collectorSecret, identity.id),
             ),
             exports,
             flows: exports && options.flows !== false,
@@ -386,7 +403,10 @@ export class ConfluxNodeService {
             // decide" and "this guardian decided on nothing" are the same
             // answer, and one representation of it is enough.
             taints: options.taints?.length
-              ? this.sealer.seal(Buffer.from(JSON.stringify(options.taints)))
+              ? this.sealer.seal(
+                  Buffer.from(JSON.stringify(options.taints)),
+                  sealedAt(nodes.taints, identity.id),
+                )
               : null,
             issuedBy: options.issuedBy.subject,
             ownerSubject: options.issuedBy.subject,
@@ -452,10 +472,16 @@ export class ConfluxNodeService {
         node,
         realm,
         genesis: guardianRow.genesis,
-        identitySeed: this.sealer.open(node.identitySeed),
+        identitySeed: this.sealer.open(
+          node.identitySeed,
+          sealedAt(nodes.identitySeed, node.anchorId),
+        ),
         taints,
         renewalSecret: `${node.id}.${this.sealer
-          .open(node.renewalSecret)
+          .open(
+            node.renewalSecret,
+            sealedAt(nodes.renewalSecret, node.anchorId),
+          )
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
@@ -464,7 +490,12 @@ export class ConfluxNodeService {
               ...exportConfig,
               headers: this.collectorHeaders(
                 node.id,
-                this.sealer.open(node.collectorSecret).toString('utf8'),
+                this.sealer
+                  .open(
+                    node.collectorSecret,
+                    sealedAt(nodes.collectorSecret, node.anchorId),
+                  )
+                  .toString('utf8'),
               ),
             }
           : null,
@@ -513,7 +544,7 @@ export class ConfluxNodeService {
         days: this.config.getOrThrow<GuardianConfig['nodeCredentialDays']>(
           'guardian.nodeCredentialDays',
         ),
-        resignable: await this.realms.resignable(),
+        resignable: await this.realms.resignable(realm),
       });
       // Only while it is still active, as a renewal is: a revoke that
       // commits while this signed is not undone by a chain handed out after it.
@@ -609,7 +640,9 @@ export class ConfluxNodeService {
     // knows a revoked node's id is refused for the secret, not as the machine.
     if (
       !secretMatches(
-        this.sealer.open(row.renewalSecret).toString('utf8'),
+        this.sealer
+          .open(row.renewalSecret, sealedAt(nodes.renewalSecret, row.anchorId))
+          .toString('utf8'),
         secret,
       )
     ) {
@@ -649,7 +682,7 @@ export class ConfluxNodeService {
     // Signed, and the bootstrap list read, side by side. A window that has
     // closed -- a sub-realm whose delegation lapsed -- is the same refusal as
     // any other, and recorded with its reason.
-    const resignable = await this.realms.resignable();
+    const resignable = await this.realms.resignable(realm);
     const [credential, bootstrap] = await Promise.all([
       issueNodeCredential({
         client: this.anchor,
@@ -977,8 +1010,9 @@ export class ConfluxNodeService {
    * One transaction, with the row locked: the change and its control event
    * are written together or not at all, so two managers at once cannot both
    * win while only one is on the record. The account is the caller's to
-   * check (an enabled person, `AccountsService.ownerFor`). Naming the owner it
-   * already has changes nothing and records nothing.
+   * check (an enabled person, `AccountsService.ownerFor`), and is held in it
+   * against its deletion (`holdOwner`). Naming the owner it already has
+   * changes nothing and records nothing.
    *
    * A revoked node keeps the owner it had: the record says whose it was when
    * it was withdrawn, which is the question an assessor asks of it.
@@ -990,6 +1024,7 @@ export class ConfluxNodeService {
     actor: Actor,
   ): Promise<NodeRow> {
     return this.db.transaction(async (tx) => {
+      await holdOwner(tx, owner);
       const [row] = await tx
         .select()
         .from(nodes)
@@ -1048,7 +1083,11 @@ export class ConfluxNodeService {
     node: Omit<NodePlacementRow, 'id' | 'name'>,
   ): NodeCompartments {
     const moved = node.taintGrant
-      ? (JSON.parse(this.sealer.open(node.taintGrant).toString('utf8')) as {
+      ? (JSON.parse(
+          this.sealer
+            .open(node.taintGrant, sealedAt(nodes.taintGrant, node.anchorId))
+            .toString('utf8'),
+        ) as {
           gen: string;
           taints: string[];
         })
@@ -1105,6 +1144,7 @@ export class ConfluxNodeService {
             Buffer.from(
               JSON.stringify({ gen: move.gen.toString(), taints: move.taints }),
             ),
+            sealedAt(nodes.taintGrant, held.anchorId),
           ),
           taintsMovedAt: new Date(),
           taintsMovedBy: move.by,
@@ -1121,7 +1161,9 @@ export class ConfluxNodeService {
     if (!node.taintGrant) return -1n;
     try {
       const { gen } = JSON.parse(
-        this.sealer.open(node.taintGrant).toString('utf8'),
+        this.sealer
+          .open(node.taintGrant, sealedAt(nodes.taintGrant, node.anchorId))
+          .toString('utf8'),
       ) as { gen: string };
       return BigInt(gen);
     } catch (error) {
@@ -1157,7 +1199,9 @@ export class ConfluxNodeService {
 
     try {
       return JSON.parse(
-        this.sealer.open(node.taints).toString('utf8'),
+        this.sealer
+          .open(node.taints, sealedAt(nodes.taints, node.anchorId))
+          .toString('utf8'),
       ) as string[];
     } catch (error) {
       this.logger.error(
@@ -1376,14 +1420,23 @@ export class ConfluxNodeService {
    */
   async collectorTokens(): Promise<string[]> {
     const rows = await this.db
-      .select({ id: nodes.id, collectorSecret: nodes.collectorSecret })
+      .select({
+        id: nodes.id,
+        anchorId: nodes.anchorId,
+        collectorSecret: nodes.collectorSecret,
+      })
       .from(nodes)
       .where(and(eq(nodes.status, 'active'), eq(nodes.exports, true)));
 
     return rows.map((row) =>
       collectorToken(
         row.id,
-        this.sealer.open(row.collectorSecret).toString('utf8'),
+        this.sealer
+          .open(
+            row.collectorSecret,
+            sealedAt(nodes.collectorSecret, row.anchorId),
+          )
+          .toString('utf8'),
       ),
     );
   }
@@ -1414,8 +1467,6 @@ export class ConfluxNodeService {
   }
 }
 
-const UNIQUE_VIOLATION = '23505';
-
 /**
  * A node's collector token: the credential half of its `Basic` header, and one
  * line of the collector's file. Exported for the spec; the service is the only
@@ -1423,12 +1474,6 @@ const UNIQUE_VIOLATION = '23505';
  */
 export function collectorToken(nodeId: string, secret: string): string {
   return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
-}
-
-function pgErrorCode(error: unknown): string | undefined {
-  const e = error as { code?: string; cause?: { code?: string } };
-
-  return e?.code ?? e?.cause?.code;
 }
 
 const HOUR_MS = 3_600_000;

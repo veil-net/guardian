@@ -7,7 +7,8 @@ import { sourceAddrOf } from './actor';
 /**
  * A bearer that is a JWT -- an operator's Keycloak token, which the BFF
  * attaches to every operator route -- as three base64url parts. A machine's
- * renewal bearer (`<nodeId>.<secret>`) is not one.
+ * renewal bearer (`<nodeId>.<secret>`) is not one, and the two routes reachable
+ * without a session count by `addressTracker` whatever their bearer.
  */
 const JWT = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
 

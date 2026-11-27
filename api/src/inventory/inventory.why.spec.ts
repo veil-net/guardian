@@ -19,9 +19,9 @@ const say = (
     evidence: {},
     ...over,
   };
-  const { risk, reason } = assess(row, policy);
+  const { risk, code, reason } = assess(row, policy);
   return why(
-    { row, risk, reason },
+    { row, risk, code, reason },
     blockerOf(risk, row.lagging),
     serverReady,
     policy,

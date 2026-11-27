@@ -118,6 +118,28 @@ test("the platform services report each service on Stack & compliance", async ({
   await expect(health.getByRole("row", { name: /^postgres/ })).toContainText("Up")
 })
 
+test("an API that stops answering is said, not shown as it last answered", async ({ page }) => {
+  await page.clock.install()
+  await page.goto("/deployment")
+  const health = card(page, "Platform services")
+  await expect(health.getByText("GET /health/ready · 200")).toBeVisible()
+  await expect(health.getByRole("row", { name: /^anchord/ })).toContainText("Up")
+
+  // The BFF's answer while the API is out of reach: a 503 with no checks in it.
+  expectRefusal(page, 503)
+  await page.route("**/api/guardian/health/ready", (route) =>
+    route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
+  )
+  // Past the console's staleTime, and back to the window: the reads are asked again.
+  await page.clock.fastForward("02:00")
+  await Promise.all([
+    page.waitForResponse("**/api/guardian/health/ready"),
+    page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
+  ])
+  await expect(health.getByText("GET /health/ready · No response")).toBeVisible()
+  for (const s of ["postgres", "keycloak", "anchord"]) await expect(health.getByRole("row", { name: new RegExp(`^${s} `) })).toContainText("Unknown")
+})
+
 test("a user sees the overlay, and nothing from a record a user may not read", async ({ page }) => {
   await asRole(page, "user")
   // Leave the admin's page first: its poll would otherwise land in the record

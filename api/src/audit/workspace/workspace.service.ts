@@ -6,7 +6,18 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AccountsService } from '../../accounts/accounts.service';
@@ -15,7 +26,14 @@ import {
   GuardianRole,
   type GuardianPrincipal,
 } from '../../auth/roles';
-import { DRIZZLE, type Database } from '../../database/database.module';
+import type { Actor } from '../../common/actor';
+import type { Transaction } from '../../common/csv';
+import { checkPeriod } from '../../common/paging';
+import {
+  DRIZZLE,
+  heldOpen,
+  type Database,
+} from '../../database/database.module';
 import {
   auditMembers,
   auditRequestComments,
@@ -29,7 +47,7 @@ import {
   EvidenceService,
   type EvidenceOutput,
 } from '../evidence/evidence.service';
-import { PackService, type EvidenceActor } from '../evidence/pack.service';
+import { PackService } from '../evidence/pack.service';
 
 export interface AuditView {
   id: string;
@@ -92,6 +110,9 @@ const internal = (user: GuardianPrincipal) =>
   user.roles.includes(GuardianRole.Auditor);
 const who = (user: GuardianPrincipal) => user.username ?? user.subject;
 
+/** Every write's refusal once the audit is closed. */
+const CLOSED = 'This audit is closed.';
+
 /**
  * Audits an outside auditor works in. An admin opens one -- its frameworks
  * and period -- and admits accounts holding `guardian-external-auditor`.
@@ -104,7 +125,9 @@ const who = (user: GuardianPrincipal) => user.username ?? user.subject;
  *
  * Members raise requests and accept or reject the answers; managers and
  * above answer, pointing at evidence; both comment. A closed audit is read,
- * not written. Membership and comments only grow.
+ * not written: every write holds the audit open until it commits
+ * (`whileOpen`), so a close that lands after the write's own check refuses
+ * it, or waits for it. Membership and comments only grow.
  */
 @Injectable()
 export class WorkspaceService {
@@ -122,15 +145,11 @@ export class WorkspaceService {
     body: { name: string; frameworks: Framework['id'][]; from: Date; to: Date },
     user: GuardianPrincipal,
   ): Promise<AuditSummary> {
-    if (body.from.getTime() >= body.to.getTime()) {
-      throw new BadRequestException(
-        'The start of the period must be before its end.',
-      );
-    }
+    checkPeriod(body);
     const [row] = await this.db
       .insert(audits)
       .values({
-        name: body.name.trim(),
+        name: body.name,
         frameworks: body.frameworks,
         periodFrom: body.from,
         periodTo: body.to,
@@ -184,9 +203,8 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<AuditDetail> {
     const audit = await this.writable(id, user);
-    const { accounts } = await this.accounts.list(user.subject);
-    const account = accounts.find((a) => a.id === accountId);
-    if (!account) throw new NotFoundException('Account not found.');
+    // 404 for an account that is not one, as it was absent from the list.
+    const account = await this.accounts.one(accountId, user.subject);
     if (!account.enabled)
       throw new BadRequestException(`${account.username} is disabled.`);
     if (!account.externalAuditor) {
@@ -201,17 +219,19 @@ export class WorkspaceService {
         `${account.username} also holds ${account.role}. An external auditor cannot hold a guardian role.`,
       );
     }
-    const inserted = await this.db
-      .insert(auditMembers)
-      .values({
-        auditId: audit.id,
-        subject: account.id,
-        username: account.username,
-        addedBySubject: user.subject,
-        addedByUsername: user.username ?? null,
-      })
-      .onConflictDoNothing()
-      .returning({ id: auditMembers.id });
+    const inserted = await this.whileOpen(audit.id, (tx) =>
+      tx
+        .insert(auditMembers)
+        .values({
+          auditId: audit.id,
+          subject: account.id,
+          username: account.username,
+          addedBySubject: user.subject,
+          addedByUsername: user.username ?? null,
+        })
+        .onConflictDoNothing()
+        .returning({ id: auditMembers.id }),
+    );
     if (!inserted.length)
       throw new ConflictException(
         `${account.username} is already a member of this audit.`,
@@ -228,21 +248,23 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<AuditDetail> {
     await this.writable(id, user);
-    const removed = await this.db
-      .update(auditMembers)
-      .set({
-        removedAt: new Date(),
-        removedBySubject: user.subject,
-        removedByUsername: user.username ?? null,
-      })
-      .where(
-        and(
-          eq(auditMembers.auditId, id),
-          eq(auditMembers.subject, subject),
-          isNull(auditMembers.removedAt),
-        ),
-      )
-      .returning({ id: auditMembers.id });
+    const removed = await this.whileOpen(id, (tx) =>
+      tx
+        .update(auditMembers)
+        .set({
+          removedAt: new Date(),
+          removedBySubject: user.subject,
+          removedByUsername: user.username ?? null,
+        })
+        .where(
+          and(
+            eq(auditMembers.auditId, id),
+            eq(auditMembers.subject, subject),
+            isNull(auditMembers.removedAt),
+          ),
+        )
+        .returning({ id: auditMembers.id }),
+    );
     if (!removed.length)
       throw new NotFoundException('This account is not a member of the audit.');
     return this.detail(id, user);
@@ -250,7 +272,9 @@ export class WorkspaceService {
 
   async close(id: string, user: GuardianPrincipal): Promise<AuditDetail> {
     await this.writable(id, user);
-    await this.db
+    // Only while it is open, in the same statement: a second close landing
+    // between the check above and this write is refused, not stamped again.
+    const [closed] = await this.db
       .update(audits)
       .set({
         status: 'closed',
@@ -258,7 +282,9 @@ export class WorkspaceService {
         closedBySubject: user.subject,
         closedByUsername: user.username ?? null,
       })
-      .where(eq(audits.id, id));
+      .where(and(eq(audits.id, id), eq(audits.status, 'open')))
+      .returning({ id: audits.id });
+    if (!closed) throw new ConflictException(CLOSED);
     return this.detail(id, user);
   }
 
@@ -268,16 +294,18 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<RequestView> {
     await this.writable(id, user, { memberOnly: true });
-    const [row] = await this.db
-      .insert(auditRequests)
-      .values({
-        auditId: id,
-        title: body.title.trim(),
-        body: body.body.trim(),
-        raisedBySubject: user.subject,
-        raisedByUsername: user.username ?? null,
-      })
-      .returning();
+    const [row] = await this.whileOpen(id, (tx) =>
+      tx
+        .insert(auditRequests)
+        .values({
+          auditId: id,
+          title: body.title,
+          body: body.body,
+          raisedBySubject: user.subject,
+          raisedByUsername: user.username ?? null,
+        })
+        .returning(),
+    );
     return toRequestView(row, []);
   }
 
@@ -288,14 +316,17 @@ export class WorkspaceService {
     user: GuardianPrincipal,
   ): Promise<RequestView> {
     await this.writable(id, user);
-    await this.request(id, requestId);
-    await this.db.insert(auditRequestComments).values({
-      requestId,
-      authorSubject: user.subject,
-      authorUsername: user.username ?? null,
-      body: body.trim(),
-    });
-    return this.oneRequest(id, requestId);
+    // A comment changes nothing of the request: answered as it was read.
+    const request = await this.request(id, requestId);
+    await this.whileOpen(id, (tx) =>
+      tx.insert(auditRequestComments).values({
+        requestId,
+        authorSubject: user.subject,
+        authorUsername: user.username ?? null,
+        body,
+      }),
+    );
+    return this.commented(request);
   }
 
   async answer(
@@ -316,15 +347,15 @@ export class WorkspaceService {
       throw new ConflictException(
         'This request has been accepted and can no longer be answered.',
       );
-    // The request as it was read, and nothing since: a second answer, or a
-    // decision, landing between the read and this write refuses this one.
+    // The request as it was read, and nothing since: a second answer or a
+    // decision landing between the read and this write refuses this one.
     // What it replaces is kept in the request's comments, which only grow.
-    const replaced = await this.db.transaction(async (tx) => {
+    const replaced = await this.whileOpen(id, async (tx) => {
       const [row] = await tx
         .update(auditRequests)
         .set({
           status: 'answered',
-          answer: body.answer.trim(),
+          answer: body.answer,
           evidence: body.evidence,
           answeredAt: new Date(),
           answeredBySubject: user.subject,
@@ -342,8 +373,8 @@ export class WorkspaceService {
               : isNull(auditRequests.answeredAt),
           ),
         )
-        .returning({ id: auditRequests.id });
-      if (!row) return false;
+        .returning();
+      if (!row) return null;
       if (request.answer !== null) {
         await tx.insert(auditRequestComments).values({
           requestId,
@@ -352,13 +383,13 @@ export class WorkspaceService {
           body: superseded(request),
         });
       }
-      return true;
+      return row;
     });
     if (!replaced)
       throw new ConflictException(
         'This request has changed since it was loaded. Reload it and try again.',
       );
-    return this.oneRequest(id, requestId);
+    return this.commented(replaced);
   }
 
   async decide(
@@ -378,27 +409,29 @@ export class WorkspaceService {
         'You answered this request. Another auditor on the audit must accept or reject it.',
       );
     // The answer that was read, not one that replaced it since.
-    const [row] = await this.db
-      .update(auditRequests)
-      .set({
-        status: decision,
-        decidedAt: new Date(),
-        decidedBySubject: user.subject,
-        decidedByUsername: user.username ?? null,
-      })
-      .where(
-        and(
-          eq(auditRequests.id, requestId),
-          eq(auditRequests.status, 'answered'),
-          eq(auditRequests.answeredAt, request.answeredAt!),
-        ),
-      )
-      .returning({ id: auditRequests.id });
+    const [row] = await this.whileOpen(id, (tx) =>
+      tx
+        .update(auditRequests)
+        .set({
+          status: decision,
+          decidedAt: new Date(),
+          decidedBySubject: user.subject,
+          decidedByUsername: user.username ?? null,
+        })
+        .where(
+          and(
+            eq(auditRequests.id, requestId),
+            eq(auditRequests.status, 'answered'),
+            eq(auditRequests.answeredAt, request.answeredAt!),
+          ),
+        )
+        .returning(),
+    );
     if (!row)
       throw new ConflictException(
         'This answer has changed since it was loaded. Reload it and try again.',
       );
-    return this.oneRequest(id, requestId);
+    return this.commented(row);
   }
 
   /**
@@ -433,7 +466,7 @@ export class WorkspaceService {
     id: string,
     item: string,
     user: GuardianPrincipal,
-    sourceAddr: string | null,
+    actor: Actor,
   ): Promise<{ audit: AuditRow; output: EvidenceOutput }> {
     const audit = await this.access(id, user);
     if (!itemsOf(audit).has(item))
@@ -441,23 +474,20 @@ export class WorkspaceService {
         `This audit's frameworks do not include the evidence item ${item}.`,
       );
     const q = { from: audit.periodFrom, to: audit.periodTo, realmIds: [] };
-    return {
-      audit,
-      output: await this.packs.download(item, q, actorOf(user, sourceAddr)),
-    };
+    return { audit, output: await this.packs.download(item, q, actor) };
   }
 
   /** A pack for the audit's frameworks and period. */
   async pack(
     id: string,
     user: GuardianPrincipal,
-    sourceAddr: string | null,
+    actor: Actor,
   ): Promise<{ audit: AuditRow; stream: Readable }> {
     const audit = await this.access(id, user);
     const { stream } = await this.packs.build(
       { from: audit.periodFrom, to: audit.periodTo, realmIds: [] },
       audit.frameworks as Framework['id'][],
-      actorOf(user, sourceAddr),
+      actor,
     );
     return { audit, stream };
   }
@@ -466,38 +496,25 @@ export class WorkspaceService {
 
   /** The audits the principal may read, newest first: every one, or those it is a current member of. */
   private async readable(user: GuardianPrincipal): Promise<AuditRow[]> {
-    if (internal(user))
-      return this.db.select().from(audits).orderBy(desc(audits.createdAt));
-    const mine = await this.db
-      .select({ auditId: auditMembers.auditId })
-      .from(auditMembers)
-      .where(
-        and(
-          eq(auditMembers.subject, user.subject),
-          isNull(auditMembers.removedAt),
-        ),
-      );
-    if (!mine.length) return [];
     return this.db
       .select()
       .from(audits)
-      .where(
-        inArray(
-          audits.id,
-          mine.map((m) => m.auditId),
-        ),
-      )
+      .where(internal(user) ? undefined : this.memberNow(user))
       .orderBy(desc(audits.createdAt));
   }
 
-  /** The audit, if the principal may read it; 404 to anyone else. */
+  /** The audit, if the principal may read it, in one read; 404 to anyone else. */
   async access(id: string, user: GuardianPrincipal): Promise<AuditRow> {
-    const [audit] = await this.db
-      .select()
-      .from(audits)
-      .where(eq(audits.id, id));
-    if (audit && (internal(user) || (await this.isMember(id, user))))
-      return audit;
+    const outside = !internal(user);
+    if (!outside || user.roles.includes(EXTERNAL_AUDITOR)) {
+      const [audit] = await this.db
+        .select()
+        .from(audits)
+        .where(
+          and(eq(audits.id, id), outside ? this.memberNow(user) : undefined),
+        );
+      if (audit) return audit;
+    }
     throw new NotFoundException('Audit not found.');
   }
 
@@ -508,14 +525,50 @@ export class WorkspaceService {
     { memberOnly = false } = {},
   ): Promise<AuditRow> {
     const audit = await this.access(id, user);
-    if (memberOnly && !(await this.isMember(id, user))) {
+    // An outside auditor's access was its current membership; only someone
+    // let in by a ladder role is asked again.
+    if (memberOnly && internal(user) && !(await this.isMember(id, user))) {
       throw new ConflictException(
         "Only the audit's external auditors can do this.",
       );
     }
-    if (audit.status !== 'open')
-      throw new ConflictException('This audit is closed.');
+    if (audit.status !== 'open') throw new ConflictException(CLOSED);
     return audit;
+  }
+
+  /** On a read of `audits`: the principal is one of each audit's current members. */
+  private memberNow(user: GuardianPrincipal): SQL {
+    return exists(
+      this.db
+        .select({ id: auditMembers.id })
+        .from(auditMembers)
+        .where(
+          and(
+            eq(auditMembers.auditId, audits.id),
+            eq(auditMembers.subject, user.subject),
+            isNull(auditMembers.removedAt),
+          ),
+        ),
+    );
+  }
+
+  /**
+   * A write to an open audit, in a transaction that holds the audit open
+   * (`FOR SHARE`) until it commits: a close that came first refuses it, and
+   * one that lands while it is under way waits for it, since closing takes
+   * the audit's row for update. `writable` read it open; a close landing
+   * since is seen here. Every statement `write` makes is in it, so nothing of
+   * a write lands after the audit closed.
+   */
+  private whileOpen<T>(
+    id: string,
+    write: (tx: Transaction) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      if (!(await heldOpen(tx, audits, id)))
+        throw new ConflictException(CLOSED);
+      return write(tx);
+    });
   }
 
   private async isMember(
@@ -553,11 +606,12 @@ export class WorkspaceService {
     return row;
   }
 
-  private async oneRequest(
-    auditId: string,
-    requestId: string,
-  ): Promise<RequestView> {
-    return (await this.requests(auditId)).find((r) => r.id === requestId)!;
+  /**
+   * One request, as a write read or wrote it, as the detail shows it: it and
+   * its comments, nothing else of the audit's.
+   */
+  private async commented(request: AuditRequestRow): Promise<RequestView> {
+    return (await this.withComments([request]))[0];
   }
 
   /** Each audit's members and requests, counted for the list. */
@@ -597,12 +651,19 @@ export class WorkspaceService {
     return tallies;
   }
 
+  /** The audit's requests with their comments, newest first. */
   private async requests(auditId: string): Promise<RequestView[]> {
-    const rows = await this.db
-      .select()
-      .from(auditRequests)
-      .where(eq(auditRequests.auditId, auditId))
-      .orderBy(desc(auditRequests.raisedAt));
+    return this.withComments(
+      await this.db
+        .select()
+        .from(auditRequests)
+        .where(eq(auditRequests.auditId, auditId))
+        .orderBy(desc(auditRequests.raisedAt)),
+    );
+  }
+
+  /** Requests with their comments, oldest first, in one read for them all. */
+  private async withComments(rows: AuditRequestRow[]): Promise<RequestView[]> {
     if (!rows.length) return [];
     const comments = await this.db
       .select()
@@ -659,13 +720,6 @@ function superseded(r: AuditRequestRow): string {
       ? ` It was ${r.status} by ${r.decidedByUsername ?? r.decidedBySubject} on ${r.decidedAt.toISOString()}.`
       : '';
   return `Answer replaced. Previous answer by ${by} on ${r.answeredAt?.toISOString() ?? 'an unknown date'}, citing ${cited}: ${r.answer}${decided}`;
-}
-
-function actorOf(
-  user: GuardianPrincipal,
-  sourceAddr: string | null,
-): EvidenceActor {
-  return { subject: user.subject, username: user.username ?? null, sourceAddr };
 }
 
 function toView(r: AuditRow): AuditView {

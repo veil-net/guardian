@@ -3,7 +3,7 @@ import { redirect } from "next/navigation"
 import { connection } from "next/server"
 
 import type { SessionInit } from "@/components/console/session-hydrator"
-import { DEPLOYMENT, OUTSIDE_AUDITOR, SESSION } from "@/lib/guardian/fixtures"
+import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SESSION } from "@/lib/guardian/fixtures"
 import { highestRole } from "@/lib/guardian/map"
 import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
 import { currentSession, KeycloakUnreachable } from "./api"
@@ -11,7 +11,6 @@ import { dataMode, liveConfig } from "./config"
 import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
 
 const FIXTURE_ROLE = "guardian_fixture_role"
-const FIXTURE_ROLES = ["user", "auditor", "manager", "admin"] as const
 /** The fixture console as an outside auditor sees it: its audits, and nothing else. */
 const FIXTURE_OUTSIDER = "external-auditor"
 
@@ -40,7 +39,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
     // A fixture session may be tried as another tier: the `guardian_fixture_role`
     // cookie names it (the UI suite's role checks set it). Never read live.
     const asked = (await cookies()).get(FIXTURE_ROLE)?.value
-    const role = FIXTURE_ROLES.find((r) => r === asked) ?? SESSION.role
+    const role = fixtureRole(asked)
     return {
       mode: "fixtures",
       session: asked === FIXTURE_OUTSIDER ? { ...OUTSIDE_AUDITOR } : { ...SESSION, role },
@@ -51,7 +50,6 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
         identityMode: DEPLOYMENT.identityMode,
         profile: DEPLOYMENT.profile,
         keycloakUrl: DEPLOYMENT.keycloakUrl,
-        nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
         otlpEndpoint: DEPLOYMENT.otlpEndpoint,
         bindAddr: DEPLOYMENT.bindAddr,
         tls: DEPLOYMENT.tls,
@@ -110,7 +108,6 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
       identityMode: c.identityMode,
       profile: c.profile as SessionInit["settings"]["profile"],
       keycloakUrl: c.keycloakPublicUrl,
-      nodeCredentialDays: c.nodeCredentialDays,
       otlpEndpoint: c.otlpEndpoint,
       bindAddr: c.bindAddr,
       tls: c.tls,

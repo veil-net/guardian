@@ -1,8 +1,9 @@
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { PgDialect } from 'drizzle-orm/pg-core';
-import type { SQL } from 'drizzle-orm';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { PgDialect, QueryBuilder } from 'drizzle-orm/pg-core';
 import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
@@ -28,7 +29,13 @@ import { CATALOGUE, type EvidenceItem } from '../catalogue';
 import { EvidenceService } from '../evidence/evidence.service';
 import { PackService } from '../evidence/pack.service';
 import { SigningService } from '../evidence/signing.service';
-import { WorkspaceController } from './workspace.controller';
+import {
+  AnswerDto,
+  CommentDto,
+  CreateAuditDto,
+  RaiseDto,
+  WorkspaceController,
+} from './workspace.controller';
 import {
   WorkspaceService,
   type AuditDetail,
@@ -154,19 +161,32 @@ const REQUESTS = [
 /**
  * The workspace's tables as the service reads them, each query answered as
  * Postgres would: the grouped ones counted here, each listing the audits it
- * was asked about (`tallied`), so a test can see whose were counted.
+ * was asked about (`tallied`), so a test can see whose were counted. Reads are
+ * drizzle's own builder, so a subquery renders as it would against Postgres.
  */
 function workspaceDb() {
   const dialect = new PgDialect();
+  const builder = new QueryBuilder();
   const tallied: string[][] = [];
   const answer = (
     table: unknown,
     fields: Record<string, unknown> | undefined,
-    p: unknown[],
+    { sql, params: p }: { sql: string; params: unknown[] },
   ): unknown[] => {
     const shape = Object.keys(fields ?? {})
       .sort()
       .join(',');
+    // The audits the asker is a current member of, its subject the last
+    // parameter: every one, or the one named first.
+    if (table === audits && sql.includes('exists')) {
+      const subject = p[p.length - 1];
+      const mine = AUDITS.filter((a) =>
+        MEMBERS.some(
+          (m) => m.auditId === a.id && m.subject === subject && !m.removedAt,
+        ),
+      );
+      return p.length > 1 ? mine.filter((a) => a.id === p[0]) : mine;
+    }
     if (table === audits)
       return p.length ? AUDITS.filter((a) => p.includes(a.id)) : AUDITS;
     if (table === auditMembers && shape === 'admitted,audit,removed') {
@@ -181,11 +201,6 @@ function workspaceDb() {
         return [{ audit, admitted, removed: rows.length - admitted.length }];
       });
     }
-    // The audits the asker is a member of now.
-    if (table === auditMembers && shape === 'auditId')
-      return MEMBERS.filter((m) => p.includes(m.subject) && !m.removedAt).map(
-        (m) => ({ auditId: m.auditId }),
-      );
     // Whether the asker is a member of this audit now.
     if (table === auditMembers && shape === 'id')
       return MEMBERS.filter(
@@ -212,22 +227,19 @@ function workspaceDb() {
     throw new Error(`No answer for a read of ${shape || 'whole rows'}.`);
   };
   const db = {
-    select: (fields?: Record<string, unknown>) => ({
-      from: (table: unknown) => {
-        let params: unknown[] = [];
-        const query = {
-          where: (cond: SQL) => {
-            params = dialect.sqlToQuery(cond).params;
-            return query;
-          },
-          orderBy: () => query,
-          groupBy: () => query,
+    select: (fields?: Record<string, never>) => ({
+      from: (table: never) => {
+        const query = (fields ? builder.select(fields) : builder.select()).from(
+          table,
+        );
+        return Object.assign(query, {
           then: <T>(resolve: (rows: unknown[]) => T, reject: () => T) =>
             Promise.resolve()
-              .then(() => answer(table, fields, params))
+              .then(() =>
+                answer(table, fields, dialect.sqlToQuery(query.getSQL())),
+              )
               .then(resolve, reject),
-        };
-        return query;
+        });
       },
     }),
   };
@@ -404,4 +416,38 @@ describe('WorkspaceController', () => {
     await outsider(`/audit/audits/${ISO}/evidence`).expect(404);
     await outsider('/audit/audits/not-an-id/evidence').expect(400);
   });
+});
+
+/**
+ * What an audit's text fields hold: what was typed, without the spaces around
+ * it, and nothing at all refused as empty rather than kept as ''.
+ */
+describe("an audit's text, as the pipe takes it", () => {
+  const audit = {
+    frameworks: ['soc2'],
+    from: '2026-01-01T00:00:00Z',
+    to: '2027-01-01T00:00:00Z',
+  };
+  const cases: [string, string, new () => object, object][] = [
+    ['an audit', 'name', CreateAuditDto, audit],
+    ['a request', 'title', RaiseDto, { body: 'Show them.' }],
+    ['a request', 'body', RaiseDto, { title: 'Logs' }],
+    ['a comment', 'body', CommentDto, {}],
+    ['an answer', 'answer', AnswerDto, { evidence: [] }],
+  ];
+
+  it.each(cases)(
+    "%s's %s is trimmed before it is checked",
+    async (_what, field, dto, rest) => {
+      const padded = plainToInstance(dto, {
+        ...rest,
+        [field]: '  Q3 access  ',
+      });
+      expect(await validate(padded)).toEqual([]);
+      expect((padded as Record<string, unknown>)[field]).toBe('Q3 access');
+
+      const blank = plainToInstance(dto, { ...rest, [field]: ' \n\t ' });
+      expect((await validate(blank)).map((e) => e.property)).toEqual([field]);
+    },
+  );
 });

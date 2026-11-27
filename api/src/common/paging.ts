@@ -5,6 +5,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   Min,
@@ -55,16 +56,30 @@ export class RangeQueryDto {
   cursor?: string;
 }
 
+/**
+ * `?from&to&limit&cursor`, and `node` for one node's alone: a realm's
+ * renewals and its control record, each of which a node's sheet reads.
+ */
+export class NodeRangeQueryDto extends RangeQueryDto {
+  @IsOptional()
+  @IsUUID()
+  node?: string;
+}
+
 /** Where a page carries on from: the last row of the one before. */
 export interface Cursor {
   at: Date;
   id: string;
 }
 
-/** What a paged read was asked for, checked. */
-export interface Range {
+/** A period, either end open: from inclusive, to exclusive. */
+export interface Period {
   from?: Date;
   to?: Date;
+}
+
+/** What a paged read was asked for, checked. */
+export interface Range extends Period {
   limit: number;
   cursor?: Cursor;
 }
@@ -91,32 +106,55 @@ export function decodeCursor(value: string): Cursor {
   return { at, id };
 }
 
-/** The query, checked: a period that runs backwards is refused, not emptied. */
-export function toRange(query: RangeQueryDto): Range {
-  const from = query.from ? new Date(query.from) : undefined;
-  const to = query.to ? new Date(query.to) : undefined;
-  if (from && to && from.getTime() >= to.getTime()) {
+/**
+ * A period, checked: one that runs backwards, or is empty, is refused rather
+ * than read as nothing. Every period a route takes is checked here.
+ */
+export function checkPeriod<P extends Period>(period: P): P {
+  if (
+    period.from &&
+    period.to &&
+    period.from.getTime() >= period.to.getTime()
+  ) {
     throw new BadRequestException(
       'The start of the period must be before its end.',
     );
   }
+  return period;
+}
+
+/** A period's ISO 8601 ends, as dates, checked. */
+export function toPeriod(from?: string, to?: string): Period {
+  return checkPeriod({
+    from: from ? new Date(from) : undefined,
+    to: to ? new Date(to) : undefined,
+  });
+}
+
+/** The query, checked. */
+export function toRange(query: RangeQueryDto): Range {
   return {
-    from,
-    to,
+    ...toPeriod(query.from, query.to),
     limit: query.limit ?? DEFAULT_PAGE,
     cursor: query.cursor ? decodeCursor(query.cursor) : undefined,
   };
 }
 
-/** The conditions a range puts on a record's `(at, id)`. */
+/** The conditions a period puts on a record's `at`. */
+export function period(at: AnyPgColumn, { from, to }: Period): SQL[] {
+  const where: SQL[] = [];
+  if (from) where.push(gte(at, from));
+  if (to) where.push(lt(at, to));
+  return where;
+}
+
+/** The conditions a range puts on a record's `(at, id)`: its period, and its cursor. */
 export function rangeWhere(
   at: AnyPgColumn,
   id: AnyPgColumn,
   range: Pick<Range, 'from' | 'to' | 'cursor'>,
 ): SQL[] {
-  const where: SQL[] = [];
-  if (range.from) where.push(gte(at, range.from));
-  if (range.to) where.push(lt(at, range.to));
+  const where = period(at, range);
   if (range.cursor) {
     where.push(
       sql`(${at}, ${id}) < (${range.cursor.at.toISOString()}::timestamptz, ${range.cursor.id}::uuid)`,

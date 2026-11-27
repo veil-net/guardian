@@ -13,6 +13,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { Facets, FilterChip, FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
 import {
+  CRITICAL_WHY,
   KEX_WORDS,
   kexClass,
   keyExchangeLabel,
@@ -142,7 +143,7 @@ export function InventoryConnections({
       title: "Risk",
       info: {
         label: "About the risk tiers",
-        text: "Critical: exposed now (NULL cipher suite, TLS 1.1 or earlier, RSA key transport). High: classical key exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed: never counted as quantum-safe. No cryptography: a protocol without encryption, such as ICMP or DNS.",
+        text: `Critical: exposed now. ${CRITICAL_WHY} High: classical key exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed: never counted as quantum-safe. No cryptography: a protocol without encryption, such as ICMP or DNS.`,
       },
       options: RISKS.map((r) => ({
         value: r,

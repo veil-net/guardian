@@ -1,9 +1,11 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 
+import { Turns } from '../common/turns';
+import { writeWhole } from '../conflux/conflux.release';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -68,8 +70,8 @@ export class CollectorCredentials implements OnApplicationBootstrap {
     await this.rewrite();
   }
 
-  /** The last write asked for, which the next one waits behind. */
-  private queue: Promise<void> = Promise.resolve();
+  /** Every write asked for, one at a time. */
+  private readonly writes = new Turns();
 
   /**
    * Rewrites the file, after every write already asked for.
@@ -81,9 +83,7 @@ export class CollectorCredentials implements OnApplicationBootstrap {
    * own change has committed, so the last write reads after the last change.
    */
   rewrite(): Promise<void> {
-    const next = this.queue.then(() => this.write());
-    this.queue = next.catch(() => undefined);
-    return next;
+    return this.writes.run(() => this.write());
   }
 
   private async write(): Promise<void> {
@@ -103,21 +103,19 @@ export class CollectorCredentials implements OnApplicationBootstrap {
       return;
     }
 
-    // Written beside and renamed over, so the collector never reads a file
-    // that is half a fleet. A rename is atomic on the same filesystem; a
-    // truncate-and-write is a window in which every node is refused.
-    const staging = join(dirname(path), `.${Date.now()}.tokens`);
+    // Written beside and renamed over (`writeWhole`, which leaves nothing
+    // beside it when it fails: that would hold every node's secret), so the
+    // collector never reads a file that is half a fleet. A rename is atomic on
+    // the same filesystem; a truncate-and-write is a window in which every
+    // node is refused.
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      writeFileSync(
-        staging,
+      writeWhole(
+        path,
         (tokens.length ? tokens : [unissued()]).map((t) => `${t}\n`).join(''),
-        { mode: 0o600 },
+        0o600,
       );
-      renameSync(staging, path);
     } catch (error) {
-      // Not left behind: it holds every node's secret.
-      rmSync(staging, { force: true });
       // Logged rather than thrown, and the caller is a commissioning request
       // that has already succeeded. A node that cannot yet report is a smaller
       // failure than a node that was never created but whose manifest was

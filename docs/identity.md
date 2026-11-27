@@ -99,6 +99,9 @@ run) — the default.
 MFA is enforced by `CONFIGURE_TOTP` as a default required action, so a newly
 created account cannot reach the app with a password alone. x509 smartcard
 is configured separately (below) and is the preferred factor where cards exist.
+In brokered mode the agency's IdP does MFA for everyone it signs in, and the
+one local account, break-glass, is given `CONFIGURE_TOTP` when it is made
+([below](#break-glass)).
 
 > **Two things about the required actions block are load-bearing and were
 > wrong.** `providerId` must be given on every entry — Keycloak resolves the
@@ -198,10 +201,15 @@ those records have been read both read as unknown.
 - **Leave no enabled admin.** Demoting, disabling or deleting the last one is
   refused, and changes run one at a time so two admins demoting each other
   cannot both succeed.
-- **Delete an account that still owns a running node.** Every node answers
-  to an enabled person; a manager hands it on first (Nodes, Owner, recorded),
-  then the account goes. A revoked node keeps its owner as a record and
-  holds up nothing.
+- **Delete an account that still owns a running node,** or hand a node to
+  one being deleted. Every node answers to an enabled person; a manager hands
+  it on first (Nodes, Owner, recorded), then the account goes. The deletion
+  is counted and recorded under a lock on the account that handing it a node,
+  or commissioning as it, takes too, so neither slips past the other. A
+  deletion whose record still reads pending a minute after it was asked --
+  the API stopped while Keycloak answered -- holds nothing up: Keycloak says
+  whether the account is still there. A revoked node keeps its owner as a
+  record and holds up nothing.
 - **Touch an account holding what it did not grant.** A Keycloak client role
   (realm-management's `realm-admin`, say), a realm role guardian does not
   define, or a group: the account is listed as protected and changed in Keycloak
@@ -283,9 +291,11 @@ nothing else: it reads both records and cannot read a user, a client or a role,
 let alone change one. Its one client scope is `kc-admin-api`, as
 `guardian-accounts`' is. Every five minutes, and when a route is read and the
 last read is more than half a minute old, the API reads both records oldest
-first from the newest instant it holds (Keycloak's `dateFrom`, in
-milliseconds); a record read twice is kept once, by Keycloak's own id. On an
-empty table that is everything Keycloak still holds, so a guardian database
+first from five minutes before the newest instant it holds (Keycloak's
+`dateFrom`, in milliseconds): Keycloak stamps a record when it happens and
+commits it after, so one can land behind a newer one already read, and the five
+minutes take it in. A record read twice is kept once, by Keycloak's own id. On
+an empty table that is everything Keycloak still holds, so a guardian database
 started over fills again with as much as Keycloak kept. What is kept is what
 Keycloak wrote, less an admin event's `representation`, which can carry what was
 set. A route answers 503 until a read has once succeeded -- no client, or one
@@ -428,11 +438,13 @@ own controller for that reason. See
 | `guardian-api` | bearer-only | none — validates tokens, never an OAuth client |
 | `guardian-app` | confidential | authorization code + PKCE (S256) only |
 | `guardian-accounts` | confidential, service account | client credentials only — the API's, for [account management](#accounts-in-the-console) |
+| `guardian-audit` | confidential, service account | client credentials only — the API's, for [Keycloak's own records](#keycloaks-own-records) |
 
-Implicit flow and direct access grants are disabled on all three. `guardian-app`
+Implicit flow and direct access grants are disabled on all four. `guardian-app`
 gets an audience mapper so tokens it obtains are valid for `guardian-api`.
-`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret`,
-mounted into the API alone.
+`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret` and
+`guardian-audit`'s `./secrets/keycloak_audit_client_secret`, each mounted into
+the API alone.
 
 ### A console session
 
@@ -466,7 +478,7 @@ for what closing it takes. What follows is the Keycloak half, for when it is.
 ```bash
 ./keycloak/scripts/configure-x509.sh
 # US DoD CACs commonly key on the SAN UPN rather than the subject CN:
-./keycloak/scripts/configure-x509.sh --identity-source SUBJECTALTNAME_OTHERNAME
+./keycloak/scripts/configure-x509.sh --identity-source upn
 ```
 
 This is a post-import step rather than part of the realm JSON, deliberately.
@@ -491,10 +503,25 @@ Test with a real card before disabling the password fallback.
 
 ## Break-glass
 
-Both modes keep one local administrative account for IdP-outage recovery. This
-is an accepted exception, documented as such — not the primary mechanism.
+Both modes keep Keycloak's own administrator: a local account in the master
+realm, which signs in to Keycloak's admin console at `/auth/admin` and never to
+the app, whose accounts are the guardian realm's. Brokered mode keeps one more
+for an outage of the agency's IdP: a local account in the guardian realm,
+holding `guardian-admin`, which reaches the app. Each is an accepted exception,
+documented as such — not the primary mechanism.
 
 - PBKDF2-HMAC-SHA512 @ 210,000 iterations (per the realm password policy)
+- A one-time code (TOTP, HMAC-SHA-256) at every sign-in, set up at the first.
+  In the master realm, where Keycloak's own administrators sign in, `setup.sh`
+  makes `CONFIGURE_TOTP` a default required action and holds the realm to that
+  TOTP policy on every run it signs in, so an administrator created there sets
+  one up at first sign-in. `bootstrap-admin` was made before that and has
+  none — one more reason it is disabled. A standalone guardian realm makes it
+  a default action too. A brokered one does not, since the agency's IdP does
+  MFA for everyone else, so the break-glass account there is given it when it
+  is made: in Keycloak's admin console, realm guardian, Users, Add user, with
+  **Configure OTP** and **Update Password** among the required user actions;
+  then a temporary password under Credentials, and the `guardian-admin` role
 - Forced rotation on the profile's schedule in the guardian realm. The master
   realm takes the profile's lockout, password rules, session lifetimes and events
   from every `setup.sh` run, but not the forced expiry — setup signs in there
@@ -509,7 +536,7 @@ is an accepted exception, documented as such — not the primary mechanism.
 `setup.sh` generates a bootstrap admin so you can reach Keycloak's admin
 console on first run. It is a **setup artefact**. After first login:
 
-1. Create the real break-glass admin.
+1. Create the real break-glass administrator, in the master realm.
 2. Verify you can sign in as it.
 3. Disable the bootstrap account.
 
@@ -525,6 +552,7 @@ The break-glass path is only real if it has been exercised. In brokered mode:
 docker compose exec -u 0 keycloak bash -c 'echo "0.0.0.0 idp.agency.gov" >> /etc/hosts'
 ```
 
-Then confirm the break-glass account can still authenticate and reach the
-app. Do this before the deployment is accredited, not during the first real
-outage.
+Then confirm the guardian realm's break-glass account still signs in to the
+app, and the master realm's administrator to Keycloak's admin console at
+`/auth/admin`, each with its one-time code. Do this before the deployment is
+accredited, not during the first real outage.

@@ -14,7 +14,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { CompactStrip, HourBars } from "@/components/console/compact-strip"
 import { DataPager, usePager } from "@/components/console/data-pager"
@@ -26,6 +25,7 @@ import {
   dataPanelBody,
   linkText,
   Loading,
+  LoadOlder,
   Page,
   PageHeader,
   rowOpenProps,
@@ -40,6 +40,7 @@ import { StateMark } from "@/components/console/protect/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { ReadError, retryAll, RoleRequired } from "@/components/console/states"
 import { ago, ftime, short } from "@/lib/guardian/format"
+import { mergedRecord } from "@/lib/query"
 import { useConsole } from "@/hooks/use-console"
 import { renewalsCsvHref, useRefreshRenewalRecord, useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
 import type { RenewalRecord } from "@/lib/guardian/types"
@@ -236,7 +237,8 @@ function RenewalRecordCard({ params, set }: { params: RenewalsParams; set: SetPa
   const g = useConsole()
   const [query, setQuery] = React.useState("")
   return (
-    <RealmLogs ids={g.realms.map((r) => r.id)} logs={[]}>
+    // The scope's realm alone when it names one; every realm's otherwise.
+    <RealmLogs ids={params.realm ? [params.realm] : g.realms.map((r) => r.id)} logs={[]}>
       {(logs) => <RecordCard logs={logs} query={query} setQuery={setQuery} params={params} set={set} />}
     </RealmLogs>
   )
@@ -295,16 +297,12 @@ function RecordCard({
   const filter = params.outcome
   const q = query.trim().toLowerCase()
 
-  // The realms asked for; below the oldest entry read of one with more to read,
-  // another's entries would sit among ones not read yet, so the merged record
-  // stops there until Load older brings its next page.
-  const wanted = logs.filter((l) => !realm || l.realmId === realm)
-  const edge = ({ read }: RealmLog) => (read.hasNextPage && read.data?.length ? read.data[read.data.length - 1].at : "")
-  const cutoff = wanted.map(edge).sort().at(-1) ?? ""
-  const all: Row[] = wanted
+  // Each realm in the scope's log, merged as far as every one is read.
+  const record = mergedRecord(logs.map((l) => l.read))
+  const all: Row[] = logs
     .flatMap(({ realmId, read }) =>
       (read.data ?? [])
-        .filter((r) => r.at >= cutoff)
+        .filter((r) => r.at >= record.cutoff)
         .map((r, i) => ({
           ...r,
           key: `${realmId}:${i}`,
@@ -321,13 +319,7 @@ function RecordCard({
   const filtered = filter !== "all" || q !== ""
   const narrowed = filtered || realm !== ""
 
-  const more = wanted.some(({ read }) => read.hasNextPage)
-  const reading = wanted.some(({ read }) => read.isFetchingNextPage)
-  const readOlder = () => {
-    for (const { read } of wanted) if (read.hasNextPage) void read.fetchNextPage()
-  }
-  const pending = wanted.some(({ read }) => read.isPending)
-  const error = wanted.find(({ read }) => read.error)?.read.error ?? null
+  const { more, reading, readOlder, pending, error } = record
   const scoped = realm ? g.realmById(realm) : undefined
 
   return (
@@ -429,7 +421,7 @@ function RecordCard({
           </Table>
           {pending && <Loading label="Loading renewals…" shape="rows" lines={5} />}
           {!pending && error && (
-            <ReadError title="The renewal record could not be loaded" error={error} retry={retryAll(wanted.map(({ read }) => read))} />
+            <ReadError title="The renewal record could not be loaded" error={error} retry={retryAll(logs.map(({ read }) => read))} />
           )}
           {!pending && !error && rows.length === 0 && (
             <NoMatch
@@ -448,22 +440,7 @@ function RecordCard({
         </div>
 
         <DataPager pager={pager} />
-        {more && (
-          <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-            Older entries are available.
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-auto data-disabled:opacity-50"
-              disabled={reading}
-              focusableWhenDisabled
-              onClick={readOlder}
-            >
-              {reading && <Spinner data-icon="inline-start" aria-hidden />}
-              {reading ? "Loading…" : "Load older"}
-            </Button>
-          </div>
-        )}
+        {more && <LoadOlder framed reading={reading} onLoad={readOlder} />}
       </Card>
     </section>
   )

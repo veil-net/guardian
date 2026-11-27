@@ -1,5 +1,75 @@
-import { joinRealmFlows, MAX_REALM_FLOWS, realmFlows } from './flows.service';
+import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import {
+  FlowsService,
+  joinRealmFlows,
+  MAX_REALM_FLOWS,
+  realmFlows,
+} from './flows.service';
 import type { PrometheusClient, Sample } from './prometheus.client';
+
+describe("a node's flows", () => {
+  const setup = (samples: Record<string, Sample[]>) => {
+    const instant = jest.fn((query: string) =>
+      Promise.resolve(
+        Object.entries(samples).find(([metric]) =>
+          query.includes(`${metric}{`),
+        )?.[1] ?? [],
+      ),
+    );
+    const namesByAnchorId = jest.fn((ids: string[]) =>
+      Promise.resolve(
+        new Map(
+          ids.filter((id) => id === 'anchor1bbb').map((id) => [id, 'db-1']),
+        ),
+      ),
+    );
+    const service = new FlowsService(
+      { instant } as unknown as PrometheusClient,
+      { namesByAnchorId } as unknown as ConfluxNodeService,
+    );
+    return { service, namesByAnchorId };
+  };
+  const flow = (peer: string, value: number): Sample => ({
+    labels: { anchor_peer: peer, network_transport: 'tcp' },
+    value,
+  });
+
+  it('names only the peers and hops Prometheus answered with, and asks nothing for none', async () => {
+    const { service, namesByAnchorId } = setup({
+      anchor_flow_out_bytes_total: [flow('anchor1bbb', 10)],
+      anchor_flow_in_bytes_total: [flow('anchor1zzz', 5)],
+      anchor_circuit_bytes_total: [
+        {
+          labels: {
+            anchor_circuit_from: 'anchor1bbb',
+            anchor_circuit_next: 'anchor1ccc',
+          },
+          value: 3,
+        },
+      ],
+    });
+
+    const answer = await service.flows('n-a', '1h');
+
+    expect(namesByAnchorId).toHaveBeenCalledTimes(1);
+    expect([...namesByAnchorId.mock.calls[0][0]].sort()).toEqual([
+      'anchor1bbb',
+      'anchor1ccc',
+      'anchor1zzz',
+    ]);
+    expect(answer.flows).toEqual([
+      expect.objectContaining({ peer: 'anchor1bbb', peerName: 'db-1' }),
+      expect.objectContaining({ peer: 'anchor1zzz', peerName: null }),
+    ]);
+    expect(answer.circuits).toEqual([
+      expect.objectContaining({ fromName: 'db-1', nextName: null }),
+    ]);
+
+    const quiet = setup({});
+    await quiet.service.flows('n-a', '1h');
+    expect(quiet.namesByAnchorId).not.toHaveBeenCalled();
+  });
+});
 
 describe("a realm's flows", () => {
   const members = [

@@ -1,7 +1,6 @@
 import { call } from "./support/bff"
-import { docker } from "./support/docker"
-import { secret, service } from "./support/env"
-import { evidence, expect, test } from "./support/fixtures"
+import { evidence, expect, sidebar, test } from "./support/fixtures"
+import { kcadm } from "./support/keycloak"
 import { person, save } from "./support/state"
 
 /**
@@ -24,20 +23,7 @@ test("an outside auditor's account reaches nothing until admitted to an audit", 
   })
 
   // Granted in Keycloak, as the role is meant to be: guardian never grants it.
-  const r = docker(
-    [
-      "exec", "-i", service("keycloak"), "bash", "-c",
-      [
-        "read -r KC_PW; read -r KC_TS",
-        "kc() { /opt/keycloak/bin/kcadm.sh \"$@\" --config /tmp/system-kcadm-ext.config; }",
-        "kc config truststore --trustpass \"$KC_TS\" /opt/keycloak/tls/truststore.p12 >/dev/null",
-        "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password \"$KC_PW\" >/dev/null 2>&1",
-        `kc add-roles -r guardian --uusername ${NAME} --rolename guardian-external-auditor`,
-        "rm -f /tmp/system-kcadm-ext.config",
-      ].join("\n"),
-    ],
-    { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
-  )
+  const r = kcadm([`kc add-roles -r guardian --uusername ${NAME} --rolename guardian-external-auditor`])
   expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
 
   const accounts = (await call(admin, "GET", "/accounts")).body.accounts as { username: string; externalAuditor: boolean; protected: string | null }[]
@@ -55,7 +41,7 @@ test("an outside auditor's account reaches nothing until admitted to an audit", 
   await outsider.goto("/overview")
   await expect(outsider).toHaveURL(/\/audit\/audits$/)
   await expect(outsider.getByText("You are not a member of any audit. An admin can admit your account.")).toBeVisible()
-  await expect(outsider.locator("[data-slot=sidebar-container]")).toHaveCount(0)
+  await expect(sidebar(outsider)).toHaveCount(0)
   await evidence(outsider, "99-workspace-empty")
 })
 

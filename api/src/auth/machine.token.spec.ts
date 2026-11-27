@@ -6,11 +6,18 @@ import { parseMachineToken } from './machine.token';
 describe('parseMachineToken', () => {
   const ID = '6f1c2a5e-0000-4000-8000-000000000001';
 
-  it('splits a node id from its secret at the first dot', () => {
-    expect(parseMachineToken(`Bearer ${ID}.s3cr.et`, ID)).toEqual({
+  it('splits a node id from its secret', () => {
+    expect(parseMachineToken(`Bearer ${ID}.s3cr_et-`, ID)).toEqual({
       id: ID,
-      secret: 's3cr.et',
+      secret: 's3cr_et-',
     });
+  });
+
+  it('refuses as malformed a secret with a dot, which no base64url secret has', () => {
+    // `<id>.a.b` is also a JWT's shape; it is no node's bearer.
+    expect(() => parseMachineToken(`Bearer ${ID}.s3cr.et`, ID)).toThrow(
+      BadRequestException,
+    );
   });
 
   it('refuses a token naming another node', () => {

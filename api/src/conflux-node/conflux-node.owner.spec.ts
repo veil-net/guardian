@@ -6,14 +6,19 @@ import {
 import type { ConfigService } from '@nestjs/config';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
-import { AccountsService } from '../accounts/accounts.service';
+import {
+  AccountsService,
+  DELETION_UNDER_WAY_MS,
+} from '../accounts/accounts.service';
 import type { KeycloakAdmin } from '../accounts/keycloak-admin.client';
 import type { AnchorClient } from '../anchor/anchor.client';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
+import { accountEvents, type RealmRow } from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
 import { ConfluxNodeController } from './conflux-node.controller';
 import { ListNodesDto, toNodeView, UpdateNodeDto } from './conflux-node.dto';
@@ -35,22 +40,42 @@ describe('a node’s owner', () => {
   };
   const ACTOR = { subject: 'sub-mgr', username: 'mo', sourceAddr: '10.0.0.9' };
   const NEW_OWNER = { subject: 'sub-ops', username: 'ops-lead' };
+  /** A deletion of the new owner's account, recorded `ago` ms before now. */
+  const deleting = (outcome: 'pending' | 'done', ago = 1_000) => ({
+    outcome,
+    at: new Date(Date.now() - ago),
+  });
 
-  const setup = (node: Record<string, unknown> | null = NODE) => {
+  const setup = (
+    node: Record<string, unknown> | null = NODE,
+    /** What the read for the new owner's deletions finds. */
+    deletions: { outcome: string; at: Date }[] = [],
+  ) => {
     const written: unknown[] = [];
     const recorded: unknown[] = [];
     const locks: string[] = [];
+    const dialect = new PgDialect();
     const tx = {
+      // The account's advisory lock, by its key.
+      execute: (query: Parameters<typeof dialect.sqlToQuery>[0]) => {
+        locks.push(String(dialect.sqlToQuery(query).params[0]));
+        return Promise.resolve({ rows: [] });
+      },
       select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: () => ({
-              for: (strength: string) => {
-                locks.push(strength);
-                return Promise.resolve(node ? [node] : []);
-              },
-            }),
-          }),
+        from: (table: unknown) => ({
+          where: () =>
+            table === accountEvents
+              ? Object.assign(Promise.resolve(deletions), {
+                  limit: (n: number) => Promise.resolve(deletions.slice(0, n)),
+                })
+              : {
+                  limit: () => ({
+                    for: (strength: string) => {
+                      locks.push(strength);
+                      return Promise.resolve(node ? [node] : []);
+                    },
+                  }),
+                },
         }),
       }),
       update: () => ({
@@ -80,7 +105,7 @@ describe('a node’s owner', () => {
       {} as SealService,
       {} as ConfigService,
     );
-    return { service, written, recorded, locks };
+    return { db, service, written, recorded, locks };
   };
 
   it('hands an active node on, and records it in the same transaction', async () => {
@@ -88,7 +113,8 @@ describe('a node’s owner', () => {
 
     const row = await service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR);
 
-    expect(locks).toEqual(['update']);
+    // The new owner's account first, so a deletion of it waits or is seen.
+    expect(locks).toEqual(['account:sub-ops', 'update']);
     expect(written).toEqual([
       { ownerSubject: 'sub-ops', ownerUsername: 'ops-lead' },
     ]);
@@ -108,6 +134,38 @@ describe('a node’s owner', () => {
       },
     ]);
     expect(row).toMatchObject({ ownerSubject: 'sub-ops' });
+  });
+
+  it('refuses an account whose deletion is under way or done, and writes nothing', async () => {
+    for (const deletion of [deleting('pending'), deleting('done', 3_600_000)]) {
+      const { service, written, recorded, locks } = setup(NODE, [deletion]);
+
+      await expect(
+        service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
+      ).rejects.toThrow(
+        new ConflictException(
+          'ops-lead is being deleted, or was. Choose another account.',
+        ),
+      );
+      expect(locks).toEqual(['account:sub-ops']);
+      expect(written).toEqual([]);
+      expect(recorded).toEqual([]);
+    }
+  });
+
+  it('hands it to an account whose deletion is still pending past the longest Keycloak takes to answer', async () => {
+    // Answered long ago and never settled -- the API stopped, or its
+    // database failed under the settle -- so Keycloak alone says whether the
+    // account is there, and `ownerFor` found it.
+    const { service, written } = setup(NODE, [
+      deleting('pending', DELETION_UNDER_WAY_MS + 1_000),
+      deleting('pending', 3_600_000),
+    ]);
+
+    await service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR);
+    expect(written).toEqual([
+      { ownerSubject: 'sub-ops', ownerUsername: 'ops-lead' },
+    ]);
   });
 
   it('writes and records nothing when the owner named is the owner it has', async () => {
@@ -134,6 +192,53 @@ describe('a node’s owner', () => {
       service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(written).toEqual([]);
+    expect(recorded).toEqual([]);
+  });
+
+  it('is not given to a commissioner whose account’s deletion has begun or is done', async () => {
+    // Signed before the transaction, refused inside it under the account's
+    // lock, where a deletion of it waits or is seen: no node is written.
+    const { db, recorded, locks } = setup(NODE, [deleting('pending')]);
+    const service = new ConfluxNodeService(
+      db as unknown as Database,
+      {
+        generateIdentity: () =>
+          Promise.resolve({ id: 'anchornew', identity: Buffer.alloc(32) }),
+        issueAnchorCred: () => Promise.resolve({ chain: Buffer.from('c') }),
+      } as unknown as AnchorClient,
+      {
+        rootSeed: () => Buffer.alloc(32),
+        resignable: () => Promise.resolve(true),
+      } as unknown as RealmService,
+      {} as SealService,
+      { getOrThrow: () => 90 } as unknown as ConfigService,
+    );
+    jest
+      .spyOn(
+        service as unknown as { guardianRow: () => Promise<unknown> },
+        'guardianRow',
+      )
+      .mockResolvedValue({ bootstrap: [] });
+
+    await expect(
+      service.commission({
+        realm: {
+          id: 'realm-1',
+          name: 'office',
+          parentRealmId: 'root',
+          notAfter: new Date(Date.now() + 86_400_000),
+          chain: '',
+        } as unknown as RealmRow,
+        name: 'gateway-2',
+        description: '',
+        issuedBy: NEW_OWNER,
+      }),
+    ).rejects.toThrow(
+      new ConflictException(
+        'ops-lead is being deleted, or was. Choose another account.',
+      ),
+    );
+    expect(locks).toEqual(['account:sub-ops']);
     expect(recorded).toEqual([]);
   });
 

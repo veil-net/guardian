@@ -1,4 +1,5 @@
 import { NotFoundException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
@@ -25,12 +26,30 @@ describe('InventoryService', () => {
   let deleted: number;
   /** A statement the stand-in refuses, as Postgres would a row it cannot take. */
   let refuses: (text: string, values: unknown[]) => boolean;
+  /** How it refuses: by default for what the row holds, as Postgres says it. */
+  let refusal: () => Error;
+  /** Postgres's refusal of a value: bigint out of range, SQLSTATE 22003. */
+  const outOfRange = () =>
+    Object.assign(new Error('bigint out of range'), { code: '22003' });
+  /** pg's word for a connection the server ended: no SQLSTATE at all. */
+  const terminated = () => new Error('Connection terminated unexpectedly');
+  /**
+   * While set, each write waits here until the spec fails it: a write in
+   * flight, as long as the spec needs.
+   */
+  let held: (() => void)[] | null;
 
   const client = {
     query: jest.fn((config: { text: string }, values: unknown[] = []) => {
       statements.push({ text: config.text, values });
+      if (held && config.text.startsWith('insert into "inventory_flows"')) {
+        const waiting = held;
+        return new Promise((_, reject) =>
+          waiting.push(() => reject(new Error('the database is gone'))),
+        );
+      }
       if (refuses(config.text, values)) {
-        return Promise.reject(new Error('the database refused it'));
+        return Promise.reject(refusal());
       }
       if (config.text.startsWith('select "id" from "nodes"')) {
         const rows = active.filter((id) => values.includes(id));
@@ -44,12 +63,17 @@ describe('InventoryService', () => {
   };
   const realms = { findOne: jest.fn(), findAll: jest.fn() };
   const nodes = { roster: jest.fn() };
+  let profile = 'us-dod';
 
   const service = () =>
     new InventoryService(
       drizzle({ client, schema } as never) as unknown as Database,
       realms as unknown as RealmService,
       nodes as unknown as ConfluxNodeService,
+      {
+        getOrThrow: (key: string) =>
+          key === 'guardian.profile' ? profile : undefined,
+      } as unknown as ConfigService,
     );
 
   const inserts = () =>
@@ -62,6 +86,9 @@ describe('InventoryService', () => {
     active = [A];
     deleted = 0;
     refuses = () => false;
+    refusal = outOfRange;
+    held = null;
+    profile = 'us-dod';
     jest.clearAllMocks();
   });
 
@@ -77,6 +104,10 @@ describe('InventoryService', () => {
 
       expect(result).toEqual({ accepted: 3, dropped: 0, rows: 2 });
       expect(inserts()).toHaveLength(1);
+      // The one statement, and nothing around it: no transaction to open.
+      expect(
+        statements.filter((s) => !s.text.startsWith('select')),
+      ).toHaveLength(1);
       const [{ text }] = inserts();
       expect(text).toContain(
         'on conflict ("node_id","source","role","server","server_port",' +
@@ -129,8 +160,8 @@ describe('InventoryService', () => {
     });
 
     it('loses only the row the database refuses, not the rest of the batch', async () => {
-      // The collector does not send a batch the API failed again, so one bad
-      // row would otherwise cost every other node's records in it.
+      // A batch the API failed is sent again and fails again, so one bad row
+      // would otherwise cost every other node's records in it.
       refuses = (text, values) =>
         text.startsWith('insert into "inventory_flows"') &&
         values.includes('refused.example');
@@ -143,12 +174,33 @@ describe('InventoryService', () => {
       );
 
       expect(result).toEqual({ accepted: 3, dropped: 1, rows: 2 });
-      // The batch's statement, then each row on its own.
+      // The batch's statement, then each row on its own, in one transaction.
       expect(inserts()).toHaveLength(4);
+      expect(statements.at(-1)?.text).toBe('commit');
     });
 
-    it('fails the batch when the database refuses every row, as when it is down', async () => {
+    it('drops a lone row, and every row, the database refuses for what it holds: the batch is not sent again', async () => {
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
+
+      await expect(
+        service().ingest(exportLogs({ id: A }, [observedFlow()])),
+      ).resolves.toEqual({ accepted: 1, dropped: 1, rows: 0 });
+      // Refused once, and not asked again on its own.
+      expect(inserts()).toHaveLength(1);
+
+      await expect(
+        service().ingest(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'b.example' }),
+          ]),
+        ),
+      ).resolves.toEqual({ accepted: 2, dropped: 2, rows: 0 });
+    });
+
+    it('fails the batch when the database cannot take it, as when it is down, and asks no row again', async () => {
+      refuses = (text) => text.startsWith('insert into "inventory_flows"');
+      refusal = terminated;
 
       const failed = await service()
         .ingest(
@@ -164,8 +216,94 @@ describe('InventoryService', () => {
 
       // Drizzle wraps the driver's error; the statement's own is its cause.
       expect((failed?.cause as Error | undefined)?.message).toBe(
-        'the database refused it',
+        'Connection terminated unexpectedly',
       );
+      expect(inserts()).toHaveLength(1);
+    });
+
+    it('drops a refused row of a batch past one statement, in the batch transaction alone', async () => {
+      // 2,001 rows are two statements; the first is refused for one row.
+      refuses = (text, values) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        values.includes('s7.example');
+
+      const result = await service().ingest(
+        exportLogs(
+          { id: A },
+          Array.from({ length: 2_001 }, (_, i) =>
+            observedFlow({ 'server.address': `s${i}.example` }),
+          ),
+        ),
+      );
+
+      expect(result).toEqual({ accepted: 2_001, dropped: 1, rows: 2_000 });
+      const texts = statements.map((s) => s.text);
+      expect(texts.filter((t) => t === 'begin')).toHaveLength(1);
+      // A savepoint for the refused statement, then one per row: no third
+      // level around the rows.
+      const first = texts.findIndex((t) =>
+        t.startsWith('insert into "inventory_flows"'),
+      );
+      expect(texts[first - 1]).toMatch(/^savepoint/);
+      expect(texts[first + 1]).toMatch(/^rollback to savepoint/);
+      expect(texts[first + 2]).toMatch(/^savepoint/);
+      expect(texts[first + 3]).toMatch(/^insert into "inventory_flows"/);
+      expect(texts.at(-1)).toBe('commit');
+    });
+
+    it('writes none of a batch past one statement when the database goes after the first', async () => {
+      // 2,001 rows are two statements; the database goes at the second.
+      refuses = (text) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        inserts().length === 2;
+      refusal = terminated;
+
+      const failed = await service()
+        .ingest(
+          exportLogs(
+            { id: A },
+            Array.from({ length: 2_001 }, (_, i) =>
+              observedFlow({ 'server.address': `s${i}.example` }),
+            ),
+          ),
+        )
+        .then(
+          () => null,
+          (error: Error) => error,
+        );
+
+      expect(failed).not.toBeNull();
+      expect(inserts()).toHaveLength(2);
+      // The first statement's rows went with the transaction it was part of.
+      const texts = statements.map((s) => s.text);
+      expect(texts.indexOf('begin')).toBeLessThan(
+        texts.findIndex((t) => t.startsWith('insert into "inventory_flows"')),
+      );
+      expect(texts).not.toContain('commit');
+      expect(texts.at(-1)).toBe('rollback');
+    });
+
+    it('writes none of a batch whose rows the database stopped taking part way, so it is counted once when sent again', async () => {
+      // The batch refused for a row; then, row by row, the database goes.
+      refuses = (text, values) =>
+        text.startsWith('insert into "inventory_flows"') &&
+        (inserts().length === 1 || values.includes('c.example'));
+      refusal = () => (inserts().length === 1 ? outOfRange() : terminated());
+
+      await expect(
+        service().ingest(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'c.example' }),
+          ]),
+        ),
+      ).rejects.toThrow();
+      // The row written before it went is rolled back with the rest.
+      const after = statements
+        .slice(statements.findIndex((s) => s.text === 'begin'))
+        .map((s) => s.text);
+      expect(after).toContain('rollback');
+      expect(after).not.toContain('commit');
     });
 
     it('drops a record older than the inventory keeps', async () => {
@@ -187,6 +325,57 @@ describe('InventoryService', () => {
       // `flows` is the first column after the shape in each row's values.
       const flows = (s: { values: unknown[] }) => s.values[13];
       expect(inserts().map(flows)).toEqual([1, 0]);
+    });
+
+    it('counts a flow whose batch failed to write when the collector sends it again', async () => {
+      const inventory = service();
+      const batch = exportLogs({ id: A }, [
+        observedFlow({ [`${P}end_reason`]: 'active' }),
+      ]);
+      refuses = (text) => text.startsWith('insert into "inventory_flows"');
+      refusal = terminated;
+      await expect(inventory.ingest(batch)).rejects.toThrow();
+
+      refuses = () => false;
+      await inventory.ingest(batch);
+      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+
+      const flows = (s: { values: unknown[] }) => s.values[13];
+      // The refused statement, then the one sent again, then the flow's end.
+      expect(inserts().map(flows)).toEqual([1, 1, 0]);
+    });
+
+    it('counts a flow once when two batches carrying it both fail to write, the first first', async () => {
+      // The collector sends two batches at once. Were the second folded while
+      // the first's write was in flight, the first's undo would put back what
+      // was there before it, then the second's what the first had noted, and
+      // the flow would be left noted as counted when neither was written.
+      const inventory = service();
+      const batch = () =>
+        exportLogs({ id: A }, [observedFlow({ [`${P}end_reason`]: 'active' })]);
+      /** Every write that can be in flight now is. */
+      const settle = () => new Promise((resolve) => setImmediate(resolve));
+      held = [];
+      const both = Promise.allSettled([
+        inventory.ingest(batch()),
+        inventory.ingest(batch()),
+      ]);
+
+      await settle();
+      held.shift()!();
+      await settle();
+      held.shift()!();
+      expect((await both).map((r) => r.status)).toEqual([
+        'rejected',
+        'rejected',
+      ]);
+
+      // Both sent again, once the database is back: counted once.
+      held = null;
+      await inventory.ingest(batch());
+      await inventory.ingest(batch());
+      const flows = (s: { values: unknown[] }) => s.values[13];
+      expect(inserts().slice(-2).map(flows)).toEqual([1, 0]);
     });
 
     it('splits a batch only where Postgres’s parameter limit would', async () => {
@@ -301,6 +490,13 @@ describe('InventoryService', () => {
           { name: 'guardian:inventory:window', value: '7d' },
         ]),
       );
+    });
+
+    it('dates the plan by the deployment’s profile', async () => {
+      profile = 'au-ism';
+      const plan = await service().plan(REALM, Q);
+
+      expect(plan.deadlines.map((d) => d.source)).toEqual(['ASD ISM']);
     });
 
     it('asks the database nothing for a realm with no active node', async () => {

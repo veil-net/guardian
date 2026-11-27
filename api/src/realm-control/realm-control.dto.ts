@@ -24,7 +24,10 @@ import { TAINT } from '../conflux-node/conflux-node.dto';
 import type { ControlEventRow } from '../database/schema';
 import type { ControlPower } from '../realm/realm.chain';
 
-/** anchor carries a block's reason as at most 256 bytes of UTF-8. */
+/**
+ * A string anchor bounds in bytes of UTF-8: a block's reason (256) and a
+ * subnet entry (255, `MaxSubnetEntry`).
+ */
 @ValidatorConstraint({ name: 'utf8Bytes' })
 class Utf8Bytes implements ValidatorConstraintInterface {
   validate(value: unknown, args: ValidationArguments): boolean {
@@ -106,7 +109,8 @@ export class SetSubnetsDto {
   @ArrayMaxSize(64)
   @ArrayUnique()
   @IsString({ each: true })
-  @Length(1, 256, { each: true })
+  @MinLength(1, { each: true })
+  @Validate(Utf8Bytes, [255], { each: true })
   subnets!: string[];
 }
 

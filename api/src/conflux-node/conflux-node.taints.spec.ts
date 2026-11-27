@@ -1,9 +1,11 @@
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
-import type { SealService } from '../crypto/seal.service';
+import { sealedAt, type Sealed } from '../crypto/seal';
 import type { Database } from '../database/database.module';
+import { nodes } from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
+import { testSealer } from '../testing/sealer';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -15,11 +17,25 @@ describe('a node’s move, written down', () => {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
     anchorId: 'anchordb',
   };
-  const sealed = (gen: string, taints: string[]) => ({
-    plain: JSON.stringify({ gen, taints }),
-  });
+  const sealer = testSealer();
+  /** A move sealed for `anchorId`'s row: the node's own, unless another's. */
+  const sealed = (gen: string, taints: string[], anchorId = NODE.anchorId) =>
+    sealer.seal(
+      Buffer.from(JSON.stringify({ gen, taints })),
+      sealedAt(nodes.taintGrant, anchorId),
+    );
+  /** The move a row holds, opened from where the node's own is sealed. */
+  const opened = (row: Record<string, unknown>) =>
+    JSON.parse(
+      sealer
+        .open(
+          row.taintGrant as Sealed,
+          sealedAt(nodes.taintGrant, NODE.anchorId),
+        )
+        .toString('utf8'),
+    ) as { gen: string; taints: string[] };
 
-  const setup = (held: { plain: string } | null) => {
+  const setup = (held: Sealed | null) => {
     const row: Record<string, unknown> = {
       ...NODE,
       taintGrant: held,
@@ -51,21 +67,13 @@ describe('a node’s move, written down', () => {
         },
       }),
     };
-    const sealer = {
-      seal: (plaintext: Buffer) => ({ plain: plaintext.toString('utf8') }),
-      open: (value: { plain: string }) => {
-        if (value.plain === 'tampered')
-          throw new Error('authentication failed');
-        return Buffer.from(value.plain, 'utf8');
-      },
-    };
     const service = new ConfluxNodeService(
       {
         transaction: (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
       } as unknown as Database,
       {} as AnchorClient,
       {} as RealmService,
-      sealer as unknown as SealService,
+      sealer,
       {} as ConfigService,
     );
     return { service, written, locks, row };
@@ -82,10 +90,8 @@ describe('a node’s move, written down', () => {
 
     expect(locks).toEqual(['update']);
     expect(written).toHaveLength(1);
-    expect(row).toMatchObject({
-      taintGrant: sealed('5', ['finance']),
-      taintsMovedBy: 'sub-1',
-    });
+    expect(row).toMatchObject({ taintsMovedBy: 'sub-1' });
+    expect(opened(row)).toEqual({ gen: '5', taints: ['finance'] });
   });
 
   it('keeps the newer move when an older one’s write lands after it', async () => {
@@ -98,10 +104,8 @@ describe('a node’s move, written down', () => {
     });
 
     expect(written).toEqual([]);
-    expect(row).toMatchObject({
-      taintGrant: sealed('6', ['finance']),
-      taintsMovedBy: 'sub-earlier',
-    });
+    expect(row).toMatchObject({ taintsMovedBy: 'sub-earlier' });
+    expect(opened(row)).toEqual({ gen: '6', taints: ['finance'] });
   });
 
   it('writes the first move, and replaces a held one that will not unseal', async () => {
@@ -113,12 +117,15 @@ describe('a node’s move, written down', () => {
     });
     expect(first.written).toHaveLength(1);
 
-    const tampered = setup({ plain: 'tampered' });
-    const row = await tampered.service.recordTaintMove(NODE, {
+    // Another node's move, copied onto this row: sealed for that row, it
+    // does not open on this one, however new its generation.
+    const moved = setup(sealed('9', ['finance'], 'anchorother'));
+    const row = await moved.service.recordTaintMove(NODE, {
       gen: 2n,
       taints: ['ops'],
       by: 'sub-1',
     });
-    expect(row).toMatchObject({ taintGrant: sealed('2', ['ops']) });
+    expect(moved.written).toHaveLength(1);
+    expect(opened(row)).toEqual({ gen: '2', taints: ['ops'] });
   });
 });

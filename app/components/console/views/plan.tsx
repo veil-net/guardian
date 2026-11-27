@@ -45,7 +45,7 @@ import { linkText, Loading, Meter, Page, PageHeader, PanelHeader, Segmented, sof
 import { useConsole } from "@/hooks/use-console"
 import { useScopedInventory, useScopedPlan, type ScopedInventory, type ScopedPlan, type ScopedStep } from "@/hooks/use-inventory"
 import type { InventoryBlocker, InventoryPolicy, PlanPhase } from "@/lib/guardian/api-types"
-import { plural } from "@/lib/guardian/format"
+import { pct, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
 
@@ -233,14 +233,14 @@ function Plan() {
             <Card className="gap-0 py-0">
               <PanelHeader
                 title="Deadlines"
-                meta="US federal, for reference"
+                meta={`${g.deployment.profile} profile`}
                 action={
                   <InfoTip label="About these dates">
-                    OMB M-26-15 for TLS 1.3; EO 14412 for post-quantum key establishment and signatures.
+                    {plan.deadlines.map((d) => `${d.source}: ${d.label.toLowerCase()} by ${d.text}`).join(". ")}.
                   </InfoTip>
                 }
               />
-              <Deadlines list className="p-4" />
+              <Deadlines deadlines={plan.deadlines} list className="p-4" />
             </Card>
           </div>
         </div>
@@ -521,7 +521,7 @@ function Progress({ inv, plan, scope }: { inv: ScopedInventory; plan: ScopedPlan
       />
       <div className="flex flex-col gap-3 border-b p-4">
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="text-3xl font-semibold tracking-tight tabular-nums">{cryptographic ? Math.round((s.safe / cryptographic) * 100) : 0}%</span>
+          <span className="text-3xl font-semibold tracking-tight tabular-nums">{pct(s.safe, cryptographic)}%</span>
           <span className="text-sm text-muted-foreground">
             {s.safe} of {plural(cryptographic, "pair")}
           </span>

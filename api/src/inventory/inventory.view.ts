@@ -61,10 +61,8 @@ export interface CoverageScope extends Scope {
 }
 
 /** A row and its risk. */
-interface Assessed {
+interface Assessed extends Assessment {
   row: InventoryFlowRow;
-  risk: Risk;
-  reason: string;
 }
 
 /** A service pair: an application reaching a service, on any of the realm's machines. */
@@ -213,6 +211,7 @@ function serviceRow(pair: Pair, ready: boolean): ServiceRow {
     application: w.application,
     source: w.source as ServiceRow['source'],
     risk: pair.worst.risk,
+    riskCode: pair.worst.code,
     riskReason: pair.worst.reason,
     keyExchange: w.keyExchange,
     group: w.group,
@@ -387,14 +386,19 @@ export function serviceDetail(
   scope: Scope,
   q: InventoryQuery,
   id: string,
+  /** The scope read once for many details (the report's); one detail reads only what it needs. */
+  index?: DetailIndex,
 ): ServiceDetail | null {
-  const pair = pairsOf(
-    scope.rows.filter((r) => pairId(r) === id),
-    q.policy,
-  )[0];
+  const rows = index
+    ? (index.byPair.get(id) ?? [])
+    : scope.rows.filter((r) => pairId(r) === id);
+  const pair = pairsOf(rows, q.policy)[0];
   if (!pair) return null;
 
-  const ready = serverReady(pair, safeByServer(scope.rows, q.policy));
+  const ready = serverReady(
+    pair,
+    index?.safe ?? safeByServer(scope.rows, q.policy),
+  );
 
   const names = new Map(scope.nodes.map((n) => [n.id, n]));
   const sightings = new Map<string, ServiceDetail['machines'][number]>();
@@ -416,9 +420,10 @@ export function serviceDetail(
     sightings.set(r.nodeId, seen);
   }
 
-  const server = scope.rows.filter(
-    (r) => serverKey(r) === serverKey(pair.worst.row),
-  );
+  const key = serverKey(pair.worst.row);
+  const server = index
+    ? (index.byServer.get(key) ?? [])
+    : scope.rows.filter((r) => serverKey(r) === key);
   const acceptsClassical = server.some((r) => r.keyExchange === 'classical')
     ? true
     : server.some((r) => r.keyExchange === 'pqc' || r.keyExchange === 'hybrid')
@@ -436,6 +441,37 @@ export function serviceDetail(
       b.lastSeen.localeCompare(a.lastSeen),
     ),
   };
+}
+
+/**
+ * What `serviceDetail` reads of a scope, read once however many details are
+ * asked of it (the readiness report asks for several a finding): its rows by
+ * pair and by server, and each server's safe rows. One detail (the route's)
+ * reads without it, and an unknown pair stops before the server is read.
+ */
+export interface DetailIndex {
+  byPair: Map<string, InventoryFlowRow[]>;
+  byServer: Map<string, InventoryFlowRow[]>;
+  safe: ReturnType<typeof safeByServer>;
+}
+
+export function detailIndex(scope: Scope, q: InventoryQuery): DetailIndex {
+  const byPair = new Map<string, InventoryFlowRow[]>();
+  const byServer = new Map<string, InventoryFlowRow[]>();
+  const add = (
+    into: Map<string, InventoryFlowRow[]>,
+    key: string,
+    row: InventoryFlowRow,
+  ) => {
+    const list = into.get(key);
+    if (list) list.push(row);
+    else into.set(key, [row]);
+  };
+  for (const row of scope.rows) {
+    add(byPair, pairId(row), row);
+    add(byServer, serverKey(row), row);
+  }
+  return { byPair, byServer, safe: safeByServer(scope.rows, q.policy) };
 }
 
 /** `GET /realms/:realmId/inventory/machines`: every active node, by name. */

@@ -1,5 +1,4 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 
 import type { Database } from '../database/database.module';
 import { auditState, keycloakEvents } from '../database/schema';
@@ -153,7 +152,7 @@ describe('what is kept of a record', () => {
  * Enough of drizzle for the service: the newest instant held per kind, the
  * inserts, and `audit_state`'s one row.
  */
-function fakeDb() {
+function fakeDb(newest: Date | null = null) {
   let state: Record<string, unknown> | undefined;
   const rows: NewKeycloakEvent[] = [];
   const db = {
@@ -165,7 +164,7 @@ function fakeDb() {
               ? state
                 ? [{ value: state }]
                 : []
-              : [{ newest: null }],
+              : [{ newest }],
           ),
       }),
     }),
@@ -193,7 +192,6 @@ function fakeDb() {
 }
 
 describe('KeycloakEventsService', () => {
-  const config = new ConfigService({ audit: { syncIntervalMs: 300_000 } });
   const audit = (over: Partial<KeycloakAudit>) =>
     ({
       configured: true,
@@ -212,7 +210,7 @@ describe('KeycloakEventsService', () => {
         );
       },
     });
-    const service = new KeycloakEventsService(unset, fakeDb().db, config);
+    const service = new KeycloakEventsService(unset, fakeDb().db);
     await expect(service.fresh()).rejects.toThrow(/guardian-audit/);
   });
 
@@ -231,7 +229,7 @@ describe('KeycloakEventsService', () => {
             ]),
     });
     const { db, rows } = fakeDb();
-    const service = new KeycloakEventsService(keycloak, db, config);
+    const service = new KeycloakEventsService(keycloak, db);
 
     await expect(service.fresh()).rejects.toThrow(
       /denied this call to the guardian-audit/,
@@ -252,6 +250,55 @@ describe('KeycloakEventsService', () => {
     });
   });
 
+  it('reads again from a few minutes before the newest record held, so one committed late is kept', async () => {
+    // Held: everything up to `at`. Keycloak stamped `late` a second before it,
+    // and committed it only after that read.
+    const events = [event(1, at - 1000), event(2, at), event(3, at + 1000)];
+    const asked: EventWindow[] = [];
+    const keycloak = audit({
+      userEvents: (window: EventWindow) => {
+        asked.push(window);
+        return Promise.resolve(
+          events
+            .filter((e) => e.time >= (window.from ?? -Infinity))
+            .slice(window.first, window.first + window.max),
+        );
+      },
+    });
+    const { db, rows } = fakeDb(new Date(at));
+
+    await new KeycloakEventsService(keycloak, db).sync();
+
+    expect(asked[0].from).toBe(at - 5 * 60_000);
+    expect(rows.map((r) => r.kcId)).toContain('ev-1');
+  });
+
+  it('never throws, the database failing around the read included', async () => {
+    const lost = () => Promise.reject(new Error('Connection terminated'));
+    // Its own state unreadable: nothing is read from Keycloak either.
+    const down = {
+      select: () => ({ from: () => ({ where: lost }) }),
+      insert: () => ({ values: () => ({ onConflictDoUpdate: lost }) }),
+    } as unknown as Database;
+    const service = new KeycloakEventsService(audit({}), down);
+    await expect(service.sync()).resolves.toMatchObject({
+      error: 'Connection terminated',
+    });
+
+    // Read through, and the state it reached unwritable.
+    const { db } = fakeDb();
+    const unwritable = {
+      ...db,
+      insert: (table: unknown) =>
+        table === auditState
+          ? { values: () => ({ onConflictDoUpdate: lost }) }
+          : db.insert(table as never),
+    } as unknown as Database;
+    await expect(
+      new KeycloakEventsService(audit({}), unwritable).sync(),
+    ).resolves.toMatchObject({ error: 'Connection terminated' });
+  });
+
   it('runs one read at a time, and a caller during one shares it', async () => {
     let calls = 0;
     const keycloak = audit({
@@ -260,7 +307,7 @@ describe('KeycloakEventsService', () => {
         return new Promise((resolve) => setTimeout(() => resolve([]), 20));
       },
     });
-    const service = new KeycloakEventsService(keycloak, fakeDb().db, config);
+    const service = new KeycloakEventsService(keycloak, fakeDb().db);
     await Promise.all([service.sync(), service.sync(), service.sync()]);
     expect(calls).toBe(1);
   });

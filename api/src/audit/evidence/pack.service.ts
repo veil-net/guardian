@@ -11,29 +11,24 @@ import { PassThrough, Readable, Transform } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { ZipFile } from 'yazl';
 
+import type { Actor } from '../../common/actor';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
-  evidenceDownloads,
   evidencePacks,
   type EvidencePackRow,
   type PackSignature,
 } from '../../database/schema';
 import { CATALOGUE, type EvidenceId, type Framework } from '../catalogue';
+import { recordDownload } from './download';
 import {
   EvidenceService,
   EvidenceUnavailable,
   type AsOf,
   type EvidenceOutput,
   type EvidenceQuery,
+  type PackReads,
 } from './evidence.service';
 import { SigningService } from './signing.service';
-
-/** Who asked, as the request carried them. */
-export interface EvidenceActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
 
 /** One file in a manifest. */
 export interface ManifestFile {
@@ -142,7 +137,7 @@ export class PackService implements OnApplicationBootstrap {
   async build(
     q: EvidenceQuery,
     frameworks: Framework['id'][],
-    actor: EvidenceActor,
+    actor: Actor,
   ): Promise<{ id: string; stream: Readable }> {
     const [pack] = await this.db
       .insert(evidencePacks)
@@ -232,11 +227,13 @@ export class PackService implements OnApplicationBootstrap {
           Buffer.from(JSON.stringify(catalogue, null, 2), 'utf8'),
         );
 
+        // One account listing for every item that reads it.
+        const reads: PackReads = {};
         for (const id of PackService.itemsFor(frameworks)) {
           if (gone.signal.aborted) throw gone.signal.reason;
           let output: EvidenceOutput;
           try {
-            output = await this.evidence.produce(id, q);
+            output = await this.evidence.produce(id, q, reads);
           } catch (error) {
             // An item this guardian cannot make, or whose source would not
             // answer, is said so in the manifest; anything else stops the pack.
@@ -367,7 +364,6 @@ export class PackService implements OnApplicationBootstrap {
     return toView(row);
   }
 
-  /** Records a single item downloaded. */
   /**
    * One item to download, recorded before a byte of it goes. An item this
    * guardian cannot make, or that has nothing to give (no realm to read), is a
@@ -377,7 +373,7 @@ export class PackService implements OnApplicationBootstrap {
   async download(
     item: string,
     q: EvidenceQuery,
-    actor: EvidenceActor,
+    actor: Actor,
   ): Promise<EvidenceOutput> {
     let output: EvidenceOutput;
     try {
@@ -392,13 +388,10 @@ export class PackService implements OnApplicationBootstrap {
         `Nothing to download for ${item}: no realm is active.`,
       );
     try {
-      await this.db.insert(evidenceDownloads).values({
-        actorSubject: actor.subject,
-        actorUsername: actor.username,
-        sourceAddr: actor.sourceAddr,
+      await recordDownload(this.db, actor, {
         item,
-        periodFrom: q.from ?? null,
-        periodTo: q.to ?? null,
+        from: q.from ?? null,
+        to: q.to ?? null,
         realmId: q.realmIds.length === 1 ? q.realmIds[0] : null,
       });
     } catch (error) {

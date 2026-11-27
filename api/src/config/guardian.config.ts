@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { registerAs } from '@nestjs/config';
 
 import { toSealKey, type SealKey } from '../crypto/seal';
+import { MARKING, PROFILES, type Profile } from './profiles';
 
 /**
  * Everything this deployment needs that is not the database or the identity
@@ -135,34 +136,58 @@ export interface GuardianConfig {
    * enrolled after it.
    */
   metricIntervalSeconds: number;
+
+  /**
+   * The jurisdiction profile, `GUARDIAN_PROFILE`, as setup.sh rendered
+   * Keycloak from it: what a readiness report is marked and dated by.
+   * `us-dod` unless set, as the console reads it; anything not a profile is
+   * refused.
+   */
+  profile: Profile;
+
+  /**
+   * The handling marking every readiness report carries on every page:
+   * `GUARDIAN_REPORT_MARKING`, or the profile's own (`MARKING`): one line in
+   * the band at the top and foot of every printed page, so at most 64
+   * printable characters, and none of `<`, `"` or `\`, which no marking holds
+   * and which every place that writes it would otherwise have to escape.
+   */
+  reportMarking: string;
 }
 
 export const GUARDIAN_CONFIG = 'guardian';
 
 /**
- * Reads a secret from a file, or returns null.
+ * Reads the secret in the file the setting `name` points at, trimmed, or
+ * returns null: the one reader for every `*_FILE` setting the API takes.
  *
- * A configured-but-unreadable path throws: that is a mount that did not happen,
- * and treating it as "absent" would start a deployment that silently cannot do
- * the thing it was configured for.
+ * A configured-but-unreadable path throws, naming the setting: that is a mount
+ * that did not happen, and treating it as "absent" would start a deployment
+ * that silently cannot do the thing it was configured for.
  *
- * An *empty* file is null rather than an error: the API boots with nothing
- * adopted and says so. `setup.sh` refuses to run without a credential, so only
- * a stack started around it gets here.
+ * An unset setting or an *empty* file is null rather than an error, and the
+ * caller decides whether it runs without one: with no credential the API boots
+ * with nothing adopted and says so (`setup.sh` refuses to run without one, so
+ * only a stack started around it gets there); without a sealing key it does not
+ * boot.
  */
-function readOptionalFile(path: string | undefined): string | null {
+export function readOptionalFile(
+  env: NodeJS.ProcessEnv,
+  name: string,
+): string | null {
+  const path = env[name];
   if (!path) return null;
 
   let contents: string;
   try {
     contents = readFileSync(path, 'utf8');
-  } catch {
-    throw new Error(`${path} is configured but unreadable`);
+  } catch (cause) {
+    throw new Error(`${name} points at ${path}, which is unreadable`, {
+      cause,
+    });
   }
 
-  const trimmed = contents.trim();
-
-  return trimmed === '' ? null : trimmed;
+  return contents.trim() || null;
 }
 
 export function loadGuardianConfig(
@@ -171,7 +196,7 @@ export function loadGuardianConfig(
   // Required: setup.sh always generates it and compose always mounts it, and
   // nothing this API keeps can be written without it. Refused at boot rather
   // than as a 503 at the first thing that needed it.
-  const sealKeyRaw = readOptionalFile(env.SEAL_KEY_FILE);
+  const sealKeyRaw = readOptionalFile(env, 'SEAL_KEY_FILE');
   if (!sealKeyRaw) {
     throw new Error(
       'SEAL_KEY_FILE names no sealing key. setup.sh generates one at ' +
@@ -230,7 +255,7 @@ export function loadGuardianConfig(
   // Checked here rather than by every node: each would be handed it in its
   // manifest, and one that is not a CA fails every export there, long after the
   // manifest was issued.
-  const otlpCaCert = readOptionalFile(env.GUARDIAN_OTLP_CA_FILE);
+  const otlpCaCert = readOptionalFile(env, 'GUARDIAN_OTLP_CA_FILE');
   if (otlpCaCert) {
     let isCa = false;
     try {
@@ -286,8 +311,23 @@ export function loadGuardianConfig(
     );
   }
 
+  const profile = (env.GUARDIAN_PROFILE?.trim() || 'us-dod') as Profile;
+  if (!PROFILES.includes(profile)) {
+    throw new Error(
+      `GUARDIAN_PROFILE is ${profile}, and wants one of ${PROFILES.join(', ')}`,
+    );
+  }
+  const reportMarking = env.GUARDIAN_REPORT_MARKING?.trim() || MARKING[profile];
+  if (!/^[^\p{C}<"\\]{1,64}$/u.test(reportMarking)) {
+    throw new Error(
+      `GUARDIAN_REPORT_MARKING is ${JSON.stringify(reportMarking)}, and wants ` +
+        'at most 64 printable characters, none of them <, " or \\: it is ' +
+        'one line on every page of a readiness report.',
+    );
+  }
+
   return {
-    credential: readOptionalFile(env.GUARDIAN_CREDENTIAL_FILE),
+    credential: readOptionalFile(env, 'GUARDIAN_CREDENTIAL_FILE'),
     // The version every value is sealed under. Rotation is not implemented
     // (docs/compliance.md, gap 17), so anything but the version the database
     // was sealed under leaves every sealed value unopenable; a typo is refused.
@@ -322,6 +362,8 @@ export function loadGuardianConfig(
       max: 3600,
       unit: 'seconds',
     }),
+    profile,
+    reportMarking,
   };
 }
 

@@ -10,11 +10,15 @@ import { ConfigService } from '@nestjs/config';
 // types from emitted metadata; a type-only import erases to Object and DI
 // then fails to resolve the dependency at runtime.
 import { ModuleRef } from '@nestjs/core';
+import { and, eq, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Pool } from 'pg';
+
+import type { Transaction } from '../common/csv';
 import * as schema from './schema';
 
 export const PG_POOL = Symbol('PG_POOL');
@@ -22,6 +26,56 @@ export const DRIZZLE = Symbol('DRIZZLE');
 
 /** The database handle every service is given. */
 export type Database = NodePgDatabase<typeof schema>;
+
+/** SQLSTATE codes guardian answers by name. */
+export const UNIQUE_VIOLATION = '23505';
+export const INVALID_TEXT_REPRESENTATION = '22P02';
+
+/**
+ * A database error's SQLSTATE: the driver's own, or, where Drizzle wrapped it,
+ * its cause's. Undefined for a connection ended under a query, which carries
+ * none.
+ */
+export function pgErrorCode(error: unknown): string | undefined {
+  const e = error as { code?: string; cause?: { code?: string } };
+
+  return e?.code ?? e?.cause?.code;
+}
+
+/**
+ * Whether `table`'s row `id` is open, held so until the caller's transaction
+ * ends (`FOR SHARE`): a close that landed since the caller read it is seen
+ * here, and one that lands while the write is made waits for it, since
+ * closing takes the row for update. An audit's and an access review's.
+ */
+export async function heldOpen(
+  tx: Pick<Transaction, 'select'>,
+  table: PgTable & { id: PgColumn; status: PgColumn },
+  id: string,
+): Promise<boolean> {
+  const [open] = await tx
+    .select({ id: table.id })
+    .from(table)
+    .where(and(eq(table.id, id), eq(table.status, 'open')))
+    .for('share');
+
+  return !!open;
+}
+
+/**
+ * Holds `key` until the caller's transaction ends (`pg_advisory_xact_lock`
+ * on its hash), for what no one row stands for: a second transaction asking
+ * for the same key waits for the first, then sees what it wrote. The one
+ * advisory lock the API takes -- an account's (`account:<subject>`), between
+ * its deletion and a node handed to it, and the audit tests' record, between
+ * two runs at once.
+ */
+export async function lockUntilCommit(
+  tx: Pick<Transaction, 'execute'>,
+  key: string,
+): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
+}
 
 /**
  * Where the committed migration SQL lives, relative to the compiled output.

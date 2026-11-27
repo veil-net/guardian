@@ -143,7 +143,7 @@ test("an admin issues a control credential, and the operator blocks db from conf
 
   // Done: the operator removes the anchor, as the dialog says.
   conflux(["uninstall", "--yes"], 120_000)
-  expect(operator.run(["test", "-e", "/var/lib/conflux/manifest.b64"]).code, "nothing of it is left").not.toBe(0)
+  expect(operator.run(["test", "-e", "/var/lib/.conflux"]).code, "nothing of it is left").not.toBe(0)
 })
 
 test("the issue is on record, and a manager is held to the networks", async ({ as }) => {

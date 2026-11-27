@@ -6,7 +6,6 @@ import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Spinner } from "@/components/ui/spinner"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor } from "@/components/console/discover/scope"
@@ -22,13 +21,14 @@ import {
   type RecordKind,
 } from "@/components/console/manage/activity"
 import { personName } from "@/components/console/manage/vocabulary"
-import { dataPanel, dataPanelBody, filterRail, Loading, Page, PageHeader, StatusDot } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, filterRail, Loading, LoadOlder, Page, PageHeader, StatusDot } from "@/components/console/primitives"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { accountEventsCsvHref, useAccountEvents } from "@/hooks/use-accounts"
 import { pkiEventsCsvHref, usePkiEvents } from "@/hooks/use-certificates"
 import { useConsole, useRefreshManageRecords } from "@/hooks/use-console"
 import { allControlEventsCsvHref, controlEventsCsvHref, useAllControlEvents } from "@/hooks/use-control"
 import { plural } from "@/lib/guardian/format"
+import { mergedRecord } from "@/lib/query"
 import type { Tone } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
 import { ReadError, retryAll } from "@/components/console/states"
@@ -139,17 +139,10 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   const [query, setQuery] = React.useState("")
   const [filtersOpen, setFiltersOpen] = React.useState(false)
 
-  // Every log read, as one: each log's lines down to the oldest entry read of
-  // any log with more to read, since below it another log's entries would sit
-  // among ones not read yet; Load older brings the next page of each. The
-  // control log's edge is its own oldest entry read, in whichever realm.
-  const reads = [
-    { kind: "accounts" as const, read: accounts },
-    { kind: "certificates" as const, read: pki },
-    { kind: "control" as const, read: control },
-  ]
-  const edge = (rows: { at: string }[] | undefined, more: boolean) => (more && rows?.length ? rows[rows.length - 1].at : "")
-  const cutoff = reads.map(({ read }) => edge(read.data, read.hasNextPage)).sort().at(-1) ?? ""
+  // Every log read, as one. The control log is merged as read, every realm's,
+  // and narrowed to the scope after: its edge is its own oldest entry read, in
+  // whichever realm.
+  const record = mergedRecord([accounts, pki, control])
   const entries: (ActivityEntry & { kind: RecordFilter; actorKey: string })[] = [
     ...(accounts.data ?? []).map((e) => ({ ...accountEntry(e, ctx), kind: "accounts" as const })),
     ...(pki.data ?? []).map((e) => ({ ...pkiEntry(e, ctx), kind: "certificates" as const })),
@@ -157,7 +150,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
       .filter((e) => !params.realm || e.realmId === params.realm)
       .map((e) => ({ ...controlEntry(e, ctx), kind: "control" as const })),
   ]
-    .filter((e) => e.at >= cutoff)
+    .filter((e) => e.at >= record.cutoff)
     .map((e) => ({ ...e, actorKey: e.actor ?? GUARDIAN }))
     .sort(newestFirst)
 
@@ -257,13 +250,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
     set({ record: [], outcome: [], actor: [] })
   }
 
-  const more = reads.some(({ read }) => read.hasNextPage)
-  const reading = reads.some(({ read }) => read.isFetchingNextPage)
-  const readOlder = () => {
-    for (const { read } of reads) if (read.hasNextPage) void read.fetchNextPage()
-  }
-  const pending = reads.some(({ read }) => read.isPending)
-  const error = reads.find(({ read }) => read.error)?.read.error ?? null
+  const { more, reading, readOlder, pending, error } = record
 
   return (
     <div className="grid min-h-0 flex-1 items-start gap-4 lg:grid-cols-[14.5rem_minmax(0,1fr)]">
@@ -322,29 +309,14 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
         <div className={cn("flex-1", dataPanelBody)}>
           <ActivityTable entries={pageRows} ctx={ctx} label="Activity" wide animateKey={`${filterKey}|${pager.page}|${pager.size}`} />
           {pending && <Loading label="Loading activity…" shape="rows" lines={5} />}
-          {!pending && error && <ReadError title="Activity could not be loaded" error={error} retry={retryAll(reads.map(({ read }) => read))} />}
+          {!pending && error && <ReadError title="Activity could not be loaded" error={error} retry={retryAll([accounts, pki, control])} />}
           {!pending && !error && rows.length === 0 && (
             <NoMatch onClear={narrowed ? clear : undefined}>{narrowed ? "No entry matches." : "No activity recorded."}</NoMatch>
           )}
         </div>
 
         <DataPager pager={pager} />
-        {more && (
-          <div className="flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground">
-            Older entries are available.
-            <Button
-              variant="outline"
-              size="sm"
-              className="ml-auto data-disabled:opacity-50"
-              disabled={reading}
-              focusableWhenDisabled
-              onClick={readOlder}
-            >
-              {reading && <Spinner data-icon="inline-start" aria-hidden />}
-              {reading ? "Loading…" : "Load older"}
-            </Button>
-          </div>
-        )}
+        {more && <LoadOlder framed reading={reading} onLoad={readOlder} />}
       </Card>
     </div>
   )

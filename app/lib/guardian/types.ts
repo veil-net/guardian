@@ -13,19 +13,30 @@
  * realm, matching the API's `/realms/...` paths.
  */
 
-/** Keycloak realm roles, lowest first. Each includes everything below it. */
-export type Role = "user" | "auditor" | "manager" | "admin"
-
 /**
- * The four operator roles, highest first, and what each one is for: what the
- * account dialogs offer and what a signed-in account with none is told to ask for.
+ * The four operator roles, highest first: each includes everything below it.
+ * The one ladder the console ranks by -- what the account dialogs offer, what
+ * a signed-in account with none is told to ask for, what a role may do here
+ * and what the fixtures let it reach -- as the API's roles guard ranks them.
  */
 export const ROLE_LADDER = [
-  { id: "guardian-admin", what: "Manages realms, accounts and certificate authorities." },
-  { id: "guardian-manager", what: "Commissions and revokes nodes, and issues certificates." },
-  { id: "guardian-auditor", what: "Read-only access to all records." },
-  { id: "guardian-user", what: "Deploys nodes with the credentials issued to them." },
+  { role: "admin", id: "guardian-admin", what: "Manages realms, accounts and certificate authorities." },
+  { role: "manager", id: "guardian-manager", what: "Commissions and revokes nodes, and issues certificates." },
+  { role: "auditor", id: "guardian-auditor", what: "Read-only access to all records." },
+  { role: "user", id: "guardian-user", what: "Deploys nodes with the credentials issued to them." },
 ] as const
+
+/** A role of the ladder, as the console names it. */
+export type Role = (typeof ROLE_LADDER)[number]["role"]
+
+/** The same role as Keycloak names it. */
+export type RoleId = (typeof ROLE_LADDER)[number]["id"]
+
+/** A role's height on the ladder: user 0 to admin 3, and -1 for none or one off it. */
+export function roleRank(role: string | null | undefined): number {
+  const i = ROLE_LADDER.findIndex((r) => r.role === role)
+  return i < 0 ? -1 : ROLE_LADDER.length - 1 - i
+}
 
 /**
  * The role an auditor from outside holds, apart from the ladder: it reaches
@@ -45,6 +56,12 @@ export type Power = "telemetry" | "block" | "taint" | "subnets"
 
 /** Which powers a delegation grants. */
 export type Powers = Record<Power, boolean>
+
+/** Why the API refused the mounted realm credential at its last start, or could not check it yet, in the API's words, and when. */
+export interface CredentialRefusal {
+  message: string
+  at: string
+}
 
 export interface Deployment {
   name: string
@@ -71,7 +88,16 @@ export interface Deployment {
   /** Cut from the genesis tree: the delegation lapsed or the link above was severed. */
   cut: boolean
   metricsStore: MetricsStore
+  /** How long a node credential is signed for, as `GET /guardian` says. */
   nodeCredentialDays: number
+  /** How long a sub-realm delegation is signed for, as `GET /guardian` says. */
+  delegationDays: number
+  /** How long before its end a delegation is renewed, as `GET /guardian` says. */
+  renewalLeadDays: number
+  /** The mounted credential the API refused at its last start, and why, as `GET /guardian` says; null when none. */
+  credentialRefused: CredentialRefusal | null
+  /** The mounted credential the signer has not answered for since the API started, as `GET /guardian` says; null when none. */
+  credentialUnchecked: CredentialRefusal | null
   /** The signed pathLen of this guardian's own delegation. */
   pathLen: number
   /** The overlay realm this guardian's was delegated from. */

@@ -1,6 +1,13 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
 import { call } from "./support/bff"
+import { SECRETS } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
 import { load, node, person } from "./support/state"
+
+/** The marking each profile gives a readiness report when GUARDIAN_REPORT_MARKING names none, as the API holds them. */
+const MARKING: Record<string, string> = { "us-dod": "CUI", "au-ism": "OFFICIAL: Sensitive", "uk-mod": "OFFICIAL-SENSITIVE" }
 
 /**
  * The fleet in one read: whose each machine is, where every machine in a
@@ -135,4 +142,37 @@ test("Discover reads every realm one at a time, sums them, and offers the one CB
   await expect(aud.getByRole("heading", { level: 1, name: "Migration plan" })).toBeVisible()
   await expect(aud.getByRole("status").filter({ hasText: "Loading plan" })).toHaveCount(0)
   await evidence(aud, "66-discover-plan")
+})
+
+test("the readiness report carries the profile's marking, and each read is a record of its own", async ({ as }) => {
+  const aud = await as("aud")
+  const office = load().realms.office
+  const env = readFileSync(join(SECRETS, ".env"), "utf8")
+  const profile = /^GUARDIAN_PROFILE=(.*)$/m.exec(env)?.[1] ?? ""
+  const override = /^GUARDIAN_REPORT_MARKING=(.*)$/m.exec(env)?.[1]?.trim()
+  const marking = override || MARKING[profile]
+  expect(marking, `a marking for ${profile}`).toBeTruthy()
+
+  const first = await call(aud, "GET", `/realms/${office}/inventory/report?window=24h`)
+  expect(first.status).toBe(200)
+  expect(first.body).toMatchObject({ format: "guardian-readiness-report/1", marking, profile: { id: profile }, window: "24h" })
+  // office's nodes reported in 65: it has pairs, and findings or none, numbered.
+  expect(first.body.summary.pairs).toBeGreaterThan(0)
+  for (const f of first.body.findings as { id: string }[]) expect(f.id).toMatch(/^PQ-\d\d$/)
+  // Each read a fresh record, its id the row's: every realm's too.
+  const all = await call(aud, "GET", "/inventory/report?window=24h")
+  expect(all.status).toBe(200)
+  expect(all.body.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  expect(all.body.id).not.toBe(first.body.id)
+  expect(Date.parse(all.body.generatedAt)).toBeGreaterThanOrEqual(Date.parse(first.body.generatedAt))
+
+  // The document the card opens: the marking at its top and foot, and its own id again.
+  await aud.goto(`/discover/reports?realm=${office}&window=24h`)
+  await aud.getByRole("region", { name: "Readiness report", exact: true }).getByRole("link", { name: "Open report" }).click()
+  const doc = aud.getByRole("article", { name: "Readiness report" })
+  await expect(doc.getByRole("note", { name: "Marking" })).toHaveText([marking, marking])
+  const id = doc.locator("dd[data-report-id]")
+  await expect(id).toHaveText(/^[0-9a-f]{8}-/)
+  expect([first.body.id, all.body.id]).not.toContain(await id.innerText())
+  await evidence(aud, "66-discover-readiness-report")
 })

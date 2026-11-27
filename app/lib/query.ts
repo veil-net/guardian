@@ -1,4 +1,6 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query"
+import { infiniteQueryOptions, type QueryClient, type QueryKey } from "@tanstack/react-query"
+
+import type { ApiPage } from "@/lib/guardian/api-types"
 
 /**
  * A non-2xx answer, carrying the status so a hook can branch on it — a 503 from
@@ -75,10 +77,83 @@ function pageItems<T>(data: { pages: { items: T[] }[] }): T[] {
   return data.pages.flatMap((p) => p.items)
 }
 
+/** A log's read as a merge needs it: its entries so far, newest first, and its next page. */
+interface LogRead {
+  data?: { at: string }[]
+  hasNextPage: boolean
+  isFetchingNextPage: boolean
+  isPending: boolean
+  error: Error | null
+  fetchNextPage: () => Promise<unknown>
+}
+
+/**
+ * Logs shown as one record, newest first. Each is read a page at a time, so
+ * below the oldest entry read of a log with more to read another log's entries
+ * would sit among ones not read yet: the record shows only entries `at` or
+ * after `cutoff`, and `readOlder` asks for the next page of the log it stops
+ * at alone (another with more already has entries read below it).
+ */
+function mergedRecord(reads: LogRead[]) {
+  const edge = (r: LogRead) => (r.hasNextPage && r.data?.length ? r.data[r.data.length - 1].at : "")
+  const cutoff = reads.map(edge).sort().at(-1) ?? ""
+  return {
+    cutoff,
+    more: reads.some((r) => r.hasNextPage),
+    reading: reads.some((r) => r.isFetchingNextPage),
+    readOlder: () => {
+      for (const r of reads) if (r.hasNextPage && edge(r) === cutoff) void r.fetchNextPage()
+    },
+    pending: reads.some((r) => r.isPending),
+    error: reads.find((r) => r.error)?.error ?? null,
+  }
+}
+
 /** A period a record is read over: ISO instants, `from` inclusive, `to` exclusive. */
 interface RecordRange {
   from?: string
   to?: string
 }
 
-export { ApiError, byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange }
+/**
+ * A log's read, a page at a time: `GET <path>?<params>&limit=200&cursor=…`,
+ * newest first, each page's entries put in the console's shape by `map` when
+ * one is given. `select: pageItems` makes the pages one list; the next page is
+ * the query's `fetchNextPage`. The one request this module makes, the same for
+ * every log; its path and filters are the hook's, written where it is used.
+ */
+function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRange>(
+  queryKey: QueryKey,
+  path: string,
+  params?: F,
+  map?: (item: T) => R
+) {
+  return infiniteQueryOptions({
+    queryKey,
+    queryFn: async ({ pageParam }): Promise<ApiPage<R>> => {
+      const q = new URLSearchParams({ ...(params as Record<string, string>), limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
+      // eslint-disable-next-line no-restricted-globals -- every log's page, asked the same; its path and filters are the hook's
+      const page = await read<ApiPage<T>>(await fetch(`${path}?${q}`))
+      return { items: map ? page.items.map(map) : (page.items as unknown as R[]), next: page.next }
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.next,
+    select: pageItems,
+    retry: retryUnlessAnswered,
+  })
+}
+
+/**
+ * A document read once and never again: the API records every read of it (a
+ * node's manifest, a readiness report), so the cache keeps nothing, refetches
+ * on nothing, and a failed read is said rather than asked again.
+ */
+const readOnce = {
+  staleTime: Infinity,
+  gcTime: 0,
+  retry: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const
+
+export { ApiError, byId, jsonBody, mergedRecord, putEntry, read, readOnce, recordQuery, retryUnlessAnswered, type ById, type RecordRange }

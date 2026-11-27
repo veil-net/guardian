@@ -140,6 +140,31 @@ test("a failed certificate command says why, in conflux's words", async ({ page 
   await expect(lines(page).first()).toContainText("Morgan Hale")
 })
 
+test("Load older reads the next page of the record the merge stops at, and no other", async ({ page }) => {
+  // The account and certificate records each with a second page, empty.
+  for (const log of ["accounts/events", "pki/events"]) {
+    await page.route(`**/api/guardian/${log}?*`, async (route) => {
+      if (new URL(route.request().url()).searchParams.has("cursor")) return route.fulfill({ json: { items: [], next: null } })
+      const response = await route.fetch()
+      const body = (await response.json()) as { items: object[] }
+      await route.fulfill({ response, json: { ...body, next: "older" } })
+    })
+  }
+  await page.goto("/manage/activity")
+  const older = page.getByRole("button", { name: "Load older" })
+  await expect(older).toBeVisible()
+  const pages: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).searchParams.has("cursor")) pages.push(new URL(r.url()).pathname)
+  })
+  await older.click()
+  await expect.poll(() => pages.length).toBeGreaterThan(0)
+  await expect(page.getByRole("button", { name: "Loading…" })).toHaveCount(0)
+  expect(pages).toHaveLength(1)
+  // The other record's next page is the next Load older's.
+  await expect(older).toBeVisible()
+})
+
 test("reads older entries a page at a time, merging both records in order", async ({ page }) => {
   // The account record as a log with a second page: the merged record stops at
   // its first page's oldest entry until that page is read.

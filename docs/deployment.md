@@ -106,6 +106,7 @@ is set, and routes by path:
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
 | `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the node has no overlay to come over |
+| `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | api, with no session | anyone relying on a certificate this guardian issued: each authority's revocation lists and CA certificates, public by design ([certificates.md](certificates.md)) |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
 
@@ -189,9 +190,13 @@ commissions, issues, renews, revokes and collects telemetry.
   guardian is subscribed is `tier0`, already expired as it is issued: the stack
   deploys and runs its own tree, and renewal is refused (`403`) until a
   subscription is in place, then picked up by the next attempt.
-- **Offline** — it carries none. Guardian never calls out, and the status route
-  reports renewal as `offline`, which is a state rather than an error. A fresh
-  credential is handed over before the old one lapses.
+- **Offline** — it carries none. Guardian never calls traveller, and the status
+  route reports renewal as `offline`, which is a state rather than an error. A
+  fresh credential is handed over before the old one lapses. The conflux updater
+  is the one call out left: unless `GUARDIAN_CONFLUX_UPDATES=off`, or the
+  conflux was handed over with `--conflux`, the API asks GitHub for a newer
+  release every hour, each failed ask changing nothing. Setup warns when it
+  sets up a credential with no renewal pair and updates on.
 - **Expired** — the delegation passed `notAfter`, or the link above was severed.
   The status route reports the tree as **cut**: guardian keeps commissioning,
   issuing, renewing and revoking everything beneath it, and every anchor in a
@@ -204,7 +209,12 @@ deployment — replaces `secrets/guardian_credential`; `./setup.sh` checks it as
 checked the first, and it is adopted at the API's next start:
 `docker compose restart api`. Nothing is re-commissioned: sub-realms,
 nodes and the telemetry secret stay as they are. One for another realm is refused,
-and the realm already held goes on running.
+and the realm already held goes on running; a credential refused at start, for that
+or any other reason, is named with why on Settings, and on the first-run page while
+none is adopted (`GET /guardian` `credentialRefused`), as well as in the API's log.
+A signer that does not answer refuses nothing: the API reads the credential again,
+at its daemon's backoff, until the signer does, and Settings and the first-run page
+say it is being checked (`credentialUnchecked`) rather than missing.
 
 **Genesis-node UDP listeners are not this host's.** They are on the operator's
 own machines, and this stack opens no port for them. The admin nodes dial them
@@ -241,10 +251,7 @@ Leave No TLS Verify off. The hop is inside the host, but it is the one that
 would then take any certificate at all.
 
 The route lives in the dashboard, not in this repository, so no edit here fixes
-it if it stops pointing at `https://caddy:8444`. A tunnel set up before that door
-existed points at `https://caddy:8443`, which still works, but every record then
-keeps cloudflared's address rather than the client's: move the route to 8444.
-What changes behind it:
+it if it stops pointing at `https://caddy:8444`. What changes behind it:
 
 - **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
   Cloudflare's certificate, and sees each request unencrypted before the
@@ -259,9 +266,8 @@ What changes behind it:
   console present Cloudflare's certificate, so no node or workstation needs
   `ca-public/ca.crt` at all. conflux copies the block, endpoint and CA, into
   `conflux.json` at enrolment and never reads it again. A node enrolled before
-  `GUARDIAN_HOST_IP` changed, or before manifests carried the CA, keeps what it
-  had until that file is edited or the node is re-enrolled. setup.sh warns when
-  the endpoint changes.
+  `GUARDIAN_HOST_IP` changed keeps what it had until that file is edited or the
+  node is re-enrolled. setup.sh warns when the endpoint changes.
 - **Every request arrives from the tunnel**, and the client's address with it,
   in the `CF-Connecting-IP` header Cloudflare's edge writes. caddy believes that
   header on 8444 alone, the listener only containers on the stack's networks
@@ -364,14 +370,14 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
+./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # your registry
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
 and re-run setup.sh. It checks the image is present or pullable and stops if it
 is not — and pulls only a name with a registry host in it, since one without is
 Docker Hub's; it never builds one, so a deployment can be timed. On the host that
-built it, the local name (`--tag guardian/node-fips:24.22.2`, no `--push`) does
+built it, the local name (`--tag guardian/node-fips:24.22.3`, no `--push`) does
 too. Keycloak runs in strict FIPS regardless of this choice.
 
 **Behind a proxy that inspects TLS**, the image builds fetch over a connection
@@ -415,7 +421,9 @@ or a checkout with no git is refused unless `--channel latest` or
 production credential on `main`, one under the dev genesis on `dev`. Setup prints
 the pin the credential needs, and the API proves at boot that its `anchord` is
 pinned there — it asks the daemon to sign beneath this guardian's realm — and
-will not start on one pinned elsewhere, naming both realm ids.
+will not start on one pinned elsewhere, naming both realm ids. When the signer
+cannot answer at start, the proof waits for it, and a release then found pinned
+elsewhere stops the API, whose next start refuses it the same way.
 
 **Kept current.** Once an hour, and when an admin asks (`POST /conflux/check`),
 the API asks GitHub for the newest release of its channel. A new one is fetched
@@ -429,17 +437,22 @@ runs the image's release until the next build.
 `./setup.sh --conflux FILE` takes one linux/amd64 build, `--conflux DIR` a release
 directory — `SHA256SUMS` and every build it lists, so the console serves every
 platform. It is checked as a fetched one is, marked `local`, and never replaced by
-the updater.
+the updater. A later `./setup.sh` that names neither `--conflux` nor `--channel`
+builds from it again (the copy in `api/conflux-local/`), and refuses, naming
+both, when that copy is gone.
 
 ### What setup.sh does
 
 1. Checks, changing nothing: docker, compose, openssl and python3; the conflux
-   channel, from the branch, `--channel` or `--conflux`
-   ([above](#conflux-and-the-anchor-pair)), refusing any other branch — or, with
+   channel, from `--channel`, `--conflux`, the conflux an earlier run was given,
+   or the branch ([above](#conflux-and-the-anchor-pair)), refusing any other
+   branch — or, with
    `--skip-build`, the one the loaded API image was built with; every setting, from
    `secrets/.env` or, before the first run, `.env.example`, reporting every
-   problem at once; the realm credential — `formatVersion` and `kind` by
-   **equality**, then every required field; and, with
+   problem at once — the login banner among them, `true` or `false` and, on,
+   with a title and text ([below](#the-login-banner)); the realm credential —
+   `formatVersion` and `kind` by **equality**, then every required field, and
+   its `genesis`, `pub` and `key` as hex, as the API reads them; and, with
    `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a tunnel
    token. Prints the pin the credential needs conflux's `anchord` to carry.
    Warns loudly when the tier's
@@ -482,8 +495,7 @@ the updater.
    factory by, and which makes every login against the realm a 500 when it is
    absent — and dropping `forceExpiredPasswordChange(0)`, because a profile
    saying "0" means never and Keycloak reads it as "already expired". Writes
-   the profile's login banner into it, refusing one turned on with no text
-   ([below](#the-login-banner)).
+   the profile's login banner into it ([below](#the-login-banner)).
    With `--seed-test-users`, also seeds one local account per operator tier;
    standalone only, and see [identity.md](identity.md#seeded-test-operators)
    for what that costs
@@ -494,14 +506,17 @@ the updater.
    earlier `cloudflare` run left, since compose leaves a container whose profile
    is off running. Then, as the bootstrap admin, it brings
    Keycloak in line with what setup decided since its realm was imported: the
-   `guardian-app` client names the current address; the `guardian-accounts`
+   `guardian-app` client names the current address and holds the profile's
+   idle timeout; the `guardian-accounts`
    client holds the secret in `./secrets/` and exactly the `kc-admin-api`
    client scope, without which Keycloak's admin API refuses its tokens; its
    service account holds exactly
    `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
    sign in through guardian's login theme with the profile's banner; both
    realms, master and guardian, hold the profile's lockout, password, session
-   and event settings; the `guardian-audit` client exists with the secret in
+   and event settings; every administrator created in master sets up a
+   one-time code at first sign-in, under guardian's TOTP policy; the
+   `guardian-audit` client exists with the secret in
    `./secrets/`, its service account holding exactly `view-events` and its
    client exactly `kc-admin-api`; and the `guardian-external-auditor` role
    exists, holding no role and held by none. Each is changed only when it
@@ -512,7 +527,14 @@ the updater.
    `./secrets/first-admin.env` (0400) — never printed; a file an earlier run
    left there is kept beside it as `first-admin.env.<time>.bak`
 
-It is idempotent. Re-running after a profile change re-renders only the realm.
+It is idempotent. Re-running after a profile change re-renders the realm and,
+with the stack up, holds Keycloak's master and guardian realms, the
+`guardian-app` client's idle timeout and both realms' banner to the new profile
+(step 9). The app is recreated with the new `GUARDIAN_PROFILE`, and with the
+`GUARDIAN_LOGIN_BANNER` setup derives (step 2), which moves where the new
+profile turns the notice on or off; the API is recreated with it too, which
+dates the migration plan and marks the readiness report by the new profile
+(unless `GUARDIAN_REPORT_MARKING` names a marking). Nothing else changes.
 `--force` regenerates secrets and PKI and rebuilds `secrets/.env`, which
 invalidates existing sessions and strands a database created with the old
 passwords.
@@ -545,7 +567,8 @@ sign-in, appear only once the person ticks that they have read it and consent.
 Each profile turns it on and words it: `GUARDIAN_LOGIN_BANNER_ENABLED`,
 `GUARDIAN_LOGIN_BANNER_TITLE` and `GUARDIAN_LOGIN_BANNER_TEXT` in
 `profiles/*.env`, which the same three in `secrets/.env` override. Setup refuses
-one turned on with no title or text.
+one turned on with no title or text, or a switch neither `true` nor `false`,
+before it changes anything.
 
 The console's own sign-in page lists what Keycloak will ask for, and lists
 consenting to the notice first only when the notice is on. It learns that from
@@ -619,20 +642,24 @@ Smartcard sign-in is not available behind caddy yet; see
 ## Air-gapped install
 
 The stack is built to run with no outbound network, but **the build is not**.
-Building pulls base images, BC-FIPS jars from Maven Central, packages from the npm
-registry, the console's two typefaces from Google Fonts (`next/font/google`, at
-`next build`), and, for the FIPS base, OpenSSL and Node tarballs.
+Building pulls base images (Docker Hub, and quay.io for Keycloak's), Debian
+packages (Debian's mirrors for Keycloak's build stages and the FIPS base, and
+PGDG, `apt.postgresql.org`, for pgaudit in the Postgres image), BC-FIPS jars
+from Maven Central, packages from the npm registry, the console's two typefaces
+from Google Fonts (`next/font/google`, at `next build`), the channel's conflux
+release from GitHub unless `setup.sh --conflux` hands one over, and, for the
+FIPS base, OpenSSL's tarballs from GitHub and Node's from nodejs.org.
 
 Build on a connected host, then transfer:
 
 ```bash
 docker save \
   guardian/keycloak:26.8.2 \
-  guardian/postgres:18.6 \
+  guardian/postgres:18.7 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
   guardian/caddy:0.1.0 \
-  guardian/collector:0.165.0 \
+  guardian/collector:0.166.0 \
   guardian/prometheus:3.16.0 \
   | zstd -19 -o guardian-images.tar.zst
 ```
@@ -651,9 +678,8 @@ release, checked when the image was built; setup reads the channel off the loade
 image. Set `GUARDIAN_CONFLUX_UPDATES=off` on the target, so the API never asks
 GitHub for a newer one. A build host that cannot reach GitHub either builds
 with a conflux release directory carried in by hand (`./setup.sh --conflux DIR`),
-then saves the images as above. Nothing is fetched on the target host, which is
-why the credential's `release` block (a manifest URL and a digest per binary) is
-carried for an operator to read rather than acted on.
+then saves the images as above. Nothing is fetched on the target host; the
+credential's `release` block, the issuer's anchor release, is not read.
 
 On the target: `zstd -d -c guardian-images.tar.zst | docker load`, then
 `./setup.sh --skip-build`, which builds and pulls nothing, refuses with the
@@ -673,10 +699,10 @@ Generate an SBOM per image at build time and transfer it with the credential —
 ## Verifying a deployment
 
 ```bash
-# FIPS active in the Node layer
-docker compose exec api node -e "console.log(require('crypto').getFips())"   # 1
+# FIPS active in the Node layer: 1 on the FIPS base (NODE_BASE), 0 on stock Node
+docker compose exec api node -e "console.log(require('crypto').getFips())"
 
-# Validated provider loaded
+# Validated provider loaded -- the FIPS base only: stock Node has no /opt/openssl
 docker compose exec api /opt/openssl/bin/openssl list -providers
 
 # Keycloak in strict FIPS
@@ -733,38 +759,16 @@ recreates the roles and databases the first start already made, so psql's
 > A release may add a secret, and compose refuses to start a stack whose secret
 > file is missing. `./setup.sh` generates what is new, keeps everything already in
 > `./secrets/`, and applies to Keycloak what its realm, imported once, does not
-> take from a re-render: the app client's address, the account-management
+> take from a re-render: the app client's address and idle timeout, the account-management
 > client's secret, scope and service account's roles, the login theme and banner,
 > the lockout, password, session and event settings of both realms, master and
-> guardian, the `guardian-audit` client, and the `guardian-external-auditor`
+> guardian, the one-time code master asks of each administrator created in it,
+> the `guardian-audit` client, and the `guardian-external-auditor`
 > role. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
 > each of these that this run changed — the address, a secret it drew, the
 > banner, each profile setting with its new value — for a Keycloak administrator
 > to set by hand, and on a run that draws `guardian-audit`'s secret it names
 > that client and the role too, since it cannot see whether Keycloak has them.
->
-> **Keycloak 26.8.2** makes its admin API refuse any token without the
-> `kc-admin-api` scope. A realm imported before it has that scope but not on
-> `guardian-accounts`, so the console's People page answers that Keycloak
-> refused the client until setup gives it the scope, or, with `bootstrap-admin`
-> disabled, an admin adds it in Keycloak's admin console: realm guardian,
-> Clients, `guardian-accounts`, Client scopes, Add client scope, `kc-admin-api`,
-> as Default ([identity](identity.md#accounts-in-the-console)).
->
-> **The `guardian-audit` client** reads Keycloak's own sign-in and change
-> records into guardian ([identity](identity.md#keycloaks-own-records)). A realm
-> imported before it existed has no such client, and setup creates it, with its
-> secret in `./secrets/keycloak_audit_client_secret`. With `bootstrap-admin`
-> disabled, setup says what to create by hand; until it exists the sign-in
-> records answer 503 and accounts show no last sign-in.
->
-> **The `guardian-external-auditor` role** is the outside auditor's
-> ([audit](audit.md#the-auditor-workspace)). A realm imported before it existed
-> has no such role, and setup creates it; one where it was given associated
-> roles, or made one of another role's, setup puts back outside the ladder. With
-> `bootstrap-admin` disabled, an admin creates it in Keycloak's admin console,
-> realm guardian, Realm roles, with no associated roles; until it exists no
-> outside auditor can be admitted to an audit.
 
 > ### A schema change starts guardian's database over
 >
@@ -840,23 +844,10 @@ recreates the roles and databases the first start already made, so psql's
 > issued (relying parties then trust new roots), the audit area's records and its
 > signing keys, and the telemetry secret — so every node
 > in the fleet is commissioned again, and the inventory starts empty and fills as
-> their observers report. The `inventory_flows` table is such a change, and with it
-> comes the `inventory_token` secret, which compose will not start without and
-> `./setup.sh` draws.
-
-> ### A database's audit settings are set when it is created
->
-> `postgres/init/01-init-databases.sh` runs on a first boot only, so what pgaudit
-> records for each database — its `ALTER DATABASE … SET pgaudit.*` lines — reaches
-> a deployment set up before a change to them only when those lines are run by
-> hand. A Keycloak database set up before its bound values were kept out of the
-> audit log goes on writing client secrets and password hashes into it until this
-> is run:
->
-> ```bash
-> docker compose exec -T postgres psql -U postgres -c \
->   "ALTER DATABASE keycloak SET pgaudit.log_parameter = off"
-> ```
+> their observers report. The guardian row's `release` column, the credential's
+> anchor release block that nothing read, is no longer kept, and every sealed
+> value is now sealed for its own row and column, so one sealed before does not
+> open: a database built before either starts over.
 
 > ### Changing the Keycloak realm needs its database dropped
 >

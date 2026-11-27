@@ -3,7 +3,6 @@ import {
   type ExecutionContext,
   Injectable,
   Logger,
-  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -34,26 +33,18 @@ export function bearerMatches(
  * one secret the collector and the API share. As the machine route's is, that
  * is a different mechanism kept visibly apart, not an absence of one.
  *
- * 401 for anything but that bearer; 503 when this API was started without the
- * secret, which nothing presented could match.
+ * 401 for anything but that bearer.
  */
 @Injectable()
 export class OtlpTokenGuard implements CanActivate {
   private readonly logger = new Logger(OtlpTokenGuard.name);
-  private readonly token: string | null;
+  private readonly token: string;
 
   constructor(config: ConfigService) {
-    this.token = config.get<InventoryConfig>(INVENTORY_CONFIG)?.token ?? null;
+    this.token = config.getOrThrow<InventoryConfig>(INVENTORY_CONFIG).token;
   }
 
   canActivate(context: ExecutionContext): boolean {
-    if (!this.token) {
-      throw new ServiceUnavailableException(
-        'The inventory is not configured: secrets/inventory_token is not ' +
-          'mounted at GUARDIAN_INVENTORY_TOKEN_FILE. Re-run setup.sh.',
-      );
-    }
-
     const request = context.switchToHttp().getRequest<Request>();
     if (bearerMatches(request.headers.authorization, this.token)) return true;
 

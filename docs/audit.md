@@ -71,13 +71,16 @@ own audit.
 `GET /audit/evidence` lists the items the catalogue names; `GET
 /audit/evidence/:item?from&to&realms` downloads one, a CSV or a document, or a
 zip where an item has a file per realm (the CBOM). Each download is recorded
-(`evidence_downloads`): who, when, which item, for what period.
+(`evidence_downloads`): who, when, which item, for what period. So is each readiness
+report Discover reads (`readiness-report`, its window as the period, its realm or none
+for every realm), whose ID is that row's ([observability](observability.md)): the one
+writer of the table is `recordDownload`.
 
 Each item says how far it reaches:
 
 | `asOf` | Meaning | Items |
 |---|---|---|
-| `period` | every record in the period asked for | access changes, credential renewals, revocations, network control changes, key management record, sign-ins, identity provider changes |
+| `period` | every record in the period asked for | access changes, credential renewals, revocations, network control changes, key management record, sign-ins, identity provider changes, and the access review: the latest closed in the period |
 | `build` | as at the moment it is made | people and roles, privileged accounts, node inventory, blocks in force, certificate inventory, monitoring coverage, platform configuration, known gaps |
 | `inventory-window` | what the observers reported over the last 90 days | the CBOM |
 | `latest-probe` | each endpoint's latest probe | encryption-in-transit tests |
@@ -160,7 +163,8 @@ Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up
   `noIndependentReviewer` set: with one admin, the starter's own row; with two,
   the other admin's, which only the starter is left to decide. The gap is in
   the evidence, named, rather than the review never ending. A closed review's
-  rows do not change.
+  rows do not change: a decision holds the review open until it commits, so a
+  close that lands while one is written waits for it.
 - **A decision changes nothing.** Removing someone, or changing their role, is
   done in People and recorded there; the review records the decision.
 
@@ -231,5 +235,7 @@ period. Outside auditors join it by an admin admitting their account
 - **Kept.** Membership only grows -- a removal keeps the row, with who removed
   it and when -- and so do requests and comments: an answer that replaces
   another keeps the one before, and how it was decided, as a comment. A closed
-  audit is read, not written.
+  audit is read, not written: every write holds it open until the write
+  commits, so a close that came first refuses the write (409), one that lands
+  while it is under way waits for it, and an audit closes once.
 

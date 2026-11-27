@@ -28,6 +28,13 @@
 
   "passwordPolicy": "hashAlgorithm(pbkdf2-sha512) and hashIterations(210000) and length(${KC_PASSWORD_MIN_LENGTH}) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername(undefined) and notEmail(undefined) and passwordHistory(${KC_PASSWORD_HISTORY}) and forceExpiredPasswordChange(${KC_PASSWORD_MAX_AGE_DAYS})",
 
+  "_comment_otp": "IA-2(1). The break-glass account's second factor: TOTP with SHA-256. Everyone else's MFA is the agency IdP's, so CONFIGURE_TOTP is no default action here, and the break-glass account is created with it required -- see docs/identity.md#break-glass.",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA256",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+
   "ssoSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
   "ssoSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
   "accessTokenLifespan": 900,

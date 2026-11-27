@@ -33,7 +33,7 @@ jobs:
     steps:
       # dev with its history. No token is left in the checkout: the script hands the workflow's to
       # git through git's environment, for the push and the one fetch that explains a refusal.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/dev
           fetch-depth: 0

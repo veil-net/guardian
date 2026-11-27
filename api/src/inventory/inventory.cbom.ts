@@ -102,7 +102,11 @@ function algorithm(row: InventoryFlowRow): Component {
   const pq = row.keyExchange === 'pqc' || row.keyExchange === 'hybrid';
   const size = /ml-?kem-?(512|768|1024)/i.exec(group)?.[1];
   const level = size ? { '512': 1, '768': 3, '1024': 5 }[size] : undefined;
-  const primitive = pq ? 'kem' : group === 'rsa' ? 'pke' : 'key-agree';
+  const primitive = pq
+    ? 'kem'
+    : group === 'rsa' || group === 'rsa_psk'
+      ? 'pke'
+      : 'key-agree';
 
   return {
     type: 'cryptographic-asset',

@@ -7,15 +7,14 @@ import type {
   ApiAccountEvent,
   ApiAccounts,
   ApiCreatedAccount,
-  ApiPage,
   CreateAccountBody,
 } from "@/lib/guardian/api-types"
 import {
   byId,
   jsonBody,
-  pageItems,
   putEntry,
   read,
+  recordQuery,
   retryUnlessAnswered,
   type ById,
   type RecordRange,
@@ -58,18 +57,7 @@ function useAccounts(enabled: boolean) {
  * next page is the query's `fetchNextPage`. Auditor and up.
  */
 function useAccountEvents(enabled: boolean) {
-  return useInfiniteQuery({
-    queryKey: accountKeys.events,
-    queryFn: async ({ pageParam }) =>
-      read<ApiPage<ApiAccountEvent>>(
-        await fetch(`/api/guardian/accounts/events?limit=200${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`)
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
-    enabled,
-    retry: retryUnlessAnswered,
-  })
+  return useInfiniteQuery({ ...recordQuery<ApiAccountEvent>(accountKeys.events, "/api/guardian/accounts/events"), enabled })
 }
 
 /** `GET /accounts/events.csv`: the record over a period as a file, whole. Auditor and up. */

@@ -7,7 +7,8 @@
  * what the console hands out (`GET /conflux`) and the daemon this API supervises. The
  * image takes the newest of its channel at build time, or a conflux it is given
  * (`setup.sh --conflux`), and `ConfluxUpdater` keeps a channel's current while the
- * API runs. traveller does the same with the same module (its docs/release.md).
+ * API runs. traveller does the same for anchor's own release, which it runs and
+ * serves, in its `release/anchor.release.ts` (its docs/release.md).
  *
  * **One implementation for every place that stages one.** The image build runs this
  * file directly (`scripts/conflux.mjs`, under Node's type stripping), and the API
@@ -32,7 +33,6 @@ import {
   copyFileSync,
   createReadStream,
   createWriteStream,
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -115,24 +115,36 @@ export type ConfluxRelease = {
   anchorctlSha256: string;
 };
 
-/** The parts of GitHub's release document this reads. */
+/**
+ * The parts of GitHub's release document this reads, and nothing else of it: what
+ * `fetchReleaseDocument` hands back has been checked to be this shape.
+ */
 export type ReleaseDocument = {
+  /** A positive integer: `<tag>-<id>` names the directory a release is staged in. */
   id: number;
   tag_name: string;
+  /** The conflux commit, 40 hex: conflux publishes on the commit it built. */
   target_commitish: string;
   published_at: string;
   assets: {
     name: string;
     size: number;
-    digest?: string | null;
+    /** `sha256:<hex>`, which GitHub computes as the asset is uploaded. */
+    digest: string | null;
+    /** `uploaded` once the whole asset is there. */
     state: string;
   }[];
 };
 
 /**
  * A release that failed a check: what it holds is not what it says, or not what
- * this deployment may run. Kept refused until the channel moves, where any other
- * failure (GitHub or a download not answering) is tried again at the next check.
+ * this deployment may run. Kept refused until the channel moves.
+ *
+ * Only a positive answer refuses. Anything that could pass on another try is a plain
+ * `Error`, which the next check asks again from scratch: GitHub or a download not
+ * answering, a build that could not be run at all, and a release still being
+ * uploaded (conflux deletes a release and creates it again, then uploads its files
+ * one by one under the new id).
  *
  * `message` is shown to operators (`GET /conflux`), so it names what failed and
  * never a local path; `detail` is for the log.
@@ -166,6 +178,13 @@ const USER_AGENT = 'veilnet-guardian';
 export interface RetryPolicy {
   attempts: number;
   baseMs: number;
+  /**
+   * Whether a host that cannot be found or refuses the connection is asked again;
+   * so unless false. False where nothing waits on GitHub being there at all -- a
+   * boot's vouch, which runs the image's release instead -- so a deployment with
+   * no way out answers at once rather than when the asking times out.
+   */
+  unreachable?: boolean;
 }
 
 /** Five tries, over about half a minute: 2, 4, 8 and 16 s between them. */
@@ -182,6 +201,19 @@ class Transient extends Error {
   }
 }
 
+/**
+ * GitHub's answer, when it is not what was asked for: a 4xx other than 408 and
+ * 429, or a release document this does not read, or another tag's. Not asked
+ * again, and not GitHub failing to answer, which a caller tells it apart from
+ * (`ConfluxUpdater`'s `lastError`).
+ */
+export class NotARelease extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotARelease';
+  }
+}
+
 /** Throws the answer a fetch got when it is not a success, as one to ask again for or not. */
 function refuseAnswer(url: string, res: Response): never {
   const message = `${url} answered ${res.status} ${res.statusText}`;
@@ -192,7 +224,7 @@ function refuseAnswer(url: string, res: Response): never {
       Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : null,
     );
   }
-  throw new Error(message);
+  throw new NotARelease(message);
 }
 
 /**
@@ -200,16 +232,31 @@ function refuseAnswer(url: string, res: Response): never {
  * ("fetch failed", "terminated") and a socket error carries its code.
  */
 function noAnswer(error: unknown): boolean {
-  if (error instanceof TypeError) return true;
-  const code = (error as { code?: unknown; cause?: { code?: unknown } }).code;
-  const cause = (error as { cause?: { code?: unknown } }).cause?.code;
-  return [code, cause].some(
-    (c) =>
-      typeof c === 'string' &&
+  return (
+    error instanceof TypeError ||
+    codesOf(error).some((code) =>
       /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|UND_ERR)/.test(
-        c,
+        code,
       ),
+    )
   );
+}
+
+/** Whether a failure is no way to GitHub at all: no such host, or no listener. */
+function unreachable(error: unknown): boolean {
+  return codesOf(error).some((code) =>
+    /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/.test(code),
+  );
+}
+
+/** The codes a failure carries, its own and its cause's, where undici puts a socket's. */
+function codesOf(error: unknown): string[] {
+  const { code, cause } = error as {
+    code?: unknown;
+    cause?: { code?: unknown };
+  };
+
+  return [code, cause?.code].filter((c): c is string => typeof c === 'string');
 }
 
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
@@ -237,7 +284,10 @@ async function retrying<T>(
     try {
       return await attempt();
     } catch (error) {
-      const again = error instanceof Transient || noAnswer(error);
+      const again =
+        error instanceof Transient ||
+        (noAnswer(error) &&
+          (policy.unreachable !== false || !unreachable(error)));
       if (!again || n >= policy.attempts || signal?.aborted) throw error;
       const backoff = policy.baseMs * 2 ** (n - 1);
       await pause(
@@ -278,9 +328,14 @@ export async function fetchReleaseDocument(options: {
       refuseAnswer(url, res);
     }
 
-    const doc = (await res.json()) as ReleaseDocument;
+    const doc = documentOf(await res.json());
+    if (!doc) {
+      throw new NotARelease(
+        `${url} answered a release document this does not read`,
+      );
+    }
     if (doc.tag_name !== options.channel) {
-      throw new Error(`${url} answered the release ${doc.tag_name}`);
+      throw new NotARelease(`${url} answered the release ${doc.tag_name}`);
     }
 
     return { status: 'found', doc, etag: res.headers.get('etag') } as const;
@@ -291,16 +346,16 @@ export async function fetchReleaseDocument(options: {
  * Fetches a release into `dir`, checks it, and writes `release.json` last.
  *
  * `dir` must not exist: a staged release is never written over, so a crash leaves a
- * directory without `release.json`, which nothing reads. `only` narrows the assets
- * fetched; `HOST_BUILD` is always among them when the release has one, and is the
- * one run, so the pair it carries is extracted beside it and checked.
+ * directory without `release.json`, which nothing reads. Every build is fetched;
+ * `HOST_BUILD` is the one run, so the pair it carries is extracted beside it and
+ * checked. A release still being uploaded is a plain `Error`, fetched afresh next
+ * time.
  */
 export async function stageRelease(options: {
   doc: ReleaseDocument;
   channel: Channel;
   dir: string;
   downloads?: string;
-  only?: string[];
   signal?: AbortSignal;
   retry?: RetryPolicy;
 }): Promise<ConfluxRelease> {
@@ -308,34 +363,11 @@ export async function stageRelease(options: {
   const retry = options.retry ?? RETRY;
   const base = `${options.downloads ?? CONFLUX_DOWNLOADS}/${doc.tag_name}`;
 
-  if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
-    // conflux carries the lockdown anchorctl and never anchoradmin, the one build
-    // that can create a realm root. A release holding one is refused whole.
-    throw new ReleaseRefused('it lists an anchoradmin build');
-  }
-  const pending = doc.assets.filter((a) => a.state !== 'uploaded');
-  if (pending.length > 0) {
-    throw new Error(
-      `conflux ${doc.tag_name} is being republished: ${pending.map((a) => a.name).join(', ')} not uploaded yet`,
-    );
-  }
-
-  // Every file is held to the digest GitHub lists for it, SHA256SUMS included:
-  // a file with none rests on nothing but the bytes that arrived.
-  const sumsAsset = doc.assets.find((a) => a.name === SUMS);
-  const wanted = buildsOf(doc).filter(
-    (a) =>
-      !options.only || options.only.includes(a.name) || a.name === HOST_BUILD,
-  );
-  if (!sumsAsset) throw new ReleaseRefused(`it has no ${SUMS}`);
-  if (!wanted.some((a) => a.name === HOST_BUILD)) {
-    throw new ReleaseRefused(`it has no ${HOST_BUILD}, which this API runs`);
-  }
-  for (const asset of [sumsAsset, ...wanted]) {
-    if (!digestOf(asset)) {
-      throw new ReleaseRefused(`GitHub lists no digest for ${asset.name}`);
-    }
-  }
+  checkListing(doc);
+  // Every file is held to the digest GitHub lists for it, SHA256SUMS included,
+  // which `checkListing` has seen listed for each.
+  const sumsAsset = doc.assets.find((a) => a.name === SUMS)!;
+  const builds = buildsOf(doc);
 
   // One signal for every download, so the first that fails stops the rest
   // before the caller removes the directory they are writing into.
@@ -352,8 +384,17 @@ export async function stageRelease(options: {
     retry,
   });
   const sums = parseSums(readFileSync(join(dir, SUMS), 'utf8'));
+  const missing = [...sums.keys()].filter(
+    (name) => BUILD.test(name) && !builds.some((a) => a.name === name),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `conflux ${doc.tag_name} (release ${doc.id}) is not all uploaded yet: its ` +
+        `${SUMS} names ${missing.join(', ')}, which GitHub does not list`,
+    );
+  }
 
-  const fetching = wanted.map(async (asset): Promise<ConfluxAsset> => {
+  const fetching = builds.map(async (asset): Promise<ConfluxAsset> => {
     const listed = sums.get(asset.name);
     if (!listed) {
       throw new ReleaseRefused(`${asset.name} is not in its ${SUMS}`);
@@ -505,19 +546,53 @@ export function readRelease(dir: string): ConfluxRelease | null {
 }
 
 /**
+ * What the files of a release kept in `dir` hash to, a missing one as null: read
+ * while GitHub is asked about them, and running nothing. Only `SHA256SUMS`, the
+ * builds `release.json` names and the pair are read, and none once `signal` is
+ * aborted (each file not yet hashed then is null): a caller that has decided
+ * without the hashes stops reading the builds.
+ */
+export async function hashRelease(
+  dir: string,
+  release: ConfluxRelease,
+  signal?: AbortSignal,
+): Promise<Map<string, string | null>> {
+  const names = [
+    SUMS,
+    ...release.assets.map((a) => a.name).filter((name) => BUILD.test(name)),
+    ANCHORD_FILE,
+    ANCHORCTL_FILE,
+  ];
+
+  return new Map(
+    await Promise.all(
+      names.map(
+        async (name) =>
+          [
+            name,
+            await sha256File(join(dir, name), signal).catch(() => null),
+          ] as const,
+      ),
+    ),
+  );
+}
+
+/**
  * Whether the files in `dir` are, byte for byte, what `doc` lists, and its pair is
  * the one its linux build carries.
  *
  * What a release kept in a writable directory has to pass before it is run again
  * after a restart. The API can write there, so nothing it wrote is taken on its own
  * word: **the set of files and their digests come from GitHub's answer**, not from
- * `release.json`, every one is hashed before anything is run, and the pair is held
- * to what the build just checked against GitHub names.
+ * `release.json`, every one is hashed (`hashed`, from `hashRelease`, which a caller
+ * starts beside the fetch) before anything is run, and the pair is held to what the
+ * build just checked against GitHub names.
  */
 export async function verifyRelease(
   dir: string,
   release: ConfluxRelease,
   doc: ReleaseDocument,
+  hashed: Promise<Map<string, string | null>> = hashRelease(dir, release),
 ): Promise<boolean> {
   const builds = buildsOf(doc);
   if (
@@ -531,44 +606,116 @@ export async function verifyRelease(
   ) {
     return false;
   }
+  const hashes = await hashed;
   for (const listed of [
     ...doc.assets.filter((a) => a.name === SUMS),
     ...builds,
   ]) {
     const digest = digestOf(listed);
-    if (!digest || !existsSync(join(dir, listed.name))) return false;
-    if ((await sha256File(join(dir, listed.name))) !== digest) return false;
+    if (!digest || hashes.get(listed.name) !== digest) return false;
     if (listed.name === SUMS) continue;
     const kept = release.assets.find((a) => a.name === listed.name);
     if (JSON.stringify(kept) !== JSON.stringify(assetOf(listed, digest))) {
       return false;
     }
   }
+  if (
+    hashes.get(ANCHORD_FILE) !== release.anchordSha256 ||
+    hashes.get(ANCHORCTL_FILE) !== release.anchorctlSha256
+  ) {
+    return false;
+  }
+  // Run only now: its digest is the one GitHub lists.
   const reported = await embeddedDigests(join(dir, HOST_BUILD));
 
   return (
     reported.anchord === release.anchordSha256 &&
-    reported.anchorctl === release.anchorctlSha256 &&
-    (await sha256File(join(dir, ANCHORD_FILE))) === release.anchordSha256 &&
-    (await sha256File(join(dir, ANCHORCTL_FILE))) === release.anchorctlSha256
+    reported.anchorctl === release.anchorctlSha256
   );
 }
 
-/** SHA-256 of a file, hex, streamed. */
-export async function sha256File(path: string): Promise<string> {
+/** SHA-256 of a file, hex, streamed: rejected once `signal` is aborted. */
+export async function sha256File(
+  path: string,
+  signal?: AbortSignal,
+): Promise<string> {
   const hash = createHash('sha256');
-  await pipeline(createReadStream(path), hash);
+  await pipeline(createReadStream(path), hash, { signal });
 
   return hash.digest('hex');
 }
 
+/**
+ * Writes `file` whole: to a `.tmp` beside it, then renamed into place, so a crash
+ * mid-write leaves the previous file, or none, rather than half of a new one, and
+ * nothing reading it meets half. The `.tmp` is created afresh (`wx`, once a
+ * leftover is removed): `mode` applies only when a file is created, and a write
+ * that opened whatever is at that name would write through a link put there. It
+ * is removed again when the write fails, as it can hold a secret.
+ *
+ * The one way this API writes a small file whole: a release's `release.json`,
+ * the `current` that names it and the updater's `refused.json`, the daemons'
+ * token and pid, the collector's credentials. A release's downloads arrive as
+ * `.part` files renamed once their digest matches; the anchord and anchorctl
+ * carved from its build, and a local release's SHA256SUMS, are written straight
+ * into its staging directory, which nothing reads before `release.json` is.
+ * Here because this module imports nothing but Node's own, so everything else
+ * can import it.
+ */
+export function writeWhole(
+  file: string,
+  data: string | Uint8Array,
+  mode = 0o666,
+): void {
+  const tmp = `${file}.tmp`;
+  rmSync(tmp, { force: true });
+  try {
+    writeFileSync(tmp, data, { mode, flag: 'wx' });
+    renameSync(tmp, file);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
 // ---------------------------------------------------------------------------
+
+/**
+ * What GitHub's release document must list before anything is fetched or run, read
+ * off the document alone.
+ *
+ * An `anchoradmin` build refuses the release whole: conflux carries the lockdown
+ * `anchorctl` and never `anchoradmin`, the one build that can create a realm root.
+ * Anything else missing is a release not yet whole, which a later check may find
+ * complete: an asset still uploading, no `SHA256SUMS`, no linux build, or a file
+ * GitHub lists no digest for yet (each file is held to that digest, and with none
+ * it would rest on nothing but the bytes that arrived).
+ */
+function checkListing(doc: ReleaseDocument): void {
+  if (doc.assets.some((a) => a.name.startsWith('anchoradmin'))) {
+    throw new ReleaseRefused('it lists an anchoradmin build');
+  }
+  const unready = doc.assets
+    .filter(
+      (a) =>
+        (a.name === SUMS || BUILD.test(a.name)) &&
+        (a.state !== 'uploaded' || !digestOf(a)),
+    )
+    .map((a) => a.name);
+  for (const name of [SUMS, HOST_BUILD]) {
+    if (!doc.assets.some((a) => a.name === name)) unready.push(name);
+  }
+  if (unready.length > 0) {
+    throw new Error(
+      `conflux ${doc.tag_name} (release ${doc.id}) is not all uploaded yet: ` +
+        `${unready.join(', ')} not listed as uploaded, with a digest`,
+    );
+  }
+}
 
 /** Writes `release.json` last, and whole: its presence is what says the rest is there. */
 function writeRelease(dir: string, release: ConfluxRelease): ConfluxRelease {
-  const file = join(dir, RELEASE_FILE);
-  writeFileSync(`${file}.tmp`, `${JSON.stringify(release, null, 2)}\n`);
-  renameSync(`${file}.tmp`, file);
+  writeWhole(join(dir, RELEASE_FILE), `${JSON.stringify(release, null, 2)}\n`);
 
   return release;
 }
@@ -615,18 +762,23 @@ function localBuilds(
 }
 
 /**
- * Runs the linux build and takes its pair out.
+ * Takes the linux build's pair out of it, and runs what it took.
  *
  * Three answers are required, and each is asked rather than read:
  *
  * - its `anchorctl` is the lockdown build: asked for `root`, it answers
  *   `unknown command "root"` with exit status 2. Anything else is refused;
- * - it extracts its pair (`conflux anchorctl -h`, with `CONFLUX_DIR` a scratch
- *   directory, puts it in `bin/<set>/`, which is how conflux runs it), and the pair
- *   there is the one `conflux version` names;
+ * - the pair it carries is the one `conflux version` names. conflux embeds
+ *   each binary whole and writes neither to disk (it runs them from memory),
+ *   so they are cut out of the build: every ELF image in it, sized by its own
+ *   headers, of which exactly one must be each digest it declares;
  * - that `anchord` runs here and is the daemon (`-h` names `-socket`).
  *
- * Run with `PATH` and the scratch directory and nothing else of this process's
+ * Only an answer refuses. A build that ended with no exit status (it would not
+ * spawn, it was killed, or it ran past the timeout) says something about this host
+ * for now, not about the release: a plain error, asked again at the next check.
+ *
+ * Run with `PATH` and a scratch `HOME` and nothing else of this process's
  * environment, which holds every secret the API has.
  */
 async function extractPair(
@@ -638,11 +790,7 @@ async function extractPair(
   mkdirSync(scratch, { mode: 0o700 });
 
   try {
-    const env = {
-      PATH: process.env.PATH ?? '/usr/bin:/bin',
-      HOME: scratch,
-      CONFLUX_DIR: scratch,
-    };
+    const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch };
 
     const root = await run(
       conflux,
@@ -656,6 +804,9 @@ async function extractPair(
       ],
       env,
     );
+    if (root.status === null) {
+      throw new Error(`its build did not run: ${root.output.slice(-400)}`);
+    }
     if (root.status !== 2 || !root.output.includes('unknown command "root"')) {
       throw new ReleaseRefused(
         `its anchorctl is not the lockdown build (the root command exited ${root.status})`,
@@ -665,41 +816,33 @@ async function extractPair(
 
     const reported = await embeddedDigests(conflux, env);
 
-    const help = await run(conflux, ['anchorctl', '-h'], env);
-    if (help.status !== 0) {
-      throw new ReleaseRefused(
-        'its anchorctl does not run here',
-        help.output.slice(-400),
-      );
-    }
-    const sets = existsSync(join(scratch, 'bin'))
-      ? readdirSync(join(scratch, 'bin')).filter((name) =>
-          existsSync(join(scratch, 'bin', name, ANCHORD_FILE)),
-        )
-      : [];
-    if (sets.length !== 1) {
-      throw new ReleaseRefused(
-        `it extracted ${sets.length} anchor sets, not one`,
-      );
-    }
-    const set = join(scratch, 'bin', sets[0]);
-    if (
-      (await sha256File(join(set, ANCHORD_FILE))) !== reported.anchord ||
-      !existsSync(join(set, ANCHORCTL_FILE)) ||
-      (await sha256File(join(set, ANCHORCTL_FILE))) !== reported.anchorctl
-    ) {
-      throw new ReleaseRefused(
-        'it extracted an anchord and anchorctl pair other than the one it declares',
-      );
-    }
-
-    for (const name of [ANCHORD_FILE, ANCHORCTL_FILE]) {
-      copyFileSync(join(set, name), join(dir, name));
+    // Each image hashed once, and held to both digests.
+    const images = elfImages(readFileSync(conflux)).map((image) => ({
+      image,
+      sha256: sha256Of(image),
+    }));
+    for (const [name, sha256] of [
+      [ANCHORD_FILE, reported.anchord],
+      [ANCHORCTL_FILE, reported.anchorctl],
+    ] as const) {
+      const found = images
+        .filter((candidate) => candidate.sha256 === sha256)
+        .map((candidate) => candidate.image);
+      if (found.length !== 1) {
+        throw new ReleaseRefused(
+          `it carries ${found.length} ${name} matching the ${sha256} it declares, not one`,
+        );
+      }
+      writeFileSync(join(dir, name), found[0], { mode: 0o555 });
       chmodSync(join(dir, name), 0o555);
     }
+
     const daemon = await run(join(dir, ANCHORD_FILE), ['-h'], {
       PATH: env.PATH,
     });
+    if (daemon.status === null) {
+      throw new Error(`its anchord did not run: ${daemon.output.slice(-400)}`);
+    }
     if (!daemon.output.includes('-socket')) {
       throw new ReleaseRefused(
         'its anchord does not run here',
@@ -714,8 +857,71 @@ async function extractPair(
 }
 
 /**
+ * Every 64-bit little-endian ELF image embedded in `build` past its own header,
+ * each cut to the extent its headers give: the furthest of its program
+ * segments, its sections' contents and its section header table. A candidate
+ * whose headers run past the build is no image; one that is not what a build
+ * declares is never used (`extractPair` holds each to a digest).
+ */
+export function elfImages(build: Buffer): Buffer[] {
+  const MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+  const images: Buffer[] = [];
+  for (
+    let at = build.indexOf(MAGIC, 1);
+    at !== -1;
+    at = build.indexOf(MAGIC, at + 1)
+  ) {
+    const end = elfExtent(build, at);
+    if (end !== null) images.push(build.subarray(at, at + end));
+  }
+
+  return images;
+}
+
+/** How far the ELF64 image at `at` reaches, or null if it is not one. */
+function elfExtent(build: Buffer, at: number): number | null {
+  const fits = (offset: number, length: number) =>
+    Number.isSafeInteger(offset) && at + offset + length <= build.length;
+  if (!fits(0, 64) || build[at + 4] !== 2 || build[at + 5] !== 1) return null;
+  const phoff = Number(build.readBigUInt64LE(at + 0x20));
+  const shoff = Number(build.readBigUInt64LE(at + 0x28));
+  const phentsize = build.readUInt16LE(at + 0x36);
+  const phnum = build.readUInt16LE(at + 0x38);
+  const shentsize = build.readUInt16LE(at + 0x3a);
+  const shnum = build.readUInt16LE(at + 0x3c);
+  if (phentsize !== 56 || shentsize !== 64 || phnum === 0) return null;
+  if (!fits(phoff, phnum * 56) || !fits(shoff, shnum * 64)) return null;
+
+  let end = shoff + shnum * 64;
+  for (let i = 0; i < phnum; i++) {
+    const ph = at + phoff + i * 56;
+    end = Math.max(
+      end,
+      Number(build.readBigUInt64LE(ph + 8)) +
+        Number(build.readBigUInt64LE(ph + 32)),
+    );
+  }
+  for (let i = 0; i < shnum; i++) {
+    const sh = at + shoff + i * 64;
+    // SHT_NOBITS (.bss) takes no room in the file.
+    if (build.readUInt32LE(sh + 4) === 8) continue;
+    end = Math.max(
+      end,
+      Number(build.readBigUInt64LE(sh + 24)) +
+        Number(build.readBigUInt64LE(sh + 32)),
+    );
+  }
+
+  return fits(0, end) ? end : null;
+}
+
+const sha256Of = (bytes: Buffer): string =>
+  createHash('sha256').update(bytes).digest('hex');
+
+/**
  * The `anchord` and `anchorctl` digests a conflux build prints in `version`, and the
- * commit it names itself by.
+ * commit it names itself by. A build that ended with no exit status is a plain
+ * error, as in `extractPair`.
  */
 async function embeddedDigests(
   conflux: string,
@@ -729,12 +935,11 @@ async function embeddedDigests(
     const answer = await run(
       conflux,
       ['version'],
-      env ?? {
-        PATH: process.env.PATH ?? '/usr/bin:/bin',
-        HOME: scratch!,
-        CONFLUX_DIR: scratch!,
-      },
+      env ?? { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: scratch! },
     );
+    if (answer.status === null) {
+      throw new Error(`its build did not run: ${answer.output.slice(-400)}`);
+    }
     const anchord = /^\s*anchord\s+([0-9a-f]{64})\s*$/m.exec(
       answer.output,
     )?.[1];
@@ -757,6 +962,7 @@ async function embeddedDigests(
   }
 }
 
+/** A build's exit status and output: status null when it ended without one. */
 function run(
   file: string,
   args: string[],
@@ -831,8 +1037,62 @@ function parseSums(text: string): Map<string, string> {
   return sums;
 }
 
+/**
+ * GitHub's answer, held to the parts of a release document this reads, and only
+ * those kept: its id names a directory that is removed and staged into, and every
+ * other field is compared, served, or names a file.
+ */
+function documentOf(json: unknown): ReleaseDocument | null {
+  const count = (value: unknown, min: number): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+  const doc = json as Record<string, unknown> | null;
+  if (
+    typeof doc !== 'object' ||
+    doc === null ||
+    !count(doc.id, 1) ||
+    typeof doc.tag_name !== 'string' ||
+    typeof doc.target_commitish !== 'string' ||
+    !/^[0-9a-f]{40}$/.test(doc.target_commitish) ||
+    typeof doc.published_at !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(
+      doc.published_at,
+    ) ||
+    !Array.isArray(doc.assets)
+  ) {
+    return null;
+  }
+  const assets: ReleaseDocument['assets'] = [];
+  for (const entry of doc.assets as unknown[]) {
+    const asset = entry as Record<string, unknown> | null;
+    if (
+      typeof asset !== 'object' ||
+      asset === null ||
+      typeof asset.name !== 'string' ||
+      !count(asset.size, 0) ||
+      (asset.digest !== null && typeof asset.digest !== 'string') ||
+      typeof asset.state !== 'string'
+    ) {
+      return null;
+    }
+    assets.push({
+      name: asset.name,
+      size: asset.size,
+      digest: asset.digest,
+      state: asset.state,
+    });
+  }
+
+  return {
+    id: doc.id,
+    tag_name: doc.tag_name,
+    target_commitish: doc.target_commitish,
+    published_at: doc.published_at,
+    assets,
+  };
+}
+
 /** The hex digest GitHub lists for an asset (`sha256:<hex>`), when it lists one. */
-function digestOf(asset: { digest?: string | null }): string | null {
+function digestOf(asset: { digest: string | null }): string | null {
   const match = /^sha256:([0-9a-f]{64})$/.exec(asset.digest ?? '');
 
   return match ? match[1] : null;

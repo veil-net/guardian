@@ -245,6 +245,9 @@ test("the jump list offers only what the role may do, and every product's pages 
   await palette.getByRole("combobox").fill("review")
   await expect(palette.getByRole("option", { name: "Reviews", exact: true })).toBeVisible()
   await expect(palette.getByRole("option", { name: "Start access review", exact: true })).toBeVisible()
+  // Discover's readiness report, over the realm in scope.
+  await palette.getByRole("combobox").fill("readiness")
+  await expect(palette.getByRole("option", { name: /^Readiness report/ })).toBeVisible()
   await palette.getByRole("combobox").fill("soc 2")
   await palette.getByRole("option", { name: /^SOC 2 Type II · FY2026/ }).click()
   await expect(page).toHaveURL(/\/audit\/audits\/5f1c0a2e-0000-4000-8000-00000000c001$/)
@@ -256,6 +259,18 @@ test("the jump list offers only what the role may do, and every product's pages 
   await expect(palette.getByRole("option", { name: "Build evidence pack", exact: true })).toBeVisible()
   for (const name of ["Start access review", "Create audit", "Create account"])
     await expect(palette.getByRole("option", { name, exact: true })).toHaveCount(0)
+  // The report is an auditor's to open, over the scope the top bar holds.
+  await palette.getByRole("combobox").fill("readiness")
+  await palette.getByRole("option", { name: /^Readiness report/ }).click()
+  await expect(page).toHaveURL(/\/discover\/reports\/readiness\?realm=all$/)
+  await expect(page.getByRole("article", { name: "Readiness report" })).toBeVisible()
+
+  // A user's lists none.
+  await asRole(page, "user")
+  await page.goto("/overview")
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  await palette.getByRole("combobox").fill("readiness")
+  await expect(palette.getByRole("option", { name: /^Readiness report/ })).toHaveCount(0)
 })
 
 test("a phone moves between products with the tab bar, and a product's overview lists its pages", async ({ page }) => {

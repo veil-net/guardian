@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { Subject } from 'rxjs';
 
@@ -7,8 +7,10 @@ import type { ConfluxStatus } from '../conflux/conflux.dto';
 import {
   ANCHORD_FILE,
   fetchReleaseDocument,
+  hashRelease,
   readRelease,
   verifyRelease,
+  writeWhole,
   type ConfluxRelease,
 } from '../conflux/conflux.release';
 import type { AnchorConfig } from './anchor.config';
@@ -71,6 +73,12 @@ export class AnchorBinary implements AnchordSource {
   private constructor(
     private readonly config: AnchorConfig,
     private liveValue: LiveRelease | null,
+    /**
+     * The ETag of the release document that vouched for the kept release this
+     * boot runs, for the updater's first check to send: a 304 while the channel
+     * still holds it. Null when nothing was asked, or it was not vouched for.
+     */
+    readonly etag: string | null = null,
   ) {
     const release = liveValue?.release;
     this.status = {
@@ -125,18 +133,24 @@ export class AnchorBinary implements AnchordSource {
       return new AnchorBinary(config, image);
     }
 
+    // Read while GitHub is asked; nothing kept is run until it has answered.
+    // Stopped once the boot has decided, which it may without the hashes.
+    const decided = new AbortController();
+    const hashed = hashRelease(kept.dir, kept.release, decided.signal);
     try {
       const fetched = await fetchReleaseDocument({
         channel,
         api: config.confluxApi,
-        retry: config.confluxRetry,
+        // No host, or no listener, is a deployment with no way out: the image's
+        // runs at once rather than at the timeout.
+        retry: { ...config.confluxRetry, unreachable: false },
         signal: AbortSignal.timeout(VOUCH_TIMEOUT_MS),
       });
       if (
         fetched.status === 'found' &&
-        (await verifyRelease(kept.dir, kept.release, fetched.doc))
+        (await verifyRelease(kept.dir, kept.release, fetched.doc, hashed))
       ) {
-        return new AnchorBinary(config, kept);
+        return new AnchorBinary(config, kept, fetched.etag);
       }
       logger.warn(
         `conflux ${kept.release.tag} (${kept.release.commit.slice(0, 12)}) in ` +
@@ -148,6 +162,8 @@ export class AnchorBinary implements AnchordSource {
         `GitHub could not vouch for the conflux release in ${kept.dir} ` +
           `(${(error as Error).message}); running the image's until the next update.`,
       );
+    } finally {
+      decided.abort();
     }
 
     return new AnchorBinary(config, image);
@@ -185,18 +201,12 @@ export class AnchorBinary implements AnchordSource {
   }
 
   /**
-   * Makes `next` the live release, and what a restart boots (a kept release once
-   * GitHub vouches for it again): it is served at once, and the daemons run its
-   * `anchord` from their next spawn. Ends any trial.
+   * Makes `next`, a release the updater fetched, the live release, and what a
+   * restart boots (once GitHub vouches for it again): it is served at once, and
+   * the daemons run its `anchord` from their next spawn. Ends any trial.
    */
   use(next: LiveRelease): void {
-    const file = join(this.config.confluxDir, 'current');
-    if (next.source === 'update') {
-      writeFileSync(`${file}.tmp`, `${next.dir}\n`);
-      renameSync(`${file}.tmp`, file);
-    } else {
-      rmSync(file, { force: true });
-    }
+    writeWhole(join(this.config.confluxDir, 'current'), `${next.dir}\n`);
     this.liveValue = next;
     this.trial = null;
     Object.assign(this.status, {

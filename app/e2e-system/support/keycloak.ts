@@ -1,5 +1,8 @@
 import { expect, type Page } from "@playwright/test"
 
+import { fillSecret, fillSignIn } from "../../e2e/shared"
+import { docker } from "./docker"
+import { secret, service } from "./env"
 import { evidence } from "./evidence"
 import { save, type Person } from "./state"
 import { freshCode } from "./totp"
@@ -9,24 +12,6 @@ import { freshCode } from "./totp"
  * alert. Not the system-use notice, which is an alert too, and comes first.
  */
 const REFUSAL = "#input-error, [id^=input-error], .kc-feedback-text, .pf-v5-c-alert:not(#guardian-banner)"
-
-/**
- * Types a secret — a password, a one-time code — without putting it in the
- * report. Playwright titles a fill step `Fill "<value>"`, the HTML report keeps
- * every title, and the report leaves the run as an artifact. Set through the
- * page instead, with the events typing raises, the step is a bare "Evaluate".
- */
-async function fillSecret(page: Page, selector: string, value: string): Promise<void> {
-  await page.locator(selector).evaluate((el, v) => {
-    const input = el as HTMLInputElement
-    input.value = v
-    input.dispatchEvent(new Event("input", { bubbles: true }))
-    input.dispatchEvent(new Event("change", { bubbles: true }))
-  }, value)
-}
-
-/** What a person ticks under the system-use notice (keycloak/themes/guardian). */
-export const CONSENT = "I have read this notice and consent to its conditions"
 
 /**
  * Signing in through Keycloak's own pages, as a person would: the console's
@@ -41,12 +26,7 @@ export async function signIn(
   person: Person,
   opts: { wrongCodeFirst?: boolean; shots?: string } = {}
 ): Promise<void> {
-  await page.goto("/login")
-  await page.getByRole("link", { name: "Sign in" }).click()
-  await page.waitForURL(/\/auth\/realms\/guardian\//)
-  await consent(page)
-  await page.fill("#username", person.username)
-  await fillSecret(page, "#password", person.password)
+  await fillSignIn(page, person.username, person.password)
   if (opts.shots) await evidence(page, `${opts.shots}-a-sign-in`)
   await page.click("#kc-login")
 
@@ -105,12 +85,7 @@ export async function signIn(
  * account, a deleted one, a wrong password — and returns what it said.
  */
 export async function refusedSignIn(page: Page, username: string, password: string): Promise<string> {
-  await page.goto("/login")
-  await page.getByRole("link", { name: "Sign in" }).click()
-  await page.waitForURL(/\/auth\/realms\/guardian\//)
-  await consent(page)
-  await page.fill("#username", username)
-  await fillSecret(page, "#password", password)
+  await fillSignIn(page, username, password)
   await page.click("#kc-login")
   await page.waitForLoadState("domcontentloaded")
   expect(page.url()).toContain("/auth/")
@@ -119,13 +94,33 @@ export async function refusedSignIn(page: Page, username: string, password: stri
 }
 
 /**
- * Ticks the system-use notice's consent, which the profile's banner puts
- * before the sign-in form. 10-accounts proves the notice is there; this only
- * gets past it.
+ * Keycloak's admin CLI, as the bootstrap admin, in Keycloak's own container:
+ * `lines`, each a shell line calling `kc` (kcadm.sh on a config of the run's
+ * own, removed after), one after another once signed in. The passwords go in
+ * on stdin, never on docker's command line, and on to kcadm through its own
+ * environment variables, never its arguments, as setup.sh hands them over:
+ * any process on the host can read another's arguments. What it printed, and
+ * the status of the first line that failed (0 when none did): the rest are not
+ * run, and the config is removed either way.
  */
-async function consent(page: Page) {
-  const box = page.getByRole("checkbox", { name: CONSENT })
-  if (await box.count()) await box.check()
+export function kcadm(lines: string[]): { code: number; out: string } {
+  const config = "/tmp/system-kcadm.config"
+  return docker(
+    [
+      "exec", "-i", service("keycloak"), "bash", "-c",
+      [
+        `trap 'rm -f ${config}' EXIT`,
+        "read -r KC_PW; read -r KC_TS",
+        "set -e",
+        'export KC_CLI_TRUSTSTORE_PASSWORD="$KC_TS" KC_CLI_PASSWORD="$KC_PW"',
+        `kc() { /opt/keycloak/bin/kcadm.sh "$@" --config ${config}; }`,
+        "kc config truststore /opt/keycloak/tls/truststore.p12 >/dev/null",
+        "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin >/dev/null 2>&1",
+        ...lines,
+      ].join("\n"),
+    ],
+    { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
+  )
 }
 
 function record(person: Person) {

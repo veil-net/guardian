@@ -1,4 +1,4 @@
-import { protocolFamily } from "@/components/console/inventory/vocabulary"
+import { CRITICAL_WHY, protocolFamily } from "@/components/console/inventory/vocabulary"
 import type { ApiPlanStep, PlanPhase } from "@/lib/guardian/api-types"
 
 /**
@@ -15,7 +15,7 @@ export const PHASES: { key: PlanPhase; name: string; tone: "bad" | "warn"; about
     key: "now",
     name: "Exposed now",
     tone: "bad",
-    about: "Broken without a quantum computer: a NULL cipher suite, TLS 1.1 or older, or RSA key transport. Change these first.",
+    about: `Broken without a quantum computer. ${CRITICAL_WHY} Change these first.`,
   },
   {
     key: "later",
@@ -25,8 +25,8 @@ export const PHASES: { key: PlanPhase; name: string; tone: "bad" | "warn"; about
   },
 ]
 
-/** What an upgrade moves its protocol to, from its first pair's: "TLS 1.3". */
-export const targetOf = (c: Pick<ApiPlanStep, "pairs">) => `${protocolFamily(c.pairs[0])} 1.3`
+/** What an upgrade moves its protocol to, from its first pair's: "TLS 1.3"; TLS for a probed endpoint, which has none. */
+export const targetOf = (c: Pick<ApiPlanStep, "pairs">) => `${c.pairs[0] ? protocolFamily(c.pairs[0]) : "TLS"} 1.3`
 
 /** What a change asks for, in words without its subject (a sheet that names it already): "Upgrade to TLS 1.3 with hybrid key exchange". */
 export function changeWords(c: Pick<ApiPlanStep, "kind" | "subject" | "machines" | "pairs">) {

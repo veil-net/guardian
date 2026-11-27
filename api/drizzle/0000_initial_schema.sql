@@ -290,7 +290,6 @@ CREATE TABLE "guardian" (
 	"renewal_token" jsonb,
 	"bootstrap" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"telemetry_secret" jsonb NOT NULL,
-	"release" jsonb NOT NULL,
 	"issued_at" timestamp with time zone NOT NULL,
 	"ingested_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_renewal_at" timestamp with time zone,
@@ -467,6 +466,7 @@ ALTER TABLE "realms" ADD CONSTRAINT "realms_parent_realm_id_realms_id_fk" FOREIG
 CREATE UNIQUE INDEX "access_review_items_account" ON "access_review_items" USING btree ("review_id","account_subject");--> statement-breakpoint
 CREATE INDEX "access_reviews_started" ON "access_reviews" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "account_events_at" ON "account_events" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "account_events_target" ON "account_events" USING btree ("target_subject","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "admin_nodes_realm_id" ON "admin_nodes" USING btree ("realm_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "audit_members_current" ON "audit_members" USING btree ("audit_id","subject") WHERE "audit_members"."removed_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "audit_request_comments_request" ON "audit_request_comments" USING btree ("request_id","at");--> statement-breakpoint
@@ -475,6 +475,7 @@ CREATE INDEX "audit_test_transitions_test_at" ON "audit_test_transitions" USING 
 CREATE INDEX "cert_endpoints_served" ON "cert_endpoints" USING btree ("served_serial");--> statement-breakpoint
 CREATE INDEX "certificates_authority" ON "certificates" USING btree ("authority_id");--> statement-breakpoint
 CREATE INDEX "control_events_realm_at" ON "control_events" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "control_events_node_at" ON "control_events" USING btree ("node_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "evidence_downloads_at" ON "evidence_downloads" USING btree ("at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "evidence_packs_started" ON "evidence_packs" USING btree ("started_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "guardian_singleton" ON "guardian" USING btree ((true));--> statement-breakpoint

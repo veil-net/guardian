@@ -8,8 +8,8 @@ import {
   IsOptional,
   IsUUID,
 } from 'class-validator';
-import { BadRequestException } from '@nestjs/common';
 
+import { toPeriod } from '../../common/paging';
 import type { Framework } from '../catalogue';
 import type { EvidenceQuery } from './evidence.service';
 
@@ -61,12 +61,5 @@ export class PackQueryDto extends EvidenceQueryDto {
 }
 
 export function toEvidenceQuery(q: EvidenceQueryDto): EvidenceQuery {
-  const from = q.from ? new Date(q.from) : undefined;
-  const to = q.to ? new Date(q.to) : undefined;
-  if (from && to && from.getTime() >= to.getTime()) {
-    throw new BadRequestException(
-      'The start of the period must be before its end.',
-    );
-  }
-  return { from, to, realmIds: q.realms ?? [] };
+  return { ...toPeriod(q.from, q.to), realmIds: q.realms ?? [] };
 }

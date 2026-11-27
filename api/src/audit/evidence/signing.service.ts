@@ -13,8 +13,9 @@ import {
   verify,
   type KeyObject,
 } from 'node:crypto';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { desc, isNull } from 'drizzle-orm';
 
+import { sealedAt } from '../../crypto/seal';
 import { SealService } from '../../crypto/seal.service';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
@@ -88,10 +89,15 @@ export class SigningService implements OnApplicationBootstrap {
     }
   }
 
-  /** A key in use for every algorithm this runtime signs with. */
-  async ensureKeys(): Promise<void> {
+  /**
+   * A key in use for every algorithm this runtime signs with, given the keys
+   * in use (read here when not). Answers whether it made one.
+   */
+  async ensureKeys(held?: SigningKeyRow[]): Promise<boolean> {
+    const inUse = held ?? (await this.inUse());
+    let made = false;
     for (const algorithm of this.algorithms) {
-      if (await this.active(algorithm)) continue;
+      if (inUse.some((k) => k.algorithm === algorithm)) continue;
       const { publicKey, privateKey } =
         algorithm === 'ES384'
           ? generateKeyPairSync('ec', { namedCurve: 'P-384' })
@@ -110,25 +116,27 @@ export class SigningService implements OnApplicationBootstrap {
           }) as string,
           privateKey: this.seal.seal(
             privateKey.export({ type: 'pkcs8', format: 'der' }),
+            sealedAt(signingKeys.privateKey, id),
           ),
         })
         .onConflictDoNothing();
       this.logger.log(`Made the ${algorithm} evidence signing key ${id}`);
+      made = true;
     }
+    return made;
   }
 
   /**
    * The keys in use, one for each algorithm this runtime signs with, made
-   * where one is missing. Read once for a pack: the keys its manifest names
+   * where one is missing: one read when they are all there, as they are once
+   * the API has started. Read once for a pack: the keys its manifest names
    * are the ones `sign` is handed, so a rotation part way through cannot have
    * the manifest name one key while another signs it.
    */
   async current(): Promise<SigningKeyRow[]> {
-    await this.ensureKeys();
-    const rows = await this.db
-      .select()
-      .from(signingKeys)
-      .where(isNull(signingKeys.retiredAt));
+    let rows = await this.inUse();
+    // Made, or a racing start's kept instead: read again for the one stored.
+    if (await this.ensureKeys(rows)) rows = await this.inUse();
     return this.algorithms.map((algorithm) => {
       const key = rows.find((r) => r.algorithm === algorithm);
       if (!key) throw new Error(`No ${algorithm} signing key`);
@@ -142,7 +150,10 @@ export class SigningService implements OnApplicationBootstrap {
     for (const key of keys) {
       const { algorithm } = key;
       const privateKey = createPrivateKey({
-        key: this.seal.open(key.privateKey),
+        key: this.seal.open(
+          key.privateKey,
+          sealedAt(signingKeys.privateKey, key.id),
+        ),
         format: 'der',
         type: 'pkcs8',
       });
@@ -184,19 +195,12 @@ export class SigningService implements OnApplicationBootstrap {
     return (await this.keys()).filter((k) => !k.retiredAt);
   }
 
-  private async active(
-    algorithm: SigningAlgorithm,
-  ): Promise<SigningKeyRow | undefined> {
-    const [row] = await this.db
+  /** Every key in use: at most one an algorithm, as the unique index holds it. */
+  private inUse(): Promise<SigningKeyRow[]> {
+    return this.db
       .select()
       .from(signingKeys)
-      .where(
-        and(
-          eq(signingKeys.algorithm, algorithm),
-          isNull(signingKeys.retiredAt),
-        ),
-      );
-    return row;
+      .where(isNull(signingKeys.retiredAt));
   }
 }
 

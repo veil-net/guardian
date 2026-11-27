@@ -13,8 +13,9 @@
 import * as React from "react"
 import { cn } from "cn"
 
+import { mixRgb, themeRgb, type Rgb } from "@/lib/guardian/canvas-colour"
+
 type Vec = [number, number, number]
-type Rgb = [number, number, number]
 
 interface ShellNode {
   phi: number
@@ -78,26 +79,6 @@ const basis = (n: Vec): [Vec, Vec] => {
   const up: Vec = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
   const e1 = norm(cross(up, n))
   return [e1, cross(n, e1)]
-}
-const mix = (a: Rgb, b: Rgb, k: number): Rgb => [
-  Math.round(a[0] + (b[0] - a[0]) * k),
-  Math.round(a[1] + (b[1] - a[1]) * k),
-  Math.round(a[2] + (b[2] - a[2]) * k),
-]
-
-/** Resolve a theme variable on `el` to RGB, whatever colour syntax the theme uses. */
-function themeRgb(el: Element, name: string, fallback: Rgb): Rgb {
-  const value = getComputedStyle(el).getPropertyValue(name).trim()
-  if (!value) return fallback
-  const probe = document.createElement("canvas")
-  probe.width = probe.height = 1
-  const ctx = probe.getContext("2d", { willReadFrequently: true })
-  if (!ctx) return fallback
-  ctx.fillStyle = `rgb(${fallback.join(",")})`
-  ctx.fillStyle = value
-  ctx.fillRect(0, 0, 1, 1)
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-  return [r, g, b]
 }
 
 /** Points spread evenly over a sphere by the golden angle, jittered by `seed`. */
@@ -317,7 +298,7 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
       const wid = (0.9 + 1.1 * depth) * (l.kind === "o" ? 1 : l.kind === "c" ? 0.8 : 0.68) * bo
       if (boost > 0.01) {
         const g = ctx.createLinearGradient(ALL[l.i].sx, ALL[l.i].sy, ALL[l.j].sx, ALL[l.j].sy)
-        const cc = mix(L, A, boost)
+        const cc = mixRgb(L, A, boost)
         g.addColorStop(0, rgba(cc, base + boost * 0.45))
         g.addColorStop(0.5, rgba(cc, base + boost * 0.7))
         g.addColorStop(1, rgba(cc, base + boost * 0.45))
@@ -486,7 +467,7 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
       const depth = (p.z + 1) / 2
       const a = (0.2 + 0.8 * depth * depth) * (isInner ? 0.62 : 1)
       const r = (isInner ? 0.9 + 1.5 * depth + nd.flare * 1.7 : 1.5 + 2.9 * depth + nd.flare * 2.2) * bo
-      const col = nd.flare > 0.02 ? mix(M, A, nd.flare) : M
+      const col = nd.flare > 0.02 ? mixRgb(M, A, nd.flare) : M
       if (o.glow > 0) {
         ctx.shadowColor = rgba(col, (0.5 + 0.4 * nd.flare) * a)
         ctx.shadowBlur = o.glow * ((isInner ? 3 : 5) + (isInner ? 5 : 9) * depth + 10 * nd.flare)
@@ -536,7 +517,7 @@ function animate(cv: HTMLCanvasElement, o: Options, still: boolean) {
     const limb = ctx.createRadialGradient(C, C, R * 0.7, C, C, R * 1.12)
     for (let s = 0; s <= 10; s++) {
       const x = s / 10
-      limb.addColorStop(x, rgba(mix(M, A, 0.35 * x), 0.11 * Math.pow(Math.sin(Math.PI * x), 1.7)))
+      limb.addColorStop(x, rgba(mixRgb(M, A, 0.35 * x), 0.11 * Math.pow(Math.sin(Math.PI * x), 1.7)))
     }
     ctx.fillStyle = limb
     ctx.beginPath()

@@ -6,6 +6,7 @@ import type { ApiGuardian, ApiHealth, ApiNode, ApiRealm, ApiRenewal, ApiTelemetr
 import { ago, uptime } from "./format"
 import {
   REACHABILITY,
+  ROLE_LADDER,
   type ConfluxNode,
   type Deployment,
   type MetricsStore,
@@ -24,18 +25,15 @@ export interface DeploymentSettings {
   identityMode: Deployment["identityMode"]
   profile: Deployment["profile"]
   keycloakUrl: string
-  nodeCredentialDays: number
   otlpEndpoint: string
   bindAddr: string
   tls: Deployment["tls"]
   nodeBase: string
 }
 
-const ROLE_ORDER: Role[] = ["admin", "manager", "auditor", "user"]
-
 /** The highest Keycloak realm role a token carries; the roles are cumulative. */
 export function highestRole(roles: string[]): Role | undefined {
-  return ROLE_ORDER.find((r) => roles.includes(`guardian-${r}`))
+  return ROLE_LADDER.find((r) => roles.includes(r.id))?.role
 }
 
 export function realmFromApi(r: ApiRealm): OverlayRealm {
@@ -134,6 +132,11 @@ export function deploymentFrom(
     upstream: g.renewal === "offline" ? "offline" : g.renewal === "failed" ? "failing" : "online",
     cut: g.cut ?? false,
     metricsStore,
+    nodeCredentialDays: g.nodeCredentialDays,
+    delegationDays: g.delegationDays,
+    renewalLeadDays: g.renewalLeadDays,
+    credentialRefused: g.credentialRefused,
+    credentialUnchecked: g.credentialUnchecked,
     pathLen: g.pathLen ?? 0,
     parent: g.parent ?? "—",
     credentialNotAfter: g.notAfter ?? null,

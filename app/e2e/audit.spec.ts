@@ -24,7 +24,7 @@ test("each framework's requirements by their tests, each leading to its controls
   await expect(page.getByRole("heading", { level: 1, name: "Audit", exact: true })).toBeVisible()
   await expect(page.getByText("Evidence and audit tests from this guardian, mapped to six frameworks.")).toBeVisible()
   await expect(page.getByText("Guardian supplies evidence; it does not certify compliance.")).toBeVisible()
-  await expect(page.getByText(/^Guardian's mapping 2026\.11\.3$/)).toBeVisible()
+  await expect(page.getByText(/^Guardian's mapping 2026\.11\.4$/)).toBeVisible()
   for (const [name, value, of, counts, coverage] of [
     ["SOC 2", "13", "of 61 mapped", /4\s*failing\s*4\s*need attention/, "Coverage · 8 full · 5 partial"],
     ["ISO 27001", "15", "of 93 mapped", /3\s*failing\s*3\s*need attention/, "Coverage · 14 full · 1 partial"],
@@ -147,7 +147,7 @@ test("the packs built, how each settled, and what evidence can be made", async (
     "/api/guardian/audit/packs/5f1c0a2e-0000-4000-8000-00000000a001/manifest.json"
   )
   await expect(recent.getByRole("list", { name: "Evidence", exact: true })).toContainText("18 of 18 evidence items available")
-  await expect(recent.getByRole("list", { name: "Evidence", exact: true })).toContainText("17 of 20 known gaps open, in every pack")
+  await expect(recent.getByRole("list", { name: "Evidence", exact: true })).toContainText("18 of 21 known gaps open, in every pack")
 
   // An aborted pack is built again on what it asked for.
   await packs.first().getByRole("button", { name: "Build again for CPS 234 · 1 Jan 2026 to 30 Sep 2026" }).click()

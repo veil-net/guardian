@@ -4,22 +4,32 @@ import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
+  OnModuleDestroy,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 
+import { backoff } from '../common/backoff';
+import { Turns } from '../common/turns';
 import type { GuardianConfig } from '../config/guardian.config';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { guardian, type GuardianRow } from '../database/schema';
+import { guardian, realms, type GuardianRow } from '../database/schema';
 import type { Grants } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import {
   parseGuardianCredential,
   type GuardianCredential,
 } from './guardian.credential';
+
+/**
+ * The key that names the guardian row where its values are sealed
+ * (`sealedAt`): it is the one row of its table, so its table names it.
+ */
+const GUARDIAN_ROW = 'guardian';
 
 /**
  * How this guardian's one relationship upward stands.
@@ -31,9 +41,45 @@ import {
  */
 export type RenewalState = 'online' | 'offline' | 'failed';
 
+/**
+ * Why the mounted credential was refused, or could not be checked, in the
+ * words the log gives, and when.
+ */
+export interface CredentialRefusal {
+  message: string;
+  at: string;
+}
+
 /** What the operator-facing status route returns. Sealed values are absent. */
 export interface GuardianStatus {
   adopted: boolean;
+  /**
+   * The windows this guardian signs with, from its configuration and whether
+   * or not a credential is adopted, so the console measures by them rather
+   * than by numbers of its own: a node credential's lifetime
+   * (`GUARDIAN_NODE_CREDENTIAL_DAYS`), a sub-realm delegation's
+   * (`GUARDIAN_DELEGATION_DAYS`), and how long before its end a delegation --
+   * this guardian's own or a sub-realm's -- is renewed
+   * (`GUARDIAN_RENEWAL_LEAD_DAYS`).
+   */
+  nodeCredentialDays: number;
+  delegationDays: number;
+  renewalLeadDays: number;
+  /**
+   * The mounted credential this boot refused, and why: one that does not
+   * parse or verify, or another realm's. A refused first credential leaves
+   * nothing adopted; a refused re-adoption leaves the realm already held
+   * running. Null when the mounted one was adopted, was the one held, or there
+   * is none, and while the signer does not answer: that refuses nothing.
+   */
+  credentialRefused: CredentialRefusal | null;
+  /**
+   * The mounted credential the signer has not answered for yet, since when,
+   * and its last answer: restarting, or slow. It is read again at the
+   * daemon's backoff until the signer answers, and is then adopted or
+   * refused. Null once it has been, or when none is mounted.
+   */
+  credentialUnchecked: CredentialRefusal | null;
   guardianId?: string | null;
   guardianName?: string;
   tier?: string | null;
@@ -100,11 +146,33 @@ export interface RenewalOutcome {
  *    their own tree.
  */
 @Injectable()
-export class GuardianService implements OnApplicationBootstrap {
+export class GuardianService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(GuardianService.name);
 
   /** Memoised: see `ready`. */
   private booted?: Promise<void>;
+
+  /** The mounted credential this boot refused, if it refused one: see `status`. */
+  private refused: CredentialRefusal | null = null;
+
+  /** The mounted credential the signer has not answered for yet: see `status`. */
+  private unchecked: CredentialRefusal | null = null;
+  /** The next reading of a credential the signer did not answer for. */
+  private recheck?: NodeJS.Timeout;
+  private stopped = false;
+  /**
+   * The readings of the mounted credential and the scheduler's ticks, one at a
+   * time: a reading may replace the root chain the tick renews from, and a
+   * tick reads the renewal pair a reading may replace (`exclusively`).
+   */
+  private readonly turns = new Turns();
+  /** Settles `settled`; set before it, as class fields are set in order. */
+  private settle!: () => void;
+  private readonly verdict = new Promise<void>(
+    (resolve) => (this.settle = resolve),
+  );
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -118,7 +186,19 @@ export class GuardianService implements OnApplicationBootstrap {
   }
 
   /**
-   * Settles once the mounted credential has been ingested, adopted or refused.
+   * The readings stop before the database does: Nest destroys modules in the
+   * reverse of their start, and the global DatabaseModule started first. A
+   * reading under way meanwhile ends saying nothing (`checkMounted`).
+   */
+  onModuleDestroy(): void {
+    this.stopped = true;
+    clearTimeout(this.recheck);
+  }
+
+  /**
+   * Settles once the mounted credential has been ingested, adopted or refused,
+   * or the signer has not answered for it (it is then read again on its own,
+   * and the scheduler asks again soon: `checking`).
    *
    * Idempotent, and what the scheduler waits on before its first tick: Nest
    * runs one module's bootstrap hooks side by side, so a tick that did not wait
@@ -150,10 +230,51 @@ export class GuardianService implements OnApplicationBootstrap {
           'ingested: put it at secrets/guardian_credential, run setup.sh, ' +
           'and restart the API.',
       );
+      this.settle();
 
       return;
     }
 
+    await this.turns.run(() => this.checkMounted(raw, 1));
+  }
+
+  /**
+   * Settles once the mounted credential has its verdict -- adopted or refused,
+   * or none is mounted -- which `ready` does not wait for when the signer has
+   * not answered: what needs the realm and may wait for it, as the pin's proof.
+   */
+  settled(): Promise<void> {
+    return this.verdict;
+  }
+
+  /** Whether a mounted credential is still to be read to a verdict: see `credentialUnchecked`. */
+  get checking(): boolean {
+    return this.unchecked !== null;
+  }
+
+  /**
+   * Runs `work` once no reading of the mounted credential is under way, and
+   * holds the next reading until it ends: the scheduler's tick, which renews
+   * the chain and uses the renewal pair a reading may replace.
+   */
+  exclusively<T>(work: () => Promise<T>): Promise<T> {
+    return this.turns.run(work);
+  }
+
+  /**
+   * One reading of the mounted credential: adopted, or refused for a fault of
+   * its own. Never throws, since a later reading runs on a timer.
+   *
+   * A signer restarting or slow to answer says nothing about the credential,
+   * which the console would have the operator replace: it is read again at the
+   * daemon's own backoff until the signer answers (`credentialUnchecked`).
+   * Ingesting and re-adopting verify before they write, so a reading the
+   * signer did not answer wrote nothing. Run in turn with the scheduler's ticks
+   * (`exclusively`); once the API is stopping, it reads nothing, and a failure
+   * then is the database going, not the credential.
+   */
+  private async checkMounted(raw: string, attempt: number): Promise<void> {
+    if (this.stopped) return;
     try {
       const credential = parseGuardianCredential(
         raw,
@@ -165,14 +286,38 @@ export class GuardianService implements OnApplicationBootstrap {
       } else {
         await this.ingest(credential);
       }
+      this.unchecked = null;
+      this.settle();
     } catch (error) {
       // Logged rather than thrown. A bad credential is a deployment that an
       // operator has to look at, and a process that exits on boot gives them a
       // container restarting every five seconds instead of a UI that says what
-      // is wrong. A refused re-adoption leaves the realm already held running.
-      this.logger.error(
-        `The mounted realm credential was refused: ${(error as Error).message}`,
-      );
+      // is wrong -- the status route answers it (`credentialRefused`). A
+      // refused re-adoption leaves the realm already held running.
+      if (this.stopped) return;
+      const message = (error as Error).message;
+      if (signerUnanswered(error)) {
+        if (!this.unchecked) {
+          this.logger.error(
+            `The mounted realm credential could not be checked: ${message}. ` +
+              'Nothing is refused; it is read again until the signer answers.',
+          );
+        }
+        this.unchecked = {
+          message,
+          at: this.unchecked?.at ?? new Date().toISOString(),
+        };
+        this.recheck = setTimeout(
+          () => void this.turns.run(() => this.checkMounted(raw, attempt + 1)),
+          backoff(attempt),
+        );
+        this.recheck.unref();
+        return;
+      }
+      this.unchecked = null;
+      this.refused = { message, at: new Date().toISOString() };
+      this.logger.error(`The mounted realm credential was refused: ${message}`);
+      this.settle();
     }
   }
 
@@ -202,7 +347,11 @@ export class GuardianService implements OnApplicationBootstrap {
         chain: credential.chain,
         notAfter: verified.notAfter,
         parentRealmId: null,
-        rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
+        realmId: verified.realmId,
+        rootSeed: this.sealer.seal(
+          Buffer.from(credential.key, 'hex'),
+          sealedAt(realms.rootSeed, verified.realmId),
+        ),
       },
       verified.grants,
     );
@@ -215,6 +364,7 @@ export class GuardianService implements OnApplicationBootstrap {
           guardianName: name,
           telemetrySecret: this.sealer.seal(
             Buffer.from(telemetrySecret, 'utf8'),
+            sealedAt(guardian.telemetrySecret, GUARDIAN_ROW),
           ),
         })
         .returning();
@@ -252,9 +402,9 @@ export class GuardianService implements OnApplicationBootstrap {
    * adopted at setup: adopting it again would put an older chain back. A
    * re-issued credential carries a later `issuedAt`, and is adopted whole even
    * when an online renewal has since given a later chain, because mounting it is
-   * an operator's decision — going offline, for one: chain, renewal pair,
-   * bootstrap and release, while the root seed, the
-   * telemetry secret, every sub-realm and every node stay as they are. One for
+   * an operator's decision — going offline, for one: chain, renewal pair and
+   * bootstrap, while the root seed, the telemetry secret, every sub-realm and
+   * every node stay as they are. One for
    * another realm is refused, and the realm already held goes on running.
    */
   async readopt(credential: GuardianCredential): Promise<boolean> {
@@ -305,10 +455,12 @@ export class GuardianService implements OnApplicationBootstrap {
       severedAt: credential.severedAt ? new Date(credential.severedAt) : null,
       renewalUrl: credential.renewal?.url ?? null,
       renewalToken: credential.renewal
-        ? this.sealer.seal(Buffer.from(credential.renewal.token, 'utf8'))
+        ? this.sealer.seal(
+            Buffer.from(credential.renewal.token, 'utf8'),
+            sealedAt(guardian.renewalToken, GUARDIAN_ROW),
+          )
         : null,
       bootstrap: credential.bootstrap,
-      release: credential.release,
       issuedAt: new Date(credential.issuedAt),
     };
   }
@@ -381,12 +533,28 @@ export class GuardianService implements OnApplicationBootstrap {
         throw error;
       }),
     ]);
-    if (!found || !realm) return { adopted: false };
+    // Said adopted or not: the windows it signs with, and a refused or
+    // unchecked credential.
+    const always = {
+      nodeCredentialDays: this.config.getOrThrow<
+        GuardianConfig['nodeCredentialDays']
+      >('guardian.nodeCredentialDays'),
+      delegationDays: this.config.getOrThrow<GuardianConfig['delegationDays']>(
+        'guardian.delegationDays',
+      ),
+      renewalLeadDays: this.config.getOrThrow<
+        GuardianConfig['renewalLeadDays']
+      >('guardian.renewalLeadDays'),
+      credentialRefused: this.refused,
+      credentialUnchecked: this.unchecked,
+    };
+    if (!found || !realm) return { adopted: false, ...always };
 
     const now = new Date();
 
     return {
       adopted: true,
+      ...always,
       guardianId: found.guardianId,
       guardianName: found.guardianName,
       tier: found.tier,
@@ -429,9 +597,11 @@ export class GuardianService implements OnApplicationBootstrap {
    * ingested one is before it replaces the one held, and `bootstrap` replaces
    * the issuer's list. `link` — the renewed edge on its own, for installing on
    * one running anchor so it spreads by gossip — is **deliberately ignored**:
-   * the signing daemon hosts no anchor, the admin nodes' credentials are re-issued
-   * from the realm's chain daily (see `AdminNodeService`), and a sub-realm's stored
-   * chain is re-signed from the fresh one, so each node leaves its next
+   * the signing daemon hosts no anchor, and the guardian realm's admin node,
+   * whose standing credential is the fresh chain and a leaf, is re-signed at
+   * its next round once the root chain changes (`AdminNodeService.reconcile`),
+   * so anchor takes the fresher link from it at once. A sub-realm's stored
+   * chain is re-signed from the fresh one too, so each node leaves its next
    * renewal with the fresher link inside its new chain.
    *
    * Bounded every way the threat model asks: thirty seconds, a 1 MiB answer,
@@ -457,7 +627,12 @@ export class GuardianService implements OnApplicationBootstrap {
         method: 'POST',
         headers: {
           accept: 'application/json',
-          authorization: `Bearer ${this.sealer.open(row.renewalToken).toString('utf8')}`,
+          authorization: `Bearer ${this.sealer
+            .open(
+              row.renewalToken,
+              sealedAt(guardian.renewalToken, GUARDIAN_ROW),
+            )
+            .toString('utf8')}`,
         },
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
@@ -518,9 +693,7 @@ export class GuardianService implements OnApplicationBootstrap {
     } catch (error) {
       // A signer restarting or slow to answer says nothing about the chain,
       // which is asked about again soon rather than at the next six-hourly tick.
-      const transient =
-        error instanceof ServiceUnavailableException ||
-        error instanceof GatewayTimeoutException;
+      const transient = signerUnanswered(error);
       return this.recordFailure(
         row.id,
         `the renewed delegation ${transient ? 'could not be verified' : 'was rejected'}: ${describe(error)}`,
@@ -645,4 +818,15 @@ function describe(error: unknown): string {
   const cause = e.cause?.code ?? e.cause?.message;
 
   return cause ? `${e.message} (${cause})` : e.message;
+}
+
+/**
+ * Whether a failure is the signer not answering -- restarting, or slow -- as
+ * `mapGrpcError` maps it: no verdict on what it was asked.
+ */
+function signerUnanswered(error: unknown): boolean {
+  return (
+    error instanceof ServiceUnavailableException ||
+    error instanceof GatewayTimeoutException
+  );
 }

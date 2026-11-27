@@ -493,7 +493,7 @@ describe('RealmControlService', () => {
       })
       .mockResolvedValueOnce({
         subnets: {
-          entries: ['all'],
+          entries: ['*'],
           by: 'anchorcli',
           atUnixNanos: 1_700_000_000_000_000_000n,
           withheld: [],

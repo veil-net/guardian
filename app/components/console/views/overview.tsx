@@ -9,7 +9,7 @@ import { AttentionList, type AttentionItem, type AttentionLevel } from "@/compon
 import { cnOf, PROFILE_KIND } from "@/components/console/certificates/vocabulary"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
-import { cryptographicPairs, inventoryHref } from "@/components/console/inventory/vocabulary"
+import { CRITICAL_WHY, cryptographicPairs, inventoryHref } from "@/components/console/inventory/vocabulary"
 import { testsHref } from "@/components/console/audit/vocabulary"
 import { accountNeed, peopleHref, personHref, personName } from "@/components/console/manage/vocabulary"
 import { Page, PageHeader } from "@/components/console/primitives"
@@ -20,7 +20,7 @@ import { useAuditTests } from "@/hooks/use-audit"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import { allRealmsCbomHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
-import { daysLeft, fdate, plural } from "@/lib/guardian/format"
+import { daysLeft, fdate, pct, plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 
 /**
@@ -129,7 +129,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
           level: "critical",
           area: "Discover",
           title: `${plural(r.summary.critical, "service pair")} at critical risk in ${g.realmLabel(realm)}`,
-          sub: "TLS 1.1 or earlier, or RSA key transport.",
+          sub: CRITICAL_WHY,
           action: "Review pairs",
           name: `at critical risk in ${g.realmLabel(realm)}`,
           href: inventoryHref({ realm: realm.id, risk: ["critical"] }),
@@ -162,7 +162,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       area: discover.title,
       label: "Quantum readiness",
       state: state(inventory.pending, inventory.error),
-      figure: cryptographic ? `${Math.round((s.safe / cryptographic) * 100)}%` : "—",
+      figure: cryptographic ? `${pct(s.safe, cryptographic)}%` : "—",
       context: s.pairs ? `${s.safe} of ${cryptographic} cryptographic pairs` : "No traffic observed",
       bar: s.pairs
         ? { label: `Risk mix: ${mix.map((m) => `${s[m.key]} ${m.word}`).join(", ")}`, parts: mix.map((m) => ({ key: m.key, value: s[m.key], tone: m.tone })) }
@@ -263,7 +263,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         g.credential.days < 0
           ? `Guardian realm credential expired ${plural(-g.credential.days, "day")} ago`
           : `Guardian realm credential expires in ${plural(g.credential.days, "day")}`,
-      sub: "Renews automatically with Traveller.",
+      sub: g.renewal.said,
       due: dueIn(g.credential.days),
       action: "Open Protect",
       href: "/protect",

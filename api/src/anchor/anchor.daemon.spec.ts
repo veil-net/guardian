@@ -1,4 +1,5 @@
 import { firstValueFrom } from 'rxjs';
+import { ChildProcess } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -15,43 +16,86 @@ import { loadAnchorConfig } from './anchor.config';
 import { AnchorDaemon } from './anchor.daemon';
 
 /**
- * A stand-in `anchord`: a node script that records each run beside its socket,
- * then either listens on `-socket` until told to stop or exits at once. The
- * supervisor only ever sees a process and a socket, so that is all this is.
- * Traveller's `anchor.daemon.spec.ts` pins the same supervision.
+ * How a stand-in `anchord` behaves: it listens until SIGTERM (`listens`), exits
+ * at once (`exits`), stops after SIGTERM only once its goodbye is over, as
+ * anchord saying an admin node's goodbye does (`slow`: until the test writes
+ * `goodbye` beside its socket), or never stops for one (`stubborn`).
  */
-const script = (listens: boolean) => `#!/usr/bin/env node
+type Behaviour = 'listens' | 'exits' | 'slow' | 'stubborn';
+
+/** What each behaviour does once it has started, beside its socket. */
+const behaviours: Record<Behaviour, string> = {
+  exits: `process.stderr.write('panic: the last words, with no newline after them');
+process.exitCode = 1;`,
+  listens: `listen();
+process.on('SIGTERM', () => {
+  record('terms');
+  server.close(() => process.exit(0));
+});`,
+  slow: `listen();
+process.on('SIGTERM', () => {
+  record('terms');
+  const over = path.join(path.dirname(socket), 'goodbye');
+  const saying = setInterval(() => {
+    if (!fs.existsSync(over)) return;
+    clearInterval(saying);
+    server.close(() => process.exit(0));
+  }, 10);
+});`,
+  stubborn: `listen();
+process.on('SIGTERM', () => record('terms'));`,
+};
+
+/**
+ * A stand-in `anchord`: a node script that records each run, and each SIGTERM it
+ * receives, beside its socket, and behaves as `behaviour` says. The supervisor
+ * only ever sees a process and a socket, so that is all this is. Traveller's
+ * `anchor.daemon.spec.ts` pins the same supervision.
+ */
+const script = (behaviour: Behaviour) => `#!/usr/bin/env node
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const args = process.argv.slice(2);
 const socket = args[args.indexOf('-socket') + 1];
-fs.appendFileSync(path.join(path.dirname(socket), 'runs'), 'x');
-${
-  listens
-    ? `fs.rmSync(socket, { force: true });
-const server = net.createServer((c) => c.end()).listen(socket);
-process.on('SIGTERM', () => server.close(() => process.exit(0)));`
-    : `process.stderr.write('panic: the last words, with no newline after them');
-process.exitCode = 1;`
-}
+const record = (file) => fs.appendFileSync(path.join(path.dirname(socket), file), 'x');
+let server;
+const listen = () => {
+  fs.rmSync(socket, { force: true });
+  server = net.createServer((c) => c.end()).listen(socket);
+};
+record('runs');
+${behaviours[behaviour]}
 `;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('AnchorDaemon', () => {
   let dir: string;
   let daemon: AnchorDaemon | undefined;
 
-  const runs = () => {
+  const count = (file: string) => {
     try {
-      return readFileSync(join(dir, 'runs'), 'utf8').length;
+      return readFileSync(join(dir, file), 'utf8').length;
     } catch {
       return 0;
     }
   };
+  const runs = () => count('runs');
+  const terms = () => count('terms');
+  /** Ends a `slow` stand-in's goodbye. */
+  const goodbye = () => writeFileSync(join(dir, 'goodbye'), '');
+  /** Settles once `done` holds, however long the host takes to get there. */
+  const until = async (done: () => boolean) => {
+    while (!done()) await wait(10);
+  };
 
-  const build = (listens: boolean, source?: AnchordSource): AnchorDaemon => {
+  const build = (
+    behaviour: Behaviour,
+    options: { source?: AnchordSource; shutdownGraceMs?: number } = {},
+  ): AnchorDaemon => {
     const binary = join(dir, 'anchord');
-    writeFileSync(binary, script(listens));
+    writeFileSync(binary, script(behaviour));
     chmodSync(binary, 0o755);
 
     return new AnchorDaemon(
@@ -66,11 +110,11 @@ describe('AnchorDaemon', () => {
         pidFile: join(dir, 'anchord.pid'),
         allowCredentials: true,
         startTimeoutMs: 5_000,
-        shutdownGraceMs: 5_000,
+        shutdownGraceMs: options.shutdownGraceMs ?? 5_000,
         callTimeoutMs: 5_000,
         verbose: false,
       },
-      source,
+      options.source,
     );
   };
 
@@ -95,18 +139,18 @@ describe('AnchorDaemon', () => {
   });
 
   it('fails the boot when the first spawn never listens, and starts nothing after it', async () => {
-    daemon = build(false);
+    daemon = build('exits');
 
     await expect(daemon.onModuleInit()).rejects.toThrow(/before it listened/);
 
     // Longer than the first backoff: a supervisor that had scheduled a respawn
     // would have run the binary again by now, outliving the boot it failed.
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await wait(600);
     expect(runs()).toBe(1);
   });
 
   it('explains a daemon that never listened with its last words, newline or not', async () => {
-    daemon = build(false);
+    daemon = build('exits');
 
     await expect(daemon.onModuleInit()).rejects.toThrow(
       /The last of anchord's output:\n {2}panic: the last words, with no newline after them$/,
@@ -114,7 +158,7 @@ describe('AnchorDaemon', () => {
   });
 
   it('goes on restarting when a restart fails before there is a child to exit', async () => {
-    daemon = build(true);
+    daemon = build('listens');
     await daemon.onModuleInit();
     // The token file cannot be written while a directory holds its name.
     rmSync(join(dir, 'token'));
@@ -123,7 +167,7 @@ describe('AnchorDaemon', () => {
 
     const restarted = firstValueFrom(daemon.started$);
     daemon.recycle(1);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await wait(400);
     expect(runs()).toBe(1);
     rmSync(join(dir, 'token'), { recursive: true });
 
@@ -136,7 +180,7 @@ describe('AnchorDaemon', () => {
   it('starts though the pid cannot be recorded: the file only serves to reclaim an orphan', async () => {
     mkdirSync(join(dir, 'anchord.pid'));
     writeFileSync(join(dir, 'anchord.pid', 'held'), '');
-    daemon = build(true);
+    daemon = build('listens');
 
     await daemon.onModuleInit();
     expect(daemon.generation).toBe(1);
@@ -146,7 +190,7 @@ describe('AnchorDaemon', () => {
   });
 
   it('restarts a daemon that dies after it listened, and stops it for good on shutdown', async () => {
-    daemon = build(true);
+    daemon = build('listens');
     await daemon.onModuleInit();
     expect(runs()).toBe(1);
 
@@ -167,20 +211,20 @@ describe('AnchorDaemon', () => {
     expect(alive(second)).toBe(false);
     expect(existsSync(join(dir, 'anchord.pid'))).toBe(false);
     expect(existsSync(join(dir, 'token'))).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await wait(600);
     expect(runs()).toBe(2);
   });
 
   it('runs what its source names at each spawn, and recycles only the generation asked for', async () => {
     // Two copies of the stand-in: the daemon is moved from one to the other the
     // way a conflux release is, by naming another file before the next spawn.
-    build(true);
+    build('listens');
     const first = join(dir, 'anchord');
     const second = join(dir, 'anchord-next');
     writeFileSync(second, readFileSync(first));
     chmodSync(second, 0o755);
     let current = first;
-    daemon = build(true, { path: () => current });
+    daemon = build('listens', { source: { path: () => current } });
 
     await daemon.onModuleInit();
     expect(daemon.generation).toBe(1);
@@ -189,7 +233,7 @@ describe('AnchorDaemon', () => {
     // A generation that is not the one running restarts nothing.
     current = second;
     daemon.recycle(0);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await wait(600);
     expect(daemon.generation).toBe(1);
     expect(runs()).toBe(1);
 
@@ -200,5 +244,73 @@ describe('AnchorDaemon', () => {
     expect(daemon.runs(second)).toBe(true);
     expect(daemon.runs(first)).toBe(false);
     expect(runs()).toBe(2);
+  });
+
+  describe('stopping a daemon', () => {
+    /**
+     * The SIGTERMs the supervisor sent, counted as it sends them: the stand-in
+     * may end its goodbye before it has handled a second, and miss it.
+     */
+    let sent: () => number;
+
+    beforeEach(() => {
+      const kills = jest.spyOn(ChildProcess.prototype, 'kill');
+      sent = () =>
+        kills.mock.calls.filter(([signal]) => signal === 'SIGTERM').length;
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    // anchord takes a second signal as its default action, which ends it on the
+    // spot and cuts an admin node's goodbye short.
+    it('signals it once however often it is recycled', async () => {
+      daemon = build('slow');
+      await daemon.onModuleInit();
+
+      const restarted = firstValueFrom(daemon.started$);
+      daemon.recycle(1);
+      // Asked again while the first is still saying goodbye, once it has seen
+      // the first: two signals sent at once arrive as one.
+      await until(() => terms() === 1);
+      daemon.recycle(1);
+      goodbye();
+
+      await expect(restarted).resolves.toBe(2);
+      expect(sent()).toBe(1);
+      expect(terms()).toBe(1);
+    });
+
+    it('kills a recycled daemon that will not stop, and restarts it', async () => {
+      daemon = build('stubborn', { shutdownGraceMs: 300 });
+      await daemon.onModuleInit();
+
+      const restarted = firstValueFrom(daemon.started$);
+      daemon.recycle(1);
+
+      // Only SIGKILL ends this one, after the grace.
+      await expect(restarted).resolves.toBe(2);
+      expect(terms()).toBe(1);
+    });
+
+    it('waits out a recycle under way at shutdown, without a second signal or a restart', async () => {
+      daemon = build('slow');
+      await daemon.onModuleInit();
+      const pid = Number(readFileSync(join(dir, 'anchord.pid'), 'utf8'));
+
+      daemon.recycle(1);
+      // Shut down while it is still saying goodbye, once it has seen the signal.
+      await until(() => terms() === 1);
+      const stopped = daemon.onApplicationShutdown();
+      goodbye();
+      await stopped;
+      // Recycling once stopping does nothing: no successor is coming.
+      daemon.recycle(1);
+      await wait(600);
+
+      expect(alive(pid)).toBe(false);
+      expect(sent()).toBe(1);
+      expect(terms()).toBe(1);
+      expect(runs()).toBe(1);
+    });
   });
 });
