@@ -117,6 +117,39 @@ test("Ctrl and the wheel zoom the view, the wheel alone scrolls the page, and th
   await expect.poll(office, "turned").not.toBeCloseTo(before, 0)
 })
 
+test("a pinch zooms by as much as it moved, not a step an event", async ({ page }) => {
+  test.skip(isMobile(page), "a phone pinches with two fingers")
+  await page.goto("/protect")
+  await expect(map(page)).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const start = await spread(page)
+
+  // A trackpad's pinch: a run of small wheel events, Ctrl set by the browser.
+  await picture(page).evaluate((canvas) => {
+    for (let i = 0; i < 20; i++) {
+      canvas.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -2, bubbles: true, cancelable: true }))
+    }
+  })
+  await expect.poll(() => spread(page), "zoomed in").toBeGreaterThan(start * 1.02)
+  expect(await spread(page), "not to the limit").toBeLessThan(start * 1.5)
+})
+
+test("a context the browser takes away leaves the list, and nothing said in the console", async ({ page }) => {
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+
+  await picture(page).evaluate((canvas) => {
+    const gl = (canvas as HTMLCanvasElement).getContext("webgl2")
+    gl?.getExtension("WEBGL_lose_context")?.loseContext()
+  })
+
+  await expect(card).toHaveAttribute("data-state", "fallback")
+  await expect(picture(page)).toHaveCount(0)
+  await expect(card.getByRole("group", { name: "View" })).toHaveCount(0)
+  await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
+})
+
 test("nothing is drawn while nothing changes", async ({ page }) => {
   // Every frame the scene draws clears its canvas first.
   await page.addInitScript(() => {

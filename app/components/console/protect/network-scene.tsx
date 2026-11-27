@@ -71,10 +71,10 @@ interface SceneProps {
 }
 
 /**
- * A step of the buttons and of a wheel's notch: 15° of turn, and 15% of
- * zoom. The controls' dolly scales the camera's distance by what it is given
- * either way (`dollyIn` multiplies, `dollyOut` divides), so a step in is the
- * distance over 1.15.
+ * A step of the buttons: 15° of turn, and 15% of zoom. The controls' dolly
+ * scales the camera's distance by what it is given either way (`dollyIn`
+ * multiplies, `dollyOut` divides), so a step in is the distance over 1.15. A
+ * wheel or a pinch zooms by its own size, as the controls measure it.
  */
 const TURN = Math.PI / 12
 const ZOOM = 1 / 1.15
@@ -407,15 +407,12 @@ function createEngine(
     if (id) on.open(id)
   }
   const onLeave = () => on.hover(null)
-  // The controls zoom only for two fingers. Ctrl or ⌘ with the wheel zooms
-  // here, a step a notch; a plain wheel is left to scroll the page. Both are
-  // heard on the way down, before the controls see the event.
+  // The controls zoom for two fingers, and for a wheel with Ctrl or ⌘ held --
+  // a trackpad's pinch is one -- by as much as it turned; a plain wheel is
+  // left to scroll the page. Both are decided on the way down, before the
+  // controls see the event.
   const onWheel = (e: WheelEvent) => {
-    controls.enableZoom = false
-    if (!e.ctrlKey && !e.metaKey) return
-    e.preventDefault()
-    if (e.deltaY < 0) controls.dollyIn(ZOOM)
-    else if (e.deltaY > 0) controls.dollyOut(ZOOM)
+    controls.enableZoom = e.ctrlKey || e.metaKey
   }
   const onPress = (e: PointerEvent) => {
     controls.enableZoom = e.pointerType === "touch"
@@ -456,7 +453,9 @@ function createEngine(
       sphere.dispose()
       box.dispose()
       renderer.dispose()
-      renderer.forceContextLoss()
+      // One the browser took is gone already: asked again, three says it
+      // has no extension to lose it with.
+      if (!renderer.getContext().isContextLost()) renderer.forceContextLoss()
     },
   }
 }

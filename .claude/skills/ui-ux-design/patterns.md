@@ -365,15 +365,16 @@ only the overview fetches.
   size. No damping, no turning on its own and no tween (rules.md, rule 4); the
   ghost buttons in the panel header (Rotate left and right, Zoom in and out,
   Reset view, each with its tooltip) step at once.
-- Drag turns it; Ctrl or ⌘ with the wheel zooms, and a plain wheel scrolls the
-  page. On a phone one finger scrolls the page and two turn and pinch.
+- Drag turns it; Ctrl or ⌘ with the wheel zooms by as much as the wheel
+  turned (a trackpad's pinch is one), and a plain wheel scrolls the page. On a
+  phone one finger scrolls the page and two turn and pinch.
 - The realm list is the keyboard and screen-reader path, beside the picture
   from the card's `@4xl` (scrolling in its column) and under it below that: a
   row under the pointer or in focus lifts its node with its tooltip, and a
   node clicked opens its sheet as its row does. The canvas is `role="img"`
   with a summary; its labels and tooltip are the page's own text over it.
 - Without WebGL2, or once the browser takes the context away, the map is the
-  list alone, its realms in a grid, with nothing said in the console. Leaving
+  list alone, its realms in a grid, with no console error. Leaving
   the page disposes everything and releases the context. The card carries
   `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-edges`
   and `data-flows`: the e2e suite checks the picture through them, and masks
