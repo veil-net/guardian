@@ -493,7 +493,7 @@ describe('readinessReport', () => {
       high: 'key-establishment',
       medium: 'key-establishment',
     });
-    // CNSA 2.0's 2033 rates only under that policy, and is not the soonest.
+    // CNSA 2.0's 2033 is not the soonest either.
     expect(
       due(readinessReport(input({ q: { ...Q, policy: 'cnsa' } }))),
     ).toEqual({

@@ -410,7 +410,7 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
     findings,
     steps,
     deadlines,
-    actBy: actBy(q.policy, due),
+    actBy: actBy(due),
     other: { policy: q.policy === "nist" ? "cnsa" : "nist", pairs: rated.reduce((n, r) => n + r.plan.other.pairs, 0) },
     holding: {
       overlaySafe: safeRows.filter((s) => s.source === "overlay").length,
@@ -442,13 +442,12 @@ const COMPLIANCE: ApiReadinessReport["compliance"] = [
   { framework: "iso27001", frameworkName: "ISO 27001", control: "8.24", title: "Cryptography is used according to defined rules", evidence: ["cbom", "certificate-inventory", "tls-probes"] },
 ]
 
-/** Each severity's soonest due among the findings it rates, as the API's `actBy`: CNSA 2.0's under that policy alone. */
-function actBy(policy: InventoryQuery["policy"], due: (scopes: Scope) => ApiDeadline | null): ApiReadinessReport["actBy"] {
+/** Each severity's soonest due among the findings it rates, as the API's `actBy`. */
+function actBy(due: (scopes: Scope) => ApiDeadline | null): ApiReadinessReport["actBy"] {
   const at = (d: ReportDue) => (d === "now" ? "" : (d?.at ?? "\uffff"))
   const out: ApiReadinessReport["actBy"] = { critical: null, high: null, medium: null }
   for (const f of FINDINGS) {
     if (f.severity === "informational" || f.due === null) continue
-    if (f.due !== "now" && f.due.includes("cnsa") && policy !== "cnsa") continue
     const d: ReportDue = f.due === "now" ? "now" : due(f.due)
     if (at(d) < at(out[f.severity])) out[f.severity] = d
   }

@@ -386,12 +386,19 @@ export function serviceDetail(
   scope: Scope,
   q: InventoryQuery,
   id: string,
-  index: DetailIndex = detailIndex(scope, q),
+  /** The scope read once for many details (the report's); one detail reads only what it needs. */
+  index?: DetailIndex,
 ): ServiceDetail | null {
-  const pair = pairsOf(index.byPair.get(id) ?? [], q.policy)[0];
+  const rows = index
+    ? (index.byPair.get(id) ?? [])
+    : scope.rows.filter((r) => pairId(r) === id);
+  const pair = pairsOf(rows, q.policy)[0];
   if (!pair) return null;
 
-  const ready = serverReady(pair, index.safe);
+  const ready = serverReady(
+    pair,
+    index?.safe ?? safeByServer(scope.rows, q.policy),
+  );
 
   const names = new Map(scope.nodes.map((n) => [n.id, n]));
   const sightings = new Map<string, ServiceDetail['machines'][number]>();
@@ -413,7 +420,10 @@ export function serviceDetail(
     sightings.set(r.nodeId, seen);
   }
 
-  const server = index.byServer.get(serverKey(pair.worst.row)) ?? [];
+  const key = serverKey(pair.worst.row);
+  const server = index
+    ? (index.byServer.get(key) ?? [])
+    : scope.rows.filter((r) => serverKey(r) === key);
   const acceptsClassical = server.some((r) => r.keyExchange === 'classical')
     ? true
     : server.some((r) => r.keyExchange === 'pqc' || r.keyExchange === 'hybrid')
@@ -436,7 +446,8 @@ export function serviceDetail(
 /**
  * What `serviceDetail` reads of a scope, read once however many details are
  * asked of it (the readiness report asks for several a finding): its rows by
- * pair and by server, and each server's safe rows.
+ * pair and by server, and each server's safe rows. One detail (the route's)
+ * reads without it, and an unknown pair stops before the server is read.
  */
 export interface DetailIndex {
   byPair: Map<string, InventoryFlowRow[]>;

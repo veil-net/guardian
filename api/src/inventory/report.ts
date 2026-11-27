@@ -578,7 +578,7 @@ export function readinessReport(input: ReportInput): ReadinessReport {
       policy: q.policy === 'nist' ? 'cnsa' : 'nist',
       pairs: rated.reduce((n, r) => n + r.other.pairs, 0),
     },
-    actBy: actBy(q.policy, due),
+    actBy: actBy(due),
     holding: {
       overlaySafe: safeRows.filter((s) => s.source === 'overlay').length,
       groups: groupsOf(safeRows),
@@ -626,13 +626,11 @@ const day = (iso: string) => {
 };
 
 /**
- * Each severity's soonest due among the findings it rates: a CNSA 2.0 finding
- * only under that policy, `now` before any date, a date before none.
+ * Each severity's soonest due among the findings it rates, `now` before any
+ * date, a date before none. A CNSA 2.0 finding under the NIST policy is dated
+ * by the migration's end, which is never the soonest.
  */
-function actBy(
-  policy: InventoryQuery['policy'],
-  due: (s: DeadlineScope[]) => Due,
-): ReadinessReport['actBy'] {
+function actBy(due: (s: DeadlineScope[]) => Due): ReadinessReport['actBy'] {
   const at = (d: Due) => (d === 'now' ? '' : (d?.at ?? '\uffff'));
   const out: ReadinessReport['actBy'] = {
     critical: null,
@@ -641,12 +639,6 @@ function actBy(
   };
   for (const spec of FINDINGS) {
     if (spec.severity === 'informational') continue;
-    if (
-      Array.isArray(spec.due) &&
-      spec.due.includes('cnsa') &&
-      policy !== 'cnsa'
-    )
-      continue;
     const d = dueOf(spec, due);
     if (at(d) < at(out[spec.severity])) out[spec.severity] = d;
   }
