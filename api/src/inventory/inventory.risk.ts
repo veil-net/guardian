@@ -25,6 +25,12 @@
  *
  * Re-assessed on every read rather than stored, so a policy is a query
  * parameter and a change to these rules applies to everything kept.
+ *
+ * Each verdict carries a stable `code` beside its words: what a report numbers
+ * its findings by, since the words cannot be read back (an old TLS version is
+ * said as its own label). The TLS endpoints guardian probes and the
+ * certificates it issued are rated here too (`assessEndpoint`,
+ * `assessCertificate`), on the same tiers, so risk stays one set of rules.
  */
 
 export type Risk =
@@ -45,8 +51,35 @@ export interface Handshake {
   cipher: string | null;
 }
 
+/**
+ * Why, as a stable code: one per rule below, whatever the words. `legacy-tls`
+ * is TLS 1.1 or older, any SSL, DTLS 1.0; `endpoint-classical` a probed
+ * endpoint's classical key exchange; `classical-signature` and
+ * `pqc-signature` a signature, on an issued certificate or a probed endpoint's
+ * chain.
+ */
+export type RiskCode =
+  | 'null-cipher'
+  | 'legacy-tls'
+  | 'rsa-key-transport'
+  | 'no-forward-secrecy'
+  | 'anonymous'
+  | 'ssh-sha1'
+  | 'classical'
+  | 'endpoint-classical'
+  | 'not-nist'
+  | 'below-cnsa'
+  | 'classical-signature'
+  | 'pqc-signature'
+  | 'hybrid'
+  | 'pqc'
+  | 'resumed'
+  | 'not-observed'
+  | 'none';
+
 export interface Assessment {
   risk: Risk;
+  code: RiskCode;
   /** A few words saying why, as the console's table shows them. */
   reason: string;
 }
@@ -88,64 +121,76 @@ export const worse = (a: Risk, b: Risk): boolean => RANK[a] > RANK[b];
 export const atRisk = (risk: Risk): boolean =>
   risk === 'critical' || risk === 'high' || risk === 'medium';
 
+/** Each code's words, but `legacy-tls`'s: the version's own label. */
 export const REASONS = {
-  nullCipher: 'NULL cipher suite: traffic not encrypted',
-  rsa: 'RSA key transport, no forward secrecy',
-  noForwardSecrecy: 'No forward secrecy',
+  'null-cipher': 'NULL cipher suite: traffic not encrypted',
+  'rsa-key-transport': 'RSA key transport, no forward secrecy',
+  'no-forward-secrecy': 'No forward secrecy',
   anonymous: 'Unauthenticated key exchange',
-  sshSha1: 'SHA-1 SSH key exchange',
+  'ssh-sha1': 'SHA-1 SSH key exchange',
   classical: 'Classical key exchange: harvest now, decrypt later',
-  notNist: 'Post-quantum, not NIST-standard',
-  belowCnsa: 'Post-quantum, below CNSA 2.0',
+  'endpoint-classical': 'Classical key exchange: harvest now, decrypt later',
+  'not-nist': 'Post-quantum, not NIST-standard',
+  'below-cnsa': 'Post-quantum, below CNSA 2.0',
+  'classical-signature': 'Classical signature',
+  'pqc-signature': 'Post-quantum signature with ML-DSA',
   hybrid: 'Hybrid key exchange with ML-KEM',
   pqc: 'Post-quantum key exchange with ML-KEM',
   resumed: 'Resumed session: no key exchange observed',
-  unknown: 'Key exchange not observed',
+  'not-observed': 'Key exchange not observed',
   none: 'No cryptographic protocol',
-} as const;
+} as const satisfies Record<Exclude<RiskCode, 'legacy-tls'>, string>;
+
+/** A verdict, in its code's words. */
+const said = (
+  risk: Risk,
+  code: Exclude<RiskCode, 'legacy-tls'>,
+): Assessment => ({ risk, code, reason: REASONS[code] });
 
 /** The risk of one row's handshake under `policy`. */
 export function assess(h: Handshake, policy: Policy): Assessment {
   switch (h.keyExchange) {
     case 'none':
-      return { risk: 'none', reason: REASONS.none };
+      return said('none', 'none');
     case 'classical':
       return classical(h);
     case 'pqc':
     case 'hybrid':
       return postQuantum(h, policy);
     case 'resumed':
-      return { risk: 'unassessed', reason: REASONS.resumed };
+      return said('unassessed', 'resumed');
     default:
-      return { risk: 'unassessed', reason: REASONS.unknown };
+      return said('unassessed', 'not-observed');
   }
 }
 
 function classical(h: Handshake): Assessment {
   const version = tlsVersion(h.tlsVersion);
-  if (version?.legacy) return { risk: 'critical', reason: version.label };
+  if (version?.legacy) {
+    return { risk: 'critical', code: 'legacy-tls', reason: version.label };
+  }
 
   // TLS 1.2 and older choose their key exchange with the cipher suite.
   if (version && !version.tls13) {
     switch (suiteClass(h.cipher ?? '')) {
       case 'null':
-        return { risk: 'critical', reason: REASONS.nullCipher };
+        return said('critical', 'null-cipher');
       case 'rsa':
-        return { risk: 'critical', reason: REASONS.rsa };
+        return said('critical', 'rsa-key-transport');
       case 'static':
-        return { risk: 'critical', reason: REASONS.noForwardSecrecy };
+        return said('critical', 'no-forward-secrecy');
       case 'anon':
-        return { risk: 'critical', reason: REASONS.anonymous };
+        return said('critical', 'anonymous');
     }
   }
 
   // Every SHA-1 method: diffie-hellman-group1-sha1, -group14-sha1,
   // -group-exchange-sha1, rsa1024-sha1 and GSS-API's, which RFC 9142 retires.
   if (h.protocol === 'ssh' && h.group && /sha1(-|$)/.test(h.group)) {
-    return { risk: 'critical', reason: REASONS.sshSha1 };
+    return said('critical', 'ssh-sha1');
   }
 
-  return { risk: 'high', reason: REASONS.classical };
+  return said('high', 'classical');
 }
 
 /** What a TLS 1.2 key exchange settles on its own. */
@@ -256,17 +301,42 @@ function keyExchangeFamily(cipher: string): string | null {
 function postQuantum(h: Handshake, policy: Policy): Assessment {
   // anchor sets a standing on every post-quantum verdict; one without is not
   // taken on trust.
-  if (h.standing !== 'nist') {
-    return { risk: 'medium', reason: REASONS.notNist };
-  }
+  if (h.standing !== 'nist') return said('medium', 'not-nist');
   if (policy === 'cnsa' && !mlkem1024(h.group)) {
-    return { risk: 'medium', reason: REASONS.belowCnsa };
+    return said('medium', 'below-cnsa');
   }
 
-  return {
-    risk: 'safe',
-    reason: h.keyExchange === 'pqc' ? REASONS.pqc : REASONS.hybrid,
-  };
+  return said('safe', h.keyExchange === 'pqc' ? 'pqc' : 'hybrid');
+}
+
+/**
+ * A TLS endpoint guardian probed, rated by what its last probe negotiated, on
+ * a flow's tiers: a classical key exchange is high, harvest now, decrypt
+ * later, and is the one thing that fails the requirement an endpoint is held
+ * to (`judged` in `pki.endpoints.ts`); one that holds is medium under a
+ * classical signature, which the signatures phase moves, and safe otherwise.
+ * Not under a policy: the requirement is a post-quantum key exchange.
+ */
+export function assessEndpoint(probe: {
+  groupClass: string;
+  signatureClass?: string | null;
+}): Assessment {
+  if (probe.groupClass === 'classical')
+    return said('high', 'endpoint-classical');
+  if (probe.signatureClass === 'classical') {
+    return said('medium', 'classical-signature');
+  }
+  return said('safe', probe.groupClass === 'pqc' ? 'pqc' : 'hybrid');
+}
+
+/**
+ * A certificate an authority here issued, rated by its key: a classical one
+ * is medium, which the signatures phase moves; an ML-DSA one is safe.
+ */
+export function assessCertificate(keyClass: 'pqc' | 'classical'): Assessment {
+  return keyClass === 'classical'
+    ? said('medium', 'classical-signature')
+    : said('safe', 'pqc-signature');
 }
 
 /**

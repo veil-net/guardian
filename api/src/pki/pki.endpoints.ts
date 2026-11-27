@@ -13,6 +13,7 @@ import { eq, inArray, isNull, lt, or } from 'drizzle-orm';
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
 import { DRIZZLE, type Database } from '../database/database.module';
+import { assessEndpoint } from '../inventory/inventory.risk';
 import {
   certAuthorities,
   certEndpoints,
@@ -318,8 +319,10 @@ export class EndpointsService
 
 /**
  * A probe's answer against the requirement: a post-quantum key exchange, ML-KEM
- * alone or in a hybrid. A handshake that never completed is unreachable, in
- * conflux's words; a chain that verified to a root here names its leaf.
+ * alone or in a hybrid, which only a classical one fails (`assessEndpoint`,
+ * where a probe is rated as a flow is). A handshake that never completed is
+ * unreachable, in conflux's words; a chain that verified to a root here names
+ * its leaf.
  *
  * **The leaf is dated whatever its chain.** conflux describes the certificate
  * the server sent first whether or not it verified, so a certificate from
@@ -365,7 +368,7 @@ export function judged(
         }
       : {}),
   };
-  if (result.groupClass === 'classical') {
+  if (assessEndpoint(result).code === 'endpoint-classical') {
     return {
       outcome: 'fails',
       report: {

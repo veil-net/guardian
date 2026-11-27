@@ -1,11 +1,11 @@
 import type { InventoryFlowRow } from '../database/schema';
 import {
   mlkem1024,
-  REASONS,
   tlsVersion,
   type Blocker,
   type Policy,
   type Risk,
+  type RiskCode,
 } from './inventory.risk';
 
 /** The row a pair's risk is read from, and that risk. */
@@ -23,6 +23,7 @@ export interface Worst {
     | 'evidence'
   >;
   risk: Risk;
+  code: RiskCode;
   reason: string;
 }
 
@@ -37,12 +38,12 @@ export function why(
   serverReady: boolean,
   policy: Policy,
 ): string {
-  const { row, reason } = worst;
+  const { row, code } = worst;
   const chosen = row.group ?? 'a classical group';
 
   switch (worst.risk) {
     case 'critical':
-      return critical(row, reason);
+      return critical(row, code, worst.reason);
 
     case 'none':
       return 'This traffic carries no cryptographic protocol, so there is no key exchange to assess.';
@@ -74,7 +75,7 @@ export function why(
     }
 
     case 'medium':
-      return reason === REASONS.belowCnsa
+      return code === 'below-cnsa'
         ? `${chosen} is NIST-standard, but CNSA 2.0 requires ML-KEM-1024.`
         : row.standing === 'obsolete'
           ? `${chosen} is a pre-standard Kyber draft, not ML-KEM (FIPS 203).`
@@ -96,27 +97,27 @@ export function why(
   }
 }
 
-function critical(row: Worst['row'], reason: string): string {
-  switch (reason) {
-    case REASONS.nullCipher:
+function critical(row: Worst['row'], code: RiskCode, reason: string): string {
+  switch (code) {
+    case 'null-cipher':
       return 'The connection negotiated a NULL cipher suite, so its traffic is not encrypted.';
-    case REASONS.rsa:
+    case 'rsa-key-transport':
       return (
         "The session keys were encrypted with the server's RSA key, so anyone " +
         'who obtains that key can decrypt recorded traffic without a quantum ' +
         'computer.'
       );
-    case REASONS.noForwardSecrecy:
+    case 'no-forward-secrecy':
       return (
         `${row.cipher ?? 'The cipher suite'} uses no ephemeral key, so anyone ` +
         "who obtains the server's key can decrypt recorded traffic."
       );
-    case REASONS.anonymous:
+    case 'anonymous':
       return (
         'The key exchange is unauthenticated, so an attacker on the network ' +
         'path can intercept the connection.'
       );
-    case REASONS.sshSha1:
+    case 'ssh-sha1':
       return `${row.group ?? 'The SSH key exchange'} relies on SHA-1, which RFC 9142 deprecates.`;
     default:
       return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and insecure, even without a quantum computer.`;

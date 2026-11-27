@@ -20,6 +20,7 @@ const pair = (over: Partial<ServiceRow>): ServiceRow => ({
   application: 'curl',
   source: 'interfaces',
   risk: 'high',
+  riskCode: 'classical',
   riskReason: 'Classical key exchange: harvest now, decrypt later',
   keyExchange: 'classical',
   group: 'x25519',

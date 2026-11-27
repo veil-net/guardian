@@ -91,7 +91,7 @@ describe('the audit tests', () => {
           risk: 'critical',
           tlsVersion: 'TLS 1.2',
           protocol: 'tls',
-          reason: REASONS.nullCipher,
+          reason: REASONS['null-cipher'],
         },
         {
           realm: 'field',

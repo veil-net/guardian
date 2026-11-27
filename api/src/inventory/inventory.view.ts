@@ -61,10 +61,8 @@ export interface CoverageScope extends Scope {
 }
 
 /** A row and its risk. */
-interface Assessed {
+interface Assessed extends Assessment {
   row: InventoryFlowRow;
-  risk: Risk;
-  reason: string;
 }
 
 /** A service pair: an application reaching a service, on any of the realm's machines. */
@@ -213,6 +211,7 @@ function serviceRow(pair: Pair, ready: boolean): ServiceRow {
     application: w.application,
     source: w.source as ServiceRow['source'],
     risk: pair.worst.risk,
+    riskCode: pair.worst.code,
     riskReason: pair.worst.reason,
     keyExchange: w.keyExchange,
     group: w.group,

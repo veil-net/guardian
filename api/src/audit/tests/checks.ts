@@ -122,7 +122,7 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
       g.services
         .filter(
           (s) =>
-            s.reason === REASONS.nullCipher ||
+            s.reason === REASONS['null-cipher'] ||
             (s.tlsVersion !== null &&
               /^(SSL|TLS ?1\.[01])/i.test(s.tlsVersion)),
         )

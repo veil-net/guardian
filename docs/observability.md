@@ -402,6 +402,17 @@ so a policy is a query parameter and a change to the rules applies to everything
 | Not assessed | no key exchange seen: a resumed session, a handshake not seen whole |
 | No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
+Each verdict carries a stable code beside its words (`riskCode` beside `riskReason`):
+`null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`,
+`ssh-sha1`, `classical`, `not-nist`, `below-cnsa`, `hybrid`, `pqc`, `resumed`,
+`not-observed`, `none`. The words cannot be read back, since an old TLS version is said
+as its own label, so whatever counts verdicts reads the code. The same file rates the
+TLS endpoints guardian probes and the certificates its authorities issued, on the same
+tiers: an endpoint whose last probe agreed a classical key exchange is High
+(`endpoint-classical`), and is the one outcome that fails its probe; one that held,
+under a classical signature, Medium (`classical-signature`), as is a certificate on a
+classical key; the rest are quantum-safe.
+
 A **service pair** — an application reaching a service — is at its worst assessed row's
 risk across the nodes that saw it in the window, and Not assessed only when none was
 assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: the server, when the client
