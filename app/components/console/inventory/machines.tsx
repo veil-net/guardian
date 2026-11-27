@@ -34,7 +34,8 @@ import { ReadError } from "@/components/console/states"
 
 type Coverage = InventoryParams["coverage"]
 
-const STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
+/** A machine's observer state, as Discover and the readiness report say it. */
+export const MACHINE_STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
   observing: { label: "Observing", tone: "ok" },
   "not-observing": { label: "Not observing", tone: "muted" },
   // As Discover's coverage says it: asked and silent is Medium, never the red of a risk.
@@ -178,7 +179,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
   const realm = g.realmById(m.realmId)
   const openIt = () => g.openNode(m.nodeId)
   const open = rowOpenProps(openIt)
-  const state = STATE[m.state]
+  const state = MACHINE_STATE[m.state]
 
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
@@ -230,7 +231,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
 /** One node on a phone: the row opens its sheet; one with the observer off says how to turn it on. */
 function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: string | null }) {
   const g = useConsole()
-  const state = STATE[m.state]
+  const state = MACHINE_STATE[m.state]
   const detail =
     m.state === "observing"
       ? `${thousands(m.records)} records · ${ago(m.lastRecordAt)}`

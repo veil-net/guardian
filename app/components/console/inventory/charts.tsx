@@ -6,7 +6,7 @@ import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { ChartContainer, ChartTooltip, type ChartConfig } from "@/components/ui/chart"
 import type { ApiDeadline, ApiInventory } from "@/lib/guardian/api-types"
-import { DAY, getNow, ms } from "@/lib/guardian/format"
+import { DAY, getNow, ms, pct } from "@/lib/guardian/format"
 
 /**
  * The inventory's two pictures: the share of pairs that were quantum-safe each
@@ -22,7 +22,7 @@ const dayLabel = (t: number) => {
 }
 
 /** A day's share, in percent; none on a day nothing was seen. */
-export const safePct = (t: { pairs: number; safe: number }) => (t.pairs ? Math.round((t.safe / t.pairs) * 100) : null)
+export const safePct = (t: { pairs: number; safe: number }) => (t.pairs ? pct(t.safe, t.pairs) : null)
 
 const config = { pct: { label: "Quantum-safe", color: "var(--sidebar-primary)" } } satisfies ChartConfig
 

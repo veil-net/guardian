@@ -143,4 +143,17 @@ function recordQuery<T, R = T, F extends { [K in keyof F]?: string } = RecordRan
   })
 }
 
-export { ApiError, byId, jsonBody, mergedRecord, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange }
+/**
+ * A document read once and never again: the API records every read of it (a
+ * node's manifest, a readiness report), so the cache keeps nothing, refetches
+ * on nothing, and a failed read is said rather than asked again.
+ */
+const readOnce = {
+  staleTime: Infinity,
+  gcTime: 0,
+  retry: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const
+
+export { ApiError, byId, jsonBody, mergedRecord, putEntry, read, readOnce, recordQuery, retryUnlessAnswered, type ById, type RecordRange }

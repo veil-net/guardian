@@ -70,8 +70,8 @@ const nodesQuery = (realmId: string) =>
 - Every path starts `/api/guardian/…` — the BFF. No call site names the API's host.
 - `lib/query.ts` holds what every hook shares: `read()` turns a `Response`
   into data or an `ApiError` carrying the API's own message; `jsonBody()`,
-  `byId()`, `putEntry()`, `retryUnlessAnswered`, and `mergedRecord()` for
-  logs shown as one record. It builds one request alone,
+  `byId()`, `putEntry()`, `retryUnlessAnswered`, `readOnce` for a document
+  read once, and `mergedRecord()` for logs shown as one record. It builds one request alone,
   the same for every log: `recordQuery(key, path, filters, map)`, a log's page
   (`?…filters&limit=200&cursor=…`), its path and filters written by the hook
   that reads it.
@@ -185,8 +185,8 @@ come first; invalidation is for what the response does not contain.
   `onMutate` cancels, snapshots and writes; `onError` restores; `onSettled`
   invalidates the one key it touched.
 - Read-once documents opt out of refetching: the manifest query and the
-  readiness report's (`useReadinessReport`) are `staleTime: Infinity`,
-  `gcTime: 0`, `retry: false`, no refetch on focus or reconnect — the API logs
+  readiness report's (`useReadinessReport`) take `readOnce` (`staleTime:
+  Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus or reconnect) — the API logs
   every fetch of a manifest, and records every read of a report under the id
   it answers, so the next visit to the page is a new report.
 - A mutation whose answer carries a secret — a manifest, a password — is

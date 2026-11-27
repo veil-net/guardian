@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { changeWords } from "@/components/console/discover/plan"
 import type { ApiReadinessReport, ApiReportFinding, ApiReportStep, ReportDue, ReportSeverity } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
-import { toneBadge, type Tone } from "@/lib/guardian/tone"
+import { riskTone, toneBadge, type Tone } from "@/lib/guardian/tone"
 import { cn } from "cn"
 
 /**
@@ -21,11 +21,12 @@ export const SEVERITY_WORD: Record<ReportSeverity, string> = {
   informational: "Informational",
 }
 
+/** A severity's tone, a risk tier's: informational is the unassessed tier, a key exchange not seen. */
 export const SEVERITY_TONE: Record<ReportSeverity, Tone> = {
-  critical: "bad",
-  high: "warn",
-  medium: "default",
-  informational: "muted",
+  critical: riskTone.critical,
+  high: riskTone.high,
+  medium: riskTone.medium,
+  informational: riskTone.unassessed,
 }
 
 /** A finding's level as its soft badge. */
@@ -70,8 +71,9 @@ export function ScrollBox({ className, children }: { className?: string; childre
   )
 }
 
-const cell = "border px-2 py-1.5 align-top"
-const head = cn(cell, "bg-muted text-left text-xs font-medium")
+/** A report table's cell, and its column head. */
+export const cell = "border px-2 py-1.5 align-top"
+export const head = cn(cell, "bg-muted text-left text-xs font-medium")
 
 /** Section 3: every finding in a row, worst first. */
 export function FindingsSummary({ report }: { report: ApiReadinessReport }) {

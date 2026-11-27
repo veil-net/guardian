@@ -106,6 +106,13 @@ const planned = (s: ServiceRow) => s.risk === 'critical' || s.risk === 'high';
 /** "1.3" from "TLS 1.3", "DTLS 1.2" or a bare "1.3": anchor writes crypto/tls's names. */
 const versionNumber = (v: string) => v.replace(/^d?tls\s*v?/i, '');
 
+/**
+ * Whether a (D)TLS version is older than 1.3: a server on one is upgraded
+ * before it can offer a hybrid exchange. The plan's rule, and the report's
+ * for a probed endpoint.
+ */
+export const belowTls13 = (version: string) => versionNumber(version) !== '1.3';
+
 function kindOf(who: Blocker, pairs: PlanPair[]): ChangeKind {
   if (who === 'client') return 'client';
   if (who === 'unclear') return 'unclear';
@@ -113,7 +120,7 @@ function kindOf(who: Blocker, pairs: PlanPair[]): ChangeKind {
     (s) =>
       (s.protocol === 'tls' || s.protocol === 'dtls') &&
       s.tlsVersion !== null &&
-      versionNumber(s.tlsVersion) !== '1.3',
+      belowTls13(s.tlsVersion),
   );
   if (oldTls || pairs.some((s) => s.group === 'rsa')) return 'upgrade';
   return 'hybrid';

@@ -20,7 +20,7 @@ import { useAuditTests } from "@/hooks/use-audit"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import { allRealmsCbomHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
-import { daysLeft, fdate, plural } from "@/lib/guardian/format"
+import { daysLeft, fdate, pct, plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 
 /**
@@ -162,7 +162,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       area: discover.title,
       label: "Quantum readiness",
       state: state(inventory.pending, inventory.error),
-      figure: cryptographic ? `${Math.round((s.safe / cryptographic) * 100)}%` : "—",
+      figure: cryptographic ? `${pct(s.safe, cryptographic)}%` : "—",
       context: s.pairs ? `${s.safe} of ${cryptographic} cryptographic pairs` : "No traffic observed",
       bar: s.pairs
         ? { label: `Risk mix: ${mix.map((m) => `${s[m.key]} ${m.word}`).join(", ")}`, parts: mix.map((m) => ({ key: m.key, value: s[m.key], tone: m.tone })) }

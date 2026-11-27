@@ -479,10 +479,33 @@ describe('readinessReport', () => {
     ]);
   });
 
+  it('states what each severity is acted on by as the soonest due of the findings it rates', () => {
+    const due = (r: ReturnType<typeof readinessReport>) => ({
+      critical: r.actBy.critical,
+      high: r.actBy.high === 'now' ? 'now' : r.actBy.high?.key,
+      medium: r.actBy.medium === 'now' ? 'now' : r.actBy.medium?.key,
+    });
+
+    // Medium rates a post-quantum exchange not NIST's (key establishment,
+    // 2030) before a classical signature (2031): the sooner is its date.
+    expect(due(readinessReport(input()))).toEqual({
+      critical: 'now',
+      high: 'key-establishment',
+      medium: 'key-establishment',
+    });
+    // CNSA 2.0's 2033 rates only under that policy, and is not the soonest.
+    expect(
+      due(readinessReport(input({ q: { ...Q, policy: 'cnsa' } }))),
+    ).toEqual({
+      critical: 'now',
+      high: 'key-establishment',
+      medium: 'key-establishment',
+    });
+  });
+
   it('names what holds, and the profile’s controls first', () => {
     const report = readinessReport(input());
     expect(report.holding).toEqual({
-      safe: 3,
       overlaySafe: 1,
       groups: [{ group: 'X25519MLKEM768', pairs: 3 }],
       endpoints: { holding: 2, probed: 4 },

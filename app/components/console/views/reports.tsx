@@ -37,7 +37,7 @@ import { useConsole } from "@/hooks/use-console"
 import { allRealmsCbomHref, inventoryExportHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
 import type { ApiCertificate } from "@/lib/guardian/api-types"
 import { certificatesCsvName, inventoryExportName } from "@/lib/guardian/exports"
-import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
+import { ago, fdate, getNow, pct, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
 /**
@@ -55,7 +55,6 @@ export function ReportsView() {
   )
 }
 
-const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
 function Reports() {
   const g = useConsole()

@@ -755,9 +755,10 @@ export interface ApiReadinessReport {
   findings: ApiReportFinding[]
   steps: ApiReportStep[]
   deadlines: ApiDeadline[]
+  /** What each severity is acted on by, for the rating criteria: the soonest due of the findings it rates. */
+  actBy: Record<Exclude<ReportSeverity, "informational">, ReportDue>
   other: { policy: InventoryPolicy; pairs: number }
   holding: {
-    safe: number
     overlaySafe: number
     groups: { group: string; pairs: number }[]
     endpoints: { holding: number; probed: number }

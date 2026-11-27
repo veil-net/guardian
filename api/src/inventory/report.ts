@@ -17,6 +17,7 @@ import type {
   ServiceRow,
 } from './inventory.dto';
 import {
+  belowTls13,
   byPlanOrder,
   planView,
   type ChangeKind,
@@ -222,10 +223,14 @@ export interface ReadinessReport {
   findings: ReportFinding[];
   steps: ReportStep[];
   deadlines: Deadline[];
+  /**
+   * What each severity is to be acted on by, for the method's rating
+   * criteria: the soonest due of the findings it rates under this policy.
+   */
+  actBy: Record<Exclude<Severity, 'informational'>, Due>;
   /** What the other policy would move. */
   other: Pick<PolicyComparison, 'policy' | 'pairs'>;
   holding: {
-    safe: number;
     overlaySafe: number;
     groups: { group: string; pairs: number }[];
     endpoints: { holding: number; probed: number };
@@ -382,7 +387,7 @@ export function readinessReport(input: ReportInput): ReadinessReport {
     drafts.push({
       step: {
         realm: null,
-        kind: e.version && !/1\.3$/.test(e.version) ? 'upgrade' : 'hybrid',
+        kind: e.version && belowTls13(e.version) ? 'upgrade' : 'hybrid',
         who: 'server',
         subject: ek,
         worst: 'high',
@@ -573,8 +578,8 @@ export function readinessReport(input: ReportInput): ReadinessReport {
       policy: q.policy === 'nist' ? 'cnsa' : 'nist',
       pairs: rated.reduce((n, r) => n + r.other.pairs, 0),
     },
+    actBy: actBy(q.policy, due),
     holding: {
-      safe: safeRows.length,
       overlaySafe: safeRows.filter((s) => s.source === 'overlay').length,
       groups: groupsOf(safeRows),
       endpoints: {
@@ -619,6 +624,34 @@ const day = (iso: string) => {
   const d = new Date(iso);
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 };
+
+/**
+ * Each severity's soonest due among the findings it rates: a CNSA 2.0 finding
+ * only under that policy, `now` before any date, a date before none.
+ */
+function actBy(
+  policy: InventoryQuery['policy'],
+  due: (s: DeadlineScope[]) => Due,
+): ReadinessReport['actBy'] {
+  const at = (d: Due) => (d === 'now' ? '' : (d?.at ?? '\uffff'));
+  const out: ReadinessReport['actBy'] = {
+    critical: null,
+    high: null,
+    medium: null,
+  };
+  for (const spec of FINDINGS) {
+    if (spec.severity === 'informational') continue;
+    if (
+      Array.isArray(spec.due) &&
+      spec.due.includes('cnsa') &&
+      policy !== 'cnsa'
+    )
+      continue;
+    const d = dueOf(spec, due);
+    if (at(d) < at(out[spec.severity])) out[spec.severity] = d;
+  }
+  return out;
+}
 
 /** The nodes that saw any of these pairs. */
 function nodesOf(

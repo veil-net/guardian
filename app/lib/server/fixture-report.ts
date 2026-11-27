@@ -18,10 +18,12 @@ import type {
   ApiReportFinding,
   ApiReportStep,
   ApiInventoryService,
+  ReportDue,
   ReportSeverity,
   RiskCode,
 } from "@/lib/guardian/api-types"
-import { getNow } from "@/lib/guardian/format"
+import { inventoryExportName } from "@/lib/guardian/exports"
+import { getNow, plural } from "@/lib/guardian/format"
 import {
   fixtureDeadlines,
   fixtureInventory,
@@ -143,9 +145,6 @@ const STEP_SCOPES: Record<ApiReportStep["kind"], Scope> = {
   unclear: ["key-exchange"],
   reissue: ["signatures"],
 }
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
-const exportName = (realm: string, at: string) =>
-  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}-${at.slice(0, 10)}`
 
 /** A probed endpoint's rating, as the API's `assessEndpoint` makes it. */
 function endpointCode(e: ApiEndpoint): RiskCode | null {
@@ -411,9 +410,9 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
     findings,
     steps,
     deadlines,
+    actBy: actBy(q.policy, due),
     other: { policy: q.policy === "nist" ? "cnsa" : "nist", pairs: rated.reduce((n, r) => n + r.plan.other.pairs, 0) },
     holding: {
-      safe: safeRows.length,
       overlaySafe: safeRows.filter((s) => s.source === "overlay").length,
       groups: [...groups.entries()].map(([group, n]) => ({ group, pairs: n })).sort((a, b) => b.pairs - a.pairs || a.group.localeCompare(b.group)),
       endpoints: { holding: probed.filter((e) => e.outcome === "holds").length, probed: probed.length },
@@ -427,8 +426,8 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
       endpoints,
       certificates: live.map((c) => c.certificate),
       files: {
-        cbom: `${exportName(input.all ? "all realms" : (input.realms[0]?.name ?? "realm"), at)}-cbom.json`,
-        csv: input.realms.map((r) => `${exportName(r.name, at)}-inventory.csv`),
+        cbom: `${inventoryExportName(input.all ? "all realms" : (input.realms[0]?.name ?? "realm"))}-cbom.json`,
+        csv: input.realms.map((r) => `${inventoryExportName(r.name)}-inventory.csv`),
       },
     },
   }
@@ -443,3 +442,15 @@ const COMPLIANCE: ApiReadinessReport["compliance"] = [
   { framework: "iso27001", frameworkName: "ISO 27001", control: "8.24", title: "Cryptography is used according to defined rules", evidence: ["cbom", "certificate-inventory", "tls-probes"] },
 ]
 
+/** Each severity's soonest due among the findings it rates, as the API's `actBy`: CNSA 2.0's under that policy alone. */
+function actBy(policy: InventoryQuery["policy"], due: (scopes: Scope) => ApiDeadline | null): ApiReadinessReport["actBy"] {
+  const at = (d: ReportDue) => (d === "now" ? "" : (d?.at ?? "\uffff"))
+  const out: ApiReadinessReport["actBy"] = { critical: null, high: null, medium: null }
+  for (const f of FINDINGS) {
+    if (f.severity === "informational" || f.due === null) continue
+    if (f.due !== "now" && f.due.includes("cnsa") && policy !== "cnsa") continue
+    const d: ReportDue = f.due === "now" ? "now" : due(f.due)
+    if (at(d) < at(out[f.severity])) out[f.severity] = d
+  }
+  return out
+}

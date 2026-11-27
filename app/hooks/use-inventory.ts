@@ -18,7 +18,7 @@ import type {
   InventoryWindow,
 } from "@/lib/guardian/api-types"
 import { WORST } from "@/lib/guardian/exports"
-import { byId, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { byId, type ById, read, readOnce, retryUnlessAnswered } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 import { ALL_REALMS } from "@/stores/scope"
@@ -371,11 +371,7 @@ const readinessQuery = (realm: string, filters: InventoryFilters) =>
           `${realm === ALL_REALMS ? "/api/guardian/inventory" : inventoryPath(realm)}/report?${search({ window: filters.window, source: filters.source, policy: filters.policy })}`
         )
       ),
-    staleTime: Infinity,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
+    ...readOnce,
   })
 
 /** The readiness report the document page shows. */
