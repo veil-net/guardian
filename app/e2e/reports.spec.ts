@@ -155,14 +155,19 @@ test("each view is one read, recorded under an id of its own", async ({ page }) 
   page.on("request", (r) => {
     if (r.url().includes("/inventory/report")) reads.push(r.url())
   })
+  await page.clock.install()
   await page.goto("/discover/reports/readiness?realm=office&policy=cnsa")
   const id = report(page).getByRole("definition").filter({ hasText: /^[0-9a-f]{8}-[0-9a-f]{4}-4/ })
   await expect(id).toBeVisible()
   const first = await id.innerText()
   await expect(report(page)).toContainText("Post-quantum, below CNSA 2.0")
-  // Neither a focus nor a moment later reads it again.
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
-  await page.waitForTimeout(500)
+  // Past the console's staleTime and back to the window, the page's other
+  // reads are asked again, and the report's is not.
+  await page.clock.fastForward("02:00")
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes("/api/guardian/") && !r.url().includes("/inventory/report")),
+    page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))),
+  ])
   expect(reads).toEqual([expect.stringMatching(/\/api\/guardian\/realms\/office\/inventory\/report\?window=7d&source=all&policy=cnsa$/)])
 
   // Another view is another report.
@@ -200,7 +205,8 @@ test("it prints alone, marked on every page, and a dark console prints it light"
   await expect(page.locator("[data-marking]").filter({ visible: true })).toHaveText(["CUI", "CUI"])
   await expect(report(page).getByRole("note", { name: "Marking" }).filter({ visible: true })).toHaveCount(0)
 
-  // Several pages, the marking on each: what the browser saves as a PDF.
+  // Several pages, as the browser saves them as a PDF: the marking on each is
+  // the print media's bands above.
   const pdf = (await page.pdf({ format: "A4" })).toString("latin1")
   const pages = pdf.match(/\/Type\s*\/Page[^s]/g)?.length ?? 0
   expect(pages).toBeGreaterThan(5)
