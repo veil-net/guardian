@@ -303,7 +303,7 @@ describe('loadGuardianConfig', () => {
     expect(marking('x'.repeat(64))).toHaveLength(64);
   });
 
-  it('refuses a marking the print styles could not carry: too long, a quote, a backslash, a tag, a control character', () => {
+  it('refuses a marking that is no one line of a page: too long, a quote, a backslash, a tag, a control character', () => {
     for (const value of [
       'x'.repeat(65),
       'CUI" } body { display: none',

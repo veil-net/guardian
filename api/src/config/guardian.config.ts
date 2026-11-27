@@ -147,9 +147,10 @@ export interface GuardianConfig {
 
   /**
    * The handling marking every readiness report carries on every page:
-   * `GUARDIAN_REPORT_MARKING`, or the profile's own (`MARKING`). At most 64
-   * printable characters, none of `<`, `"` or `\`, since it is written into
-   * the page's print styles.
+   * `GUARDIAN_REPORT_MARKING`, or the profile's own (`MARKING`): one line in
+   * the band at the top and foot of every printed page, so at most 64
+   * printable characters, and none of `<`, `"` or `\`, which no marking holds
+   * and which every place that writes it would otherwise have to escape.
    */
   reportMarking: string;
 }
@@ -321,8 +322,7 @@ export function loadGuardianConfig(
     throw new Error(
       `GUARDIAN_REPORT_MARKING is ${JSON.stringify(reportMarking)}, and wants ` +
         'at most 64 printable characters, none of them <, " or \\: it is ' +
-        "written on every page of a readiness report, into the page's print " +
-        'styles.',
+        'one line on every page of a readiness report.',
     );
   }
 
