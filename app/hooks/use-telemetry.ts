@@ -195,7 +195,7 @@ function useRealmFlows(realmId: string, { window, top, enabled }: { window: stri
 
 /** Every realm's flows in one list; a realm the store could not answer for adds none. */
 function combineFlows(results: UseQueryResult<ApiRealmFlows>[]) {
-  return { flows: results.flatMap((r) => r.data?.flows ?? []), pending: results.some((r) => r.isPending) }
+  return { flows: results.flatMap((r) => r.data?.flows ?? []) }
 }
 
 /**

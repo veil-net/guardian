@@ -58,7 +58,6 @@ export interface NodeView extends ConfluxNode {
   /** The block in force on it, if its realm's admin node holds one. */
   block: ApiBlock | null
   days: number
-  dotTone: Tone
   credTone: Tone
   credLabel: string
   /** Credential remaining, as a bar width in percent. */
@@ -222,7 +221,6 @@ export function useConsole() {
       revoked,
       block,
       days: d,
-      dotTone: block ? "bad" : revoked ? "muted" : d < 0 ? "bad" : d <= 7 ? "warn" : "ok",
       credTone: revoked ? "muted" : toneForDays(d),
       credLabel: revoked ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}` : d < 0 ? `expired ${-d}d ago` : `${d} days`,
       pct: revoked ? 0 : barPct(d, credDays, 2),

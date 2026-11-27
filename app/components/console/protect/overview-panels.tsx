@@ -21,7 +21,7 @@ import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { FactList, linkText, Loading, Meter, PanelHeader, StatusDot, ToneMark } from "@/components/console/primitives"
 import type { SceneControls } from "@/components/console/protect/network-scene"
-import { NetworkView, useNetworkView, ViewButtons } from "@/components/console/protect/network-view"
+import { NetworkView, useNetworkView, ViewButtons, type Reading } from "@/components/console/protect/network-view"
 import {
   careOf,
   credShort,
@@ -35,15 +35,13 @@ import {
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
-import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
+import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
 import { ago, fdate, ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
-import type { NodeTelemetry } from "@/lib/guardian/types"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
 
-type Reading = { n: NodeView; t: NodeTelemetry }
 
 /** How many nodes a realm's box names before it says how many more. */
 const LISTED = 18
@@ -255,9 +253,10 @@ export function NetworkMap({ className }: { className?: string }) {
   const view = useNetworkView()
   const controls = React.useRef<SceneControls>(null)
   const [focus, setFocus] = React.useState<string | null>(null)
-  const readings = (realmId: string) => g.nodes.filter((n) => n.realm === realmId).map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
-  const realms = [...g.realms.filter((r) => r.depth === 0), ...g.realms.filter((r) => r.depth > 0)]
+  // Every node read once, for the list, the picture and the footer.
   const all = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
+  const readings = (realmId: string) => all.filter(({ n }) => n.realm === realmId)
+  const realms = [...g.realms.filter((r) => r.depth === 0), ...g.realms.filter((r) => r.depth > 0)]
   const drawn = view.report?.state === "ready" ? view.report : null
   const scene = view.state !== "fallback"
   return (
@@ -274,7 +273,7 @@ export function NetworkMap({ className }: { className?: string }) {
         action={view.state === "ready" && <ViewButtons controls={controls} />}
       />
       <div className={cn("grid", scene && "@4xl:grid-cols-[minmax(0,1fr)_20rem]")}>
-        {scene && <NetworkView view={view} controls={controls} focus={focus} className="border-b @4xl:border-r" />}
+        {scene && <NetworkView view={view} readings={all} controls={controls} focus={focus} className="border-b @4xl:border-r" />}
         <div
           className={cn(
             "min-w-0",

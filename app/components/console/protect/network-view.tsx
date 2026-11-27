@@ -27,10 +27,14 @@ import { networkLayout, type LayoutInput } from "@/components/console/protect/ne
 import type { SceneControls, SceneReport } from "@/components/console/protect/network-scene"
 import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
 import { useTheme } from "@/components/theme"
-import { useConsole } from "@/hooks/use-console"
+import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useAllRealmFlows } from "@/hooks/use-telemetry"
 import { plural } from "@/lib/guardian/format"
 import { meterTone } from "@/lib/guardian/tone"
+import type { NodeTelemetry } from "@/lib/guardian/types"
+
+/** A node as the overview reads it: its view and its telemetry. */
+export type Reading = { n: NodeView; t: NodeTelemetry }
 
 const NetworkScene = dynamic(() => import("@/components/console/protect/network-scene").then((m) => m.NetworkScene), {
   ssr: false,
@@ -98,11 +102,14 @@ export function ViewButtons({ controls }: { controls: React.RefObject<SceneContr
  */
 export function NetworkView({
   view,
+  readings,
   controls,
   focus,
   className,
 }: {
   view: NetworkViewState
+  /** Every node with its telemetry, as the map's list reads them. */
+  readings: Reading[]
   /** What the map's buttons turn and zoom. */
   controls: React.Ref<SceneControls>
   focus: string | null
@@ -115,7 +122,8 @@ export function NetworkView({
     { enabled: g.can.audit && view.webgl === true }
   )
 
-  const readings = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
+  const revoked = new Map<string, number>()
+  for (const { n } of readings) if (n.revoked) revoked.set(n.realm, (revoked.get(n.realm) ?? 0) + 1)
   const input: LayoutInput = {
     realms: g.realms.map(g.realmView).map((r) => ({
       id: r.id,
@@ -123,7 +131,7 @@ export function NetworkView({
       depth: r.depth,
       name: r.isRoot ? "guardian" : r.name,
       tone: meterTone(r.tone),
-      revoked: readings.filter(({ n }) => n.realm === r.id && n.revoked).length,
+      revoked: revoked.get(r.id) ?? 0,
     })),
     nodes: readings
       .filter(({ n }) => !n.revoked)

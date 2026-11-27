@@ -19,14 +19,8 @@ function pixel() {
 /** Resolve a theme variable on `el` to RGB, whatever colour syntax the theme uses. */
 export function themeRgb(el: Element, name: string, fallback: Rgb): Rgb {
   const value = getComputedStyle(el).getPropertyValue(name).trim()
-  if (!value) return fallback
-  const ctx = pixel()
-  if (!ctx) return fallback
-  ctx.fillStyle = `rgb(${fallback.join(",")})`
-  ctx.fillStyle = value
-  ctx.fillRect(0, 0, 1, 1)
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-  return [r, g, b]
+  // The theme's colours are opaque: painted over the fallback, each is itself.
+  return value ? paint([value], fallback) : fallback
 }
 
 /** `a` moved toward `b` by `k`: what `b` at opacity `k` shows over `a`. */

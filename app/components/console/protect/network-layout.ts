@@ -132,8 +132,9 @@ const TAU = Math.PI * 2
 /**
  * Angles on a ring, each wanted at its own hash, pushed apart until no two are
  * closer than `gap` (or an even share of the ring, when there are too many).
- * Only neighbours that crowd one another move, so a new realm nudges the two
- * beside it and no other.
+ * A push can carry on to the next realm along, so a new one may move several;
+ * past seven, the share is the gap, and each new realm spaces the whole ring
+ * again. A node never moves another node.
  */
 function spread(wanted: { id: string; angle: number }[], gap: number): Map<string, number> {
   const ring = [...wanted].sort((a, b) => a.angle - b.angle || (a.id < b.id ? -1 : 1)).map((w) => ({ ...w }))
