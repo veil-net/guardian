@@ -459,6 +459,30 @@ export type InventorySource = "interfaces" | "overlay" | "all"
 /** Which groups pass: NIST/OMB takes ML-KEM-768 hybrids, CNSA 2.0 wants ML-KEM-1024. */
 export type InventoryPolicy = "nist" | "cnsa"
 
+/**
+ * Why a verdict, as a stable code (`api/src/inventory/inventory.risk.ts`):
+ * what a readiness report numbers its findings by. The console shows the
+ * words beside it (`riskReason`), never works one out.
+ */
+export type RiskCode =
+  | "null-cipher"
+  | "legacy-tls"
+  | "rsa-key-transport"
+  | "no-forward-secrecy"
+  | "anonymous"
+  | "ssh-sha1"
+  | "classical"
+  | "endpoint-classical"
+  | "not-nist"
+  | "below-cnsa"
+  | "classical-signature"
+  | "pqc-signature"
+  | "hybrid"
+  | "pqc"
+  | "resumed"
+  | "not-observed"
+  | "none"
+
 /** One service pair, as `GET /realms/:id/inventory` lists it. */
 export interface ApiInventoryService {
   /** Stable across windows: a hash of source, server, port, transport, protocol and application. */
@@ -474,6 +498,7 @@ export interface ApiInventoryService {
   application: string | null
   source: "interfaces" | "overlay"
   risk: InventoryRisk
+  riskCode: RiskCode
   /** The risk in a few words: "TLS 1.1", "Classical key exchange: harvest now, decrypt later". */
   riskReason: string
   /** anchor's verdict: pqc, hybrid, classical, none (no cryptographic protocol), resumed, unknown. */
@@ -611,6 +636,142 @@ export interface ApiInventoryPlan {
     groups: { group: string | null; keyExchange: string; pairs: number }[]
   }
   deadlines: ApiDeadline[]
+}
+
+/** A finding's level: the risk tiers that are at risk, and what could not be assessed. */
+export type ReportSeverity = "critical" | "high" | "medium" | "informational"
+
+/** When a finding or a step is due: now, a deadline of the profile's, or nothing to fix. */
+export type ReportDue = "now" | ApiDeadline | null
+
+/** A probed endpoint, as a report names it. */
+export interface ApiReportEndpoint {
+  host: string
+  port: number
+  serverName: string | null
+  outcome: ProbeOutcome | null
+  probedAt: string | null
+  version: string | null
+  group: string | null
+  signature: string | null
+  code: RiskCode | null
+  /** The finding that counts it instead: a server the flows saw too. */
+  alsoIn: string | null
+}
+
+/** A live certificate issued here, as a report names it. */
+export interface ApiReportCertificate {
+  serial: string
+  commonName: string
+  issuer: string
+  keyAlgorithm: string
+  keyClass: KeyClass
+  notAfter: string
+  status: CertStatus
+}
+
+/** One finding, numbered by the risk codes it holds (PQ-01 to PQ-12), in the API's words. */
+export interface ApiReportFinding {
+  id: string
+  title: string
+  severity: ReportSeverity
+  /** Guardian's endpoints and certificates, whatever the realm scope. */
+  guardianWide: boolean
+  /** What it counts: pairs, endpoints not counted elsewhere, certificates. */
+  count: number
+  pairs: number
+  endpoints: number
+  certificates: number
+  nodes: number
+  realms: string[]
+  who: Partial<Record<InventoryBlocker | "issuer", number>>
+  owner: string
+  steps: string[]
+  due: ReportDue
+  description: string
+  significance: string
+  remediation: string
+  fixCheck: string
+  examples: {
+    realm: string
+    service: string
+    application: string | null
+    protocol: string | null
+    tlsVersion: string | null
+    keyExchange: string
+    group: string | null
+    seenBy: string[]
+    why: string
+  }[]
+  affected: { endpoints: ApiReportEndpoint[]; certificates: ApiReportCertificate[] }
+  seeAlso: string[]
+}
+
+/** One step of the roadmap: a plan step, or guardian's own for its endpoints and certificates. */
+export interface ApiReportStep extends Omit<ApiPlanStep, "key" | "kind" | "who" | "worst" | "phase"> {
+  id: string
+  /** Its realm, or null for guardian's own. */
+  realm: string | null
+  kind: PlanChangeKind | "reissue"
+  who: InventoryBlocker | "issuer"
+  worst: "critical" | "high" | "medium"
+  phase: PlanPhase | "signatures"
+  findings: string[]
+  due: ReportDue
+}
+
+/**
+ * `GET /realms/:id/inventory/report` and `GET /inventory/report`: the
+ * readiness report, recorded under its `id` as it is read, auditor and up.
+ */
+export interface ApiReadinessReport {
+  format: "guardian-readiness-report/1"
+  id: string
+  generatedAt: string
+  asOf: string | null
+  profile: { id: string; name: string }
+  marking: string
+  deployment: string
+  preparedBy: { username: string; role: string | null }
+  window: InventoryWindow
+  source: InventorySource
+  policy: InventoryPolicy
+  period: { from: string; to: string }
+  scope: {
+    all: boolean
+    realms: { id: string; name: string; cidr: string }[]
+    coverage: ApiInventory["coverage"]
+    endpoints: { watched: number; probed: number }
+    certificates: number
+    exclusions: { what: string; why: string }[]
+  }
+  summary: ApiInventory["summary"]
+  posture: {
+    level: Exclude<ReportSeverity, "informational"> | "clear"
+    open: Record<ReportSeverity, number>
+    cryptographic: number
+    safe: number
+  }
+  findings: ApiReportFinding[]
+  steps: ApiReportStep[]
+  deadlines: ApiDeadline[]
+  other: { policy: InventoryPolicy; pairs: number }
+  holding: {
+    safe: number
+    overlaySafe: number
+    groups: { group: string; pairs: number }[]
+    endpoints: { holding: number; probed: number }
+    certificates: { pqc: number; live: number }
+  }
+  changes: Record<keyof ApiInventory["changes"], (ApiInventoryChange & { realm: string })[]>
+  trend: ApiInventory["trend"]
+  compliance: { framework: string; frameworkName: string; control: string; title: string; evidence: string[] }[]
+  appendix: {
+    nodes: (ApiInventoryMachine & { realm: string })[]
+    endpoints: ApiReportEndpoint[]
+    certificates: ApiReportCertificate[]
+    files: { cbom: string; csv: string[] }
+  }
 }
 
 /** A machine that observed a pair, in the pair's sheet. */

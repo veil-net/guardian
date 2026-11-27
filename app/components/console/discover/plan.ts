@@ -25,8 +25,8 @@ export const PHASES: { key: PlanPhase; name: string; tone: "bad" | "warn"; about
   },
 ]
 
-/** What an upgrade moves its protocol to, from its first pair's: "TLS 1.3". */
-export const targetOf = (c: Pick<ApiPlanStep, "pairs">) => `${protocolFamily(c.pairs[0])} 1.3`
+/** What an upgrade moves its protocol to, from its first pair's: "TLS 1.3"; TLS for a probed endpoint, which has none. */
+export const targetOf = (c: Pick<ApiPlanStep, "pairs">) => `${c.pairs[0] ? protocolFamily(c.pairs[0]) : "TLS"} 1.3`
 
 /** What a change asks for, in words without its subject (a sheet that names it already): "Upgrade to TLS 1.3 with hybrid key exchange". */
 export function changeWords(c: Pick<ApiPlanStep, "kind" | "subject" | "machines" | "pairs">) {

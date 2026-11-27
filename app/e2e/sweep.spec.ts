@@ -21,6 +21,8 @@ const ROUTES = [
   { path: "/discover/endpoints?filter=failing", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
   { path: "/discover/reports", heading: "Reports", title: "Reports · Guardian" },
   { path: "/discover/reports?realm=office", heading: "Reports", title: "Reports · Guardian" },
+  { path: "/discover/reports/readiness?realm=office", heading: "Readiness report", title: "Readiness report · Guardian" },
+  { path: "/discover/reports/readiness?realm=all&policy=cnsa", heading: "Readiness report", title: "Readiness report · Guardian" },
   { path: "/protect", heading: "Protect", title: "Protect · Guardian" },
   { path: "/protect/nodes", heading: "Nodes", title: "Nodes · Guardian" },
   { path: "/protect/nodes?filter=expiring", heading: "Nodes", title: "Nodes · Guardian" },

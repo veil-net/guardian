@@ -9,8 +9,10 @@ import type {
   ApiAccount,
   ApiAccountEvent,
   ApiBlock,
+  ApiCertificate,
   ApiCompartments,
   ApiControlEvent,
+  ApiEndpoint,
   ApiNode,
   ApiRealm,
   ApiRealmCompartments,
@@ -56,6 +58,7 @@ import {
   inventoryQuery,
   type Attachment,
 } from "@/lib/server/fixture-inventory"
+import { fixtureReport } from "@/lib/server/fixture-report"
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
@@ -375,6 +378,24 @@ function createFixtureBackend(): FixtureBackend {
 
   // The certificate service: its authorities, what they issued, the endpoints probed.
   const pki = createFixturePki()
+
+  /** A readiness report, one realm's or every active realm's: each read a new one, as each read of the API's is a record. */
+  const report = (realmId: string | null, query: URLSearchParams, caller: FixtureCaller) => {
+    const active = realms.filter((r) => r.status === "active")
+    const inScope = realmId ? [realmOf(realmId)] : active
+    const list = (what: "endpoints" | "certificates") => pki("GET", ["pki", what], new URLSearchParams(), undefined)
+    return fixtureReport({
+      nodes,
+      realms: inScope.map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
+      others: realmId ? active.filter((r) => r.id !== realmId).map((r) => r.name) : [],
+      all: !realmId,
+      q: inventoryQuery(query),
+      endpoints: list("endpoints") as ApiEndpoint[],
+      certificates: list("certificates") as ApiCertificate[],
+      deployment: DEPLOYMENT.name,
+      preparedBy: { username: me.username, role: ROLE_LADDER.find((r) => r.role === fixtureRole(caller.role))?.id ?? null },
+    })
+  }
   // Keycloak's own records, as guardian keeps them.
   const audit = createFixtureAudit(() => accounts)
 
@@ -486,6 +507,9 @@ function createFixtureBackend(): FixtureBackend {
     if (a === "inventory" && id === "cbom" && !b && method === "GET") {
       return new Download(fixtureAllRealmsCbom(nodes, realms.filter((r) => r.status === "active"), inventoryQuery(query)))
     }
+
+    // /inventory/report: every active realm's readiness report in one, auditor and up.
+    if (a === "inventory" && id === "report" && !b && method === "GET") return report(null, query, caller)
 
     // /control-events(.csv): every realm's control record in one, archived realms' included.
     if ((a === "control-events" || a === "control-events.csv") && !id && method === "GET") {
@@ -741,6 +765,7 @@ function createFixtureBackend(): FixtureBackend {
       if (nodeId === "plan" && !c) return fixtureInventoryPlan(nodes, id, q)
       if (nodeId === "cbom" && !c) return new Download(fixtureInventoryCbom(nodes, realm, q))
       if (nodeId === "csv" && !c) return new Download(fixtureInventoryCsv(nodes, realm, q))
+      if (nodeId === "report" && !c) return report(id, query, caller)
     }
 
     // /realms/:id/telemetry

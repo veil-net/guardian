@@ -20,6 +20,7 @@ import type {
   InventorySource,
   InventoryWindow,
   PlanChangeKind,
+  RiskCode,
 } from "@/lib/guardian/api-types"
 import { csvLine, inventoryExportName, RISK_LABEL, WHO_LABEL, WORST } from "@/lib/guardian/exports"
 import { OBSERVED, type ObservedPair } from "@/lib/guardian/fixtures"
@@ -53,6 +54,31 @@ function judged(risk: InventoryRisk, reason: string, group: string | null, polic
     return { risk: "medium" as const, reason: "Post-quantum, below CNSA 2.0" }
   }
   return { risk, reason }
+}
+
+/**
+ * The API's code for a pair's verdict (`api/src/inventory/inventory.risk.ts`),
+ * read off the tier and the words the fixture writes beside each pair.
+ */
+function codeOf(risk: InventoryRisk, reason: string, keyExchange: ObservedPair["keyExchange"]): RiskCode {
+  switch (risk) {
+    case "none":
+      return "none"
+    case "unassessed":
+      return keyExchange === "resumed" ? "resumed" : "not-observed"
+    case "safe":
+      return keyExchange === "pqc" ? "pqc" : "hybrid"
+    case "medium":
+      return reason.includes("CNSA") ? "below-cnsa" : "not-nist"
+    case "high":
+      return "classical"
+  }
+  if (reason.startsWith("RSA")) return "rsa-key-transport"
+  if (reason.startsWith("NULL")) return "null-cipher"
+  if (reason === "No forward secrecy") return "no-forward-secrecy"
+  if (reason.startsWith("Unauthenticated")) return "anonymous"
+  if (reason.startsWith("SHA-1")) return "ssh-sha1"
+  return "legacy-tls"
 }
 
 interface Seen {
@@ -92,6 +118,7 @@ function row(s: Seen, all: Seen[]): ApiInventoryService {
     application: p.application,
     source: p.source,
     risk: s.risk,
+    riskCode: codeOf(s.risk, s.reason, p.keyExchange),
     riskReason: s.reason,
     keyExchange: p.keyExchange,
     group: p.group,

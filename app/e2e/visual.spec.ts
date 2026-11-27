@@ -87,6 +87,14 @@ test.describe("screens @visual", () => {
     })
   }
 
+  test("readiness report", async ({ page }) => {
+    await page.goto("/discover/reports/readiness?realm=office")
+    await expect(page.getByRole("status").filter({ hasText: /^Preparing / })).toHaveCount(0)
+    await settle(page)
+    // Each read is a new report: its id is its own every time.
+    await expect(page).toHaveScreenshot("readiness-report.png", { fullPage: true, mask: [page.locator("[data-report-id]")] })
+  })
+
   test("node sheet", async ({ page }) => {
     await page.goto("/protect/nodes?filter=expiring")
     await page.getByRole("button", { name: "Open rugged-04" }).click()

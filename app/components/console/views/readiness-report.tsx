@@ -1,0 +1,92 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import { useSearchParams } from "next/navigation"
+import { ArrowLeftIcon, PrinterIcon } from "lucide-react"
+
+import { Button, buttonVariants } from "@/components/ui/button"
+import { ReportDocument, scopeName, shortId } from "@/components/console/discover/report/document"
+import { PrintStyles, usePrintLight } from "@/components/console/discover/report/print"
+import { NeedsAuditor } from "@/components/console/discover/scope"
+import { RequireCredential } from "@/components/console/first-run"
+import { discoverHref, POLICY_LABEL, scopeFrom, SOURCE_LABEL, WINDOW_WORDS, type DiscoverScope } from "@/components/console/inventory/vocabulary"
+import { Loading, Page, PageHeader } from "@/components/console/primitives"
+import { useRealmChoice } from "@/components/console/realm-scope"
+import { ReadError } from "@/components/console/states"
+import { useConsole } from "@/hooks/use-console"
+import { useReadinessReport } from "@/hooks/use-inventory"
+
+/**
+ * The readiness report, as a document to read and print: one realm's or
+ * every realm's, over the window, network and policy the Reports card chose,
+ * all in the address. Each visit is a new report the API records, so the page
+ * takes its scope once, as it opens, and offers nothing that reads again:
+ * changing the scope is the Reports card's. Auditors and up.
+ */
+export function ReadinessReportView() {
+  return (
+    <RequireCredential>
+      <ReadinessReport />
+    </RequireCredential>
+  )
+}
+
+function ReadinessReport() {
+  const g = useConsole()
+  const sp = useSearchParams()
+  const { realm } = useRealmChoice()
+  // Taken once: the top bar's scope moving later reads no second report.
+  const [scope] = React.useState<DiscoverScope>(() =>
+    scopeFrom(
+      sp,
+      g.realms.map((r) => r.id),
+      realm
+    )
+  )
+  const report = useReadinessReport(scope.realm, scope, { enabled: g.can.audit })
+  usePrintLight()
+
+  const back = discoverHref("/discover/reports", scope)
+  const network = scope.source === "all" ? "all traffic" : SOURCE_LABEL[scope.source]
+  const header = (
+    <PageHeader
+      className="print:hidden"
+      title="Readiness report"
+      description={`${report.data ? scopeName(report.data) : "…"} · ${POLICY_LABEL[scope.policy]} · ${WINDOW_WORDS[scope.window]} · ${network}. Prints best from Chrome or Edge.`}
+    >
+      {g.can.audit && (
+        <>
+          <Link href={back} className={buttonVariants({ variant: "outline" })}>
+            <ArrowLeftIcon data-icon="inline-start" />
+            Reports
+          </Link>
+          <Button onClick={() => window.print()} disabled={!report.data}>
+            <PrinterIcon data-icon="inline-start" />
+            Print or save as PDF
+          </Button>
+        </>
+      )}
+    </PageHeader>
+  )
+  if (!g.can.audit)
+    return (
+      <NeedsAuditor header={header} title="Auditor role required" text="The readiness report is available to the Auditor, Manager and Admin roles." />
+    )
+
+  return (
+    <Page className="print:block">
+      {header}
+      {report.isPending ? (
+        <Loading label="Preparing the report…" lines={8} className="mx-auto w-full max-w-4xl bg-card p-8" />
+      ) : report.error || !report.data ? (
+        <ReadError title="The report could not be prepared" error={report.error} className="mx-auto w-full max-w-4xl bg-card" />
+      ) : (
+        <>
+          <PrintStyles shortId={shortId(report.data.id)} />
+          <ReportDocument report={report.data} preparer={g.session.name || null} />
+        </>
+      )}
+    </Page>
+  )
+}

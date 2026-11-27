@@ -68,6 +68,8 @@ the code is the reference, and this page says when to reach for which.
 | The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`, a button opening the scope sheet), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
 | What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice` (`wide` in a sheet), `ExportMenu`; on a phone all of them with the realm, `ScopeSheet`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
+| A document to read whole and print: the readiness report | `ReportDocument` (the API's report laid out, `scopeName`, `shortId`), `FindingsSummary`, `FindingDetails`, `SeverityBadge`, `dueWords`, `whoWords`, `stepAction`, `ScrollBox` (a wide table's own focusable scroll); in print `PrintFrame` (the marking on every page), `PrintStyles` (`@page`: the short id and Page X of Y), `usePrintLight`, `cssString` | `discover/report/` |
+| The dates a deployment is measured against | `Deadlines` (`list` in a narrow column), `DeadlineLine` (`today` its present's words), from the plan's or the report's `deadlines`; a day's quantum-safe share, `TrendChart` | `inventory/charts.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
 | The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
@@ -688,6 +690,11 @@ link: one realm's CBOM and CSV, or, across every realm, the API's one CBOM and
 a CSV per realm. A page with no control for a choice keeps the default (the
 overview reads every source).
 
+- Reports holds its choices in the readiness report's card, not its header:
+  the realm (the scope itself, chosen as the top bar chooses it, so the two
+  always agree), the policy, the window and the network, on a phone as on a
+  wide screen; the exports below read the same choices. The document the card
+  opens takes them once from its address and has no control of its own.
 - From `md` up the realm is the top bar's and the policy and window sit in the
   page header (the inventory's at the end of its views' row). On a phone they
   are one button at the title's end saying them ("office · 7 days · NIST /
@@ -695,8 +702,8 @@ overview reads every source).
   the window and, on Reports, the network; each lands as it is chosen, and
   Done closes it. No other page's phone header holds more than the realm.
 - Discover's pages open with what they are about: the overview its readiness,
-  trend and coverage; the plan and TLS endpoints a `TileStrip`; Reports its
-  `ExportMatrix`. A figure is the page's colour; its level is a mark, a bar or
+  trend and coverage; the plan and TLS endpoints a `TileStrip`; Reports the
+  readiness report's card, then its `ExportMatrix`. A figure is the page's colour; its level is a mark, a bar or
   a badge, never red text (Calm severity).
 - The migration plan is two phases (`PHASES`): every change to what is
   exposed now (critical) first, then what harvest now, decrypt later threatens
@@ -911,10 +918,53 @@ facts that back it; it is a region named Finding.
 
 ## Printing
 
-A page made to be printed (Discover's readiness summary) marks everything but
+A page made to be printed (Discover's readiness report) marks everything but
 what prints `print:hidden`; the shell keeps itself off the page (the console
 layout hides the sidebar, the header, the banners and the tab bar in print).
-The print button calls the browser's own print, which needs no route.
+The print button calls the browser's own print, which needs no route. Its
+print styles are its own `<style>`, theme variables only:
+
+- what must be on every page (the handling marking) is a `position: fixed`
+  band at the top and the foot, which every browser repeats, inside a table
+  whose header and footer (which repeat too) keep its room (`PrintFrame`); on
+  screen the document draws its own bands and there is no frame;
+- `@page` margin boxes add the short id and "Page X of Y" where Chromium
+  prints them; no page size, which the print dialog chooses; any value put
+  into CSS is escaped (`cssString`);
+- `break-*` keeps a finding, a table row and the cover whole, and
+  `print-color-adjust: exact` keeps the marks' colours;
+- a dark console prints light: `.dark` comes off on `beforeprint` or the print
+  media query and goes back after (`usePrintLight`);
+- what the phone draws as a list (findings, deadlines) prints as the wide
+  screen's table and line: a printed page is narrower than `md`.
+
+## Readiness report
+
+Discover's readiness report is the API's document (`GET
+/realms/:id/inventory/report`, `GET /inventory/report`), laid out, never worked
+out: its marking, a cover with the designation block (marking, controlled by,
+point of contact, generated, report ID, scope, policy and profile, record),
+document control, then 1 the executive summary (the posture, the figures, a
+`MixBar` of the tiers, what needs doing first, what holds, the deadlines), 2
+scope and method (what was in scope, what was not and why, how it was
+assessed, the rating criteria, limitations), 3 the findings summary, 4 each
+finding in full, 5 the roadmap (`DeadlineLine` and the steps), 6 the controls,
+7 the changes (`TrendChart` at a fixed width), and appendices of coverage, the
+files holding the full pair list, and terms.
+
+- **It is the exception to rule 6's short helper text**: a document is read
+  whole, and printed, so its words are on the page.
+- **Each view is a new report.** The API records every read under the id the
+  report carries, so the document reads once (`useReadinessReport`), takes its
+  scope from the address once, and offers only "Print or save as PDF" and a
+  way back to Reports: no control that could read it again. Its scope is
+  chosen on Reports' card, whose foot says opening one is recorded.
+- **On a phone** the findings are a list and the deadlines a column; every other
+  table scrolls in its own focusable box (`ScrollBox`). Nothing scrolls the
+  page sideways.
+- **Its levels** are the finding's soft badge (`SeverityBadge`: Critical, High,
+  Medium, Informational on the calm scale) and `ToneMark`s on the figures; the
+  posture is a tint on the level's colour.
 
 ## Motion
 

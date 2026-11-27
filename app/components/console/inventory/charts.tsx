@@ -128,45 +128,49 @@ export function Deadlines({ deadlines, list = false, className }: { deadlines: D
   )
 }
 
+/** How wide the line is drawn, in its own units: a report's column, so its words keep their size there. */
+const LINE = 800
+
 /**
- * This year to the year after the last deadline on one line, today marked,
- * each deadline a dashed mark labelled toward the middle, stacked so no two
- * labels meet.
+ * This year to the year after the last deadline on one line, today marked
+ * (`today` its words: the roadmap's "Now"), each deadline a dashed mark
+ * labelled to its left, the latest on top so no mark crosses a label; one too
+ * near the line's start for its words is labelled to its right.
  */
-export function DeadlineLine({ deadlines, className }: { deadlines: Dated[]; className?: string }) {
+export function DeadlineLine({ deadlines, today = "Today", className }: { deadlines: Dated[]; today?: string; className?: string }) {
   const now = getNow()
   const first = new Date(now).getUTCFullYear()
   const last = Math.max(first + 1, ...deadlines.map((d) => new Date(ms(`${d.at}T00:00:00Z`)).getUTCFullYear() + 1))
   const from = Date.UTC(first, 0, 1)
   const to = Date.UTC(last, 0, 1)
-  const x = (t: number) => 8 + ((Math.min(Math.max(t, from), to) - from) / (to - from)) * 516
+  const x = (t: number) => 8 + ((Math.min(Math.max(t, from), to) - from) / (to - from)) * (LINE - 16)
   const years = Array.from({ length: last - first + 1 }, (_, i) => first + i)
   const base = 8 + deadlines.length * 16
   return (
     <svg
-      viewBox={`0 0 532 ${base + 28}`}
+      viewBox={`0 0 ${LINE} ${base + 28}`}
       className={cn("block h-auto w-full text-xs", className)}
       role="img"
-      aria-label={`Deadlines: ${deadlines.map((d) => `${d.label} ${d.text}`).join(", ")}`}
+      aria-label={`${today}; then ${deadlines.map((d) => `${d.label} ${d.text}`).join(", ")}`}
     >
-      <line x1="8" y1={base} x2="524" y2={base} className="stroke-border" />
+      <line x1="8" y1={base} x2={LINE - 8} y2={base} className="stroke-border" />
       {deadlines.map((d, i) => {
         const at = x(ms(`${d.at}T00:00:00Z`))
         const y = 4 + (deadlines.length - 1 - i) * 16
-        // Toward the middle, so a label near either end stays on the line.
-        const left = at > 266
+        // Its words, about 6.5 units a character, fit to its left, or go to its right.
+        const right = at - 5 < `${d.label} · ${d.text}`.length * 6.5
         return (
           <g key={d.key}>
             <line x1={at} y1={y} x2={at} y2={base} strokeDasharray="3 3" className="stroke-muted-foreground opacity-60" />
-            <text x={left ? at - 5 : at + 5} y={y + 9} textAnchor={left ? "end" : "start"} className="fill-muted-foreground">
+            <text x={right ? at + 5 : at - 5} y={y + 9} textAnchor={right ? "start" : "end"} className="fill-muted-foreground">
               {d.label} · {d.text}
             </text>
           </g>
         )
       })}
       <rect x={x(now) - 3} y={base - 3} width="6" height="6" className="fill-sidebar-primary" />
-      <text x={x(now)} y={base - 11} textAnchor="middle" className="fill-muted-foreground">
-        Today
+      <text x={x(now)} y={base - 11} textAnchor={x(now) < 60 ? "start" : "middle"} className="fill-muted-foreground">
+        {today}
       </text>
       {years.map((year, i) => (
         <text

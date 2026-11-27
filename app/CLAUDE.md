@@ -104,6 +104,8 @@ telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
 telemetryKeys.series(realmId, range) ["realms", realmId, "telemetry", "series", { range }]
 telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
 inventoryKeys.plan(realmId, filters) ["realms", realmId, "inventory", "plan", { window, source, policy }]
+inventoryKeys.readiness(id, filters) ["realms", realmId, "inventory", "report", { window, source, policy }]
+inventoryKeys.allReadiness(filters)  ["inventory", "report", { window, source, policy }]
 controlKeys.all                      ["control-events"]
 controlKeys.latest()                 ["control-events", { limit }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
@@ -182,9 +184,11 @@ come first; invalidation is for what the response does not contain.
   [documented shape](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates):
   `onMutate` cancels, snapshots and writes; `onError` restores; `onSettled`
   invalidates the one key it touched.
-- Read-once documents opt out of refetching: the manifest query is
-  `staleTime: Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus — the
-  API logs every fetch of it.
+- Read-once documents opt out of refetching: the manifest query and the
+  readiness report's (`useReadinessReport`) are `staleTime: Infinity`,
+  `gcTime: 0`, `retry: false`, no refetch on focus or reconnect — the API logs
+  every fetch of a manifest, and records every read of a report under the id
+  it answers, so the next visit to the page is a new report.
 - A mutation whose answer carries a secret — a manifest, a password — is
   `gcTime: 0`, so the mutation cache lets go of it with the dialog. The dialog
   that shows it opens only if the one that asked is still open
