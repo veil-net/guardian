@@ -704,6 +704,27 @@ describe('ConfluxUpdater', () => {
       off.onModuleDestroy();
     });
 
+    it('ends as a stop would, and exits on its own if the stop is held open', () => {
+      jest.useFakeTimers();
+      const kill = jest.spyOn(process, 'kill').mockImplementation(() => true);
+      const exit = jest
+        .spyOn(process, 'exit')
+        .mockImplementation((() => undefined) as never);
+      try {
+        (updater as unknown as { end: () => void }).end();
+
+        expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+        jest.advanceTimersByTime(29_999);
+        expect(exit).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(exit).toHaveBeenCalledWith(1);
+      } finally {
+        kill.mockRestore();
+        exit.mockRestore();
+        jest.useRealTimers();
+      }
+    });
+
     it('proves nothing once the API is stopping, nor what a check has proven since', async () => {
       const stopping = unchecked();
       await stopping.off.onApplicationBootstrap();

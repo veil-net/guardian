@@ -65,6 +65,9 @@ const ASK_WITHIN_MS = 30_000;
 /** How long a release has to download and pass its checks: seven builds and a sum. */
 const STAGE_WITHIN_MS = 10 * 60_000;
 
+/** How long `end` waits for the shutdown to let go: the api's `stop_grace_period`. */
+const END_WITHIN_MS = 30_000;
+
 /** Refused release ids kept across restarts; dev-latest is a new id per merge. */
 const REFUSED_KEPT = 32;
 
@@ -217,9 +220,13 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 
   /**
    * Stops the API as `docker compose stop` would, Nest's shutdown hooks and
-   * all; compose starts it again (`restart: unless-stopped`).
+   * all; compose starts it again (`restart: unless-stopped`). The API is the
+   * container's PID 1, for which the kernel drops the SIGTERM Nest raises
+   * again once its hooks have run: the process ends when nothing holds it
+   * open, and otherwise at `END_WITHIN_MS`, where compose's stop would kill it.
    */
   private end(): void {
+    setTimeout(() => process.exit(1), END_WITHIN_MS).unref();
     process.kill(process.pid, 'SIGTERM');
   }
 
