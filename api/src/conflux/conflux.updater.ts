@@ -89,8 +89,8 @@ const TRIALS_BEFORE_REFUSAL = 3;
  * realm credential there is nothing to prove against, and the pin stays unproven
  * until one is ingested. A mounted credential the signer has not answered for
  * yet is read again until it does (`GuardianService`), and the pin is proven
- * then, in turn with the checks; one pinned elsewhere by then is logged, as
- * there is no boot left to fail.
+ * then, in turn with the checks; one pinned elsewhere by then stops the API, so
+ * its next start fails as the boot would have.
  *
  * **One release, both halves, or neither.** A release is fetched into
  * `CONFLUX_STATE_DIR` and checked (`stageRelease`). When its `anchord` is the one
@@ -183,26 +183,44 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
    * Proves the release the boot runs is pinned to this guardian's tree, once the
    * mounted credential has been ingested or refused. Pinned elsewhere fails the
    * boot; anything else is logged, and the pin stays unproven.
+   *
+   * A credential still being read when the boot is done -- the signer slow or
+   * restarting -- is proven at its verdict instead, in turn with the checks, as
+   * the boot cannot wait on a signer that may be down for long. Pinned
+   * elsewhere then stops the API as a stop would (`end`), so the container's
+   * next start refuses the release in the boot's own words: no release pinned
+   * elsewhere is served for longer than it takes to find out.
    */
   private async proveLive(live: LiveRelease): Promise<void> {
     await this.guardian.ready();
-    if (this.guardian.checking) {
-      // The boot cannot wait on a signer that may be down for long.
-      this.logger.warn(
-        `The mounted realm credential is still being read, so the pin of ` +
-          `${describeLive(live)} is proven once the signer has answered for it.`,
-      );
-      void this.guardian.settled().then(() =>
-        this.checks.run(async () => {
-          if (this.stop.signal.aborted) return;
-          await this.prove(this.binary.live!).catch((error: Error) =>
-            this.logger.error(error.message),
-          );
-        }),
-      );
-      return;
-    }
-    await this.prove(live);
+    if (!this.guardian.checking) return this.prove(live);
+
+    this.logger.warn(
+      `The mounted realm credential is still being read, so the pin of ` +
+        `${describeLive(live)} is proven once the signer has answered for it.`,
+    );
+    void this.guardian.settled().then(() =>
+      this.checks.run(async () => {
+        const now = this.binary.live!;
+        // Stopping, or proven since by a check that took a release.
+        if (this.stop.signal.aborted) return;
+        if (this.pin.pinOf(now.release.anchordSha256)) return;
+        try {
+          await this.prove(now);
+        } catch (error) {
+          this.logger.error((error as Error).message);
+          if ((error as Error).cause instanceof PinRefused) this.end();
+        }
+      }),
+    );
+  }
+
+  /**
+   * Stops the API as `docker compose stop` would, Nest's shutdown hooks and
+   * all; compose starts it again (`restart: unless-stopped`).
+   */
+  private end(): void {
+    process.kill(process.pid, 'SIGTERM');
   }
 
   /** `proveLive`'s proof, once the credential has its verdict. */
@@ -408,13 +426,11 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     tree: Tree,
   ): Promise<TrialFailure | null> {
     const live = this.binary.live!;
-    const short = (r: LiveRelease) =>
-      `${r.release.tag} (${r.release.commit.slice(0, 12)})`;
     const tried = join(next.dir, ANCHORD_FILE);
     const from = this.daemon.generation;
     const started = this.firstStartAfter(from, tried);
     this.logger.log(
-      `Restarting the signer onto the anchord of conflux ${short(next)}`,
+      `Restarting the signer onto the anchord of ${describeLive(next)}`,
     );
     this.binary.try(next);
     this.daemon.recycle(from);
@@ -453,9 +469,9 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     // before the shutdown stops it. The shutdown stops the daemon itself.
     if (this.stop.signal.aborted) return failure;
     this.logger.error(
-      `The signer would not take the anchord of conflux ${short(next)}: ` +
+      `The signer would not take the anchord of ${describeLive(next)}: ` +
         `${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}. ` +
-        `Going back to ${short(live)}.`,
+        `Going back to ${describeLive(live)}.`,
     );
     const back = this.firstStartAfter(
       this.daemon.generation,
@@ -470,7 +486,7 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     // The API stopping while it comes back is no failure of the live anchord.
     if (again && !this.stop.signal.aborted) {
       this.logger.error(
-        `The signer did not come back on ${short(live)} either: ${again.message}. ` +
+        `The signer did not come back on ${describeLive(live)} either: ${again.message}. ` +
           `The supervisor goes on restarting it.`,
       );
     }

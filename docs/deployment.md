@@ -421,7 +421,9 @@ or a checkout with no git is refused unless `--channel latest` or
 production credential on `main`, one under the dev genesis on `dev`. Setup prints
 the pin the credential needs, and the API proves at boot that its `anchord` is
 pinned there — it asks the daemon to sign beneath this guardian's realm — and
-will not start on one pinned elsewhere, naming both realm ids.
+will not start on one pinned elsewhere, naming both realm ids. When the signer
+cannot answer at start, the proof waits for it, and a release then found pinned
+elsewhere stops the API, whose next start refuses it the same way.
 
 **Kept current.** Once an hour, and when an admin asks (`POST /conflux/check`),
 the API asks GitHub for the newest release of its channel. A new one is fetched

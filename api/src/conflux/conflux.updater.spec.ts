@@ -69,6 +69,8 @@ describe('ConfluxUpdater', () => {
   let pinned: Set<string>;
   let tree: Tree | null;
   let prove: jest.Mock;
+  /** What `pinOf` says has been proven: null, unless a spec says otherwise. */
+  let proven: string | null;
   let pin: ConfluxPin;
   let release = 0;
 
@@ -190,9 +192,11 @@ describe('ConfluxUpdater', () => {
             ),
           ),
     );
+    proven = null;
     pin = {
       tree: () => Promise.resolve(tree),
       prove,
+      pinOf: () => proven,
     } as unknown as ConfluxPin;
 
     updater = make();
@@ -645,17 +649,16 @@ describe('ConfluxUpdater', () => {
     });
 
     /** A boot whose mounted credential the signer has not answered for yet, and its verdict to give. */
-    const unchecked = () => {
+    const unchecked = (
+      overrides: Partial<AnchorConfig> = { confluxUpdates: false },
+    ) => {
       let settle!: () => void;
       const verdict = new Promise<void>((resolve) => (settle = resolve));
-      const off = make(
-        { confluxUpdates: false },
-        {
-          ready: () => Promise.resolve(),
-          checking: true,
-          settled: () => verdict,
-        },
-      );
+      const off = make(overrides, {
+        ready: () => Promise.resolve(),
+        checking: true,
+        settled: () => verdict,
+      });
       return { off, settle };
     };
     const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -675,10 +678,16 @@ describe('ConfluxUpdater', () => {
       off.onModuleDestroy();
     });
 
-    it('logs a release pinned elsewhere found then, with no boot left to fail', async () => {
+    it('stops the API on a release found pinned elsewhere then, as the boot would have', async () => {
       pinned.clear();
       const logged = jest
         .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      const end = jest
+        .spyOn(
+          ConfluxUpdater.prototype as unknown as { end: () => void },
+          'end',
+        )
         .mockImplementation(() => undefined);
       const { off, settle } = unchecked();
       await off.onApplicationBootstrap();
@@ -689,7 +698,48 @@ describe('ConfluxUpdater', () => {
       expect(logged).toHaveBeenCalledWith(
         expect.stringContaining('cannot run this guardian'),
       );
+      expect(end).toHaveBeenCalledTimes(1);
       logged.mockRestore();
+      end.mockRestore();
+      off.onModuleDestroy();
+    });
+
+    it('proves nothing once the API is stopping, nor what a check has proven since', async () => {
+      const stopping = unchecked();
+      await stopping.off.onApplicationBootstrap();
+      stopping.off.onModuleDestroy();
+      stopping.settle();
+      await flush();
+      expect(prove).not.toHaveBeenCalled();
+
+      proven = PIN;
+      const since = unchecked();
+      await since.off.onApplicationBootstrap();
+      since.settle();
+      await flush();
+      expect(prove).not.toHaveBeenCalled();
+      since.off.onModuleDestroy();
+    });
+
+    it('proves it in turn with a check under way', async () => {
+      let answer!: () => void;
+      github.answerAfter(new Promise<void>((resolve) => (answer = resolve)));
+      const { off, settle } = unchecked({});
+      const asked = github.requests.length;
+      await off.onApplicationBootstrap();
+      // The boot's first check, asking GitHub, which has not answered.
+      while (github.requests.length === asked) await flush();
+
+      settle();
+      await flush();
+      expect(prove).not.toHaveBeenCalled();
+
+      answer();
+      while (prove.mock.calls.length === 0) await flush();
+      expect(prove).toHaveBeenCalledWith(
+        TREE,
+        binary.live!.release.anchordSha256,
+      );
       off.onModuleDestroy();
     });
 

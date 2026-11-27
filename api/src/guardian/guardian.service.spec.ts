@@ -478,7 +478,11 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
   ).toString('base64');
 
   /** A first boot, its credential's verification answered by `verify`. */
-  const boot = async (verify: () => Promise<never>) => {
+  const boot = async (
+    verify: () => Promise<never>,
+    /** The mounted credential; null for none. */
+    credential: string | null = mounted,
+  ) => {
     const db = {
       select: () => ({ from: () => ({ limit: () => Promise.resolve([]) }) }),
     } as unknown as Database;
@@ -488,7 +492,7 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
       root: () => Promise.reject(new ServiceUnavailableException('none')),
     } as unknown as RealmService;
     const settings: Record<string, unknown> = {
-      'guardian.credential': mounted,
+      'guardian.credential': credential ?? undefined,
       'guardian.nodeCredentialDays': 90,
       'guardian.delegationDays': 180,
       'guardian.renewalLeadDays': 14,
@@ -501,6 +505,15 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
     await guardian.ready();
 
     return guardian;
+  };
+
+  /** Whether `settled` has settled, once what is queued has run. */
+  const hasSettled = async (guardian: GuardianService) => {
+    let settled = false;
+    void guardian.settled().then(() => (settled = true));
+    await Promise.resolve();
+    await Promise.resolve();
+    return settled;
   };
 
   /** What the status route says of the mounted credential. */
@@ -547,6 +560,7 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
     const guardian = await boot(() => Promise.reject(answers[asked++]));
     const first = (await said(guardian)).credentialUnchecked;
     expect(first).not.toBeNull();
+    expect(await hasSettled(guardian)).toBe(false);
 
     // Unanswered again: still unchecked, since the first time, in its latest words.
     await jest.advanceTimersByTimeAsync(400);
@@ -562,6 +576,7 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
     // Answered: refused for its own fault, and read no more.
     await jest.advanceTimersByTimeAsync(700);
     expect(asked).toBe(3);
+    expect(await hasSettled(guardian)).toBe(true);
     await expect(said(guardian)).resolves.toEqual({
       credentialRefused: { message, at: expect.any(String) as unknown },
       credentialUnchecked: null,
@@ -582,6 +597,8 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
     await jest.advanceTimersByTimeAsync(60_000);
 
     expect(asked).toBe(1);
+    // No verdict, and none to wait for.
+    expect(await hasSettled(guardian)).toBe(false);
   });
 
   it('adopts it at a later reading, and reads it no more', async () => {
@@ -666,5 +683,16 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
       credentialRefused: { message, at: expect.any(String) as unknown },
       credentialUnchecked: null,
     });
+    expect(await hasSettled(guardian)).toBe(true);
+  });
+
+  it('has its verdict at once when no credential is mounted', async () => {
+    const guardian = await boot(
+      () => Promise.reject(new Error('asked of no credential')),
+      null,
+    );
+
+    expect(guardian.checking).toBe(false);
+    expect(await hasSettled(guardian)).toBe(true);
   });
 });
