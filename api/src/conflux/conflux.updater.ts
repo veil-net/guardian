@@ -87,7 +87,10 @@ const TRIALS_BEFORE_REFUSAL = 3;
  * (`ConfluxPin`), and one pinned elsewhere fails the boot, naming both realm ids: a
  * guardian that cannot sign beneath its own realm has nothing to serve. Without a
  * realm credential there is nothing to prove against, and the pin stays unproven
- * until one is ingested.
+ * until one is ingested. A mounted credential the signer has not answered for
+ * yet is read again until it does (`GuardianService`), and the pin is proven
+ * then, in turn with the checks; one pinned elsewhere by then is logged, as
+ * there is no boot left to fail.
  *
  * **One release, both halves, or neither.** A release is fetched into
  * `CONFLUX_STATE_DIR` and checked (`stageRelease`). When its `anchord` is the one
@@ -183,7 +186,28 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
    */
   private async proveLive(live: LiveRelease): Promise<void> {
     await this.guardian.ready();
-    const what = `conflux ${live.release.tag} (${live.release.commit.slice(0, 12)}, ${live.source})`;
+    if (this.guardian.checking) {
+      // The boot cannot wait on a signer that may be down for long.
+      this.logger.warn(
+        `The mounted realm credential is still being read, so the pin of ` +
+          `${describeLive(live)} is proven once the signer has answered for it.`,
+      );
+      void this.guardian.settled().then(() =>
+        this.checks.run(async () => {
+          if (this.stop.signal.aborted) return;
+          await this.prove(this.binary.live!).catch((error: Error) =>
+            this.logger.error(error.message),
+          );
+        }),
+      );
+      return;
+    }
+    await this.prove(live);
+  }
+
+  /** `proveLive`'s proof, once the credential has its verdict. */
+  private async prove(live: LiveRelease): Promise<void> {
+    const what = describeLive(live);
     const tree = await this.pin.tree();
     if (!tree) {
       this.logger.warn(
@@ -557,4 +581,9 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
       return [];
     }
   }
+}
+
+/** A live release as the log names it: `conflux dev-latest (1a2b3c4d5e6f, update)`. */
+function describeLive(live: LiveRelease): string {
+  return `conflux ${live.release.tag} (${live.release.commit.slice(0, 12)}, ${live.source})`;
 }

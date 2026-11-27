@@ -168,6 +168,11 @@ export class GuardianService
    * tick reads the renewal pair a reading may replace (`exclusively`).
    */
   private readonly turns = new Turns();
+  /** Settles `settled`; set before it, as class fields are set in order. */
+  private settle!: () => void;
+  private readonly verdict = new Promise<void>(
+    (resolve) => (this.settle = resolve),
+  );
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -225,11 +230,21 @@ export class GuardianService
           'ingested: put it at secrets/guardian_credential, run setup.sh, ' +
           'and restart the API.',
       );
+      this.settle();
 
       return;
     }
 
     await this.turns.run(() => this.checkMounted(raw, 1));
+  }
+
+  /**
+   * Settles once the mounted credential has its verdict -- adopted or refused,
+   * or none is mounted -- which `ready` does not wait for when the signer has
+   * not answered: what needs the realm and may wait for it, as the pin's proof.
+   */
+  settled(): Promise<void> {
+    return this.verdict;
   }
 
   /** Whether a mounted credential is still to be read to a verdict: see `credentialUnchecked`. */
@@ -272,6 +287,7 @@ export class GuardianService
         await this.ingest(credential);
       }
       this.unchecked = null;
+      this.settle();
     } catch (error) {
       // Logged rather than thrown. A bad credential is a deployment that an
       // operator has to look at, and a process that exits on boot gives them a
@@ -301,6 +317,7 @@ export class GuardianService
       this.unchecked = null;
       this.refused = { message, at: new Date().toISOString() };
       this.logger.error(`The mounted realm credential was refused: ${message}`);
+      this.settle();
     }
   }
 

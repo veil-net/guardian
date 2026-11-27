@@ -592,10 +592,15 @@ describe('GuardianService, booting when the credential cannot be checked', () =>
     const ingest = jest
       .spyOn(guardian, 'ingest')
       .mockResolvedValue({} as never);
+    let settled = false;
+    void guardian.settled().then(() => (settled = true));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
 
     await jest.advanceTimersByTimeAsync(400);
 
     expect(ingest).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(true);
     expect(guardian.checking).toBe(false);
     await expect(said(guardian)).resolves.toEqual({
       credentialRefused: null,

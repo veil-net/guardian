@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import {
   copyFileSync,
   existsSync,
@@ -99,7 +99,10 @@ describe('ConfluxUpdater', () => {
 
   // The same config object unless something is overridden, so a test can move
   // the download base under a running updater.
-  const make = (overrides?: Partial<AnchorConfig>) =>
+  const make = (
+    overrides?: Partial<AnchorConfig>,
+    guardian: Partial<GuardianService> = { ready: () => Promise.resolve() },
+  ) =>
     new ConfluxUpdater(
       overrides ? { ...config, ...overrides } : config,
       binary,
@@ -130,7 +133,7 @@ describe('ConfluxUpdater', () => {
         },
       } as unknown as AnchorDaemon,
       pin,
-      { ready: () => Promise.resolve() } as unknown as GuardianService,
+      guardian as GuardianService,
     );
 
   beforeEach(async () => {
@@ -639,6 +642,55 @@ describe('ConfluxUpdater', () => {
           `its anchord is pinned to ${ELSEWHERE}, and this guardian's realm ` +
           `descends from ${PIN}`,
       );
+    });
+
+    /** A boot whose mounted credential the signer has not answered for yet, and its verdict to give. */
+    const unchecked = () => {
+      let settle!: () => void;
+      const verdict = new Promise<void>((resolve) => (settle = resolve));
+      const off = make(
+        { confluxUpdates: false },
+        {
+          ready: () => Promise.resolve(),
+          checking: true,
+          settled: () => verdict,
+        },
+      );
+      return { off, settle };
+    };
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('proves the pin once a credential still being read at boot has its verdict', async () => {
+      const { off, settle } = unchecked();
+
+      await expect(off.onApplicationBootstrap()).resolves.toBeUndefined();
+      expect(prove).not.toHaveBeenCalled();
+
+      settle();
+      await flush();
+      expect(prove).toHaveBeenCalledWith(
+        TREE,
+        binary.live!.release.anchordSha256,
+      );
+      off.onModuleDestroy();
+    });
+
+    it('logs a release pinned elsewhere found then, with no boot left to fail', async () => {
+      pinned.clear();
+      const logged = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      const { off, settle } = unchecked();
+      await off.onApplicationBootstrap();
+
+      settle();
+      await flush();
+
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining('cannot run this guardian'),
+      );
+      logged.mockRestore();
+      off.onModuleDestroy();
     });
 
     it('boots without a realm credential, the pin unproven', async () => {
