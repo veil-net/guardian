@@ -147,6 +147,9 @@ each document also has its own key. Hooks that compose several collections
 flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
 `useRealmHours` (each realm's hour summed slot by slot), `useRealmInventoryMachines`,
+`useAllRealmFlows` (Protect's network view: every realm's last hour of flows
+at its top 100, from the one `flowsQuery` the Telemetry page's `useRealmFlows`
+reads too, so the two share entries; never polled),
 and `useRealmInventories`, whose entries are a
 one-realm read's own, so the Overview's sums and Discover's pages share one
 cache. `useScopedInventory` sums them into the one shape every Discover page

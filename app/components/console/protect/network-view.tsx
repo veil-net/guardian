@@ -1,0 +1,188 @@
+"use client"
+
+/**
+ * Protect's network map in three dimensions: the genesis tree over the
+ * guardian realm, its genesis nodes and the relaying they do, each sub-realm
+ * with its members, and, for an auditor and up, the flows observed in the
+ * last hour. The realm list beside it names every node and is the way in by
+ * keyboard or screen reader; a row under the pointer or in focus lifts its
+ * node here.
+ *
+ * The scene (`network-scene.tsx`, and three with it) loads only once a probe
+ * has found WebGL2, and the probe's context is let go at once. Without WebGL,
+ * or once the browser takes the scene's context away, the map is the list
+ * alone. The view's state and what it drew are on the map's card as
+ * `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-edges`
+ * and `data-flows`.
+ */
+import * as React from "react"
+import dynamic from "next/dynamic"
+import { LocateFixedIcon, RotateCcwIcon, RotateCwIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { networkLayout, type LayoutInput } from "@/components/console/protect/network-layout"
+import type { SceneControls, SceneReport } from "@/components/console/protect/network-scene"
+import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
+import { useTheme } from "@/components/theme"
+import { useConsole } from "@/hooks/use-console"
+import { useAllRealmFlows } from "@/hooks/use-telemetry"
+import { plural } from "@/lib/guardian/format"
+import { meterTone } from "@/lib/guardian/tone"
+
+const NetworkScene = dynamic(() => import("@/components/console/protect/network-scene").then((m) => m.NetworkScene), {
+  ssr: false,
+})
+
+let webgl2: boolean | undefined
+
+/** Whether this browser draws WebGL2, asked once a page load; the probe's context is released at once. */
+function canDraw() {
+  if (webgl2 === undefined) {
+    try {
+      const gl = document.createElement("canvas").getContext("webgl2")
+      webgl2 = !!gl
+      gl?.getExtension("WEBGL_lose_context")?.loseContext()
+    } catch {
+      webgl2 = false
+    }
+  }
+  return webgl2
+}
+
+const never = () => () => {}
+
+type MapState = "loading" | "ready" | "fallback"
+
+/**
+ * The view's state for the map that holds it: WebGL2 or not (unknown until
+ * the browser is asked), and what the scene last said of itself.
+ */
+export function useNetworkView() {
+  const webgl = React.useSyncExternalStore(never, canDraw, () => null)
+  const [report, setReport] = React.useState<SceneReport | null>(null)
+  const state: MapState =
+    webgl === false || report?.state === "fallback" ? "fallback" : report?.state === "ready" ? "ready" : "loading"
+  return { webgl, state, report, onReport: setReport }
+}
+
+export type NetworkViewState = ReturnType<typeof useNetworkView>
+
+/** Turn, zoom and back to the start: ghost buttons that step the view at once. */
+export function ViewButtons({ controls }: { controls: React.RefObject<SceneControls | null> }) {
+  const steps: [string, React.ReactNode, () => void][] = [
+    ["Rotate left", <RotateCcwIcon key="l" />, () => controls.current?.turn(1)],
+    ["Rotate right", <RotateCwIcon key="r" />, () => controls.current?.turn(-1)],
+    ["Zoom in", <ZoomInIcon key="i" />, () => controls.current?.zoom(1)],
+    ["Zoom out", <ZoomOutIcon key="o" />, () => controls.current?.zoom(-1)],
+    ["Reset view", <LocateFixedIcon key="x" />, () => controls.current?.reset()],
+  ]
+  return (
+    <div role="group" aria-label="View" className="flex items-center gap-0.5">
+      {steps.map(([label, icon, act]) => (
+        <Tooltip key={label}>
+          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={act} />}>{icon}</TooltipTrigger>
+          <TooltipContent>{label}</TooltipContent>
+        </Tooltip>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * The scene's panel: its picture, or placeholders while three loads, with
+ * how to move it. The fleet comes from the console's reads and the flows from
+ * one read per realm (`useAllRealmFlows`), never polled.
+ */
+export function NetworkView({
+  view,
+  controls,
+  focus,
+  className,
+}: {
+  view: NetworkViewState
+  /** What the map's buttons turn and zoom. */
+  controls: React.Ref<SceneControls>
+  focus: string | null
+  className?: string
+}) {
+  const g = useConsole()
+  const { theme } = useTheme()
+  const flows = useAllRealmFlows(
+    g.realms.map((r) => r.id),
+    { enabled: g.can.audit && view.webgl === true }
+  )
+
+  const readings = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
+  const input: LayoutInput = {
+    realms: g.realms.map(g.realmView).map((r) => ({
+      id: r.id,
+      parent: r.parent,
+      depth: r.depth,
+      name: r.isRoot ? "guardian" : r.name,
+      tone: meterTone(r.tone),
+      revoked: readings.filter(({ n }) => n.realm === r.id && n.revoked).length,
+    })),
+    nodes: readings
+      .filter(({ n }) => !n.revoked)
+      .map(({ n, t }) => {
+        const state = machineState(n, t)
+        return {
+          id: n.id,
+          realm: n.realm,
+          name: n.name,
+          anchor: n.anchor,
+          genesis: n.genesis,
+          tone: state.tone,
+          word: state.word,
+          meta: [t.silent ? "" : reachedText(t), credShort(n)].filter(Boolean).join(" · "),
+          relayed: !t.silent && t.reach === "symmetric NAT",
+          relay: t.silent ? 0 : t.relay,
+        }
+      }),
+    flows: flows.flows.map((f) => ({ node: f.node, peer: f.peer, bytes: f.bytes })),
+    cut: g.cut,
+  }
+  // The model is made again only when what it is made of changes: a poll
+  // that changes nothing, or the list's focus moving, draws nothing new.
+  const key = JSON.stringify(input)
+  const model = React.useMemo(() => networkLayout(JSON.parse(key) as LayoutInput), [key])
+
+  const genesis = model.nodes.filter((n) => n.genesis).length
+  const subs = model.hubs.filter((h) => !h.root).length
+  const summary =
+    `The network in three dimensions: the guardian realm with ${plural(genesis, "genesis node")}, ` +
+    `and ${plural(subs, "sub-realm")} with ${plural(model.nodes.length - genesis, "member")}` +
+    (model.flows ? `, and the last hour's flows between ${plural(model.flows, "pair")} of nodes` : "") +
+    ". The list beside it names every node."
+
+  return (
+    <div className={cn("relative h-72 min-w-0 overflow-hidden bg-muted/40 @4xl:h-112 dark:bg-background/50", className)}>
+      {view.state === "loading" && (
+        <div role="status" className="absolute inset-0">
+          <span className="sr-only">Loading the network map</span>
+          <Skeleton aria-hidden className="size-full bg-muted/60" />
+        </div>
+      )}
+      {view.webgl && (
+        <NetworkScene
+          ref={controls}
+          model={model}
+          focus={focus}
+          theme={theme}
+          summary={summary}
+          onOpen={g.openNode}
+          onReport={view.onReport}
+        />
+      )}
+      {view.state === "ready" && (
+        <span className="pointer-events-none absolute bottom-2 left-3 text-xs text-foreground/60">
+          <span className="pointer-coarse:hidden">Drag to turn · Ctrl + scroll to zoom</span>
+          <span className="pointer-fine:hidden">Two fingers turn and zoom</span>
+        </span>
+      )}
+    </div>
+  )
+}

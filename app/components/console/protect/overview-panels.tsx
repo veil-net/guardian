@@ -2,11 +2,11 @@
 
 /**
  * Protect's overview, panel by panel: the nodes needing attention, the
- * network map with how its nodes are reached, the last hour, the latest
- * control activity, and this guardian's own realm credential; and the
- * services behind it, which Stack & compliance shows. Every figure is a read
- * the console already makes; each panel leads to the page that lists what it
- * counts.
+ * network map (in three dimensions beside its realm list) with how its nodes
+ * are reached, the last hour, the latest control activity, and this
+ * guardian's own realm credential; and the services behind it, which Stack &
+ * compliance shows. Every figure is a read the console already makes; each
+ * panel leads to the page that lists what it counts.
  */
 import * as React from "react"
 import Link from "next/link"
@@ -19,7 +19,9 @@ import { ChartContainer } from "@/components/ui/chart"
 import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
 import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
-import { FactList, linkText, Loading, Meter, PanelHeader, softBadge, StatusDot, ToneMark } from "@/components/console/primitives"
+import { FactList, linkText, Loading, Meter, PanelHeader, StatusDot, ToneMark } from "@/components/console/primitives"
+import type { SceneControls } from "@/components/console/protect/network-scene"
+import { NetworkView, useNetworkView, ViewButtons } from "@/components/console/protect/network-view"
 import {
   careOf,
   credShort,
@@ -57,8 +59,11 @@ function mapMeta({ n, t }: Reading) {
   return n.exports ? "" : "no telemetry export"
 }
 
+/** Hovering or focusing a node's row lifts it in the view; leaving lets it go. */
+type OnFocusNode = (id: string | null) => void
+
 /** One node on the map: its state's dot, its name and how it is reached, its credential's days; it opens the node. */
-function MapNode({ x }: { x: Reading }) {
+function MapNode({ x, onFocusNode }: { x: Reading; onFocusNode?: OnFocusNode }) {
   const g = useConsole()
   const { n } = x
   const state = machineState(n, x.t)
@@ -69,6 +74,10 @@ function MapNode({ x }: { x: Reading }) {
       <button
         type="button"
         onClick={() => g.openNode(n.id)}
+        onPointerEnter={() => onFocusNode?.(n.id)}
+        onPointerLeave={() => onFocusNode?.(null)}
+        onFocus={() => onFocusNode?.(n.id)}
+        onBlur={() => onFocusNode?.(null)}
         className="grid h-8 w-full grid-cols-[0.5rem_minmax(0,1fr)_auto] items-center gap-2.5 px-2 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted"
       >
         <StatusDot tone={state.tone} className="size-2" />
@@ -90,12 +99,12 @@ function MapNode({ x }: { x: Reading }) {
 }
 
 /** A realm's nodes on the map, the first of them by name and a link to the rest. */
-function MapNodes({ r, active, className }: { r: RealmView; active: Reading[]; className?: string }) {
-  if (!active.length) return <p className="px-3 py-2.5 text-xs text-muted-foreground">No nodes commissioned.</p>
+function MapNodes({ r, active, onFocusNode }: { r: RealmView; active: Reading[]; onFocusNode?: OnFocusNode }) {
+  if (!active.length) return <p className="py-1 text-xs text-muted-foreground">No nodes commissioned.</p>
   return (
-    <ul aria-label={`Nodes in ${r.isRoot ? "guardian" : r.name}`} className={cn("p-1", className)}>
+    <ul aria-label={`Nodes in ${r.isRoot ? "guardian" : r.name}`} className="-mx-2">
       {active.slice(0, LISTED).map((x) => (
-        <MapNode key={x.n.id} x={x} />
+        <MapNode key={x.n.id} x={x} onFocusNode={onFocusNode} />
       ))}
       {active.length > LISTED && (
         <li className="px-2 py-1.5">
@@ -120,63 +129,39 @@ function Connected({ connected, of }: { connected: number; of: number }) {
 }
 
 /**
- * One realm on the map: its name leading to its page, its range, how many of
- * its nodes are connected, and, for a sub-realm, its delegation as a meter;
- * under it a row for each active node, which opens it.
+ * One realm in the map's list: its name leading to its page, its range, how
+ * many of its nodes are connected, with the relay circuits the genesis nodes
+ * carry or a sub-realm's shared range and revoked nodes, a sub-realm's
+ * delegation as a meter (the view tints its line the same), and a row for
+ * each active node, which opens it.
  */
-export function RealmBox({ r, readings, className }: { r: RealmView; readings: Reading[]; className?: string }) {
-  const g = useConsole()
+function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Reading[]; onFocusNode?: OnFocusNode }) {
   const active = readings.filter(({ n }) => !n.revoked)
   const revoked = readings.length - active.length
   const connected = active.filter(({ t }) => !t.silent).length
   const relay = active.reduce((sum, { t }) => sum + (t.silent ? 0 : t.relay), 0)
-  const name = (
-    <Link href={realmHref(r.id)} className="truncate font-semibold underline-offset-4 outline-none hover:underline focus-visible:underline">
-      {r.isRoot ? "guardian" : r.name}
-    </Link>
-  )
-
-  if (r.isRoot) {
-    const cred = timeLeftTone(g.credential.days)
-    return (
-      <div className={cn("min-w-0 border border-t-2 border-t-sidebar-primary bg-card", className)}>
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3 py-2.5">
-          {name}
-          <Badge variant="secondary" className={softBadge}>
-            Genesis
-          </Badge>
-          <span className="font-mono text-xs text-muted-foreground">{r.cidr}</span>
-          <span className="ml-auto flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
-            <Connected connected={connected} of={active.length} />
-            <span className="text-muted-foreground">
-              <b className="font-semibold text-foreground tabular-nums">{relay}</b> relay {relay === 1 ? "circuit" : "circuits"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <StatusDot tone={cred} className="size-2" />
-              <span className="text-muted-foreground">Realm credential</span>
-              <b className="font-mono font-medium tabular-nums">{g.credential.days < 0 ? "Expired" : `${g.credential.days} d`}</b>
-            </span>
-          </span>
-        </div>
-        <MapNodes r={r} active={active} className="grid grid-cols-[repeat(auto-fill,minmax(13.75rem,1fr))] gap-x-2" />
-      </div>
-    )
-  }
-
   const extra = [r.sharesRangeWith.length ? `Range shared with ${r.sharesRangeWith.join(", ")}` : "", revoked ? `${revoked} revoked` : ""]
     .filter(Boolean)
     .join(" · ")
   return (
-    <div className={cn("flex min-w-0 flex-col border bg-card", className)}>
-      <div className="flex flex-col gap-2 border-b px-3 py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          {name}
-          <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
-          <Connected connected={connected} of={active.length} />
-          {extra && <span className="text-muted-foreground">{extra}</span>}
-        </div>
+    <div className="flex min-w-0 flex-col gap-1.5 border-b px-3.5 py-2.5">
+      <div className="flex min-w-0 items-baseline gap-2.5">
+        <Link href={realmHref(r.id)} className="truncate font-semibold underline-offset-4 outline-none hover:underline focus-visible:underline">
+          {r.isRoot ? "guardian" : r.name}
+        </Link>
+        <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
+        <Connected connected={connected} of={active.length} />
+        {r.isRoot ? (
+          <span className="text-muted-foreground">
+            <b className="font-semibold text-foreground tabular-nums">{relay}</b> relay {relay === 1 ? "circuit" : "circuits"}
+          </span>
+        ) : (
+          extra && <span className="text-muted-foreground">{extra}</span>
+        )}
+      </div>
+      {!r.isRoot && (
         <div className="grid grid-cols-[4.5rem_minmax(0,1fr)_auto] items-center gap-2 text-xs">
           <span className="text-muted-foreground">Delegation</span>
           <Meter value={r.pct} tone={meterTone(r.tone)} label={`${r.name} delegation remaining`} />
@@ -186,19 +171,38 @@ export function RealmBox({ r, readings, className }: { r: RealmView; readings: R
             <span className="text-muted-foreground">{dayMonth(r.notAfter)}</span>
           </span>
         </div>
-      </div>
-      <MapNodes r={r} active={active} />
+      )}
+      <MapNodes r={r} active={active} onFocusNode={onFocusNode} />
     </div>
   )
 }
 
-/** How the reporting nodes are reached, in a line, and what each mark on the map says. */
-function MapFooter({ readings }: { readings: Reading[] }) {
+/** A line's mark in the legend, as the view draws it. */
+const legendLine = "w-4 shrink-0 border-t"
+
+/**
+ * How the reporting nodes are reached, in a line, and what each mark on the
+ * map says: a word for every colour and line the view draws, once it draws.
+ */
+function MapFooter({ readings, drawn }: { readings: Reading[]; drawn: { flows: boolean } | null }) {
   const live = readings.flatMap(({ n, t }) => (t.silent || n.revoked ? [] : [t]))
   const count = (reach: string) => live.filter((t) => t.reach === reach).length
   const parts = REACH_ORDER.filter((reach) => count(reach) > 0).map((reach) => `${count(reach)} ${REACH_SAID[reach]}`)
+  // In the view a delegation's line is its meter's colour too: Expiring and expired join the states.
+  const marks: [Tone, string][] = drawn
+    ? [
+        ["ok", "Connected"],
+        ["warn", "Expiring"],
+        ["bad", "Blocked or expired"],
+        ["muted", "Not reporting"],
+      ]
+    : [
+        ["ok", "Connected"],
+        ["muted", "Not reporting"],
+        ["bad", "Blocked"],
+      ]
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t pt-3 text-xs">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t px-4 py-3 text-xs">
       <span className="text-foreground/60">
         <b className="font-semibold text-foreground">Reached:</b> {parts.length ? parts.join(" · ") : "no node reporting"}
         {count("symmetric NAT") > 0 && ", relayed through genesis nodes"}
@@ -208,13 +212,7 @@ function MapFooter({ readings }: { readings: Reading[] }) {
         </InfoTip>
       </span>
       <ul aria-label="Map legend" className="ml-auto flex flex-wrap gap-x-3.5 gap-y-1 text-foreground/60">
-        {(
-          [
-            ["ok", "Connected"],
-            ["muted", "Not reporting"],
-            ["bad", "Blocked"],
-          ] as const
-        ).map(([tone, word]) => (
+        {marks.map(([tone, word]) => (
           <li key={tone} className="flex items-center gap-1.5">
             <StatusDot tone={tone} className="size-2" />
             {word}
@@ -223,48 +221,72 @@ function MapFooter({ readings }: { readings: Reading[] }) {
         <li className="flex items-center gap-1.5">
           <span className="font-mono">27 d</span>credential left
         </li>
+        {drawn && (
+          <>
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden className="size-2.5 shrink-0 border-2 border-sidebar-primary" />
+              Realm
+            </li>
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden className={cn(legendLine, "border-dashed border-foreground/45")} />
+              Relayed through the genesis nodes
+            </li>
+          </>
+        )}
+        {drawn?.flows && (
+          <li className="flex items-center gap-1.5">
+            <span aria-hidden className={cn(legendLine, "border-t-3 border-primary dark:border-sidebar-primary")} />
+            Observed flow, thicker for more bytes
+          </li>
+        )}
       </ul>
     </div>
   )
 }
 
-/** The guardian realm over its sub-realms, each with a row for every active node, and how they are reached. */
+/**
+ * The network map: the realms and their nodes in three dimensions (for an
+ * auditor and up, with the last hour's flows) beside the list of them, which
+ * is the map itself without WebGL; how the nodes are reached and what each
+ * mark says under both.
+ */
 export function NetworkMap({ className }: { className?: string }) {
   const g = useConsole()
+  const view = useNetworkView()
+  const controls = React.useRef<SceneControls>(null)
+  const [focus, setFocus] = React.useState<string | null>(null)
   const readings = (realmId: string) => g.nodes.filter((n) => n.realm === realmId).map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
-  const root = g.realms.find((r) => r.depth === 0)
-  const subs = g.realms.filter((r) => r.depth > 0)
+  const realms = [...g.realms.filter((r) => r.depth === 0), ...g.realms.filter((r) => r.depth > 0)]
   const all = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
+  const drawn = view.report?.state === "ready" ? view.report : null
+  const scene = view.state !== "fallback"
   return (
-    <Card className={cn("@container min-w-0 gap-0 py-0", className)}>
+    <Card
+      className={cn("@container min-w-0 gap-0 py-0", className)}
+      data-state={view.state}
+      data-nodes={drawn?.nodes}
+      data-edges={drawn?.edges}
+      data-flows={drawn?.flows}
+    >
       <PanelHeader
         title="Network map"
-        meta="Realms and their active nodes"
-        action={
-          <Link href="/protect/realms" className={cn(linkText, "text-xs font-medium")}>
-            Realms
-          </Link>
-        }
+        meta={scene && g.can.audit ? "Realms, their nodes and the last hour's flows" : "Realms and their active nodes"}
+        action={view.state === "ready" && <ViewButtons controls={controls} />}
       />
-      <div className="flex flex-col p-4">
-        {root && <RealmBox r={g.realmView(root)} readings={readings(root.id)} />}
-        {subs.length > 0 && (
-          <>
-            <div aria-hidden className="mx-auto h-4 w-px bg-border" />
-            <ul className="grid gap-4 border-t border-dashed @xl:grid-cols-2 @4xl:grid-cols-3">
-              {subs.map((r) => (
-                <li key={r.id} className="flex min-w-0 flex-col">
-                  <span aria-hidden className="mx-auto h-4 w-px bg-border" />
-                  <RealmBox r={g.realmView(r)} readings={readings(r.id)} className="flex-1" />
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        <div className="mt-3.5">
-          <MapFooter readings={all} />
+      <div className={cn("grid", scene && "@4xl:grid-cols-[minmax(0,1fr)_20rem]")}>
+        {scene && <NetworkView view={view} controls={controls} focus={focus} className="border-b @4xl:border-r" />}
+        <div
+          className={cn(
+            "min-w-0",
+            scene ? "@4xl:h-112 @4xl:overflow-y-auto" : "grid grid-cols-[repeat(auto-fill,minmax(17.5rem,1fr))]"
+          )}
+        >
+          {realms.map((r) => (
+            <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} onFocusNode={scene ? setFocus : undefined} />
+          ))}
         </div>
       </div>
+      <MapFooter readings={all} drawn={drawn && { flows: drawn.flows > 0 }} />
     </Card>
   )
 }

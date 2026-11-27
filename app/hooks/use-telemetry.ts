@@ -178,16 +178,33 @@ function useRealmTelemetry(realmIds: string[], { enabled, poll }: { enabled: boo
  * members, a member-to-member flow once. Auditor and above, so asked only for
  * them; read on the operator's ask, never polled.
  */
-function useRealmFlows(realmId: string, { window, top, enabled }: { window: string; top: number; enabled: boolean }) {
-  return useQuery({
+const flowsQuery = (realmId: string, window: string, top: number) =>
+  queryOptions({
     queryKey: telemetryKeys.flows(realmId, window, top),
     queryFn: async () =>
       read<ApiRealmFlows>(
         await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/flows?window=${encodeURIComponent(window)}&top=${top}`)
       ),
-    enabled,
     retry: retryUnlessAnswered,
   })
+
+/** One realm's largest flows over a window: the Telemetry page's table. */
+function useRealmFlows(realmId: string, { window, top, enabled }: { window: string; top: number; enabled: boolean }) {
+  return useQuery({ ...flowsQuery(realmId, window, top), enabled })
+}
+
+/** Every realm's flows in one list; a realm the store could not answer for adds none. */
+function combineFlows(results: UseQueryResult<ApiRealmFlows>[]) {
+  return { flows: results.flatMap((r) => r.data?.flows ?? []), pending: results.some((r) => r.isPending) }
+}
+
+/**
+ * Every realm's largest flows of the last hour, for Protect's network view:
+ * each realm's read under its own key, so the Telemetry page's last hour at
+ * its top 100 is the same entry. Auditor and above; never polled.
+ */
+function useAllRealmFlows(realmIds: string[], { enabled }: { enabled: boolean }) {
+  return useQueries({ queries: enabled ? realmIds.map((id) => flowsQuery(id, "1h", 100)) : [], combine: combineFlows })
 }
 
 /** A realm's largest flows over one window, read again on the operator's ask. */
@@ -198,6 +215,7 @@ function useRefreshRealmFlows(realmId: string, window: string, top: number) {
 export {
   telemetryKeys,
   telemetryQuery,
+  useAllRealmFlows,
   useRealmFlows,
   useRealmHour,
   useRealmHours,

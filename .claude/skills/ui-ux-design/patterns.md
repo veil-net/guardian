@@ -46,7 +46,7 @@ the code is the reference, and this page says when to reach for which.
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels) | `primitives.tsx` |
 | A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` (`href` to Telemetry) with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
-| Realms and their nodes as a tree | `NetworkMap` (with how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it, a sub-realm's delegation as a meter) | `protect/overview-panels.tsx` |
+| Realms and their nodes, in three dimensions beside their list | `NetworkMap` (the view beside the realm list, how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it and lifts it in the view, a sub-realm's delegation as a meter); the view, `NetworkView` with `useNetworkView` and its header's `ViewButtons`, drawn by `NetworkScene` from `networkLayout`'s model (Network view) | `protect/overview-panels.tsx`, `protect/network-view.tsx`, `protect/network-scene.tsx`, `protect/network-layout.ts` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
@@ -73,7 +73,7 @@ the code is the reference, and this page says when to reach for which.
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
 | A status badge, by its level | `Badge variant="outline" className={toneBadge[tone]}` | `lib/guardian/tone.ts` |
 | A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent); what a person renews (a certificate, the realm credential), `timeLeftTone` and its badge's words, `timeLeftWord` | `primitives.tsx`, `lib/guardian/tone.ts` |
-| A theme colour on a canvas, which takes numbers rather than a class (the sign-in mark) | `themeRgb` (a theme variable as RGB, read off the element the canvas sits in) | `lib/guardian/canvas-colour.ts` |
+| A theme colour on a canvas, which takes numbers rather than a class (the sign-in mark, the network view) | `themeRgb` (a theme variable as RGB, read off the element the canvas sits in), `toneRgb` (a tone as its `toneFill` or `toneText` class shows it, over a surface), `surfaceRgb` (what shows behind an element), `mixRgb` | `lib/guardian/canvas-colour.ts` |
 | A part whose read is in flight | `Loading` in the shape of what is coming (`shape`: `lines`, a table's `rows`, a strip's `figures`, a sheet's `facts`); the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
 | Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) |
 | Settings' sections, and a link to one | `SettingsView`'s tabs in its pinned header (`?section=`), `settingsHref` | `views/settings.tsx` | `command-palette.tsx` |
@@ -314,8 +314,9 @@ line names (a person, a certificate) is the link or button in it. A table inside
   (with the node's CSV). Revoke node and the manifest are in its footer.
 - Protect's overview opens with a `TileStrip` (fleet, node credentials,
   renewals for an auditor and up, traffic now), then the nodes needing
-  attention beside the realm credential, the network map with how nodes are
-  reached in its footer, the last hour beside the latest control activity.
+  attention beside the realm credential, the network map (the realms in three
+  dimensions beside their list; Network view) with how nodes are reached in
+  its footer, the last hour beside the latest control activity.
   What runs the fleet (conflux, in-band telemetry, the store, health) is on
   Stack & compliance, one link away.
 - Realms is a tree table (`TreeCell`) beside the delegation chain; a realm's
@@ -335,6 +336,46 @@ line names (a person, a certificate) is the link or button in it. A table inside
 - Renewals is a fitted table page under a `CompactStrip` (renewed, refused with
   Show refused, the latest refusal, `HourBars`); a refused row carries a light
   critical tint, its mark and its word.
+
+## Network view
+
+Protect's network map draws the realm tree in three dimensions with plain
+three.js (`protect/network-scene.tsx`), loaded with `next/dynamic` once a
+WebGL2 probe has answered (its context let go at once), so three is a chunk
+only the overview fetches.
+
+- The model (`network-layout.ts`) is pure, and places everything by a hash of
+  its id, never its index in a list: commissioning or revoking a node moves no
+  other, and a poll that changes nothing draws nothing new. The genesis tree
+  sits above the guardian realm's hub (labelled cut when the tree is), the
+  genesis nodes ring the hub with a halo by the relay circuits they carry,
+  each sub-realm's hub sits on an outer ring (a deeper realm out beyond its
+  parent), its members a disc around it. Revoked nodes are counted on their
+  realm's label, not drawn.
+- A node is its state's colour (`machineState`, the dot of its row); a
+  delegation's line is its meter's (`meterTone`); membership is faint; a
+  relayed member is dashed to the guardian hub; for an auditor and up, the last
+  hour's flows join their nodes, thicker by the log of their bytes
+  (`useAllRealmFlows`, never polled). Colours are read off the page
+  (`canvas-colour.ts`; a tone through its `tone.ts` class), and the legend has
+  a word for each.
+- It draws only on a change: an input, the data, the focus, the theme, the
+  size. No damping, no turning on its own and no tween (rules.md, rule 4); the
+  ghost buttons in the panel header (Rotate left and right, Zoom in and out,
+  Reset view, each with its tooltip) step at once.
+- Drag turns it; Ctrl or ⌘ with the wheel zooms, and a plain wheel scrolls the
+  page. On a phone one finger scrolls the page and two turn and pinch.
+- The realm list is the keyboard and screen-reader path, beside the picture
+  from the card's `@4xl` (scrolling in its column) and under it below that: a
+  row under the pointer or in focus lifts its node with its tooltip, and a
+  node clicked opens its sheet as its row does. The canvas is `role="img"`
+  with a summary; its labels and tooltip are the page's own text over it.
+- Without WebGL2, or once the browser takes the context away, the map is the
+  list alone, its realms in a grid, with nothing said in the console. Leaving
+  the page disposes everything and releases the context. The card carries
+  `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-edges`
+  and `data-flows`: the e2e suite checks the picture through them, and masks
+  the canvas in screenshots.
 
 ## Manage
 

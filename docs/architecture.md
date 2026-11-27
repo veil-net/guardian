@@ -216,6 +216,15 @@ PKCE flow server-side and keeps the session in an httpOnly cookie. Tokens never
 reach client JavaScript. This is both a security property and a practical
 necessity — Next.js server components cannot read `localStorage`.
 
+Protect's network map is drawn in WebGL with plain **three.js**, not a React
+renderer for it: the picture is drawn only when something changes, which is
+one render call, and @react-three/fiber's scheduler and its ~150 KB buy nothing
+for that. three is a chunk of its own, about 0.6 MB, that only Protect's
+overview fetches, and only once the browser has shown it can draw WebGL2. It
+ships inside the console, so an offline deployment fetches nothing from
+outside, and the labels are the page's own text, so no font is loaded either.
+Without WebGL the map is the realm list it shows beside the picture.
+
 ## Licence position
 
 | Component | Licence | Paid tier |

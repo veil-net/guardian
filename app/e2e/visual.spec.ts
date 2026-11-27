@@ -1,4 +1,4 @@
-import type { Locator } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 
 import { accountMenu, asRole, cliMode, dialog, expect, expectRefusal, isMobile, nodeSheet, settle, test } from "./fixtures"
 
@@ -14,6 +14,18 @@ async function atRestOver(form: Locator) {
     if (!box) return
     box.scrollTop = Math.max(0, el.getBoundingClientRect().bottom - box.getBoundingClientRect().top + box.scrollTop - box.clientHeight)
   })
+}
+
+/**
+ * Protect's network map, once its scene has drawn or fallen back to the list,
+ * and its canvas to mask: a software renderer's pixels differ from host to
+ * host, so the picture is checked by what it drew (`network-view.spec.ts`)
+ * and only the page around it here. Nothing on a page without the map.
+ */
+async function sceneMask(page: Page) {
+  const map = page.locator("[data-slot=card][data-state]")
+  if (await map.count()) await expect(map).not.toHaveAttribute("data-state", "loading")
+  return [map.locator("canvas")]
 }
 
 /**
@@ -69,8 +81,9 @@ test.describe("screens @visual", () => {
       await page.goto(path)
       // The Overview and Discover read their records after the fleet: every summary in, before the picture.
       await expect(page.getByRole("status").filter({ hasText: /^(Loading|Querying|Calculating) / })).toHaveCount(0)
+      const mask = await sceneMask(page)
       await settle(page)
-      await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true })
+      await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true, mask })
     })
   }
 
@@ -380,7 +393,8 @@ test.describe("screens @visual", () => {
     await page.goto("/protect")
     await page.locator("[data-slot=sidebar-trigger]").click()
     await expect(page.locator("[data-slot=sidebar][data-state]")).toHaveAttribute("data-state", "collapsed")
+    const mask = await sceneMask(page)
     await settle(page)
-    await expect(page).toHaveScreenshot("sidebar-collapsed.png")
+    await expect(page).toHaveScreenshot("sidebar-collapsed.png", { mask })
   })
 })

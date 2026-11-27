@@ -62,6 +62,7 @@ theme). Every test also fails on a console error or an uncaught exception.
 | `accounts` | The people who sign in: created, re-roled, disabled, reset and deleted within the API's rules; a temporary password shown once, and never when it lands after its dialog closed |
 | `control` | Realm control through each realm's admin node: blocks, compartments and networks served, the record of each, and with console control off, a control credential for the CLI |
 | `node-telemetry` | The node sheet's telemetry: gauges, the OTLP history over a range, and its flows |
+| `network-view` | Protect's network map in three dimensions: what it drew, flows for an auditor and up, a row lifting its node, Ctrl and the wheel, nothing drawn at rest, a new node moving none, the list alone without WebGL, each context released |
 | `delegation` | This guardian's own delegation offline, failing to renew, and cut from the tree above: what is said, where, and that nothing stops |
 | `visual` | Screenshots of each page and overlay against the baselines in `e2e/__screenshots__/` |
 
