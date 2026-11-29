@@ -28,6 +28,10 @@ PKG="$2"
 shift 2
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The corepack an image without one gets from npm (Node 25 and later ship none),
+# here and in the system suite's runner, whose image ci/system/run.sh builds
+# with this line's value.
+COREPACK=corepack@0.36.0
 [ -f "${REPO}/${PKG}/package.json" ] || { echo "ci/run.sh: no package ${PKG}/ in ${REPO}" >&2; exit 2; }
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
@@ -49,6 +53,7 @@ exec docker run --rm --init --ipc=host \
   --volume "${CACHE}/node_modules/${TREE}:/repo/${PKG}/node_modules" \
   --volume "${CACHE}/locks:/locks" \
   --env "TREE=${TREE}" \
+  --env "COREPACK=${COREPACK}" \
   --volume "${CACHE}/pnpm-store:/pnpm-store" \
   --volume "${CACHE}/corepack:/corepack" \
   --workdir "/repo/${PKG}" \
@@ -58,9 +63,9 @@ exec docker run --rm --init --ipc=host \
     # pnpm on PATH, at the version package.json pins -- for anything the command
     # itself starts, such as the webServer in playwright.config.ts. Node 25 and
     # later ship without corepack (Playwright'"'"'s image is on 26), so an image
-    # that lacks it gets it from npm first, into the same directory.
+    # that lacks it gets COREPACK from npm first, into the same directory.
     mkdir -p "$HOME/bin" && export PATH="$HOME/bin:$PATH"
-    command -v corepack >/dev/null || npm install --global --prefix "$HOME" --no-fund --no-audit --loglevel=error corepack@0.36.0
+    command -v corepack >/dev/null || npm install --global --prefix "$HOME" --no-fund --no-audit --loglevel=error "$COREPACK"
     corepack enable --install-directory "$HOME/bin" pnpm
     flock "/locks/${TREE}" pnpm install --frozen-lockfile --store-dir /pnpm-store
     exec "$@"

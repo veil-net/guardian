@@ -69,12 +69,15 @@ done
 [ -f "$CONFLUX" ] || { echo "run.sh: ${CONFLUX}: no such file" >&2; exit 2; }
 CONFLUX="$(cd "$(dirname -- "$CONFLUX")" && pwd)/$(basename -- "$CONFLUX")"
 
-# The runner follows the Playwright version the app's lockfile resolved, as
-# app/e2e/docker.sh does.
-PLAYWRIGHT="$(sed -n "/^      '@playwright\/test':/{n;n;s/.*version: //p;q}" "${ROOT}/app/pnpm-lock.yaml")"
-[ -n "$PLAYWRIGHT" ] || { echo "run.sh: no @playwright/test in app/pnpm-lock.yaml" >&2; exit 2; }
-RUNNER="guardian-system/runner:${PLAYWRIGHT}"
-docker build -q -f "${HERE}/runner.Dockerfile" --build-arg "PLAYWRIGHT_VERSION=${PLAYWRIGHT}" -t "$RUNNER" "$HERE" >/dev/null
+# The runner is built on the Playwright image app/e2e/docker.sh runs the
+# console's suite in, the version the app's lockfile resolved, and gets the
+# corepack ci/run.sh names.
+PLAYWRIGHT="$("${ROOT}/app/e2e/docker.sh" --image)"
+COREPACK="$(sed -n 's/^COREPACK=//p' "${ROOT}/ci/run.sh")"
+[ -n "$COREPACK" ] || { echo "run.sh: ci/run.sh names no COREPACK" >&2; exit 2; }
+RUNNER="guardian-system/runner:${PLAYWRIGHT##*:v}"
+docker build -q -f "${HERE}/runner.Dockerfile" --build-arg "PLAYWRIGHT_IMAGE=${PLAYWRIGHT}" --build-arg "COREPACK=${COREPACK}" \
+  -t "$RUNNER" "$HERE" >/dev/null
 
 RUN="guardian-system-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-$(date +%s)}"
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guardian-system.XXXXXX")"

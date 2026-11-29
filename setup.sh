@@ -34,7 +34,8 @@
 # The API's anchord, and the conflux its machines are handed, come from conflux's
 # release for the branch this checkout is on: `latest` on main, `dev-latest` on
 # dev. --channel names one for any other checkout; --conflux builds from a conflux
-# given instead, with no channel at all.
+# given instead, with no channel at all, and every later run that names neither
+# builds from that one again.
 #
 # See docs/deployment.md.
 
@@ -126,9 +127,11 @@ Options:
                        fetching one: a linux/amd64 build, or a release directory
                        (SHA256SUMS and every build it lists, as conflux's dist/
                        is). It is checked as a fetched one is -- its anchorctl the
-                       lockdown build, its pair extracted, its anchord run --
+                       lockdown build, its pair cut out, its anchord run --
                        handed out to the machines, and never replaced by the
                        API: for CI, and an install with no way out to GitHub.
+                       A later run builds from it again, until --conflux gives
+                       another or --channel names a channel.
   --first-admin NAME   Create the first guardian admin, NAME, if there is no
                        account by that name yet: standalone only, once the
                        stack is up. Its temporary password is written to
@@ -211,9 +214,19 @@ info "openssl $(openssl version | awk '{print $2}')"
 # With --skip-build nothing is built: the conflux is whatever the loaded API
 # image was built with, read off it below.
 #
+# A conflux once given stays: a later run that names neither builds again from
+# the copy in api/conflux-local/, as the last one did, rather than fetching a
+# channel over it -- which a host with no way out could not do anyway.
+#
 # Only checked here. api/conflux-local/, where a given conflux is copied for the
 # build, is written once every check has passed.
+#
+# prior KEY: what the last run derived for KEY, in the block it wrote at the
+# bottom of secrets/.env; nothing before the first run.
+prior() { [ ! -f "$CONFIG" ] || sed -n "s/^$1=//p" "$CONFIG" | tail -n 1; }
 CONFLUX_CHANNEL=""
+CONFLUX_LOCAL="${ROOT}/api/conflux-local"
+PRIOR_CHANNEL="$(prior CONFLUX_CHANNEL)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   [ -z "$CHANNEL_FLAG" ] && [ -z "$CONFLUX_FROM" ] \
     || die "--channel and --conflux choose what the API image is built with, and --skip-build builds nothing: the conflux is the one the loaded image carries."
@@ -249,6 +262,11 @@ elif [ -n "$CHANNEL_FLAG" ]; then
     *) die "--channel ${CHANNEL_FLAG}: the channels are latest (guardian's main) and dev-latest (its dev)" ;;
   esac
   info "conflux      ${CONFLUX_CHANNEL}, named by --channel"
+elif [ "$PRIOR_CHANNEL" = local ]; then
+  [ -f "${CONFLUX_LOCAL}/conflux" ] || [ -f "${CONFLUX_LOCAL}/SHA256SUMS" ] \
+    || die "this deployment's API is built from a conflux given with --conflux, and api/conflux-local/, where the last run copied it, no longer holds it. Hand it over again with --conflux, or name a channel with --channel to fetch one instead."
+  CONFLUX_CHANNEL=local
+  info "conflux      local: the one an earlier run was given, in api/conflux-local/"
 else
   command -v git >/dev/null 2>&1 \
     || die "git is not installed, so this checkout's branch cannot be read. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
@@ -380,14 +398,9 @@ done
 
 # What the last run derived, before this one replaces it: an address that moved
 # strands nodes and leaves Keycloak's client naming the old one.
-PRIOR_APP_URL=""
-PRIOR_API_URL=""
-PRIOR_OTLP_ENDPOINT=""
-if [ -f "$CONFIG" ]; then
-  PRIOR_APP_URL="$(sed -n 's/^GUARDIAN_APP_URL=//p' "$CONFIG" | tail -n 1)"
-  PRIOR_API_URL="$(sed -n 's/^GUARDIAN_API_URL=//p' "$CONFIG" | tail -n 1)"
-  PRIOR_OTLP_ENDPOINT="$(sed -n 's/^GUARDIAN_OTLP_ENDPOINT=//p' "$CONFIG" | tail -n 1)"
-fi
+PRIOR_APP_URL="$(prior GUARDIAN_APP_URL)"
+PRIOR_API_URL="$(prior GUARDIAN_API_URL)"
+PRIOR_OTLP_ENDPOINT="$(prior GUARDIAN_OTLP_ENDPOINT)"
 
 # Every problem is collected and reported together, so a first run is one round
 # of edits rather than one per missing value.
@@ -533,7 +546,7 @@ esac
 # How browsers and nodes reach caddy: directly, on the published 443, or through
 # a Cloudflare tunnel. The tunnel is compose's `tunnel` profile, derived into
 # secrets/.env below, so a `docker compose` typed by hand runs it too. Unset is
-# direct, which is what every deployment before the setting was.
+# direct.
 INGRESS="${CONF[GUARDIAN_INGRESS]:-direct}"
 PROFILES=""
 TUNNEL_TOKEN="${SECRETS}/cloudflared_token"
@@ -752,10 +765,16 @@ if doc.get('kind') != 'realm':
 # because a credential handed over for an offline deployment is anchor's alone.
 # The API applies the same rules (api/src/guardian/guardian.credential.ts).
 required = ['genesis', 'parent', 'pub', 'key', 'chain', 'notAfter', 'issuedAt']
-missing = [f for f in required if not doc.get(f)]
+missing = [f for f in required if not isinstance(doc.get(f), str) or not doc[f]]
 if missing:
     sys.exit(f"{path} is missing: {', '.join(missing)}. That is usually a "
              'truncated download or the wrong file entirely.')
+
+# The keys, as the API reads them: whole bytes of hex, nothing between them.
+not_hex = [f for f in ('genesis', 'pub', 'key') if not re.fullmatch(r'(?:[0-9a-fA-F]{2})+', doc[f])]
+if not_hex:
+    sys.exit(f"{path} has a {' and a '.join(not_hex)} that is not hex. That is "
+             'usually a damaged copy: take the file again as it was issued.')
 
 from datetime import datetime, timezone
 def when(field):
@@ -796,10 +815,7 @@ if url and token:
 # byte a key of that length has. The anchord this guardian runs must be pinned
 # to it, and the API proves it is at boot (api/src/conflux/conflux.pin.ts).
 import base64, hashlib
-try:
-    genesis = bytes.fromhex(doc['genesis'])
-except ValueError:
-    sys.exit(f'{path} has a genesis that is not hex.')
+genesis = bytes.fromhex(doc['genesis'])
 suite = {2592: 0x01, 1952: 0x02}.get(len(genesis))
 if suite is None:
     sys.exit(f'{path} names a {len(genesis)}-byte genesis, which is no ML-DSA '
@@ -836,6 +852,36 @@ PYEOF
   problem "secrets/guardian_credential was refused -- see above"
 fi
 
+# The system-use notice (AC-8) Keycloak's sign-in pages show, which the realm
+# render below writes in, and which the console's sign-in page lists consenting
+# to only when it is on. Each of the three from secrets/.env, else the profile,
+# else this shell; the switch false where none sets it. Turned on with no text,
+# it would claim the control and show nothing.
+#
+# banner_setting KEY: that value, or status 1 where none sets KEY.
+banner_setting() {
+  if [ -n "${CONF[$1]+set}" ]; then printf '%s' "${CONF[$1]}"
+  elif [ -n "${PROFILE_CONF[$1]+set}" ]; then printf '%s' "${PROFILE_CONF[$1]}"
+  elif [ -n "${!1+set}" ]; then printf '%s' "${!1}"
+  else return 1
+  fi
+}
+# The profile, read as the settings are: for this and for the realm's render.
+declare -A PROFILE_CONF=()
+[ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ] || load_conf "$PROFILE_FILE" PROFILE_CONF
+BANNER_ENABLED="$(banner_setting GUARDIAN_LOGIN_BANNER_ENABLED || echo false)"
+BANNER_TITLE="$(banner_setting GUARDIAN_LOGIN_BANNER_TITLE || true)"
+BANNER_TEXT="$(banner_setting GUARDIAN_LOGIN_BANNER_TEXT || true)"
+LOGIN_BANNER=off
+case "$BANNER_ENABLED" in
+  true)
+    LOGIN_BANNER=on
+    [[ "$BANNER_TITLE" =~ [^[:space:]] ]] && [[ "$BANNER_TEXT" =~ [^[:space:]] ]] \
+      || problem "GUARDIAN_LOGIN_BANNER_ENABLED=true wants GUARDIAN_LOGIN_BANNER_TITLE and GUARDIAN_LOGIN_BANNER_TEXT -- a login banner with nothing in it is no AC-8 notice" ;;
+  false) ;;
+  *) problem "GUARDIAN_LOGIN_BANNER_ENABLED=${BANNER_ENABLED} must be true or false" ;;
+esac
+
 if [ "${#problems[@]}" -gt 0 ]; then
   printf '%sfatal%s nothing was changed. Fix these and run setup again:\n' "$R" "$N" >&2
   printf '  - %s\n' "${problems[@]}" >&2
@@ -865,19 +911,6 @@ KC_BOOTSTRAP_ADMIN_USERNAME="${CONF[KC_BOOTSTRAP_ADMIN_USERNAME]}"
 # when it builds, so `NODE_BASE=... ./setup.sh` checks and measures the base the
 # images are then built on.
 NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
-
-# Whether Keycloak's sign-in pages show the system-use notice (AC-8), for the
-# console's sign-in page, which lists consenting to it only then: on exactly
-# when the realm render below turns the notice on, from the setting it reads
-# and in its order -- secrets/.env's over the profile's, and where neither sets
-# it this shell's, else false. The profile is read here with load_conf rather
-# than sourced ahead of the render; the render checks the value itself, and
-# refuses one that is neither true nor false.
-declare -A PROFILE_CONF=()
-load_conf "$PROFILE_FILE" PROFILE_CONF
-LOGIN_BANNER=off
-[ "${CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${PROFILE_CONF[GUARDIAN_LOGIN_BANNER_ENABLED]-${GUARDIAN_LOGIN_BANNER_ENABLED-false}}}" = true ] &&
-  LOGIN_BANNER=on
 
 # secrets/.env is kept, so a change made in .env.example after the first run
 # goes nowhere. Said, rather than left to be discovered -- but only once that
@@ -966,7 +999,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
     | sed -n 's/^CONFLUX_CHANNEL=//p' | head -n 1)"
   case "$CONFLUX_CHANNEL" in
     latest|dev-latest|local) info "conflux      ${CONFLUX_CHANNEL}, as the loaded API image was built" ;;
-    *) die "the loaded API image ${UID_IMAGE} carries no conflux channel: it was built before guardian took its anchord from conflux. Build it again from this checkout (./setup.sh, or --conflux on a host with no way out), save it, and load that." ;;
+    *) die "the loaded API image ${UID_IMAGE} carries no conflux channel, so this checkout's api/Dockerfile did not build it. Build it from this checkout (./setup.sh, or --conflux on a host with no way out), save it, and load that." ;;
   esac
   export CONFLUX_CHANNEL
 else
@@ -1002,6 +1035,16 @@ case "$NODE_BASE_IMAGE" in
     info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
     ;;
 esac
+fi
+
+# A credential with no renewal pair is the one handed over for a deployment with
+# no egress, and the API's updater would still ask GitHub for a newer conflux
+# of its channel every hour. Each ask that fails changes nothing, but it is a
+# call out of a deployment meant to make none. Said rather than refused: a host
+# may reach GitHub and not traveller. A local conflux is never updated.
+if [ "$GUARDIAN_RENEWAL" = offline ] && [ "$CONFLUX_CHANNEL" != local ] \
+   && [ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ]; then
+  warn "the credential carries no renewal pair, as one for a deployment with no egress does, and GUARDIAN_CONFLUX_UPDATES is on: the API asks GitHub for a newer conflux ${CONFLUX_CHANNEL} every hour. If this host is to reach nothing outside, set GUARDIAN_CONFLUX_UPDATES=off in secrets/.env and run setup again."
 fi
 
 # Read off the configured base and written into secrets/.env, because compose
@@ -1101,9 +1144,10 @@ fi
 # with, the uid read off the base image, whether the sign-in pages show the
 # use notice. It is
 # recomputed on every run, and written only when it comes out different, so a
-# run over an unchanged file leaves it untouched. COMPOSE_PROFILES and
-# GUARDIAN_OTLP_CA_FILE are written empty rather than left out, so that a
-# setting that no longer applies is taken away rather than left behind.
+# run over an unchanged file leaves it untouched. Every key in DERIVED_KEYS is
+# taken out first, wherever it is, so one this run derives nothing for -- a
+# CONFLUX_RELEASE with no channel to read, a NODE_UID it could not -- is taken
+# away rather than left for compose to build with.
 DERIVED=(
   "KC_IMPORT_REALM_FILE=${REALM_TEMPLATE}"
   "GUARDIAN_APP_URL=${GUARDIAN_APP_URL}"
@@ -1123,20 +1167,21 @@ for pair in "${DERIVED[@]}"; do
 done
 
 rc=0
-python3 - "$CONFIG" "${DERIVED[@]}" <<'DERIVE' || rc=$?
+python3 - "$CONFIG" "${DERIVED_KEYS[*]}" "${DERIVED[@]}" <<'DERIVE' || rc=$?
 import os, sys, tempfile
 
-path, pairs = sys.argv[1], sys.argv[2:]
+path, derived, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
 MARK = "# --- derived by setup.sh "
 NOTE = "# Recomputed from the settings above on every run; edit those, not these."
-keys = tuple(p.split("=", 1)[0] + "=" for p in pairs)
+keys = tuple(k + "=" for k in derived.split())
 
 old = open(path, encoding="utf-8").read()
 lines = old.splitlines()
 
-# Only the block's own lines go -- its heading and the derived keys, wherever
-# they are. A setting added below the block is the operator's, and is kept: it
-# ends up above the block, which goes back at the bottom.
+# Only the block's own lines go -- its heading and every derived key, written
+# this run or not, wherever they are. A setting added below the block is the
+# operator's, and is kept: it ends up above the block, which goes back at the
+# bottom.
 kept, i = [], 0
 while i < len(lines):
     if lines[i].startswith(MARK):
@@ -1174,11 +1219,11 @@ esac
 
 # A given conflux, copied into the API's build context: the image's conflux-local
 # stage takes it from api/conflux-local/ (gitignored), and checks it there as it
-# would a fetched one. Cleared for a channel build, which never reads it, so a
-# conflux given once is not left behind. Untouched by --skip-build, which builds
-# nothing.
-CONFLUX_LOCAL="${ROOT}/api/conflux-local"
-if [ "$SKIP_BUILD" -eq 0 ]; then
+# would a fetched one. Replaced by a conflux given now; cleared for a channel
+# build, which never reads it, so a conflux given once is not left behind; kept
+# by a run that names neither, which builds from it again. Untouched by
+# --skip-build, which builds nothing.
+if [ "$SKIP_BUILD" -eq 0 ] && { [ "$CONFLUX_CHANNEL" != local ] || [ -n "$CONFLUX_FROM" ]; }; then
   rm -rf "$CONFLUX_LOCAL"
   if [ "$CONFLUX_CHANNEL" = local ]; then
     mkdir -p "$CONFLUX_LOCAL"
@@ -1448,7 +1493,7 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
   STAGE_PULL=never
 else
-  STAGE_IMAGE="debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2"
+  STAGE_IMAGE="debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
   STAGE_PULL=missing
 fi
 stage_volume() {
@@ -1617,19 +1662,26 @@ stage_volume "${VOLUME_PREFIX}_kctls" "${TLS}/keycloak" 1000 0
 # --------------------------------------------------------------------------
 step "Keycloak realm (${MODE}, profile ${PROFILE})"
 
-# The profile, then the settings over it -- as they were validated, not sourced:
-# compose's env format is not shell. Only the families the realm templates draw
-# on, so nothing in the file reaches this shell's PATH or the like.
-set -a
-# shellcheck disable=SC1090
-. "$PROFILE_FILE"
-set +a
-for key in "${!CONF[@]}"; do
-  case "$key" in
-    GUARDIAN_*|AGENCY_*|KC_*) export "${key}=${CONF[$key]}" ;;
-  esac
-done
+# The profile, then the settings over it -- each as load_conf read it, and the
+# settings as the checks above validated them, never sourced: compose's env
+# format is not shell.
+# Only the families the realm templates draw on, so nothing in either file
+# reaches this shell's PATH or the like. export_conf ARRAY.
+export_conf() {
+  local -n from="$1"
+  local key
+  for key in "${!from[@]}"; do
+    case "$key" in
+      GUARDIAN_*|AGENCY_*|KC_*) export "${key}=${from[$key]}" ;;
+    esac
+  done
+}
+export_conf PROFILE_CONF
+export_conf CONF
 export GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
+# The notice as the preflight checked it, from the same three places.
+export GUARDIAN_LOGIN_BANNER_ENABLED="$BANNER_ENABLED" GUARDIAN_LOGIN_BANNER_TITLE="$BANNER_TITLE" \
+  GUARDIAN_LOGIN_BANNER_TEXT="$BANNER_TEXT"
 # Assigned, then exported: `export X="$(…)"` would report export's success and
 # hide a failed read.
 KC_APP_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_app_client_secret")"
@@ -1715,21 +1767,12 @@ if policy:
     parsed["passwordPolicy"] = " and ".join(kept)
 
 # AC-8: the system-use notice the realm's login theme shows before anybody signs
-# in (keycloak/themes/guardian/login/login.ftl), from the profile or from
-# GUARDIAN_LOGIN_BANNER_* in secrets/.env over it. Set here rather than through
-# a placeholder because it is prose: a quote in it would end the JSON string.
-# Turned on with no text, it would claim the control and show nothing.
-banner = os.environ.get("GUARDIAN_LOGIN_BANNER_ENABLED", "false")
-title = os.environ.get("GUARDIAN_LOGIN_BANNER_TITLE", "").strip()
-text = os.environ.get("GUARDIAN_LOGIN_BANNER_TEXT", "").strip()
-if banner not in ("true", "false"):
-    print("GUARDIAN_LOGIN_BANNER_ENABLED=%s must be true or false" % banner, file=sys.stderr)
-    sys.exit(1)
-if banner == "true" and not (title and text):
-    print("GUARDIAN_LOGIN_BANNER_ENABLED=true wants GUARDIAN_LOGIN_BANNER_TITLE and "
-          "GUARDIAN_LOGIN_BANNER_TEXT -- a login banner with nothing in it is no AC-8 notice",
-          file=sys.stderr)
-    sys.exit(1)
+# in (keycloak/themes/guardian/login/login.ftl), as the preflight checked it.
+# Set here rather than through a placeholder because it is prose: a quote in it
+# would end the JSON string.
+banner = os.environ["GUARDIAN_LOGIN_BANNER_ENABLED"]
+title = os.environ["GUARDIAN_LOGIN_BANNER_TITLE"].strip()
+text = os.environ["GUARDIAN_LOGIN_BANNER_TEXT"].strip()
 attributes = parsed.setdefault("attributes", {})
 attributes["guardianLoginBannerTitle"] = title if banner == "true" else ""
 attributes["guardianLoginBannerText"] = text if banner == "true" else ""
@@ -1891,8 +1934,6 @@ chmod 755 "$REALMS"
 # Whether the login banner moved since the realm last rendered: a Keycloak that
 # has imported its realm takes a new one only from the reconcile further down,
 # and is told by hand when that cannot run.
-BANNER_ON=0
-[ "${GUARDIAN_LOGIN_BANNER_ENABLED:-false}" = true ] && BANNER_ON=1
 BANNER_MOVED=0
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ] && ! python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" <<'SAME'
 import json, sys
@@ -1912,8 +1953,8 @@ fi
 # that cannot run.
 POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
   waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
-  ssoSessionIdleTimeout ssoSessionMaxLifespan eventsEnabled eventsExpiration adminEventsEnabled
-  adminEventsDetailsEnabled passwordPolicy"
+  ssoSessionIdleTimeout ssoSessionMaxLifespan clientSessionMaxLifespan eventsEnabled eventsExpiration
+  adminEventsEnabled adminEventsDetailsEnabled passwordPolicy"
 POLICY_MOVED=""
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
   POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
@@ -1964,7 +2005,9 @@ fi
 #
 #   - app: the app's client names the current address. Only its URLs name it --
 #     Keycloak's own comes from KC_HOSTNAME -- and an address that moved leaves
-#     sign-in failing with "invalid redirect_uri".
+#     sign-in failing with "invalid redirect_uri". And it holds the profile's
+#     idle timeout (client.session.idle.timeout), which overrides the realm's
+#     for the console's sessions.
 #   - accounts: guardian-accounts holds the secret in ./secrets/, its service
 #     account exactly view-users, query-users, manage-users and view-clients,
 #     and its client exactly the kc-admin-api scope: a secret --force drew is
@@ -1972,7 +2015,11 @@ fi
 #   - banner_guardian, banner_master: both realms sign in through guardian's
 #     theme, with the profile's banner.
 #   - master_policy, guardian_policy: both realms hold the profile's lockout,
-#     password rules, session lifetimes and events.
+#     password rules, session lifetimes and events, and master guardian's TOTP
+#     policy.
+#   - master_mfa: every administrator created in master sets up a one-time code
+#     at first sign-in (CONFIGURE_TOTP a default action), as every account in a
+#     standalone guardian realm does. Keycloak's own defaults ask for none.
 #   - first_admin: with --first-admin, that account exists.
 #   - audit: guardian-audit exists -- made here in a realm imported before it
 #     did -- with the secret in ./secrets/, its service account exactly
@@ -2010,6 +2057,9 @@ policy = re.sub(r"\s*and\s+forceExpiredPasswordChange\(\d+\)|forceExpiredPasswor
                 realm.get("passwordPolicy", ""))
 if policy:
     master["passwordPolicy"] = policy
+# And the one-time code its administrators set up: guardian's TOTP policy, not
+# Keycloak's default HMAC-SHA1.
+master.update({k: v for k, v in realm.items() if k.startswith("otpPolicy")})
 print("MASTER=%s" % shlex.quote(json.dumps(master)))
 print("MASTER_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in master.items())))
@@ -2022,22 +2072,25 @@ if realm.get("passwordPolicy"):
 print("OWN=%s" % shlex.quote(json.dumps(own)))
 print("OWN_CHECK=%s" % shlex.quote("\n".join(
     "%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v) for k, v in own.items())))
+# The console's client idle timeout, which the realm's import alone set.
+app = next((c for c in realm["clients"] if c.get("clientId") == "guardian-app"), {})
+print("APP_IDLE=%s" % shlex.quote(app.get("attributes", {}).get("client.session.idle.timeout", "")))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK
+  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK APP_IDLE
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
        KC_TS="$(cat "${SECRETS}/keycloak_truststore_password")" \
        KC_ADMIN="${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}" \
-       APP_URL="$GUARDIAN_APP_URL" \
+       APP_URL="$GUARDIAN_APP_URL" APP_IDLE="$APP_IDLE" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
        AUDIT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
-       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL \
+       docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e APP_IDLE \
          -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
@@ -2074,6 +2127,10 @@ run() {
   while IFS= read -r line; do printf '%s! %s\n' "$1" "$line"; done </tmp/kcadm.err
 }
 
+# field REALM FIELDS: the realm's fields (a comma-separated list) as one line,
+# their values in the order asked, joined by commas. Every kcadm call starts a
+# JVM, so step_policy and step_app read what they compare in one; the banner's
+# text has commas of its own, so step_banner reads it a field at a time.
 field() { kc get "realms/$1" --fields "$2" --format csv --noquotes; }
 
 # A client's id in realm guardian, or a failure naming it.
@@ -2106,16 +2163,15 @@ service_roles() {
 }
 
 # A client's default scopes: kc-admin-api, and no other: admin_scope ID RECORD.
-# Keycloak's admin API takes only a token carrying it (26.8.2 on); a realm
-# imported earlier has the scope, made by Keycloak's upgrade, but given to its
-# own admin clients alone. Plain bash: Keycloak's image has no awk.
+# Keycloak's admin API takes only a token carrying it. Plain bash: Keycloak's
+# image has no awk.
 admin_scope() {
   local scopes have scope="" sid sname changed=0
   scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
     [ "$sname" = kc-admin-api ] && scope="$sid"
   done <<< "$scopes"
-  [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope: Keycloak is older than 26.8.2" >&2; return 1; }
+  [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope, which Keycloak's admin API requires" >&2; return 1; }
   have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
     [ -n "$sid" ] && [ "$sname" != kc-admin-api ] || continue
@@ -2129,11 +2185,13 @@ admin_scope() {
   [ "$changed" -eq 1 ] && echo "$2=set" || echo "$2=unchanged"
 }
 
-# The app's client, at the current address.
+# The app's client, at the current address, with the profile's idle timeout.
 step_app() {
-  local id
+  local id have
   id="$(client_id guardian-app)"
-  if [ "$(kc get "clients/${id}" -r guardian --fields rootUrl --format csv --noquotes)" = "$APP_URL" ]; then
+  # Both in one get, as field reads: the timeout, a number, after the last comma.
+  have="$(kc get "clients/${id}" -r guardian --fields 'rootUrl,attributes(client.session.idle.timeout)' --format csv --noquotes)"
+  if [ "${have%,*}" = "$APP_URL" ]; then
     echo "app=unchanged"
   else
     kc update "clients/${id}" -r guardian \
@@ -2142,6 +2200,12 @@ step_app() {
       -s "webOrigins=[\"${APP_URL}\"]" \
       -s "attributes.\"post.logout.redirect.uris\"=${APP_URL}/*" >/dev/null
     echo "app=updated"
+  fi
+  if [ "${have##*,}" = "$APP_IDLE" ]; then
+    echo "app_idle=unchanged"
+  else
+    kc update "clients/${id}" -r guardian -s "attributes.\"client.session.idle.timeout\"=${APP_IDLE}" >/dev/null
+    echo "app_idle=set"
   fi
 }
 
@@ -2179,18 +2243,36 @@ step_banner() {
 # events (AC-7, IA-5, AC-11/12, AU-2), set when any one differs: master, where
 # the bootstrap and break-glass administrators sign in, and guardian's own, so
 # a profile changed after the first start applies where operators sign in too,
-# with no re-import and so no account lost. step_policy REALM CHECK JSON.
+# with no re-import and so no account lost. step_policy REALM CHECK JSON. The
+# realm's line against CHECK's values joined alike: each is a number, a
+# boolean, a fixed word or the password policy, none with a comma in it, so the
+# lines agree only where every value does.
 step_policy() {
-  local key want moved=0
+  local key want keys="" line=""
   while IFS='=' read -r key want; do
     [ -n "$key" ] || continue
-    [ "$(field "$1" "$key")" = "$want" ] || moved=1
+    keys+=",${key}"
+    line+=",${want}"
   done <<<"$2"
-  if [ "$moved" -eq 1 ]; then
+  if [ "$(field "$1" "${keys#,}")" = "${line#,}" ]; then
+    echo "$1_policy=unchanged"
+  else
     printf '%s' "$3" | kc update "realms/$1" --merge -f - >/dev/null
     echo "$1_policy=set"
+  fi
+}
+
+# Keycloak's own administrators, in master, set up a one-time code at first
+# sign-in: CONFIGURE_TOTP a default action there, as in a standalone guardian
+# realm. Default actions are given to an account when it is made, so
+# bootstrap-admin, made at Keycloak's first start, and setup's sign-in as it,
+# are untouched.
+step_master_mfa() {
+  if [ "$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)" = "true,true" ]; then
+    echo "master_mfa=unchanged"
   else
-    echo "$1_policy=unchanged"
+    kc update authentication/required-actions/CONFIGURE_TOTP -r master -s enabled=true -s defaultAction=true >/dev/null
+    echo "master_mfa=set"
   fi
 }
 
@@ -2279,6 +2361,7 @@ for realm in guardian master; do
 done
 run master_policy step_policy master "$MASTER_CHECK" "$MASTER"
 run guardian_policy step_policy guardian "$OWN_CHECK" "$OWN"
+run master_mfa step_master_mfa
 if [ -n "$FIRST_ADMIN" ]; then
   run first_admin step_first_admin
 fi
@@ -2288,10 +2371,11 @@ KCADM
 }
 
 # What a Keycloak administrator does by hand for a step setup could not do.
-APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}."
+APP_BY_HAND="In Keycloak's admin console, realm guardian, Clients, guardian-app: set Root URL to ${GUARDIAN_APP_URL}, Valid redirect URIs to ${GUARDIAN_APP_URL}/api/auth/callback/*, Valid post logout redirect URIs to ${GUARDIAN_APP_URL}/*, and Web origins to ${GUARDIAN_APP_URL}; and under Advanced, Client Session Idle to the realm's SSO Session Idle."
 ACCOUNTS_BY_HAND="Until it is right, the console's People page answers 503, or that Keycloak refused the client. In Keycloak's admin console, realm guardian, Clients, guardian-accounts: Credentials: the client secret is the contents of ./secrets/keycloak_accounts_client_secret; Service accounts roles: realm-management view-users, query-users, manage-users and view-clients, and nothing else; Client scopes: kc-admin-api the only Default. See docs/identity.md#accounts-in-the-console."
 BANNER_BY_HAND="Until a Keycloak administrator puts it there, the sign-in pages show the old one, or none. See docs/deployment.md#the-login-banner."
-POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
+POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Security defenses, Brute force detection; Sessions; Events, user and admin events with details; and Authentication, Policies, Password policy -- master's without the forced expiry, since setup signs in there with nobody to choose a new password. In realm guardian also Clients, guardian-app, Advanced: Client Session Idle, the realm's SSO Session Idle. The values are secrets/realms/${REALM_TEMPLATE}'s. See docs/deployment.md#upgrades."
+MFA_BY_HAND="Until it is, an administrator created in master signs in with a password alone. In Keycloak's admin console, realm master: Authentication, Required actions, Configure OTP: on, and Set as default action on; and Authentication, Policies, OTP policy: the values secrets/realms/${REALM_TEMPLATE}'s otpPolicy* hold. Any administrator made there before it has Configure OTP added under Users, Required user actions. See docs/identity.md#break-glass."
 AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
 ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
 
@@ -2310,13 +2394,14 @@ said() {
 # and what a Keycloak administrator does instead.
 report_reconciled() {
   got app=updated && info "re-pointed Keycloak's guardian-app client at https://${HOST}"
-  got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} ($(said app)). ${APP_BY_HAND}"
+  got app_idle=set && info "held Keycloak's guardian-app client to the ${PROFILE} idle timeout"
+  got app=failed && warn "could not make sure Keycloak's guardian-app client names ${GUARDIAN_APP_URL} and holds the ${PROFILE} idle timeout ($(said app)). ${APP_BY_HAND}"
   got accounts_client=secret && info "set guardian-accounts' secret to ./secrets/keycloak_accounts_client_secret"
   got accounts_roles=set && info "set guardian-accounts' service account to view-users, query-users, manage-users and view-clients"
   got accounts_scope=set && info "set guardian-accounts' client scope to kc-admin-api, which Keycloak's admin API requires"
   got accounts=failed && warn "could not hold Keycloak's guardian-accounts client to its secret, service account roles and scope ($(said accounts)). ${ACCOUNTS_BY_HAND}"
   if got banner_guardian=set || got banner_master=set; then
-    if [ "$BANNER_ON" -eq 1 ]; then
+    if [ "$LOGIN_BANNER" = on ]; then
       info "Keycloak's sign-in pages show the ${PROFILE} login banner, and the form waits for consent"
     else
       info "Keycloak's sign-in pages show no login banner (GUARDIAN_LOGIN_BANNER_ENABLED=false)"
@@ -2329,6 +2414,8 @@ report_reconciled() {
     got "${realm}_policy=set" && info "held Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events"
     got "${realm}_policy=failed" && warn "could not hold Keycloak's ${realm} realm to the ${PROFILE} lockout, password rules, session lifetimes and events ($(said "${realm}_policy")). ${POLICY_BY_HAND}"
   done
+  got master_mfa=set && info "made every administrator created in Keycloak's master realm set up a one-time code at first sign-in"
+  got master_mfa=failed && warn "could not make Keycloak's master realm ask the administrators created in it for a one-time code ($(said master_mfa)). ${MFA_BY_HAND}"
   got audit_client=created && info "created Keycloak's guardian-audit client, which reads its sign-in and change records into guardian"
   got audit_client=secret && info "set guardian-audit's secret to ./secrets/keycloak_audit_client_secret"
   got audit_roles=set && info "set guardian-audit's service account to view-events alone"
@@ -2461,7 +2548,7 @@ cat <<EOF
 ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.")${N}
 
   address     https://${HOST}
-  profile     ${PROFILE} (${MODE}), $([ "$BANNER_ON" -eq 1 ] && echo "its login banner before every sign-in" || echo "no login banner")
+  profile     ${PROFILE} (${MODE}), $([ "$LOGIN_BANNER" = on ] && echo "its login banner before every sign-in" || echo "no login banner")
   credential  ${GUARDIAN_NAME} at ${GUARDIAN_TIER}
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}

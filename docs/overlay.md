@@ -147,7 +147,7 @@ the root seed into Postgres, and never returns it.
 | `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
 | `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
 | `issuedAt` | when it was issued. A later one for the same realm is a fresh credential, and adopted |
-| `release` | the issuer's record of the anchor release its tree runs: where, which genesis its binaries are pinned to, and their digests. Kept, and never fetched: this guardian's `anchord` comes out of conflux's release for its branch, proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
+| `release` | the issuer's record of the anchor release its tree runs. Not read: this guardian's `anchord` comes out of conflux's release for its branch, proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
 
 **Online, offline, expired.** With a renewal pair, guardian renews its delegation in
 the background as it nears `notAfter`; a failure is recorded and stops nothing. A
@@ -172,12 +172,12 @@ at its own renewal.
 
 **A fresh credential for the same realm** — renewed, or re-issued for an offline
 deployment — replaces the file and is adopted at the API's next start
-(`docker compose restart api`): its chain, renewal pair, bootstrap and release
-replace the old ones, and every sub-realm delegation is re-signed from the fresh
+(`docker compose restart api`): its chain, renewal pair and bootstrap replace
+the old ones, and every sub-realm delegation is re-signed from the fresh
 chain. The root seed, the telemetry secret, every sub-realm and every node stay as
 they are, so nothing is re-commissioned. One is adopted only when it was issued
 later than the one held, and a credential for **another realm** is refused, leaving
-the realm already held running.
+the realm already held running; the console says so, and why (`credentialRefused`).
 
 ### `pathLen` is signed, and `tier` is not
 
@@ -374,7 +374,6 @@ $ sudo conflux uninstall --yes
 
 The orders are anchorctl's: conflux passes every word it does not own to the anchorctl
 it embeds, over its own daemon's socket, so they need root as conflux does.
-anchorctl's own help for `subnets` says `all` for every network; anchor takes `*`.
 A move or a list set from the CLI is the node's and the realm's: guardian's record of
 where a node sits shows only what was done from the console.
 
@@ -399,7 +398,8 @@ POST /realms/<guardian realm>/nodes
 POST /realms  { "name": "office", "cidr": "10.20.0.0/24" }
 
 # 5. Commission nodes into it. `taints` puts them in one compartment --
-#    without it every node mints its own and none can reach the others.
+#    without it every node is in the realm's default one, with every other
+#    node commissioned without taints there.
 POST /realms/<office>/nodes
      { "name": "gateway-1", "taints": ["office"] }
 
@@ -446,10 +446,10 @@ sub-realm.** `MayExchangeData` allows nothing else.
 
 | | Port | Reached by | Network |
 |---|---|---|---|
-| caddy | **443**, the only one published | operators' browsers, every node to renew, every node that exports | host, `guardian-edge` |
+| caddy | **443**, the only one published | operators' browsers, every node to renew, every node that exports, whoever checks a certificate issued here | host, `guardian-edge` |
 | App (BFF) | — | through caddy: everything not below | `guardian-edge` |
 | Keycloak | — | through caddy, at `/auth` | `guardian-edge`, `guardian-internal` |
-| API | — | through caddy: `POST /nodes/<id>/credential` only. Operator routes through the app | `guardian-edge`, `guardian-internal` |
+| API | — | through caddy: `POST /nodes/<id>/credential`, and the four reads under `/ca/<slug>/` ([certificates.md](certificates.md#the-distribution-point)). Operator routes through the app | `guardian-edge`, `guardian-internal` |
 | OTLP/gRPC collector | — | through caddy, on the OTLP paths | `guardian-edge`, `guardian-internal` |
 | Postgres, Prometheus | — | nothing outside the stack | `guardian-internal` |
 | Admin nodes, in the api container | UDP **out**, an ephemeral port | dial this guardian's own genesis nodes; dialled by nobody | `guardian-edge` |

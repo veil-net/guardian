@@ -2,11 +2,11 @@
 
 import { queryOptions, useInfiniteQuery, useQueries, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiPage, ApiRealmRenewal } from "@/lib/guardian/api-types"
+import type { ApiRealmRenewal } from "@/lib/guardian/api-types"
 import { renewalFromApi } from "@/lib/guardian/map"
 import { getNow, p2 } from "@/lib/guardian/format"
 import type { RenewalRecord } from "@/lib/guardian/types"
-import { pageItems, read, retryUnlessAnswered, type RecordRange } from "@/lib/query"
+import { read, recordQuery, retryUnlessAnswered, type RecordRange } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
 
@@ -45,17 +45,10 @@ const RENEWAL_COUNT_CAP = 1000
  */
 function useRenewalHistory(realmId: string, filter: RenewalFilter, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: renewalKeys.history(realmId, filter),
-    queryFn: async ({ pageParam }) => {
-      const q = new URLSearchParams({ ...filter, limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
-      const page = await read<ApiPage<ApiRealmRenewal>>(await fetch(`/api/guardian/realms/${enc(realmId)}/renewals/history?${q}`))
-      return { items: page.items.map((r) => renewalFromApi(r.nodeId, r)), next: page.next }
-    },
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
+    ...recordQuery(renewalKeys.history(realmId, filter), `/api/guardian/realms/${enc(realmId)}/renewals/history`, filter, (r: ApiRealmRenewal) =>
+      renewalFromApi(r.nodeId, r)
+    ),
     enabled,
-    retry: retryUnlessAnswered,
   })
 }
 

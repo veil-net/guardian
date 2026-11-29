@@ -15,10 +15,10 @@
 # NODE_BASE defaults to the stock Node image, so this builds on any host without
 # first compiling one. FIPS is opt-in -- setup.sh checks the base when NODE_BASE
 # names it, and it can be passed here directly:
-#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.2 api
+#   docker compose build --build-arg NODE_BASE=guardian/node-fips:24.22.3 api
 
 ARG NODE_BASE=node:26-trixie-slim
-ARG PNPM_VERSION=12.18.0
+ARG PNPM_VERSION=12.23.0
 
 # Where this deployment's anchord, and the conflux its machines are handed, come
 # from: `latest` (guardian's main) or `dev-latest` (its dev), fetched from
@@ -52,7 +52,7 @@ ARG CONFLUX_CHANNEL=unset
 # What staging checks (src/conflux/conflux.release.ts, which the running API's
 # updater uses too): every fetched file against the release document's digest
 # and against SHA256SUMS; then the linux build run and asked, so its anchorctl
-# must refuse `root` (exit 2, `unknown command "root"`), the pair it extracts
+# must refuse `root` (exit 2, `unknown command "root"`), the pair cut out of it
 # must be the one `conflux version` names, and that anchord's -h must name
 # -socket. Any of it failing fails the build.
 # ---------------------------------------------------------------------------

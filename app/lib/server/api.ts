@@ -94,12 +94,6 @@ export async function errorMessage(res: Response) {
   return Array.isArray(m) ? m.join("; ") : m || `The API answered ${res.status}.`
 }
 
-export async function apiJson<T>(session: Session, path: string, init?: RequestInit): Promise<T> {
-  const res = await apiFetch(session, path, init)
-  if (!res.ok) throw new ApiError(res.status, await errorMessage(res))
-  return (await res.json()) as T
-}
-
 /** Who the token says this is, as the API reads it — it validates what it is handed. */
 export async function whoAmI(accessToken: string): Promise<SessionUser> {
   const res = await fetch(`${liveConfig().apiInternalUrl}/auth/me`, {

@@ -80,7 +80,7 @@ export class FlowsService {
         `sum by (${by}) (last_over_time(${metric}${selector}[${WINDOWS[window]}]))`,
       );
 
-    const [outBytes, inBytes, outPackets, inPackets, circuits, names] =
+    const [outBytes, inBytes, outPackets, inPackets, circuits] =
       await Promise.all([
         totals('anchor_flow_out_bytes_total', FLOW_KEY),
         totals('anchor_flow_in_bytes_total', FLOW_KEY),
@@ -90,8 +90,26 @@ export class FlowsService {
           'anchor_circuit_bytes_total',
           'anchor_circuit_from, anchor_circuit_next',
         ),
-        this.nodes.namesByAnchorId(),
       ]);
+
+    // Named after Prometheus answers, and only the AnchorIDs it answered with:
+    // a node's peers and hops, not the fleet.
+    const anchorIds = new Set<string>();
+    for (const sample of [
+      ...outBytes,
+      ...inBytes,
+      ...outPackets,
+      ...inPackets,
+    ]) {
+      if (sample.labels.anchor_peer) anchorIds.add(sample.labels.anchor_peer);
+    }
+    for (const { labels } of circuits) {
+      if (labels.anchor_circuit_from) anchorIds.add(labels.anchor_circuit_from);
+      if (labels.anchor_circuit_next) anchorIds.add(labels.anchor_circuit_next);
+    }
+    const names = anchorIds.size
+      ? await this.nodes.namesByAnchorId([...anchorIds])
+      : new Map<string, string>();
 
     const flows = joinFlows(
       { outBytes, inBytes, outPackets, inPackets },

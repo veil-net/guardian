@@ -24,6 +24,7 @@ the code is the reference, and this page says when to reach for which.
 | The bar over a big table | `DataToolbar`, `TableSearch`, `TableRefresh`, `NoMatch` (the page's sentence, what narrowed it as `detail`, Clear filters; a panel's empty list too), `narrowedBy` | `data-toolbar.tsx` |
 | The shared states, one pattern per job | `EmptyState` (none yet: the mark on the muted square, the title and its tip, the line that fills it, its action and a note; `heading` where it stands for a page), `emptyCard`, `RoleRequired` (Auditor role required), `ReadError` (a read that failed, in its panel: what, the API's words, Retry and the status), `retryAll`, `Banner` (a deployment-wide condition under the page's header), `BannerSlot` | `states.tsx` |
 | Pages of rows | `usePager`, `DataPager` | `data-pager.tsx` |
+| A log read a page at a time, while it has more | `LoadOlder` (`framed` under a card's table; `what` the entries it names) | `primitives.tsx` |
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshRenewalRecord`, `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
 | A node row on a phone | `NodeListItem` (its name and days, its state's dot and word with its realm and meter, its observer and address) | `node-list.tsx` |
 | A node as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `REACH_SAID`, `CredentialMeter` (the meter in its level, the days in the page's colour), `observerOf`, `ownerName`, `careOf`; links to Nodes with its filter, realm and owner, `machinesHref`, and to a realm, `realmHref` | `protect/vocabulary.tsx` |
@@ -45,7 +46,7 @@ the code is the reference, and this page says when to reach for which.
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels) | `primitives.tsx` |
 | A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` (`href` to Telemetry) with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
-| Realms and their nodes as a tree | `NetworkMap` (with how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it, a sub-realm's delegation as a meter) | `protect/overview-panels.tsx` |
+| Realms and their nodes, in three dimensions beside their list | `NetworkMap` (the view beside the realm list, how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it and lifts it in the view, a sub-realm's delegation as a meter); the view, `NetworkView` with `useNetworkView` and its header's `ViewButtons`, drawn by `NetworkScene` from `networkLayout`'s model (Network view) | `protect/overview-panels.tsx`, `protect/network-view.tsx`, `protect/network-scene.tsx`, `protect/network-layout.ts` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
@@ -56,6 +57,7 @@ the code is the reference, and this page says when to reach for which.
 | What a dialog showed, kept while it closes and forgotten after; one that hands something over once (a key, a credential) | `useLatest` (its `forget` from `onOpenChangeComplete`), `useOnce` (`hold`, `done`, `dialog`) | `hooks/use-latest.ts` |
 | A card's or sheet's facts | `FactGrid` (name over value; `wide` a row, `two` two columns); `FactList` for a narrow column; `FactFlow` in a narrow card, names over values that wrap rather than sit in a fixed grid (`stack` one under another, `mono` per fact) | `primitives.tsx` |
 | Copy a command, digest or pin from beside it | `CopyButton` (ghost icon, tick when done, toast when the browser refuses) | `copy-button.tsx` |
+| Save a file the console made itself: a manifest, a key, a table's export (one the API serves is a link) | `saveFile`; a table's rows as CSV, `downloadCsv` | `save-file.ts`, `csv.ts` |
 | A filter across a phone's width | `Segmented listClassName="max-sm:w-full"` | `primitives.tsx` |
 | A PQC risk tier | `RiskBadge` (the soft badge of its tier, `riskBadge` in `tone.ts`; `short` where a column or filter already says "risk"); its words, `RISK_LABEL` | `inventory/vocabulary.tsx` |
 | Who must change, a key exchange and its class, a protocol group | `WHO_LABEL`, `WhoMustChange`, `KeyExchange` (`stack` in a table's cell), `protocolGroup` | `inventory/vocabulary.tsx`, `inventory/connections.tsx` |
@@ -66,11 +68,14 @@ the code is the reference, and this page says when to reach for which.
 | The realm a page reads | `useScopedParams` (the page's choices in the address, the realm the top bar's scope), `RealmScope` (the top bar's select; on a phone, `PageHeader`'s `scope`, a button opening the scope sheet), `useRealmScopeSync`, `useRealmChoice` (choose it as the top bar does); the scope, `useScopeStore` | `realm-scope.tsx`, `stores/scope.ts` |
 | What a Discover page reads: the window, where seen, the policy | `useAddressParams` (the choices in the address), `PolicyChoice`, `WindowChoice`, `SourceChoice` (`wide` in a sheet), `ExportMenu`; on a phone all of them with the realm, `ScopeSheet`; the data, `useScopedInventory` | `discover/scope.tsx`, `hooks/use-inventory.ts` |
 | A page a role may not read | `NeedsAuditor` (its header, and why not) | `discover/scope.tsx` |
+| A document to read whole and print: the readiness report | `ReportDocument` (the API's report laid out, `scopeName`, `shortId`), `FindingsSummary`, `FindingDetails`, `SeverityBadge`, `dueWords`, `whoWords`, `stepAction`, `ScrollBox` (a wide table's own focusable scroll); in print `PrintFrame` (the marking on every page), `PrintStyles` (`@page`: the short id and Page X of Y), `usePrintLight`, `cssString` | `discover/report/` |
+| The dates a deployment is measured against | `Deadlines` (`list` in a narrow column), `DeadlineLine` (`today` its present's words), from the plan's or the report's `deadlines`; a day's quantum-safe share, `TrendChart` | `inventory/charts.tsx` |
 | A table's rows, faded in on a filter or page | `TableRows animateKey` | `primitives.tsx` |
 | The marker of a chosen tab or filter | `ActiveThumb` + `thumbTrigger` (built into `Segmented`) | `primitives.tsx` |
 | A good-news mark or a role | `Badge variant="secondary" className={softBadge}` (`toneBadge.ok`) | `primitives.tsx` |
 | A status badge, by its level | `Badge variant="outline" className={toneBadge[tone]}` | `lib/guardian/tone.ts` |
 | A meter of time left: a credential, a certificate, a delegation | `Meter tone={meterTone(tone)}` (healthy is the accent); what a person renews (a certificate, the realm credential), `timeLeftTone` and its badge's words, `timeLeftWord` | `primitives.tsx`, `lib/guardian/tone.ts` |
+| A theme colour on a canvas, which takes numbers rather than a class (the sign-in mark, the network view) | `themeRgb` (a theme variable as RGB, read off the element the canvas sits in), `toneRgb` (a tone as its `toneFill` or `toneText` class shows it, over a surface), `surfaceRgb` (what shows behind an element), `mixRgb` | `lib/guardian/canvas-colour.ts` |
 | A part whose read is in flight | `Loading` in the shape of what is coming (`shape`: `lines`, a table's `rows`, a strip's `figures`, a sheet's `facts`); the whole console, `ConsoleGate`'s skeleton | `primitives.tsx`, `console-gate.tsx` |
 | Jump to a page, realm, node or action | `CommandPalette`, in the header (⌘K, Ctrl+K) |
 | Settings' sections, and a link to one | `SettingsView`'s tabs in its pinned header (`?section=`), `settingsHref` | `views/settings.tsx` | `command-palette.tsx` |
@@ -311,8 +316,9 @@ line names (a person, a certificate) is the link or button in it. A table inside
   (with the node's CSV). Revoke node and the manifest are in its footer.
 - Protect's overview opens with a `TileStrip` (fleet, node credentials,
   renewals for an auditor and up, traffic now), then the nodes needing
-  attention beside the realm credential, the network map with how nodes are
-  reached in its footer, the last hour beside the latest control activity.
+  attention beside the realm credential, the network map (the realms in three
+  dimensions beside their list; Network view) with how nodes are reached in
+  its footer, the last hour beside the latest control activity.
   What runs the fleet (conflux, in-band telemetry, the store, health) is on
   Stack & compliance, one link away.
 - Realms is a tree table (`TreeCell`) beside the delegation chain; a realm's
@@ -332,6 +338,47 @@ line names (a person, a certificate) is the link or button in it. A table inside
 - Renewals is a fitted table page under a `CompactStrip` (renewed, refused with
   Show refused, the latest refusal, `HourBars`); a refused row carries a light
   critical tint, its mark and its word.
+
+## Network view
+
+Protect's network map draws the realm tree in three dimensions with plain
+three.js (`protect/network-scene.tsx`), loaded with `next/dynamic` once a
+WebGL2 probe has answered (its context let go at once), so three is a chunk
+only the overview fetches.
+
+- The model (`network-layout.ts`) is pure, and places everything by a hash of
+  its id, never its index in a list: commissioning or revoking a node moves no
+  other, and a poll that changes nothing draws nothing new. The genesis tree
+  sits above the guardian realm's hub (labelled cut when the tree is), the
+  genesis nodes ring the hub with a halo by the relay circuits they carry,
+  each sub-realm's hub sits on an outer ring (a deeper realm out beyond its
+  parent), its members a disc around it. Revoked nodes are counted on their
+  realm's label, not drawn.
+- A node is its state's colour (`machineState`, the dot of its row); a
+  delegation's line is its meter's (`meterTone`); membership is faint; a
+  relayed member is dashed to the guardian hub; for an auditor and up, the last
+  hour's flows join their nodes, thicker by the log of their bytes
+  (`useAllRealmFlows`, never polled). Colours are read off the page
+  (`canvas-colour.ts`; a tone through its `tone.ts` class), and the legend has
+  a word for each.
+- It draws only on a change: an input, the data, the focus, the theme, the
+  size. No damping, no turning on its own and no tween (rules.md, rule 4); the
+  ghost buttons in the panel header (Rotate left and right, Zoom in and out,
+  Reset view, each with its tooltip) step at once.
+- Drag turns it; Ctrl or ⌘ with the wheel zooms by as much as the wheel
+  turned (a trackpad's pinch is one), and a plain wheel scrolls the page. On a
+  phone one finger scrolls the page and two turn and pinch.
+- The realm list is the keyboard and screen-reader path, beside the picture
+  from the card's `@4xl` (scrolling in its column) and under it below that: a
+  row under the pointer or in focus lifts its node with its tooltip, and a
+  node clicked opens its sheet as its row does. The canvas is `role="img"`
+  with a summary; its labels and tooltip are the page's own text over it.
+- Without WebGL2, or once the browser takes the context away, the map is the
+  list alone, its realms in a grid, with no console error. Leaving
+  the page disposes everything and releases the context. The card carries
+  `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-edges`
+  and `data-flows`: the e2e suite checks the picture through them, and masks
+  the canvas in screenshots.
 
 ## Manage
 
@@ -390,15 +437,18 @@ line names (a person, a certificate) is the link or button in it. A table inside
   records as one, newest first, an `ActivityTable` beside `Facets` (record,
   outcome, actor). Logs paged apart are merged only down to the oldest entry
   read of a log that has more, so nothing reads as missing between them; Load
-  older asks each log for its next page. The control log is every realm's in
-  one `useInfiniteQuery` (`useAllControlEvents`), narrowed to the realm scope
-  in the browser. Each log's CSV is a link, the whole record, beside its
+  older asks the log the merged record stops at for its next page, and no
+  other (`mergedRecord`, as Renewals merges each realm's). The control log is
+  every realm's in one `useInfiniteQuery` (`useAllControlEvents`), narrowed to
+  the realm scope in the browser. Each log's CSV is a link, the whole record, beside its
   record's box (control's the scope's: one realm's file, or every realm's),
   and in the toolbar below `lg`.
-- A person's page reads their recent sign-ins and Keycloak's changes from the
-  newest page of each (the API filters neither by person), their account and
-  certificate entries, and their nodes' commissioning and revocation, and
-  shows the newest twelve; Activity has the rest.
+- A person's page reads their own sign-ins (`?user=`), Keycloak's changes,
+  and the account and certificate records a page at a time, merged as far as
+  each is read (`mergedRecord`), with their nodes' commissioning and
+  revocation, and shows the newest twelve; Activity has the rest. While a log
+  has more, it says neither "No activity recorded" nor that every entry is
+  there: Load older reads on.
 - Certificates is a fitted table under one line (how many, from how many
   authorities, what expired and what ends within 30 days), Export CSV and
   Issue certificate in the header: the key and its class, the time left in the
@@ -641,6 +691,11 @@ link: one realm's CBOM and CSV, or, across every realm, the API's one CBOM and
 a CSV per realm. A page with no control for a choice keeps the default (the
 overview reads every source).
 
+- Reports holds its choices in the readiness report's card, not its header:
+  the realm (the scope itself, chosen as the top bar chooses it, so the two
+  always agree), the policy, the window and the network, on a phone as on a
+  wide screen; the exports below read the same choices. The document the card
+  opens takes them once from its address and has no control of its own.
 - From `md` up the realm is the top bar's and the policy and window sit in the
   page header (the inventory's at the end of its views' row). On a phone they
   are one button at the title's end saying them ("office · 7 days · NIST /
@@ -648,8 +703,8 @@ overview reads every source).
   the window and, on Reports, the network; each lands as it is chosen, and
   Done closes it. No other page's phone header holds more than the realm.
 - Discover's pages open with what they are about: the overview its readiness,
-  trend and coverage; the plan and TLS endpoints a `TileStrip`; Reports its
-  `ExportMatrix`. A figure is the page's colour; its level is a mark, a bar or
+  trend and coverage; the plan and TLS endpoints a `TileStrip`; Reports the
+  readiness report's card, then its `ExportMatrix`. A figure is the page's colour; its level is a mark, a bar or
   a badge, never red text (Calm severity).
 - The migration plan is two phases (`PHASES`): every change to what is
   exposed now (critical) first, then what harvest now, decrypt later threatens
@@ -864,10 +919,53 @@ facts that back it; it is a region named Finding.
 
 ## Printing
 
-A page made to be printed (Discover's readiness summary) marks everything but
+A page made to be printed (Discover's readiness report) marks everything but
 what prints `print:hidden`; the shell keeps itself off the page (the console
 layout hides the sidebar, the header, the banners and the tab bar in print).
-The print button calls the browser's own print, which needs no route.
+The print button calls the browser's own print, which needs no route. Its
+print styles are its own `<style>`, theme variables only:
+
+- what must be on every page (the handling marking) is a `position: fixed`
+  band at the top and the foot, which every browser repeats, inside a table
+  whose header and footer (which repeat too) keep its room (`PrintFrame`); on
+  screen the document draws its own bands and there is no frame;
+- `@page` margin boxes add the short id and "Page X of Y" where Chromium
+  prints them; no page size, which the print dialog chooses; any value put
+  into CSS is escaped (`cssString`);
+- `break-*` keeps a finding, a table row and the cover whole, and
+  `print-color-adjust: exact` keeps the marks' colours;
+- a dark console prints light: `.dark` comes off on `beforeprint` or the print
+  media query and goes back after (`usePrintLight`);
+- what the phone draws as a list (findings, deadlines) prints as the wide
+  screen's table and line: a printed page is narrower than `md`.
+
+## Readiness report
+
+Discover's readiness report is the API's document (`GET
+/realms/:id/inventory/report`, `GET /inventory/report`), laid out, never worked
+out: its marking, a cover with the designation block (marking, controlled by,
+point of contact, generated, report ID, scope, policy and profile, record),
+document control, then 1 the executive summary (the posture, the figures, a
+`MixBar` of the tiers, what needs doing first, what holds, the deadlines), 2
+scope and method (what was in scope, what was not and why, how it was
+assessed, the rating criteria, limitations), 3 the findings summary, 4 each
+finding in full, 5 the roadmap (`DeadlineLine` and the steps), 6 the controls,
+7 the changes (`TrendChart` at a fixed width), and appendices of coverage, the
+files holding the full pair list, and terms.
+
+- **It is the exception to rule 6's short helper text**: a document is read
+  whole, and printed, so its words are on the page.
+- **Each view is a new report.** The API records every read under the id the
+  report carries, so the document reads once (`useReadinessReport`), takes its
+  scope from the address once, and offers only "Print or save as PDF" and a
+  way back to Reports: no control that could read it again. Its scope is
+  chosen on Reports' card, whose foot says opening one is recorded.
+- **On a phone** the findings are a list and the deadlines a column; every other
+  table scrolls in its own focusable box (`ScrollBox`). Nothing scrolls the
+  page sideways.
+- **Its levels** are the finding's soft badge (`SeverityBadge`: Critical, High,
+  Medium, Informational on the calm scale) and `ToneMark`s on the figures; the
+  posture is a tint on the level's colour.
 
 ## Motion
 

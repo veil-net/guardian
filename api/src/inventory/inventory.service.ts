@@ -6,6 +6,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   and,
   eq,
@@ -17,8 +18,15 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 
+import { Turns } from '../common/turns';
+import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import type { Transaction } from '../common/csv';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  type Database,
+} from '../database/database.module';
 import { inventoryFlows, nodes, type RealmRow } from '../database/schema';
 import { RealmService } from '../realm/realm.service';
 import { cbom, mergeBoms, type CycloneDx } from './inventory.cbom';
@@ -44,7 +52,7 @@ import {
   type CoverageScope,
   type Scope,
 } from './inventory.view';
-import { observedFlows } from './otlp.logs';
+import { observedFlows, type ObservedFlow } from './otlp.logs';
 
 /** How often rows past the retention are deleted, and running flows swept. */
 const PRUNE_MS = 60 * 60 * 1000;
@@ -57,6 +65,18 @@ const PRUNE_MS = 60 * 60 * 1000;
 const ROWS_PER_STATEMENT = 2_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether the database refused a statement for what a row holds -- SQLSTATE
+ * class 22, a data exception (a sum past a bigint), or 23, an integrity
+ * constraint -- which it would refuse again however often it was sent.
+ * Anything else is the database unable to take a statement at all: a
+ * connection lost or refused (08), resources short (53), an operator's
+ * shutdown (57P0x), a connection ended under a query, which carries no code.
+ */
+function refusedRow(error: unknown): boolean {
+  return /^2[23]/.test(pgErrorCode(error) ?? '');
+}
 
 /** The value `ON CONFLICT DO UPDATE` would have inserted, for a column. */
 const excluded = (column: string) => sql.raw(`excluded."${column}"`);
@@ -78,12 +98,21 @@ export class InventoryService
 {
   private readonly logger = new Logger(InventoryService.name);
   private readonly running = new RunningFlows();
+  /**
+   * One batch at a time from its fold to its write's end, whether that write
+   * landed or not. The collector sends two at once; a batch's running-flow
+   * notes are taken back when its write fails (`RunningFlows.batch`), and taken
+   * back in turn, so a second batch's notes never lie between one batch's and
+   * their undoing.
+   */
+  private readonly batches = new Turns();
   private timer?: NodeJS.Timeout;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly realms: RealmService,
     private readonly nodes: ConfluxNodeService,
+    private readonly config: ConfigService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -136,47 +165,104 @@ export class InventoryService
       );
     }
 
-    const rows = fold(kept, this.running, now);
-    let refused = 0;
-    for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-      refused += await this.upsertEach(rows.slice(i, i + ROWS_PER_STATEMENT));
-    }
+    const { rows, refused } = await this.batches.run(() =>
+      this.write(kept, now),
+    );
 
     return {
       accepted: kept.length,
       dropped: dropped + skipped + refused,
-      rows: rows.length - refused,
+      rows: rows - refused,
     };
   }
 
-  /**
-   * A statement for the rows, and if the database refuses it, each row on its
-   * own: one row it will not take must not cost the batch every other node's
-   * records with it, since the collector does not send a batch the API failed
-   * again. Answers how many rows were refused. When every one is, the fault is
-   * not in a row, and the first error is thrown as it came.
-   */
-  private async upsertEach(rows: RowDelta[]): Promise<number> {
+  /** A batch's records, folded into rows and written: how many rows, and how many the database refused. */
+  private async write(
+    kept: ObservedFlow[],
+    now: number,
+  ): Promise<{ rows: number; refused: number }> {
+    const running = this.running.batch();
+    const rows = fold(kept, running, now);
+    if (rows.length === 0) return { rows: 0, refused: 0 };
+    let refused: number;
     try {
-      await this.upsert(rows);
+      // One statement is all or nothing on its own, and the collector's
+      // batches are one. One that takes several is one transaction, so a
+      // database lost after the first leaves none of it written.
+      refused =
+        rows.length <= ROWS_PER_STATEMENT
+          ? await this.upsertEach(this.db, rows)
+          : await this.db.transaction(async (tx) => {
+              let n = 0;
+              for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
+                n += await this.upsertEach(
+                  tx,
+                  rows.slice(i, i + ROWS_PER_STATEMENT),
+                );
+              }
+              return n;
+            });
+    } catch (error) {
+      // Not written, so not counted: the collector sends the batch again on
+      // the 503 this becomes (`OtlpController`), and counts it then.
+      running.undo();
+      throw error;
+    }
+    return { rows: rows.length, refused };
+  }
+
+  /**
+   * A statement for the rows. Refused for what a row holds (`refusedRow`),
+   * each row is written again on its own, and one the database refuses is
+   * dropped: it would be refused again however often the collector sent it,
+   * and must not cost the batch every other node's records with it -- nor,
+   * alone in its batch, have the batch sent again for minutes. Answers how
+   * many rows were refused.
+   *
+   * Anything else -- the database down, restarting or out of connections --
+   * fails the batch with none of it written: its rows one by one are written
+   * in one transaction, each under a savepoint, so the 503 the collector sends
+   * the batch again on is counted then as if never seen. `db` is the pool, or
+   * the transaction of a batch of several statements, in which the statement
+   * runs under a savepoint too: a refused one would otherwise end it.
+   */
+  private async upsertEach(
+    db: Database | Transaction,
+    rows: RowDelta[],
+  ): Promise<number> {
+    try {
+      await (db === this.db
+        ? this.upsert(db, rows)
+        : db.transaction((all) => this.upsert(all, rows)));
       return 0;
     } catch (error) {
-      if (rows.length < 2) throw error;
+      if (!refusedRow(error)) throw error;
+      if (rows.length === 1) return this.dropped(rows[0], error);
+    }
+    // Row by row, each under a savepoint, in a transaction of their own, or
+    // in the batch's: it already holds them all or none.
+    const each = async (tx: Transaction) => {
       let refused = 0;
       for (const row of rows) {
         try {
-          await this.upsert([row]);
-        } catch (one) {
-          refused += 1;
-          this.logger.warn(
-            `Dropped an inventory row for node ${row.nodeId} the database ` +
-              `refused: ${(one as Error).message}`,
-          );
+          await tx.transaction((one) => this.upsert(one, [row]));
+        } catch (error) {
+          if (!refusedRow(error)) throw error;
+          refused += this.dropped(row, error);
         }
       }
-      if (refused === rows.length) throw error;
       return refused;
-    }
+    };
+    return db === this.db ? this.db.transaction(each) : each(db as Transaction);
+  }
+
+  /** Says a row was dropped, and why; counts it. */
+  private dropped(row: RowDelta, error: unknown): number {
+    this.logger.warn(
+      `Dropped an inventory row for node ${row.nodeId} the database ` +
+        `refused: ${(error as Error).message}`,
+    );
+    return 1;
   }
 
   /**
@@ -184,7 +270,10 @@ export class InventoryService
    * added to — flows, bytes and packets summed, `client_offered_pq` OR'd, the
    * first and last sightings widened, and the latest record's facts kept.
    */
-  private async upsert(rows: RowDelta[]): Promise<void> {
+  private async upsert(
+    db: Pick<Database, 'insert'>,
+    rows: RowDelta[],
+  ): Promise<void> {
     if (rows.length === 0) return;
     const t = inventoryFlows;
     const sum = (held: SQLWrapper, column: string) =>
@@ -193,7 +282,7 @@ export class InventoryService
     const latest = (held: SQLWrapper, column: string) =>
       sql`CASE WHEN ${excluded('last_seen')} >= ${t.lastSeen} THEN COALESCE(${excluded(column)}, ${held}) ELSE COALESCE(${held}, ${excluded(column)}) END`;
 
-    await this.db
+    await db
       .insert(t)
       .values(rows)
       .onConflictDoUpdate({
@@ -289,7 +378,14 @@ export class InventoryService
       this.realms.findOne(realmId),
       this.scope(realmId, q),
     ]);
-    return planView(scope, q);
+    return planView(scope, q, this.profile());
+  }
+
+  /** The deployment's jurisdiction profile, which dates the plan. */
+  private profile(): GuardianConfig['profile'] {
+    return this.config.getOrThrow<GuardianConfig['profile']>(
+      'guardian.profile',
+    );
   }
 
   async machines(realmId: string, q: InventoryQuery): Promise<MachineView[]> {
@@ -349,15 +445,15 @@ export class InventoryService
    * since coverage and machines count either. With `newest`, each node's
    * newest row whatever the window as well, which only coverage and the
    * machines say. The realm itself (its 404) is the caller's to read, beside
-   * this.
+   * this. A readiness report reads each realm's through it too.
    */
-  private scope(realmId: string, q: InventoryQuery): Promise<Scope>;
-  private scope(
+  scope(realmId: string, q: InventoryQuery): Promise<Scope>;
+  scope(
     realmId: string,
     q: InventoryQuery,
     newest: true,
   ): Promise<CoverageScope>;
-  private async scope(
+  async scope(
     realmId: string,
     q: InventoryQuery,
     newest = false,

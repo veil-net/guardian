@@ -13,6 +13,7 @@ import { accountMenu, asRole, dialog, expect, expectRefusal, isMobile, nodeSheet
 const RHEA = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001"
 const HALE = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002"
 const IBARRA = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003"
+const BREAK_GLASS = "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0006"
 
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
 /** A line of the person's record: the table's row on a wide screen, the list's item on a phone. */
@@ -233,6 +234,65 @@ test("an id no account has says so, and leads back", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Person not found" })).toBeVisible()
   await page.getByRole("link", { name: "All people" }).click()
   await expect(page).toHaveURL(/\/manage\/people$/)
+})
+
+test("their record is read a page at a time, and says it is whole only once it is", async ({ page }) => {
+  // The account record's newest two hundred are someone else's, newer than
+  // anything of theirs; the page after holds an action on their account.
+  const other = (i: number) => ({
+    id: `long-${i}`,
+    at: new Date(Date.UTC(2026, 10, 3, 12) - i * 60_000).toISOString(),
+    actor: "r.okafor",
+    action: "password-reset",
+    target: "t.nguyen",
+    outcome: "done",
+    details: {},
+    sourceAddr: "10.4.0.12",
+  })
+  const theirs = { ...other(0), id: "long-theirs", at: "2026-09-01T09:00:00.000Z", action: "signed-out", target: "kc-break-glass" }
+  await page.route(
+    (url) => url.pathname === "/api/guardian/accounts/events",
+    (route) =>
+      route.fulfill({
+        json:
+          new URL(route.request().url()).searchParams.get("cursor") === "older"
+            ? { items: [theirs], next: null }
+            : { items: Array.from({ length: 200 }, (_, i) => other(i)), next: "older" },
+      })
+  )
+  await page.goto(`/manage/people/${BREAK_GLASS}`)
+  const activity = region(page, "Activity")
+  // Their Keycloak change of 4 Oct is older than the account record read so
+  // far: not shown yet, and nothing said to be all there is.
+  await expect(activity.getByText("Older entries are available.")).toBeVisible()
+  await expect(activity).not.toContainText("Every entry recorded for this account.")
+  await expect(activity).not.toContainText("No activity recorded.")
+
+  await activity.getByRole("button", { name: "Load older" }).click()
+  await expect(line(page, "Signed out")).toBeVisible()
+  await expect(activity).toContainText("Every entry recorded for this account.")
+  await expect(activity.getByRole("button", { name: "Load older" })).toHaveCount(0)
+})
+
+test("a log that could not be read says so, and the rest is not called the whole record", async ({ page }) => {
+  expectRefusal(page, 503)
+  let refused = true
+  await page.route(
+    (url) => url.pathname === "/api/guardian/audit/keycloak-changes",
+    (route) => (refused ? route.fulfill({ status: 503, json: { message: "Keycloak is unreachable." } }) : route.fallback())
+  )
+  await page.goto(`/manage/people/${BREAK_GLASS}`)
+  const activity = region(page, "Activity")
+  await expect(activity.getByRole("alert")).toContainText("Activity could not be loaded")
+  await expect(activity.getByRole("alert")).toContainText("Keycloak is unreachable.")
+  await expect(activity).not.toContainText("No activity recorded.")
+  await expect(activity).not.toContainText("Every entry recorded for this account.")
+
+  // Retry asks every log again, and the record shows once each is read.
+  refused = false
+  await activity.getByRole("button", { name: "Retry" }).click()
+  await expect(activity.getByRole("alert")).toHaveCount(0)
+  await expect(activity.getByText(/^(Every entry recorded for this account\.|The newest 12 entries\. .*|No activity recorded\.)$/)).toBeVisible()
 })
 
 test("a long list of nodes pages, with its search", async ({ page }) => {

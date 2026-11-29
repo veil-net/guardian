@@ -135,4 +135,10 @@ export const GAPS: Gap[] = [
     status: 'open',
     against: ['nist-800-53:AU-9', 'nist-800-53:SC-12'],
   },
+  {
+    number: 21,
+    title: 'The readiness report is unsigned',
+    status: 'open',
+    against: ['nist-800-53:CA-7'],
+  },
 ];

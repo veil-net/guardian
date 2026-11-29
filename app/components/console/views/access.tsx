@@ -13,7 +13,7 @@ import { RequireCredential } from "@/components/console/first-run"
 import { InfoTip } from "@/components/console/info-tip"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { currentTaints } from "@/components/console/node-controls"
-import { linkText, Loading, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
+import { linkText, Loading, LoadOlder, Note, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { exchange, ReachGrid } from "@/components/console/reach-grid"
 import { BlocksCard, ControlActivity } from "@/components/console/realm-control"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
@@ -218,7 +218,7 @@ function NetworksServed({ r, className }: { r: RealmView; className?: string }) 
         <Loading label="Loading activity…" shape="rows" lines={2} />
       ) : events.error ? (
         <ReadError title="Activity could not be loaded" error={events.error} retry={events} />
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && !events.hasNextPage ? (
         <div className="flex flex-col gap-1 p-4">
           <p className="flex items-center gap-2 text-sm">
             <StatusDot tone="muted" className="size-2" />
@@ -248,6 +248,10 @@ function NetworksServed({ r, className }: { r: RealmView; className?: string }) 
             )
           })}
         </ul>
+      )}
+      {/* An older order may be the last one to a node not listed yet. */}
+      {!events.isPending && !events.error && events.hasNextPage && (
+        <LoadOlder framed reading={events.isFetchingNextPage} onLoad={() => void events.fetchNextPage()} />
       )}
     </Card>
   )

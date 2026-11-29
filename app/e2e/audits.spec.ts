@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, expectRefusal, holdAnswers, isMobile, test, toast } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, holdAnswers, isMobile, sidebar, tabBar, test, toast } from "./fixtures"
 
 /**
  * The auditor workspace over the fixture deployment: SOC 2's audit, open, with
@@ -231,8 +231,8 @@ test("an outside auditor's console is its audits alone, and asks for nothing els
   await expect(audits).toHaveCount(1)
   await expect(audits).toContainText(SOC2)
   // Nothing of the console's shell: no rail, no tab bar, no palette, no product.
-  await expect(page.locator("[data-slot=sidebar-container]")).toHaveCount(0)
-  await expect(page.locator("nav[data-slot=tab-bar]")).toHaveCount(0)
+  await expect(sidebar(page)).toHaveCount(0)
+  await expect(tabBar(page)).toHaveCount(0)
   await expect(page.getByRole("button", { name: /Search or jump to/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Create audit" })).toHaveCount(0)
 

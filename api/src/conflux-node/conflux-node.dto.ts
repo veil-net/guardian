@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -13,10 +12,9 @@ import {
   Matches,
 } from 'class-validator';
 
-import { RangeQueryDto } from '../common/paging';
+import { NAME, trim } from '../common/dto';
 import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
-
-const NAME = /^[A-Za-z0-9 _-]+$/;
+import { ANCHOR_ID } from './conflux-node.manifest';
 
 /**
  * What conflux will carry as a compartment label (`internal/config/spec.go`,
@@ -37,14 +35,6 @@ const NAME = /^[A-Za-z0-9 _-]+$/;
  * commissioning.
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
-
-/** An AnchorID as anchor prints it: `anchor` and its lower-case base32. */
-const ANCHOR_ID = /^anchor[a-z0-9]+$/;
-
-const trim = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  );
 
 /**
  * Commissioning one machine.
@@ -173,16 +163,10 @@ export class UpdateNodeDto {
   owner!: string;
 }
 
-/** `?from&to&limit&cursor`, and `node` for one node's renewals alone. */
-export class RenewalHistoryQueryDto extends RangeQueryDto {
-  @IsOptional()
-  @IsUUID()
-  node?: string;
-}
-
 /**
  * What a machine presents to renew, as conflux sends it: `{anchorId, taints}`.
- * Its bearer is in the header.
+ * Its bearer is in the header. A refusal past here records `anchorId` in the
+ * node's history, so only an AnchorID's exact form gets that far.
  */
 export class RenewNodeDto {
   @IsString()

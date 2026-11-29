@@ -22,7 +22,6 @@ import type {
   ApiEvidenceItem,
   ApiKeycloakChange,
   ApiPack,
-  ApiPage,
   ApiReview,
   ApiReviewDetail,
   ApiReviewItem,
@@ -30,7 +29,7 @@ import type {
   ApiSigningKey,
 } from "@/lib/guardian/api-types"
 import { useRefresh } from "@/hooks/use-refresh"
-import { byId, jsonBody, pageItems, putEntry, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
+import { byId, jsonBody, putEntry, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 
 /**
  * The audit area: Keycloak's own records, as guardian keeps them. Auditor and up.
@@ -91,33 +90,14 @@ function useAuditCatalogue(enabled: boolean) {
 
 /** `GET /audit/sign-ins`: newest first, two hundred at a time; the next page is `fetchNextPage`. */
 function useSignIns(filter: SignInFilter, enabled: boolean) {
-  return useInfiniteQuery({
-    queryKey: auditKeys.signIns(filter),
-    queryFn: async ({ pageParam }) => {
-      const q = new URLSearchParams({ ...filter, limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
-      return read<ApiPage<ApiSignIn>>(await fetch(`/api/guardian/audit/sign-ins?${q}`))
-    },
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
-    enabled,
-    retry: retryUnlessAnswered,
-  })
+  return useInfiniteQuery({ ...recordQuery<ApiSignIn>(auditKeys.signIns(filter), "/api/guardian/audit/sign-ins", filter), enabled })
 }
 
 /** `GET /audit/keycloak-changes`: newest first, two hundred at a time. */
 function useKeycloakChanges(range: RecordRange, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: auditKeys.changes(range),
-    queryFn: async ({ pageParam }) => {
-      const q = new URLSearchParams({ ...range, limit: "200", ...(pageParam ? { cursor: pageParam } : {}) })
-      return read<ApiPage<ApiKeycloakChange>>(await fetch(`/api/guardian/audit/keycloak-changes?${q}`))
-    },
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
+    ...recordQuery<ApiKeycloakChange>(auditKeys.changes(range), "/api/guardian/audit/keycloak-changes", range),
     enabled,
-    retry: retryUnlessAnswered,
   })
 }
 

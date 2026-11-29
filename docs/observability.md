@@ -348,18 +348,24 @@ risk.
 observed flows (`filter/inventory`: a circuit or a daemon line is dropped), drops the
 one list the inventory never reads — every cipher suite the client offered — and
 batches five seconds or 512 records into one request: OTLP over HTTP, as JSON,
-uncompressed, to `http://api:3001/otlp/v1/logs` on the compose network, retried with
-backoff from a queue bounded at 64 batches. It presents `Authorization: Bearer` and
+uncompressed, to `http://api:3001/otlp/v1/logs` on the compose network, sent again
+with backoff, from a queue bounded at 64 batches, when the API cannot be reached or
+answers 503. It presents `Authorization: Bearer` and
 `secrets/inventory_token`, which `setup.sh` draws and compose mounts into the collector
-and the API and nothing else. The flows pipeline beside it is unchanged.
+and the API and nothing else; the API refuses to boot without it. The flows pipeline
+beside it is unchanged.
 
 **The route is not reachable from outside the stack.** caddy forwards nothing under
 `/otlp` (its OTLP paths are the collector's gRPC ones), and the console's
 backend-for-frontend forwards no `otlp` path. The API compares the bearer in constant
-time — 401 for anything else, 503 when it was started without the secret — reads the
-body with a parser of its own, at most 4 MiB, gzip accepted and bounded once inflated
-too, while every other route keeps the 100 KB it had, and answers `{}`. It is not
-throttled: its one caller batches, and a fleet's flows are its volume.
+time — 401 for anything else — reads the body with a parser of its own, at most 4 MiB,
+gzip accepted and bounded once inflated too, while every other route keeps the 100 KB
+it had, and answers `{}`. A row the database refuses for what it holds (SQLSTATE class 22
+or 23) is dropped and the rest of the batch kept, even when it is the batch's only row or
+every row is: sent again, it would be refused again. A batch it could not write at all --
+Postgres down, restarting or out of connections -- is a 503 with none of it written, which
+the collector sends again and which is counted then, as if never seen. It is not throttled: its one caller
+batches, and a fleet's flows are its volume.
 
 **What is kept**, in `inventory_flows`: a row per node and handshake shape — the
 node, the source, the host's part (client, server, forwarded), the server's name or
@@ -396,6 +402,17 @@ so a policy is a query parameter and a change to the rules applies to everything
 | Not assessed | no key exchange seen: a resumed session, a handshake not seen whole |
 | No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
+Each verdict carries a stable code beside its words (`riskCode` beside `riskReason`):
+`null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`,
+`ssh-sha1`, `classical`, `not-nist`, `below-cnsa`, `hybrid`, `pqc`, `resumed`,
+`not-observed`, `none`. The words cannot be read back, since an old TLS version is said
+as its own label, so whatever counts verdicts reads the code. The same file rates the
+TLS endpoints guardian probes and the certificates its authorities issued, on the same
+tiers: an endpoint whose last probe agreed a classical key exchange is High
+(`endpoint-classical`), and is the one outcome that fails its probe; one that held,
+under a classical signature, Medium (`classical-signature`), as is a certificate on a
+classical key; the rest are quantum-safe.
+
 A **service pair** — an application reaching a service — is at its worst assessed row's
 risk across the nodes that saw it in the window, and Not assessed only when none was
 assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: the server, when the client
@@ -416,7 +433,7 @@ Prometheus is on `guardian-internal` and nothing outside the stack reaches it: i
 holds every node's operational detail and has no authentication of its own. The
 API is the only thing that queries it, and the only thing that asks the admin nodes,
 over these routes — `guardian-user`, which through the composites is every role and is
-the tier they are for, except flows and the inventory, which Postgres holds:
+the tier they are for, except flows, which are `guardian-auditor`'s and up:
 
 ```
 GET /realms/:realmId/telemetry                every active node, and what it reports
@@ -446,7 +463,9 @@ GET /realms/:realmId/inventory/machines       which nodes observe, and how ready
 GET /realms/:realmId/inventory/plan           the migration plan, and what the other policy moves
 GET /realms/:realmId/inventory/cbom           a CycloneDX 1.6 CBOM, to save
 GET /realms/:realmId/inventory/csv            one line per service pair, to save
+GET /realms/:realmId/inventory/report         the readiness report, recorded
 GET /inventory/cbom                           every realm's CBOM in one file, to save
+GET /inventory/report                         every active realm's readiness report in one, recorded
 ```
 
 The all-realm CBOM is the realms' own merged: one `platform` component per realm, each
@@ -460,9 +479,55 @@ The plan gathers the at-risk pairs into the changes that fix them: every pair at
 or high risk, one change per server that must change and one per application that must,
 those with a critical pair (exposed now) first, then each by the at-risk flows it fixes.
 It is worked out over every pair in scope, not the 1,000 an inventory lists, and each
-step names its pairs by id, so a pair's sheet names its step. Beside the steps, `other`
+step names its pairs by id, so a pair's sheet names its step. Its `deadlines` are the
+deployment's profile's (`GUARDIAN_PROFILE`, `api/src/config/deadlines.ts`), soonest
+first: us-dod's OMB M-26-15 and EO 14412 dates (TLS 1.3 by 2 January 2030,
+post-quantum key establishment by the end of 2030, signatures by the end of 2031,
+the migration done by 2035), with CNSA 2.0's 2033 under that policy; au-ism's ISM,
+traditional asymmetric cryptography gone by the end of 2030; uk-mod's NCSC 2028,
+2031 and 2035. Beside the steps, `other`
 compares the same rows under the policy not asked for: the pairs quantum-safe under NIST
 and not under CNSA 2.0, by the group NIST read.
+
+The **readiness report** is one realm's, or every active realm's, as one document for an
+assessor (`api/src/inventory/report.ts`, built from what the routes above already answer,
+over the same query): who it is for (the deployment, its profile, the handling marking,
+who opened it), its scope and what it left out and why (a node not reporting or not
+observing, the pairs with no cryptography, the network not asked for, the realms outside
+it, an endpoint unreachable or not yet probed), the posture (the worst open finding and
+the quantum-safe share, nothing weighed or scored), the findings, the plan's steps
+against the profile's deadlines, what already holds, the catalogue's controls that call on
+the inventory, the probes, the certificates or the coverage (the profile's framework
+first), the changes and the trend, and an appendix of node coverage, endpoints and
+certificates with the names of the CBOM and CSV that hold the full pair list.
+
+Its **findings** are numbered by the risk function's codes (`findings.ts`, which also holds
+each one's words: what was seen, why it matters, what to do, how to see it done):
+
+| Finding | Codes | Severity |
+|---|---|---|
+| PQ-01 to PQ-06 | `null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`, `ssh-sha1` | Critical |
+| PQ-07 | `classical` | High |
+| PQ-08 | `endpoint-classical`: a probed TLS endpoint, guardian-wide | High |
+| PQ-09 | `not-nist` | Medium |
+| PQ-10 | `below-cnsa`, under that policy alone | Medium |
+| PQ-11 | `classical-signature`: live issued certificates and endpoints that hold, guardian-wide | Medium |
+| PQ-12 | `resumed`, `not-observed` | Informational |
+
+Each names its pairs, endpoints or certificates, the nodes and realms that saw them, who
+must change (each pair's blocker; the issuer for a certificate), its steps, when it is
+due (critical now; the rest by the profile's first deadline for its change), and up to
+three of its busiest pairs as the detail sheet reads them. A failing endpoint whose server
+the flows already put in PQ-07 is named at PQ-08 and counted at PQ-07 alone. The steps
+are each realm's plan, unchanged, then a step for a failing endpoint no plan step names
+and one to re-issue what PQ-11 found, all in the plan's order and numbered S-01 on.
+
+**Each read is recorded before it is answered**, in `evidence_downloads` as
+`readiness-report` with its period and realm (none for every realm), by the evidence
+items' one writer (`recordDownload`); the row's id is the report's ID and its time the
+report's. A record that fails answers nothing. Nothing hashes the answer: nobody could
+recompute a digest from a printed page, and the printout is unsigned
+([gap 21](compliance.md#21-the-readiness-report-is-unsigned)).
 
 Each takes `?window=24h|7d|30d|90d` (7d), `source=interfaces|overlay|all` (interfaces)
 and `policy=nist|cnsa` (nist), and is scoped as the realm's telemetry is: the realm's

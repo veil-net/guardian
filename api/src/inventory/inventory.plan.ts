@@ -1,9 +1,16 @@
+import { deadlinesFor, type Deadline } from '../config/deadlines';
+import type { Profile } from '../config/profiles';
 import type {
   InventoryQuery,
   InventoryView,
   ServiceRow,
 } from './inventory.dto';
-import { SEVERITY, type Blocker, type Policy } from './inventory.risk';
+import {
+  SEVERITY,
+  type Blocker,
+  type Policy,
+  type Risk,
+} from './inventory.risk';
 import { serviceRows, type Scope } from './inventory.view';
 
 /**
@@ -85,6 +92,8 @@ export interface PlanView extends Pick<
   /** Their flows. */
   flows: number;
   other: PolicyComparison;
+  /** The profile's dates under the policy, soonest first (`deadlines.ts`). */
+  deadlines: Deadline[];
 }
 
 /**
@@ -97,6 +106,13 @@ const planned = (s: ServiceRow) => s.risk === 'critical' || s.risk === 'high';
 /** "1.3" from "TLS 1.3", "DTLS 1.2" or a bare "1.3": anchor writes crypto/tls's names. */
 const versionNumber = (v: string) => v.replace(/^d?tls\s*v?/i, '');
 
+/**
+ * Whether a (D)TLS version is older than 1.3: a server on one is upgraded
+ * before it can offer a hybrid exchange. The plan's rule, and the report's
+ * for a probed endpoint.
+ */
+export const belowTls13 = (version: string) => versionNumber(version) !== '1.3';
+
 function kindOf(who: Blocker, pairs: PlanPair[]): ChangeKind {
   if (who === 'client') return 'client';
   if (who === 'unclear') return 'unclear';
@@ -104,7 +120,7 @@ function kindOf(who: Blocker, pairs: PlanPair[]): ChangeKind {
     (s) =>
       (s.protocol === 'tls' || s.protocol === 'dtls') &&
       s.tlsVersion !== null &&
-      versionNumber(s.tlsVersion) !== '1.3',
+      belowTls13(s.tlsVersion),
   );
   if (oldTls || pairs.some((s) => s.group === 'rsa')) return 'upgrade';
   return 'hybrid';
@@ -125,9 +141,13 @@ const planPair = (s: ServiceRow): PlanPair => ({
 
 /**
  * The plan's order: exposed now first, then the change that fixes the most
- * flows, then by subject. The console puts several realms' steps in the same.
+ * flows, then by subject. The console puts several realms' steps in the same,
+ * and a readiness report its own steps among them.
  */
-const byPlanOrder = (a: PlanStep, b: PlanStep): number =>
+export const byPlanOrder = (
+  a: Pick<PlanStep, 'flows' | 'subject'> & { worst: Risk },
+  b: Pick<PlanStep, 'flows' | 'subject'> & { worst: Risk },
+): number =>
   SEVERITY[a.worst] - SEVERITY[b.worst] ||
   b.flows - a.flows ||
   a.subject.localeCompare(b.subject);
@@ -226,11 +246,16 @@ export function comparisonOf(
 
 /**
  * `GET /realms/:realmId/inventory/plan`: the plan over every pair in the
- * query's source, never only the `MAX_SERVICES` an inventory lists, and the
- * same rows under the other policy for the comparison. The rows are read once,
- * by the caller; each policy only assesses them again.
+ * query's source, never only the `MAX_SERVICES` an inventory lists, the same
+ * rows under the other policy for the comparison, and the deployment's
+ * profile's deadlines. The rows are read once, by the caller; each policy only
+ * assesses them again.
  */
-export function planView(scope: Scope, q: InventoryQuery): PlanView {
+export function planView(
+  scope: Scope,
+  q: InventoryQuery,
+  profile: Profile,
+): PlanView {
   const other: Policy = q.policy === 'nist' ? 'cnsa' : 'nist';
   const asked = serviceRows(scope, q);
   const otherwise = serviceRows(scope, { ...q, policy: other });
@@ -243,5 +268,6 @@ export function planView(scope: Scope, q: InventoryQuery): PlanView {
     policy: q.policy,
     ...planOf(asked),
     other: comparisonOf(nist, cnsa, other),
+    deadlines: deadlinesFor(profile, q.policy),
   };
 }

@@ -3,13 +3,14 @@ import { lookup } from "node:dns/promises"
 import { expect, test } from "@playwright/test"
 
 import { docker } from "./support/docker"
-import { BASE, secret, service } from "./support/env"
+import { BASE, service } from "./support/env"
+import { kcadm } from "./support/keycloak"
 import { Machine } from "./support/machine"
 
 /**
- * The stack before anybody uses it: sealed, routed as a deployment is, and
+ * The stack before anybody uses it: sealed, routed as a deployment is,
  * holding Keycloak's account-management client to its four roles and the
- * admin API scope.
+ * admin API scope, and Keycloak's own administrators to a one-time code.
  */
 
 // Each test builds on the one before: after a failure, the rest are skipped.
@@ -76,27 +77,15 @@ test("the BFF refuses what it should", async ({ request }) => {
 })
 
 test("Keycloak's account-management client holds its four roles, the admin API scope, and nothing more", async () => {
-  // As the bootstrap admin, through kcadm in Keycloak's own container; the
-  // password goes in on stdin and never on a command line.
-  const r = docker(
-    [
-      "exec", "-i", service("keycloak"), "bash", "-c",
-      [
-        "read -r KC_PW; read -r KC_TS",
-        "kc() { /opt/keycloak/bin/kcadm.sh \"$@\" --config /tmp/system-kcadm.config; }",
-        "kc config truststore --trustpass \"$KC_TS\" /opt/keycloak/tls/truststore.p12 >/dev/null",
-        "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password \"$KC_PW\" >/dev/null 2>&1",
-        "kc get-roles -r guardian --uusername service-account-guardian-accounts --cclientid realm-management --fields name --format csv --noquotes",
-        "kc get-roles -r guardian --uusername service-account-guardian-accounts --fields name --format csv --noquotes | grep -c '^guardian-' || true",
-        // Its client's default scopes, on one line: Keycloak's admin API takes
-        // only a token carrying kc-admin-api (26.8.2 on).
-        "id=$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)",
-        "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
-        "rm -f /tmp/system-kcadm.config",
-      ].join("\n"),
-    ],
-    { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
-  )
+  // As the bootstrap admin, through kcadm in Keycloak's own container.
+  const r = kcadm([
+    "kc get-roles -r guardian --uusername service-account-guardian-accounts --cclientid realm-management --fields name --format csv --noquotes",
+    "kc get-roles -r guardian --uusername service-account-guardian-accounts --fields name --format csv --noquotes | grep -c '^guardian-' || true",
+    // Its client's default scopes, on one line: Keycloak's admin API takes
+    // only a token carrying kc-admin-api (26.8.2 on).
+    "id=$(kc get clients -r guardian -q clientId=guardian-accounts --fields id --format csv --noquotes)",
+    "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
+  ])
   expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
   const lines = r.out.trim().split("\n")
   expect(lines.pop()).toBe("scopes=kc-admin-api")
@@ -108,27 +97,16 @@ test("Keycloak's account-management client holds its four roles, the admin API s
 
 test("Keycloak's audit client holds view-events, the admin API scope, and nothing more", async () => {
   // setup.sh made it, or the template did: the stack is set up from scratch.
-  const r = docker(
-    [
-      "exec", "-i", service("keycloak"), "bash", "-c",
-      [
-        "read -r KC_PW; read -r KC_TS",
-        "kc() { /opt/keycloak/bin/kcadm.sh \"$@\" --config /tmp/system-kcadm-audit.config; }",
-        "kc config truststore --trustpass \"$KC_TS\" /opt/keycloak/tls/truststore.p12 >/dev/null",
-        "kc config credentials --server https://localhost:8443/auth --realm master --user bootstrap-admin --password \"$KC_PW\" >/dev/null 2>&1",
-        "echo \"management=$(kc get-roles -r guardian --uusername service-account-guardian-audit --cclientid realm-management --fields name --format csv --noquotes | sort | paste -sd, -)\"",
-        "echo \"realm=$(kc get-roles -r guardian --uusername service-account-guardian-audit --fields name --format csv --noquotes | grep -c '^guardian-' || true)\"",
-        "id=$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)",
-        "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
-        "echo \"flows=$(kc get clients/$id -r guardian --fields standardFlowEnabled,directAccessGrantsEnabled,implicitFlowEnabled,serviceAccountsEnabled --format csv --noquotes)\"",
-        // The outside auditor's role: outside the ladder, inside no composite.
-        "echo \"external=$(kc get roles/guardian-external-auditor -r guardian --fields composite --format csv --noquotes)\"",
-        "echo \"inladder=$(for r in guardian-admin guardian-manager guardian-auditor guardian-user; do kc get roles/$r/composites -r guardian --fields name --format csv --noquotes; done | grep -c '^guardian-external-auditor$' || true)\"",
-        "rm -f /tmp/system-kcadm-audit.config",
-      ].join("\n"),
-    ],
-    { input: `${secret("keycloak_bootstrap_password")}\n${secret("keycloak_truststore_password")}\n` }
-  )
+  const r = kcadm([
+    "echo \"management=$(kc get-roles -r guardian --uusername service-account-guardian-audit --cclientid realm-management --fields name --format csv --noquotes | sort | paste -sd, -)\"",
+    "echo \"realm=$(kc get-roles -r guardian --uusername service-account-guardian-audit --fields name --format csv --noquotes | grep -c '^guardian-' || true)\"",
+    "id=$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)",
+    "echo \"scopes=$(kc get clients/$id/default-client-scopes -r guardian --fields name --format csv --noquotes | sort | paste -sd, -)\"",
+    "echo \"flows=$(kc get clients/$id -r guardian --fields standardFlowEnabled,directAccessGrantsEnabled,implicitFlowEnabled,serviceAccountsEnabled --format csv --noquotes)\"",
+    // The outside auditor's role: outside the ladder, inside no composite.
+    "echo \"external=$(kc get roles/guardian-external-auditor -r guardian --fields composite --format csv --noquotes)\"",
+    "echo \"inladder=$(for r in guardian-admin guardian-manager guardian-auditor guardian-user; do kc get roles/$r/composites -r guardian --fields name --format csv --noquotes; done | grep -c '^guardian-external-auditor$' || true)\"",
+  ])
   expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
   const out = Object.fromEntries(
     r.out
@@ -144,4 +122,15 @@ test("Keycloak's audit client holds view-events, the admin API scope, and nothin
     external: "false",
     inladder: "0",
   })
+})
+
+test("Keycloak's master realm has every administrator made in it set up a one-time code", async () => {
+  // setup.sh makes CONFIGURE_TOTP a default action there, and holds the realm
+  // to guardian's TOTP policy: Keycloak's own defaults ask for neither.
+  const r = kcadm([
+    "echo \"totp=$(kc get authentication/required-actions/CONFIGURE_TOTP -r master --fields enabled,defaultAction --format csv --noquotes)\"",
+    "echo \"policy=$(kc get realms/master --fields otpPolicyType,otpPolicyAlgorithm,otpPolicyDigits,otpPolicyPeriod --format csv --noquotes)\"",
+  ])
+  expect(r.code, r.out.replace(/[A-Za-z0-9_-]{30,}/g, "…")).toBe(0)
+  expect(r.out.trim().split("\n")).toEqual(["totp=true,true", "policy=totp,HmacSHA256,6,30"])
 })

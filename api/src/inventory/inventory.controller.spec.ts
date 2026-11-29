@@ -12,8 +12,12 @@ import type { App } from 'supertest/types';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
-import { InventoryController } from './inventory.controller';
+import {
+  AllRealmsInventoryController,
+  InventoryController,
+} from './inventory.controller';
 import { InventoryService } from './inventory.service';
+import { ReportService } from './report.service';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
 
@@ -38,12 +42,16 @@ describe('InventoryController', () => {
       csv: 'System,Service\r\n',
     }),
   };
+  const reports = {
+    report: jest.fn().mockResolvedValue({ id: 'r-1' }),
+  };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      controllers: [InventoryController],
+      controllers: [InventoryController, AllRealmsInventoryController],
       providers: [
         { provide: InventoryService, useValue: inventory },
+        { provide: ReportService, useValue: reports },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();
@@ -53,7 +61,9 @@ describe('InventoryController', () => {
       const roles = String(req.headers['x-roles'] ?? '')
         .split(',')
         .filter(Boolean);
-      Object.assign(req, { user: { subject: 'someone', roles } });
+      Object.assign(req, {
+        user: { subject: 'someone', username: 'r.okafor', roles },
+      });
       next();
     });
     // As main.ts has it.
@@ -84,15 +94,24 @@ describe('InventoryController', () => {
       `/services/${'a'.repeat(32)}`,
       '/cbom',
       '/csv',
+      '/report',
     ]) {
       const res = await supertest(app.getHttpServer())
         .get(base + path)
         .set('x-roles', GuardianRole.User);
       expect(res.status).toBe(403);
     }
-    expect(Object.values(inventory).some((f) => f.mock.calls.length)).toBe(
-      false,
-    );
+    for (const path of ['/inventory/report', '/inventory/cbom']) {
+      await supertest(app.getHttpServer())
+        .get(path)
+        .set('x-roles', GuardianRole.User)
+        .expect(403);
+    }
+    expect(
+      [...Object.values(inventory), reports.report].some(
+        (f) => f.mock.calls.length,
+      ),
+    ).toBe(false);
 
     const roles = (method: keyof InventoryController) =>
       Reflect.getMetadata(
@@ -107,9 +126,48 @@ describe('InventoryController', () => {
       'service',
       'cbom',
       'csv',
+      'report',
     ] as const) {
       expect(roles(method)).toEqual([GuardianRole.Auditor]);
     }
+    expect(
+      Reflect.getMetadata(
+        REQUIRED_ROLES_KEY,
+        Object.getOwnPropertyDescriptor(
+          AllRealmsInventoryController.prototype,
+          'report',
+        )!.value as object,
+      ),
+    ).toEqual([GuardianRole.Auditor]);
+  });
+
+  it('reads a realm’s report over the inventory’s query, as who asked and in their highest role', async () => {
+    const res = await supertest(app.getHttpServer())
+      .get(`${base}/report?window=30d&source=all`)
+      .set('x-roles', `${GuardianRole.Manager},${GuardianRole.Auditor}`)
+      .expect(200);
+
+    expect(res.body).toEqual({ id: 'r-1' });
+    expect(reports.report).toHaveBeenCalledWith(
+      REALM,
+      { window: '30d', source: 'all', policy: 'nist' },
+      expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
+      GuardianRole.Manager,
+    );
+
+    await auditor(`${base}/report?policy=fips`).expect(400);
+    await auditor('/realms/not-a-uuid/inventory/report').expect(400);
+    expect(reports.report).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads every realm’s report at /inventory/report', async () => {
+    await auditor('/inventory/report?policy=cnsa').expect(200);
+    expect(reports.report).toHaveBeenCalledWith(
+      null,
+      { window: '7d', source: 'interfaces', policy: 'cnsa' },
+      expect.objectContaining({ subject: 'someone' }),
+      GuardianRole.Auditor,
+    );
   });
 
   it('defaults to a week of the host’s interfaces under NIST', async () => {

@@ -13,6 +13,7 @@ import type { Request } from 'express';
 import { Public } from '../auth/decorators';
 import { parseMachineToken } from '../auth/machine.token';
 import { sourceAddrOf } from '../common/actor';
+import { addressTracker } from '../common/throttle';
 import { RenewNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -80,11 +81,15 @@ export class ConfluxNodeMachineController {
    * behind one NAT all failing at once; more are throttled and catch up on
    * their next try, which is the cost of a bound on the one route an
    * unauthenticated caller can reach.
+   *
+   * By the address alone, whatever the bearer: one shaped like an operator's
+   * token would otherwise be a count of its own (`operatorTracker`), and a
+   * caller writing a fresh one each time would never meet this limit.
    */
   @Post()
   @HttpCode(HttpStatus.OK)
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: addressTracker } })
   renew(
     @Req() request: Request,
     @Param('id') id: string,

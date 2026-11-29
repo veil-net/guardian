@@ -32,6 +32,7 @@ first. Against the stack, rebuild the container:
 | `app/api/auth/`, `app/api/guardian/` | The BFF: Keycloak's authorization-code flow, and the one route the browser reaches the API through |
 | `lib/server/` | Server-only: sessions, the OIDC exchange, the API client, the fixture backend |
 | `lib/guardian/tone.ts` | How status maps onto the theme's colours |
+| `lib/guardian/canvas-colour.ts` | The theme's colours as numbers, for what draws on a canvas |
 
 The theme is `app/globals.css` and nothing else: no colour or size token is
 added anywhere. Secondary text on a `bg-muted` surface is `text-foreground/60`,
@@ -61,6 +62,7 @@ theme). Every test also fails on a console error or an uncaught exception.
 | `accounts` | The people who sign in: created, re-roled, disabled, reset and deleted within the API's rules; a temporary password shown once, and never when it lands after its dialog closed |
 | `control` | Realm control through each realm's admin node: blocks, compartments and networks served, the record of each, and with console control off, a control credential for the CLI |
 | `node-telemetry` | The node sheet's telemetry: gauges, the OTLP history over a range, and its flows |
+| `network-view` | Protect's network map in three dimensions: what it drew, flows for an auditor and up, a row lifting its node, Ctrl and the wheel, nothing drawn at rest, a new node moving none, the list alone without WebGL, each context released |
 | `delegation` | This guardian's own delegation offline, failing to renew, and cut from the tree above: what is said, where, and that nothing stops |
 | `visual` | Screenshots of each page and overlay against the baselines in `e2e/__screenshots__/` |
 
@@ -69,7 +71,7 @@ CI runs the suite, so they do not depend on the fonts of whoever ran it last:
 
 ```bash
 pnpm test:e2e:docker                           # the suite as CI runs it
-pnpm test:e2e:docker --update-snapshots=all    # re-record after an intended visual change
+pnpm test:e2e:docker --update-snapshots=changed  # re-record after an intended visual change: only the screenshots that differ
 ```
 
 It needs Docker and nothing else. Like every CI check it runs through

@@ -22,7 +22,7 @@ import type {
   ApiSubnets,
 } from "@/lib/guardian/api-types"
 import type { ConfluxNode } from "@/lib/guardian/types"
-import { ApiError, jsonBody, pageItems, read, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
+import { ApiError, jsonBody, read, recordQuery, retryUnlessAnswered, type ById, type RecordRange } from "@/lib/query"
 import { nodeKeys } from "@/hooks/use-nodes"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
@@ -40,6 +40,7 @@ const realmPath = (realmId: string) => `/api/guardian/realms/${enc(realmId)}`
  *     ["control-events", {limit}]                      its latest few, for a summary
  *     ["realms", realmId, "blocks"]                    the blocks in force there, by AnchorID
  *     ["realms", realmId, "control-events"]            what operators did there, newest first
+ *     ["realms", realmId, "control-events", {node}]    the same, one node's alone
  *     ["realms", realmId, "compartments"]              where every active node sits, by node id
  *     ["realms", realmId, "nodes", nodeId, "taints"]   where a node sits, for an admin
  *     ["realms", realmId, "nodes", nodeId, "subnets"]  what a node serves, as it says
@@ -52,6 +53,7 @@ const controlKeys = {
   latest: () => [...controlKeys.all, { limit: LATEST }] as const,
   blocks: (realmId: string) => [...realmKeys.realm(realmId), "blocks"] as const,
   events: (realmId: string) => [...realmKeys.realm(realmId), "control-events"] as const,
+  nodeEvents: (realmId: string, node: string) => [...controlKeys.events(realmId), { node }] as const,
   compartments: (realmId: string) => [...realmKeys.realm(realmId), "compartments"] as const,
   taints: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "taints"] as const,
   subnets: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "subnets"] as const,
@@ -161,17 +163,20 @@ function useUnblockNode() {
  * hundred at a time; the next page is the query's `fetchNextPage`. Requires auditor.
  */
 function useControlEvents(realmId: string, enabled: boolean) {
+  return useInfiniteQuery({ ...recordQuery<ApiControlEvent>(controlKeys.events(realmId), `${realmPath(realmId)}/control-events`), enabled })
+}
+
+/**
+ * `GET /realms/:id/control-events?node=`: one node's record alone, newest
+ * first, a page at a time, under its realm's record's key, so every write
+ * that reaches the realm's reaches it. Requires auditor.
+ */
+function useNodeControlEvents(node: NodeRef, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: controlKeys.events(realmId),
-    queryFn: async ({ pageParam }) =>
-      read<ApiPage<ApiControlEvent>>(
-        await fetch(`${realmPath(realmId)}/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
+    ...recordQuery<ApiControlEvent, ApiControlEvent, { node: string }>(controlKeys.nodeEvents(node.realm, node.id), `${realmPath(node.realm)}/control-events`, {
+      node: node.id,
+    }),
     enabled,
-    retry: retryUnlessAnswered,
   })
 }
 
@@ -185,18 +190,7 @@ const controlEventsCsvHref = (realmId: string, range: RecordRange = {}) =>
  * realm; the next page is the query's `fetchNextPage`. Requires auditor.
  */
 function useAllControlEvents(enabled: boolean) {
-  return useInfiniteQuery({
-    queryKey: controlKeys.all,
-    queryFn: async ({ pageParam }) =>
-      read<ApiPage<ApiRealmControlEvent>>(
-        await fetch(`/api/guardian/control-events?limit=200${pageParam ? `&cursor=${enc(pageParam)}` : ""}`)
-      ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.next,
-    select: pageItems,
-    enabled,
-    retry: retryUnlessAnswered,
-  })
+  return useInfiniteQuery({ ...recordQuery<ApiRealmControlEvent>(controlKeys.all, "/api/guardian/control-events"), enabled })
 }
 
 /**
@@ -338,6 +332,7 @@ export {
   useIssueControlCredential,
   useLatestControlEvents,
   useMoveTaints,
+  useNodeControlEvents,
   useNodeCompartments,
   useNodeSubnets,
   useRealmBlocks,

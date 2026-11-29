@@ -13,14 +13,13 @@
 # (api/src/crypto/seal.ts), with a key this database never holds. pgcrypto is
 # installed as the design names it, and nothing calls it.
 
-ARG POSTGRES_IMAGE=postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+ARG POSTGRES_IMAGE=postgres:18.7-trixie@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
 
 FROM ${POSTGRES_IMAGE} AS runtime
 
-ARG PG_MAJOR=18
-
 # pgaudit is maintained per-PostgreSQL-major on its own branch, mirroring the
-# PostgreSQL project's own model. Packaged from PGDG rather than built here.
+# PostgreSQL project's own model. Packaged from PGDG rather than built here, for
+# the major the base image sets in its PG_MAJOR, so it cannot name another.
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -45,14 +44,22 @@ RUN mkdir -p /var/log/postgresql \
 
 USER postgres
 
-# Over TCP, not the socket: on a first boot the image's init runs a temporary
-# server that listens on the socket alone, and a probe that took that for ready
-# would let Keycloak and the API start against a port still refusing them.
-# pg_isready counts any answer as up, pg_hba's refusal included.
+# Read, never connected to: every connection is a line in the audit log
+# (log_connections), pg_isready on the socket a whole superuser session of
+# four, and even a TCP connect that sends nothing logs its receipt. Two halves.
+# The postmaster's status, line 8 of postmaster.pid, is `ready` once it accepts
+# connections; and something listens on TCP 5432 (1538 in /proc/net/tcp's hex),
+# so it is the real server: on a first boot the image's init runs a temporary
+# one, ready on the socket alone, and a probe that took that for ready would
+# let Keycloak and the API start against a port still refusing them. The
+# listener also outruns a postmaster.pid left `ready` by an unclean stop: the
+# server writes its own before it listens.
 # Probed every second until it first passes (--start-interval, Docker 25 and
 # later; older engines ignore it), then at the interval: whatever waits on this
 # being healthy starts as soon as it is, not up to an interval later.
 HEALTHCHECK --interval=10s --start-interval=1s --timeout=5s --start-period=30s --retries=5 \
-  CMD pg_isready -h 127.0.0.1 -U "${POSTGRES_USER:-postgres}" -d postgres || exit 1
+  CMD sed -n 8p "$PGDATA/postmaster.pid" | grep -q '^ready' \
+   && grep -qsE '^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A ' /proc/net/tcp /proc/net/tcp6 \
+   || exit 1
 
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]

@@ -1,20 +1,25 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
+import { Turns } from '../common/turns';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
-import { EXTERNAL_AUDITOR, GuardianRole } from '../auth/roles';
+import { EXTERNAL_AUDITOR, GuardianRole, highest, LADDER } from '../auth/roles';
 import type { Actor } from '../common/actor';
+import { inBatches } from '../common/batches';
 import { streamCsv, type Transaction } from '../common/csv';
+import { CALL_MS } from '../common/keycloak';
 import {
   newestFirst,
   rangeWhere,
@@ -27,7 +32,11 @@ import {
   revokes,
   TokenRevocations,
 } from '../auth/token-revocations';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  lockUntilCommit,
+  type Database,
+} from '../database/database.module';
 import { accountEvents, nodes, type AccountAction } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
 import {
@@ -40,6 +49,7 @@ import {
   type UpdateAccountDto,
 } from './accounts.dto';
 import {
+  isServiceAccount,
   KeycloakAdmin,
   type KeycloakRole,
   type KeycloakUser,
@@ -90,7 +100,8 @@ interface Inspected {
 export class AccountsService {
   private readonly logger = new Logger(AccountsService.name);
   private readonly mode: AccountsConfig['mode'];
-  private queue: Promise<unknown> = Promise.resolve();
+  /** Every change to an account, one at a time. */
+  private readonly changes = new Turns();
 
   constructor(
     private readonly keycloak: KeycloakAdmin,
@@ -104,31 +115,50 @@ export class AccountsService {
 
   async list(caller: string): Promise<AccountsView> {
     const users = await this.keycloak.listUsers();
-    const [inspected, signIns, disables] = await Promise.all([
-      inBatches(users, (user) => this.inspect(user)),
-      this.signIns(users.map((user) => user.id)),
-      this.disables(users),
-    ]);
-
     return {
       mode: this.mode,
-      accounts: users
-        .map((user, i) => toView(user, inspected[i], caller, signIns, disables))
-        .sort((a, b) => a.username.localeCompare(b.username)),
+      accounts: (await this.views(users, caller)).sort((a, b) =>
+        a.username.localeCompare(b.username),
+      ),
     };
   }
 
   /**
-   * An account a machine can be handed to: one that exists, is enabled, and is
-   * a person rather than a service account. Its username as it is now, for
-   * the record. Read-only: naming an owner changes nothing in Keycloak.
+   * One account, as the list shows it, read for it alone: a 404 for one that
+   * does not exist, and for a service account, which the list leaves out.
+   */
+  async one(id: string, caller: string): Promise<AccountView> {
+    const user = await this.keycloak.getUser(id);
+    if (isServiceAccount(user))
+      throw new NotFoundException('Account not found.');
+    const [view] = await this.views([user], caller);
+    return view;
+  }
+
+  /** The list's view of each of these accounts: one pipeline for many or one. */
+  private async views(
+    users: KeycloakUser[],
+    caller: string,
+  ): Promise<AccountView[]> {
+    const [inspected, signIns, disables] = await Promise.all([
+      inBatches(users, CONCURRENCY, (user) => this.inspect(user)),
+      this.signIns(users.map((user) => user.id)),
+      this.disables(users),
+    ]);
+    return users.map((user, i) =>
+      toView(user, inspected[i], caller, signIns, disables),
+    );
+  }
+
+  /**
+   * An account a machine can be handed to, or an audit test: one that exists,
+   * is enabled, and is a person rather than a service account. Its username as
+   * it is now, for the record. Read-only: naming an owner changes nothing in
+   * Keycloak.
    */
   async ownerFor(id: string): Promise<{ subject: string; username: string }> {
     const user = await this.keycloak.getUser(id);
-    if (
-      user.serviceAccountClientId ||
-      user.username.startsWith('service-account-')
-    ) {
+    if (isServiceAccount(user)) {
       throw new BadRequestException(
         `${user.username} is a service account and cannot own a node. Choose a person's account.`,
       );
@@ -148,7 +178,7 @@ export class AccountsService {
   ): Promise<CreatedAccountView> {
     this.standaloneOnly('created');
 
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       let id: string;
       try {
         id = await this.keycloak.createUser({
@@ -216,7 +246,7 @@ export class AccountsService {
       );
     }
 
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
 
       if (body.role !== undefined && body.role !== inspected.role) {
@@ -287,7 +317,7 @@ export class AccountsService {
   ): Promise<{ temporaryPassword: string }> {
     this.standaloneOnly('given new passwords');
 
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       const { user } = await this.target(id, actor);
       const password = temporaryPassword();
 
@@ -305,15 +335,25 @@ export class AccountsService {
   async remove(id: string, actor: Actor): Promise<void> {
     this.standaloneOnly('deleted');
 
-    await this.serial(async () => {
+    await this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
       }
-      await this.assertOwnsNoMachines(id, user.username);
 
-      await this.change(actor, 'deleted', user, { role: inspected.role }, () =>
-        this.keycloak.deleteUser(id),
+      await this.change(
+        actor,
+        'deleted',
+        user,
+        { role: inspected.role },
+        () => this.keycloak.deleteUser(id),
+        // Counted and recorded under the account's lock, which a node's new
+        // owner takes too (`holdOwner`): a hand-over that commits first is
+        // counted here, and one that waits finds the deletion recorded.
+        async (tx) => {
+          await lockAccount(tx, id);
+          await this.assertOwnsNoMachines(tx, id, user.username);
+        },
       );
     });
   }
@@ -328,10 +368,11 @@ export class AccountsService {
    * nothing.
    */
   private async assertOwnsNoMachines(
+    tx: Pick<Transaction, 'select'>,
     id: string,
     username: string,
   ): Promise<void> {
-    const [{ owned }] = await this.db
+    const [{ owned }] = await tx
       .select({ owned: sql<number>`count(*)::int` })
       .from(nodes)
       .where(and(eq(nodes.ownerSubject, id), eq(nodes.status, 'active')));
@@ -350,7 +391,7 @@ export class AccountsService {
    * Keycloak's, whoever holds the account.
    */
   async unlock(id: string, actor: Actor): Promise<AccountView> {
-    return this.serial(async () => {
+    return this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
@@ -367,7 +408,7 @@ export class AccountsService {
 
   /** Ends every session the account has; it signs in again to go on. */
   async signOut(id: string, actor: Actor): Promise<void> {
-    await this.serial(async () => {
+    await this.changes.run(async () => {
       const { user } = await this.target(id, actor);
 
       await this.change(actor, 'signed-out', user, {}, () =>
@@ -443,7 +484,7 @@ export class AccountsService {
       );
     });
     const locked = new Map<string, boolean | null>();
-    await inBatches(suspects, async (id) => {
+    await inBatches(suspects, CONCURRENCY, async (id) => {
       try {
         locked.set(id, (await this.keycloak.bruteForceStatus(id)).disabled);
       } catch {
@@ -460,8 +501,7 @@ export class AccountsService {
    * newest such row of `account_events`, in one read, and none when no
    * account is disabled. One disabled in Keycloak's own console has no row
    * here, and one enabled here since has an `enabled` row: neither is named.
-   * Nothing is indexed for one account's rows (`account_events_at` says why),
-   * and the table is small and written only by admins.
+   * Each account's rows newest first are `account_events_target`'s.
    */
   private async disables(
     users: Pick<KeycloakUser, 'id' | 'enabled'>[],
@@ -599,7 +639,7 @@ export class AccountsService {
     const others = users.filter((user) => user.id !== id && user.enabled);
     // Stops at the first other admin found, rather than asking after everyone.
     let found = false;
-    await inBatches(others, async (user) => {
+    await inBatches(others, CONCURRENCY, async (user) => {
       if (found) return;
       const held = await this.keycloak.effectiveRealmRoles(user.id);
       if (held.some((role) => role.name === ADMIN)) found = true;
@@ -650,12 +690,16 @@ export class AccountsService {
     target: Pick<KeycloakUser, 'id' | 'username'>,
     details: Record<string, unknown>,
     act: () => Promise<T>,
+    /**
+     * Checked in one transaction with the pending record, before it is
+     * written: a refusal there writes nothing and is answered as it is.
+     */
+    claim?: (tx: Transaction) => Promise<void>,
   ): Promise<T> {
     const by = actor.username ?? actor.subject;
     const what = `${by} ${action} ${target.username}`;
-    let id: string;
-    try {
-      [{ id }] = await this.db
+    const pending = (db: Pick<Database, 'insert'>) =>
+      db
         .insert(accountEvents)
         .values({
           actorSubject: actor.subject,
@@ -667,7 +711,16 @@ export class AccountsService {
           sourceAddr: actor.sourceAddr,
         })
         .returning({ id: accountEvents.id });
+    let id: string;
+    try {
+      [{ id }] = claim
+        ? await this.db.transaction(async (tx) => {
+            await claim(tx);
+            return pending(tx);
+          })
+        : await pending(this.db);
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       this.logger.error(
         `Could not record that ${what}, so it was not done: ${String(error)}`,
       );
@@ -749,22 +802,66 @@ export class AccountsService {
       );
     }
   }
+}
 
-  private serial<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(work, work);
-    this.queue = run.catch(() => undefined);
-    return run;
+/**
+ * Holds an account until the transaction ends, between its deletion and a
+ * node handed to it: `remove` counts its machines and records the deletion
+ * under it, and `holdOwner` takes it before a node is given to the account.
+ * Two at once wait for each other, and the second sees what the first wrote.
+ */
+function lockAccount(
+  tx: Pick<Transaction, 'execute'>,
+  subject: string,
+): Promise<void> {
+  return lockUntilCommit(tx, `account:${subject}`);
+}
+
+/**
+ * How long a deletion recorded `pending` may still be under way: Keycloak's
+ * longest answer to the call (`CALL_MS`), and a margin for the record's own
+ * writes around it. One older was answered, and its record not settled -- the
+ * API stopped, or its database failed under the settle -- so Keycloak alone
+ * says whether the account is there, as `ownerFor` asked it.
+ */
+export const DELETION_UNDER_WAY_MS = CALL_MS + 20_000;
+
+/**
+ * Lets a node be given to an account in the caller's transaction, which
+ * commits the node's owner: holds the account (`lockAccount`) and refuses one
+ * whose deletion is done, or under way -- recorded pending before Keycloak is
+ * asked, so one in flight is seen. A deletion that failed left the account,
+ * which may own again, and so did one still pending past the longest
+ * Keycloak takes to answer (`DELETION_UNDER_WAY_MS`), which would otherwise
+ * refuse it for good. `ownerFor` has checked it in Keycloak beforehand.
+ */
+export async function holdOwner(
+  tx: Pick<Transaction, 'execute' | 'select'>,
+  owner: { subject: string; username: string | null },
+): Promise<void> {
+  await lockAccount(tx, owner.subject);
+  const deletions = await tx
+    .select({
+      outcome: sql<string>`${accountEvents.details}->>'outcome'`,
+      at: accountEvents.at,
+    })
+    .from(accountEvents)
+    .where(
+      and(
+        eq(accountEvents.targetSubject, owner.subject),
+        eq(accountEvents.action, 'deleted'),
+        sql`${accountEvents.details}->>'outcome' in ('pending', 'done')`,
+      ),
+    );
+  const since = Date.now() - DELETION_UNDER_WAY_MS;
+  if (deletions.some((d) => d.outcome === 'done' || d.at.getTime() > since)) {
+    throw new ConflictException(
+      `${owner.username ?? owner.subject} is being deleted, or was. Choose another account.`,
+    );
   }
 }
 
-/** The roles guardian grants, lowest first. */
-const LADDER: GuardianRole[] = [
-  GuardianRole.User,
-  GuardianRole.Auditor,
-  GuardianRole.Manager,
-  GuardianRole.Admin,
-];
-
+/** The roles guardian grants. */
 const GRANTABLE = new Set<string>(LADDER);
 
 const ADMIN: string = GuardianRole.Admin;
@@ -775,13 +872,6 @@ const IMPLICIT = new Set([
   'offline_access',
   'uma_authorization',
 ]);
-
-function highest(names: string[]): GuardianRole | null {
-  for (let i = LADDER.length - 1; i >= 0; i--) {
-    if (names.includes(LADDER[i])) return LADDER[i];
-  }
-  return null;
-}
 
 /** Sign-in facts for a set of accounts, and which of them are locked out. */
 interface SignInsOf {
@@ -829,27 +919,3 @@ function toView(
 
 /** Keycloak calls at once, per listing: Keycloak is shared with every sign-in. */
 const CONCURRENCY = 8;
-
-/**
- * `work` over every item, at most `CONCURRENCY` at a time, in order: each worker
- * takes the next item as it finishes one, so a slow call holds up nothing but
- * itself.
- */
-async function inBatches<T, R>(
-  items: T[],
-  work: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await work(items[i]);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker),
-  );
-
-  return out;
-}

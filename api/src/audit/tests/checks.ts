@@ -6,7 +6,7 @@ import type {
   CertificateView,
   EndpointView,
 } from '../../pki/pki.dto';
-import { REASONS } from '../../inventory/inventory.risk';
+import { tlsVersion, type RiskCode } from '../../inventory/inventory.risk';
 import type { BlockView } from '../../realm-control/realm-control.dto';
 
 /** What a test found: passing, something to look at, or a control not holding. */
@@ -66,6 +66,7 @@ export interface Gathered {
         risk: string;
         tlsVersion: string | null;
         protocol: string | null;
+        riskCode: RiskCode;
         reason: string;
       }[]
     | null;
@@ -120,11 +121,12 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
     return result(
       g.services.length,
       g.services
+        // A NULL cipher by its code, and an old version as the risk function
+        // reads one (SSL, TLS 1.1 or older, DTLS 1.0), resumed sessions
+        // included, whose key exchange the risk function cannot rate.
         .filter(
           (s) =>
-            s.reason === REASONS.nullCipher ||
-            (s.tlsVersion !== null &&
-              /^(SSL|TLS ?1\.[01])/i.test(s.tlsVersion)),
+            s.riskCode === 'null-cipher' || !!tlsVersion(s.tlsVersion)?.legacy,
         )
         .map((s) => ({
           label: `${s.server}:${s.port}`,

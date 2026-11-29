@@ -13,26 +13,38 @@
 #     (see docs/deployment.md -- this is agency-supplied material)
 #
 # Usage:
-#   ./keycloak/scripts/configure-x509.sh [--identity-source <source>]
+#   ./keycloak/scripts/configure-x509.sh [--identity-source cn|upn|email|san-email]
 #
-# Identity sources map a field of the certificate to a Keycloak username.
-# Defaults to SUBJECTDN_CN. US DoD CACs commonly key on the UPN in the SAN,
-# in which case pass: --identity-source SUBJECTALTNAME_OTHERNAME
+# The identity source is the field of the certificate matched to a Keycloak
+# username or email: cn, the subject's common name (the default); upn, the
+# UPN in the subject alternative name, which US DoD CACs commonly key on;
+# email, the subject's e-mail; san-email, the alternative name's e-mail.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REALM="guardian"
 FLOW="x509 browser"
-IDENTITY_SOURCE="SUBJECTDN_CN"
+SOURCE=cn
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --identity-source) IDENTITY_SOURCE="${2:?}"; shift 2 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    --identity-source) SOURCE="${2:?}"; shift 2 ;;
+    -h|--help) sed -n '2,/^$/{/^#/p}' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
+
+# Keycloak stores the mapping source by its display name, as its admin console
+# lists it (AbstractX509ClientCertificateAuthenticator); any other value maps
+# no certificate to anybody.
+case "$SOURCE" in
+  cn)        IDENTITY_SOURCE="Subject's Common Name" ;;
+  upn)       IDENTITY_SOURCE="Subject's Alternative Name otherName (UPN)" ;;
+  email)     IDENTITY_SOURCE="Subject's e-mail" ;;
+  san-email) IDENTITY_SOURCE="Subject's Alternative Name E-mail" ;;
+  *) echo "--identity-source ${SOURCE}: one of cn, upn, email or san-email" >&2; exit 1 ;;
+esac
 
 [ -r "${ROOT}/secrets/.env" ] || { echo "fatal: ${ROOT}/secrets/.env not found; run ./setup.sh first" >&2; exit 1; }
 
@@ -71,7 +83,10 @@ kc config credentials \
   --user "$ADMIN_USER" >/dev/null
 
 echo "==> Creating '${FLOW}' flow"
-if kc get "authentication/flows" -r "$REALM" --fields alias 2>/dev/null | grep -q "\"${FLOW}\""; then
+# Read whole, then searched: `kc ... | grep -q` fails under pipefail as soon as
+# grep stops reading, and would take a flow that exists for one that does not.
+flows="$(kc get "authentication/flows" -r "$REALM" --fields alias --format csv --noquotes)"
+if grep -qxF "$FLOW" <<<"$flows"; then
   echo "    flow already exists, leaving it alone"
 else
   # Copying the built-in browser flow preserves the username/password and OTP
@@ -83,9 +98,17 @@ else
   echo "    copied from 'browser'"
 fi
 
+# The flow's x509 execution, and the config it carries if any: id,config.
+x509_execution() {
+  local id provider config
+  while IFS=, read -r id provider config; do
+    [ "$provider" != auth-x509-client-username-form ] || { echo "${id},${config}"; return 0; }
+  done < <(kc get "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
+             --fields id,providerId,authenticationConfig --format csv --noquotes)
+}
+
 echo "==> Adding x509 execution"
-if kc get "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" --fields providerId 2>/dev/null \
-     | grep -q "auth-x509-client-username-form"; then
+if [ -n "$(x509_execution)" ]; then
   echo "    execution already present"
 else
   kc create "authentication/flows/${FLOW// /%20}/executions/execution" \
@@ -95,32 +118,34 @@ else
 fi
 
 echo "==> Configuring certificate-to-user mapping (${IDENTITY_SOURCE})"
-EXEC_ID="$(kc get "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
-  --format json 2>/dev/null \
-  | python3 -c "
-import json,sys
-for e in json.load(sys.stdin):
-    if e.get('providerId') == 'auth-x509-client-username-form':
-        print(e['id']); break
-")"
-
+EXECUTION="$(x509_execution)"
+EXEC_ID="${EXECUTION%%,*}"
+CONFIG_ID="${EXECUTION#*,}"
 [ -n "$EXEC_ID" ] || { echo "fatal: could not locate the x509 execution" >&2; exit 1; }
 
 # canonicalDnEnabled and timestampValidationEnabled matter: without the former,
 # DN comparison is string-literal and brittle across issuers; without the
-# latter, an expired certificate still authenticates.
-kc create "authentication/executions/${EXEC_ID}/config" -r "$REALM" \
-  -s 'alias=x509-cac-config' \
-  -s "config.x509-cert-auth.mapper-selection=Username or Email" \
-  -s "config.x509-cert-auth.canonical-dn-enabled=true" \
-  -s "config.x509-cert-auth.serialnumber-hex-enabled=false" \
-  -s "config.x509-cert-auth.timestamp-validation-enabled=true" \
-  -s "config.x509-cert-auth.crl-checking-enabled=true" \
-  -s "config.x509-cert-auth.crldp-checking-enabled=true" \
-  -s "config.x509-cert-auth.ocsp-checking-enabled=true" \
-  -s "config.x509-cert-auth.mapping-source-selection=${IDENTITY_SOURCE}" \
-  -s "config.x509-cert-auth.confirmation-page-disallowed=true" >/dev/null \
-  || echo "    (config already present, continuing)"
+# latter, an expired certificate still authenticates. Each key is quoted:
+# kcadm reads an unquoted dot as a nested object, which Keycloak refuses.
+SETTINGS=(
+  -s 'config."x509-cert-auth.mapper-selection"=Username or Email'
+  -s 'config."x509-cert-auth.canonical-dn-enabled"=true'
+  -s 'config."x509-cert-auth.serialnumber-hex-enabled"=false'
+  -s 'config."x509-cert-auth.timestamp-validation-enabled"=true'
+  -s 'config."x509-cert-auth.crl-checking-enabled"=true'
+  -s 'config."x509-cert-auth.crldp-checking-enabled"=true'
+  -s 'config."x509-cert-auth.ocsp-checking-enabled"=true'
+  -s "config.\"x509-cert-auth.mapping-source-selection\"=${IDENTITY_SOURCE}"
+  -s 'config."x509-cert-auth.confirmation-page-disallowed"=true'
+)
+if [ -n "$CONFIG_ID" ]; then
+  kc update "authentication/config/${CONFIG_ID}" -r "$REALM" "${SETTINGS[@]}" >/dev/null
+  echo "    updated x509-cac-config"
+else
+  kc create "authentication/executions/${EXEC_ID}/config" -r "$REALM" \
+    -s 'alias=x509-cac-config' "${SETTINGS[@]}" >/dev/null
+  echo "    created x509-cac-config"
+fi
 
 echo "==> Binding '${FLOW}' as the realm browser flow"
 kc update "realms/${REALM}" -s "browserFlow=${FLOW}" >/dev/null

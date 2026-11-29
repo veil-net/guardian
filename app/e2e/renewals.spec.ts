@@ -52,11 +52,31 @@ test("exports a realm's whole record as the API's CSV, one file a realm", async 
   const link = page.getByRole("link", { name: "Export CSV" })
   await expect(link).toHaveAttribute("href", "/api/guardian/realms/field/renewals/history.csv?")
   const [download] = await Promise.all([page.waitForEvent("download"), link.click()])
-  expect(download.suggestedFilename()).toMatch(/^renewals-field-start-to-\d{4}-\d{2}-\d{2}\.csv$/)
+  // Up to today, by the fixtures' clock as by the API's.
+  expect(download.suggestedFilename()).toBe("renewals-field-start-to-2026-09-23.csv")
   const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
   expect(lines[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
   expect(lines).toHaveLength(23 + 1)
   expect(lines.filter((l) => l.includes(",refused,"))).toHaveLength(3)
+})
+
+test("a realm's records are saved under its name as the API puts it in a file name", async ({ page, baseURL }) => {
+  // The page has its fleet, so the requests below are made of the same one.
+  await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
+  // Its last character a separator: the API's slug leaves no dash at the end.
+  const minted = await page.request.post("/api/guardian/realms", {
+    headers: { origin: new URL(baseURL!).origin },
+    data: { name: "night_ops_", cidr: "10.40.0.0/24" },
+  })
+  expect(minted.ok()).toBe(true)
+  const realm = encodeURIComponent(((await minted.json()) as { id: string }).id)
+  for (const [path, file] of [
+    [`/api/guardian/realms/${realm}/renewals/history.csv?`, "renewals-night-ops-start-to-2026-09-23.csv"],
+    [`/api/guardian/realms/${realm}/control-events.csv?`, "control-events-night-ops-start-to-2026-09-23.csv"],
+  ]) {
+    const answer = await page.request.get(path)
+    expect(answer.headers()["content-disposition"], path).toBe(`attachment; filename="${file}"`)
+  }
 })
 
 test("reads older entries a page at a time, merging every realm's in order", async ({ page }) => {
@@ -84,6 +104,37 @@ test("reads older entries a page at a time, merging every realm's in order", asy
   }
   await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
   await expect(older).toHaveCount(0)
+})
+
+test("a realm in scope reads that realm's record alone", async ({ page }) => {
+  const asked: string[] = []
+  page.on("request", (r) => {
+    const path = new URL(r.url()).pathname
+    if (path.endsWith("/renewals/history")) asked.push(path)
+  })
+  await page.goto("/protect/renewals?realm=office")
+  await expect(page.getByText(/^Showing \d+–\d+ of \d+$/)).toBeVisible()
+  expect([...new Set(asked)]).toEqual(["/api/guardian/realms/office/renewals/history"])
+})
+
+test("Load older reads the next page of the realm the record stops at, and no other", async ({ page }) => {
+  // Ten to a page: every realm's record has more than its first.
+  await page.route("**/api/guardian/realms/*/renewals/history?*", async (route) => {
+    const url = new URL(route.request().url())
+    url.searchParams.set("limit", "10")
+    await route.continue({ url: url.toString() })
+  })
+  await page.goto("/protect/renewals")
+  const older = page.getByRole("button", { name: "Load older" })
+  await expect(older).toBeVisible()
+  const pages: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).searchParams.has("cursor")) pages.push(new URL(r.url()).pathname)
+  })
+  await older.click()
+  await expect.poll(() => pages.length).toBeGreaterThan(0)
+  await expect(older).toBeEnabled()
+  expect(pages).toHaveLength(1)
 })
 
 test("searches the record, and a node name opens that node", async ({ page }) => {

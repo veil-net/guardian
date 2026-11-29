@@ -17,6 +17,19 @@ export interface KeycloakUser {
   serviceAccountClientId?: string;
 }
 
+/**
+ * A client's own user rather than a person's account: Keycloak leaves these
+ * out of a search, and guardian lists, reads and hands nothing to one.
+ */
+export function isServiceAccount(
+  user: Pick<KeycloakUser, 'username' | 'serviceAccountClientId'>,
+): boolean {
+  return (
+    !!user.serviceAccountClientId ||
+    user.username.startsWith('service-account-')
+  );
+}
+
 /** A realm role, as the role-mapping endpoints take and return it. */
 export interface KeycloakRole {
   id: string;
@@ -92,11 +105,7 @@ export class KeycloakAdmin extends KeycloakServiceClient {
       if (page.length < PAGE) break;
     }
     // Keycloak leaves service accounts out of a search; this says so too.
-    return out.filter(
-      (user) =>
-        !user.serviceAccountClientId &&
-        !user.username.startsWith('service-account-'),
-    );
+    return out.filter((user) => !isServiceAccount(user));
   }
 
   getUser(id: string): Promise<KeycloakUser> {

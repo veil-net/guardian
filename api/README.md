@@ -34,6 +34,7 @@ skip (`src/testing/credential.ts`).
 ```bash
 pnpm test                                             # unit, including cases against the pinned anchord
 pnpm test src/accounts                                # one area
+pnpm exec tsc --noEmit -p tsconfig.json               # the types of everything, the specs and the e2e suite included, as CI checks them
 pnpm test:e2e                                         # the whole stack on a private network with no egress, and conflux
 pnpm test:e2e test/app.e2e-spec.ts -t '(realms|nodes) '   # one area, with the describes it builds on
 E2E_KEEP=1 pnpm test:e2e                              # leave guardian-e2e-* up to inspect; the next run sweeps them
@@ -54,8 +55,13 @@ pair: the API image is built from it as a local conflux, and
 ../conflux bin ../conflux/bin/conflux`, from the repository root, builds one. It
 runs on the CI tree's credential (unsigned fields changed in the run's own
 copy), never reads `secrets/guardian_credential`, and renews against a stub
-built from traveller's contract (`test/support/traveller-stub.mjs`). Everything
-it builds or starts is named `guardian-e2e-*`.
+built from traveller's contract (`test/support/traveller-stub.mjs`). It writes
+nothing into the checkout: the API image is built from a copy of `api/` in the
+run's own directory (a `guardian-e2e-*` one in the temp directory, which the
+run, or the next, removes), with that conflux in the copy's `conflux-local/`, so a
+conflux `setup.sh --conflux` put in this one stays as it was. Everything it
+builds or starts is named `guardian-e2e-*`; `setup.sh`'s secrets and TLS volumes
+are mounted read-only.
 
 ## The anchor contract
 

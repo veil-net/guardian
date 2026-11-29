@@ -9,8 +9,10 @@ import type {
   ApiAccount,
   ApiAccountEvent,
   ApiBlock,
+  ApiCertificate,
   ApiCompartments,
   ApiControlEvent,
+  ApiEndpoint,
   ApiNode,
   ApiRealm,
   ApiRealmCompartments,
@@ -32,6 +34,7 @@ import {
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureControlManifest,
   fixtureManifest,
+  fixtureRole,
   makeNode,
   NODES,
   REALMS,
@@ -41,6 +44,7 @@ import {
   uptimeFor,
 } from "@/lib/guardian/fixtures"
 import { lowestFree } from "@/lib/guardian/address"
+import { slug } from "@/lib/guardian/exports"
 import { DAY, getNow, h32 } from "@/lib/guardian/format"
 import { taintsProblem } from "@/lib/guardian/taints"
 import {
@@ -54,10 +58,11 @@ import {
   inventoryQuery,
   type Attachment,
 } from "@/lib/server/fixture-inventory"
+import { fixtureReport } from "@/lib/server/fixture-report"
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
-import type { ConfluxNode, OverlayRealm } from "@/lib/guardian/types"
+import { ROLE_LADDER, roleRank, type ConfluxNode, type OverlayRealm, type Role } from "@/lib/guardian/types"
 
 function toApiRealm(r: Omit<OverlayRealm, "anchorRealmId">): ApiRealm {
   return {
@@ -167,6 +172,70 @@ class Refusal extends Error {
     super(message)
   }
 }
+
+const ID = "[^/]+"
+const pathOf = (pattern: string) => new RegExp(`^/${pattern.replaceAll(":id", ID)}$`)
+
+/**
+ * The least role of the ladder each operator route asks, as the API's
+ * `@Roles` on its controllers set it: a role below it is refused 403, as the
+ * API's roles guard refuses it. Null: no role of the ladder, only an outside
+ * auditor's (raising a request, deciding one). `auth/me`, health and anything
+ * not listed ask none.
+ */
+const LEAST: [method: string, path: RegExp, least: Role | null][] = [
+  ["GET", pathOf("guardian"), "user"],
+  ["GET", pathOf("auth/admin-check"), "admin"],
+  ["GET", pathOf("conflux(/:id)?"), "user"],
+  ["POST", pathOf("conflux/check"), "admin"],
+
+  ["GET", pathOf("realms(/:id)?"), "user"],
+  ["POST", pathOf("realms"), "admin"],
+  ["PATCH", pathOf("realms/:id"), "admin"],
+  ["DELETE", pathOf("realms/:id"), "admin"],
+  ["GET", pathOf("realms/:id/nodes(/:id)?"), "user"],
+  ["POST", pathOf("realms/:id/nodes"), "manager"],
+  ["PATCH", pathOf("realms/:id/nodes/:id"), "manager"],
+  ["DELETE", pathOf("realms/:id/nodes/:id"), "manager"],
+  ["GET", pathOf("realms/:id/nodes/:id/manifest"), "manager"],
+  ["GET", pathOf("realms/:id/renewals(/history|/history\\.csv)?"), "auditor"],
+  ["GET", pathOf("realms/:id/(telemetry|telemetry/hour|telemetry/series)"), "user"],
+  ["GET", pathOf("realms/:id/nodes/:id/(telemetry|in-band|metrics)"), "user"],
+  ["GET", pathOf("realms/:id/(nodes/:id/)?flows"), "auditor"],
+  ["GET", pathOf("realms/:id/blocks"), "user"],
+  ["POST", pathOf("realms/:id/nodes/:id/block"), "admin"],
+  ["DELETE", pathOf("realms/:id/nodes/:id/block"), "admin"],
+  ["GET", pathOf("realms/:id/(compartments|nodes/:id/taints)"), "admin"],
+  ["PUT", pathOf("realms/:id/nodes/:id/taints"), "admin"],
+  ["GET", pathOf("realms/:id/nodes/:id/subnets"), "manager"],
+  ["PUT", pathOf("realms/:id/nodes/:id/subnets"), "manager"],
+  ["POST", pathOf("realms/:id/control-credentials"), "manager"],
+  ["GET", pathOf("(realms/:id/)?control-events(\\.csv)?"), "auditor"],
+  ["GET", pathOf("(realms/:id/)?inventory(/.+)?"), "auditor"],
+
+  ["GET", pathOf("accounts(/events|/events\\.csv)?"), "auditor"],
+  ["POST", pathOf("accounts(/:id/(unlock|password|sign-out))?"), "admin"],
+  ["PATCH", pathOf("accounts/:id"), "admin"],
+  ["DELETE", pathOf("accounts/:id"), "admin"],
+
+  ["GET", pathOf("pki/.+"), "auditor"],
+  ["POST", pathOf("pki/(authorities|authorities/:id/crl|certificates/:id/revoke)"), "admin"],
+  ["PATCH", pathOf("pki/authorities/:id"), "admin"],
+  ["POST", pathOf("pki/(certificates|requests|certificates/:id/renew|endpoints|endpoints/probe|endpoints/:id/probe)"), "manager"],
+  ["DELETE", pathOf("pki/endpoints/:id"), "manager"],
+
+  ["POST", pathOf("audit/(audits|audits/:id/members|audits/:id/close)"), "admin"],
+  ["DELETE", pathOf("audit/audits/:id/members/:id"), "admin"],
+  ["POST", pathOf("audit/audits/:id/requests(/:id/decision)?"), null],
+  ["POST", pathOf("audit/audits/:id/requests/:id/(comments|answer)"), "manager"],
+  ["POST", pathOf("audit/(reviews|reviews/:id/close|signing-keys/rotate)"), "admin"],
+  ["PATCH", pathOf("audit/(reviews/:id/items/:id|tests/:id)"), "admin"],
+  ["POST", pathOf("audit/tests/run"), "manager"],
+  ["GET", pathOf("audit/.+"), "auditor"],
+]
+
+/** The least role a route asks of the ladder; undefined for one that asks none. */
+const leastRole = (method: string, path: string) => LEAST.find(([m, p]) => m === method && p.test(path))?.[2]
 
 /** An answer with a status of its own and a body that is not an error's. */
 class Answer {
@@ -309,6 +378,24 @@ function createFixtureBackend(): FixtureBackend {
 
   // The certificate service: its authorities, what they issued, the endpoints probed.
   const pki = createFixturePki()
+
+  /** A readiness report, one realm's or every active realm's: each read a new one, as each read of the API's is a record. */
+  const report = (realmId: string | null, query: URLSearchParams, caller: FixtureCaller) => {
+    const active = realms.filter((r) => r.status === "active")
+    const inScope = realmId ? [realmOf(realmId)] : active
+    const list = (what: "endpoints" | "certificates") => pki("GET", ["pki", what], new URLSearchParams(), undefined)
+    return fixtureReport({
+      nodes,
+      realms: inScope.map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
+      others: realmId ? active.filter((r) => r.id !== realmId).map((r) => r.name) : [],
+      all: !realmId,
+      q: inventoryQuery(query),
+      endpoints: list("endpoints") as ApiEndpoint[],
+      certificates: list("certificates") as ApiCertificate[],
+      deployment: DEPLOYMENT.name,
+      preparedBy: { username: me.username, role: ROLE_LADDER.find((r) => r.role === fixtureRole(caller.role))?.id ?? null },
+    })
+  }
   // Keycloak's own records, as guardian keeps them.
   const audit = createFixtureAudit(() => accounts)
 
@@ -320,6 +407,12 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "GET" && a === "auth" && id === "me")
         return { subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0007", username: "e.marsh", roles: ["guardian-external-auditor"] }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
+    } else {
+      // A role of the ladder, refused below the least its route asks, as the API's roles guard refuses it.
+      const least = leastRole(method, path)
+      if (least !== undefined && (least === null || roleRank(fixtureRole(caller.role)) < roleRank(least))) {
+        throw new Refusal(403, "Forbidden resource")
+      }
     }
 
     if (a === "audit") {
@@ -347,6 +440,11 @@ function createFixtureBackend(): FixtureBackend {
     if (method === "GET" && a === "guardian" && !id) {
       return {
         adopted: DEPLOYMENT.credential === "adopted",
+        nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
+        delegationDays: DEPLOYMENT.delegationDays,
+        renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+        credentialRefused: DEPLOYMENT.credentialRefused,
+        credentialUnchecked: DEPLOYMENT.credentialUnchecked,
         guardianId: DEPLOYMENT.guardianId,
         guardianName: DEPLOYMENT.name,
         tier: DEPLOYMENT.tier,
@@ -375,11 +473,12 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (method === "GET" && a === "auth" && id === "me") {
-      const ladder = ["admin", "manager", "auditor", "user"]
+      const role = fixtureRole(caller.role)
       return {
         subject: me.id,
         username: SESSION.username,
-        roles: ladder.slice(ladder.indexOf(caller.role && ladder.includes(caller.role) ? caller.role : (SESSION.role ?? "user"))).map((r) => `guardian-${r}`),
+        // The role and every one below it, as Keycloak's composites give them.
+        roles: ROLE_LADDER.slice(ROLE_LADDER.findIndex((r) => r.role === role)).map((r) => r.id),
       }
     }
 
@@ -408,6 +507,9 @@ function createFixtureBackend(): FixtureBackend {
     if (a === "inventory" && id === "cbom" && !b && method === "GET") {
       return new Download(fixtureAllRealmsCbom(nodes, realms.filter((r) => r.status === "active"), inventoryQuery(query)))
     }
+
+    // /inventory/report: every active realm's readiness report in one, auditor and up.
+    if (a === "inventory" && id === "report" && !b && method === "GET") return report(null, query, caller)
 
     // /control-events(.csv): every realm's control record in one, archived realms' included.
     if ((a === "control-events" || a === "control-events.csv") && !id && method === "GET") {
@@ -450,7 +552,7 @@ function createFixtureBackend(): FixtureBackend {
           description: input.description || "No description.",
           realmId: `realm1${h32(newId, 38)}`,
           rootPublicKey: "",
-          notAfter: new Date(at + 90 * DAY).toISOString(),
+          notAfter: new Date(at + DEPLOYMENT.delegationDays * DAY).toISOString(),
           pathLen: 0,
           cidr: input.cidr,
           status: "active",
@@ -531,17 +633,18 @@ function createFixtureBackend(): FixtureBackend {
       return blocks.filter((x) => x.realm === id).map(withoutRealm)
     }
 
-    // /realms/:id/control-events: the realm's record over a period, a page at a time.
+    // /realms/:id/control-events: the realm's record over a period, a page at a time; `?node=` one node's alone.
     if (id && b === "control-events" && !nodeId && method === "GET") {
       realmOf(id)
-      const page = fixturePage(controlEvents.filter((e) => e.realm === id), query)
+      const node = query.get("node")
+      const page = fixturePage(controlEvents.filter((e) => e.realm === id && (!node || e.nodeId === node)), query)
       return { items: page.items.map(withoutRealm), next: page.next }
     }
     if (id && b === "control-events.csv" && !nodeId && method === "GET") {
       const realm = realmOf(id)
       return new Download({
         type: "text/csv; charset=utf-8",
-        filename: fixtureCsvName(`control-events-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        filename: fixtureCsvName(`control-events-${slug(realm.name)}`, query),
         text: fixtureCsv(
           ["at", "actor", "node_id", "action", "outcome", "details", "message", "source_addr"],
           controlEvents.filter((e) => e.realm === id),
@@ -583,7 +686,7 @@ function createFixtureBackend(): FixtureBackend {
       const names = new Map(nodes.map((n) => [n.id, n.name]))
       return new Download({
         type: "text/csv; charset=utf-8",
-        filename: fixtureCsvName(`renewals-${realm.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, query),
+        filename: fixtureCsvName(`renewals-${slug(realm.name)}`, query),
         text: fixtureCsv(
           ["at", "node_id", "node", "outcome", "reason", "source_addr", "presented_anchor_id"],
           rows,
@@ -662,6 +765,7 @@ function createFixtureBackend(): FixtureBackend {
       if (nodeId === "plan" && !c) return fixtureInventoryPlan(nodes, id, q)
       if (nodeId === "cbom" && !c) return new Download(fixtureInventoryCbom(nodes, realm, q))
       if (nodeId === "csv" && !c) return new Download(fixtureInventoryCsv(nodes, realm, q))
+      if (nodeId === "report" && !c) return report(id, query, caller)
     }
 
     // /realms/:id/telemetry

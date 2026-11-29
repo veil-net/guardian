@@ -188,7 +188,8 @@ to the set the node was commissioned with.
 
 `chain` arrives base64 and conflux decodes it once, because the file
 `anchorctl renew -cred` reads wants raw bytes. `notAfter` is RFC 3339 in whole seconds,
-as anchor signs it. `bootstrap` is optional, and conflux writes it into the manifest only
+as anchor signs it; conflux refuses an answer whose `notAfter` has already passed by the
+issuer's clock, as no renewal. `bootstrap` is optional, and conflux writes it into the manifest only
 when **every** entry is one anchor dials (`ValidatePeers`: `[anchorId@]host:port`, no
 comma, a decimal port) — one bad entry and it keeps the list it had. So a change to the
 genesis tier reaches the fleet at its next renewal, and guardian refuses a genesis
@@ -217,6 +218,9 @@ Three properties this exchange must have, each of which is a bug if lost:
   first started, so this holds once a machine has started on its manifest: one whose
   credential lapsed before it ever started is refused by conflux for good, and is given
   its manifest again, which guardian re-signs for the same identity when it has lapsed.
+  A machine that has lost its `manifest.b64` while its state still names the anchor it
+  was is refused for good too, naming the file: the manifest is put back, as its
+  guardian downloads it again, and `conflux start` brings it back as configured.
 - **It never falls back to enrolment.** A new enrolment is a new identity, a new
   AnchorID and a new overlay address, and every peer that had the old one is orphaned
   with nothing said. conflux will not do it; guardian must not offer a route that
@@ -327,6 +331,12 @@ block (`insecure`) has no certificate to verify and carries none. The pinned
 `anchord` was run against an endpoint signed by a private CA: with `caCert` it
 verified and exported, and without it every export failed as
 `x509: certificate signed by unknown authority`.
+
+`flows` sends the records of anchor's observer, which runs only under a credential:
+conflux starts it under the machine's manifest (`conflux up --observe`, or `conflux
+observe` with no anchor) and installs every renewal on it. While that credential has
+lapsed the observer goes on recording, and exports none of it until a renewal is
+installed, so a node whose renewals fail falls silent in the inventory too.
 
 `headers` are credentials. Guardian issues a **collector secret per node**, distinct
 from the renewal secret, so that a compromise of the edge-facing collector — which

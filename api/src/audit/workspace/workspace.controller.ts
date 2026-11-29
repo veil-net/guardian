@@ -7,7 +7,6 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
-  Req,
   StreamableFile,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
@@ -22,7 +21,6 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import type { Request } from 'express';
 
 import { CurrentUser, Roles } from '../../auth/decorators';
 import {
@@ -30,6 +28,8 @@ import {
   GuardianRole,
   type GuardianPrincipal,
 } from '../../auth/roles';
+import { CurrentActor, type Actor } from '../../common/actor';
+import { trim } from '../../common/dto';
 import { rangeFilename, streamedAttachment } from '../../common/files';
 import type { EvidenceItem, Framework } from '../catalogue';
 import { asDownload } from '../evidence/download';
@@ -45,8 +45,12 @@ import {
   type RequestView,
 } from './workspace.service';
 
+/**
+ * Every text field is trimmed before it is validated: one of nothing but
+ * spaces is refused as empty, never stored as ''.
+ */
 export class CreateAuditDto {
-  @IsString() @MinLength(1) @MaxLength(120) name!: string;
+  @IsString() @trim() @MinLength(1) @MaxLength(120) name!: string;
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(6)
@@ -59,14 +63,14 @@ export class AddMemberDto {
   @IsUUID() account!: string;
 }
 export class RaiseDto {
-  @IsString() @MinLength(1) @MaxLength(200) title!: string;
-  @IsString() @MinLength(1) @MaxLength(4000) body!: string;
+  @IsString() @trim() @MinLength(1) @MaxLength(200) title!: string;
+  @IsString() @trim() @MinLength(1) @MaxLength(4000) body!: string;
 }
 export class CommentDto {
-  @IsString() @MinLength(1) @MaxLength(4000) body!: string;
+  @IsString() @trim() @MinLength(1) @MaxLength(4000) body!: string;
 }
 export class AnswerDto {
-  @IsString() @MinLength(1) @MaxLength(4000) answer!: string;
+  @IsString() @trim() @MinLength(1) @MaxLength(4000) answer!: string;
   @IsArray()
   @ArrayMaxSize(18)
   @IsString({ each: true })
@@ -221,13 +225,13 @@ export class WorkspaceController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('item') item: string,
     @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<StreamableFile> {
     const { audit, output } = await this.workspace.evidenceItem(
       id,
       item,
       user,
-      request.ip ?? null,
+      actor,
     );
     return asDownload(output, (ext) =>
       rangeFilename(item, audit.periodFrom, audit.periodTo, ext),
@@ -255,13 +259,9 @@ export class WorkspaceController {
   async pack(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,
-    @Req() request: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<StreamableFile> {
-    const { audit, stream } = await this.workspace.pack(
-      id,
-      user,
-      request.ip ?? null,
-    );
+    const { audit, stream } = await this.workspace.pack(id, user, actor);
     return streamedAttachment(
       stream,
       'application/zip',

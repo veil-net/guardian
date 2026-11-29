@@ -13,7 +13,7 @@ licensed open-source components with no paid tier anywhere in the stack.
 ├── keycloak     26.8.2, upstream + BC-FIPS jars, --fips-mode=strict
 │                OIDC issuer, x509 CAC/PIV, brokered or standalone Keycloak realm;
 │                its sign-in page carries the profile's AC-8 notice
-├── postgres     18.6 stock + pgaudit + pgcrypto, TLS enforced
+├── postgres     18.7 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 12 — OIDC resource server; overlay realms and nodes;
 │   │            the post-quantum inventory, from the collector's observed flows;
 │   │            certificate authorities, made and checked by conflux cert
@@ -111,9 +111,12 @@ elsewhere.
 
 The residual case — the few fields that genuinely need protection from a
 privileged OS reader, which volume encryption does not give — is the API's
-rather than the database's: it seals the realm root, every bearer and secret,
-and node compartments with AES-256-GCM before they reach Postgres
-(`api/src/crypto/seal.ts`), under a key Postgres never holds. `pgcrypto` is
+rather than the database's: it seals the realm roots, every identity seed,
+bearer and secret, node compartments and the move each node holds, the CA
+passphrases and the evidence signing keys with AES-256-GCM before they reach
+Postgres
+(`api/src/crypto/seal.ts`), under a key Postgres never holds, each for its own
+row and column, so a value copied elsewhere in the database does not open. `pgcrypto` is
 installed, and nothing calls it.
 
 Percona would only become correct if an accreditor rules **in writing** that
@@ -128,7 +131,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 | Route | Role |
 |---|---|
 | `GET /accounts/events`, `GET /accounts/events.csv` | auditor |
-| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` | auditor |
+| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` -- every node's; the record, also one node's with `?node=` | auditor |
 | `GET /control-events`, `GET /control-events.csv` -- every realm's, archived realms' included, each action naming its realm (the file, by name) | auditor |
 | `GET /pki/events`, `GET /pki/events.csv` | auditor |
 | `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` -- every node's, or one node's with `?node=` | auditor |
@@ -213,6 +216,15 @@ PKCE flow server-side and keeps the session in an httpOnly cookie. Tokens never
 reach client JavaScript. This is both a security property and a practical
 necessity — Next.js server components cannot read `localStorage`.
 
+Protect's network map is drawn in WebGL with plain **three.js**, not a React
+renderer for it: the picture is drawn only when something changes, which is
+one render call, and @react-three/fiber's scheduler and its ~150 KB buy nothing
+for that. three is a chunk of its own, about 0.6 MB, that only Protect's
+overview fetches, and only once the browser has shown it can draw WebGL2. It
+ships inside the console, so an offline deployment fetches nothing from
+outside, and the labels are the page's own text, so no font is loaded either.
+Without WebGL the map is the realm list it shows beside the picture.
+
 ## Licence position
 
 | Component | Licence | Paid tier |
@@ -223,6 +235,7 @@ necessity — Next.js server components cannot read `localStorage`.
 | PostgreSQL | PostgreSQL | No |
 | pgaudit / pgcrypto | PostgreSQL | No |
 | NestJS / Next.js | MIT | No |
+| three.js (the console's network view) | MIT | No |
 | Drizzle ORM | Apache 2.0 | No |
 | anchord / anchorctl | proprietary, ours | No |
 | @grpc/grpc-js | Apache 2.0 | No |

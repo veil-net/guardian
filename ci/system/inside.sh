@@ -13,7 +13,8 @@
 #      compose.system.yml -- with its first admin, its API image built from
 #      the same conflux (setup.sh --conflux).
 #   5. The runner leaves the default bridge for the stack's `outside` network,
-#      so it too has no way off the host, and the specs run.
+#      so it too has no way off the host, and the specs run: without --grep,
+#      every test the suite lists, none skipped.
 #   6. Always: logs collected, and they and the report redacted, then everything
 #      torn down.
 set -euo pipefail
@@ -159,3 +160,22 @@ cd "${TREE}/app"
 args=(-c playwright.system.config.ts)
 [ -z "${GREP}" ] || args+=(--grep "$GREP")
 pnpm exec playwright test "${args[@]}"
+
+# A whole run ran every test the suite holds, and skipped none: Playwright
+# passes a run whose tests were skipped -- a test.skip(), or a project that never
+# ran -- so its count is held here to the suite's own (`--list`). A --grep run
+# runs what it matched, and is held to nothing more than passing. The listing
+# reports to the terminal alone: the config's reporters would write over the
+# run's report.
+if [ -z "${GREP}" ]; then
+  listed="$(pnpm exec playwright test -c playwright.system.config.ts --list --reporter=list | sed -n 's/^Total: \([0-9]*\) tests\{0,1\} in .*/\1/p')"
+  [ -n "$listed" ] || die "playwright test --list counted no tests"
+  python3 - "${ARTIFACTS}/junit.xml" "$listed" <<'PY' || die "the run did not run the whole suite -- see above"
+import sys, xml.etree.ElementTree as ET
+suites = ET.parse(sys.argv[1]).getroot()
+ran, skipped, listed = int(suites.get("tests")), int(suites.get("skipped")), int(sys.argv[2])
+if skipped or ran != listed:
+    sys.exit(f"system: {ran} tests ran of the {listed} the suite holds, {skipped} of them skipped")
+print(f"{ran} tests ran of the {listed} the suite holds, none skipped")
+PY
+fi

@@ -19,13 +19,15 @@ import type {
   InventoryRisk,
 } from "./api-types"
 import { DAY, h32, ms, seeded, daysLeft, uptime } from "./format"
-import type {
-  ConfluxNode,
-  Deployment,
-  NodeTelemetry,
-  OverlayRealm,
-  RenewalRecord,
-  Session,
+import {
+  ROLE_LADDER,
+  type ConfluxNode,
+  type Deployment,
+  type NodeTelemetry,
+  type OverlayRealm,
+  type RenewalRecord,
+  type Role,
+  type Session,
 } from "./types"
 
 const UPSTREAM_FAILING = false
@@ -51,6 +53,10 @@ export const DEPLOYMENT: Deployment = {
   cut: false,
   metricsStore: "ok",
   nodeCredentialDays: 90,
+  delegationDays: 180,
+  renewalLeadDays: 14,
+  credentialRefused: null,
+  credentialUnchecked: null,
   pathLen: 1,
   parent: PARENT_REALM_ID,
   credentialNotAfter: CREDENTIAL_NOT_AFTER[UPSTREAM_FAILING ? "failing" : "online"],
@@ -75,6 +81,13 @@ export const SESSION: Session = {
   initials: "RO",
   idleSeconds: 900,
 }
+
+/**
+ * The role of the ladder a fixture session is tried as, and answered as: the
+ * one its `guardian_fixture_role` cookie names, or `SESSION`'s.
+ */
+export const fixtureRole = (asked: string | undefined): Role | null =>
+  ROLE_LADDER.find((r) => r.role === asked)?.role ?? SESSION.role
 
 /**
  * An auditor from outside, as the fixture console signs one in (the

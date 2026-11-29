@@ -1,6 +1,10 @@
 import AxeBuilder from "@axe-core/playwright"
 import { test as base, expect, type Locator, type Page } from "@playwright/test"
 
+import { isMobile, sidebar } from "./shared"
+
+export { isMobile, openPage, productPages, rail, sidebar, tabBar } from "./shared"
+
 /**
  * `/guardian` as another deployment would answer it: the fixture's answer with
  * `change` laid over it, in the API's shape (`GuardianStatus`). Call it before
@@ -113,36 +117,6 @@ export async function settle(page: Page) {
   )
 }
 
-export const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768
-
-/** The phone's tab bar: the products the role may use. */
-export const tabBar = (page: Page) => page.locator("nav[data-slot=tab-bar]")
-
-/** A wide screen's sidebar: the rail of products, and beside it the current product's pages. */
-export const sidebar = (page: Page) => page.locator("[data-slot=sidebar-container]")
-
-/** A wide screen's rail: the products, and Stack & compliance and Settings at its foot. */
-export const rail = (page: Page) => sidebar(page).getByRole("navigation", { name: "Products", exact: true })
-
-/** A product's own pages: the sidebar beside the rail on a wide screen, the list on its overview on a phone. */
-export const productPages = (page: Page, product: string) =>
-  isMobile(page)
-    ? page.getByRole("navigation", { name: `${product} pages`, exact: true })
-    : sidebar(page).getByRole("navigation", { name: product, exact: true })
-
-/**
- * Goes to a product, and to one of its pages, as a person would: the rail and
- * the sidebar on a wide screen; the tab bar and the product's page list on a
- * phone. A page's link may carry a count after its name.
- */
-export async function openPage(page: Page, product: string, title?: string) {
-  const products = isMobile(page) ? tabBar(page) : rail(page)
-  await products.getByRole("link", { name: product, exact: true }).click()
-  if (!title) return
-  if (isMobile(page)) await expect(page).toHaveURL(new RegExp(`/${product.toLowerCase()}$`))
-  await productPages(page, product).getByRole("link", { name: new RegExp(`^${title}( |$)`) }).click()
-}
-
 /**
  * Opens the account menu: at the rail's foot on a wide screen, in the header
  * on a phone, where it also holds Stack & compliance and Settings.
@@ -245,6 +219,49 @@ export async function notWhiteOnAccent(page: Page) {
     return found
   })
 }
+
+/** How the console saved a file it made itself, by the blob link it clicked. */
+export interface Save {
+  href: string
+  /** The link was in the document when clicked: Firefox follows no other. */
+  attached: boolean
+  /** Its address was let go in the click's own task, which can be before the browser has read it. */
+  revokedInClick: boolean
+}
+
+/**
+ * Records every file the console makes and saves through a blob link (a
+ * manifest, a key, a table's export): call it before the first navigation and
+ * read the record with `savesOf`. A click's task is over once a timer set
+ * during it fires, so a revoke that comes before that is in the click's task.
+ */
+export async function watchSaves(page: Page) {
+  await page.addInitScript(() => {
+    const saves: Save[] = []
+    ;(window as unknown as { __saves: Save[] }).__saves = saves
+    let clicking: Save | null = null
+    const click = HTMLAnchorElement.prototype.click
+    HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+      if (this.href.startsWith("blob:")) {
+        const save = { href: this.href, attached: this.isConnected, revokedInClick: false }
+        saves.push(save)
+        clicking = save
+        setTimeout(() => {
+          if (clicking === save) clicking = null
+        }, 0)
+      }
+      return click.call(this)
+    }
+    const revoke = URL.revokeObjectURL.bind(URL)
+    URL.revokeObjectURL = (url: string) => {
+      if (clicking?.href === url) clicking.revokedInClick = true
+      revoke(url)
+    }
+  })
+}
+
+/** The files saved since `watchSaves`, in order. */
+export const savesOf = (page: Page) => page.evaluate(() => (window as unknown as { __saves: Save[] }).__saves)
 
 /** Commissioning walked to its review: the realm as it opened, a name, and the rest as offered. */
 export async function commissionToReview(form: Locator, name: string) {

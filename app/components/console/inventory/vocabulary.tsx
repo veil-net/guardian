@@ -2,6 +2,7 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import type {
+  ApiInventoryMachine,
   ApiInventoryService,
   InventoryBlocker,
   InventoryPolicy,
@@ -9,8 +10,19 @@ import type {
   InventorySource,
   InventoryWindow,
 } from "@/lib/guardian/api-types"
-import { riskBadge } from "@/lib/guardian/tone"
+import { RISK_LABEL, WHO_LABEL } from "@/lib/guardian/exports"
+import { riskBadge, type Tone } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
+
+export { RISK_LABEL, WHO_LABEL }
+
+/** A machine's observer state, as Discover and the readiness report say it. */
+export const MACHINE_STATE: Record<ApiInventoryMachine["state"], { label: string; tone: Tone }> = {
+  observing: { label: "Observing", tone: "ok" },
+  "not-observing": { label: "Not observing", tone: "muted" },
+  // As Discover's coverage says it: asked and silent is Medium, never the red of a risk.
+  silent: { label: "Not reporting", tone: "default" },
+}
 
 /**
  * The PQC inventory's words, in one place so every screen says them alike: a
@@ -32,14 +44,13 @@ export const observeCommand = (otlpEndpoint: string) =>
 /** Worst first: the order every filter reads in. */
 export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]
 
-export const RISK_LABEL: Record<InventoryRisk, string> = {
-  critical: "Critical risk",
-  high: "High risk",
-  medium: "Medium risk",
-  safe: "Quantum-safe",
-  unassessed: "Not assessed",
-  none: "No cryptography",
-}
+/**
+ * What rates a pair critical -- exposed now, no quantum computer needed -- as
+ * the API rates it (`inventory.risk.ts`): the one sentence every page that
+ * says why says.
+ */
+export const CRITICAL_WHY =
+  "A NULL cipher suite, TLS 1.1 or earlier, TLS 1.2 or earlier with RSA key transport or a key exchange without forward secrecy or authentication, or an SHA-1 SSH key exchange."
 
 /** In a filter, where "risk" is already said. */
 export const RISK_SHORT: Record<InventoryRisk, string> = {
@@ -53,9 +64,6 @@ export const RISK_SHORT: Record<InventoryRisk, string> = {
 
 /** The pairs a quantum-safe share is out of: those that use cryptography. */
 export const cryptographicPairs = (s: { pairs: number; none: number }) => s.pairs - s.none
-
-/** The side that must change for a pair at risk (its remediation), as Discover says it. */
-export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", unclear: "Undetermined" }
 
 export const SOURCE_LABEL: Record<Exclude<InventorySource, "all">, string> = { interfaces: "host network", overlay: "overlay" }
 

@@ -3,8 +3,10 @@ import { randomBytes } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -16,7 +18,7 @@ import {
   type Server,
 } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { AnchorClient } from '../../src/anchor/anchor.client';
 import {
@@ -74,12 +76,14 @@ import { confluxSource } from './conflux';
  * takes a tag the deployment runs.
  *
  * Everything created here is named `guardian-e2e-*` and labelled `guardian-e2e`,
- * and `sweep()` removes anything wearing either. A run killed half way through
- * -- ^C, a crashed jest, a closed laptop -- leaves containers no `afterAll` will
- * ever reach, so the next run clears them before it starts. By hand:
+ * and `sweep()` removes anything wearing either, the work directories in the
+ * temp directory included. A run killed half way through -- ^C, a crashed jest,
+ * a closed laptop -- leaves what no `afterAll` will ever reach, so the next run
+ * clears it before it starts. By hand:
  *
  *   docker rm -f $(docker ps -aqf name=guardian-e2e)
  *   docker network rm $(docker network ls -qf name=guardian-e2e)
+ *   rm -rf "${TMPDIR:-/tmp}"/guardian-e2e-*
  */
 
 export const ROOT = join(__dirname, '..', '..', '..');
@@ -206,6 +210,22 @@ async function sweep(): Promise<void> {
   // deployment has never heard of.
   const volumes = find('volume');
   if (volumes.length > 0) quietly('volume', 'rm', '-f', ...volumes);
+
+  // And every run's work directory in the temp directory: the API image's
+  // build context, a conflux among it, some 63 MB a run, which a run kept by
+  // E2E_KEEP or killed half way through leaves there. Only this user's: on a
+  // shared host another's is theirs, and one this user cannot remove fails
+  // nothing but itself.
+  for (const name of readdirSync(tmpdir())) {
+    if (!name.startsWith(`${PREFIX}-`)) continue;
+    const path = join(tmpdir(), name);
+    try {
+      if (lstatSync(path).uid !== process.getuid?.()) continue;
+      rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      console.warn(`Left ${path}: ${(error as Error).message}`);
+    }
+  }
 }
 
 /** The names docker still believes are attached to a network. */
@@ -646,27 +666,55 @@ export interface Deployment {
   stop(): Promise<void>;
 }
 
+/**
+ * The API image's build context, in the run's own directory: `api/`'s files as
+ * `git ls-files` lists them -- tracked, and untracked but not ignored, as
+ * ci/system/inside.sh copies the tree -- with the conflux checkout's build in
+ * its `conflux-local/`, where the image's conflux-local stage takes a conflux
+ * given, as `setup.sh --conflux` puts one in the checkout's. That one, a
+ * conflux a deployment was handed, is never read or replaced.
+ */
+function apiContext(work: string): string {
+  const files = execFileSync(
+    'git',
+    ['-C', ROOT, 'ls-files', '-co', '--exclude-standard', '-z', '--', 'api'],
+    { encoding: 'utf8' },
+  )
+    .split('\0')
+    // A tracked file deleted from the working tree is listed all the same.
+    .filter((file) => file && existsSync(join(ROOT, file)));
+  for (const file of files) {
+    mkdirSync(dirname(join(work, file)), { recursive: true });
+    copyFileSync(join(ROOT, file), join(work, file));
+  }
+  const local = join(work, 'api', 'conflux-local');
+  mkdirSync(local);
+  copyFileSync(join(confluxSource(), 'bin', 'conflux'), join(local, 'conflux'));
+  return join(work, 'api');
+}
+
 export async function deploy(): Promise<Deployment> {
-  const work = mkdtempSync(join(tmpdir(), 'guardian-e2e-'));
+  // Before this run's own work directory is made, which the sweep would take.
+  await sweep();
+  const work = mkdtempSync(join(tmpdir(), `${PREFIX}-`));
   const forwarders: Forwarder[] = [];
 
   const stop = async () => {
     for (const f of forwarders) f.close();
     // Kept only when asked. A failing run is much easier to read with the
     // containers still there -- `docker logs guardian-e2e-api` -- and the next
-    // run sweeps them anyway, so this cannot leak past the next invocation.
+    // run sweeps them anyway, its work directory with them, so this cannot
+    // leak past the next invocation.
     if (process.env.E2E_KEEP) {
       console.warn(
-        'E2E_KEEP: leaving guardian-e2e-* up; the next run removes them',
+        `E2E_KEEP: leaving guardian-e2e-* up, and ${work}; the next run removes them`,
       );
       return;
     }
     await sweep();
-    rmSync(work, { recursive: true, force: true });
   };
 
   try {
-    await sweep();
     // Internal: no route out of it from any container. The host still reaches
     // each container's address, which is what the forwarders below dial.
     docker('network', 'create', '--internal', '--label', LABEL, NETWORK);
@@ -677,15 +725,6 @@ export async function deploy(): Promise<Deployment> {
     // the machine would pass just as happily against last week's tree. Docker's
     // layer cache makes an unchanged one cheap.
     const tree = await givenTree();
-    // Where the image's conflux-local stage takes a conflux given, as
-    // `setup.sh --conflux` puts one there.
-    const local = join(ROOT, 'api', 'conflux-local');
-    rmSync(local, { recursive: true, force: true });
-    mkdirSync(local);
-    copyFileSync(
-      join(confluxSource(), 'bin', 'conflux'),
-      join(local, 'conflux'),
-    );
     docker(
       'build',
       '-q',
@@ -695,17 +734,9 @@ export async function deploy(): Promise<Deployment> {
       'CONFLUX_CHANNEL=local',
       '-t',
       API_IMAGE,
-      join(ROOT, 'api'),
+      apiContext(work),
     );
-    docker(
-      'build',
-      '-q',
-      '--build-arg',
-      'PG_MAJOR=18',
-      '-t',
-      PG_IMAGE,
-      join(ROOT, 'postgres'),
-    );
+    docker('build', '-q', '-t', PG_IMAGE, join(ROOT, 'postgres'));
     for (const [tag, dir] of [
       [COLLECTOR_IMAGE, 'collector'],
       [PROMETHEUS_IMAGE, 'prometheus'],
@@ -868,8 +899,6 @@ export async function deploy(): Promise<Deployment> {
       '--network-alias',
       'keycloak',
       '-e',
-      'KC_DB=postgres',
-      '-e',
       'KC_DB_URL=jdbc:postgresql://postgres:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/opt/keycloak/tls/ca.crt',
       '-e',
       'KC_DB_USERNAME=keycloak',
@@ -880,13 +909,9 @@ export async function deploy(): Promise<Deployment> {
       '-e',
       'KC_HTTPS_KEY_STORE_FILE=/opt/keycloak/tls/keycloak.bcfks',
       '-e',
-      'KC_HTTPS_KEY_STORE_TYPE=bcfks',
-      '-e',
       'KC_HTTPS_KEY_STORE_PASSWORD_FILE=/run/secrets/keycloak_keystore_password',
       '-e',
       'KC_HTTPS_TRUST_STORE_FILE=/opt/keycloak/tls/truststore.bcfks',
-      '-e',
-      'KC_HTTPS_TRUST_STORE_TYPE=bcfks',
       '-e',
       'KC_HTTPS_TRUST_STORE_PASSWORD_FILE=/run/secrets/keycloak_truststore_password',
       '-e',
@@ -899,8 +924,6 @@ export async function deploy(): Promise<Deployment> {
       'KC_HOSTNAME=https://keycloak:8443/auth',
       '-e',
       'KC_HOSTNAME_STRICT=true',
-      '-e',
-      'KC_HEALTH_ENABLED=true',
       '-e',
       'KC_HTTP_MANAGEMENT_SCHEME=http',
       '-e',

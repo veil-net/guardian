@@ -1,14 +1,15 @@
 ---
 name: guardian-maintenance
-description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included, on a fresh branch from dev. Syncs guardian with anchor's dev (proto contract, anchord behaviour, manifest formats, telemetry), with traveller (the guardian renewal API and the conventions guardian mirrors) and with conflux (the guardian-node contract, and the conflux releases guardian runs and serves), rebuilds the CI tree's pinned anchord/anchorctl pair and conflux, updates dependencies and images, audits, optimizes and consolidates area by area, keeps this skill accurate, then verifies the branch in CI on a pull request into dev and merges it there. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor, traveller or conflux, or after one has changed; or to rebuild guardian's CI binaries.
+description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included, on a fresh branch from dev. Syncs guardian with anchor's dev (proto contract, anchord behaviour, manifest formats, telemetry), with traveller (the guardian renewal API and the conventions guardian mirrors) and with conflux (the guardian-node contract, and the conflux releases guardian runs and serves), rebuilds the CI tree's pinned anchord/anchorctl pair and conflux, updates dependencies and images, audits every area, sweeps the whole tree for redundancy, optimizes and consolidates area by area, audits the run's own changes until clean, keeps this skill accurate, then verifies the branch in CI on a pull request into dev and merges it there. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor, traveller or conflux, or after one has changed; or to rebuild guardian's CI binaries.
 ---
 
 # Guardian maintenance
 
 One pass over the whole guardian repo. It brings guardian in line with the
 current `anchor`, `traveller` and `conflux` siblings, rebuilds the binaries the
-suites run, updates dependencies, then audits, fixes, optimizes and consolidates
-every area, verifies the result, and keeps this skill accurate. It starts from an
+suites run, updates dependencies, then audits every area and the whole tree for
+redundancy, fixes, optimizes and consolidates area by area, audits its own
+changes until clean, verifies the result, and keeps this skill accurate. It starts from an
 up-to-date `dev` and ends in a pull request into `dev`, merged once CI is green
 (`CLAUDE.md`; `docs/ci.md`, Branches).
 
@@ -172,16 +173,67 @@ Record the metrics in `reference.md` (Baseline): cold start, API boot to ready,
 sign latency, route latency, statements per route, image sizes, console build
 size, and suite durations.
 
-### 6. Audit and fix, area by area
+### 6. Audit every area, sweep for redundancy, fix, then audit the run's own work
 
-Work through `audit.md`'s areas in order, against its goals, `context.md`, and the
-performance rules. For each area:
+The areas are `audit.md`'s. Auditors are sub-agents handed no conclusion: each
+gets its area, `context.md`, `rules.md`, `audit.md` and the current siblings,
+never another auditor's findings or a suspected answer.
 
-1. Fix issues and apply every optimization and consolidation.
-2. Update docs, comments and tests in the same change. That includes
+1. **Audit every area, changing nothing.** Read each whole against `audit.md`'s
+   goals and invariants, `context.md` (the threat model included) and the
+   performance and CI/CD rules. Class each finding as an issue, an optimization,
+   a consolidation or a docs/comments alignment. The audits change nothing, so
+   they run side by side.
+2. **Then audit the whole tree for redundancy** (`audit.md`, goal 3), with every
+   area's findings in hand. Compare every mechanism, whoever wrote it, against
+   all the others across every area, and every mechanism a finding would add
+   against what the tree already has. An area's own audit sees no copy in
+   another, and a finding can rebuild what exists elsewhere. Each redundancy
+   found becomes a finding of the area it falls in. One that spans areas goes to
+   the later of them, and both areas' tests are run. A finding that would add a
+   mechanism the tree already has is remade to reuse it.
+3. **Then make the findings, area by area in order.** Fix issues and apply
+   every optimization and consolidation. A redundancy goes only on goal 3's
+   proof. Update docs, comments and tests in the same change. That includes
    `docs/compliance.md`'s control mapping and known-gaps register when a control
-   is affected.
-3. Run only the affected tests.
+   is affected. Run only the affected tests.
+4. **Then audit what the run changed, as an area is audited.** Once the last area
+   has landed, audit the run's own diff from where its branch was cut (the code
+   as this run left it). Audit it against every goal and `context.md`, by
+   auditors who wrote none of it: one for each area the diff touches, and one
+   across the areas for goal 3. The first audits read the tree before the run
+   changed it; this one reads the run's own work, which nobody has read whole.
+   For each change, it looks for:
+   - issues the change brought in, a performance regression among them (a step
+     5 number made worse), and a change that does not do what its commit says;
+   - optimization: a DB round-trip, `anchord` call, allocation, image layer or
+     console weight the change added that its job does not need;
+   - consolidation: repeated code and redundant mechanisms, such as one a fix
+     added that the tree already had, a copy a later change wrote of an earlier
+     one, and an older mechanism a change left redundant; and every
+     consolidation the run made, proven again by goal 3's bar, and restored
+     where it cannot be;
+   - docs and comments that no longer say what the change made the code do,
+     `docs/compliance.md` included, and tests that no longer test it.
+
+   What it finds is made as point 3 makes a finding. Once all of it is made,
+   the audit runs again over what that changed, and only if it changed what the
+   code does: what the build, the tests or CI run, which is the source with its
+   tests, the scripts, `setup.sh` and `ci/`'s among them, each `package.json`,
+   the workflows, the Dockerfiles and the compose files, changed so that any of
+   them does or checks something it did not, or no longer does or checks
+   something it did; a consolidation is such a change, its outcomes the same
+   only once goal 3's bar has proven them so. A round whose findings changed
+   wording alone, in comments, docs, this skill or a commit's message, or the
+   code's form alone, its formatting, a name, a constant given one, with every
+   outcome as it was, is the last, as one that finds nothing is. What such a
+   round changed is still checked once, for accuracy alone: what it says of the
+   code against the code, what it changed in this skill against the skill's
+   purpose, and a change of form against the outcomes it was to leave as they
+   were. That check is not a round of audit and starts none: what it corrects is
+   checked as it is written, and no more. A change made after the audit has
+   ended, such as a fix for a CI failure in step 9, is held to the same rule
+   before it is pushed.
 
 ### 7. Final verification
 
@@ -245,9 +297,11 @@ Commit on the branch, in reviewable commits by area. Then (commands in
 
 - Push the branch and open a pull request against `dev`, naming the base
   (`--base dev`): `main` is the default branch, and `branch-flow` fails a pull
-  request into it. The body is the summary below.
+  request into it once `main` holds the `pull_request_target` copy (until then
+  none runs there: docs/ci.md, "Branches"). The body is the summary below.
 - Watch the run. On a failure, read the failed steps' logs, fix the cause on the
-  branch, rerun the local checks the fix touched, push, and watch again, until
+  branch, rerun the local checks the fix touched, audit the fix as step 6's last
+  point says, push, and watch again, until
   one run is green throughout. Fix what is wrong, the code or the test; never
   skip or weaken a test. A run that never starts means the runner is down: stop
   and say so.

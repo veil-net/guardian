@@ -12,14 +12,16 @@ import type {
   ApiInventoryServiceDetail,
   ApiPlanPair,
   ApiPlanStep,
+  ApiReadinessReport,
   InventoryPolicy,
-  InventoryRisk,
   InventorySource,
   InventoryWindow,
 } from "@/lib/guardian/api-types"
-import { byId, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { WORST } from "@/lib/guardian/exports"
+import { byId, type ById, read, readOnce, retryUnlessAnswered } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { useRefresh } from "@/hooks/use-refresh"
+import { ALL_REALMS } from "@/stores/scope"
 
 /**
  * An overlay realm's PQC inventory: the key exchanges its observing machines
@@ -30,6 +32,8 @@ import { useRefresh } from "@/hooks/use-refresh"
  *     ["realms", realmId, "inventory", "services", serviceId, { window, policy }]   one pair, with its evidence
  *     ["realms", realmId, "inventory", "machines", { window }]                      who observes
  *     ["realms", realmId, "inventory", "plan", { window, source, policy }]          the migration plan
+ *     ["realms", realmId, "inventory", "report", { window, source, policy }]        a readiness report, read once
+ *     ["inventory", "report", { window, source, policy }]                           every realm's, read once
  *
  * A record, not something the console writes: nothing here is a mutation.
  */
@@ -48,6 +52,9 @@ const inventoryKeys = {
   machines: (realmId: string, window: InventoryWindow) => [...inventoryKeys.inventory(realmId), "machines", { window }] as const,
   plan: (realmId: string, { window, source, policy }: InventoryFilters) =>
     [...inventoryKeys.inventory(realmId), "plan", { window, source, policy }] as const,
+  readiness: (realmId: string, { window, source, policy }: InventoryFilters) =>
+    [...inventoryKeys.inventory(realmId), "report", { window, source, policy }] as const,
+  allReadiness: ({ window, source, policy }: InventoryFilters) => ["inventory", "report", { window, source, policy }] as const,
 }
 
 /**
@@ -182,9 +189,6 @@ interface ScopedInventory extends Omit<ApiInventory, "services" | "changes"> {
   services: ScopedService[]
   changes: { becameSafe: ScopedChange[]; regressed: ScopedChange[]; noLongerObserved: ScopedChange[] }
 }
-
-/** The API's order: worst first, what could not be assessed before what is safe, no cryptography last. */
-const WORST: InventoryRisk[] = ["critical", "high", "medium", "unassessed", "safe", "none"]
 
 const SUMMARY: (keyof ApiInventory["summary"])[] = [
   "pairs",
@@ -325,6 +329,8 @@ function mergePlans(realmIds: string[], plans: (ApiInventoryPlan | undefined)[])
       pairs: sum((p) => p.other.pairs),
       groups: all.flatMap((p) => p.other.groups),
     },
+    // The deployment's, the same in every realm.
+    deadlines: all[0].deadlines,
   }
 }
 
@@ -347,6 +353,30 @@ function useScopedPlan(
   const data = React.useMemo(() => mergePlans(ids ? ids.split("\n") : [], reports), [ids, reports])
   const shown = useKept(ids, data)
   return { data: shown, pending: pending && !shown, error }
+}
+
+/**
+ * A readiness report, one realm's or every realm's (`ALL_REALMS`):
+ * `GET /realms/:id/inventory/report` or `GET /inventory/report`. The API
+ * records each read under the id it answers, so it is a read-once document:
+ * never refetched, never retried, and let go with the page (`gcTime: 0`), so
+ * the next visit is a new report under a new id.
+ */
+const readinessQuery = (realm: string, filters: InventoryFilters) =>
+  queryOptions({
+    queryKey: realm === ALL_REALMS ? inventoryKeys.allReadiness(filters) : inventoryKeys.readiness(realm, filters),
+    queryFn: async () =>
+      read<ApiReadinessReport>(
+        await fetch(
+          `${realm === ALL_REALMS ? "/api/guardian/inventory" : inventoryPath(realm)}/report?${search({ window: filters.window, source: filters.source, policy: filters.policy })}`
+        )
+      ),
+    ...readOnce,
+  })
+
+/** The readiness report the document page shows. */
+function useReadinessReport(realm: string, filters: InventoryFilters, { enabled }: { enabled: boolean }) {
+  return useQuery({ ...readinessQuery(realm, filters), enabled })
 }
 
 /** One pair with its evidence, while its sheet is open. */
@@ -411,6 +441,7 @@ export {
   inventoryKeys,
   rankedServices,
   useInventoryService,
+  useReadinessReport,
   useRealmInventories,
   useRealmInventoryMachines,
   useRefreshInventories,

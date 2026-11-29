@@ -1,5 +1,7 @@
 import {
   assess,
+  assessCertificate,
+  assessEndpoint,
   atRisk,
   blockerOf,
   mlkem1024,
@@ -38,7 +40,11 @@ describe('assess', () => {
           handshake({ keyExchange: 'none', protocol: null, group: null }),
           'nist',
         ),
-      ).toEqual({ risk: 'none', reason: 'No cryptographic protocol' });
+      ).toEqual({
+        risk: 'none',
+        code: 'none',
+        reason: 'No cryptographic protocol',
+      });
       // DNS is "none" to anchor too, and ICMP, and plain HTTP.
       for (const protocol of ['dns', 'icmp', 'http']) {
         expect(
@@ -70,15 +76,15 @@ describe('assess', () => {
           }),
           'nist',
         ),
-      ).toEqual({ risk: 'critical', reason });
+      ).toEqual({ risk: 'critical', code: 'legacy-tls', reason });
     });
 
-    it('is TLS 1.2 with RSA key transport, by suite or by anchor’s "rsa" group', () => {
+    it('is TLS 1.2 or DTLS 1.2 with RSA key transport, by its suite', () => {
       expect(assess(tls12('TLS_RSA_WITH_AES_128_GCM_SHA256'), 'nist')).toEqual({
         risk: 'critical',
+        code: 'rsa-key-transport',
         reason: 'RSA key transport, no forward secrecy',
       });
-      expect(assess(tls12('0x009C', 'rsa'), 'nist').reason).toBe(REASONS.rsa);
       expect(
         assess(
           handshake({
@@ -96,31 +102,40 @@ describe('assess', () => {
         'TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256',
         'TLS_DH_RSA_WITH_AES_128_CBC_SHA',
         'TLS_PSK_WITH_AES_128_GCM_SHA256',
+        // GOST's (RFC 9189): the client's ephemeral key against the key in
+        // the server's certificate, which anchor names no family for.
+        'TLS_GOSTR341112_256_WITH_KUZNYECHIK_CTR_OMAC',
+        'TLS_GOSTR341112_256_WITH_MAGMA_CTR_OMAC',
+        'TLS_GOSTR341112_256_WITH_28147_CNT_IMIT',
       ]) {
         expect(assess(tls12(suite, null), 'nist')).toEqual({
           risk: 'critical',
+          code: 'no-forward-secrecy',
           reason: 'No forward secrecy',
         });
       }
     });
 
-    // What anchor really sends for a suite Go does not implement: its number.
+    // anchor names every suite IANA assigns, and sends the key exchange's
+    // family as the group wherever no curve was read.
     it.each([
-      ['0x003D', 'RSA key transport, no forward secrecy'], // TLS_RSA_WITH_AES_256_CBC_SHA256
-      ['0xC005', 'No forward secrecy'], // TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA
-      ['0x00A8', 'No forward secrecy'], // TLS_PSK_WITH_AES_128_GCM_SHA256
-      ['0x0031', 'No forward secrecy'], // TLS_DH_RSA_WITH_AES_128_CBC_SHA
-      ['0x0034', 'Unauthenticated key exchange'], // TLS_DH_anon_WITH_AES_128_CBC_SHA
-      ['0xc006', 'NULL cipher suite: traffic not encrypted'], // TLS_ECDHE_ECDSA_WITH_NULL_SHA, any case
-    ])(
-      'is TLS 1.2 with a suite anchor names by number: %s',
-      (suite, reason) => {
-        expect(assess(tls12(suite, null), 'nist')).toEqual({
-          risk: 'critical',
-          reason,
-        });
-      },
-    );
+      ['TLS_RSA_WITH_AES_256_CBC_SHA256', 'rsa', 'rsa-key-transport'],
+      ['TLS_RSA_PSK_WITH_AES_128_GCM_SHA256', 'rsa_psk', 'no-forward-secrecy'],
+      ['TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA', 'ecdh', 'no-forward-secrecy'],
+      ['TLS_PSK_WITH_AES_128_GCM_SHA256', 'psk', 'no-forward-secrecy'],
+      ['TLS_KRB5_WITH_3DES_EDE_CBC_SHA', 'krb5', 'no-forward-secrecy'],
+      ['TLS_DH_RSA_WITH_AES_128_CBC_SHA', 'dh', 'no-forward-secrecy'],
+      ['TLS_DH_anon_WITH_AES_128_CBC_SHA', 'dh_anon', 'anonymous'],
+      ['TLS_ECDH_anon_WITH_AES_128_CBC_SHA', 'x25519', 'anonymous'],
+      ['TLS_ECDHE_ECDSA_WITH_NULL_SHA', 'x25519', 'null-cipher'],
+      ['TLS_NULL_WITH_NULL_NULL', 'null', 'null-cipher'],
+    ] as const)('is TLS 1.2 with %s, group %s', (suite, group, code) => {
+      expect(assess(tls12(suite, group), 'nist')).toEqual({
+        risk: 'critical',
+        code,
+        reason: REASONS[code],
+      });
+    });
 
     it('is TLS 1.2 with a suite named as NULL encryption or anonymous', () => {
       expect(
@@ -149,7 +164,11 @@ describe('assess', () => {
           }),
           'nist',
         ),
-      ).toEqual({ risk: 'critical', reason: 'SHA-1 SSH key exchange' });
+      ).toEqual({
+        risk: 'critical',
+        code: 'ssh-sha1',
+        reason: 'SHA-1 SSH key exchange',
+      });
     });
   });
 
@@ -161,12 +180,21 @@ describe('assess', () => {
         tls12('TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256', 'x25519'),
       ],
       ['TLS 1.2 with DHE', tls12('TLS_DHE_RSA_WITH_AES_128_GCM_SHA256', null)],
-      // Known only by number, and ephemeral: TLS_DHE_RSA_WITH_AES_128_GCM_SHA256.
-      ['TLS 1.2 with a DHE suite known by number', tls12('0x009E', null)],
+      [
+        'TLS 1.2 with a DHE PSK suite',
+        tls12('TLS_DHE_PSK_WITH_AES_128_GCM_SHA256', 'dhe_psk'),
+      ],
+      // Password-authenticated, and ephemeral: SRP and ECCPWD.
+      [
+        'TLS 1.2 with SRP',
+        tls12('TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA', 'srp'),
+      ],
+      [
+        'TLS 1.2 with ECCPWD',
+        tls12('TLS_ECCPWD_WITH_AES_128_GCM_SHA256', 'eccpwd'),
+      ],
       // A number IANA has not assigned settles nothing either.
       ['TLS 1.2 with a suite nobody has named', tls12('0xFAFA', null)],
-      // anchor's group for TLS 1.2 where no curve was read.
-      ['TLS 1.2 with "ecdhe"', tls12('0xC02B', 'ecdhe')],
       [
         'SSH with curve25519',
         handshake({
@@ -201,6 +229,7 @@ describe('assess', () => {
     ])('is %s', (_, h) => {
       expect(assess(h, 'nist')).toEqual({
         risk: 'high',
+        code: 'classical',
         reason: 'Classical key exchange: harvest now, decrypt later',
       });
     });
@@ -233,6 +262,7 @@ describe('assess', () => {
           ),
         ).toEqual({
           risk: 'medium',
+          code: 'not-nist',
           reason: 'Post-quantum, not NIST-standard',
         });
       }
@@ -256,6 +286,7 @@ describe('assess', () => {
         const h = handshake({ keyExchange: 'hybrid', group, standing: 'nist' });
         expect(assess(h, 'cnsa')).toEqual({
           risk: 'medium',
+          code: 'below-cnsa',
           reason: 'Post-quantum, below CNSA 2.0',
         });
         expect(assess(h, 'nist').risk).toBe('safe');
@@ -283,7 +314,7 @@ describe('assess', () => {
           handshake({ keyExchange, group, standing: 'nist', lagging: null }),
           policy,
         ),
-      ).toEqual({ risk: 'safe', reason });
+      ).toEqual({ risk: 'safe', code: keyExchange, reason });
     });
   });
 
@@ -293,17 +324,83 @@ describe('assess', () => {
         assess(handshake({ keyExchange: 'resumed', group: null }), 'nist'),
       ).toEqual({
         risk: 'unassessed',
+        code: 'resumed',
         reason: 'Resumed session: no key exchange observed',
       });
       expect(
         assess(handshake({ keyExchange: 'unknown', group: null }), 'nist'),
-      ).toEqual({ risk: 'unassessed', reason: 'Key exchange not observed' });
+      ).toEqual({
+        risk: 'unassessed',
+        code: 'not-observed',
+        reason: 'Key exchange not observed',
+      });
     });
 
     it('is a verdict it does not know, never safe', () => {
       expect(assess(handshake({ keyExchange: 'quantum' }), 'nist').risk).toBe(
         'unassessed',
       );
+    });
+  });
+
+  it('codes every verdict apart, though the words repeat: an old version is its own label', () => {
+    const verdicts = [
+      assess(handshake({ tlsVersion: 'TLS 1.0' }), 'nist'),
+      assess(handshake({ tlsVersion: 'SSLv3' }), 'nist'),
+    ];
+    expect(verdicts.map((v) => v.code)).toEqual(['legacy-tls', 'legacy-tls']);
+    expect(verdicts.map((v) => v.reason)).toEqual(['TLS 1.0', 'SSLv3']);
+  });
+});
+
+describe('assessEndpoint', () => {
+  it('is high for a classical key exchange, whatever signs it: the one that fails a probe', () => {
+    for (const signatureClass of ['classical', 'pqc', null]) {
+      expect(
+        assessEndpoint({ groupClass: 'classical', signatureClass }),
+      ).toEqual({
+        risk: 'high',
+        code: 'endpoint-classical',
+        reason: 'Classical key exchange: harvest now, decrypt later',
+      });
+    }
+  });
+
+  it('is medium for one that holds under a classical signature: the signatures phase', () => {
+    for (const groupClass of ['hybrid', 'pqc']) {
+      expect(
+        assessEndpoint({ groupClass, signatureClass: 'classical' }),
+      ).toEqual({
+        risk: 'medium',
+        code: 'classical-signature',
+        reason: 'Classical signature',
+      });
+    }
+  });
+
+  it('is safe for a post-quantum key exchange signed post-quantum, or by what it did not say', () => {
+    expect(
+      assessEndpoint({ groupClass: 'hybrid', signatureClass: 'pqc' }),
+    ).toEqual({
+      risk: 'safe',
+      code: 'hybrid',
+      reason: 'Hybrid key exchange with ML-KEM',
+    });
+    expect(assessEndpoint({ groupClass: 'pqc' }).code).toBe('pqc');
+  });
+});
+
+describe('assessCertificate', () => {
+  it('is medium on a classical key, safe on an ML-DSA one', () => {
+    expect(assessCertificate('classical')).toEqual({
+      risk: 'medium',
+      code: 'classical-signature',
+      reason: 'Classical signature',
+    });
+    expect(assessCertificate('pqc')).toEqual({
+      risk: 'safe',
+      code: 'pqc-signature',
+      reason: 'Post-quantum signature with ML-DSA',
     });
   });
 });

@@ -36,6 +36,7 @@ import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
 import { FactList, Note, Segmented, StatusDot } from "@/components/console/primitives"
+import { saveFile } from "@/components/console/save-file"
 import { ShownOnce } from "@/components/console/shown-once"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import {
@@ -528,12 +529,7 @@ function Issued({ issued, title }: { issued: ApiIssued; title: string }) {
 
   function saveKey() {
     const bytes = Uint8Array.from(atob(issued.pkcs12!), (ch) => ch.charCodeAt(0))
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/x-pkcs12" }))
-    const a = document.createElement("a")
-    a.href = url
-    a.download = `${base}.p12`
-    a.click()
-    URL.revokeObjectURL(url)
+    saveFile(`${base}.p12`, new Blob([bytes], { type: "application/x-pkcs12" }))
     setSaved(true)
   }
 

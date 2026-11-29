@@ -10,12 +10,8 @@ import {
 import { Roles } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
-import { toRange, type Page } from '../common/paging';
-import {
-  RenewalHistoryQueryDto,
-  type RealmRenewalSummary,
-  type RealmRenewalView,
-} from './conflux-node.dto';
+import { NodeRangeQueryDto, toRange, type Page } from '../common/paging';
+import type { RealmRenewalSummary, RealmRenewalView } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
@@ -55,7 +51,7 @@ export class ConfluxNodeRenewalsController {
   @Roles(GuardianRole.Auditor)
   history(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: RenewalHistoryQueryDto,
+    @Query() query: NodeRangeQueryDto,
   ): Promise<Page<RealmRenewalView>> {
     return this.nodes.realmRenewalHistory(realmId, toRange(query), query.node);
   }
@@ -65,7 +61,7 @@ export class ConfluxNodeRenewalsController {
   @Roles(GuardianRole.Auditor)
   async historyCsv(
     @Param('realmId', uuid) realmId: string,
-    @Query() query: RenewalHistoryQueryDto,
+    @Query() query: NodeRangeQueryDto,
   ): Promise<StreamableFile> {
     const range = toRange(query);
     const { realmName, stream } = await this.nodes.realmRenewalsCsv(

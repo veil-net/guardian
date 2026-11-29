@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { commissionToReview, dialog, expect, guardianAs, test } from "./fixtures"
+import { commissionToReview, dialog, expect, guardianAs, isMobile, test } from "./fixtures"
 
 /**
  * How this guardian's own delegation stands with Traveller, as `GET /guardian`
@@ -22,12 +22,85 @@ test("offline: a credential with no renewal pair is a fact, not an alarm", async
   await page.goto("/protect")
   const card = credentialCard(page)
   await expect(card).toContainText("Offline · the credential has no renewal endpoint")
-  await expect(card).toContainText("None · replaced manually with a new credential")
+  await expect(card).toContainText("Re-issued credential")
   await expect(destructive(page)).toHaveCount(0)
 
   await page.goto("/protect/realms")
   await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
   await expect(destructive(page)).toHaveCount(0)
+})
+
+test("offline: what renews the realm credential is a re-issued credential, never Traveller", async ({ page }) => {
+  // In its last fortnight, so the Overview asks for it too.
+  await guardianAs(page, { renewal: "offline", notAfter: "2026-10-01T00:00:00Z", lastRenewalAt: null, lastRenewalError: null })
+  for (const [path, said] of [
+    ["/overview", "Renews with a re-issued credential, put in place on the host."],
+    ["/protect", "Re-issued credential"],
+    ["/protect/realms", "The guardian realm renews with a re-issued credential;"],
+    ["/protect/realms/g", "Renews with a re-issued credential"],
+  ]) {
+    await page.goto(path)
+    await expect(page.getByRole("main"), path).toContainText(said)
+    await expect(page.getByRole("main"), path).not.toContainText("Traveller")
+  }
+  // Settings says how a credential is put in place online too; its rows say it as Protect does.
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Renews with/ })).toContainText("Re-issued credential")
+  await expect(page.getByRole("row", { name: /^Last renewal/ })).toContainText("Offline · the credential has no renewal endpoint")
+})
+
+test("the windows are the API's: a node credential's, a sub-realm delegation's and the renewal lead", async ({ page }) => {
+  await guardianAs(page, { nodeCredentialDays: 30, delegationDays: 170, renewalLeadDays: 7, lastRenewalAt: null })
+  await page.goto("/protect")
+  await expect(credentialCard(page)).toContainText("Not yet due · renews in its last 7 days")
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Last renewal/ })).toContainText("Not yet due · renews in its last 7 days")
+
+  // office has 85 days left: half of a 170-day delegation, on the table a wide screen shows.
+  await page.goto("/protect/realms")
+  if (!isMobile(page))
+    await expect(page.getByRole("progressbar", { name: "office delegation remaining" })).toHaveAttribute("aria-valuenow", "50")
+
+  await page.goto("/settings?section=credentials")
+  await expect(page.getByRole("row", { name: /^Credential lifetime/ })).toContainText("30 days")
+})
+
+test("a mounted credential the API refused is said, with why: on Settings, and in place of the fleet while none is adopted", async ({ page }) => {
+  const message = "The mounted credential is for realm realmother, but this guardian runs realm realmheld."
+  const refused = { message, at: "2026-09-23T05:40:00Z" }
+  // Another realm's, over the one adopted: the realm held runs on.
+  await guardianAs(page, { credentialRefused: refused })
+  await page.goto("/settings")
+  const row = page.getByRole("row", { name: /^Mounted credential/ })
+  await expect(row).toContainText("Refused")
+  await expect(row).toContainText(message)
+
+  // None adopted: the first-run page says why first.
+  await page.unrouteAll()
+  await guardianAs(page, { adopted: false, credentialRefused: refused })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { level: 1, name: "Realm credential required" })).toBeVisible()
+  const alert = page.getByRole("alert").filter({ hasText: "The mounted realm credential was refused." })
+  await expect(alert).toContainText(message)
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Status/ })).toContainText("Not adopted")
+  await expect(page.getByRole("row", { name: /^Mounted credential/ })).toContainText(message)
+})
+
+test("a mounted credential the signer has not answered for is said as being checked, never as missing", async ({ page }) => {
+  const unchecked = { message: "The anchor is not reachable", at: "2026-09-23T05:40:00Z" }
+  await guardianAs(page, { adopted: false, credentialUnchecked: unchecked })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { level: 1, name: "Checking the realm credential" })).toBeVisible()
+  await expect(page.getByRole("status").filter({ hasText: "The signer has not answered yet." })).toContainText(unchecked.message)
+  await expect(page.getByText("Realm credential required")).toHaveCount(0)
+  await expect(page.getByText("Copy the realm credential to the host")).toHaveCount(0)
+
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Status/ })).toContainText("Not adopted")
+  const row = page.getByRole("row", { name: /^Mounted credential/ })
+  await expect(row).toContainText("Not checked")
+  await expect(row).toContainText(unchecked.message)
 })
 
 test("failing: said where the tree is shown, and commissioning goes on", async ({ page }) => {
@@ -44,6 +117,12 @@ test("failing: said where the tree is shown, and commissioning goes on", async (
     await expect(alert, path).toContainText("dial tcp: i/o timeout")
     await expect(alert.getByRole("link", { name: "View realm credential" }), path).toHaveAttribute("href", "/settings")
   }
+  await page.goto("/protect")
+  await expect(credentialCard(page)).toContainText("Failing · last succeeded 12 Sep 23:10")
+  await page.goto("/settings")
+  await expect(page.getByRole("row", { name: /^Last renewal/ })).toContainText(
+    "Failing · last succeeded 12 Sep 23:10 · renewal with Traveller failed: dial tcp: i/o timeout"
+  )
 
   await page.goto("/protect/nodes")
   await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible()

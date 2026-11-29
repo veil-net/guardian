@@ -61,7 +61,7 @@ describe('loadGuardianConfig', () => {
     ).toBeNull();
   });
 
-  it('refuses a credential path it cannot read', () => {
+  it('refuses a credential path it cannot read, naming the setting and the path', () => {
     // A mount that did not happen. Treating it as absent would start a
     // deployment that silently cannot do the thing it was configured for.
     expect(() =>
@@ -69,7 +69,9 @@ describe('loadGuardianConfig', () => {
         ...base(),
         GUARDIAN_CREDENTIAL_FILE: '/nonexistent/credential',
       }),
-    ).toThrow(/unreadable/);
+    ).toThrow(
+      'GUARDIAN_CREDENTIAL_FILE points at /nonexistent/credential, which is unreadable',
+    );
   });
 
   it('requires a public URL, because every manifest carries it', () => {
@@ -129,7 +131,9 @@ describe('loadGuardianConfig', () => {
         ...base(),
         GUARDIAN_OTLP_CA_FILE: '/nonexistent/ca.crt',
       }),
-    ).toThrow(/unreadable/);
+    ).toThrow(
+      'GUARDIAN_OTLP_CA_FILE points at /nonexistent/ca.crt, which is unreadable',
+    );
   });
 
   it('signs node credentials for ninety days and sub-realms for longer, by default', () => {
@@ -247,7 +251,70 @@ describe('loadGuardianConfig', () => {
       loadGuardianConfig({ ...base(), SEAL_KEY_FILE: undefined }),
     ).toThrow(/SEAL_KEY_FILE/);
     expect(() =>
+      loadGuardianConfig({
+        ...base(),
+        SEAL_KEY_FILE: '/nonexistent/seal.key',
+      }),
+    ).toThrow(
+      'SEAL_KEY_FILE points at /nonexistent/seal.key, which is unreadable',
+    );
+    expect(() =>
       loadGuardianConfig({ ...base(), SEAL_KEY_VERSION: 'x' }),
     ).toThrow(/SEAL_KEY_VERSION/);
+  });
+
+  it("marks a report with the profile's own marking, us-dod's unless one is set", () => {
+    const marking = (env: NodeJS.ProcessEnv) => {
+      const c = loadGuardianConfig({ ...base(), ...env });
+      return [c.profile, c.reportMarking];
+    };
+    expect(marking({})).toEqual(['us-dod', 'CUI']);
+    expect(marking({ GUARDIAN_PROFILE: 'us-dod' })).toEqual(['us-dod', 'CUI']);
+    expect(marking({ GUARDIAN_PROFILE: 'au-ism' })).toEqual([
+      'au-ism',
+      'OFFICIAL: Sensitive',
+    ]);
+    expect(marking({ GUARDIAN_PROFILE: 'uk-mod' })).toEqual([
+      'uk-mod',
+      'OFFICIAL-SENSITIVE',
+    ]);
+  });
+
+  it('refuses a profile that is none of the three', () => {
+    expect(() =>
+      loadGuardianConfig({ ...base(), GUARDIAN_PROFILE: 'nz-gcsb' }),
+    ).toThrow(/GUARDIAN_PROFILE is nz-gcsb, and wants one of us-dod/);
+  });
+
+  it('takes GUARDIAN_REPORT_MARKING over the profile, trimmed, empty as unset', () => {
+    const marking = (value: string) =>
+      loadGuardianConfig({
+        ...base(),
+        GUARDIAN_PROFILE: 'au-ism',
+        GUARDIAN_REPORT_MARKING: value,
+      }).reportMarking;
+    expect(marking('  PROTECTED//REL AUS, NZL  ')).toBe(
+      'PROTECTED//REL AUS, NZL',
+    );
+    expect(marking('OFFICIAL: Sensitive — Legal privilege')).toBe(
+      'OFFICIAL: Sensitive — Legal privilege',
+    );
+    expect(marking('   ')).toBe('OFFICIAL: Sensitive');
+    expect(marking('x'.repeat(64))).toHaveLength(64);
+  });
+
+  it('refuses a marking that is no one line of a page: too long, a quote, a backslash, a tag, a control character', () => {
+    for (const value of [
+      'x'.repeat(65),
+      'CUI" } body { display: none',
+      'CUI \\A',
+      'CUI</style>',
+      'CUI\u0000',
+      'CUI\nSECRET',
+    ]) {
+      expect(() =>
+        loadGuardianConfig({ ...base(), GUARDIAN_REPORT_MARKING: value }),
+      ).toThrow(/GUARDIAN_REPORT_MARKING .* at most 64 printable characters/);
+    }
   });
 });

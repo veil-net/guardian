@@ -10,7 +10,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { dataPanel, dataPanelBody, Loading, PanelHeader, StatusDot, tableCell, tableHead, tableHeadRow, TableRows } from "@/components/console/primitives"
+import { dataPanel, dataPanelBody, Loading, LoadOlder, PanelHeader, StatusDot, tableCell, tableHead, tableHeadRow, TableRows } from "@/components/console/primitives"
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
@@ -252,6 +252,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
           <DataPager pager={pager} />
         </>
       )}
+      {events.hasNextPage && <LoadOlder framed reading={events.isFetchingNextPage} onLoad={() => void events.fetchNextPage()} />}
     </Card>
   )
 }

@@ -45,22 +45,52 @@ into its `main`), then guardian.
 
 **[`branch-flow.yml`](../.github/workflows/branch-flow.yml) holds the branches to that**
 (`.github/scripts/branch-flow.sh`), on every pull request:
+- one from a fork fails, whatever its base: `ci.yml` runs nothing for a fork's, and a skipped
+  required check counts as passing;
 - one into `main` whose head is not this repository's `dev` fails;
 - one into `main` locked to an anchor commit anchor's `main` does not hold fails. It asks
   GitHub with the organisation's anchor read App, as `ci.yml`'s `anchor` job does;
 - one into `dev` whose merge does not hold `main`'s tip fails: a back-merge did not land;
-- one into any other base fails.
+- one into any other base fails;
+- one whose base was just moved fails until it is pushed again, or closed and reopened: `ci.yml`
+  does not run on an edit, so its checks are still those of a run against the old base's conflux
+  channel. A later edit that runs `branch-flow` again (a title, say) lifts that, so push first.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
-request's base fires, and an edit should cost a checkout rather than the suite. `main` is still
-the default branch, so a pull request opened from the web lands against `main` and is failed
-there until it is retargeted.
+request's base fires, and an edit should cost a checkout rather than the suite. It runs on
+`pull_request_target`, so the workflow and the script that judge a pull request are its base
+branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
+pull request is checked out or run, and its head is read as data, its commit for git to compare
+and the anchor lock in it. `main` is still the default branch, so a pull request opened from the
+web lands against `main` and is failed there until it is retargeted, and then until it is pushed
+again.
+
+**A change to `branch-flow` judges nothing until its base holds it.** `pull_request` reads the
+workflow from the pull request's own copy and `pull_request_target` from its base's, so a base
+whose copy still answers `pull_request` runs `branch-flow` on neither. That is where the move to
+`pull_request_target` (the maintenance pull request of 2026-11-26) leaves the branches:
+
+- that pull request, into `dev`, ran no `branch-flow`: its own copy no longer answers
+  `pull_request`, and `dev`'s did not yet answer `pull_request_target`;
+- once it is merged, every pull request into `dev` runs `dev`'s copy;
+- the next pull request from `dev` into `main` runs none either, `main`'s copy being the old one,
+  and until it is merged nor does any other into `main` from a branch that carries the new copy;
+- once that is merged, every pull request into either branch runs its base's copy.
+
+Where none ran, `.github/scripts/branch-flow.sh` gives the verdict by hand, from a checkout of the
+base with `origin/main` and the pull request's head commit fetched (the script reads the head from
+the checkout and fetches nothing), with the pull request's values as its header shows, and for a
+pull request into `main`, `ANCHOR_TOKEN`, a token that can read anchor; it goes in the pull
+request.
 
 **Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
 checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,
 let GitHub Actions push, for the back-merge: GitHub Actions on a ruleset's bypass list. Without
 that the push is refused, and `back-merge` fails saying what to do: merge `main` into `dev` by
-pull request.
+pull request. **Neither branch has any yet:** `dev` and `main` have no branch protection and no
+ruleset (GitHub's API answers `protected: false` for both and lists no ruleset, 2026-11-26), so no
+check is required, a merge can ignore a red one, and nothing keeps a push off `main`. This
+section assumes them; setting them is the owner's.
 
 Dependencies move by the same road: the maintenance pass
 (`.claude/skills/guardian-maintenance`) is a branch from `dev`.
@@ -75,8 +105,8 @@ channel: conflux `latest` into `main`, `dev-latest` into `dev`.
 |---|---|
 | `anchor` | anchor's linux pair, built from its source at the lock's commit and pinned to the CI tree (`ci/anchor-pair.sh`) |
 | `conflux` | conflux, built from the commit the channel's release was built from, around that pair (`ci/conflux-build.sh`) |
-| `api` | the API's unit suite, on that pair, signing beneath the CI tree's credential |
-| `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots) |
+| `api` | the API's typecheck, its specs and e2e suite included (the build's tsconfig leaves both out, and ts-jest only transpiles), and its unit suite, on that pair, signing beneath the CI tree's credential |
+| `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots), where a test that passes only on a retry fails the run |
 | `deploy` | `setup.sh` parses, the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
 | `images` | every other image builds |
@@ -84,7 +114,8 @@ channel: conflux `latest` into `main`, `dev-latest` into `dev`.
 
 Lint, format, ShellCheck, actionlint, dependency and licence scans and the proto check run
 locally, in the maintenance pass, not here. The API's e2e suite and the app's live suite stay
-manual: one writes the stack's named volumes, the other needs a deployed stack.
+manual: one needs `setup.sh`'s secrets and the stack's TLS volumes, which it reads and never
+writes (on a shared runner, a deployment's own), the other needs a deployed stack.
 
 ## The CI tree
 
@@ -109,7 +140,9 @@ What runs under it is built here:
 Both build in Go's image at the version the source's `go.mod` names (the pair in one with
 `patch` added, `guardian-ci/golang:<version>`, which anchor's Makefile needs to build garble), so
 the runner needs Docker and nothing else, and both are kept under `GUARDIAN_CI_CACHE` by commit
-and pin: a pull request that moves neither anchor's lock nor the channel builds nothing.
+and pin: a pull request that moves neither anchor's lock nor the channel builds nothing. The
+`anchor` job asks for the kept pair first (`ci/anchor-pair.sh --kept bin`, keyed by the lock's
+commit and the pin alone), and only when none is kept mints the App token and checks anchor out.
 `GUARDIAN_CI_DOCKER_ARGS` adds to the builds' `docker run`, and `GUARDIAN_CI_DOCKER_BUILD_ARGS`
 to that image's `docker build`, for a host that reaches the network through a proxy.
 
@@ -117,6 +150,7 @@ The same scripts run locally:
 
 ```console
 $ ci/anchor-pair.sh ../anchor bin                     # anchor checked out at the lock's commit
+$ ci/anchor-pair.sh --kept bin                        # the pair kept for the lock and the pin, or exit 3
 $ ci/conflux-build.sh ../conflux bin /tmp/conflux     # conflux at its release's commit
 $ ci/run.sh node:26-trixie-slim api pnpm test         # the unit suite, on bin/ and ci/tree/
 $ ci/system/run.sh --conflux /tmp/conflux             # the system suite, on that conflux and ci/tree/

@@ -23,6 +23,13 @@ Everything jurisdiction-specific lives in `profiles/*.env`:
 | Lockout threshold | 3 | 5 | 5 | AC-7 |
 | Audit retention (hot) | 90d | 90d | 90d | AU-11 |
 | Login banner | USG consent to monitoring | authorised use, consent to monitoring | authorised use, Computer Misuse Act | AC-8 |
+| Readiness report marking | CUI | OFFICIAL: Sensitive | OFFICIAL-SENSITIVE | MP-3 |
+| Post-quantum deadlines | OMB M-26-15, EO 14412 (CNSA 2.0 under that policy) | ASD ISM: end of 2030 | NCSC: 2028, 2031, 2035 | SC-13 |
+
+The last two are the API's, not `profiles/*.env`: nothing outside it reads them
+(`api/src/config/profiles.ts`, `deadlines.ts`). `GUARDIAN_REPORT_MARKING` in
+`secrets/.env` overrides the marking, for a deployment whose own handling
+instructions differ.
 
 Two of those are worth explaining rather than just tabulating:
 
@@ -54,7 +61,7 @@ its new value, and a Keycloak administrator sets it in both realms
 | Control | Implementation | Where |
 |---|---|---|
 | IA-2 | Keycloak as OIDC issuer; brokered to agency IdP where one exists | `keycloak/realms/*.json` |
-| IA-2(1)(2) | MFA — TOTP-SHA256, required of every local account at its first sign-in (`CONFIGURE_TOTP`); x509 smartcard (CAC/PIV/MOD) is gap 14. The realm carries a WebAuthn policy, but no flow or required action offers it | `configure-x509.sh`, realm `otpPolicy` |
+| IA-2(1)(2) | MFA — TOTP-SHA256, set up at the first sign-in (`CONFIGURE_TOTP`): a default required action in a standalone guardian realm and, from `setup.sh`, in master, so every account made there after setup first ran has one; in brokered mode the agency IdP's, with the one local account, break-glass, created with `CONFIGURE_TOTP` required. `bootstrap-admin`, made before setup ran, has no second factor and is disabled once a break-glass administrator exists, and `--seed-test-users` accounts skip it (never for an accredited deployment); x509 smartcard (CAC/PIV/MOD) is gap 14. The realm carries a WebAuthn policy, but no flow or required action offers it | `configure-x509.sh`, realm `otpPolicy` and `requiredActions`, `setup.sh` (master), [identity](identity.md#break-glass) |
 | IA-5 | PBKDF2-HMAC-SHA512 @ 210k iterations; policy from profile | realm `passwordPolicy` |
 | IA-5(1) | Complexity, history, expiry per profile; a zero max age drops the expiry term rather than setting it to zero. The master realm takes the same rules less the expiry, since setup signs in there itself with no one to choose a new password. A password set by an admin is temporary, generated to the policy, shown once, never stored or logged, and must be changed at the next sign-in | `profiles/*.env`, `setup.sh`, `api/src/accounts/temporary-password.ts` |
 
@@ -81,7 +88,7 @@ its new value, and a Keycloak administrator sets it in both realms
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, every control credential issued for the CLI, and every change of a node's owner, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, every control credential issued for the CLI, and every change of a node's owner, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`; every evidence item downloaded and every readiness report read, by person, period and realm, in `evidence_downloads`, a report under the ID it carries. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/`, `api/src/audit/evidence/download.ts` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-7 | Every record guardian keeps -- account, control and certificate events, every renewal attempt, and Keycloak's sign-ins and admin changes as `keycloak_events` holds them -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
@@ -104,6 +111,12 @@ events say who changed what. The API's statements are audited with their values,
 since what it binds that is secret is sealed first. No statement's values reach the
 server log either (`log_parameter_max_length = 0`).
 
+### Media protection
+
+| Control | Implementation | Where |
+|---|---|---|
+| MP-3 | The readiness report carries its handling marking on every printed page and in its cover's designation block, with who controls it, its point of contact, its date and its ID: the profile's own (CUI under 32 CFR 2002 for US DoD; OFFICIAL: Sensitive, as the PSPF and the ISM mark it, for Australia; OFFICIAL-SENSITIVE under the UK's Government Security Classifications), or `GUARDIAN_REPORT_MARKING` where a deployment's handling instructions differ. Checked at boot. The files guardian hands out otherwise (CBOM, CSV, evidence) carry none | `api/src/config/profiles.ts`, `api/src/inventory/report.ts`, `app/components/console/discover/report/` (`PrintFrame`) |
+
 ### System and communications protection
 
 | Control | Implementation | Where |
@@ -114,7 +127,7 @@ server log either (`log_parameter_max_length = 0`).
 | SC-13 | Keycloak: BC-FIPS in strict mode. Node (the API and the console): the OpenSSL FIPS Provider 3.1.2 (cert #4985) when the deployment opts into the FIPS base. PBKDF2 for credentials. Edge and database TLS run outside a validated module — gap 15 | [fips.md](fips.md) |
 | SC-12 / SC-17 | Certificate authorities kept by guardian: every key, certificate, list and check made by `conflux cert` in FIPS 140-3 mode (the Go Cryptographic Module), ML-DSA from the root to the leaf by default; CA keys PBES2-encrypted under a sealed passphrase and laid out only on the API's tmpfs for one command; a key made for an operator handed over once in an approved-profile PKCS#12 and kept nowhere; revocation final, lists published again daily and on every revocation, at a distribution point caddy serves without a session. No OCSP, and ML-DSA outside the validated module's approved services — gap 18 | [certificates.md](certificates.md), `api/src/pki/` |
 | SC-23 | httpOnly cookies, PKCE S256, `revokeRefreshToken` with `refreshTokenMaxReuse: 0`; the console is never framed (`X-Frame-Options: DENY`, `frame-ancestors 'none'`), and its sign-in page says only its own sentences, never text from a link | realm, BFF, `app/next.config.ts` |
-| SC-28 | **Host-provided** volume encryption; column-level sealing by the API — AES-256-GCM through Node's crypto, with a key Postgres never holds — for the realm root, every renewal and collector secret, the telemetry secret, node compartments and each certificate authority's key passphrase (its keys are PBES2-encrypted under it besides). Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a node's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/crypto/seal.ts`, `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
+| SC-28 | **Host-provided** volume encryption; column-level sealing by the API — AES-256-GCM through Node's crypto, with a key Postgres never holds — for each realm's root seed, each admin node's and each node's identity seed, each node's renewal secret, collector secret, compartments and the move it holds, the telemetry secret and this guardian's renewal token, each certificate authority's key passphrase, and the evidence signing keys (each authority's keys are PBES2-encrypted under its passphrase besides). Each value is sealed for its place, its table, column and row as GCM's associated data, so one moved to another row or column does not open. Nothing at rest outside the stack either: every API and BFF answer is `Cache-Control: no-store`, so a manifest — a node's identity seed, or an operator's control credential — is never kept by a browser or a cache between | [deployment.md](deployment.md), `api/src/crypto/seal.ts`, `api/src/main.ts`, `app/app/api/guardian/[...path]/route.ts` |
 
 ### Configuration management and integrity
 
@@ -421,7 +434,9 @@ kept as the fallback in any case.
 agency's smartcard CA, `header_up` of the certificate to Keycloak only, and
 `--spi-x509cert-lookup-provider` in `kc.sh build` — tested with a real card.
 `configure-x509.sh` needs the same: it adds the x509 step disabled and last in
-the flow, where it never runs, and turns its confirmation page off. A card
+the flow, where it never runs, and turns its confirmation page off. Its
+certificate-to-user mapping (`--identity-source`, set by the names Keycloak
+26.8.2 gives each source) has never met a card either. A card
 holder would then sign in without meeting a page, and so without the AC-8
 notice; the confirmation page, `login-x509-info.ftl`, wants the guardian
 theme's notice as `login.ftl` has it.
@@ -512,8 +527,8 @@ shown a year of them where Keycloak keeps 90 days.
   guardian's.
 - **A record Keycloak expires before guardian reads it is lost.** That takes a
   guardian down for longer than Keycloak's expiry, or a reset after it: the read
-  carries on from the newest record held, and an empty table takes whatever
-  Keycloak still has.
+  carries on from five minutes before the newest record held, and an empty table
+  takes whatever Keycloak still has.
 
 **Contained by:** auditor-only reading; the read-only client; the reset's
 pre-reset export ([deployment](deployment.md#upgrades)).
@@ -546,6 +561,22 @@ fingerprints shown to the auditor's own account rather than taken from the pack.
 must sit in a hardware module or with a separate custodian.
 **To close:** signing through an HSM or a key the deployer holds apart from the
 stack.
+
+### 21. The readiness report is unsigned
+
+Discover's readiness report is a page the browser prints or saves as a PDF. Nothing
+signs it. Its ID names the record of who opened it, when, and over what period and
+realm (`evidence_downloads`), but the record does not keep what it said, and nothing
+in the PDF shows it is guardian's, unaltered. No digest of the API's answer is given
+either: nobody could recompute one from a printed page or a PDF the browser laid out,
+and guardian signs exact bytes only, as a pack's manifest.
+
+**Contained by:** auditor-only reading, every read recorded under the ID the report
+carries, and the same findings' evidence in signed form: the CBOM, the TLS probes and
+the certificate inventory in an evidence pack.
+**Against:** CA-7, whose monitoring results reach those who act on them as a document
+anyone holding it could have changed.
+**To close:** the report's data as an evidence item, signed in a pack beside the CBOM.
 
 ## Evidence to collect
 

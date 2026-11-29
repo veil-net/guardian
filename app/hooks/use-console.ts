@@ -28,17 +28,24 @@ import { useRefresh } from "@/hooks/use-refresh"
 import { useRenewals } from "@/hooks/use-renewals"
 import { telemetryKeys, useRealmTelemetry, type SeriesRange } from "@/hooks/use-telemetry"
 import { FIXTURE_HOURS } from "@/lib/guardian/fixture-hours"
-import { ago, barPct, daysLeft, fdate, short } from "@/lib/guardian/format"
+import { ago, barPct, daysLeft, fdate, ftime, plural, short } from "@/lib/guardian/format"
 import { deploymentFrom, highestRole } from "@/lib/guardian/map"
 import { toneForDays, type Tone } from "@/lib/guardian/tone"
-import type { ApiBlock } from "@/lib/guardian/api-types"
-import { EXTERNAL_AUDITOR, type ConfluxNode, type NodeTelemetry, type OverlayRealm, type Role } from "@/lib/guardian/types"
+import type { ApiBlock, ApiGuardian } from "@/lib/guardian/api-types"
+import {
+  EXTERNAL_AUDITOR,
+  ROLE_LADDER,
+  roleRank,
+  type ConfluxNode,
+  type Deployment,
+  type NodeTelemetry,
+  type OverlayRealm,
+  type Role,
+} from "@/lib/guardian/types"
 import { ApiError } from "@/lib/query"
 import { useScopeStore } from "@/stores/scope"
 import { useSessionStore } from "@/stores/session"
 import { useUiStore } from "@/stores/ui"
-
-const ROLES: Role[] = ["user", "auditor", "manager", "admin"]
 
 export interface NodeView extends ConfluxNode {
   realmName: string
@@ -51,7 +58,6 @@ export interface NodeView extends ConfluxNode {
   /** The block in force on it, if its realm's admin node holds one. */
   block: ApiBlock | null
   days: number
-  dotTone: Tone
   credTone: Tone
   credLabel: string
   /** Credential remaining, as a bar width in percent. */
@@ -71,10 +77,30 @@ export interface RealmView extends OverlayRealm {
   days: number
   notAfterLabel: string
   tone: Tone
-  /** Delegation remaining against a 90-day window, in percent. */
+  /** Delegation remaining against the window a sub-realm is signed for, in percent. */
   pct: number
   /** Other active sub-realms using the same address range. */
   sharesRangeWith: string[]
+}
+
+/**
+ * `GET /guardian` before it has answered, or for an account that may not ask:
+ * nothing adopted, no window known. The console's first read waits for the
+ * answer, so nothing is measured against these.
+ */
+const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, credentialRefused: null, credentialUnchecked: null }
+
+/**
+ * How the guardian realm credential's last renewal stands: its mark, its word,
+ * and what follows the word -- offline, failing (and when it last succeeded),
+ * renewed (when), or not yet due (from when).
+ */
+function lastRenewalOf(d: Deployment): { tone: Tone; word: string; detail: string } {
+  const at = d.lastRenewalAt
+  if (d.upstream === "offline") return { tone: "muted", word: "Offline", detail: "the credential has no renewal endpoint" }
+  if (d.upstream === "failing") return { tone: "bad", word: "Failing", detail: at ? `last succeeded ${ftime(at)}` : "never succeeded" }
+  if (at) return { tone: "ok", word: "OK", detail: ftime(at) }
+  return { tone: "muted", word: "Not yet due", detail: `renews in its last ${plural(d.renewalLeadDays, "day")}` }
 }
 
 /** The overlay realms whose fleet is read: every one not archived. */
@@ -92,14 +118,14 @@ export function useOperator() {
   const live = mode === "live"
   const me = useMe(live, { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
-  const rank = role ? ROLES.indexOf(role) : -1
+  const rank = roleRank(role)
   return {
     live,
     session,
     me,
     role,
     rank,
-    can: { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 },
+    can: { audit: rank >= roleRank("auditor"), commission: rank >= roleRank("manager"), realm: rank >= roleRank("admin") },
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
     flash: (title: string) => toast.add({ title }),
@@ -130,7 +156,7 @@ export function useConsole() {
 
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const { live, session, me, role, rank, externalAuditor } = useOperator()
+  const { live, session, me, role, rank, can, externalAuditor } = useOperator()
   // With no role the API refuses every read of the fleet: none is asked.
   const fleet = role !== null
 
@@ -140,19 +166,22 @@ export function useConsole() {
   const allRealms = Object.values(realmsQ.data ?? {})
   const activeIds = fleet ? activeIdsOf(allRealms) : []
   const nodesQ = useRealmNodes(activeIds)
-  const renewalsQ = useRenewals(activeIds, rank >= 1)
+  const renewalsQ = useRenewals(activeIds, can.audit)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
   const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
 
+  // The readiness probe's last answer, unless it has failed to answer since: an
+  // API out of reach says nothing of its dependencies, the signer among them,
+  // and its last answer is no longer theirs.
+  const ready = health.isError ? null : (health.data ?? null)
   const deployment = deploymentFrom(
-    guardian.data ?? { adopted: false },
-    health.data ?? { status: "unknown", checks: {} },
+    guardian.data ?? UNREAD,
+    ready ?? { status: "unknown", checks: {} },
     settings,
     telemetryQ.store
   )
   const credDays = deployment.nodeCredentialDays
   const pathLen = deployment.pathLen
-  const can = { audit: rank >= 1, commission: rank >= 2, realm: rank >= 3 }
   const allNodes = nodesQ.data
   const renewals = renewalsQ.data
 
@@ -192,7 +221,6 @@ export function useConsole() {
       revoked,
       block,
       days: d,
-      dotTone: block ? "bad" : revoked ? "muted" : d < 0 ? "bad" : d <= 7 ? "warn" : "ok",
       credTone: revoked ? "muted" : toneForDays(d),
       credLabel: revoked ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}` : d < 0 ? `expired ${-d}d ago` : `${d} days`,
       pct: revoked ? 0 : barPct(d, credDays, 2),
@@ -214,7 +242,7 @@ export function useConsole() {
       days: d,
       notAfterLabel: fdate(r.notAfter),
       tone: toneForDays(d),
-      pct: barPct(d, 90),
+      pct: barPct(d, deployment.delegationDays),
       sharesRangeWith: (cidrUse[r.cidr] ?? []).filter((x) => x !== r.name),
     }
   }
@@ -240,7 +268,7 @@ export function useConsole() {
     pathLen,
     rank,
     can,
-    roleId: role ? `guardian-${role}` : "no role",
+    roleId: ROLE_LADDER.find((r) => r.role === role)?.id ?? "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,
     /** Holds guardian-external-auditor: with no role of the ladder, its console is the outside auditor's. */
@@ -252,14 +280,26 @@ export function useConsole() {
     cliControl: deployment.control === "cli",
     upstreamFailing: deployment.upstream === "failing",
     upstreamOffline: deployment.upstream === "offline",
+    /**
+     * What renews the guardian realm's credential, as every page says it:
+     * Traveller online; offline, a re-issued credential put in place on the
+     * host. `with` follows "renews with", `source` stands alone, `said` is the
+     * sentence. `last` is how its last renewal stands (`lastRenewalOf`).
+     */
+    renewal: {
+      ...(deployment.upstream === "offline"
+        ? { with: "a re-issued credential", source: "Re-issued credential", said: "Renews with a re-issued credential, put in place on the host." }
+        : { with: "Traveller", source: "Traveller", said: "Renews automatically with Traveller." }),
+      last: lastRenewalOf(deployment),
+    },
     cut: deployment.cut,
     store: deployment.metricsStore,
     /**
      * `GET /health/ready` as it last answered — each dependency's state and how
      * long it took to answer, and whether that made the API ready — or null
-     * when it has not answered.
+     * when it has not answered, or has stopped answering since: "No response".
      */
-    health: health.data ?? null,
+    health: ready,
     /** The blocks in force in a realm, and why they cannot be read when they cannot. */
     blocksOf: (realmId: string) => ({
       blocks: blocksQ.byRealm[realmId] ?? [],

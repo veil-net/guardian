@@ -159,13 +159,6 @@ export const guardian = pgTable(
      */
     telemetrySecret: jsonb('telemetry_secret').$type<Sealed>().notNull(),
 
-    /**
-     * Where to fetch the binaries this tree runs, and the digests to check them
-     * against. Carried for the operator to read; nothing here acts on it, because
-     * an air-gapped deployment bakes the binaries into the image instead.
-     */
-    release: jsonb('release').$type<unknown>().notNull(),
-
     issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
     ingestedAt: timestamp('ingested_at', { withTimezone: true })
       .notNull()
@@ -277,11 +270,13 @@ export const realms = pgTable(
     /**
      * When this realm's own delegation lapses.
      *
-     * Guardian renews it, on its own schedule, with its own key. Past it the
-     * realm is cut from the one above and keeps running within itself — but
-     * every node credential here is clamped to this date, so in practice nodes
-     * come back for a fresh chain before it arrives and carry the renewed
-     * delegation with them.
+     * A sub-realm's guardian renews on its own schedule, with its own key; the
+     * guardian realm's is the delegation from above, renewed through traveller
+     * or a re-issued credential. Past it the realm is cut from the one above
+     * and keeps running within itself. A sub-realm's node credentials are
+     * clamped to this date while guardian can re-sign it (`credentialWindow`),
+     * so its nodes come back for a fresh chain before it arrives and carry the
+     * renewed delegation with them; the guardian realm's never are.
      */
     notAfter: timestamp('not_after', { withTimezone: true }).notNull(),
 
@@ -294,10 +289,12 @@ export const realms = pgTable(
      * sub-realm at all. Guardian says so before an operator designs a tree it
      * cannot build.
      *
-     * Never narrowed on a renewal. A replacement delegation carrying a smaller
-     * number is refused by any anchor offered it, which then keeps the one it
-     * has until it lapses — a cut subtree with nothing in a log connecting it to
-     * the renewal that caused it.
+     * The guardian realm's is what the delegation from above says, a narrower
+     * one included (logged). A sub-realm's is narrowed on a renewal only when
+     * the delegation above narrowed first (`renewDelegations`): anchor refuses
+     * a renewed link that narrows what the realms beneath it need, and keeps
+     * the one it has until it lapses — a cut subtree with nothing in a log
+     * connecting it to the renewal that caused it.
      */
     pathLen: integer('path_len').notNull(),
 
@@ -893,9 +890,18 @@ export const accountEvents = pgTable(
       sql`${table.action} IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out', 'unlocked')`,
     ),
     // The history, newest first, and the window TokenRevocations reads back at
-    // boot. Nothing asks for one account's alone, so nothing is indexed for it:
-    // an index nothing reads is a cost on every write to an append-only table.
+    // boot.
     index('account_events_at').on(table.at.desc(), table.id.desc()),
+    // What is read by account, newest first: whether an account being handed
+    // a node is being deleted (`holdOwner`, at every commissioning and every
+    // hand-over, so never a scan of a table that only grows), who disabled
+    // each disabled account (`AccountsService.disables`), and each account's
+    // changes over an access review's period (`ReviewsService.start`).
+    index('account_events_target').on(
+      table.targetSubject,
+      table.at.desc(),
+      table.id.desc(),
+    ),
   ],
 );
 
@@ -982,10 +988,16 @@ export const controlEvents = pgTable(
       'control_events_outcome_valid',
       sql`${table.outcome} IN ('done', 'refused', 'failed')`,
     ),
-    // A realm's history, newest first. Nothing asks for one node's alone, so
-    // nothing is indexed for it (see account_events_at).
+    // A realm's history, newest first.
     index('control_events_realm_at').on(
       table.realmId,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // One node's, newest first (`?node=`, its sheet's control activity),
+    // without reading the rest of its realm's.
+    index('control_events_node_at').on(
+      table.nodeId,
       table.at.desc(),
       table.id.desc(),
     ),

@@ -13,7 +13,7 @@ whatever happens to the one edge that reaches upward.
 
 ```
 keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
-postgres 18.6     stock upstream + pgaudit + pgcrypto, TLS enforced
+postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     supervised child, gRPC over a 0600 socket. Signs, and hosts
   │               no anchor: no listener, no membership, no peers
@@ -31,7 +31,7 @@ prometheus 3.16   the anchor_* metrics, under anchor's own names
 |---|---|
 | **[docs/architecture.md](docs/architecture.md)** | The stack, why each component was chosen, what it was chosen against, licence position, trust boundaries |
 | **[docs/compliance.md](docs/compliance.md)** | Control mapping across all three frameworks, jurisdiction profiles, **known gaps**, evidence to collect |
-| **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the September 2026 deadline, the container-crypto trap |
+| **[docs/fips.md](docs/fips.md)** | How FIPS 140-3 is achieved without a subscription, the end of FIPS 140-2, the container-crypto trap |
 | **[docs/identity.md](docs/identity.md)** | Brokered vs standalone, the four operator tiers, clients, smartcard setup, break-glass |
 | **[docs/deployment.md](docs/deployment.md)** | Host prerequisites, first run, air-gapped install, verification, backup |
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
@@ -82,8 +82,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # your registry
-# NODE_BASE=registry.example/node-fips:24.22.2
+./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.22.3
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the
@@ -143,9 +143,10 @@ ci/anchor-pair.sh ../anchor bin                    # anchor checked out at the l
 ci/conflux-build.sh ../conflux bin /tmp/conflux    # conflux at its release's commit
 ```
 
-The API's e2e suite and the app's live suite stay manual: one writes the
-stack's named volumes, the other needs a deployed stack. The system suite needs
-neither: it brings up its own, under its own names, and leaves this host's
+The API's e2e suite and the app's live suite stay manual: one needs `setup.sh`'s
+secrets and the stack's TLS volumes, which it reads and never writes (on a shared
+runner, a deployment's own), the other needs a deployed stack. The system suite
+needs neither: it brings up its own, under its own names, and leaves this host's
 alone.
 
 ## Status
@@ -264,9 +265,9 @@ These are covered properly in the docs, but they surprise people:
   on a FIPS host before calling the stack deployable.
   → [fips.md](docs/fips.md#containers-do-not-inherit-host-crypto)
 
-- **FIPS 140-2 sunsets 21 September 2026.** This stack pins the 140-3 provider
+- **FIPS 140-2 ended on 21 September 2026.** This stack pins the 140-3 provider
   (OpenSSL 3.1.2, CMVP #4985, valid to 2030).
-  → [fips.md](docs/fips.md#the-september-2026-deadline)
+  → [fips.md](docs/fips.md#fips-140-2-ended-on-21-september-2026)
 
 - **A node is commissioned, never enrolled.** Guardian serves no enrolment
   route at all: an operator commissions a node in advance, its identity is drawn

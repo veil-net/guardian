@@ -99,6 +99,17 @@ test("a new authority in steps", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Southern Command" })).toBeVisible()
 })
 
+test("a name whose address is taken is served at the next free one, as the API serves it", async ({ page }) => {
+  await page.goto("/manage/authorities")
+  await page.getByRole("button", { name: "New authority" }).click()
+  const d = dialog(page, "New authority")
+  await d.getByLabel("Name", { exact: true }).fill("Northern-Command")
+  for (let step = 0; step < 3; step++) await d.getByRole("button", { name: "Next" }).click()
+  await d.getByRole("button", { name: "Create authority" }).click()
+  const made = page.getByRole("region", { name: "Northern-Command" })
+  await expect(made.getByText("https://guardian.example.gov/ca/northern-command-2/ca.crl")).toBeVisible()
+})
+
 test.describe("who sees what", () => {
   test("a manager and an auditor read the authorities and change nothing", async ({ page }) => {
     for (const role of ["manager", "auditor"] as const) {

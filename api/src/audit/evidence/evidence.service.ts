@@ -6,9 +6,7 @@ import {
   count,
   eq,
   getTableColumns,
-  gte,
   inArray,
-  lt,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -16,10 +14,16 @@ import { Readable } from 'node:stream';
 
 import { AccountsService } from '../../accounts/accounts.service';
 import type { AccountsConfig } from '../../accounts/accounts.config';
+import type { AccountsView } from '../../accounts/accounts.dto';
 import { GuardianRole } from '../../auth/roles';
 import { streamCsv } from '../../common/csv';
 import { csvLine, slug } from '../../common/files';
-import { newestFirst, rangeWhere, type Range } from '../../common/paging';
+import {
+  newestFirst,
+  period,
+  rangeWhere,
+  type Range,
+} from '../../common/paging';
 import type { GuardianConfig } from '../../config/guardian.config';
 import { ConfluxService } from '../../conflux/conflux.service';
 import { DRIZZLE, type Database } from '../../database/database.module';
@@ -46,6 +50,15 @@ export interface EvidenceQuery {
   to?: Date;
   /** Every active realm when empty. */
   realmIds: string[];
+}
+
+/**
+ * What the items of one pack read once between them: Keycloak's accounts,
+ * listed by the first item that asks, so a pack's people and its privileged
+ * accounts are one listing's. An item made on its own is handed a fresh one.
+ */
+export interface PackReads {
+  accounts?: Promise<AccountsView>;
 }
 
 /** One file of an item, as it goes into a download or a pack. */
@@ -105,7 +118,7 @@ const iso = (d: Date | null | undefined) => d?.toISOString() ?? null;
 export class EvidenceService {
   private readonly producers: Record<
     EvidenceId,
-    (q: EvidenceQuery) => Promise<EvidenceOutput>
+    (q: EvidenceQuery, reads: PackReads) => Promise<EvidenceOutput>
   >;
 
   constructor(
@@ -121,12 +134,12 @@ export class EvidenceService {
     private readonly config: ConfigService,
   ) {
     this.producers = {
-      'people-roles': () => this.peopleRoles(),
+      'people-roles': (_q, reads) => this.peopleRoles(reads),
       'access-changes': (q) =>
         Promise.resolve(
           this.log('access-changes', 'guardian', this.accounts.eventsCsv(q)),
         ),
-      'privileged-accounts': (q) => this.privileged(q),
+      'privileged-accounts': (q, reads) => this.privileged(q, reads),
       'machine-inventory': (q) => this.machines(q),
       'credential-renewals': (q) => this.renewals(q),
       revocations: (q) => this.revocations(q),
@@ -165,11 +178,16 @@ export class EvidenceService {
     }));
   }
 
-  async produce(id: string, q: EvidenceQuery): Promise<EvidenceOutput> {
-    const producer = this.producers[id as EvidenceId];
-    if (!producer)
+  async produce(
+    id: string,
+    q: EvidenceQuery,
+    reads: PackReads = {},
+  ): Promise<EvidenceOutput> {
+    // The registry's own keys only: `constructor` and the rest every object
+    // inherits are no item either.
+    if (!Object.hasOwn(this.producers, id))
       throw new NotFoundException(`Evidence item ${id} not found.`);
-    return producer(q);
+    return this.producers[id as EvidenceId](q, reads);
   }
 
   // --- items ---------------------------------------------------------------
@@ -187,8 +205,13 @@ export class EvidenceService {
     };
   }
 
-  private async peopleRoles(): Promise<EvidenceOutput> {
-    const { accounts } = await this.accounts.list('');
+  /** Keycloak's accounts, listed once for whatever shares `reads`. */
+  private listed(reads: PackReads): Promise<AccountsView> {
+    return (reads.accounts ??= this.accounts.list(''));
+  }
+
+  private async peopleRoles(reads: PackReads): Promise<EvidenceOutput> {
+    const { accounts } = await this.listed(reads);
     return {
       files: [
         {
@@ -232,8 +255,11 @@ export class EvidenceService {
     };
   }
 
-  private async privileged(q: EvidenceQuery): Promise<EvidenceOutput> {
-    const { accounts } = await this.accounts.list('');
+  private async privileged(
+    q: EvidenceQuery,
+    reads: PackReads,
+  ): Promise<EvidenceOutput> {
+    const { accounts } = await this.listed(reads);
     const held = accounts.filter(
       (a) => a.role === GuardianRole.Admin || a.role === GuardianRole.Manager,
     );
@@ -701,6 +727,8 @@ export class EvidenceService {
       note: 'As declared by setup.sh and the API configuration; not verified from outside the stack.',
       publishedPorts: [443],
       identityMode: accounts.mode,
+      profile: guardian.profile,
+      reportMarking: guardian.reportMarking,
       consoleControl: guardian.consoleControl,
       nodeCredentialDays: guardian.nodeCredentialDays,
       delegationDays: guardian.delegationDays,
@@ -802,13 +830,6 @@ function inRealms(
   q: EvidenceQuery,
 ): SQL | undefined {
   return q.realmIds.length ? inArray(column, q.realmIds) : undefined;
-}
-
-function period(at: Parameters<typeof gte>[0], q: EvidenceQuery): SQL[] {
-  const where: SQL[] = [];
-  if (q.from) where.push(gte(at, q.from));
-  if (q.to) where.push(lt(at, q.to));
-  return where;
 }
 
 /** The items read from Keycloak's records, through the `guardian-audit` client. */

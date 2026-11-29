@@ -2,72 +2,49 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { DownloadIcon, FileJsonIcon, FileSpreadsheetIcon, PrinterIcon } from "lucide-react"
+import { DownloadIcon, FileJsonIcon, FileSpreadsheetIcon, FileTextIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Button, buttonVariants } from "@/components/ui/button"
+import { buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { isPqcKey } from "@/components/console/certificates/vocabulary"
 import {
   NeedsAuditor,
   PolicyChoice,
-  ScopeControls,
-  ScopeSheet,
-  useRealmName,
-  useScopeRealms,
+  SourceChoice,
+  useScopeWords,
   WindowChoice,
 } from "@/components/console/discover/scope"
 import { ExportMatrix, type ExportRow } from "@/components/console/export-matrix"
 import { TileCounts } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
-import { useScopedParams } from "@/components/console/realm-scope"
+import { InfoTip } from "@/components/console/info-tip"
+import { useRealmChoice, useScopedParams } from "@/components/console/realm-scope"
 import {
   ALL_REALMS,
   cryptographicPairs,
   discoverHref,
   inventoryHref,
   POLICY_LABEL,
-  RiskBadge,
   scopeFrom,
-  serviceName,
   SOURCE_LABEL,
   WINDOW_WORDS,
   type DiscoverScope,
 } from "@/components/console/inventory/vocabulary"
-import {
-  Eyebrow,
-  FigureList,
-  linkText,
-  Loading,
-  Meter,
-  Page,
-  PageHeader,
-  PanelHeader,
-  StatusDot,
-  tableCell,
-  tableHead,
-  tableHeadRow,
-} from "@/components/console/primitives"
+import { linkText, Loading, Meter, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { certificatesCsvHref, useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
-import {
-  allRealmsCbomHref,
-  inventoryExportHref,
-  useRealmInventories,
-  useScopedInventory,
-  type InventoryFilters,
-  type ScopedInventory,
-} from "@/hooks/use-inventory"
-import type { ApiCertificate, InventorySource } from "@/lib/guardian/api-types"
-import { ago, fdate, getNow, plural } from "@/lib/guardian/format"
+import { allRealmsCbomHref, inventoryExportHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
+import type { ApiCertificate } from "@/lib/guardian/api-types"
+import { certificatesCsvName, inventoryExportName } from "@/lib/guardian/exports"
+import { ago, fdate, getNow, pct, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
 /**
- * Evidence to hand over: the CBOM and the inventory as one matrix by realm,
- * every certificate, and a one-page readiness summary the browser prints.
- * Every download is a link the browser saves, over the choices at the top.
+ * Evidence to hand over: the readiness report, opened over the scope its card
+ * chooses (the realm, the policy, the window and the network, all in the
+ * address), the CBOM and the inventory as one matrix by realm over the same
+ * choices, and every certificate. Every download is a link the browser saves.
  * Auditors and up.
  */
 export function ReportsView() {
@@ -78,11 +55,6 @@ export function ReportsView() {
   )
 }
 
-const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
-
-/** `pqc-office-2026-09-23`: the name the API gives a realm's export, for the tooltip on its link. */
-const exportName = (realm: string) =>
-  `pqc-${realm.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "realm"}-${new Date(getNow()).toISOString().slice(0, 10)}`
 
 function Reports() {
   const g = useConsole()
@@ -90,36 +62,9 @@ function Reports() {
   // The realm is the scope's; the rest are this page's own.
   const [scope, set] = useScopedParams((sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm }), (p) => discoverHref("/discover/reports", p))
   const filters: InventoryFilters = { window: scope.window, source: scope.source, policy: scope.policy }
-  const inv = useScopedInventory(useScopeRealms(scope.realm), filters, { enabled: g.can.audit })
   const certificates = useCertificates({ enabled: g.can.audit, poll: false })
-  const network = React.useId()
 
-  const header = (
-    <PageHeader
-      className="print:hidden"
-      title="Reports"
-      scope={g.can.audit && <ScopeSheet scope={scope} set={set} onSource={(source) => set({ source })} />}
-      description="Export the CBOM, the inventory and a readiness summary as evidence."
-    >
-      {g.can.audit && (
-        // These apply to every download below; on a phone, the scope sheet holds them.
-        <ScopeControls className="max-md:hidden">
-          <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} />
-          <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
-          <span className="flex items-center gap-2">
-            <label htmlFor={network} className="text-xs font-medium text-muted-foreground">
-              Network
-            </label>
-            <NativeSelect id={network} value={scope.source} onChange={(e) => set({ source: e.target.value as InventorySource })} className="w-36">
-              <NativeSelectOption value="all">All</NativeSelectOption>
-              <NativeSelectOption value="interfaces">Host network</NativeSelectOption>
-              <NativeSelectOption value="overlay">Overlay</NativeSelectOption>
-            </NativeSelect>
-          </span>
-        </ScopeControls>
-      )}
-    </PageHeader>
-  )
+  const header = <PageHeader title="Reports" description="The readiness report, and the inventory as files to keep." />
   if (!g.can.audit)
     return (
       <NeedsAuditor
@@ -132,35 +77,91 @@ function Reports() {
   return (
     <Page>
       {header}
+      <ReadinessCard scope={scope} set={set} />
       <InventoryExports scope={scope} filters={filters} />
-      <div className="flex flex-wrap items-start gap-4">
-        <section aria-labelledby="readiness-summary" className="min-w-0 grow-999 basis-150">
-          <Card className="gap-0 py-0 print:bg-transparent print:ring-0">
-            <PanelHeader
-              className="print:hidden"
-              title={<span id="readiness-summary">Readiness summary</span>}
-              meta="One page for briefings · print or save as PDF"
-              action={
-                <Button variant="outline" size="sm" onClick={() => window.print()}>
-                  <PrinterIcon data-icon="inline-start" />
-                  Print summary
-                </Button>
-              }
-            />
-            <div className="bg-muted p-6 max-sm:p-3 print:bg-transparent print:p-0">
-              {inv.pending ? (
-                <Loading label="Loading inventory…" lines={6} className="bg-card p-6" />
-              ) : inv.error || !inv.data ? (
-                <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card" />
-              ) : (
-                <Summary inv={inv.data} scope={scope} certs={Object.values(certificates.data ?? {})} />
-              )}
-            </div>
-          </Card>
-        </section>
-        <CertificatesExport certs={certificates.data} pending={certificates.isPending} error={certificates.error} className="min-w-0 grow basis-80" />
-      </div>
+      <CertificatesExport certs={certificates.data} pending={certificates.isPending} error={certificates.error} />
     </Page>
+  )
+}
+
+/**
+ * The readiness report's scope, chosen here and nowhere else: the realm (the
+ * console's scope, as the top bar chooses it), the policy, the window and the
+ * network, each in the address, over which the exports below read too. Open
+ * report goes to the document, which reads it once; the API records each.
+ */
+function ReadinessCard({
+  scope,
+  set,
+}: {
+  scope: DiscoverScope
+  set: (change: Partial<Pick<DiscoverScope, "policy" | "window" | "source">>) => void
+}) {
+  const g = useConsole()
+  const words = useScopeWords()
+  const { realm, choose } = useRealmChoice()
+  const id = React.useId()
+  const choice = "flex min-w-0 flex-col gap-1.5"
+  const label = "text-xs font-medium text-muted-foreground"
+  return (
+    <section aria-labelledby={`${id}-title`}>
+      <Card className="gap-0 py-0">
+        <PanelHeader
+          title={
+            <span className="flex items-center gap-1.5">
+              <span id={`${id}-title`}>Readiness report</span>
+              <InfoTip label="About the readiness report">
+                A document for assessors: the posture, scope and method, numbered findings with their evidence, a roadmap against the
+                profile&apos;s deadlines, and the controls it evidences. Print it or save it as a PDF.
+              </InfoTip>
+            </span>
+          }
+          meta="Executive summary · findings · roadmap"
+        />
+        <div className="grid gap-4 p-4 md:grid-cols-2 xl:grid-cols-4">
+          {g.realms.length > 1 && (
+            <div className={choice}>
+              <label htmlFor={`${id}-realm`} className={label}>
+                Realm
+              </label>
+              <NativeSelect id={`${id}-realm`} aria-label="Realm of the report" value={realm} onChange={(e) => choose(e.target.value)} className="w-full">
+                <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+                {g.realms.map((r) => (
+                  <NativeSelectOption key={r.id} value={r.id}>
+                    {`${g.realmLabel(r)} · ${r.cidr}`}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          <div className={choice}>
+            <span className={label}>Policy</span>
+            <PolicyChoice value={scope.policy} onChange={(policy) => set({ policy })} wide />
+          </div>
+          <div className={choice}>
+            <span className={label}>Window</span>
+            <WindowChoice value={scope.window} onChange={(window) => set({ window })} wide />
+          </div>
+          <div className={choice}>
+            <span className={label}>Network</span>
+            <SourceChoice value={scope.source} onChange={(source) => set({ source })} wide />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted px-4 py-3">
+          <span className="text-sm text-foreground/60">
+            {words(scope)} · to {fdate(new Date(getNow()).toISOString())}
+            {scope.source === "all" ? " · all traffic" : ""}
+          </span>
+          <div className="flex flex-wrap items-center gap-3 max-sm:w-full">
+            <span className="text-xs text-foreground/60">Opening one is recorded under your name.</span>
+            <Link href={discoverHref("/discover/reports/readiness", scope)} className={cn(buttonVariants(), "max-sm:w-full")}>
+              <FileTextIcon data-icon="inline-start" />
+              Open report
+            </Link>
+          </div>
+        </div>
+      </Card>
+    </section>
   )
 }
 
@@ -203,7 +204,7 @@ function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: I
       figures: { pairs: <span className="font-mono">{sum.pairs}</span>, safe: share(sum.safe, cryptographicPairs(sum)) },
       files: sum.pairs
         ? {
-            cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${exportName("all realms")}-cbom.json` },
+            cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${inventoryExportName("all realms")}-cbom.json` },
             csv: "Per realm, below",
           }
         : {},
@@ -224,8 +225,8 @@ function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: I
         figures: { pairs: <span className="font-mono">{pairs}</span>, safe: rep ? share(rep.summary.safe, cryptographicPairs(rep.summary)) : null },
         files: pairs
           ? {
-              cbom: { href: inventoryExportHref(r.id, "cbom", filters), label: "CBOM", name: `Download ${name} CBOM`, file: `${exportName(r.name)}-cbom.json` },
-              csv: { href: inventoryExportHref(r.id, "csv", filters), label: "CSV", name: `Download ${name} inventory CSV`, file: `${exportName(r.name)}-inventory.csv` },
+              cbom: { href: inventoryExportHref(r.id, "cbom", filters), label: "CBOM", name: `Download ${name} CBOM`, file: `${inventoryExportName(r.name)}-cbom.json` },
+              csv: { href: inventoryExportHref(r.id, "csv", filters), label: "CSV", name: `Download ${name} inventory CSV`, file: `${inventoryExportName(r.name)}-inventory.csv` },
             }
           : {},
       }
@@ -308,7 +309,7 @@ function CertificatesExport({
           title={<span id="certificates-export">Certificates</span>}
           meta="CSV · all authorities"
           action={
-            <a href={certificatesCsvHref} download title="certificates.csv" aria-label="Download the certificates CSV" className={buttonVariants({ variant: "outline", size: "sm" })}>
+            <a href={certificatesCsvHref} download title={certificatesCsvName()} aria-label="Download the certificates CSV" className={buttonVariants({ variant: "outline", size: "sm" })}>
               <DownloadIcon data-icon="inline-start" />
               CSV
             </a>
@@ -345,123 +346,11 @@ function CertificatesExport({
               <dt className="text-muted-foreground">Realm scope</dt>
               <dd>Not applied</dd>
               <dt className="text-muted-foreground">File</dt>
-              <dd className="font-mono">certificates.csv</dd>
+              <dd className="font-mono">{certificatesCsvName()}</dd>
             </dl>
           </div>
         )}
       </Card>
     </section>
-  )
-}
-
-const TOP = 4
-
-/** One page for a briefing: the readiness figures, remediation, the worst pairs, and what changed. */
-function Summary({ inv, scope, certs }: { inv: ScopedInventory; scope: DiscoverScope; certs: ApiCertificate[] }) {
-  const g = useConsole()
-  const name = useRealmName()
-  const s = inv.summary
-  // Every pair's, from the summary: the listed pairs stop at 1,000 a realm.
-  const ready = s.serverReady
-  const unclear = s.blockedUnclear
-  const top = inv.services.filter((x) => x.risk === "critical" || x.risk === "high").slice(0, TOP)
-  const live = certs.filter((c) => c.status === "valid" || c.status === "expiring")
-  const pqc = live.filter((c) => isPqcKey(c.keyAlgorithm)).length
-  const { becameSafe, regressed, noLongerObserved } = inv.changes
-  const today = fdate(new Date(getNow()).toISOString())
-
-  return (
-    <article
-      aria-label="Readiness summary"
-      className="mx-auto flex max-w-3xl flex-col gap-5 bg-card p-8 ring-1 ring-foreground/10 max-sm:p-4 print:max-w-none print:p-0 print:ring-0"
-    >
-      <header className="flex flex-wrap items-start gap-4">
-        <div className="min-w-0 flex-1">
-          <Eyebrow>{g.deployment.name}</Eyebrow>
-          <h3 className="text-xl font-semibold">Quantum readiness: {name(scope.realm)}</h3>
-          <p className="text-xs text-muted-foreground">
-            {POLICY_LABEL[scope.policy]} policy · {WINDOW_WORDS[scope.window]} to {today}
-            {g.session.name ? ` · Prepared by ${g.session.name}` : ""}
-          </p>
-        </div>
-        <div className="text-right">
-          {/* Out of the pairs that use cryptography, as every share on Discover is. */}
-          <div className="font-mono text-3xl font-semibold">{pct(s.safe, cryptographicPairs(s))}%</div>
-          <div className="text-xs text-muted-foreground">quantum-safe</div>
-        </div>
-      </header>
-
-      <FigureList
-        className="grid-cols-2 gap-4 border-t pt-4 sm:grid-cols-4"
-        figures={[
-          { label: "Service pairs", value: s.pairs },
-          { label: "Critical", value: s.critical, tone: "bad" },
-          { label: "High", value: s.high, tone: "warn" },
-          { label: "Nodes reporting", value: inv.coverage.reporting, note: `of ${inv.coverage.machines}` },
-        ]}
-      />
-
-      <section className="flex flex-col gap-1">
-        <h4 className="text-sm font-semibold">Remediation</h4>
-        <p className="text-sm">
-          {s.critical + s.high === 0
-            ? "No pairs at critical or high risk."
-            : `Server: ${plural(s.blockedByServer, "pair")}. Client: ${plural(s.blockedByClient, "pair")}${ready ? `, ${ready} with the server already quantum-safe` : ""}.${unclear ? ` Undetermined: ${plural(unclear, "pair")}.` : ""}`}
-        </p>
-      </section>
-
-      {top.length > 0 && (
-        <section className="flex flex-col gap-2">
-          <h4 className="text-sm font-semibold">Top exposures</h4>
-          {/* Wrapped, never scrolled: a page that prints has nothing to scroll. */}
-          <Table className="text-xs [&_td]:whitespace-normal [&_th]:whitespace-normal">
-            <TableHeader>
-              <TableRow className={tableHeadRow}>
-                <TableHead className={tableHead}>Service</TableHead>
-                <TableHead className={tableHead}>Application</TableHead>
-                <TableHead className={tableHead}>Risk</TableHead>
-                <TableHead className={tableHead}>Reason</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {top.map((x) => (
-                <TableRow key={x.key} className="hover:bg-transparent">
-                  <TableCell className={cn(tableCell, "font-mono wrap-anywhere")}>{serviceName(x)}</TableCell>
-                  <TableCell className={cn(tableCell, "font-mono wrap-anywhere")}>{x.application ?? "—"}</TableCell>
-                  <TableCell className={tableCell}>
-                    <RiskBadge risk={x.risk} short />
-                  </TableCell>
-                  <TableCell className={tableCell}>{x.riskReason}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </section>
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <section className="flex flex-col gap-1">
-          <h4 className="text-sm font-semibold">Changes in the window</h4>
-          <p className="text-xs">
-            {plural(becameSafe.length, "pair")} became quantum-safe, {regressed.length} regressed and {noLongerObserved.length}{" "}
-            {noLongerObserved.length === 1 ? "is" : "are"} no longer observed. Pairs no longer observed are not counted as
-            quantum-safe.
-          </p>
-        </section>
-        <section className="flex flex-col gap-1">
-          <h4 className="text-sm font-semibold">Issued certificates</h4>
-          <p className="text-xs">
-            {live.length
-              ? `${pqc} of ${plural(live.length, "valid certificate")} ${pqc === 1 ? "uses" : "use"} ML-DSA keys${live.length - pqc ? `; ${live.length - pqc} ${live.length - pqc === 1 ? "does" : "do"} not` : ""}.`
-              : "No valid certificates yet."}
-          </p>
-        </section>
-      </div>
-
-      <p className="border-t pt-4 text-xs text-muted-foreground">
-        Risk is assessed by this guardian from traffic that conflux observers recorded on{" "}
-        {plural(inv.coverage.reporting, "node")}, under the policy above. It covers only the traffic those nodes observed.
-      </p>
-    </article>
   )
 }

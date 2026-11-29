@@ -17,6 +17,7 @@ import { useNavPages } from "@/components/nav-pages"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { auditHref } from "@/components/console/audit/vocabulary"
+import { discoverHref } from "@/components/console/inventory/vocabulary"
 import { personHref, personName, roleWord } from "@/components/console/manage/vocabulary"
 import { slide } from "@/components/console/motion"
 import { StatusDot } from "@/components/console/primitives"
@@ -24,6 +25,7 @@ import { useAccounts } from "@/hooks/use-accounts"
 import { useAudits } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import { plural } from "@/lib/guardian/format"
+import { useScopeStore } from "@/stores/scope"
 
 interface Entry {
   id: string
@@ -106,6 +108,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     fn()
   }
   const commissionRealm = (g.realms.find((r) => r.depth > 0) ?? g.realms[0])?.id
+  const scope = useScopeStore((s) => s.realm)
 
   const all: Entry[] = [
     // Each product's pages, its overview by the product's name and the rest under it; then the deployment's.
@@ -121,6 +124,18 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
         }
       })
     ),
+    // The readiness report over the realm in scope: Discover's page that no list names.
+    ...(g.can.audit
+      ? [
+          {
+            id: "readiness-report",
+            title: "Readiness report",
+            meta: "Discover",
+            group: "Pages" as const,
+            run: go(discoverHref("/discover/reports/readiness", { realm: scope })),
+          },
+        ]
+      : []),
     ...(g.adopted
       ? g.realms.map((r) => ({
           id: `realm:${r.id}`,

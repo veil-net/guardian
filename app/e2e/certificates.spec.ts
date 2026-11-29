@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, test } from "./fixtures"
+import { asRole, dialog, expect, isMobile, savesOf, test, watchSaves } from "./fixtures"
 
 /**
  * Certificate management over the fixture deployment: two authorities
@@ -132,6 +132,7 @@ test.describe("certificates", () => {
   })
 
   test("issuing a key made here hands the key over once, and forgets it", async ({ page }) => {
+    await watchSaves(page)
     await page.goto("/manage/certificates")
     await page.getByRole("button", { name: "Issue certificate" }).click()
     const d = dialog(page, "Issue certificate")
@@ -169,8 +170,11 @@ test.describe("certificates", () => {
     await expect(done).toContainText("Shown once. Download it now; it cannot be retrieved later.")
     await expect(done.getByText("wiki2.office.example.gov:443 is now probed for it every 6 hours.")).toBeVisible()
     await expect(done).toContainText(/Authority\s*Northern Command Issuing CA/)
-    await done.getByRole("button", { name: "Download wiki2.office.example.gov.p12" }).click()
+    const [key] = await Promise.all([page.waitForEvent("download"), done.getByRole("button", { name: "Download wiki2.office.example.gov.p12" }).click()])
+    expect(key.suggestedFilename()).toBe("wiki2.office.example.gov.p12")
     await expect(done.getByRole("status")).toHaveText("Downloaded")
+    // Saved as every browser saves a file made here: from a link in the page, its address kept past the click.
+    expect(await savesOf(page)).toEqual([{ href: expect.stringMatching(/^blob:/), attached: true, revokedInClick: false }])
     await done.getByRole("button", { name: "Done" }).click()
     await expect(done).toBeHidden()
 

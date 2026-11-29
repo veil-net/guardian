@@ -11,6 +11,7 @@ import {
 } from 'class-validator';
 
 import { GuardianRole } from '../auth/roles';
+import { trim } from '../common/dto';
 import type { AccountEventRow } from '../database/schema';
 
 /**
@@ -26,10 +27,6 @@ const ROLES = Object.values(GuardianRole);
 const trimLower = () =>
   Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
-  );
-const trim = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
   );
 
 export class CreateAccountDto {

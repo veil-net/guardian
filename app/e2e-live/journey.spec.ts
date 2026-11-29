@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 
 import { API_URL, envFile } from "./env"
-import { expect, openPage, RUN, shot, signIn, sweep, test } from "./live"
+import { expect, openPage, RUN, shot, sidebar, signIn, sweep, test } from "./live"
 
 test.describe.configure({ mode: "serial" })
 
@@ -135,7 +135,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "10-telemetry")
 
   // Their own page in Manage, from the account menu: the node they commissioned and revoked is on its record.
-  await page.locator("[data-slot=sidebar-container]").getByRole("button", { name: /test-admin/ }).click()
+  await sidebar(page).getByRole("button", { name: /test-admin/ }).click()
   await page.getByRole("menuitem", { name: "Your profile" }).click()
   const activity = page.getByRole("region", { name: "Activity", exact: true })
   await expect(activity).toContainText(`Commissioned ${nodeName}`)
@@ -156,7 +156,7 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "12-settings")
 
   // Signing out ends the Keycloak session too: the console asks to sign in again.
-  await page.locator("[data-slot=sidebar-container]").getByRole("button", { name: /test-admin/ }).click()
+  await sidebar(page).getByRole("button", { name: /test-admin/ }).click()
   await page.getByRole("menuitem", { name: "Sign out" }).click()
   await page.waitForURL(/\/login$/)
   await page.goto("/overview")

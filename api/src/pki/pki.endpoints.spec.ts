@@ -1,5 +1,78 @@
-import { judged } from './pki.endpoints';
-import { CertToolRefused, type Probed, type ProbedLeaf } from './pki.tool';
+import type { Database } from '../database/database.module';
+import * as schema from '../database/schema';
+import { EndpointsService, judged } from './pki.endpoints';
+import {
+  CertToolRefused,
+  type CertTool,
+  type Probed,
+  type ProbedLeaf,
+} from './pki.tool';
+
+/**
+ * A round of probes, against a database that counts what it is asked: the
+ * roots a served chain is verified against are read once for the round, not
+ * once an endpoint, and every endpoint is probed against them.
+ */
+describe('a round of probes', () => {
+  it('reads the roots once for every endpoint it probes', async () => {
+    const ids = ['e-1', 'e-2', 'e-3'];
+    const rowOf = (id: string) => ({
+      id,
+      host: `${id}.office.example.gov`,
+      port: 443,
+      serverName: '',
+      servedSerial: null,
+      outcome: null,
+      report: null,
+      origin: 'operator',
+      addedAt: new Date('2030-01-01T00:00:00Z'),
+      probedAt: null,
+    });
+    let rootReads = 0;
+    const read = (rows: unknown[]) => ({
+      where: () => Promise.resolve(rows),
+      orderBy: () => Promise.resolve(rows),
+      then: (resolve: (rows: unknown[]) => void) => resolve(rows),
+    });
+    let asked = 0;
+    const db = {
+      select: (fields?: object) => ({
+        from: (table: unknown) => {
+          if (table === schema.certAuthorities) {
+            rootReads += 1;
+            return read([{ rootPem: 'ROOT' }]);
+          }
+          // The round's ids, then each endpoint's row by its id, in turn.
+          if (fields) return read(ids.map((id) => ({ id })));
+          return read([rowOf(ids[asked++ % ids.length])]);
+        },
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({ returning: () => Promise.resolve([rowOf('e-1')]) }),
+        }),
+      }),
+      insert: () => ({ values: () => Promise.resolve() }),
+    } as unknown as Database;
+    const probe = jest.fn<Promise<never>, [string[]]>(() =>
+      Promise.reject(new CertToolRefused('nothing answered')),
+    );
+    const tool = {
+      unavailable: () => Promise.resolve(null),
+      probe,
+    } as unknown as CertTool;
+
+    await new EndpointsService(db, tool).probeAll();
+
+    expect(rootReads).toBe(1);
+    // Each endpoint probed, each against the round's roots.
+    expect(probe.mock.calls.map(([args]) => args[0]).sort()).toEqual(
+      ids.map((id) => `${id}.office.example.gov:443`),
+    );
+    for (const [args] of probe.mock.calls)
+      expect(args.slice(-2)).toEqual(['--ca', 'roots.pem']);
+  });
+});
 
 /**
  * What a probe's answer keeps, without a server: `judged` alone, over answers

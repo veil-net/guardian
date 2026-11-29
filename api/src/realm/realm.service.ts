@@ -16,8 +16,15 @@ import { AnchorClient } from '../anchor/anchor.client';
 import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
-import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  DRIZZLE,
+  INVALID_TEXT_REPRESENTATION,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   adminNodes,
   guardian,
@@ -149,19 +156,24 @@ export class RealmService {
     return realm;
   }
 
-  /** The root seed, unsealed. The only exit, and it never reaches a response. */
   /**
-   * Whether this guardian can still re-sign its sub-realms' delegations: its
-   * own carries a level to spend (`pathLen` ≥ 1). After a downgrade to 0 it
+   * Whether this guardian can still re-sign a realm's delegation, which is
+   * what `credentialWindow` clamps a credential in it by. A sub-realm's, while
+   * its own carries a level to spend (`pathLen` ≥ 1): after a downgrade to 0 it
    * cannot (`renewDelegations`), and their nodes then run cut at the
-   * sub-realm's edge rather than stop (`credentialWindow`).
+   * sub-realm's edge rather than stop. Never the guardian realm's, which is
+   * the delegation from above, so the root is read only for a sub-realm.
    */
-  async resignable(): Promise<boolean> {
-    return (await this.root()).pathLen >= 1;
+  async resignable(realm: Pick<RealmRow, 'parentRealmId'>): Promise<boolean> {
+    return realm.parentRealmId !== null && (await this.root()).pathLen >= 1;
   }
 
-  rootSeed(realm: Pick<RealmRow, 'rootSeed'>): Buffer {
-    return this.sealer.open(realm.rootSeed);
+  /** The root seed, unsealed. The only exit, and it never reaches a response. */
+  rootSeed(realm: Pick<RealmRow, 'rootSeed' | 'realmId'>): Buffer {
+    return this.sealer.open(
+      realm.rootSeed,
+      sealedAt(realms.rootSeed, realm.realmId),
+    );
   }
 
   // --- ingestion -----------------------------------------------------------
@@ -244,7 +256,10 @@ export class RealmService {
           'The realm delegated to this guardian. Its nodes form the genesis tier.',
         realmId: verified.realmId,
         rootPublicKey: credential.pub,
-        rootSeed: this.sealer.seal(Buffer.from(credential.key, 'hex')),
+        rootSeed: this.sealer.seal(
+          Buffer.from(credential.key, 'hex'),
+          sealedAt(realms.rootSeed, verified.realmId),
+        ),
         chain: credential.chain,
         notAfter: verified.notAfter,
         pathLen: verified.pathLen,
@@ -374,13 +389,18 @@ export class RealmService {
       chain: Buffer.from(chain).toString('base64'),
       notAfter,
       parentRealmId: parent.id,
-      rootSeed: this.sealer.seal(child.seed),
+      realmId: child.realmId,
+      rootSeed: this.sealer.seal(
+        child.seed,
+        sealedAt(realms.rootSeed, child.realmId),
+      ),
     };
 
     // Its admin node, signed before anything is written: no anchord call inside
     // the transaction below, which would hold a pooled connection and the
-    // realm's name across the signer's deadlines.
-    const adminNode = await this.prepareAdminNode(realmLike, grants);
+    // realm's name across the signer's deadlines. Resignable: the root's
+    // pathLen ≥ 1 was checked above.
+    const adminNode = await this.prepareAdminNode(realmLike, grants, true);
 
     // Verified before it is stored, against the same genesis every anchor in the
     // tree pins -- through the admin node's own credential, which ends in an
@@ -455,11 +475,16 @@ export class RealmService {
    * signer call is made inside it. `AdminNodeService` runs it from that row.
    *
    * Here rather than in `AdminNodeService` because realms are created here, and
-   * that service already depends on this one.
+   * that service already depends on this one. `resignable` as `issueAdminCred`
+   * takes it.
    */
   async prepareAdminNode(
-    realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
     grants: Grants,
+    resignable?: boolean,
   ): Promise<AdminNodeAdmission> {
     const identity = await this.anchor.generateIdentity();
     const taint = `guardian-admin-${randomBytes(16).toString('hex')}`;
@@ -468,11 +493,15 @@ export class RealmService {
       taint,
       powers: standingPowers(grants),
       days: ADMIN_NODE_DAYS,
+      resignable,
     });
 
     return {
       anchorId: identity.id,
-      identitySeed: this.sealer.seal(Buffer.from(identity.identity)),
+      identitySeed: this.sealer.seal(
+        Buffer.from(identity.identity),
+        sealedAt(adminNodes.identitySeed, identity.id),
+      ),
       taint,
       chain: credential.chain,
       notAfter: credential.notAfter,
@@ -532,15 +561,27 @@ export class RealmService {
    * Always in the node's own compartment. anchor installs a replacement only
    * if it grants the taints the running anchor started with (`ErrCredTaints`),
    * so a credential in any other would be refused by the node it is for.
+   *
+   * `resignable` is `RealmService.resignable`, read here unless a caller that
+   * has just read the root passes it.
    */
   async issueAdminCred(
-    realm: Pick<RealmRow, 'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed'>,
-    options: { anchorId: string; taint: string; powers: Power[]; days: number },
+    realm: Pick<
+      RealmRow,
+      'chain' | 'notAfter' | 'parentRealmId' | 'rootSeed' | 'realmId'
+    >,
+    options: {
+      anchorId: string;
+      taint: string;
+      powers: Power[];
+      days: number;
+      resignable?: boolean;
+    },
   ): Promise<{ chain: string; issuedAt: Date; notAfter: Date }> {
     const window = credentialWindow({
       realm,
       days: options.days,
-      resignable: realm.parentRealmId === null || (await this.resignable()),
+      resignable: options.resignable ?? (await this.resignable(realm)),
     });
 
     const { chain } = await this.anchor.issueAnchorCred({
@@ -1140,9 +1181,6 @@ export function standingPowers(grants: Grants): Power[] {
   return grants.telemetry ? ['telemetry'] : [];
 }
 
-const UNIQUE_VIOLATION = '23505';
-const INVALID_TEXT_REPRESENTATION = '22P02';
-
 /**
  * What no realm's range may overlap, as one Postgres array literal: this
  * network, loopback, link-local, multicast and broadcast, which conflux refuses
@@ -1150,9 +1188,3 @@ const INVALID_TEXT_REPRESENTATION = '22P02';
  */
 const UNUSABLE_RANGES =
   '{0.0.0.0/8,127.0.0.0/8,169.254.0.0/16,224.0.0.0/4,255.255.255.255/32,198.18.0.0/15}';
-
-function pgErrorCode(error: unknown): string | undefined {
-  const e = error as { code?: string; cause?: { code?: string } };
-
-  return e?.code ?? e?.cause?.code;
-}

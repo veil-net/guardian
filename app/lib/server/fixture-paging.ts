@@ -4,6 +4,7 @@
  * and a cursor naming the last row of the page. The fixture's cursor is its
  * own; the console hands it back unread, as it does the API's.
  */
+import { csvLine, today } from "@/lib/guardian/exports"
 
 export interface PagedRow {
   at: string
@@ -41,13 +42,6 @@ export function fixturePage<T extends PagedRow>(rows: T[], query: URLSearchParam
   return { items, next: more && last ? Buffer.from(`${last.at}|${last.id}`, "utf8").toString("base64url") : null }
 }
 
-/** One CSV field, escaped as the API escapes it. */
-function field(value: unknown): string {
-  let text = value === null || value === undefined ? "" : String(value)
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-
 /** A whole period of a record as CSV, newest first, as the API streams it. */
 export function fixtureCsv<T extends PagedRow>(
   header: string[],
@@ -55,13 +49,13 @@ export function fixtureCsv<T extends PagedRow>(
   query: URLSearchParams,
   cells: (row: T) => unknown[]
 ): string {
-  return [header, ...inRange(rows, query).map(cells)].map((line) => line.map(field).join(",") + "\r\n").join("")
+  return [header, ...inRange(rows, query).map(cells)].map(csvLine).join("")
 }
 
-/** `<what>-<from>-to-<to>.csv`, as the API names an export. */
+/** `<what>-<from>-to-<to>.csv`, as the API names an export (`common/files.ts` `rangeFilename`): with no `to`, today by the fixtures' clock. */
 export function fixtureCsvName(what: string, query: URLSearchParams): string {
   const day = (iso: string) => iso.slice(0, 10)
   const from = query.get("from")
   const to = query.get("to")
-  return `${what}-${from ? day(new Date(from).toISOString()) : "start"}-to-${day((to ? new Date(to) : new Date()).toISOString())}.csv`
+  return `${what}-${from ? day(new Date(from).toISOString()) : "start"}-to-${to ? day(new Date(to).toISOString()) : today()}.csv`
 }

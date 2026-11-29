@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
-import { cliMode, dialog, expect, expectRefusal, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
+import { asRole, cliMode, dialog, expect, expectRefusal, holdAnswers, nodeSheet, tableRows, test, toast } from "./fixtures"
 
 const card = (page: Page, title: string) =>
   page.locator("[data-slot=card]").filter({ has: page.getByText(title, { exact: true }) })
@@ -303,6 +303,17 @@ test.describe("with console control off", () => {
     await expect(activity.getByRole("listitem").first()).toContainText("· 4 h")
   })
 
+  test("a manager is offered only the permissions a manager may grant", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/protect/realms/office")
+    await card(page, "Control from the CLI").getByRole("button", { name: "Issue control credential" }).click()
+    const form = dialog(page, "Control credential for office")
+    await expect(form.getByRole("checkbox", { name: "Networks" })).toBeEnabled()
+    // Block and compartments are an admin's: absent, not disabled.
+    await expect(form.getByRole("checkbox")).toHaveCount(1)
+    await expect(form).not.toContainText("requires the Admin role")
+  })
+
   test("a credential that lands after its dialog was closed is never shown", async ({ page }) => {
     const release = await holdAnswers(page, "**/api/guardian/realms/*/control-credentials")
     await page.goto("/protect/realms/office")
@@ -326,5 +337,77 @@ test.describe("with console control off", () => {
     await expect(card(page, "Control activity").locator("li").first()).toContainText("issued a control credential")
     await expect(form).toBeVisible()
     await expect(dialog(page, "Control credential issued for office")).toHaveCount(0)
+  })
+})
+
+/**
+ * office's control record as a long one, as the API pages it: the newest two
+ * hundred actions, then the older ones on a page of their own. One node's
+ * alone (`?node=`) is its own two hundred, then its older ones.
+ */
+async function longRecord(page: Page) {
+  const action = (i: number, nodeId: string) => ({
+    id: `long-${nodeId}-${i}`,
+    at: new Date(Date.UTC(2026, 8, 22, 12) - i * 60_000).toISOString(),
+    actor: "r.okafor",
+    nodeId,
+    action: "blocked",
+    outcome: "done",
+    details: { reason: "drill", notAfter: null, reached: 5 },
+    message: null,
+    sourceAddr: "10.4.0.12",
+  })
+  const older = {
+    id: "long-older",
+    at: "2026-09-01T09:00:00.000Z",
+    actor: "m.hale",
+    nodeId: "n-ws-ops-02",
+    action: "subnets-set",
+    outcome: "done",
+    details: { offered: ["192.168.30.0/24"], withheld: [] },
+    message: null,
+    sourceAddr: "10.4.0.12",
+  }
+  await page.route(
+    (url) => url.pathname === "/api/guardian/realms/office/control-events",
+    (route) => {
+      const q = new URL(route.request().url()).searchParams
+      const node = q.get("node") ?? "n-ws-ops-01"
+      if (q.get("cursor") === "older") return route.fulfill({ json: { items: [older], next: null } })
+      return route.fulfill({ json: { items: Array.from({ length: 200 }, (_, i) => action(i, node)), next: "older" } })
+    }
+  )
+}
+
+test.describe("a long control record", () => {
+  test("is read a page at a time on Access, and none is said only once there is no more", async ({ page }) => {
+    await longRecord(page)
+    await page.goto("/protect/access?realm=office")
+    const networks = card(page, "Networks served")
+    // Two hundred blocks and no network set yet: older entries, not "none".
+    await expect(networks.getByText("Older entries are available.")).toBeVisible()
+    await expect(networks).not.toContainText("None set from this guardian")
+    const activity = card(page, "Control activity")
+    await expect(activity.getByText("Older entries are available.")).toBeVisible()
+
+    await activity.getByRole("button", { name: "Load older" }).click()
+    await expect(networks).toContainText("192.168.30.0/24")
+    await expect(activity.getByRole("button", { name: "Load older" })).toHaveCount(0)
+    await activity.getByRole("searchbox", { name: "Search control activity" }).fill("m.hale")
+    await expect(activity).toContainText("set the networks served by")
+  })
+
+  test("a node's sheet reads that node's alone, a page at a time", async ({ page }) => {
+    await longRecord(page)
+    await page.goto("/protect/nodes")
+    await page.getByRole("button", { name: "Open ws-ops-02" }).click()
+    const sheet = nodeSheet(page, "ws-ops-02")
+    await sheet.getByRole("tab", { name: "Access" }).click()
+    const record = sheet.getByRole("tabpanel", { name: "Access" })
+    await expect(record.getByText("Older actions are available.")).toBeVisible()
+    await expect(record.locator("li")).toHaveCount(200)
+    await record.getByRole("button", { name: "Load older" }).click()
+    await expect(record).toContainText("m.hale")
+    await expect(record.getByRole("button", { name: "Load older" })).toHaveCount(0)
   })
 })

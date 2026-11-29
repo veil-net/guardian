@@ -55,9 +55,7 @@ services:
   postgres:
     build:
       context: ./postgres
-      args:
-        PG_MAJOR: "18"
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/postgres:18.6
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/postgres:18.7
     <<: *hardening
     logging: *logging
     networks:
@@ -123,8 +121,7 @@ services:
       - guardian-edge
     # No published port: browsers reach Keycloak through caddy, at /auth.
     environment:
-      # --- database ---
-      KC_DB: postgres
+      # --- database (the dialect, postgres, is built into the image) ---
       KC_DB_URL: "jdbc:postgresql://postgres:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/opt/keycloak/tls/ca.crt"
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
@@ -134,12 +131,11 @@ services:
       # to start if the BC-FIPS jars are absent.
       KC_FIPS_MODE: strict
 
-      # --- TLS (BCFKS keystores are mandatory under strict FIPS) ---
+      # --- TLS (BCFKS keystores are mandatory under strict FIPS; the image
+      # sets both stores' type) ---
       KC_HTTPS_KEY_STORE_FILE: /opt/keycloak/tls/keycloak.bcfks
-      KC_HTTPS_KEY_STORE_TYPE: bcfks
       KC_HTTPS_KEY_STORE_PASSWORD_FILE: /run/secrets/keycloak_keystore_password
       KC_HTTPS_TRUST_STORE_FILE: /opt/keycloak/tls/truststore.bcfks
-      KC_HTTPS_TRUST_STORE_TYPE: bcfks
       KC_HTTPS_TRUST_STORE_PASSWORD_FILE: /run/secrets/keycloak_truststore_password
       KC_HTTP_ENABLED: "false"
       # General trust for the internal CA. Needed by kcadm (which talks to the
@@ -156,13 +152,13 @@ services:
       KC_PROXY_HEADERS: xforwarded
 
       # --- health on the management port (9000) ---
-      # Health only: metrics are off, since nothing scrapes them and they would
-      # be served unauthenticated to every container on both networks. The
-      # management interface would otherwise inherit HTTPS from the main
-      # listener, and the container healthcheck (bash /dev/tcp, since the image
-      # has no curl) cannot speak TLS. Port 9000 is never published, and what it
-      # tells another container on these networks is whether Keycloak is up.
-      KC_HEALTH_ENABLED: "true"
+      # Health only, built into the image: metrics are off, since nothing
+      # scrapes them and they would be served unauthenticated to every
+      # container on both networks. The management interface would otherwise
+      # inherit HTTPS from the main listener, and the container healthcheck
+      # (bash /dev/tcp, since the image has no curl) cannot speak TLS. Port 9000
+      # is never published, and what it tells another container on these
+      # networks is whether Keycloak is up.
       KC_HTTP_MANAGEMENT_SCHEME: http
 
       # --- bootstrap admin ---
@@ -327,11 +323,19 @@ services:
       # each realm's admin node; off, they do it from conflux. See
       # docs/overlay.md.
       GUARDIAN_CONSOLE_CONTROL: "${GUARDIAN_CONSOLE_CONTROL:-on}"
+      # The jurisdiction profile, which dates the migration plan and marks the
+      # readiness report: CUI, OFFICIAL: Sensitive or OFFICIAL-SENSITIVE, by
+      # profile, unless GUARDIAN_REPORT_MARKING names another. The API checks
+      # both at boot.
+      GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
+      GUARDIAN_REPORT_MARKING: "${GUARDIAN_REPORT_MARKING:-}"
 
-      # Seals what this deployment holds at rest: a realm root seed, and every
-      # node's identity seed, renewal secret and collector secret. Without it
-      # nothing can be minted, which is deliberate -- a secret stored in clear
-      # would work and be quietly worthless.
+      # Seals what this deployment holds at rest, each value for its own row and
+      # column: every root seed, identity seed, bearer and node secret, the
+      # telemetry secret, node compartments and the move each node holds, the
+      # CA passphrases and the evidence signing keys. Without it nothing can be
+      # minted, which is deliberate -- a secret stored in clear would work and
+      # be quietly worthless.
       SEAL_KEY_FILE: /run/secrets/guardian_seal_key
       SEAL_KEY_VERSION: "${SEAL_KEY_VERSION:-1}"
 
@@ -399,7 +403,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.165.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.166.0
     <<: *hardening
     logging: *logging
     depends_on:
@@ -503,7 +507,6 @@ services:
       # console's sign-in page then names among what Keycloak asks. setup.sh
       # derives it from the setting the realm's notice is rendered from.
       GUARDIAN_LOGIN_BANNER: "${GUARDIAN_LOGIN_BANNER}"
-      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       # Shown on the settings pages; the app acts on neither.
       GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
       GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
@@ -592,11 +595,11 @@ services:
   #
   # It dials out and publishes nothing. The route it carries lives in the
   # Cloudflare dashboard, not here -- a token-run tunnel is remotely configured
-  # -- and must be https://caddy:8443 with GUARDIAN_HOST as the origin server
-  # name: caddy holds a certificate for that one name, and the tunnel would
-  # otherwise ask it for `caddy`.
+  # -- and must be https://caddy:8444, caddy's listener for the tunnel, with
+  # GUARDIAN_HOST as the origin server name: caddy holds a certificate for that
+  # one name, and the tunnel would otherwise ask it for `caddy`.
   cloudflared:
-    image: cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
     profiles: [tunnel]
     <<: *hardening
     logging: *logging

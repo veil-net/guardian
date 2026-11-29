@@ -137,7 +137,7 @@ export const NIST_800_53: Framework = {
       coverage: 'partial',
       evidence: ['monitoring-coverage', 'tls-probes'],
       tests: ['no-refused-renewals', 'no-weak-transport'],
-      gaps: [],
+      gaps: [21],
     },
     {
       id: 'CM-2',

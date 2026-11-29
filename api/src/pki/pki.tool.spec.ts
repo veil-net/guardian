@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { givenConflux } from '../testing/credential';
 import { judged } from './pki.endpoints';
@@ -441,6 +444,27 @@ describe('CertTool without a toolkit', () => {
     expect(await new CertTool(() => '/bin/false').unavailable()).toMatch(
       /no certificate toolkit/,
     );
+  });
+
+  it('asks again after a run that said nothing of the build, and keeps an answer', async () => {
+    // A build not there yet, then one that answers: a failure to run is not
+    // the build's answer, and is not kept until the API restarts.
+    const dir = mkdtempSync(join(tmpdir(), 'guardian-certtool-'));
+    try {
+      const path = join(dir, 'conflux');
+      const tool = new CertTool(() => path);
+      expect(await tool.unavailable()).toMatch(/failed to run/);
+
+      writeFileSync(path, '#!/bin/sh\necho "usage: conflux cert ca ..."\n');
+      chmodSync(path, 0o755);
+      expect(await tool.unavailable()).toBeNull();
+
+      // Its answer is kept: the build is asked once.
+      rmSync(path);
+      expect(await tool.unavailable()).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

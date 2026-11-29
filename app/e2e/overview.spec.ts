@@ -59,7 +59,10 @@ test("needs attention groups by severity, worst first, and each row leads to whe
   await expect(page).toHaveURL(/\/overview$/)
   await page.keyboard.press("Escape")
 
-  // Critical pairs lead to that realm's, filtered.
+  // Critical pairs say why, as the API rates them, and lead to that realm's, filtered.
+  await expect(rows.filter({ hasText: "at critical risk in office" })).toContainText(
+    "A NULL cipher suite, TLS 1.1 or earlier, TLS 1.2 or earlier with RSA key transport or a key exchange without forward secrecy or authentication, or an SHA-1 SSH key exchange."
+  )
   await rows.filter({ hasText: "at critical risk in office" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/discover\/inventory\?realm=office&risk=critical$/)
   await expect(page.getByText(/^Showing \d+–\d+ of 4$/)).toBeVisible()

@@ -15,6 +15,7 @@ import { algorithmsOf } from "@/components/console/inventory/algorithms"
 import { safePct, TrendChart } from "@/components/console/inventory/charts"
 import { WhoMustChange } from "@/components/console/inventory/connections"
 import {
+  CRITICAL_WHY,
   cryptographicPairs,
   inventoryHref,
   kexClass,
@@ -47,7 +48,7 @@ import {
 } from "@/components/console/primitives"
 import type { ScopedChange, ScopedInventory, ScopedService } from "@/hooks/use-inventory"
 import type { ApiCertificate, ApiEndpoint, InventoryRisk } from "@/lib/guardian/api-types"
-import { ago, plural } from "@/lib/guardian/format"
+import { ago, pct, plural } from "@/lib/guardian/format"
 import { riskTone, type Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
@@ -63,7 +64,6 @@ import { NoMatch } from "@/components/console/data-toolbar"
 /** The tiers in severity order, as every bar and legend draws them: worst first, then safe, then what was not assessed and what uses no cryptography. */
 const MIX: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]
 
-const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
 /** The inventory over `scope`, narrowed as `p` says. */
 const toInventory = (scope: DiscoverScope, p: Partial<InventoryParams> = {}) =>
@@ -146,8 +146,7 @@ export function ReadinessCard({ inv, scope }: { inv: ScopedInventory; scope: Dis
       <CardLabel id={id}>
         Quantum readiness
         <InfoTip label="About the risk tiers">
-          Critical: exposed now (NULL cipher suite, TLS 1.1 or earlier, RSA key transport). High: classical key
-          exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is
+          Critical: exposed now. {CRITICAL_WHY} High: classical key exchange, exposed to harvest now, decrypt later. Medium: post-quantum, but not FIPS 203. Not assessed is
           never counted as quantum-safe. Pairs with no cryptography, such as ICMP or DNS, are excluded from the share.
         </InfoTip>
       </CardLabel>

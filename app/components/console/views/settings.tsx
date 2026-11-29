@@ -118,30 +118,60 @@ export function SettingsView() {
     { k: "Renewal endpoint", d: "The only route nodes call. Accepts expired credentials; every refusal returns the same response.", v: "POST /nodes/:id/credential", src: "@Public() · bearer per node" },
   ]
 
-  const lastRenewal: Row = g.upstreamOffline
-    ? { k: "Last renewal", d: "This credential has no renewal endpoint, so this guardian makes no outbound calls. Replacement credentials are installed manually.", st: { tone: "muted", word: "Offline" }, src: "credential" }
-    : g.upstreamFailing
-      ? { k: "Last renewal", d: "Renewal is failing. Realms and nodes in this tree are unaffected.", st: { tone: "bad", word: "Failing" }, note: credential.error ?? undefined, src: "guardian.last_renewal_at" }
-      : deployment.lastRenewalAt
-        ? { k: "Last renewal", d: "Renewal is automatic.", st: { tone: "ok", word: "OK" }, note: ftime(deployment.lastRenewalAt), src: "guardian.last_renewal_at" }
-        : { k: "Last renewal", d: "Renewal is automatic, in the credential’s last 14 days.", st: { tone: "muted", word: "Not yet due" }, src: "guardian.last_renewal_at" }
+  const last = g.renewal.last
+  const lastRenewal = {
+    k: "Last renewal",
+    d: g.upstreamOffline
+      ? "This credential has no renewal endpoint, so this guardian makes no outbound calls. Replacement credentials are installed manually."
+      : g.upstreamFailing
+        ? "Renewal is failing. Realms and nodes in this tree are unaffected."
+        : "Renewal is automatic.",
+    st: { tone: last.tone, word: last.word },
+    // Failing, why too: the banners that say so lead here.
+    note: g.upstreamFailing && credential.error ? `${last.detail} · ${credential.error}` : last.detail,
+    src: g.upstreamOffline ? "credential" : "guardian.last_renewal_at",
+  } satisfies Row
 
   const delegation: Row[] = [
     g.adopted
       ? { k: "Status", d: "Whether a realm credential has been ingested.", st: { tone: "ok", word: "Adopted" }, src: "GET /guardian" }
       : { k: "Status", d: "Whether a realm credential has been ingested.", st: { tone: "warn", word: "Not adopted" }, note: "commissioning unavailable", src: "GET /guardian" },
+    ...(deployment.credentialRefused
+      ? [
+          {
+            k: "Mounted credential",
+            d: g.adopted
+              ? "Refused at the API’s last start. The realm already adopted keeps running."
+              : "Refused at the API’s last start. Nothing is adopted until a valid credential is mounted.",
+            st: { tone: "bad" as const, word: "Refused" },
+            note: `${deployment.credentialRefused.message} · ${ftime(deployment.credentialRefused.at)}`,
+            src: "secrets/guardian_credential",
+          },
+        ]
+      : []),
+    ...(deployment.credentialUnchecked
+      ? [
+          {
+            k: "Mounted credential",
+            d: "The signer has not answered for it since the API started. The API asks again until it does, then adopts or refuses it.",
+            st: { tone: "warn" as const, word: "Not checked" },
+            note: `${deployment.credentialUnchecked.message} · since ${ftime(deployment.credentialUnchecked.at)}`,
+            src: "secrets/guardian_credential",
+          },
+        ]
+      : []),
     { k: "Guardian ID", d: "This deployment’s identity in the realm tree.", v: deployment.guardianId, src: "credential" },
     { k: "Tier", d: "For display only. The delegation depth (pathLen) is read from the verified chain.", v: `${tierLabel(deployment.tier)} · pathLen ${g.pathLen}`, src: "credential · chain" },
     {
       k: "Not after",
-      d: "Extended at each renewal with Traveller. If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.",
+      d: `${g.renewal.said} If it lapses, this tree is disconnected from its parent; realms and nodes within it are unaffected.`,
       v: credential.notAfterLabel,
       // In the dashboard's words: a lapsed delegation is days since, never "-7 days".
       note: `${days < 0 ? `expired ${plural(-days, "day")} ago` : `${plural(days, "day")} remaining`}${g.cut ? " · disconnected from the genesis tree" : ""}`,
       src: "chain",
     },
     lastRenewal,
-    { k: "Renews with", d: "The only outbound connection this guardian makes. Air-gapped deployments make none.", v: g.upstreamOffline ? "None · offline" : "Traveller", src: "credential · renewalUrl" },
+    { k: "Renews with", d: "The only outbound connection this guardian makes. Air-gapped deployments make none.", v: g.renewal.source, src: "credential · renewalUrl" },
     { k: "Root key", d: "The realm root private key. No route returns it.", st: { tone: "ok", word: "Sealed" }, note: "AES-256-GCM", src: "guardian_seal_key" },
   ]
 
@@ -246,7 +276,7 @@ export function SettingsView() {
             <TabsContent value="delegation" className="flex flex-col gap-4">
               <SettingsCard
                 title="Realm credential"
-                meta="This guardian’s delegation and its renewal with Traveller"
+                meta={`This guardian’s delegation and its renewal with ${g.renewal.with}`}
                 action={
                   <span className="inline-flex items-center gap-2 text-xs">
                     <StatusDot tone={g.adopted ? "ok" : "warn"} className="size-2" />
@@ -270,17 +300,15 @@ export function SettingsView() {
                       </div>
                       <Meter value={credential.pct} tone={level} label="Realm credential remaining" />
                       <span className="text-xs text-muted-foreground">
-                        {g.upstreamOffline
-                          ? "Replaced manually with a new credential: this deployment renews with nothing."
-                          : "Extended at each renewal with Traveller. Renewal is automatic."}
+                        {g.renewal.said}
                       </span>
                     </div>
                     <div className="flex flex-col gap-2.5 px-5 py-4">
                       <span className="text-xs font-medium text-muted-foreground">Last renewal</span>
                       <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base font-medium">
-                        <StatusDot tone={lastRenewal.st!.tone} className="size-2" />
-                        {lastRenewal.st!.word}
-                        {lastRenewal.note && <span className="font-mono text-sm font-normal text-foreground/60 wrap-anywhere">· {lastRenewal.note}</span>}
+                        <StatusDot tone={last.tone} className="size-2" />
+                        {last.word}
+                        <span className="font-mono text-sm font-normal text-foreground/60 wrap-anywhere">· {lastRenewal.note}</span>
                       </span>
                       <span className="text-xs text-muted-foreground">
                         If the credential lapses, only the link to the parent tree is lost; realms and nodes in this tree are

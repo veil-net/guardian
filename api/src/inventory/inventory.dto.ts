@@ -5,6 +5,7 @@ import {
   type Blocker,
   type Policy,
   type Risk,
+  type RiskCode,
 } from './inventory.risk';
 
 /** How far back a view reads, by the last time a row was seen. */
@@ -69,6 +70,8 @@ export interface ServiceRow {
   source: 'interfaces' | 'overlay';
   /** The worst assessed row's; "unassessed" only when no row was assessed. */
   risk: Risk;
+  /** Why, as a stable code (`inventory.risk.ts`); `riskReason` says it in words. */
+  riskCode: RiskCode;
   riskReason: string;
   keyExchange: string;
   group: string | null;

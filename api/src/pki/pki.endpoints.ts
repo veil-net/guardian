@@ -10,7 +10,10 @@ import {
 } from '@nestjs/common';
 import { eq, inArray, isNull, lt, or } from 'drizzle-orm';
 
+import type { Actor } from '../common/actor';
+import { inBatches } from '../common/batches';
 import { DRIZZLE, type Database } from '../database/database.module';
+import { assessEndpoint } from '../inventory/inventory.risk';
 import {
   certAuthorities,
   certEndpoints,
@@ -36,13 +39,6 @@ const HANDSHAKE_TIMEOUT_MS = 10_000;
 
 /** How many endpoints are probed at once. */
 const AT_ONCE = 4;
-
-/** Who added an endpoint, or probed one by hand. */
-export interface EndpointActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
 
 /**
  * The TLS endpoints this guardian watches: probed with `conflux cert probe`
@@ -76,7 +72,16 @@ export class EndpointsService
   ) {}
 
   onApplicationBootstrap(): void {
-    this.timer = setInterval(() => void this.probeDue(), TICK_MS);
+    // Logged and tried at the next tick, as the lists are (`PkiService`).
+    this.timer = setInterval(
+      () =>
+        void this.probeDue().catch((error: Error) =>
+          this.logger.warn(
+            `The endpoints due were not looked for: ${error.message}`,
+          ),
+        ),
+      TICK_MS,
+    );
     this.timer.unref();
   }
 
@@ -92,10 +97,7 @@ export class EndpointsService
     return this.views(rows);
   }
 
-  async watch(
-    dto: WatchEndpointDto,
-    actor: EndpointActor,
-  ): Promise<EndpointView> {
+  async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
     const serverName =
       dto.serverName && dto.serverName !== dto.host ? dto.serverName : '';
     const [row] = await this.db
@@ -121,7 +123,7 @@ export class EndpointsService
       : this.probe(row.id);
   }
 
-  async unwatch(id: string, actor: EndpointActor): Promise<void> {
+  async unwatch(id: string, actor: Actor): Promise<void> {
     const [row] = await this.db
       .delete(certEndpoints)
       .where(eq(certEndpoints.id, id))
@@ -130,11 +132,16 @@ export class EndpointsService
     await this.record('endpoint-removed', actor, row, null, {});
   }
 
-  /** Probes one endpoint now; a probe of it already running is joined. */
-  probe(id: string): Promise<EndpointView> {
+  /**
+   * Probes one endpoint now; a probe of it already running is joined. `roots`
+   * as a round read them, or read for this probe alone.
+   */
+  probe(id: string, roots?: string[]): Promise<EndpointView> {
     const running = this.running.get(id);
     if (running) return running;
-    const next = this.probeOne(id).finally(() => this.running.delete(id));
+    const next = this.probeOne(id, roots).finally(() =>
+      this.running.delete(id),
+    );
     this.running.set(id, next);
     return next;
   }
@@ -175,18 +182,25 @@ export class EndpointsService
   }
 
   private async inTurn(ids: string[]): Promise<void> {
-    const queue = [...ids];
-    const worker = async () => {
-      for (let id = queue.shift(); id; id = queue.shift()) {
-        await this.probe(id).catch((error: Error) =>
-          this.logger.warn(`An endpoint was not probed: ${error.message}`),
-        );
-      }
-    };
-    await Promise.all(Array.from({ length: AT_ONCE }, worker));
+    if (ids.length === 0) return;
+    // Once for the round: no root is made or dropped by a probe.
+    const roots = await this.roots();
+    await inBatches(ids, AT_ONCE, (id) =>
+      this.probe(id, roots).catch((error: Error) =>
+        this.logger.warn(`An endpoint was not probed: ${error.message}`),
+      ),
+    );
   }
 
-  private async probeOne(id: string): Promise<EndpointView> {
+  /** Every authority's root here, PEM: what a served chain is verified against. */
+  private async roots(): Promise<string[]> {
+    const rows = await this.db
+      .select({ rootPem: certAuthorities.rootPem })
+      .from(certAuthorities);
+    return rows.map((r) => r.rootPem);
+  }
+
+  private async probeOne(id: string, given?: string[]): Promise<EndpointView> {
     await this.requireToolkit();
     const [row] = await this.db
       .select()
@@ -194,9 +208,7 @@ export class EndpointsService
       .where(eq(certEndpoints.id, id));
     if (!row) throw new NotFoundException('Endpoint not found.');
 
-    const roots = await this.db
-      .select({ rootPem: certAuthorities.rootPem })
-      .from(certAuthorities);
+    const roots = given ?? (await this.roots());
     const result = await inWorkspace(async (ws) => {
       const args = [
         `${row.host.includes(':') ? `[${row.host}]` : row.host}:${row.port}`,
@@ -205,7 +217,7 @@ export class EndpointsService
       ];
       if (row.serverName) args.push('--name', row.serverName);
       if (roots.length > 0) {
-        await ws.write('roots.pem', roots.map((r) => r.rootPem).join(''));
+        await ws.write('roots.pem', roots.join(''));
         args.push('--ca', 'roots.pem');
       }
       return this.tool.probe(args, ws.dir, HANDSHAKE_TIMEOUT_MS);
@@ -278,7 +290,7 @@ export class EndpointsService
 
   private async record(
     action: PkiAction,
-    actor: EndpointActor | null,
+    actor: Actor | null,
     row: CertEndpointRow,
     serial: string | null,
     details: Record<string, unknown>,
@@ -307,8 +319,10 @@ export class EndpointsService
 
 /**
  * A probe's answer against the requirement: a post-quantum key exchange, ML-KEM
- * alone or in a hybrid. A handshake that never completed is unreachable, in
- * conflux's words; a chain that verified to a root here names its leaf.
+ * alone or in a hybrid, which only a classical one fails (`assessEndpoint`,
+ * where a probe is rated as a flow is). A handshake that never completed is
+ * unreachable, in conflux's words; a chain that verified to a root here names
+ * its leaf.
  *
  * **The leaf is dated whatever its chain.** conflux describes the certificate
  * the server sent first whether or not it verified, so a certificate from
@@ -354,7 +368,7 @@ export function judged(
         }
       : {}),
   };
-  if (result.groupClass === 'classical') {
+  if (assessEndpoint(result).code === 'endpoint-classical') {
     return {
       outcome: 'fails',
       report: {

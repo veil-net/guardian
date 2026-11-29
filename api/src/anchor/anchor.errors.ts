@@ -25,8 +25,15 @@ import { Reason, reasonFromJSON } from './gen/anchor/v1/common';
  * told. Traveller's `anchor.errors.ts` is the same mapping. Orders an admin
  * node sends are mapped in `realm-control/control.errors.ts` first, and what it
  * leaves comes here.
+ *
+ * `expected` is a refusal the caller asked for, as `ConfluxPin` asks a pinned
+ * daemon to refuse a stranger's root: it is mapped the same, and not logged,
+ * since it is the answer and no fault.
  */
-export function mapGrpcError(error: ServiceError): HttpException {
+export function mapGrpcError(
+  error: ServiceError,
+  expected?: Reason,
+): HttpException {
   switch (error.code) {
     /**
      * A state a retry reaches again, and the daemon's message names it. Only
@@ -37,7 +44,7 @@ export function mapGrpcError(error: ServiceError): HttpException {
       if (anchorReason(error) === Reason.REASON_NOT_RUNNING) {
         return new ServiceUnavailableException('The anchor is not running');
       }
-      return ourFault(error) ?? new ConflictException(error.details);
+      return ourFault(error, expected) ?? new ConflictException(error.details);
 
     /**
      * What the channel reports when the socket has gone. Worth retrying. The
@@ -54,7 +61,9 @@ export function mapGrpcError(error: ServiceError): HttpException {
       return new NotFoundException(error.details);
 
     case status.INVALID_ARGUMENT:
-      return ourFault(error) ?? new BadRequestException(error.details);
+      return (
+        ourFault(error, expected) ?? new BadRequestException(error.details)
+      );
 
     /**
      * A rule refused, not this caller: a path outside `-credentials-dir`, for
@@ -75,7 +84,7 @@ export function mapGrpcError(error: ServiceError): HttpException {
         ? new NotImplementedException(
             'This daemon does not serve the Credentials service',
           )
-        : new InternalServerErrorException(error.details);
+        : internal(error, error.details, expected);
 
     /**
      * Our token, not the caller's. A 401 here would tell an API consumer to
@@ -83,22 +92,30 @@ export function mapGrpcError(error: ServiceError): HttpException {
      * was refused is one they have never seen.
      */
     case status.UNAUTHENTICATED:
-      return new InternalServerErrorException('The anchord token was refused');
+      return internal(error, 'The anchord token was refused', expected);
 
     case status.DEADLINE_EXCEEDED:
       return new GatewayTimeoutException('The anchor did not respond in time');
 
-    /** grpc-js's own among them (`CANCELLED`, `RESOURCE_EXHAUSTED`, `INTERNAL`), whose words are not the daemon's. */
+    /**
+     * grpc-js's own among them (`CANCELLED`, `RESOURCE_EXHAUSTED`, `INTERNAL`),
+     * whose words are not the daemon's and can name local paths: the body is
+     * the daemon's words only when it attached a reason.
+     */
     default:
-      return new InternalServerErrorException(
-        daemonSaid(error, 'The anchor call failed'),
+      return internal(
+        error,
+        anchorReason(error) === Reason.REASON_UNSPECIFIED
+          ? 'The anchor call failed'
+          : error.details,
+        expected,
       );
   }
 }
 
 /**
  * A refusal of something only this deployment could have got wrong, as a 500
- * so it is logged rather than read as the caller's mistake.
+ * (`internal`, which logs it) rather than read as the caller's mistake.
  *
  * Every root and chain guardian signs with is its own, so a pinned daemon
  * refusing one (`REASON_REALM_ROOT_PINNED`) means the conflux release this API
@@ -109,24 +126,53 @@ export function mapGrpcError(error: ServiceError): HttpException {
  * The refusal is kept as the cause, so a caller that has to tell a pin from
  * anything else can (`isPinnedRefusal`).
  */
-function ourFault(error: ServiceError): HttpException | null {
+function ourFault(
+  error: ServiceError,
+  expected: Reason | undefined,
+): HttpException | null {
   switch (anchorReason(error)) {
     case Reason.REASON_REALM_ROOT_PINNED:
-      return new InternalServerErrorException(
+      return internal(
+        error,
         `${error.details}. The anchord this API runs is pinned to a different ` +
           'genesis than the realm credential: deploy from the branch whose ' +
           "conflux channel matches the credential's release pin, or pass " +
           'setup.sh --conflux a release pinned to it.',
-        { cause: error },
+        expected,
       );
     case Reason.REASON_CRED_TAINTS:
-      return new InternalServerErrorException(error.details);
+      return internal(error, error.details, expected);
     default:
       return null;
   }
 }
 
 const logger = new Logger('AnchorErrors');
+
+/**
+ * A 500, with the daemon's words in the log, and the refusal kept as its cause.
+ *
+ * Logged here because nothing else would: Nest's exception filter logs only what
+ * is not an `HttpException`, so a 500 this API chose to answer reaches the caller
+ * and nobody else. Each is a fault on our side that nobody outside can act on,
+ * which is exactly what the log is for. The daemon's words name no secret: key
+ * material and the bearer token travel in requests, never in its refusals. The
+ * refusal a caller asked for (`expected`) is no fault, and is not logged.
+ */
+function internal(
+  error: ServiceError,
+  body: string,
+  expected: Reason | undefined,
+): InternalServerErrorException {
+  const reason = anchorReason(error);
+  if (reason === Reason.REASON_UNSPECIFIED || reason !== expected) {
+    logger.error(
+      `anchord call failed (${status[error.code]}): ${error.details}`,
+    );
+  }
+
+  return new InternalServerErrorException(body, { cause: error });
+}
 
 /**
  * The daemon's own words when the daemon said them, else `ours`, with theirs in

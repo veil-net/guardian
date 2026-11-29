@@ -162,29 +162,25 @@ function Ask({
               orders.
             </InfoTip>
           </FieldLegend>
-          {POWERS.map((p) => {
-            const allowed = !p.admin || g.can.realm
-            return (
-              <Field key={p.power} orientation="horizontal" data-disabled={!allowed || undefined}>
-                <Checkbox
-                  id={`cc-${p.power}`}
-                  checked={powers.includes(p.power)}
-                  disabled={!allowed}
-                  onCheckedChange={(v) => {
-                    setPowers((now) => (v === true ? [...now, p.power] : now.filter((x) => x !== p.power)))
-                    setError("")
-                  }}
-                />
-                <FieldContent>
-                  <FieldLabel htmlFor={`cc-${p.power}`}>{p.label}</FieldLabel>
-                  <FieldDescription>
-                    <span className="font-mono">{p.what}</span>
-                    {allowed ? "" : " · requires the Admin role"}
-                  </FieldDescription>
-                </FieldContent>
-              </Field>
-            )
-          })}
+          {/* Only what the role may grant: block and compartments are an admin's, absent for anyone else. */}
+          {POWERS.filter((p) => !p.admin || g.can.realm).map((p) => (
+            <Field key={p.power} orientation="horizontal">
+              <Checkbox
+                id={`cc-${p.power}`}
+                checked={powers.includes(p.power)}
+                onCheckedChange={(v) => {
+                  setPowers((now) => (v === true ? [...now, p.power] : now.filter((x) => x !== p.power)))
+                  setError("")
+                }}
+              />
+              <FieldContent>
+                <FieldLabel htmlFor={`cc-${p.power}`}>{p.label}</FieldLabel>
+                <FieldDescription>
+                  <span className="font-mono">{p.what}</span>
+                </FieldDescription>
+              </FieldContent>
+            </Field>
+          ))}
         </FieldSet>
       )}
 

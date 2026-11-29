@@ -1,3 +1,4 @@
+import type { Profile } from '../config/profiles';
 import type { InventoryFlowRow } from '../database/schema';
 import type { InventoryQuery, ServiceRow } from './inventory.dto';
 import { comparisonOf, planOf, planView } from './inventory.plan';
@@ -20,6 +21,7 @@ const pair = (over: Partial<ServiceRow>): ServiceRow => ({
   application: 'curl',
   source: 'interfaces',
   risk: 'high',
+  riskCode: 'classical',
   riskReason: 'Classical key exchange: harvest now, decrypt later',
   keyExchange: 'classical',
   group: 'x25519',
@@ -475,7 +477,7 @@ describe('planView', () => {
   };
 
   it('plans the query’s pairs, and compares them under the other policy', () => {
-    const view = planView(scope(rows), Q);
+    const view = planView(scope(rows), Q, 'us-dod');
 
     expect(view).toMatchObject({
       window: '7d',
@@ -491,13 +493,37 @@ describe('planView', () => {
       groups: [{ group: 'X25519MLKEM768', keyExchange: 'hybrid', pairs: 1 }],
     });
 
-    expect(planView(scope(rows), { ...Q, source: 'all' }).steps).toHaveLength(
-      2,
+    expect(
+      planView(scope(rows), { ...Q, source: 'all' }, 'us-dod').steps,
+    ).toHaveLength(2);
+  });
+
+  it('is dated by the profile, and under CNSA 2.0 by CNSA 2.0 too', () => {
+    const dates = (profile: Profile, policy: InventoryQuery['policy']) =>
+      planView(scope(rows), { ...Q, policy }, profile).deadlines.map(
+        (d) => `${d.at} ${d.label}`,
+      );
+    expect(dates('us-dod', 'nist')).toEqual([
+      '2030-01-02 TLS 1.3 required',
+      '2030-12-31 Post-quantum key establishment',
+      '2031-12-31 Post-quantum signatures',
+      '2035-12-31 Migration complete',
+    ]);
+    expect(dates('us-dod', 'cnsa')).toContain(
+      '2033-12-31 CNSA 2.0 alone in servers and cloud services',
     );
+    expect(dates('au-ism', 'nist')).toEqual([
+      '2030-12-31 Traditional asymmetric cryptography no longer used',
+    ]);
+    expect(dates('uk-mod', 'cnsa')).toEqual([
+      '2028-12-31 Discovery done and a migration plan',
+      '2031-12-31 Highest-priority migrations done',
+      '2035-12-31 Migration complete',
+    ]);
   });
 
   it('compares the same pairs either way round: under CNSA 2.0, what NIST would let pass', () => {
-    const view = planView(scope(rows), { ...Q, policy: 'cnsa' });
+    const view = planView(scope(rows), { ...Q, policy: 'cnsa' }, 'us-dod');
 
     // ML-KEM-768 is Medium under CNSA 2.0: at risk, and still no change on the plan.
     expect(view.steps.map((s) => s.subject)).toEqual(['python3.11']);

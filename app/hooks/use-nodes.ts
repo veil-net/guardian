@@ -5,7 +5,7 @@ import { queryOptions, useMutation, useQueries, useQuery, useQueryClient, type U
 import type { ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
 import { nodeFromApi } from "@/lib/guardian/map"
 import type { ConfluxNode } from "@/lib/guardian/types"
-import { byId, jsonBody, putEntry, read, retryUnlessAnswered, type ById } from "@/lib/query"
+import { byId, type ById, jsonBody, putEntry, read, readOnce, retryUnlessAnswered } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { telemetryKeys } from "@/hooks/use-telemetry"
 
@@ -73,10 +73,7 @@ function useNodeManifest(node: ConfluxNode | undefined, enabled: boolean) {
     queryFn: async () =>
       (await read<{ manifest: string }>(await fetch(`${nodesPath(node!.realm)}/${enc(node!.id)}/manifest`))).manifest,
     enabled: enabled && !!node,
-    staleTime: Infinity,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
+    ...readOnce,
   })
 }
 

@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.2 --push   # release job, your registry
-# NODE_BASE=registry.example/node-fips:24.22.2                          # in secrets/.env
+./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # release job, your registry
+# NODE_BASE=registry.example/node-fips:24.22.3                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
@@ -52,13 +52,13 @@ licensed would have sunk the whole approach. It is not: the FIPS jars are MIT,
 free for open-source and commercial use. Keyfactor sells support, not the
 library.
 
-## The September 2026 deadline
+## FIPS 140-2 ended on 21 September 2026
 
-**FIPS 140-2 sunsets on 21 September 2026.**
+**Every FIPS 140-2 certificate went historical on 21 September 2026.**
 
 The older OpenSSL FIPS providers — 3.0.8 and 3.0.9, certificates **#4282** and
-**#4811** — are 140-2 and expire on that date. Anything still built against them
-is validated only until then.
+**#4811** — are 140-2, and anything still built against them has run no
+validated module since that date.
 
 This stack pins **OpenSSL FIPS Provider 3.1.2, certificate #4985**, which is
 140-3 and valid to March 2030. `node-fips/Dockerfile` states this in a comment

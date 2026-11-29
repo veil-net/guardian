@@ -1,9 +1,10 @@
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
-import type { SealService } from '../crypto/seal.service';
+import { sealedAt } from '../crypto/seal';
 import type { Database } from '../database/database.module';
-import { guardian, type RealmRow } from '../database/schema';
+import { guardian, realms, type RealmRow } from '../database/schema';
+import { testSealer } from '../testing/sealer';
 import type { RealmChainVerifier, VerifiedChain } from './realm.chain';
 import { RealmService } from './realm.service';
 
@@ -18,6 +19,9 @@ describe('RealmService delegation renewal', () => {
   const DAY = 86_400_000;
   const ALL = { telemetry: true, block: true, taint: true, subnets: true };
 
+  /** Each realm's seed sealed for its row, as the root's is opened from there. */
+  const sealer = testSealer();
+
   const realm = (name: string, over: Partial<RealmRow> = {}): RealmRow =>
     ({
       id: name,
@@ -26,7 +30,10 @@ describe('RealmService delegation renewal', () => {
       status: 'active',
       realmId: `realm-${name}`,
       rootPublicKey: Buffer.from(name).toString('hex'),
-      rootSeed: { v: 1, iv: '', tag: '', ct: '' },
+      rootSeed: sealer.seal(
+        Buffer.alloc(32),
+        sealedAt(realms.rootSeed, `realm-${name}`),
+      ),
       chain: Buffer.from(`chain-${name}`).toString('base64'),
       notAfter: new Date(Date.now() + 5 * DAY),
       pathLen: 0,
@@ -98,10 +105,6 @@ describe('RealmService delegation renewal', () => {
           key
         ],
     } as unknown as ConfigService;
-    const sealer = {
-      open: () => Buffer.alloc(32),
-    } as unknown as SealService;
-
     const service = new RealmService(db, anchor, verifier, sealer, config);
     const resigned = () =>
       updates

@@ -4,10 +4,20 @@
  * Keycloak realm.
  */
 
-import type { Powers } from "./types"
+import type { CredentialRefusal, Powers, RoleId } from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
+  /** How long a node credential is signed for: `GUARDIAN_NODE_CREDENTIAL_DAYS`. */
+  nodeCredentialDays: number
+  /** How long a sub-realm delegation is signed for: `GUARDIAN_DELEGATION_DAYS`. */
+  delegationDays: number
+  /** How long before its end a delegation, this guardian's own or a sub-realm's, is renewed: `GUARDIAN_RENEWAL_LEAD_DAYS`. */
+  renewalLeadDays: number
+  /** The mounted credential the API refused at its last start, and why; null when it refused none. */
+  credentialRefused: CredentialRefusal | null
+  /** The mounted credential the signer has not answered for yet, since when, and its last answer; the API asks again until it does. */
+  credentialUnchecked: CredentialRefusal | null
   guardianId?: string | null
   guardianName?: string
   tier?: string | null
@@ -48,7 +58,7 @@ export interface ApiAccount {
   email: string | null
   enabled: boolean
   /** The highest guardian role held, or none. */
-  role: "guardian-admin" | "guardian-manager" | "guardian-auditor" | "guardian-user" | null
+  role: RoleId | null
   createdAt: string | null
   /** What Keycloak still asks at sign-in: CONFIGURE_TOTP, UPDATE_PASSWORD. */
   pending: string[]
@@ -449,6 +459,30 @@ export type InventorySource = "interfaces" | "overlay" | "all"
 /** Which groups pass: NIST/OMB takes ML-KEM-768 hybrids, CNSA 2.0 wants ML-KEM-1024. */
 export type InventoryPolicy = "nist" | "cnsa"
 
+/**
+ * Why a verdict, as a stable code (`api/src/inventory/inventory.risk.ts`):
+ * what a readiness report numbers its findings by. The console shows the
+ * words beside it (`riskReason`), never works one out.
+ */
+export type RiskCode =
+  | "null-cipher"
+  | "legacy-tls"
+  | "rsa-key-transport"
+  | "no-forward-secrecy"
+  | "anonymous"
+  | "ssh-sha1"
+  | "classical"
+  | "endpoint-classical"
+  | "not-nist"
+  | "below-cnsa"
+  | "classical-signature"
+  | "pqc-signature"
+  | "hybrid"
+  | "pqc"
+  | "resumed"
+  | "not-observed"
+  | "none"
+
 /** One service pair, as `GET /realms/:id/inventory` lists it. */
 export interface ApiInventoryService {
   /** Stable across windows: a hash of source, server, port, transport, protocol and application. */
@@ -464,6 +498,7 @@ export interface ApiInventoryService {
   application: string | null
   source: "interfaces" | "overlay"
   risk: InventoryRisk
+  riskCode: RiskCode
   /** The risk in a few words: "TLS 1.1", "Classical key exchange: harvest now, decrypt later". */
   riskReason: string
   /** anchor's verdict: pqc, hybrid, classical, none (no cryptographic protocol), resumed, unknown. */
@@ -564,10 +599,26 @@ export interface ApiPlanStep {
 }
 
 /**
+ * A date the migration is measured against, by the deployment's profile
+ * (`api/src/config/deadlines.ts`): what is due, the day (UTC), as its source
+ * writes it, who set it, and what it applies to.
+ */
+export interface ApiDeadline {
+  key: string
+  label: string
+  at: string
+  text: string
+  source: string
+  applies: ("tls" | "key-exchange" | "signatures" | "cnsa" | "all")[]
+  policy?: "cnsa"
+}
+
+/**
  * `GET /realms/:id/inventory/plan?window&source&policy`: the migration plan,
  * worked out by the API over every pair, auditor and up. `other` is what the
  * other policy moves: the pairs quantum-safe under NIST and not under CNSA
  * 2.0, by the group NIST read (or, with none, the kind of key exchange).
+ * `deadlines` are the deployment's profile's, under the policy, soonest first.
  */
 export interface ApiInventoryPlan {
   window: InventoryWindow
@@ -583,6 +634,144 @@ export interface ApiInventoryPlan {
     policy: InventoryPolicy
     pairs: number
     groups: { group: string | null; keyExchange: string; pairs: number }[]
+  }
+  deadlines: ApiDeadline[]
+}
+
+/** A finding's level: the risk tiers that are at risk, and what could not be assessed. */
+export type ReportSeverity = "critical" | "high" | "medium" | "informational"
+
+/** When a finding or a step is due: now, a deadline of the profile's, or nothing to fix. */
+export type ReportDue = "now" | ApiDeadline | null
+
+/** A probed endpoint, as a report names it. */
+export interface ApiReportEndpoint {
+  host: string
+  port: number
+  serverName: string | null
+  outcome: ProbeOutcome | null
+  probedAt: string | null
+  version: string | null
+  group: string | null
+  signature: string | null
+  code: RiskCode | null
+  /** The finding that counts it instead: a server the flows saw too. */
+  alsoIn: string | null
+}
+
+/** A live certificate issued here, as a report names it. */
+export interface ApiReportCertificate {
+  serial: string
+  commonName: string
+  issuer: string
+  keyAlgorithm: string
+  keyClass: KeyClass
+  notAfter: string
+  status: CertStatus
+}
+
+/** One finding, numbered by the risk codes it holds (PQ-01 to PQ-12), in the API's words. */
+export interface ApiReportFinding {
+  id: string
+  title: string
+  severity: ReportSeverity
+  /** Guardian's endpoints and certificates, whatever the realm scope. */
+  guardianWide: boolean
+  /** What it counts: pairs, endpoints not counted elsewhere, certificates. */
+  count: number
+  pairs: number
+  endpoints: number
+  certificates: number
+  nodes: number
+  realms: string[]
+  who: Partial<Record<InventoryBlocker | "issuer", number>>
+  owner: string
+  steps: string[]
+  due: ReportDue
+  description: string
+  significance: string
+  remediation: string
+  fixCheck: string
+  examples: {
+    realm: string
+    service: string
+    application: string | null
+    protocol: string | null
+    tlsVersion: string | null
+    keyExchange: string
+    group: string | null
+    seenBy: string[]
+    why: string
+  }[]
+  affected: { endpoints: ApiReportEndpoint[]; certificates: ApiReportCertificate[] }
+  seeAlso: string[]
+}
+
+/** One step of the roadmap: a plan step, or guardian's own for its endpoints and certificates. */
+export interface ApiReportStep extends Omit<ApiPlanStep, "key" | "kind" | "who" | "worst" | "phase"> {
+  id: string
+  /** Its realm, or null for guardian's own. */
+  realm: string | null
+  kind: PlanChangeKind | "reissue"
+  who: InventoryBlocker | "issuer"
+  worst: "critical" | "high" | "medium"
+  phase: PlanPhase | "signatures"
+  findings: string[]
+  due: ReportDue
+}
+
+/**
+ * `GET /realms/:id/inventory/report` and `GET /inventory/report`: the
+ * readiness report, recorded under its `id` as it is read, auditor and up.
+ */
+export interface ApiReadinessReport {
+  format: "guardian-readiness-report/1"
+  id: string
+  generatedAt: string
+  asOf: string | null
+  profile: { id: string; name: string }
+  marking: string
+  deployment: string
+  preparedBy: { username: string; role: string | null }
+  window: InventoryWindow
+  source: InventorySource
+  policy: InventoryPolicy
+  period: { from: string; to: string }
+  scope: {
+    all: boolean
+    realms: { id: string; name: string; cidr: string }[]
+    coverage: ApiInventory["coverage"]
+    endpoints: { watched: number; probed: number }
+    certificates: number
+    exclusions: { what: string; why: string }[]
+  }
+  summary: ApiInventory["summary"]
+  posture: {
+    level: Exclude<ReportSeverity, "informational"> | "clear"
+    open: Record<ReportSeverity, number>
+    cryptographic: number
+    safe: number
+  }
+  findings: ApiReportFinding[]
+  steps: ApiReportStep[]
+  deadlines: ApiDeadline[]
+  /** What each severity is acted on by, for the rating criteria: the soonest due of the findings it rates. */
+  actBy: Record<Exclude<ReportSeverity, "informational">, ReportDue>
+  other: { policy: InventoryPolicy; pairs: number }
+  holding: {
+    overlaySafe: number
+    groups: { group: string; pairs: number }[]
+    endpoints: { holding: number; probed: number }
+    certificates: { pqc: number; live: number }
+  }
+  changes: Record<keyof ApiInventory["changes"], (ApiInventoryChange & { realm: string })[]>
+  trend: ApiInventory["trend"]
+  compliance: { framework: string; frameworkName: string; control: string; title: string; evidence: string[] }[]
+  appendix: {
+    nodes: (ApiInventoryMachine & { realm: string })[]
+    endpoints: ApiReportEndpoint[]
+    certificates: ApiReportCertificate[]
+    files: { cbom: string; csv: string[] }
   }
 }
 

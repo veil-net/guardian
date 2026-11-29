@@ -12,10 +12,11 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AnchorBinary } from '../anchor/anchor.binary';
+import type { Actor } from '../common/actor';
 import { streamCsv, type Transaction } from '../common/csv';
 import {
   newestFirst,
@@ -25,6 +26,7 @@ import {
   type Range,
 } from '../common/paging';
 import type { GuardianConfig } from '../config/guardian.config';
+import { sealedAt } from '../crypto/seal';
 import { SealService } from '../crypto/seal.service';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -79,21 +81,29 @@ import {
   type Workspace,
 } from './pki.workspace';
 
-/** Who acted, as every record here names them. */
-export interface PkiActor {
-  subject: string;
-  username: string | null;
-  sourceAddr: string | null;
-}
-
 /** A certificate this close to its end is expiring, and the console says renew. */
 export const EXPIRING_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** How often a list is published again: daily, well inside any `crlDays`. */
+/** How often a list is published again: daily, and sooner for one made for a day (`crlDue`). */
 const REPUBLISH_MS = 24 * 60 * 60 * 1000;
 
 /** How often the lists due are looked for. */
 const CRL_TICK_MS = 60 * 60 * 1000;
+
+/**
+ * Whether an authority's lists are published again at this look: once a day,
+ * and also before the list's `nextUpdate` comes within two looks -- a list made
+ * for a day would otherwise pass its `nextUpdate` until the look after it.
+ */
+export function crlDue(
+  row: { crlPublishedAt: Date; crlNextUpdate: Date },
+  now: number,
+): boolean {
+  return (
+    row.crlPublishedAt.getTime() < now - REPUBLISH_MS ||
+    row.crlNextUpdate.getTime() <= now + 2 * CRL_TICK_MS
+  );
+}
 
 /** The defaults `conflux cert ca init` makes a CA with. */
 const ROOT_ALGORITHM: Algorithm = 'ml-dsa-87';
@@ -136,10 +146,18 @@ export class PkiService
 
   onApplicationBootstrap(): void {
     // A first look a minute after boot, then hourly. `unref`, so neither holds
-    // the process open at shutdown.
-    this.first = setTimeout(() => void this.republishDue(), 60_000);
+    // the process open at shutdown. A look that fails is logged and the next
+    // tries again: nothing awaits a timer, and a rejection nothing handles
+    // ends the process.
+    const look = () =>
+      void this.republishDue().catch((error: Error) =>
+        this.logger.warn(
+          `The revocation lists due were not looked for: ${error.message}`,
+        ),
+      );
+    this.first = setTimeout(look, 60_000);
     this.first.unref();
-    this.timer = setInterval(() => void this.republishDue(), CRL_TICK_MS);
+    this.timer = setInterval(look, CRL_TICK_MS);
     this.timer.unref();
   }
 
@@ -164,15 +182,7 @@ export class PkiService
   async authorities(): Promise<AuthorityView[]> {
     const [rows, counts] = await Promise.all([
       this.db.select().from(certAuthorities).orderBy(certAuthorities.createdAt),
-      this.db
-        .select({
-          authorityId: certificates.authorityId,
-          issued: sql<number>`count(*)::int`,
-          revoked: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NOT NULL)::int`,
-          expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
-        })
-        .from(certificates)
-        .groupBy(certificates.authorityId),
+      this.certificateCounts(),
     ]);
     const byId = new Map(counts.map((c) => [c.authorityId, c]));
     return rows.map((row) => this.authorityView(row, byId.get(row.id)));
@@ -180,7 +190,13 @@ export class PkiService
 
   async authority(id: string): Promise<AuthorityView> {
     const row = await this.findAuthority(id);
-    const [count] = await this.db
+    const [count] = await this.certificateCounts(id);
+    return this.authorityView(row, count);
+  }
+
+  /** What each authority issued, by how it stands now; or one authority's. */
+  private certificateCounts(authorityId?: string) {
+    return this.db
       .select({
         authorityId: certificates.authorityId,
         issued: sql<number>`count(*)::int`,
@@ -188,14 +204,15 @@ export class PkiService
         expired: sql<number>`count(*) FILTER (WHERE ${certificates.revokedAt} IS NULL AND ${certificates.notAfter} < now())::int`,
       })
       .from(certificates)
-      .where(eq(certificates.authorityId, id))
+      .where(
+        authorityId ? eq(certificates.authorityId, authorityId) : undefined,
+      )
       .groupBy(certificates.authorityId);
-    return this.authorityView(row, count);
   }
 
   async createAuthority(
     dto: CreateAuthorityDto,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<AuthorityView> {
     await this.requireToolkit();
     const [taken] = await this.db
@@ -261,7 +278,10 @@ export class PkiService
           intermediate: dto.intermediate,
           leafDays: dto.leafDays,
           crlDays: dto.crlDays,
-          passphrase: this.sealer.seal(Buffer.from(passphrase, 'utf8')),
+          passphrase: this.sealer.seal(
+            Buffer.from(passphrase, 'utf8'),
+            sealedAt(certAuthorities.passphrase, slug),
+          ),
           ...made.files,
           tiers: made.tiers,
           crlNumber: made.crl.number,
@@ -289,7 +309,7 @@ export class PkiService
   async updateAuthority(
     id: string,
     dto: UpdateAuthorityDto,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<AuthorityView> {
     await this.db.transaction(async (tx) => {
       const [row] = await tx
@@ -330,7 +350,7 @@ export class PkiService
   }
 
   /** Publishes an authority's lists again, numbered on: by hand, or daily. */
-  async publishCrl(id: string, actor: PkiActor | null): Promise<AuthorityView> {
+  async publishCrl(id: string, actor: Actor | null): Promise<AuthorityView> {
     await this.withAuthority(
       id,
       { action: 'crl-published', actor },
@@ -363,15 +383,20 @@ export class PkiService
     return this.authority(id);
   }
 
-  /** The lists a day old or more, published again. */
+  /** The lists due (`crlDue`), published again. */
   async republishDue(): Promise<void> {
     if (await this.tool.unavailable()) return;
-    const due = await this.db
-      .select({ id: certAuthorities.id, name: certAuthorities.name })
-      .from(certAuthorities)
-      .where(
-        lt(certAuthorities.crlPublishedAt, new Date(Date.now() - REPUBLISH_MS)),
-      );
+    const now = Date.now();
+    const due = (
+      await this.db
+        .select({
+          id: certAuthorities.id,
+          name: certAuthorities.name,
+          crlPublishedAt: certAuthorities.crlPublishedAt,
+          crlNextUpdate: certAuthorities.crlNextUpdate,
+        })
+        .from(certAuthorities)
+    ).filter((row) => crlDue(row, now));
     for (const { id, name } of due) {
       await this.publishCrl(id, null).catch((error: Error) =>
         this.logger.warn(
@@ -431,30 +456,15 @@ export class PkiService
   }
 
   async certificate(serial: string): Promise<CertificateDetail> {
-    const row = await this.findCertificate(serial);
-    const authority = await this.findAuthority(row.authorityId);
-    const [endpoints, events, [successor]] = await Promise.all([
-      this.db
-        .select()
-        .from(certEndpoints)
-        .where(eq(certEndpoints.servedSerial, row.serial)),
+    const [{ row, authority, endpoints, view }, events] = await Promise.all([
+      this.oneCertificate(serial),
       this.db
         .select()
         .from(pkiEvents)
-        .where(eq(pkiEvents.serial, row.serial))
+        .where(eq(pkiEvents.serial, serial))
         .orderBy(desc(pkiEvents.at))
         .limit(100),
-      this.db
-        .select({ serial: certificates.serial })
-        .from(certificates)
-        .where(eq(certificates.replaces, row.serial)),
     ]);
-    const view = certificateView(row, {
-      issuer: issuerName(authority),
-      replacedBy: successor?.serial ?? null,
-      servedOn: endpoints.map(endpointRef),
-      now: Date.now(),
-    });
     return {
       ...view,
       sha256: row.sha256,
@@ -471,6 +481,37 @@ export class PkiService
     };
   }
 
+  /**
+   * One certificate as the table lists it, read alone: its row, its issuer,
+   * the endpoints serving it and what replaced it.
+   */
+  private async oneCertificate(serial: string): Promise<{
+    row: CertificateRow;
+    authority: CertAuthorityRow;
+    endpoints: CertEndpointRow[];
+    view: CertificateView;
+  }> {
+    const row = await this.findCertificate(serial);
+    const [authority, endpoints, [successor]] = await Promise.all([
+      this.findAuthority(row.authorityId),
+      this.db
+        .select()
+        .from(certEndpoints)
+        .where(eq(certEndpoints.servedSerial, row.serial)),
+      this.db
+        .select({ serial: certificates.serial })
+        .from(certificates)
+        .where(eq(certificates.replaces, row.serial)),
+    ]);
+    const view = certificateView(row, {
+      issuer: issuerName(authority),
+      replacedBy: successor?.serial ?? null,
+      servedOn: endpoints.map(endpointRef),
+      now: Date.now(),
+    });
+    return { row, authority, endpoints, view };
+  }
+
   /** What a request asks for, read before anything is issued for it. */
   async inspectRequest(request: string): Promise<RequestView> {
     await this.requireToolkit();
@@ -482,7 +523,7 @@ export class PkiService
     );
   }
 
-  async issue(dto: IssueDto, actor: PkiActor): Promise<IssuedView> {
+  async issue(dto: IssueDto, actor: Actor): Promise<IssuedView> {
     if ((dto.request === undefined) === (dto.algorithm === undefined)) {
       throw new BadRequestException(
         'Provide either a certificate signing request or a key algorithm, not both.',
@@ -518,7 +559,7 @@ export class PkiService
   async renew(
     serial: string,
     dto: RenewDto,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<IssuedView> {
     const row = await this.findCertificate(serial);
     if (row.revokedAt) {
@@ -555,7 +596,7 @@ export class PkiService
   async revoke(
     serial: string,
     reason: RevocationReason,
-    actor: PkiActor,
+    actor: Actor,
   ): Promise<CertificateView> {
     const row = await this.findCertificate(serial);
     if (row.revokedAt) {
@@ -618,10 +659,7 @@ export class PkiService
       },
       [{ serial: row.serial, pem: row.pem }],
     );
-    const [view] = (await this.certificates()).filter(
-      (c) => c.serial === row.serial,
-    );
-    return view;
+    return (await this.oneCertificate(row.serial)).view;
   }
 
   async download(serial: string, form: Download): Promise<Attachment> {
@@ -715,7 +753,7 @@ export class PkiService
       profile: CertificateRow['profile'];
       days?: number;
     },
-    actor: PkiActor,
+    actor: Actor,
     replaces: CertificateRow | null,
   ): Promise<IssuedView> {
     const action: PkiAction = replaces ? 'renewed' : 'issued';
@@ -912,7 +950,7 @@ export class PkiService
     id: string,
     record: {
       action: PkiAction;
-      actor: PkiActor | null;
+      actor: Actor | null;
       serial?: string;
       details?: Record<string, unknown>;
     },
@@ -935,7 +973,9 @@ export class PkiService
           .for('update');
         if (!row)
           throw new NotFoundException('Certificate authority not found.');
-        const passphrase = this.sealer.open(row.passphrase).toString('utf8');
+        const passphrase = this.sealer
+          .open(row.passphrase, sealedAt(certAuthorities.passphrase, row.slug))
+          .toString('utf8');
         return inWorkspace(async (ws) => {
           await layOut(ws, filesOf(row), issued);
           return fn({ tx, row, authority: row, ws, passphrase });
@@ -952,7 +992,7 @@ export class PkiService
   private async refusals<T>(
     record: {
       action: PkiAction;
-      actor: PkiActor | null;
+      actor: Actor | null;
       authorityId?: string;
       serial?: string;
       details?: Record<string, unknown>;
@@ -1255,7 +1295,7 @@ export function certificateRow(
     profile: CertificateRow['profile'];
     keyOrigin: CertificateRow['keyOrigin'];
     replaces: string | null;
-    actor: PkiActor;
+    actor: Actor;
   },
 ): typeof certificates.$inferInsert {
   const subject = leaf.subject ?? '';
@@ -1378,7 +1418,7 @@ function groupServed(rows: CertEndpointRow[]): Map<string, EndpointRef[]> {
 
 function event(
   action: PkiAction,
-  actor: PkiActor | null,
+  actor: Actor | null,
   what: {
     authorityId?: string;
     serial?: string;

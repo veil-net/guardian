@@ -12,22 +12,26 @@ Five rules, and nothing else talks to the API:
    account and certificate events — stays an ordered array, newest first: its
    order is the record, and nothing looks an entry up by id. The API hands a log
    out a page at a time (`{ items, next }`), so its read is a `useInfiniteQuery`
-   whose `select: pageItems` flattens the pages into that array, and its
+   on `recordQuery(key, path, filters, map)`, whose `select: pageItems`
+   flattens the pages into that array, and its
    `.csv` is a link (`…CsvHref`), never a fetch. A page across realms reads
    control's log as the API keeps it across them, once
    (`useAllControlEvents`), never one realm's log at a time. So is every file Audit hands
    out -- an evidence item, a pack, a manifest, a signature, a review's CSV:
    a pack is built as it downloads, so after its link is followed the pack list
    is read again a moment later, and polled while one is building
-   (`useFollowPack`). Two logs shown as one
-   (Manage's Activity: the account and certificate logs, and every realm's
-   control log narrowed to the realm scope in the browser) are merged only
-   down to the oldest entry read of a log that has more; the next page is
-   that log's `fetchNextPage`.
+   (`useFollowPack`). Logs shown as one record (Manage's Activity: the
+   account and certificate logs, and every realm's control log narrowed to
+   the realm scope in the browser; Protect's Renewals: each realm's in the
+   scope; a person's Activity: the account and certificate logs, their
+   sign-ins and Keycloak's changes) are merged by `mergedRecord` only down to
+   the oldest entry read of a log that has more; Load older is that log's
+   `fetchNextPage`, and a log that could not be read is the record's error.
 5. **Mutations update the cache themselves** in `onSuccess` / `onSettled`, and
    invalidate only what the response cannot tell them — never the whole cache.
 
-ESLint enforces the mechanical parts: `fetch` outside `hooks/`, a
+ESLint enforces the mechanical parts: `fetch` outside `hooks/` (and
+`lib/query.ts`'s `recordQuery`), a
 `useQuery`/`useMutation`/`useQueryClient` in `components/` or `app/`, and any
 `zustand/vanilla` import are errors.
 
@@ -64,9 +68,13 @@ const nodesQuery = (realmId: string) =>
 ```
 
 - Every path starts `/api/guardian/…` — the BFF. No call site names the API's host.
-- `lib/query.ts` holds what every hook shares and **builds no request**: `read()`
-  turns a `Response` into data or an `ApiError` carrying the API's own message;
-  `jsonBody()`, `byId()`, `putEntry()`, `retryUnlessAnswered`.
+- `lib/query.ts` holds what every hook shares: `read()` turns a `Response`
+  into data or an `ApiError` carrying the API's own message; `jsonBody()`,
+  `byId()`, `putEntry()`, `retryUnlessAnswered`, `readOnce` for a document
+  read once, and `mergedRecord()` for logs shown as one record. It builds one request alone,
+  the same for every log: `recordQuery(key, path, filters, map)`, a log's page
+  (`?…filters&limit=200&cursor=…`), its path and filters written by the hook
+  that reads it.
 - Declare each key and fetcher once with
   [`queryOptions()`](https://tanstack.com/query/latest/docs/framework/react/guides/query-options),
   so `useQuery`, `useQueries` and `setQueryData` share one typed key.
@@ -96,10 +104,13 @@ telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
 telemetryKeys.series(realmId, range) ["realms", realmId, "telemetry", "series", { range }]
 telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
 inventoryKeys.plan(realmId, filters) ["realms", realmId, "inventory", "plan", { window, source, policy }]
+inventoryKeys.readiness(id, filters) ["realms", realmId, "inventory", "report", { window, source, policy }]
+inventoryKeys.allReadiness(filters)  ["inventory", "report", { window, source, policy }]
 controlKeys.all                      ["control-events"]
 controlKeys.latest()                 ["control-events", { limit }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
 controlKeys.events(realmId)          ["realms", realmId, "control-events"]
+controlKeys.nodeEvents(realmId, id)  ["realms", realmId, "control-events", { node }]
 controlKeys.compartments(realmId)    ["realms", realmId, "compartments"]
 accountKeys.accounts                 ["accounts"]
 accountKeys.events                   ["accounts", "events"]
@@ -138,6 +149,9 @@ each document also has its own key. Hooks that compose several collections
 flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
 `useRealmHours` (each realm's hour summed slot by slot), `useRealmInventoryMachines`,
+`useAllRealmFlows` (Protect's network view: every realm's last hour of flows
+at its top 100, from the one `flowsQuery` the Telemetry page's `useRealmFlows`
+reads too, so the two share entries; never polled),
 and `useRealmInventories`, whose entries are a
 one-realm read's own, so the Overview's sums and Discover's pages share one
 cache. `useScopedInventory` sums them into the one shape every Discover page
@@ -170,9 +184,11 @@ come first; invalidation is for what the response does not contain.
   [documented shape](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates):
   `onMutate` cancels, snapshots and writes; `onError` restores; `onSettled`
   invalidates the one key it touched.
-- Read-once documents opt out of refetching: the manifest query is
-  `staleTime: Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus — the
-  API logs every fetch of it.
+- Read-once documents opt out of refetching: the manifest query and the
+  readiness report's (`useReadinessReport`) take `readOnce` (`staleTime:
+  Infinity`, `gcTime: 0`, `retry: false`, no refetch on focus or reconnect) — the API logs
+  every fetch of a manifest, and records every read of a report under the id
+  it answers, so the next visit to the page is a new report.
 - A mutation whose answer carries a secret — a manifest, a password — is
   `gcTime: 0`, so the mutation cache lets go of it with the dialog. The dialog
   that shows it opens only if the one that asked is still open
@@ -189,7 +205,9 @@ const useUiStore = create<UiState>()((set) => ({ drawer: null, openNode: (id) =>
 
 - `stores/session.ts`: who is signed in, live or fixtures, and the deployment
   settings no route reports. `stores/ui.ts`: the open sheet, the open dialog,
-  dismissed banners.
+  dismissed banners. `stores/scope.ts`: the realm scope the top bar chooses for
+  every page, one realm's id or every realm (`ALL_REALMS`), kept in step with
+  the address's `?realm=` (`components/console/realm-scope.tsx`).
 - Select narrowly; a selector that builds an object or array is wrapped in
   [`useShallow`](https://zustand.docs.pmnd.rs/learn/guides/beginner-typescript).
 - **A store never holds an API record.** It holds the pointer — an id — and the
@@ -219,7 +237,9 @@ httpOnly cookie; `app/api/guardian/[...path]` forwards the operator routes to
 the API with the bearer attached and the operator's address in
 `X-Forwarded-For`. With no `API_INTERNAL_URL` the same route answers from the
 fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
-`pnpm dev` and the UI suite need no stack.
+`pnpm dev` and the UI suite need no stack. They refuse a role of the ladder
+what the API refuses it: each route's least role (`LEAST`) is the API's
+`@Roles`, ranked by `ROLE_LADDER`.
 
 - **The mode is decided at request time.** One image serves fixtures and live, so
   a Server Component awaits
