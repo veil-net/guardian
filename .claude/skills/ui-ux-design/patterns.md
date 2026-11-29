@@ -640,7 +640,7 @@ One pattern per job, every page the same (`states.tsx`, `NoMatch`, `Loading`):
   in order, and Sign in. Keycloak's page is guardian's theme
   (`keycloak/themes/guardian/login/`): the same card, the profile's notice
   gating the form (AC-8), its colours the console's theme values copied into
-  `guardian.css`, light and dark.
+  `guardian-login.css`, light and dark.
 
 ## Status history
 

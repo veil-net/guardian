@@ -9,6 +9,11 @@
  * links and `--primary-foreground` for signals — rather than named here. It
  * holds a single still frame when the reader prefers reduced motion, and asks
  * for no frames at all while that frame stands or while it is not laid out.
+ *
+ * Keycloak's sign-in pages draw the same mark from a copy of this drawing as
+ * plain script (keycloak/themes/guardian/login/resources/js/veilnet-globe.js),
+ * with a copy of `themeRgb` and `mixRgb` and the numbers the sign-in form
+ * gives it: that image is built without this source. Keep them in step.
  */
 import * as React from "react"
 import { cn } from "cn"

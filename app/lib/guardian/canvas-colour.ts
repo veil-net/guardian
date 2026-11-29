@@ -4,6 +4,10 @@
  * in, so a canvas follows `app/globals.css` and the `.dark` class as the rest
  * of the console does, and names no colour of its own. A status colour is the
  * one `tone.ts` gives its class, read back from an element wearing it.
+ *
+ * Keycloak's sign-in theme holds a copy of `themeRgb` and `mixRgb`, for the
+ * mark it draws (keycloak/themes/guardian/login/resources/js/veilnet-globe.js).
+ * Keep it in step.
  */
 import { toneFill, toneText, type Tone } from "@/lib/guardian/tone"
 

@@ -1,11 +1,18 @@
 /*
  * Guardian's sign-in, in the console's look: Keycloak's keycloak.v2 page
  * (PatternFly 5) drawn as the console's own sign-in is, one square card on the
- * muted surface, the page beside the VeilNet mark on the dark surface.
+ * muted surface, the page beside the VeilNet mark on the dark surface. The
+ * mark itself is drawn by resources/js/veilnet-globe.js, in the panel laid out
+ * here.
  *
  * The colours are the console's theme values (app/app/globals.css), copied
  * here, light and dark, and nothing else: no colour of this theme's own. Keep
  * them in step when globals.css changes.
+ *
+ * Keycloak serves a theme's files for thirty days under an address that moves
+ * with Keycloak's release, not with this theme, and a proxy in front keeps
+ * them as long. A file here that changes what a reader sees takes a new name
+ * with the change, in theme.properties too.
  */
 
 :root {
@@ -23,9 +30,15 @@
     --guardian-sidebar-primary: oklch(0.609 0.126 221.723);
     /* Text and marks on a dark surface use --sidebar-primary: --primary is too dark there. */
     --guardian-link: var(--guardian-primary);
-    /* The mark's panel is the dark theme's surface in either theme, as the console's is. */
+    /*
+     * The mark's panel is the dark theme's surface in either theme, as the console's is.
+     * The primary pair and --guardian-dark-sidebar-primary are read by veilnet-globe.js,
+     * which draws the mark in them, and by nothing in this file.
+     */
     --guardian-dark-background: oklch(0.145 0 0);
     --guardian-dark-foreground: oklch(0.985 0 0);
+    --guardian-dark-primary: oklch(0.45 0.085 224.283);
+    --guardian-dark-primary-foreground: oklch(0.984 0.019 200.873);
     --guardian-dark-sidebar-primary: oklch(0.715 0.143 215.221);
     --guardian-font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     --guardian-font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -110,14 +123,9 @@ html.pf-v5-theme-dark {
         grid-template-areas: "header aside" "main aside";
     }
 
-    /* The panel beside the page: the dark surface, the mark, and VEILNET under it. */
-    .pf-v5-c-login__container::before,
-    .pf-v5-c-login__container::after {
-        grid-area: aside;
-        content: "";
-    }
-
+    /* The panel beside the page: the dark surface with VEILNET at its foot, and the mark over it. */
     .pf-v5-c-login__container::before {
+        grid-area: aside;
         content: "VeilNet";
         display: flex;
         align-items: flex-end;
@@ -131,15 +139,35 @@ html.pf-v5-theme-dark {
         letter-spacing: 0.2em;
         text-transform: uppercase;
     }
+}
 
-    .pf-v5-c-login__container::after {
+/*
+ * The mark: the square veilnet-globe.js draws its canvas in, the console's own
+ * 26.25rem, which is wider than the 25rem panel there as here: centred on it
+ * and cut at its sides. Not laid out under 64rem, where there is no panel, and
+ * the script then asks for no frames.
+ */
+.guardian-mark {
+    display: none;
+}
+
+@media (min-width: 64rem) {
+    .guardian-mark {
+        grid-area: aside;
         align-self: center;
         justify-self: center;
-        width: 20rem;
-        height: 20rem;
-        background: var(--guardian-dark-sidebar-primary);
-        -webkit-mask: url("../img/veilnet-mark.svg") center / contain no-repeat;
-        mask: url("../img/veilnet-mark.svg") center / contain no-repeat;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 26.25rem;
+        height: 26.25rem;
+        clip-path: inset(0 0.625rem);
+        overflow: hidden;
+        pointer-events: none;
+    }
+
+    .guardian-mark canvas {
+        display: block;
     }
 }
 

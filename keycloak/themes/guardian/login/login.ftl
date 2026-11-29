@@ -6,7 +6,7 @@
   The notice is the profile's GUARDIAN_LOGIN_BANNER_TITLE and _TEXT, which
   setup.sh writes into the realm as the attributes read here. While it is shown,
   the sign-in form and every identity provider stay hidden until the person
-  ticks that they consent (resources/css/guardian.css), so nobody signs in
+  ticks that they consent (resources/css/guardian-login.css), so nobody signs in
   without having had it in front of them. With no text, the page is upstream's.
 
   This is a copy, so it would quietly fall behind upstream's: the image build
