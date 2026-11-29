@@ -216,10 +216,24 @@ never another auditor's findings or a suspected answer.
    - docs and comments that no longer say what the change made the code do,
      `docs/compliance.md` included, and tests that no longer test it.
 
-   What it finds is made as point 3 makes a finding, and the audit runs again
-   over what that changed, until it finds nothing. A change made after it, such
-   as a fix for a CI failure in step 9, is audited the same way before it is
-   pushed.
+   What it finds is made as point 3 makes a finding. Once all of it is made,
+   the audit runs again over what that changed, and only if it changed what the
+   code does: what the build, the tests or CI run, which is the source with its
+   tests, the scripts, `setup.sh` and `ci/`'s among them, each `package.json`,
+   the workflows, the Dockerfiles and the compose files, changed so that any of
+   them does or checks something it did not, or no longer does or checks
+   something it did; a consolidation is such a change, its outcomes the same
+   only once goal 3's bar has proven them so. A round whose findings changed
+   wording alone, in comments, docs, this skill or a commit's message, or the
+   code's form alone, its formatting, a name, a constant given one, with every
+   outcome as it was, is the last, as one that finds nothing is. What such a
+   round changed is still checked once, for accuracy alone: what it says of the
+   code against the code, what it changed in this skill against the skill's
+   purpose, and a change of form against the outcomes it was to leave as they
+   were. That check is not a round of audit and starts none: what it corrects is
+   checked as it is written, and no more. A change made after the audit has
+   ended, such as a fix for a CI failure in step 9, is held to the same rule
+   before it is pushed.
 
 ### 7. Final verification
 
