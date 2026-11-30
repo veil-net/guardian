@@ -56,14 +56,8 @@ test("caddy routes only what it should", async ({ request }) => {
   })
   expect(renew.status()).not.toBe(404)
   expect((await renew.json()).statusCode).toBe(renew.status())
-  // So does a phone's manifest link, which refuses a bearer nobody issued.
-  const collect = await request.post(`/nodes/${node}/manifest`, {
-    headers: { Authorization: `Bearer ${node}.not-a-link` },
-  })
-  expect(collect.status()).toBe(403)
-  expect((await collect.json()).message).toBe("Not redeemable")
-  // Nothing else of the API is on the network, and neither by a GET.
-  for (const path of [`/nodes/${node}/credential`, `/nodes/${node}/manifest`, "/guardian", "/health/ready"]) {
+  // Nothing else of the API is on the network.
+  for (const path of [`/nodes/${node}/credential`, "/guardian", "/health/ready"]) {
     const res = await request.get(path)
     expect(res.status(), path).toBe(404)
     expect(res.headers()["content-type"], path).toContain("text/html")

@@ -2,10 +2,9 @@ import { BadRequestException } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
 
 /**
- * The `<id>.<secret>` bearer a commissioned node presents: to renew its anchor
- * credential and nothing else's, or, a phone with the one-time bearer of a
- * manifest link, to collect its own manifest. (This guardian's own renewal
- * upward sends traveller's token verbatim and parses none.)
+ * The `<id>.<secret>` bearer a commissioned node presents to renew its anchor
+ * credential, and nothing else's. (This guardian's own renewal upward sends
+ * traveller's token verbatim and parses none.)
  *
  * Its own file beside the guards rather than in them. `JwtAuthGuard` and
  * `RolesGuard` know about people: a session, a Keycloak subject, a role. A

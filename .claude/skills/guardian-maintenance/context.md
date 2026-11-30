@@ -160,8 +160,7 @@ forks, and no paid tier anywhere.
   - operators and their roles (separation of duties across the four roles,
     break-glass, the bootstrap admin)
   - anyone who can reach Caddy: the console, the API, the node renewal route
-    with its bearer, a phone's manifest link with its one-time bearer, and the
-    OTLP endpoint
+    with its bearer, and the OTLP endpoint
   - the `anchord` socket and child process
   - secrets at rest (`secrets/`, sealed columns, keystores) and in transit (TLS
     everywhere internally)

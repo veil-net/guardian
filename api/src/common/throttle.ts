@@ -116,8 +116,8 @@ export const NODE_REQUESTS = 10;
 export const NODE_REQUESTS_PER_ADDRESS = 10 * NODE_REQUESTS;
 
 /**
- * `@Throttle(NODE_THROTTLE)`: both limits of a route a node reaches with its
- * own bearer, the renewal route and a phone's manifest link alike.
+ * `@Throttle(NODE_THROTTLE)`: both limits of the route a node reaches with its
+ * own bearer.
  */
 export const NODE_THROTTLE = {
   default: { limit: NODE_REQUESTS, ttl: 60_000, getTracker: nodeTracker },

@@ -24,11 +24,6 @@ import {
   type NodeView,
 } from './conflux-node.dto';
 import { CollectorCredentials } from './conflux-node.collector';
-import {
-  type IssuedManifestLinkView,
-  ManifestLinks,
-  type ManifestLinkView,
-} from './conflux-node.links';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -40,8 +35,7 @@ import { ConfluxNodeService } from './conflux-node.service';
  * hit. Which overlay realm a node is in is not something a caller learns by
  * guessing at ids.
  *
- * **The whole write surface here is `manager`, and reading is `user`** (the
- * manifest again is `manager`, what became of a manifest link `auditor`). That is
+ * **The whole write surface here is `manager`, and reading is `user`.** That is
  * the tier's definition rather than a split between additive and destructive:
  * a manager runs the fleet, and every credential this controller hands out or
  * withdraws belongs to a machine rather than to the tree above it, as does
@@ -55,7 +49,6 @@ export class ConfluxNodeController {
     private readonly realms: RealmService,
     private readonly collector: CollectorCredentials,
     private readonly accounts: AccountsService,
-    private readonly links: ManifestLinks,
   ) {}
 
   @Post()
@@ -145,7 +138,7 @@ export class ConfluxNodeController {
   /**
    * The manifest again, for a machine being rebuilt.
    *
-   * **`manager`, the one read on this controller that hands a secret over.**
+   * **`manager`, and it is the only read on this controller above `user`.**
    * Every other read here returns a view derived by omission; this one returns
    * the identity seed and the renewal bearer — the two things that make whoever
    * holds the document *be* that anchor and able to keep it current.
@@ -168,36 +161,6 @@ export class ConfluxNodeController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<{ manifest: string }> {
     return { manifest: await this.nodes.manifest(realmId, id) };
-  }
-
-  /**
-   * A link by which a phone collects its manifest once, shown to the manager
-   * as a QR code (contract §10). `manager`, as the manifest itself is: it is
-   * the same hand-over, to whoever scans it.
-   */
-  @Post(':id/manifest-links')
-  @Roles(GuardianRole.Manager)
-  issueManifestLink(
-    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @CurrentActor() actor: Actor,
-  ): Promise<IssuedManifestLinkView> {
-    return this.links.issue(realmId, id, actor);
-  }
-
-  /**
-   * Whether that link was collected, when and from where. `auditor`: it
-   * answers no bearer, and what became of a link the control record names
-   * (`details.link`) is theirs to read, as the record is.
-   */
-  @Get(':id/manifest-links/:linkId')
-  @Roles(GuardianRole.Auditor)
-  manifestLink(
-    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @Param('linkId', new ParseUUIDPipe({ version: '4' })) linkId: string,
-  ): Promise<ManifestLinkView> {
-    return this.links.status(realmId, id, linkId);
   }
 
   @Delete(':id')

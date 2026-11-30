@@ -53,7 +53,7 @@ export const EVIDENCE: EvidenceItem[] = [
     name: 'Network control changes',
     kind: 'log',
     description:
-      "Blocks, compartment changes, served networks, control credentials issued, changes of a node's owner and manifest links issued for phones, with the actor and outcome.",
+      "Blocks, compartment changes, served networks, control credentials issued and changes of a node's owner, with the actor and outcome.",
   },
   {
     id: 'blocks-in-force',

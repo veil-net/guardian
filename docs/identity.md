@@ -413,10 +413,8 @@ renewal route either, and none is needed: the node renews itself over the
 
 ## Nodes are not people, and are authenticated somewhere else entirely
 
-Two routes in this API that change anything are `@Public()` to the session guard:
-where a commissioned node comes back for a fresh credential, and where a phone
-collects its manifest with the one-time bearer of a link a manager was shown
-(`POST /nodes/<id>/manifest`, contract §10). The others are
+One route in this API that changes anything is `@Public()` to the session guard:
+where a commissioned node comes back for a fresh credential. The others are
 the health probes, the certificate authorities' distribution point (`/ca/`,
 published files, read-only) and the collector's OTLP ingestion, which caddy
 does not forward and which takes a bearer only the collector and the API hold. A node has no session, no Keycloak
@@ -426,9 +424,7 @@ subject, and routinely an expired credential.
 `JwtAuthGuard`, which knows only about people. The bearer a renewing node presents —
 `<nodeId>.<secret>` — is checked in the service, in constant time, against a
 per-node secret sealed in the database, together with the node id in the path and
-the AnchorID in the body. A manifest link's bearer has the same shape and is found by
-its SHA-256, which is all guardian keeps of it, for that node, while nobody has
-collected it and its ten minutes last.
+the AnchorID in the body.
 
 Keeping the two mechanisms visibly separate is the point: a node route sitting
 among session-authenticated ones invites somebody to assume it is one. It has its

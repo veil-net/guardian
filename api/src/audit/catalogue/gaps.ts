@@ -44,7 +44,7 @@ export const GAPS: Gap[] = [
   {
     number: 6,
     title:
-      'The node routes, CA distribution point and collector are reachable from the network',
+      'The renewal endpoint, CA distribution point and collector are reachable from the network',
     status: 'open',
     against: ['nist-800-53:SC-7', 'iso27001:8.20', 'soc2:CC6.6'],
   },

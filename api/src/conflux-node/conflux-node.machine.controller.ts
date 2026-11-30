@@ -15,12 +15,10 @@ import { parseMachineToken } from '../auth/machine.token';
 import { sourceAddrOf } from '../common/actor';
 import { NODE_THROTTLE } from '../common/throttle';
 import { RenewNodeDto } from './conflux-node.dto';
-import { ManifestLinks } from './conflux-node.links';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
- * Where a commissioned node comes back for a fresh credential, and where a
- * phone collects its manifest by the link it was shown.
+ * Where a commissioned machine comes back for a fresh credential.
  *
  * **Its own controller, not a route on the operator one, because the caller is a
  * different kind of thing.** Every other route in this API is reached by a
@@ -30,16 +28,15 @@ import { ConfluxNodeService } from './conflux-node.service';
  * person, and — routinely — an expired credential. Putting it beside routes that
  * are session-authenticated would invite somebody to assume it was.
  *
- * Its two routes are among the four `@Public()` ones in this API that are not
- * health probes -- the others are the collector's OTLP ingestion
+ * It is one of three `@Public()` routes in this API that are not health
+ * probes -- the others are the collector's OTLP ingestion
  * (`inventory/otlp.controller.ts`, held to its own bearer) and the certificate
  * authorities' distribution point (`pki/pki.public.controller.ts`, published
  * files only) -- and `@Public()` is **not the same as
  * unauthenticated**: the bearer presented is
- * checked in the service, a renewal's in constant time against a per-node
- * secret sealed in the database, a manifest link's against the hash of the one
- * bearer issued for it. What they are public *to* is `JwtAuthGuard`, which
- * knows only about people.
+ * checked in the service, in constant time, against a per-node secret sealed in
+ * the database. What it is public *to* is `JwtAuthGuard`, which knows only about
+ * people.
  *
  * Three things are checked and all three are about the same machine: the
  * bearer's id equals the `:id` in the path, the secret matches, and the
@@ -67,12 +64,9 @@ import { ConfluxNodeService } from './conflux-node.service';
  * They also bound how fast the renewal audit table can grow, which is the
  * other reason a refusal is only recorded for a node that exists.
  */
-@Controller('nodes/:id')
+@Controller('nodes/:id/credential')
 export class ConfluxNodeMachineController {
-  constructor(
-    private readonly nodes: ConfluxNodeService,
-    private readonly links: ManifestLinks,
-  ) {}
+  constructor(private readonly nodes: ConfluxNodeService) {}
 
   /**
    * Ten a minute for each node from each address, and a hundred a minute from
@@ -84,7 +78,7 @@ export class ConfluxNodeMachineController {
    * alone they spent one minute between them, and the eleventh request of any
    * of them locked all of them out for the next.
    */
-  @Post('credential')
+  @Post()
   @HttpCode(HttpStatus.OK)
   @Public()
   @Throttle(NODE_THROTTLE)
@@ -109,34 +103,5 @@ export class ConfluxNodeMachineController {
       body.anchorId,
       sourceAddrOf(request),
     );
-  }
-
-  /**
-   * A phone collecting its manifest by the link its manager was shown
-   * (contract §10): `Authorization: Bearer <nodeId>.<token>`, the link's
-   * fragment verbatim, and no body.
-   *
-   * A POST with a header, never a GET of an address: whatever fetches the
-   * link's address on the way -- a camera's preview, a mail scanner -- sends
-   * neither, so it spends nothing and is told nothing. Answered once; every
-   * refusal is the same 403; counted as a renewal is, by the node and the
-   * address.
-   */
-  @Post('manifest')
-  @HttpCode(HttpStatus.OK)
-  @Public()
-  @Throttle(NODE_THROTTLE)
-  async manifest(
-    @Req() request: Request,
-    @Param('id') id: string,
-  ): Promise<{ manifest: string }> {
-    const { id: nodeId, secret } = parseMachineToken(
-      request.headers.authorization,
-      id,
-    );
-
-    return {
-      manifest: await this.links.redeem(nodeId, secret, sourceAddrOf(request)),
-    };
   }
 }

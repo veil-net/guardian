@@ -35,16 +35,15 @@ Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 
 **One port is published: caddy's 443**, and everything reachable from the network
 is behind it, by path — the console, Keycloak at `/auth`, the node renewal
-route and a phone's manifest link beside it, each certificate authority's
-revocation lists and CA certificates at `/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
+route, each certificate authority's revocation lists and CA certificates at
+`/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
 because every node this deployment commissions renews over it, and a node
 whose credential has already expired has no other route in: anchor will not start
 on an expired credential, so the node has no overlay to come over. The
 collector is reachable for the same reason. What that costs is set out in
 [compliance.md](compliance.md); what contains it is that the API's
-unauthenticated surface is two health probes, exactly two node routes, each
-authenticating in its service (a renewal against a sealed per-node secret, a
-phone's collection of its manifest against the hash of a single-use link), and the
+unauthenticated surface is two health probes, exactly one node route, which
+authenticates in its service against a sealed per-node secret, and the
 authorities' distribution point, which serves files published by design (a CRL
 and a CA certificate, read from the database and never signed on request). The route the
 collector hands observed flows to is not among them: caddy does not forward it,

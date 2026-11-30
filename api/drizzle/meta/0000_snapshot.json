@@ -1,5 +1,5 @@
 {
-  "id": "a753bad1-6791-41a7-82cd-63b3e7260fe1",
+  "id": "31e1425c-2b5b-4fe1-bd42-962777aaff77",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -1860,7 +1860,7 @@
       "checkConstraints": {
         "control_events_action_valid": {
           "name": "control_events_action_valid",
-          "value": "\"control_events\".\"action\" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'manifest-link-issued')"
+          "value": "\"control_events\".\"action\" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')"
         },
         "control_events_outcome_valid": {
           "name": "control_events_outcome_valid",
@@ -2655,114 +2655,6 @@
         "keycloak_events_kind_valid": {
           "name": "keycloak_events_kind_valid",
           "value": "\"keycloak_events\".\"kind\" IN ('user', 'admin')"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.node_manifest_links": {
-      "name": "node_manifest_links",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "node_id": {
-          "name": "node_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "token_hash": {
-          "name": "token_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "used_at": {
-          "name": "used_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "used_from": {
-          "name": "used_from",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "node_manifest_links_token_hash": {
-          "name": "node_manifest_links_token_hash",
-          "columns": [
-            {
-              "expression": "token_hash",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "node_manifest_links_node": {
-          "name": "node_manifest_links_node",
-          "columns": [
-            {
-              "expression": "node_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"node_manifest_links\".\"used_at\" IS NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "node_manifest_links_node_id_nodes_id_fk": {
-          "name": "node_manifest_links_node_id_nodes_id_fk",
-          "tableFrom": "node_manifest_links",
-          "tableTo": "nodes",
-          "columnsFrom": [
-            "node_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "node_manifest_links_use_consistent": {
-          "name": "node_manifest_links_use_consistent",
-          "value": "\"node_manifest_links\".\"used_from\" IS NULL OR \"node_manifest_links\".\"used_at\" IS NOT NULL"
         }
       },
       "isRLSEnabled": false

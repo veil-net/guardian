@@ -418,11 +418,11 @@ export const nodes = pgTable(
      *
      * Drawn with no `savePath`, so it comes back in the daemon's reply and the
      * daemon keeps nothing. It leaves here only inside the node's manifest:
-     * handed to the operator at commissioning, again by `GET
-     * …/nodes/:id/manifest` for a manager rebuilding the machine, and once to
-     * a phone by a link its manager asked for (`nodeManifestLinks`) — which is
-     * why the manifest is the node, and why conflux's security
-     * documentation says anyone holding it *is* that anchor.
+     * handed to the operator at commissioning, and again by `GET
+     * …/nodes/:id/manifest` for a manager rebuilding the machine, or handing
+     * a phone its file again — which is why the manifest is the node, and
+     * why conflux's security documentation says anyone holding it *is* that
+     * anchor.
      */
     identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
 
@@ -541,12 +541,12 @@ export const nodes = pgTable(
      * The `<nodeId>.<secret>` bearer this machine presents to renew, sealed.
      *
      * **Sealed rather than hashed**, which is the weaker of the two and is
-     * forced by the manifest being handed out again. A secret handed over once
-     * and never reproduced should be hashed. This one is written into a
-     * manifest a manager may download again for a machine they are rebuilding
-     * (`GET /realms/:id/nodes/:id/manifest`), and a phone collects by a link
-     * (`POST /nodes/:id/manifest`), so it has to survive the round trip. Take
-     * both away and this column should go back to being a hash.
+     * forced by one route. A secret handed over once and never reproduced should
+     * be hashed. This one is written into a manifest a manager may download
+     * again for a machine they are rebuilding —
+     * `GET /realms/:id/nodes/:id/manifest` — so it has to survive the round
+     * trip. Take that route away and this column should go back to being a
+     * hash.
      *
      * The comparison is still constant-time. Sealing changes where the value can
      * be recovered from, not how it is checked.
@@ -947,71 +947,8 @@ export const accountEvents = pgTable(
 );
 
 /**
- * A phone's manifest, to be collected once (contract §10).
- *
- * A manager asks for a link for a phone in the realm; the console shows
- * it as a QR code; the phone presents the link's bearer and is answered with
- * its manifest, once. This row is what makes "once" and "for ten minutes"
- * true, and it is the record of the collection: when, and from where.
- *
- * **The bearer is not here.** `token_hash` is its SHA-256: 32 random bytes
- * need no slow hash, and a value answered once and never reproduced is hashed
- * rather than sealed (`nodes.renewalSecret` is sealed only because a manifest
- * has to be rebuilt from it). Whoever reads this table learns no link.
- *
- * Who issued it is the control event written with it
- * (`manifest-link-issued`, whose `details.link` is this row's id), not a
- * second copy here. Kept, never deleted, as a node's row is: RESTRICT.
- */
-export const nodeManifestLinks = pgTable(
-  'node_manifest_links',
-  {
-    id: uuid('id').primaryKey().defaultRandom(),
-
-    nodeId: uuid('node_id')
-      .notNull()
-      .references(() => nodes.id, { onDelete: 'restrict' }),
-
-    /** SHA-256 of the bearer's secret half, base64url. */
-    tokenHash: text('token_hash').notNull(),
-
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-
-    /**
-     * When it stops being redeemable: ten minutes after it was issued, or the
-     * moment a newer link was issued for the same node.
-     */
-    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-
-    /** When the manifest was handed over. Null until it is, and then for good. */
-    usedAt: timestamp('used_at', { withTimezone: true }),
-
-    /** The address it was handed to, as the API saw it. */
-    usedFrom: text('used_from'),
-  },
-  (table) => [
-    // Never used from somewhere without having been used.
-    check(
-      'node_manifest_links_use_consistent',
-      sql`${table.usedFrom} IS NULL OR ${table.usedAt} IS NOT NULL`,
-    ),
-    uniqueIndex('node_manifest_links_token_hash').on(table.tokenHash),
-    // A node's link nobody has collected, which issuing a newer one ends:
-    // small, in a table nothing is deleted from.
-    index('node_manifest_links_node')
-      .on(table.nodeId)
-      .where(sql`${table.usedAt} IS NULL`),
-  ],
-);
-
-export type NodeManifestLinkRow = typeof nodeManifestLinks.$inferSelect;
-
-/**
  * What an operator did to a node: through its realm's admin node, or, for
- * `owner-changed` and `manifest-link-issued`, to guardian's own record of
- * whose machine it is and of who was handed a way to collect its manifest.
+ * `owner-changed`, to guardian's own record of whose machine it is.
  */
 export type ControlAction =
   | 'blocked'
@@ -1019,8 +956,7 @@ export type ControlAction =
   | 'taints-moved'
   | 'subnets-set'
   | 'credential-issued'
-  | 'owner-changed'
-  | 'manifest-link-issued';
+  | 'owner-changed';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
@@ -1028,10 +964,8 @@ export type ControlOutcome = 'done' | 'refused' | 'failed';
 /**
  * Every action an operator took on a node through the realm's admin node —
  * a block, a move to other compartments, a change to what it serves — every
- * control credential issued for the CLI, every change of a node's owner, and
- * every link issued for a phone to collect its manifest by (`details.link`,
- * the `node_manifest_links` row that says whether it was, when and from
- * where): who, to what, what, when, from where, and how it went. The AU-2 record of
+ * control credential issued for the CLI, and every change of a node's owner:
+ * who, to what, what, when, from where, and how it went. The AU-2 record of
  * realm control.
  *
  * **Refusals are kept, as renewals are.** A block anchor refused is something
@@ -1089,7 +1023,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'manifest-link-issued')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')`,
     ),
     check(
       'control_events_outcome_valid',

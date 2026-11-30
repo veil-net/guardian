@@ -17,17 +17,15 @@
 #                         BFF a browser loads, Keycloak, and the API.
 #
 # **The API is reachable from outside, through caddy.** It has no published
-# port of its own; caddy forwards it two routes that act, on purpose. Renewal
-# is an inbound call from nodes in the field -- and a node whose credential has
-# already expired has no other route in: anchor will not start on an expired
-# credential, so the node has no overlay to come over. And a phone collects
-# its manifest by a link before it has an overlay at all.
+# port of its own; caddy forwards it one route that acts, on purpose, because
+# renewal is an inbound call from nodes in the field -- and a node whose
+# credential has already expired has no other route in: anchor will not start
+# on an expired credential, so the node has no overlay to come over.
 #
 # That widens SC-7, and AC-6 cannot claim the API is unpublished; see
-# docs/compliance.md, gap 6. What contains it is what caddy forwards: the two
-# node routes, each authenticating in its service -- a renewal against a sealed
-# per-node secret, a collection against the hash of a single-use link -- and
-# four reads of the certificate authorities' distribution point -- each
+# docs/compliance.md, gap 6. What contains it is what caddy forwards: the node
+# route, which authenticates in its service against a sealed per-node secret,
+# and four reads of the certificate authorities' distribution point -- each
 # authority's revocation lists and CA certificates, public by design, answered
 # from the database, signing nothing. The health probes and the collector's
 # ingestion route are not forwarded.
@@ -239,9 +237,8 @@ services:
     networks:
       - guardian-internal
       - guardian-edge
-    # No published port. Nodes renew through caddy, which forwards two routes
-    # here that act -- POST /nodes/<id>/credential, and POST /nodes/<id>/manifest
-    # for a phone's manifest link -- beside the four GET/HEAD
+    # No published port. Nodes renew through caddy, which forwards one route
+    # here that acts -- POST /nodes/<id>/credential -- beside the four GET/HEAD
     # reads of /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}, and every
     # operator route arrives from the BFF. A node whose credential has already
     # expired still has that way in: anchor will not start on an expired

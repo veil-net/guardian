@@ -457,19 +457,6 @@ export function renewalUrl(apiUrl: string, nodeId: string): string {
 }
 
 /**
- * A phone's manifest link (contract §10): where it asks, beside where it
- * renews, with the bearer it presents as the fragment, which a browser that
- * is handed the address never sends.
- */
-export function manifestLinkUrl(
-  apiUrl: string,
-  nodeId: string,
-  token: string,
-): string {
-  return `${apiUrl.replace(/\/+$/, '')}/nodes/${nodeId}/manifest#${nodeId}.${token}`;
-}
-
-/**
  * The export block's `caCert`: the CA a node verifies the collector against,
  * carried inline so the machine needs nothing installed.
  *

@@ -549,8 +549,8 @@ export class ConfluxNodeService {
   }
 
   /**
-   * Hands a manager the manifest for a machine they are rebuilding, and a
-   * phone its own by a link (`ManifestLinks.redeem`).
+   * Hands a manager the manifest again: for a machine they are rebuilding,
+   * or a phone whose file is to be shared with it once more.
    *
    * Refused for a revoked node. Its credential is no longer renewed, so the
    * document would install an identity that stops working at its next expiry

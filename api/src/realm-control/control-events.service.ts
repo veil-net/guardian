@@ -87,9 +87,8 @@ export const REALM_CONTROL_CSV = {
 /**
  * The AU-2 record of realm control: every action an operator took on a node
  * through the overlay and every control credential issued, written whether it
- * worked or not. A node's change of owner and a phone's manifest link are in
- * the same table, written by what makes them, in its transaction, so only
- * when done (`controlRow`).
+ * worked or not. A node's change of owner is in the same table, written by
+ * what makes it, in its transaction, so only when done (`controlRow`).
  */
 @Injectable()
 export class ControlEventsService {

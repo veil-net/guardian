@@ -3,8 +3,7 @@
 # brings (the second site, at the end).
 #
 #   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
-#   POST /nodes/<id>/credential    the API's node routes: a node renewing itself,
-#   POST /nodes/<id>/manifest      and a phone collecting its manifest by a one-time link
+#   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
 #   GET /ca/<authority>/<file>     each certificate authority's revocation lists and CA
 #                                  certificates, which relying parties fetch: public by design
 #   /opentelemetry.proto.collector.*   OTLP/gRPC from nodes that export telemetry
@@ -12,8 +11,8 @@
 #
 # The API's operator routes are not here on purpose. They are reached through the
 # BFF and nowhere else, so the only unauthenticated-looking API surface on the
-# network is the two node routes, which answer to a node's own bearer and to a
-# link's one-time bearer, and the certificate authorities' distribution point, which answers four reads from
+# network is the renewal route, which answers to a node's own bearer, and the
+# certificate authorities' distribution point, which answers four reads from
 # the database and signs nothing (api/src/pki/pki.public.controller.ts).
 #
 # Postgres and Prometheus are on the internal network and have no route here at
@@ -107,11 +106,9 @@
 		}
 	}
 
-	# A POST alone: a GET of either address, a link preview's say, goes to the app
-	# and finds nothing.
 	@renewal {
 		method POST
-		path_regexp ^/nodes/[0-9a-fA-F-]{36}/(credential|manifest)$
+		path_regexp ^/nodes/[0-9a-fA-F-]{36}/credential$
 	}
 	handle @renewal {
 		reverse_proxy http://api:3001 {

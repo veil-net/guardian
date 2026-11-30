@@ -6,7 +6,6 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
-import { ManifestLinks } from '../conflux-node/conflux-node.links';
 import { ConfluxNodeMachineController } from '../conflux-node/conflux-node.machine.controller';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { PkiPublicController } from '../pki/pki.public.controller';
@@ -152,7 +151,6 @@ describe('the routes reachable without a session', () => {
       providers: [
         { provide: APP_GUARD, useClass: ThrottlerGuard },
         { provide: ConfluxNodeService, useValue: { renew: () => ({}) } },
-        { provide: ManifestLinks, useValue: { redeem: () => 'manifest' } },
         {
           provide: PkiService,
           useValue: {
@@ -240,19 +238,6 @@ describe('the routes reachable without a session', () => {
       expect((await renew(fresh(n), '203.0.113.25')).status).not.toBe(429);
     }
     await renew(fresh(999), '203.0.113.25').expect(429);
-  });
-
-  it('holds a phone’s manifest link to the same limits, counted apart from its renewals', async () => {
-    const collect = () =>
-      supertest(app.getHttpServer())
-        .post(`/nodes/${ID}/manifest`)
-        .set('X-Forwarded-For', '203.0.113.27')
-        .set('Authorization', `Bearer ${ID}.token`);
-
-    for (let n = 0; n < NODE_REQUESTS; n++) await collect().expect(200);
-    await collect().expect(429);
-    // Its renewals from the same address are another count.
-    expect((await renew(ID, '203.0.113.27')).status).not.toBe(429);
   });
 
   it('keys a node by its address and its id, lower-cased, and anything else by its address', () => {

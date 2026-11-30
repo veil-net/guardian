@@ -106,7 +106,6 @@ is set, and routes by path:
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
 | `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the node has no overlay to come over |
-| `POST /nodes/<id>/manifest` | api | a phone, once, with the bearer of the link its manager was shown as a QR code: it is answered with its manifest ([contracts/guardian-node.md](contracts/guardian-node.md), §10) |
 | `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | api, with no session | anyone relying on a certificate this guardian issued: each authority's revocation lists and CA certificates, public by design ([certificates.md](certificates.md)) |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
 | everything else | the app, which forwards operator routes to the API | operators' browsers |
@@ -861,8 +860,7 @@ recreates the roles and databases the first start already made, so psql's
 > anchor release block that nothing read, is no longer kept, and every sealed
 > value is now sealed for its own row and column, so one sealed before does not
 > open: a database built before either starts over. So does one built before
-> every node said what it is (`nodes.kind`, a machine or a phone) and a
-> phone's manifest links were kept (`node_manifest_links`).
+> every node said what it is (`nodes.kind`, a machine or a phone).
 
 > ### Changing the Keycloak realm needs its database dropped
 >

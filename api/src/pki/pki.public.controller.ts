@@ -21,10 +21,10 @@ const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  * HTTP, one DER CRL (`application/pkix-crl`). Answered from the database, never
  * signed on request, so a caller can make this read and nothing else.
  *
- * Throttled, as the node routes an unauthenticated caller can reach are: a
+ * Throttled, as the node renewal route an unauthenticated caller can reach is: a
  * relying party fetches a list once per its next update, and sixty a minute from
  * one address is far more than a site of them behind one NAT needs. By the
- * address alone, where those count each node apart: a bearer, which nothing
+ * address alone, where that one counts each node apart: a bearer, which nothing
  * here reads, buys no count of its own.
  */
 @Controller('ca/:slug')

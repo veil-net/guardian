@@ -275,14 +275,12 @@ credential chain, the bootstrap list, the renewal URL and the
 per-node renewal bearer — so **anyone holding it is that anchor, and can keep it
 current.** Treat it the way you would treat an SSH host key.
 
-A phone has nowhere to take a file from but mail and file sync, so its manifest can
-be handed over by a link instead: a manager asks for one, the console shows it as a QR
-code, and the phone that scans it is answered with the manifest once, within ten
-minutes. Until it is collected or its time is up the link is the manifest, and it is
-kept as one: only its hash is stored, who issued it is in the control record, and the
-dialog that showed it says when and from where it was collected.
+A phone's manifest is that same file. Its manager downloads it and shares it with the
+phone, by whatever means the organisation trusts with a credential, and KyberSpace
+loads it; guardian offers a phone no other way to it, and from then on the phone
+renews by itself.
 
-Full field list, what a phone's carries, the link's exchange, and the refusals on every
+Full field list, what a phone's carries, and the refusals on every
 side: [contracts/guardian-node.md](contracts/guardian-node.md).
 
 ### Renewal, and revocation
