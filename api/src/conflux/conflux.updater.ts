@@ -248,10 +248,10 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     } catch (error) {
       if (error instanceof PinRefused) {
         throw new Error(
-          `${what} cannot run this guardian: ${error.message}. Deploy from the ` +
-            "branch whose conflux channel is pinned to this guardian's genesis " +
-            '(main: latest, dev: dev-latest), or give setup.sh --conflux one ' +
-            'that is.',
+          `${what} cannot run this guardian: ${error.message}. Name the ` +
+            "conflux channel that is pinned to this guardian's genesis " +
+            '(./setup.sh --channel latest, the production release, or ' +
+            '--channel dev-latest), or give setup.sh --conflux one that is.',
           { cause: error },
         );
       }

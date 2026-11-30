@@ -46,7 +46,10 @@
 name: CI
 
 on:
+  # Into main alone: branch-flow refuses any other base, so its suite would
+  # hold the shared runner for a pull request that cannot merge.
   pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       channel:
@@ -59,7 +62,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's runs, or a ref's by hand on one channel: a run on the other
+  # channel is another question, and is not cancelled for it.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.channel || 'latest' }}
   cancel-in-progress: true
 
 env:
@@ -259,6 +264,11 @@ jobs:
       # `bash -n` reads the whole file; --help alone exits before most of it.
       - name: setup.sh parses and answers --help
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash -n setup.sh && bash ./setup.sh --help >/dev/null'
+      # setup.sh's own preflight, in a scratch copy with docker stood in for:
+      # `latest` unless told, and a channel or a conflux once given kept
+      # (ci/setup-channel.sh). The wrong channel is an API that refuses to boot.
+      - name: setup.sh chooses the conflux channel as documented
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash ci/setup-channel.sh
       # Against what setup.sh would write into secrets/.env: the template with an
       # address filled in, and the block setup derives from it. A variable that
       # neither sets is a failure here, not a warning -- compose would start the
@@ -338,8 +348,8 @@ jobs:
             echo "caddy adapts with GUARDIAN_TLS=${tls}"
           done
 
-  # The API image as a deployment builds it: from the newest release of the
-  # base's conflux channel, fetched and verified by the Dockerfile's conflux
+  # The API image as a deployment builds it: from the newest release of this
+  # run's conflux channel, fetched and verified by the Dockerfile's conflux
   # stage (src/conflux/conflux.release.ts). What runs it is the deployment's
   # business; the suites run the CI tree's builds instead.
   image-api:
@@ -392,14 +402,15 @@ jobs:
   # The whole product, sealed (ci/system/run.sh): setup.sh's stack on the CI
   # tree's credential, every network internal, the conflux job's build in the
   # API image (setup.sh --conflux) and on real machines in real sub-realms, and
-  # every role through the console. Pull requests only.
+  # every role through the console. On a run started by hand too, which is how
+  # the other channel's conflux is put through it.
   #
   # One run at a time per runner host, by a lock inside run.sh: a concurrency
   # group here would cancel the queued runs rather than let them wait.
   system:
     name: System · sealed stack, real machines, every role
     needs: conflux
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 120
     steps:

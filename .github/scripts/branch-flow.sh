@@ -29,16 +29,6 @@ set -euo pipefail
 
 die() { echo "::error::branch-flow: $*" >&2; exit 1; }
 
-# The head's commit, for git to read, never checked out: the checkout holds every branch, so it
-# is there unless its branch was pushed over or deleted since the run was asked for. Then it is
-# nowhere this run can reach (the checkout keeps no credentials to fetch from a private
-# repository), and the run for the new head, or none, decides.
-head_commit() {
-  [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || die "HEAD_SHA is \"$HEAD_SHA\", which names no commit"
-  git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null ||
-    die "the pull request's head, $HEAD_SHA, is on no branch of $REPO any more: $HEAD_REF was pushed over or deleted after this run was asked for. The run for its new head decides."
-}
-
 # Where the locked anchor commit stands against anchor's main: GitHub's compare of the two, whose
 # status is "ahead" or "identical" when main holds the commit, and "behind" or "diverged" when it
 # does not.
@@ -71,7 +61,13 @@ anchor_status() {
 [ "$BASE" = main ] ||
   die "a pull request goes into main, and this one goes into $BASE. Retarget it to main."
 
-head_commit
+# The head's commit, for git to read, never checked out: the checkout holds every branch, so it
+# is there unless its branch was pushed over or deleted since the run was asked for. Then it is
+# nowhere this run can reach (the checkout keeps no credentials to fetch from a private
+# repository), and the run for the new head, or none, decides.
+[[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || die "HEAD_SHA is \"$HEAD_SHA\", which names no commit"
+git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null ||
+  die "the pull request's head, $HEAD_SHA, is on no branch of $REPO any more: $HEAD_REF was pushed over or deleted after this run was asked for. The run for its new head decides."
 # The lock main would take: the head's, read as data.
 lock=$(git show "$HEAD_SHA:api/proto/anchor.lock.json" |
   node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0, "utf8")).commit ?? ""))')

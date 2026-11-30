@@ -56,8 +56,8 @@ export const CONFLUX_DOWNLOADS =
 /**
  * The two channels: `latest` is conflux's release (built from its `version3`, with
  * anchor's `latest` embedded), `dev-latest` its dev build (from its `dev`, with
- * anchor's `dev-latest`). A deployment from guardian's `main` runs the first and one
- * from `dev` the second.
+ * anchor's `dev-latest`). A deployment runs the first, the production release, unless
+ * `setup.sh` was told the second (`--channel dev-latest`).
  */
 export const CHANNELS = ['latest', 'dev-latest'] as const;
 export type Channel = (typeof CHANNELS)[number];

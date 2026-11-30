@@ -46,7 +46,8 @@ then guardian. The conflux it builds, tests and deploys with is `latest`, which 
   later edit that runs `branch-flow` again (a title, say) lifts that, so push first.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
-request's base fires, and an edit should cost a checkout rather than the suite. It runs on
+request's base fires, and an edit should cost a checkout and one question to GitHub (where the
+locked anchor stands) rather than the suite. It runs on
 `pull_request_target`, so the workflow and the script that judge a pull request are its base
 branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
 pull request is checked out or run, and its head is read as data, its commit for the anchor
@@ -81,7 +82,7 @@ on the organisation's self-hosted runner, each check in a container. The channel
 | `conflux` | conflux, built from the commit the channel's release was built from, around that pair (`ci/conflux-build.sh`) |
 | `api` | the API's typecheck, its specs and e2e suite included (the build's tsconfig leaves both out, and ts-jest only transpiles), and its unit suite, on that pair, signing beneath the CI tree's credential |
 | `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots), where a test that passes only on a retry fails the run |
-| `deploy` | `setup.sh` parses, the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
+| `deploy` | `setup.sh` parses and chooses the conflux channel as documented (`ci/setup-channel.sh`), the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
 | `images` | every other image builds |
 | `system` | the whole product, sealed, on real nodes (each in its own container) in real sub-realms, every role through the console (`ci/system/run.sh --evidence`); its report artifact holds the redacted logs and a masked screenshot of each key page (`evidence/`) |
@@ -98,7 +99,7 @@ publishes, conflux's included, is pinned to the production genesis or the dev ge
 keys CI does not hold. So guardian's suites run on a tree of their own: `ci/tree/`, a genesis,
 a parent realm and a guardian realm minted with anchor's own `anchoradmin`, whose guardian
 credential is committed, since nothing real trusts it ([ci/tree/README.md](../ci/tree/README.md)).
-The suites need no credential secret on either branch.
+The suites need no credential secret.
 
 What runs under it is built here:
 
@@ -145,5 +146,4 @@ the runner's user), the anchor pair and the conflux build are kept between runs
 (`GUARDIAN_CI_CACHE`, by default `~/.cache/guardian-ci`), and the system suite takes a lock per
 host, since two runs side by side would contend for its nodes. No job runs a fork's pull
 request: the machine survives the job, holds a Docker socket, and can mint a token that reads
-anchor. `branch-flow.yml` and `back-merge.yml` run on GitHub's `ubuntu-latest` instead, not
-on this runner.
+anchor. `branch-flow.yml` runs on GitHub's `ubuntu-latest` instead, not on this runner.

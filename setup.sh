@@ -385,7 +385,9 @@ load_conf "$SOURCE" CONF
 # this run derives -- into the realm it renders and the shell compose runs in,
 # where compose prefers them to secrets/.env -- so a moved GUARDIAN_HOST would
 # render, re-point and start everything at the old address. Recomputed, never
-# read: the block's writer checks it names nothing outside this list.
+# read as a setting: the block's writer checks it names nothing outside this
+# list. One is read back on purpose, by `prior` above: the conflux channel,
+# which a run that names none keeps.
 DERIVED_KEYS=(KC_IMPORT_REALM_FILE GUARDIAN_APP_URL GUARDIAN_API_URL KEYCLOAK_PUBLIC_URL
   GUARDIAN_OTLP_ENDPOINT GUARDIAN_OTLP_CA_FILE COMPOSE_PROFILES CONFLUX_CHANNEL CONFLUX_RELEASE NODE_UID
   GUARDIAN_LOGIN_BANNER)
@@ -1140,7 +1142,8 @@ fi
 # compose profile for the ingress, the conflux channel the API image is built
 # with, the uid read off the base image, whether the sign-in pages show the
 # use notice. It is
-# recomputed on every run, and written only when it comes out different, so a
+# recomputed on every run -- the channel from the last run's, where this one
+# names none -- and written only when it comes out different, so a
 # run over an unchanged file leaves it untouched. Every key in DERIVED_KEYS is
 # taken out first, wherever it is, so one this run derives nothing for -- a
 # CONFLUX_RELEASE with no channel to read, a NODE_UID it could not -- is taken

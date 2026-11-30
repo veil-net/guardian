@@ -3,9 +3,9 @@
 #
 # Playwright's own image, the one app/e2e/docker.sh runs the console's suite
 # in (run.sh passes it), for the browser; Docker's CLI with compose and buildx,
-# for the stack and the machines, driven through the host's socket; and what
-# setup.sh needs -- python3, openssl, git -- plus curl for the conflux release
-# and util-linux for flock.
+# for the stack and the machines, driven through the host's socket; what
+# setup.sh needs -- python3, openssl -- and inside.sh, git, to list the
+# checkout it copies; plus curl for the conflux release and util-linux for flock.
 ARG PLAYWRIGHT_IMAGE
 ARG DOCKER_CLI=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
 

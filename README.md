@@ -237,6 +237,7 @@ ci/
   tree/                 the CI tree: genesis, parent and guardian realm, for tests only
   anchor-pair.sh        anchor's pair, from source, pinned to the CI tree
   conflux-build.sh      conflux, from source, around that pair
+  setup-channel.sh      whether setup.sh chooses the conflux channel it documents
   system/               the system suite: sealed stack, nodes, runner
 docs/                   The documents indexed above
 ```

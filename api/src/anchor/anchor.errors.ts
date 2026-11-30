@@ -135,8 +135,9 @@ function ourFault(
       return internal(
         error,
         `${error.details}. The anchord this API runs is pinned to a different ` +
-          'genesis than the realm credential: deploy from the branch whose ' +
-          "conflux channel matches the credential's release pin, or pass " +
+          'genesis than the realm credential: name the conflux channel that ' +
+          "matches the credential's release pin (./setup.sh --channel latest, " +
+          'the production release, or --channel dev-latest), or pass ' +
           'setup.sh --conflux a release pinned to it.',
         expected,
       );

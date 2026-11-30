@@ -6,7 +6,8 @@ name: branch-flow
 # A workflow of its own rather than a job in ci.yml, for its triggers. Moving an open pull
 # request's base fires `edited` and nothing else, so this has to run on it, and ci.yml, which
 # cancels a run in progress for a newer one, would then rerun the whole suite every time a title
-# or a description changed. Here an edit costs a checkout, and one that moved the base fails until
+# or a description changed. Here an edit costs a checkout and one question to GitHub, of where the
+# locked anchor stands, and one that moved the base fails until
 # the pull request is pushed again: ci.yml's checks are still those of its merge into the old base.
 #
 # On pull_request_target, so what holds a pull request to the branch is the base branch's own

@@ -24,6 +24,7 @@ accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
 | `ci/run.sh` | Run a package command in a container. |
 | `ci/tree/` | The CI tree: genesis, parent and guardian realm, keys committed; `guardian.credentials` is what the suites sign beneath (`README.md` there) |
 | `ci/anchor-pair.sh`, `ci/conflux-build.sh` | Build the pair pinned to the CI tree, from anchor at the lock's commit; build conflux around it, from conflux at a release's commit. Both in Go's image, cached under `GUARDIAN_CI_CACHE` (`docs/ci.md`) |
+| `ci/setup-channel.sh` | Runs `setup.sh`'s own preflight in a scratch copy, with docker, openssl and python3 stood in for, over every way the conflux channel is chosen: first run, `--channel`, a channel or a conflux kept, and each refusal. No docker, no network |
 | `ci/system/` | The system suite: `run.sh` (host: bash and docker only; `--conflux FILE`, `--credential` defaulting to the CI tree's), `inside.sh` (the run, in `runner.Dockerfile`'s image), `sweep.sh`, `redact.py`, `system.env` (its settings), `compose.system.yml` (sealed topology), `prometheus.yml` (5 s scrape), `machine.Dockerfile` + `machine/` (systemd, conflux, test services) |
 | `.github/` | `workflows/ci.yml` (jobs `anchor`, `conflux`, `api`, `app`, `app-e2e`, `deploy`, `image-api`, `images`, `system`), `workflows/branch-flow.yml` with `scripts/branch-flow.sh`, `actionlint.yaml` |
 | `conflux-ci/` | Gitignored. The conflux CI builds around the pair (`conflux-ci/conflux`, the `conflux` job's artifact), which the certificate specs run `conflux cert` from (`src/testing/credential.ts` `PINNED_CONFLUX`; `GUARDIAN_TEST_CONFLUX` overrides). Copy `$S/conflux` there after step 3. |
@@ -214,7 +215,8 @@ Wall time: record it with the baseline.
 
 ## Deployment checks (local)
 
-CI's `deploy` job runs only `bash -n setup.sh` and `--help`, the compose
+CI's `deploy` job runs only `bash -n setup.sh` and `--help`, the channel
+choice (`ci/setup-channel.sh`), the compose
 resolve, "The system suite's stack is sealed", "The system suite's scripts
 parse" and the Caddyfile `adapt`. ShellCheck, `caddy fmt`, actionlint and the
 published-port check run only here.
@@ -222,6 +224,7 @@ published-port check run only here.
 ```bash
 git ls-files -z '*.sh' | xargs -0 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 --severity=warning
 bash -n setup.sh && bash ./setup.sh --help >/dev/null
+bash ci/setup-channel.sh                       # no docker, no network: setup.sh's preflight in a scratch copy
 env="$S/guardian.env"
 sed 's/^GUARDIAN_HOST=$/GUARDIAN_HOST=guardian.example.gov/' .env.example > "$env"
 printf '%s\n' KC_IMPORT_REALM_FILE=standalone.json GUARDIAN_APP_URL=https://guardian.example.gov \

@@ -291,7 +291,7 @@ concise, with detail in the supporting files. Never edit `context.md` or
 `rules.md`: propose changes to them in the summary. Commit skill updates on the
 same branch.
 
-### 9. Verify in CI, merge, finish
+### 9. Verify in CI, hand over, finish
 
 Commit on the branch, in reviewable commits by area. Then (commands in
 `reference.md`, CI):

@@ -14,7 +14,7 @@ export interface ConfluxRefusal {
 
 /** Where this deployment's conflux stands: `GET /conflux` and `POST /conflux/check`. */
 export interface ConfluxStatus {
-  /** `latest` on a deployment of guardian's `main`, `dev-latest` on one of `dev`; null for a local conflux, or none. */
+  /** `latest`, the production release, unless `setup.sh` was told `dev-latest`; null for a local conflux, or none. */
   channel: Channel | null;
   /**
    * `image`: the channel's release the image was built with. `local`: the conflux
