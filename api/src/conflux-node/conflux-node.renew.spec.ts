@@ -1,13 +1,23 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
+  type HttpException,
+  type INestApplication,
   InternalServerErrorException,
+  NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import supertest from 'supertest';
+import type { App } from 'supertest/types';
 
 import type { AnchorClient } from '../anchor/anchor.client';
+import { requestPipe } from '../common/dto';
 import { sealedAt } from '../crypto/seal';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
@@ -16,6 +26,7 @@ import type { RealmChainVerifier } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import { testSealer } from '../testing/sealer';
 import { RenewNodeDto } from './conflux-node.dto';
+import { ConfluxNodeMachineController } from './conflux-node.machine.controller';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -42,6 +53,110 @@ describe('RenewNodeDto', () => {
   });
 });
 
+/** An AnchorID as anchor prints it, which is all the route's pipe lets by. */
+const ANCHOR = `anchor${'a'.repeat(51)}q`;
+
+/** The node's secret sealed for its row, where a renewal opens it. */
+const sealer = testSealer();
+const NODE = {
+  id: '6f1c2a5e-0000-4000-8000-000000000001',
+  realmId: 'realm',
+  name: 'gateway-1',
+  anchorId: ANCHOR,
+  status: 'active',
+  renewalSecret: sealer.seal(
+    Buffer.from('secret'),
+    sealedAt(nodes.renewalSecret, ANCHOR),
+  ),
+  taints: null,
+  notAfter: new Date(Date.now() + 86_400_000),
+};
+const REALM = {
+  id: 'realm',
+  name: 'office',
+  status: 'active',
+  parentRealmId: 'root',
+  notAfter: new Date(Date.now() + 30 * 86_400_000),
+  chain: Buffer.from('parent').toString('base64'),
+};
+
+/**
+ * The service over a database that holds one node, or none (`node: null`),
+ * and a signer that answers as told.
+ *
+ * `written` is what the guarded write finds still active: none when a revoke
+ * committed while the chain was being signed.
+ */
+const setup = (
+  written: { id: string }[],
+  node: Record<string, unknown> | null = NODE,
+  realm: Record<string, unknown> = REALM,
+  sign: () => Promise<{ chain: Buffer }> = () =>
+    Promise.resolve({ chain: Buffer.from('chain') }),
+) => {
+  const where = jest.fn(() => ({
+    returning: jest.fn(() => Promise.resolve(written)),
+  }));
+  const sets: Record<string, unknown>[] = [];
+  const set = (values: Record<string, unknown>) => {
+    sets.push(values);
+    return { where };
+  };
+  const recorded: Record<string, unknown>[] = [];
+  const found = node ? [{ node, realm }] : [];
+  const db = {
+    select: () => ({
+      from: () => ({
+        // The renewal reads the node with its realm; the manifest, the node.
+        innerJoin: () => ({
+          where: () => ({ limit: () => Promise.resolve(found) }),
+        }),
+        where: () => ({ limit: () => Promise.resolve(node ? [node] : []) }),
+      }),
+    }),
+    update: () => ({ set }),
+    insert: () => ({
+      values: (row: Record<string, unknown>) => {
+        recorded.push(row);
+        return Promise.resolve();
+      },
+    }),
+  };
+  const anchor = { issueAnchorCred: jest.fn(sign) };
+  // The real `resignable`, over a guardian realm that can re-sign.
+  const realms = new RealmService(
+    db as unknown as Database,
+    {} as AnchorClient,
+    {} as RealmChainVerifier,
+    {} as SealService,
+    {} as ConfigService,
+  );
+  jest.spyOn(realms, 'findActive').mockResolvedValue(realm as RealmRow);
+  jest.spyOn(realms, 'rootSeed').mockReturnValue(Buffer.alloc(32));
+  const root = jest
+    .spyOn(realms, 'root')
+    .mockResolvedValue({ pathLen: 1 } as RealmRow);
+  const service = new ConfluxNodeService(
+    db as unknown as Database,
+    anchor as unknown as AnchorClient,
+    realms,
+    sealer,
+    { getOrThrow: () => 90 } as unknown as ConfigService,
+  );
+  jest.spyOn(service, 'bootstrap').mockResolvedValue(['genesis-1:4700']);
+
+  return {
+    service,
+    renew: () => service.renew(NODE.id, 'secret', NODE.anchorId, '10.0.0.9'),
+    manifest: () => service.manifest(REALM.id, NODE.id),
+    where,
+    sets,
+    recorded,
+    anchor,
+    root,
+  };
+};
+
 /**
  * A renewal racing a revoke. The chain is signed between reading the node and
  * writing it back, so a revoke can commit in between; the write is the one
@@ -49,96 +164,6 @@ describe('RenewNodeDto', () => {
  * handed over.
  */
 describe('ConfluxNodeService.renew, against a revoke', () => {
-  /** The node's secret sealed for its row, where a renewal opens it. */
-  const sealer = testSealer();
-  const NODE = {
-    id: '6f1c2a5e-0000-4000-8000-000000000001',
-    realmId: 'realm',
-    name: 'gateway-1',
-    anchorId: 'anchornode',
-    status: 'active',
-    renewalSecret: sealer.seal(
-      Buffer.from('secret'),
-      sealedAt(nodes.renewalSecret, 'anchornode'),
-    ),
-    taints: null,
-    notAfter: new Date(Date.now() + 86_400_000),
-  };
-  const REALM = {
-    id: 'realm',
-    name: 'office',
-    status: 'active',
-    parentRealmId: 'root',
-    notAfter: new Date(Date.now() + 30 * 86_400_000),
-    chain: Buffer.from('parent').toString('base64'),
-  };
-
-  const setup = (
-    written: { id: string }[],
-    node: Record<string, unknown> = NODE,
-    realm: Record<string, unknown> = REALM,
-  ) => {
-    const where = jest.fn(() => ({
-      returning: jest.fn(() => Promise.resolve(written)),
-    }));
-    const recorded: unknown[] = [];
-    const db = {
-      select: () => ({
-        from: () => ({
-          // The renewal reads the node with its realm; the manifest, the node.
-          innerJoin: () => ({
-            where: () => ({
-              limit: () => Promise.resolve([{ node, realm }]),
-            }),
-          }),
-          where: () => ({ limit: () => Promise.resolve([node]) }),
-        }),
-      }),
-      update: () => ({ set: () => ({ where }) }),
-      insert: () => ({
-        values: (row: unknown) => {
-          recorded.push(row);
-          return Promise.resolve();
-        },
-      }),
-    };
-    const anchor = {
-      issueAnchorCred: jest.fn(() =>
-        Promise.resolve({ chain: Buffer.from('chain') }),
-      ),
-    };
-    // The real `resignable`, over a guardian realm that can re-sign.
-    const realms = new RealmService(
-      db as unknown as Database,
-      {} as AnchorClient,
-      {} as RealmChainVerifier,
-      {} as SealService,
-      {} as ConfigService,
-    );
-    jest.spyOn(realms, 'findActive').mockResolvedValue(realm as RealmRow);
-    jest.spyOn(realms, 'rootSeed').mockReturnValue(Buffer.alloc(32));
-    const root = jest
-      .spyOn(realms, 'root')
-      .mockResolvedValue({ pathLen: 1 } as RealmRow);
-    const service = new ConfluxNodeService(
-      db as unknown as Database,
-      anchor as unknown as AnchorClient,
-      realms,
-      sealer,
-      { getOrThrow: () => 90 } as unknown as ConfigService,
-    );
-    jest.spyOn(service, 'bootstrap').mockResolvedValue([]);
-
-    return {
-      renew: () => service.renew(NODE.id, 'secret', NODE.anchorId, '10.0.0.9'),
-      manifest: () => service.manifest(REALM.id, NODE.id),
-      where,
-      recorded,
-      anchor,
-      root,
-    };
-  };
-
   it('hands the chain over while the node is still active', async () => {
     const { renew, recorded } = setup([{ id: NODE.id }]);
 
@@ -194,7 +219,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     ...NODE,
     taints: sealer.seal(
       Buffer.from(JSON.stringify(['finance'])),
-      sealedAt(nodes.taints, 'anchorother'),
+      sealedAt(nodes.taints, `anchor${'b'.repeat(51)}q`),
     ),
   };
 
@@ -228,5 +253,290 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
       await expect(manifest()).rejects.toThrow(InternalServerErrorException);
       expect(anchor.issueAnchorCred).not.toHaveBeenCalled();
     }
+  });
+});
+
+/**
+ * The route as a node meets it, over HTTP, with the pipe every request goes
+ * through (`requestPipe`): a machine in a cupboard, or a phone that sleeps,
+ * changes networks and is switched off for weeks at a time.
+ */
+describe('POST /nodes/:id/credential', () => {
+  const apps: INestApplication<App>[] = [];
+
+  afterEach(async () => {
+    await Promise.all(apps.splice(0).map((app) => app.close()));
+  });
+
+  /** The route over a service set up as above. */
+  const route = async (...fleet: Parameters<typeof setup>) => {
+    const made = setup(...fleet);
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ConfluxNodeMachineController],
+      providers: [{ provide: ConfluxNodeService, useValue: made.service }],
+    }).compile();
+    const app = moduleRef.createNestApplication<NestExpressApplication>();
+    // As main.ts has it: one hop in front, and every body held to its DTO.
+    app.set('trust proxy', 1);
+    app.useGlobalPipes(requestPipe());
+    await app.init();
+    apps.push(app);
+
+    const post = (
+      options: {
+        secret?: string;
+        anchorId?: string;
+        from?: string;
+        body?: Record<string, unknown>;
+        authorization?: string;
+      } = {},
+    ) =>
+      supertest(app.getHttpServer())
+        .post(`/nodes/${NODE.id}/credential`)
+        .set('X-Forwarded-For', options.from ?? '203.0.113.7')
+        .set(
+          'Authorization',
+          options.authorization ??
+            `Bearer ${NODE.id}.${options.secret ?? 'secret'}`,
+        )
+        .send(
+          options.body ?? {
+            anchorId: options.anchorId ?? NODE.anchorId,
+            taints: [],
+          },
+        );
+
+    return { ...made, post };
+  };
+
+  it('renews a node whose credential lapsed months ago, from wherever it is now', async () => {
+    const lapsed = {
+      ...NODE,
+      notAfter: new Date(Date.now() - 120 * 86_400_000),
+      lastRenewedAt: new Date(Date.now() - 180 * 86_400_000),
+    };
+    const { post, sets, recorded } = await route([{ id: NODE.id }], lapsed);
+
+    // A phone back from a drawer, on mobile data today and an office network
+    // tomorrow: nothing ties a node to an address, or to having asked in time.
+    const first = await post({ from: '198.51.100.20' }).expect(200);
+    await post({ from: '2001:db8:20::7' }).expect(200);
+
+    const answer = first.body as {
+      chain: string;
+      notAfter: string;
+      bootstrap: string[];
+    };
+    expect(Object.keys(answer).sort()).toEqual([
+      'bootstrap',
+      'chain',
+      'notAfter',
+    ]);
+    expect(answer.chain).toBe(Buffer.from('chain').toString('base64'));
+    expect(answer.notAfter).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/);
+    expect(answer.bootstrap).toEqual(['genesis-1:4700']);
+    expect(Date.parse(answer.notAfter)).toBeGreaterThan(Date.now());
+    const written = sets[0];
+    expect(written.chain).toBe(Buffer.from('chain').toString('base64'));
+    expect(written.lastRenewedAt).toBeInstanceOf(Date);
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        outcome: 'renewed',
+        sourceAddr: '198.51.100.20',
+      }),
+      expect.objectContaining({
+        outcome: 'renewed',
+        sourceAddr: '2001:db8:20::7',
+      }),
+    ]);
+  });
+
+  it('takes the body a node sends, the taints its credential grants among it, and acts on none of them', async () => {
+    const { post, anchor } = await route([{ id: NODE.id }]);
+
+    await post({
+      body: { anchorId: NODE.anchorId, taints: ['finance', 'field'] },
+    }).expect(200);
+    // The renewed credential commits to the set the node was commissioned with.
+    expect(anchor.issueAnchorCred).toHaveBeenCalledWith(
+      expect.objectContaining({ taints: [] }),
+    );
+  });
+
+  it('carries the time of the answer, which a node sets its clock check by, on a refusal as on a renewal', async () => {
+    const { post } = await route([{ id: NODE.id }]);
+
+    for (const answer of [
+      await post().expect(200),
+      await post({ secret: 'wrong' }).expect(403),
+    ]) {
+      const at = Date.parse(String(answer.headers.date));
+      expect(Math.abs(Date.now() - at)).toBeLessThan(60_000);
+    }
+  });
+
+  /**
+   * **Every refusal is the one 403.** Which nodes exist, which were revoked,
+   * and what the signer thought of a request are not things the holder of a
+   * bearer learns from the answer: the status and the body are the same bytes
+   * every time, and the reason is in the node's renewal record, for an
+   * operator.
+   */
+  it('answers every refusal with the same status and the same bytes, and records why', async () => {
+    const signer = (refusal: HttpException) => () => Promise.reject(refusal);
+    const unreadable = {
+      ...NODE,
+      taints: sealer.seal(
+        Buffer.from(JSON.stringify(['finance'])),
+        sealedAt(nodes.taints, `anchor${'b'.repeat(51)}q`),
+      ),
+    };
+    const lapsedRealm = { ...REALM, notAfter: new Date(Date.now() - 1_000) };
+    const active = [{ id: NODE.id }];
+    const refusals: [
+      string,
+      Awaited<ReturnType<typeof route>>,
+      Parameters<Awaited<ReturnType<typeof route>>['post']>[0],
+      RegExp | null,
+    ][] = [
+      ['no such node', await route(active, null), {}, null],
+      [
+        'a wrong secret',
+        await route(active),
+        { secret: 'wrong' },
+        /secret did not match/,
+      ],
+      [
+        'another anchor',
+        await route(active),
+        { anchorId: `anchor${'c'.repeat(51)}q` },
+        /names anchor/,
+      ],
+      [
+        'a revoked node',
+        await route(active, { ...NODE, status: 'revoked' }),
+        {},
+        /revoked/,
+      ],
+      [
+        'an archived realm',
+        await route(active, NODE, { ...REALM, status: 'archived' }),
+        {},
+        /archived/,
+      ],
+      [
+        'compartments that will not unseal',
+        await route(active, unreadable),
+        {},
+        /compartments/,
+      ],
+      [
+        'a sub-realm whose delegation lapsed',
+        await route(active, NODE, lapsedRealm),
+        {},
+        /delegation expired/,
+      ],
+      [
+        'a signer that will not sign it (409)',
+        await route(
+          active,
+          NODE,
+          REALM,
+          signer(new ConflictException('precondition')),
+        ),
+        {},
+        /precondition/,
+      ],
+      [
+        'a signer that calls it a bad request (400)',
+        await route(
+          active,
+          NODE,
+          REALM,
+          signer(new BadRequestException('bad taints')),
+        ),
+        {},
+        /bad taints/,
+      ],
+      [
+        'a signer that forbids it (403)',
+        await route(
+          active,
+          NODE,
+          REALM,
+          signer(new ForbiddenException('outside the directory')),
+        ),
+        {},
+        /outside the directory/,
+      ],
+      [
+        'a signer that finds nothing (404)',
+        await route(
+          active,
+          NODE,
+          REALM,
+          signer(new NotFoundException('no such key')),
+        ),
+        {},
+        /no such key/,
+      ],
+      [
+        'a revoke that committed while it signed',
+        await route([]),
+        {},
+        /revoked during renewal/,
+      ],
+    ];
+
+    const answers = new Set<string>();
+    for (const [what, made, request, reason] of refusals) {
+      const answer = await made.post(request);
+
+      expect([what, answer.status]).toEqual([what, 403]);
+      answers.add(answer.text);
+      // Recorded for a node that exists, with the reason no caller is told.
+      expect([what, made.recorded.length]).toEqual([what, reason ? 1 : 0]);
+      if (reason) {
+        expect(made.recorded[0].outcome).toBe('refused');
+        expect(made.recorded[0].reason).toMatch(reason);
+        expect(answer.text).not.toMatch(reason);
+      }
+    }
+    expect([...answers]).toEqual([
+      JSON.stringify({
+        message: 'Not renewable',
+        error: 'Forbidden',
+        statusCode: 403,
+      }),
+    ]);
+  });
+
+  it('answers a request that is not well formed with a 400, and reads no node for it', async () => {
+    const { post, recorded, anchor } = await route([{ id: NODE.id }]);
+
+    for (const malformed of [
+      { authorization: 'Bearer no-dot-here' },
+      { authorization: `Basic ${NODE.id}.secret` },
+      // A bearer naming another node than the path.
+      { authorization: 'Bearer 00000000-0000-4000-8000-000000000000.secret' },
+      { body: {} },
+      { body: { anchorId: 'anchornode' } },
+      { body: { anchorId: NODE.anchorId, taints: 'finance' } },
+      // A field the exchange does not name is refused, not dropped.
+      { body: { anchorId: NODE.anchorId, taints: [], platform: 'ios' } },
+    ]) {
+      await post(malformed).expect(400);
+    }
+    expect(recorded).toEqual([]);
+    expect(anchor.issueAnchorCred).not.toHaveBeenCalled();
+  });
+
+  it('answers a signer that is down as a failure, and records no refusal for it', async () => {
+    const { post, recorded } = await route([{ id: NODE.id }], NODE, REALM, () =>
+      Promise.reject(new ServiceUnavailableException('not reachable')),
+    );
+
+    await post().expect(503);
+    expect(recorded).toEqual([]);
   });
 });

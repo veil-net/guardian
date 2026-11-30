@@ -1,10 +1,11 @@
-import { ConsoleLogger, Logger, ValidationPipe } from '@nestjs/common';
+import { ConsoleLogger, Logger } from '@nestjs/common';
 import { getFips } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
+import { requestPipe } from './common/dto';
 import {
   INVENTORY_CONFIG,
   type InventoryConfig,
@@ -58,13 +59,7 @@ async function bootstrap() {
     ),
   );
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
+  app.useGlobalPipes(requestPipe());
 
   app.enableShutdownHooks();
 

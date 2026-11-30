@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -722,7 +723,12 @@ export class ConfluxNodeService {
 
     // Signed, and the bootstrap list read, side by side. A window that has
     // closed -- a sub-realm whose delegation lapsed -- is the same refusal as
-    // any other, and recorded with its reason.
+    // any other, and recorded with its reason. So is anything else the signer
+    // answers that is not a failure of its own: the request is this API's,
+    // from a node already proven, so a "bad request" or a "forbidden" in the
+    // signer's words is no answer to hand a node, which is told the one thing.
+    // What the signer could not do at all (5xx) stays a failure, and is not
+    // recorded as a refusal.
     const resignable = await this.realms.resignable(realm);
     const [credential, bootstrap] = await Promise.all([
       issueNodeCredential({
@@ -734,7 +740,7 @@ export class ConfluxNodeService {
         days,
         resignable,
       }).catch(async (error: unknown) => {
-        if (error instanceof ConflictException) {
+        if (error instanceof HttpException && error.getStatus() < 500) {
           throw await refuse(error.message);
         }
         throw error;

@@ -14,8 +14,8 @@ import { timingSafeEqual } from 'node:crypto';
  * two mechanisms visibly separate is what stops somebody reading it that way.
  */
 
-/** A node's id, as Postgres keeps it. */
-const NODE_ID =
+/** A node's id, as Postgres keeps it: a UUID, in either case. */
+export const NODE_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**

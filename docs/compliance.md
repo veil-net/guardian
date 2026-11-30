@@ -121,7 +121,7 @@ server log either (`log_parameter_max_length = 0`).
 
 | Control | Implementation | Where |
 |---|---|---|
-| SC-5 | What anyone can make the console hold without a session is bounded: at most 10,000 sign-ins in progress, the oldest dropped first, and no request body read before its session is checked or past the API's own 100 KB. The API throttles every route before it checks a token: 120 a minute for each operator's token, or each address without one, and 1,200 a minute per address whatever the token, so a flood costs a counter and operators behind one NAT do not lock each other out; the node renewal route is held to 10 a minute per address | `app/lib/server/session.ts`, `app/app/api/guardian/[...path]/route.ts`, `api/src/common/throttle.ts` |
+| SC-5 | What anyone can make the console hold without a session is bounded: at most 10,000 sign-ins in progress, the oldest dropped first, and no request body read before its session is checked or past the API's own 100 KB. The API throttles every route before it checks a token: 120 a minute for each operator's token, or each address without one, and 1,200 a minute per address whatever the token, so a flood costs a counter and operators behind one NAT do not lock each other out; the node renewal route is held to 10 a minute for each node from each address and 100 a minute per address whatever nodes it names, the address counted first, so what one address can make the API count is bounded by its ceiling; an IPv6 address counts as its /64 | `app/lib/server/session.ts`, `app/app/api/guardian/[...path]/route.ts`, `api/src/common/throttle.ts` |
 | SC-6 | A memory limit on every container (CIS Docker Benchmark 5.11), so one runaway service cannot starve the identity provider or the signer. Sized well above working sets, so they bound a fault rather than ration normal load | compose `deploy.resources`, [deployment.md](deployment.md#resource-minimums) |
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | Keycloak: BC-FIPS in strict mode. Node (the API and the console): the OpenSSL FIPS Provider 3.1.2 (cert #4985) when the deployment opts into the FIPS base. PBKDF2 for credentials. Edge and database TLS run outside a validated module — gap 15 | [fips.md](fips.md) |
@@ -196,7 +196,7 @@ its own fleet cannot reach is not one.
 **Contained by:** caddy is the only published port, and forwards exactly one API
 route that acts — `POST /nodes/<id>/credential` — which is `@Public()` to the session guard
 and authenticated in its service by constant-time comparison against a sealed
-per-node secret, throttled per source address. Beside it, four reads under `/ca/`:
+per-node secret, throttled per node and per source address. Beside it, four reads under `/ca/`:
 each certificate authority's revocation lists and CA certificates, which relying
 parties fetch and which are public by design (RFC 5280). They are answered from the
 database, sign nothing, take no input but an authority's slug, and are throttled at
@@ -378,8 +378,8 @@ default for an audit table.
 trusts exactly one proxy hop (`trust proxy` is 1 in `main.ts`), and caddy,
 the one hop in front of it, replaces whatever `X-Forwarded-For` a client sent
 with the address it saw. So the record is the node's own address as the edge
-observed it, never one the client claimed — and the per-address renewal throttle
-counts by it too. Behind a Cloudflare tunnel it is the address Cloudflare's edge
+observed it, never one the client claimed — and the renewal throttle counts by it
+too (an IPv6 address by its /64). Behind a Cloudflare tunnel it is the address Cloudflare's edge
 observed, from `CF-Connecting-IP`, which caddy believes only on the tunnel's own
 listener (8444, published nowhere), never on 443. Nothing derives a decision
 from it beyond the throttle; it is read by people.

@@ -44,10 +44,10 @@ import { RealmControlModule } from './realm-control/realm-control.module';
       cache: true,
     }),
     /**
-     * A ceiling on every route, and a tighter one on the machine route: per
-     * operator on the routes they reach with a token, per address on the rest,
-     * and a flood ceiling per address on them all (`common/throttle.ts`).
-     * Each is counted per route.
+     * A ceiling on every route, and tighter ones on the routes a node reaches:
+     * a flood ceiling per address on them all, counted first, then per operator
+     * on the routes they reach with a token, per node on the node's own, and per
+     * address on the rest (`common/throttle.ts`). Each is counted per route.
      *
      * Global because the alternative is remembering to decorate each new route
      * that ever becomes reachable without a session. The two reachable today

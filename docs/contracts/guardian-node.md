@@ -161,9 +161,12 @@ and its realm to be active.
 
 A request that is malformed — a header that is not `Bearer <id>.<secret>`, a token
 naming another node than the path, a body that is not the one below — is a `400`.
-Every refusal of a well-formed request is the same `403` with the same body. Which
-nodes exist, and why one stopped being renewable, are not things a token holder learns
-from the answer.
+Every refusal of a well-formed request is the same `403` with the same body, whoever
+did the refusing: a node that does not exist, a wrong secret, a revoked node, an archived
+realm, or a signer that would not sign. Which nodes exist, and why one stopped being
+renewable, are not things a token holder learns from the answer; the reason is in the
+node's renewal record, for an operator. What guardian could not do at all, a signer that
+is down among it, is a `5xx`, a failure and no refusal.
 
 ### Revocation
 
@@ -207,13 +210,28 @@ same host as its configured API base, at most two same-host redirects, 30 second
 due or its clock was last found more than ten minutes off. A running machine retries a
 failure a minute later; one starting on an expired credential renews before each try of
 its restart loop, which backs off from a second to thirty. Every answer but a 2xx is a
-failure to conflux, a refusal included: guardian's throttle (ten a minute per address,
-a 429 with `Retry-After`)
-is sized so these retries stay inside it, and conflux does not read the header.
+failure to conflux, a refusal included.
+
+**The throttle** is sized so those retries stay inside it, and no consumer has to read
+its headers:
+
+| Limit | Counted by | Its `429` carries |
+|---|---|---|
+| ten a minute | the node the path names, from one address | `Retry-After` |
+| a hundred a minute | the address, whatever nodes it names | `Retry-After-address` |
+
+By the node, because the callers share addresses: machines behind one NAT, an office of
+phones, a carrier's handful of addresses for all its subscribers. By the address as
+well, and first, so that a caller writing a fresh node id each time is stopped at a
+hundred. An IPv6 address counts as its /64, the network one subscriber is given. A
+count that is spent is refused for the next minute, so a node that waits a minute after
+any failure, as conflux does and the phone is asked to (§9), never meets either limit by
+itself.
 
 conflux reads the `Date` header of every renewal answer and will not start an anchor on
 a clock more than ten minutes from it, so **the guardian host's clock is part of this
-exchange**. The API sets the header and caddy passes it on.
+exchange**. The API's HTTP server writes the header on every answer, a refusal's
+included, and caddy passes it on.
 
 Three properties this exchange must have, each of which is a bug if lost:
 
