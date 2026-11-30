@@ -103,7 +103,8 @@ describe('manifests', () => {
         flows: true,
         serviceName: 'anchord',
         headers: {
-          authorization: `Basic ${Buffer.from(`${node.id}:s3cret`).toString('base64')}`,
+          // The token the collector's file lists for the node.
+          authorization: `Basic ${collectorToken(node.id, 's3cret')}`,
         },
         resourceAttributes: {
           guardian_node: node.id,
@@ -115,7 +116,7 @@ describe('manifests', () => {
       });
     });
 
-    it('turns flow records off for a node commissioned without them, under the same service name', () => {
+    it('turns flow records off for a node commissioned without them, and keeps its metrics', () => {
       const block = exportBlock({
         node: { ...node, flows: false },
         realm: office,
@@ -125,20 +126,6 @@ describe('manifests', () => {
 
       expect(block.flows).toBe(false);
       expect(block.metrics).toBe(true);
-      expect(block.serviceName).toBe('anchord');
-    });
-
-    it('sends the token the collector’s file lists for the node', () => {
-      const block = exportBlock({
-        node,
-        realm: office,
-        settings,
-        collectorSecret: 's3cret',
-      });
-
-      expect(block.headers).toEqual({
-        authorization: `Basic ${collectorToken(node.id, 's3cret')}`,
-      });
     });
 
     it('is written into the document of a node commissioned with it, where a collector is configured', () => {

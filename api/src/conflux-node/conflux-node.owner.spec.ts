@@ -130,7 +130,6 @@ describe('a node’s owner', () => {
           from: { subject: 'sub-commissioner', username: 'rhea' },
           to: { subject: 'sub-ops', username: 'ops-lead' },
         },
-        message: null,
         sourceAddr: '10.0.0.9',
       },
     ]);

@@ -157,6 +157,18 @@ const setup = (
   };
 };
 
+// Compartments that will not unseal (a rotated key, a damaged row, another
+// node's copied onto this one) have no safe stand-in: empty is the realm's
+// default compartment, a wider set than the one the node was commissioned
+// into.
+const unreadable = {
+  ...NODE,
+  taints: sealer.seal(
+    Buffer.from(JSON.stringify(['finance'])),
+    sealedAt(nodes.taints, `anchor${'b'.repeat(51)}q`),
+  ),
+};
+
 /**
  * A renewal racing a revoke. The chain is signed between reading the node and
  * writing it back, so a revoke can commit in between; the write is the one
@@ -210,18 +222,6 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
     await expect(manifest()).rejects.toThrow(ConflictException);
     expect(recorded).toEqual([]);
   });
-
-  // Compartments that will not unseal (a rotated key, a damaged row, another
-  // node's copied onto this one) have no safe stand-in: empty is the realm's
-  // default compartment, a wider set than the one the node was commissioned
-  // into.
-  const unreadable = {
-    ...NODE,
-    taints: sealer.seal(
-      Buffer.from(JSON.stringify(['finance'])),
-      sealedAt(nodes.taints, `anchor${'b'.repeat(51)}q`),
-    ),
-  };
 
   it('signs nothing, and records why, for a node whose compartments will not unseal', async () => {
     const { renew, anchor, recorded, where } = setup(
@@ -383,13 +383,6 @@ describe('POST /nodes/:id/credential', () => {
    */
   it('answers every refusal with the same status and the same bytes, and records why', async () => {
     const signer = (refusal: HttpException) => () => Promise.reject(refusal);
-    const unreadable = {
-      ...NODE,
-      taints: sealer.seal(
-        Buffer.from(JSON.stringify(['finance'])),
-        sealedAt(nodes.taints, `anchor${'b'.repeat(51)}q`),
-      ),
-    };
     const lapsedRealm = { ...REALM, notAfter: new Date(Date.now() - 1_000) };
     const active = [{ id: NODE.id }];
     const refusals: [

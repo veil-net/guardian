@@ -43,6 +43,7 @@ export async function startSigner(name: string): Promise<{
   const daemon = new AnchorDaemon(config);
   const client = new AnchorClient(daemon, config);
   const stop = async () => {
+    client.onApplicationShutdown();
     await daemon.onApplicationShutdown();
     rmSync(runtimeDir, { recursive: true, force: true });
   };

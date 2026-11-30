@@ -42,10 +42,10 @@ export function operatorTracker(req: Record<string, unknown>): string {
  * The address a request came from, as the one proxy hop the API trusts saw it.
  *
  * An IPv6 address is counted by its /64, as the throttler's own default
- * tracker counts one (`normalizeIp`) and as traveller does: a /64 is what one
- * subscriber is given, and a host takes a new address inside its own every
- * so often. Counted whole, every one of those would be a caller
- * nobody had heard from, and no limit here would hold it.
+ * tracker counts one (`normalizeIp`): a /64 is what one subscriber is given,
+ * and a host takes a new address inside its own every so often. Counted
+ * whole, every one of those would be a caller nobody had heard from, and no
+ * limit here would hold it.
  */
 export function addressTracker(req: Record<string, unknown>): string {
   return `address:${normalizeIp(sourceAddrOf(req as unknown as Request) ?? '')}`;

@@ -217,10 +217,10 @@ its headers:
 
 By the node, because nodes share addresses: several behind one NAT. By the address as
 well, and first, so that a caller writing a fresh node id each time is stopped at a
-hundred. An IPv6 address counts as its /64, the network one subscriber is given. A count that is spent
-is refused for the next minute, so a node that waits a minute after any failure, as a
-running conflux does, never meets either limit by itself; nor does a conflux starting
-on a lapsed credential, which asks about six times in its first minute.
+hundred. An IPv6 address counts as its /64, the network one subscriber is given. A
+count that is spent is refused for the next minute, so a node that waits a minute after
+any failure, as a running conflux does, never meets either limit by itself; nor does a
+conflux starting on a lapsed credential, which asks about six times in its first minute.
 
 conflux reads the `Date` header of every renewal answer and will not start an anchor on
 a clock more than ten minutes from it, so **the guardian host's clock is part of this
@@ -440,16 +440,16 @@ it does not own to the anchorctl it embeds: `conflux connect`, `block`, `unblock
 [`samples/node.manifest.b64`](samples/node.manifest.b64) is a member node's manifest as
 guardian writes one today, for a consumer's tests to load: the complete document, base64
 as it is handed over, with every field of §1 and §5 that guardian writes for a member
-(so no `listenPort`, and no `metricIntervalNanos`, which §5 writes only where the
-interval is not anchor's own).
+(so no `listenPort`, and no `metricIntervalNanos`, which guardian writes only where
+the interval is not anchor's own sixty seconds).
 
 **It is a real document, and nobody's.** Its chain is signed beneath guardian's CI tree
 (`ci/tree/`), a realm tree whose keys are committed because nothing real trusts them, to
 just before that tree's own end in 2036, where a deployment signs ninety days. Its
 identity seed was drawn for it, its node id is in no database, its renewal bearer and
 collector secret open nothing, its `caCert` is a certificate whose key was never kept,
-and its `renewalUrl` and export endpoint name `guardian.example.gov`, which is nobody's
-host.
+and its `renewalUrl` and export endpoint name `guardian.example`, a reserved name
+(RFC 2606) that is nobody's host.
 
 So a consumer can decode it, read every field, rewrite `chain`, `notAfter`, `issuedAt`
 and `bootstrap` as a renewal does, and check that the rest round-trips. **It cannot
@@ -460,8 +460,8 @@ that is a test build.
 
 Guardian's suite holds the file to what it writes (`conflux-node.sample.spec.ts`): the
 same fields, the very bytes its builder produces for the sample's contents, a chain its
-pinned signer verifies that is link for link the one guardian signs, and an identity
-that derives the chain's subject. A change to a node's manifest fails there until the
+pinned signer verifies, carrying link for link the powers guardian delegates a sub-realm
+and admits a node with, and an identity that derives the chain's subject. A change to a node's manifest fails there until the
 sample is made again, so the file follows the code and not the other way round.
 
 ---

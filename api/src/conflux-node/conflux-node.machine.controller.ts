@@ -73,9 +73,8 @@ export class ConfluxNodeMachineController {
    * one address whatever nodes it names (`common/throttle.ts`).
    *
    * By the node and not the address alone, because the callers share
-   * addresses: several machines behind one NAT. By the address alone they
-   * spent one minute between them, and the eleventh request of any of them
-   * locked all of them out for the next.
+   * addresses: several machines behind one NAT, which by the address alone
+   * would spend one minute between them (`nodeTracker`).
    */
   @Post()
   @HttpCode(HttpStatus.OK)

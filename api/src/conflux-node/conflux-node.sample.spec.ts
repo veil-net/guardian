@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { AnchorClient } from '../anchor/anchor.client';
+import type { InspectCredentialResponse } from '../anchor/gen/anchor/v1/credentials';
 import type { NodeRow, RealmRow } from '../database/schema';
+import { inline, toNanos } from '../realm/realm.chain';
 import { SUB_REALM_CAPS } from '../realm/realm.service';
 import { givenCredential, ROOT } from '../testing/credential';
 import { startSigner } from '../testing/signer';
@@ -22,9 +24,10 @@ import {
  * node, built by `buildManifest` and signed by the pinned `anchord` beneath
  * the CI tree (`ci/tree/`), whose keys are committed because nothing real
  * trusts them: every `anchord` anchor or conflux publishes is pinned to the
- * production or the dev genesis, and refuses this chain. Its node id is in no database, its bearer and collector secret
- * were drawn for it and open nothing, and its `renewalUrl` names
- * `guardian.example.gov`, which is nobody's host.
+ * production or the dev genesis, and refuses this chain. Its node id is in no
+ * database, its bearer and collector secret were drawn for it and open
+ * nothing, and its `renewalUrl` names `guardian.example`, a reserved name
+ * (RFC 2606) that is nobody's host.
  *
  * So a consumer can decode it, read every field, rewrite it as a renewal does
  * and round-trip the rest; it can start an anchor under it only with a build
@@ -51,9 +54,9 @@ const NODE_ID = 'c0ffee00-0000-4000-8000-000000000001';
 const UNTIL = new Date('2036-10-31T00:00:00.000Z');
 const REALM_NAME = 'field';
 const CIDR = '10.30.0.0/24';
-const API_URL = 'https://guardian.example.gov';
+const API_URL = 'https://guardian.example';
 const SETTINGS = {
-  endpoint: 'guardian.example.gov:443',
+  endpoint: 'guardian.example:443',
   insecure: false,
   metricIntervalSeconds: 60,
   /**
@@ -86,11 +89,7 @@ type ExportBlock = {
 type SampleManifest = NodeManifest & { export: ExportBlock };
 
 const given = givenCredential();
-const genesis = { source: { $case: 'inline' as const, inline: given.genesis } };
-const inline = (value: Uint8Array) => ({
-  source: { $case: 'inline' as const, inline: Buffer.from(value) },
-});
-const nanos = (at: Date) => BigInt(at.getTime()) * 1_000_000n;
+const genesis = inline(given.genesis);
 const open = (manifest: string) =>
   JSON.parse(
     Buffer.from(manifest, 'base64').toString('utf8'),
@@ -144,7 +143,7 @@ const write = (
       identitySeed: of.identity,
       renewalSecret: of.renewalSecret,
       taints: [REALM_NAME],
-      bootstrap: ['genesis-1.example.gov:4700'],
+      bootstrap: ['genesis-1.guardian.example:4700'],
       apiUrl: API_URL,
       collector: { settings: SETTINGS, secret: of.collectorSecret },
     }),
@@ -158,6 +157,11 @@ describe('the sample node manifest', () => {
   /** One made on this run, as the committed one was made. */
   let minted: string;
   let sample: string;
+  /** Each one's chain as the signer reads it beneath the CI tree's genesis. */
+  let read: {
+    sample: InspectCredentialResponse;
+    minted: InspectCredentialResponse;
+  };
 
   /**
    * A sub-realm beneath the CI tree's guardian realm, delegated as guardian
@@ -176,8 +180,8 @@ describe('the sample node manifest', () => {
       parentChain: given.chain,
       subjectPublicKey: sub.publicKey,
       pathLen: above.links.at(-1)!.pathLen - 1,
-      notBeforeUnixNanos: nanos(new Date()),
-      notAfterUnixNanos: nanos(UNTIL),
+      notBeforeUnixNanos: toNanos(new Date()),
+      notAfterUnixNanos: toNanos(UNTIL),
       caps: SUB_REALM_CAPS,
     });
     const identity = await client.generateIdentity();
@@ -222,6 +226,13 @@ describe('the sample node manifest', () => {
       );
     }
     sample = readFileSync(SAMPLE, 'utf8');
+
+    const inspect = (manifest: string) =>
+      client.inspectCredential(
+        Buffer.from(open(manifest).chain, 'base64'),
+        genesis,
+      );
+    read = { sample: await inspect(sample), minted: await inspect(minted) };
   });
 
   afterAll(() => stop?.());
@@ -289,45 +300,37 @@ describe('the sample node manifest', () => {
   });
 
   it('carries a chain the pinned signer verifies beneath the CI tree, to the date it says', async () => {
-    for (const manifest of [sample, minted]) {
-      const doc = open(manifest);
-      const read = await client.inspectCredential(
-        Buffer.from(doc.chain, 'base64'),
-        genesis,
-      );
+    for (const which of ['sample', 'minted'] as const) {
+      const doc = open(which === 'sample' ? sample : minted);
+      const chain = read[which];
 
-      expect(read.verified).toBe(true);
-      expect(read.cutDepth).toBe(0);
+      expect(chain.verified).toBe(true);
+      expect(chain.cutDepth).toBe(0);
       // The realm the document names is the realm the chain admits it to.
-      expect(read.realmPath.at(-1)).toBe(doc.realm);
-      expect(read.anchorCredNotAfterUnixNanos).toBe(
-        nanos(new Date(doc.notAfter)),
+      expect(chain.realmPath.at(-1)).toBe(doc.realm);
+      expect(chain.anchorCredNotAfterUnixNanos).toBe(
+        toNanos(new Date(doc.notAfter)),
       );
       expect(Date.parse(doc.notAfter)).toBe(UNTIL.getTime());
       // And the identity beside it is the anchor the chain admits: what a
       // build pinned to this tree starts as.
-      expect(read.links.at(-1)!.subject).toBe(
+      expect(chain.links.at(-1)!.subject).toBe(
         await anchorIdOf(Buffer.from(doc.identity, 'hex')),
       );
     }
   });
 
-  it('is signed link for link as guardian signs today: the powers, the depth left and the compartments', async () => {
-    const links = async (manifest: string) =>
-      (
-        await client.inspectCredential(
-          Buffer.from(open(manifest).chain, 'base64'),
-          genesis,
-        )
-      ).links.map((link) => ({
+  it('carries the powers guardian delegates a sub-realm and admits a node with, link for link', () => {
+    const links = (chain: InspectCredentialResponse) =>
+      chain.links.map((link) => ({
         kind: link.kind,
         pathLen: link.pathLen,
         caps: link.caps,
         taints: link.taintDigest.toString('hex'),
       }));
 
-    // What a sub-realm is delegated, and what a node in it is admitted with:
-    // a change to either makes a chain the committed one no longer matches.
-    expect(await links(sample)).toEqual(await links(minted));
+    // `SUB_REALM_CAPS` and what `issueNodeCredential` asks for: a change to
+    // either makes a chain the committed one no longer matches.
+    expect(links(read.sample)).toEqual(links(read.minted));
   });
 });

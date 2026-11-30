@@ -55,7 +55,6 @@ import {
   type RealmRenewalSummary,
   type RealmRenewalView,
 } from './conflux-node.dto';
-import { controlRow } from '../realm-control/control-events.service';
 import {
   buildManifest,
   collectorToken,
@@ -493,22 +492,26 @@ export class ConfluxNodeService {
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
-        // Whether the block is written is the row's to say (`buildManifest`).
-        collector: collector && {
-          settings: collector,
-          secret: this.sealer
-            .open(
-              node.collectorSecret,
-              sealedAt(nodes.collectorSecret, node.anchorId),
-            )
-            .toString('utf8'),
-        },
+        // Whether the block is written is the row's to say (`buildManifest`):
+        // a secret is opened only for a document that will carry it.
+        collector:
+          node.exports && collector
+            ? {
+                settings: collector,
+                secret: this.sealer
+                  .open(
+                    node.collectorSecret,
+                    sealedAt(nodes.collectorSecret, node.anchorId),
+                  )
+                  .toString('utf8'),
+              }
+            : null,
       }),
     );
   }
 
   /**
-   * Hands a manager the manifest for a machine they are rebuilding.
+   * Hands an admin the manifest for a machine they are rebuilding.
    *
    * Refused for a revoked node. Its credential is no longer renewed, so the
    * document would install an identity that stops working at its next expiry
@@ -1055,19 +1058,19 @@ export class ConfluxNodeService {
         .where(eq(nodes.id, row.id))
         .returning();
 
-      await tx.insert(controlEvents).values(
-        controlRow({
-          actor,
-          realmId,
-          nodeId: row.id,
-          action: 'owner-changed',
-          outcome: 'done',
-          details: {
-            from: { subject: row.ownerSubject, username: row.ownerUsername },
-            to: { subject: owner.subject, username: owner.username },
-          },
-        }),
-      );
+      await tx.insert(controlEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        realmId,
+        nodeId: row.id,
+        action: 'owner-changed',
+        outcome: 'done',
+        details: {
+          from: { subject: row.ownerSubject, username: row.ownerUsername },
+          to: { subject: owner.subject, username: owner.username },
+        },
+        sourceAddr: actor.sourceAddr,
+      });
 
       this.logger.log(
         `Node ${row.name} (${row.anchorId}) handed from ` +
