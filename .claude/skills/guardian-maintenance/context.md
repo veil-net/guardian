@@ -115,9 +115,9 @@ forks, and no paid tier anywhere.
   `NODE_BASE`. Keycloak is strict FIPS regardless.
 - **Binaries:**
   - The API runs the pinned `anchord` and lockdown `anchorctl` (`linux-amd64`)
-    out of conflux, which carries them: the newest conflux release of the
-    branch's channel (`latest` on `main`, pinned to the production genesis;
-    `dev-latest` on `dev`, pinned to the dev genesis), checked and staged when
+    out of conflux, which carries them: the newest conflux release of its
+    channel (`latest`, pinned to the production genesis, unless the owner
+    names `dev-latest`, pinned to the dev genesis), checked and staged when
     the image is built, and replaced by a newer release of the same channel by
     the hourly updater once its `anchord` has proven it signs beneath this
     realm (off with `GUARDIAN_CONFLUX_UPDATES=off`). An air-gapped install hands

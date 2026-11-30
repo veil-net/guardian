@@ -129,7 +129,7 @@ take a block body.
 
 `e2e-system/` needs the whole stack and real nodes running conflux built for
 the CI tree (`ci/system/run.sh --conflux FILE`, `docs/ci.md`), so it is proved by
-CI's `system` job on the pull request into `dev`, before the merge.
+CI's `system` job on the pull request, before the merge.
 
 - The visual baselines (`e2e/__screenshots__/linux/`) drift on purpose after a
   redesign. Refresh them only through `e2e/docker.sh --update-snapshots=changed` (the

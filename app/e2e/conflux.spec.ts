@@ -14,7 +14,7 @@ test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 test("the Deployment page lists every build, its digest and the release it is", async ({ page }) => {
   await page.goto("/deployment")
   const panel = page.locator("#conflux")
-  await expect(panel).toContainText("latest · follows main")
+  await expect(panel).toContainText("latest · production release")
   await expect(panel).toContainText("cd4a1fb · 19 Sep 2026")
   await expect(panel).toContainText("Release e81c0d2 refused · pinned to another genesis. Still serving cd4a1fb.")
   await expect(panel).toContainText("for all seven builds")

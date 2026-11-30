@@ -6,15 +6,16 @@
 # check -- run locally, in the maintenance pass (.claude/skills/guardian-maintenance),
 # not here.
 #
-# On pull requests, into dev and into main (docs/ci.md, "Branches"); a merge runs
-# nothing, and a push to main runs back-merge.yml alone. Every job runs on the
-# organisation's self-hosted runner, each check in a container: the runner needs
-# Docker and nothing else, a result does not depend on what happens to be
-# installed on the machine, and nothing left in the checkout is owned by root.
+# On pull requests into main (docs/ci.md, "Branches"); a merge runs nothing.
+# Every job runs on the organisation's self-hosted runner, each check in a
+# container: the runner needs Docker and nothing else, a result does not depend
+# on what happens to be installed on the machine, and nothing left in the
+# checkout is owned by root.
 #
-# The channel is the base's: conflux `latest` into main and `dev-latest` into dev,
-# as setup.sh deploys each branch. The API image is built from that channel's real
-# release (image-api), which is what a deployment runs.
+# The channel is conflux's `latest`, the production release, which is what
+# setup.sh deploys unless it is told otherwise. A run started by hand can name
+# `dev-latest` instead (its `channel` input). The API image is built from the
+# channel's real release (image-api), which is what a deployment runs.
 #
 # The suites run on the CI tree (ci/tree/): a realm tree minted with anchor's own
 # tools, whose guardian credential is committed, since nothing real trusts it.
@@ -47,6 +48,12 @@ name: CI
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: The conflux channel to build and test against
+        type: choice
+        options: [latest, dev-latest]
+        default: latest
 
 permissions:
   contents: read
@@ -58,8 +65,8 @@ concurrency:
 env:
   # What the API and the app build and run on, as their Dockerfiles' NODE_BASE.
   NODE_IMAGE: node:26-trixie-slim
-  # The base's conflux channel: main deploys `latest`, dev `dev-latest`.
-  CONFLUX_CHANNEL: ${{ (github.base_ref || github.ref_name) == 'main' && 'latest' || 'dev-latest' }}
+  # conflux's production release, unless a run started by hand names the other channel.
+  CONFLUX_CHANNEL: ${{ inputs.channel || 'latest' }}
 
 jobs:
   # anchor's linux pair, from its source at the lock's commit, pinned to the CI tree.
@@ -122,7 +129,7 @@ jobs:
   # conflux, from its source at the commit the channel's release was built from,
   # around that pair: what the system suite's machines and API image run.
   conflux:
-    name: conflux · ${{ github.base_ref == 'main' && 'latest' || 'dev-latest' }}'s source around the CI pair
+    name: conflux · ${{ inputs.channel || 'latest' }}'s source around the CI pair
     needs: anchor
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
@@ -336,7 +343,7 @@ jobs:
   # stage (src/conflux/conflux.release.ts). What runs it is the deployment's
   # business; the suites run the CI tree's builds instead.
   image-api:
-    name: Image · api, on conflux ${{ github.base_ref == 'main' && 'latest' || 'dev-latest' }}
+    name: Image · api, on conflux ${{ inputs.channel || 'latest' }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, X64, Docker]
     timeout-minutes: 30

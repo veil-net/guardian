@@ -136,6 +136,6 @@ only when the user says so.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
   runner. The only credential is the anchor GitHub App's read token; the suites
   sign beneath the committed CI tree.
-- CI runs on the pull request into `dev`. Validate workflow changes locally
+- CI runs on the pull request into `main`. Validate workflow changes locally
   (`actionlint`) before pushing them, and prove every change on that pull
   request's run before merging it.

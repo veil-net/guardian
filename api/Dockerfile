@@ -21,10 +21,11 @@ ARG NODE_BASE=node:26-trixie-slim
 ARG PNPM_VERSION=12.23.0
 
 # Where this deployment's anchord, and the conflux its machines are handed, come
-# from: `latest` (guardian's main) or `dev-latest` (its dev), fetched from
+# from: `latest`, the production release, or `dev-latest`, fetched from
 # conflux's release; or `local`, a conflux handed over (setup.sh --conflux), for
-# CI and for an install with no way out. setup.sh reads the channel off the
-# branch and writes it into secrets/.env; built with none, the build stops.
+# CI and for an install with no way out. setup.sh takes `latest` unless told
+# otherwise and writes the channel into secrets/.env; built with none, the build
+# stops.
 ARG CONFLUX_CHANNEL=unset
 
 # ---------------------------------------------------------------------------
@@ -119,7 +120,7 @@ RUN set -eu; \
 
 # Built with no channel: said here, rather than as an image nobody can pull.
 FROM ${NODE_BASE} AS conflux-unset
-RUN echo "CONFLUX_CHANNEL is not set. Run ./setup.sh, which takes it from the branch (main: latest, dev: dev-latest), or setup.sh --conflux FILE for a local conflux." >&2; exit 1
+RUN echo "CONFLUX_CHANNEL is not set. Run ./setup.sh, which takes latest unless --channel names dev-latest, or setup.sh --conflux FILE for a local conflux." >&2; exit 1
 
 FROM conflux-${CONFLUX_CHANNEL} AS conflux
 
@@ -221,8 +222,8 @@ ARG CONFLUX_CHANNEL
 ENV NODE_ENV=production
 ENV PORT=3001
 # The channel this image was built for, which the updater keeps current, or
-# `local`. Not a setting: an image of dev's runs dev-latest, and the release in
-# /opt/conflux is that channel's.
+# `local`. Not a setting: an image built for dev-latest runs dev-latest, and the
+# release in /opt/conflux is that channel's.
 ENV CONFLUX_CHANNEL=${CONFLUX_CHANNEL}
 
 USER node

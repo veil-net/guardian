@@ -13,8 +13,8 @@ Run commands the way CI does, in a container, from the repository root:
 ## The anchor binaries
 
 The image takes them out of conflux: the newest release of its channel
-(`CONFLUX_CHANNEL`, `latest` or `dev-latest`, which `setup.sh` reads off the
-branch), or a conflux handed over (`local`). Each build carries the pinned
+(`CONFLUX_CHANNEL`: `latest`, or `dev-latest` where `setup.sh` was told so),
+or a conflux handed over (`local`). Each build carries the pinned
 `anchord` and the lockdown `anchorctl`; the image checks both and keeps them in
 `/opt/conflux`, and `src/conflux/` proves at boot that the `anchord` is pinned to
 this guardian's genesis, serves every build at `GET /conflux`, and moves onto a

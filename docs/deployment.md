@@ -321,8 +321,8 @@ $EDITOR .env.example
 
 # 3. Setup. It checks every setting and the credential, and stops naming every
 #    problem before it changes anything; then populates secrets/ and builds and
-#    starts the stack. Run it from main (or dev): the branch names the conflux
-#    channel the API image is built with.
+#    starts the stack. The API image is built with conflux's `latest`, the
+#    production release, unless --channel names dev-latest.
 ./setup.sh
 ```
 
@@ -394,13 +394,16 @@ every jar and release they fetch against the digests they carry.
 ### conflux and the anchor pair
 
 Nothing anchor-related is built or copied in by hand. The API image takes
-**conflux**, the tool every node this guardian commissions runs, from conflux's
-release for the branch this checkout is on:
+**conflux**, the tool every node this guardian commissions runs, from one of
+conflux's two channels. It is `latest` unless setup is told otherwise:
 
-| Branch | conflux channel | Its `anchord` is pinned to |
+| conflux channel | Setup takes it | Its `anchord` is pinned to |
 |---|---|---|
-| `main` | `latest`, conflux's release, with anchor's | the production genesis |
-| `dev` | `dev-latest`, conflux's dev build, with anchor's | the dev genesis |
+| `latest`, conflux's production release, with anchor's | when no channel has been named | the production genesis |
+| `dev-latest`, conflux's dev build, with anchor's | with `--channel dev-latest` | the dev genesis |
+
+A channel once named stays: a later `./setup.sh` that names none builds for the
+channel the deployment already runs, and `--channel latest` goes back.
 
 Every conflux build carries the pinned `anchord` and the lockdown `anchorctl`.
 Setup reads which release the channel names -- the SHA-256 of its `SHA256SUMS`,
@@ -413,12 +416,10 @@ to the release's `SHA256SUMS`, refuses one that carries an `anchoradmin` or whos
 `anchorctl` answers `root`, and keeps the release in `/opt/conflux`; the API runs
 its `anchord` as the signer and as each realm's admin node, and hands each
 platform's build to operators (`GET /conflux`, and `GET /conflux/<name>` for one
-build or `SHA256SUMS`, to any signed-in tier). Any other branch, a detached HEAD
-or a checkout with no git is refused unless `--channel latest` or
-`--channel dev-latest` names one.
+build or `SHA256SUMS`, to any signed-in tier).
 
 **The credential has to descend from the genesis the channel is pinned to**: a
-production credential on `main`, one under the dev genesis on `dev`. Setup prints
+production credential on `latest`, one under the dev genesis on `dev-latest`. Setup prints
 the pin the credential needs, and the API proves at boot that its `anchord` is
 pinned there — it asks the daemon to sign beneath this guardian's realm — and
 will not start on one pinned elsewhere, naming both realm ids. When the signer

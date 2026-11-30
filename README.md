@@ -62,8 +62,8 @@ $EDITOR .env.example
 ./setup.sh --first-admin <name>
 ```
 
-Nothing anchor-related is copied in. The API image takes conflux's release for
-the branch this checkout is on — `latest` on `main`, `dev-latest` on `dev` —
+Nothing anchor-related is copied in. The API image takes conflux's `latest`,
+the production release, unless setup is told otherwise (`--channel dev-latest`),
 and its `anchord` comes out of that, pinned to the genesis the credential must
 descend from: the API checks at boot, and will not run on one pinned elsewhere.
 The same release is what the console hands to nodes, and the API moves onto
@@ -97,13 +97,13 @@ assessment.
 
 ## CI
 
-Work goes through `dev`: a branch is cut from `dev` and its pull request opened
-against it, and `main` takes only `dev`, by a pull request the owner opens.
+`main` is the one long-lived branch: a branch is cut from it and its pull request
+opened against it, and the owner merges it when CI is green.
 `.github/workflows/ci.yml` runs on the organisation's self-hosted runner, on
-every pull request into either: the API's build and unit tests; the app's
+every pull request: the API's build and unit tests; the app's
 typecheck and browser tests (in Playwright's image, where its screenshot
 baselines are recorded); setup.sh, the compose file and the Caddyfile; and every
-image build, the API's from the base's conflux channel. Lint, format and
+image build, the API's from conflux's `latest` release. Lint, format and
 ShellCheck run locally, in the maintenance pass. [docs/ci.md](docs/ci.md) has
 the branches, the jobs and the CI tree.
 

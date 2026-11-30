@@ -32,10 +32,10 @@
 #   ./setup.sh --conflux /path/to/conflux-linux-amd64
 #
 # The API's anchord, and the conflux its machines are handed, come from conflux's
-# release for the branch this checkout is on: `latest` on main, `dev-latest` on
-# dev. --channel names one for any other checkout; --conflux builds from a conflux
-# given instead, with no channel at all, and every later run that names neither
-# builds from that one again.
+# `latest`, the production release, unless a run is told otherwise: --channel
+# names the other channel, and --conflux builds from a conflux given instead,
+# with no channel at all. What a run was told, every later run that names
+# neither does again.
 #
 # See docs/deployment.md.
 
@@ -119,10 +119,11 @@ Options:
                        (docker load). Every image the stack runs must be
                        present; setup names any that is not. The conflux is the
                        one the loaded API image carries.
-  --channel CHANNEL    The conflux channel the API image is built with, latest or
-                       dev-latest, for a checkout on neither main (latest) nor
-                       dev (dev-latest): another branch, a detached HEAD, or no
-                       git at all. Without it such a checkout is refused.
+  --channel CHANNEL    The conflux channel the API image is built with: latest,
+                       the production release, which a first run takes when
+                       it names none, or dev-latest. A later run that names
+                       neither --channel nor --conflux keeps the channel the
+                       deployment already runs.
   --conflux PATH       Build the API image from this conflux instead of
                        fetching one: a linux/amd64 build, or a release directory
                        (SHA256SUMS and every build it lists, as conflux's dist/
@@ -199,12 +200,15 @@ info "openssl $(openssl version | awk '{print $2}')"
 # Nothing anchor-related is copied in by hand. The API image fetches conflux,
 # which carries the pinned anchord and the lockdown anchorctl, and it is both what
 # the API's own anchord comes out of and what GET /conflux hands to every machine
-# this guardian commissions. The channel is the checkout's: main is the release
-# (conflux's `latest`, with anchor's `latest`), dev the dev build (`dev-latest`,
-# with anchor's `dev-latest`). Any other branch, a detached HEAD or a checkout
-# with no git is refused unless --channel names one, rather than built for a
-# guessed channel. The image keeps the channel, and the API's updater follows it
-# from then on (GUARDIAN_CONFLUX_UPDATES).
+# this guardian commissions. The channel is `latest`, the production release
+# (conflux's, with anchor's `latest`), unless a run names the other: --channel
+# dev-latest is conflux's dev build, with anchor's `dev-latest`, pinned to the
+# dev genesis. A channel once named stays, as a conflux once given does: a
+# later run that names neither builds for the channel the deployment already
+# runs, rather than putting a stack whose credential descends from one genesis
+# on an anchord pinned to the other, which the API refuses to boot on. The
+# image keeps the channel, and the API's updater follows it from then on
+# (GUARDIAN_CONFLUX_UPDATES).
 #
 # Or --conflux: a conflux given, for CI -- which builds one around a pair pinned
 # to its own tree (ci/tree/) -- and for an install with no way out to GitHub.
@@ -259,7 +263,7 @@ elif [ -n "$CONFLUX_FROM" ]; then
 elif [ -n "$CHANNEL_FLAG" ]; then
   case "$CHANNEL_FLAG" in
     latest|dev-latest) CONFLUX_CHANNEL="$CHANNEL_FLAG" ;;
-    *) die "--channel ${CHANNEL_FLAG}: the channels are latest (guardian's main) and dev-latest (its dev)" ;;
+    *) die "--channel ${CHANNEL_FLAG}: the channels are latest (the production release) and dev-latest (conflux's dev build)" ;;
   esac
   info "conflux      ${CONFLUX_CHANNEL}, named by --channel"
 elif [ "$PRIOR_CHANNEL" = local ]; then
@@ -267,19 +271,12 @@ elif [ "$PRIOR_CHANNEL" = local ]; then
     || die "this deployment's API is built from a conflux given with --conflux, and api/conflux-local/, where the last run copied it, no longer holds it. Hand it over again with --conflux, or name a channel with --channel to fetch one instead."
   CONFLUX_CHANNEL=local
   info "conflux      local: the one an earlier run was given, in api/conflux-local/"
+elif [ "$PRIOR_CHANNEL" = dev-latest ]; then
+  CONFLUX_CHANNEL=dev-latest
+  info "conflux      dev-latest, the channel an earlier run named (--channel latest goes back to the production release)"
 else
-  command -v git >/dev/null 2>&1 \
-    || die "git is not installed, so this checkout's branch cannot be read. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
-  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 \
-    || die "${ROOT} is not a git checkout, so it is on no branch. Name the conflux channel: --channel latest for a release, --channel dev-latest for dev."
-  branch="$(git -C "$ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
-    || die "this checkout is not on a branch (a detached HEAD). Deploy from main (conflux latest) or dev (conflux dev-latest), or name the channel with --channel."
-  case "$branch" in
-    main) CONFLUX_CHANNEL=latest ;;
-    dev) CONFLUX_CHANNEL=dev-latest ;;
-    *) die "this checkout is on ${branch}. Only main (conflux latest) and dev (conflux dev-latest) are deployed as they are; name the channel with --channel to build ${branch} with one." ;;
-  esac
-  info "conflux      ${CONFLUX_CHANNEL}, for the ${branch} branch"
+  CONFLUX_CHANNEL=latest
+  info "conflux      latest, the production release"
 fi
 # For compose, which would otherwise read the last run's from secrets/.env.
 [ -z "$CONFLUX_CHANNEL" ] || export CONFLUX_CHANNEL

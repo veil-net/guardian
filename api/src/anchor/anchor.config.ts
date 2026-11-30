@@ -57,7 +57,8 @@ export interface AnchorConfig {
    *
    *  - `latest` or `dev-latest`: the newest conflux release of that channel, as
    *    the image was built with it and, updates on, kept current since. A
-   *    deployment from `main` runs `latest`, one from `dev` `dev-latest`.
+   *    deployment runs `latest`, the production release, unless `setup.sh` was
+   *    told `dev-latest`.
    *  - `local`: the conflux the image was given (`setup.sh --conflux`), which
    *    nothing replaces but another image.
    *  - null: no conflux here, and the daemon runs `binary`.

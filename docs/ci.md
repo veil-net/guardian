@@ -2,104 +2,78 @@
 
 ## Branches
 
-Two long-lived branches, and every change reaches both the same way:
+One long-lived branch, and every change reaches it the same way:
 
 | Branch | Takes | A merge |
 |---|---|---|
-| `dev` | a pull request from a feature or maintenance branch cut from `dev` | publishes nothing |
-| `main` | a pull request from `dev`, opened by the owner | is what `setup.sh` deploys, and is merged back into `dev` |
+| `main` | a pull request from a feature or maintenance branch cut from `main` | publishes nothing; `main` is what `setup.sh` deploys |
 
-1. Cut a branch from `dev`, do the work, and open its pull request against `dev`
-   (`gh pr create --base dev`: `main` is the default branch, so the base is always named).
-   `ci.yml` runs in full on it.
-2. Merge it when it is green.
-3. When `dev` is to be deployed, the owner opens a pull request from `dev` into `main`.
-   `ci.yml` runs on it in full again; merged, `main` is deployed with `setup.sh`, and `main` is
-   merged back into `dev`.
+1. Cut a branch from an up-to-date `main`, do the work, and open its pull request against
+   `main`, the default branch. `ci.yml` runs in full on it.
+2. The owner merges it when it is green. Nobody else merges into `main` unless the owner says
+   so for that pull request.
+3. `main` is deployed with `setup.sh`, at a commit and a moment the owner chooses: a merge
+   deploys nothing.
 
 Nothing is built or published by a merge: guardian has no release. Its images are built where
-it is deployed, and the conflux they run and serve is the newest of the channel the branch
-names: `latest` on `main`, `dev-latest` on `dev` ([deployment.md](deployment.md)).
+it is deployed, and the conflux they run and serve is conflux's `latest`, the production
+release, unless the owner names the other channel ([deployment.md](deployment.md)).
 
-**`dev` stays ahead of `main`.** Nothing reaches `main` but `dev`, and after every push to `main`
-[`back-merge.yml`](../.github/workflows/back-merge.yml) (`.github/scripts/back-merge.sh`) pushes
-it back to `dev`: a fast-forward, since the merge into `main` is one whose second parent is
-`dev`'s tip, or a merge where `dev` has taken something since. A `main` that will not merge
-cleanly is one that holds something pushed to it directly, and the job stops and says so rather
-than guessing. The checkout persists no token: the script hands the workflow's to git through
-git's environment, for the push alone, and a push refused because `dev` moved while it ran says
-so, which a second run settles.
+**Nothing is pushed to `main` directly.** It moves by a pull request's merge and nothing else.
 
-**A series of schema changes reaches `main` once.** A schema change starts a deployment's
+**A series of schema changes is deployed once.** A schema change starts a deployment's
 database over ([deployment.md](deployment.md#upgrades)), so when several pull requests in a row
-change it, `dev` goes into `main` only after the last of them has merged: a deployment starts
-over once for the series, not once per pull request. The audit series (full-period records,
-sign-in records, evidence, reviews, tests, the auditor workspace, node owners) is one; until its
-last schema change is in `dev`, `dev` is not proposed for `main`.
+change it, a deployment is upgraded only after the last of them has merged: it starts over once
+for the series, not once per pull request.
 
-**guardian follows anchor's branches.** `dev` is synced from anchor's `dev`: the contract in
-`api/proto/`, and the lock that names its commit (`pnpm proto:sync`, `pnpm proto`). `main` is
-deployed, so it takes only an anchor that anchor has released: a pull request into `main`
-whose lock names a commit anchor's `main` does not hold fails. Release anchor first (its `dev`
-into its `main`), then guardian.
+**guardian follows what anchor and conflux have released.** `main` is deployed, so it takes
+only an anchor that anchor has released: the contract in `api/proto/`, and the lock that names
+its commit (`pnpm proto:sync`, `pnpm proto`), are synced from anchor's `main`, and a pull
+request whose lock names a commit anchor's `main` does not hold fails. Release anchor first,
+then guardian. The conflux it builds, tests and deploys with is `latest`, which carries anchor's
+`latest`. `dev-latest`, pinned to the dev genesis, is used only where the owner names it:
+`setup.sh --channel dev-latest`, or a run of `ci.yml` started by hand with `channel: dev-latest`.
 
-**[`branch-flow.yml`](../.github/workflows/branch-flow.yml) holds the branches to that**
+**[`branch-flow.yml`](../.github/workflows/branch-flow.yml) holds the branch to that**
 (`.github/scripts/branch-flow.sh`), on every pull request:
 - one from a fork fails, whatever its base: `ci.yml` runs nothing for a fork's, and a skipped
   required check counts as passing;
-- one into `main` whose head is not this repository's `dev` fails;
-- one into `main` locked to an anchor commit anchor's `main` does not hold fails. It asks
-  GitHub with the organisation's anchor read App, as `ci.yml`'s `anchor` job does;
-- one into `dev` whose merge does not hold `main`'s tip fails: a back-merge did not land;
-- one into any other base fails;
+- one into any base but `main` fails;
+- one locked to an anchor commit anchor's `main` does not hold fails. It asks GitHub with the
+  organisation's anchor read App, as `ci.yml`'s `anchor` job does;
 - one whose base was just moved fails until it is pushed again, or closed and reopened: `ci.yml`
-  does not run on an edit, so its checks are still those of a run against the old base's conflux
-  channel. A later edit that runs `branch-flow` again (a title, say) lifts that, so push first.
+  does not run on an edit, so its checks are still those of its merge into the old base. A
+  later edit that runs `branch-flow` again (a title, say) lifts that, so push first.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
 request's base fires, and an edit should cost a checkout rather than the suite. It runs on
 `pull_request_target`, so the workflow and the script that judge a pull request are its base
 branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
-pull request is checked out or run, and its head is read as data, its commit for git to compare
-and the anchor lock in it. `main` is still the default branch, so a pull request opened from the
-web lands against `main` and is failed there until it is retargeted, and then until it is pushed
-again.
+pull request is checked out or run, and its head is read as data, its commit for the anchor
+lock in it.
 
-**A change to `branch-flow` judges nothing until its base holds it.** `pull_request` reads the
-workflow from the pull request's own copy and `pull_request_target` from its base's, so a base
-whose copy still answers `pull_request` runs `branch-flow` on neither. That is where the move to
-`pull_request_target` (the maintenance pull request of 2026-11-26) leaves the branches:
+**A change to `branch-flow` judges nothing until `main` holds it.** `pull_request_target` reads
+the workflow and the script from the base, so the pull request that changes them is judged by
+the copies it replaces, and every pull request after its merge by the new ones. Where that fails
+a pull request by a rule that is going, `.github/scripts/branch-flow.sh` from the pull request's
+own tree gives the verdict by hand, in a checkout that holds its head commit, with the pull
+request's values as the script's header shows and `ANCHOR_TOKEN`, a token that can read anchor;
+it goes in the pull request.
 
-- that pull request, into `dev`, ran no `branch-flow`: its own copy no longer answers
-  `pull_request`, and `dev`'s did not yet answer `pull_request_target`;
-- once it is merged, every pull request into `dev` runs `dev`'s copy;
-- the next pull request from `dev` into `main` runs none either, `main`'s copy being the old one,
-  and until it is merged nor does any other into `main` from a branch that carries the new copy;
-- once that is merged, every pull request into either branch runs its base's copy.
-
-Where none ran, `.github/scripts/branch-flow.sh` gives the verdict by hand, from a checkout of the
-base with `origin/main` and the pull request's head commit fetched (the script reads the head from
-the checkout and fetches nothing), with the pull request's values as its header shows, and for a
-pull request into `main`, `ANCHOR_TOKEN`, a token that can read anchor; it goes in the pull
-request.
-
-**Branch protection, on `dev` and on `main` alike:** require a pull request, require `ci.yml`'s
-checks and `branch-flow`, and require the branch to be up to date before merging. And on `dev`,
-let GitHub Actions push, for the back-merge: GitHub Actions on a ruleset's bypass list. Without
-that the push is refused, and `back-merge` fails saying what to do: merge `main` into `dev` by
-pull request. **Neither branch has any yet:** `dev` and `main` have no branch protection and no
-ruleset (GitHub's API answers `protected: false` for both and lists no ruleset, 2026-11-26), so no
-check is required, a merge can ignore a red one, and nothing keeps a push off `main`. This
-section assumes them; setting them is the owner's.
+**Branch protection on `main`:** require a pull request, require `ci.yml`'s checks and
+`branch-flow`, and require the branch to be up to date before merging. **It has none yet:**
+`main` has no branch protection and no ruleset (GitHub's API answered `protected: false` and
+listed no ruleset, 2026-11-26), so no check is required, a merge can ignore a red one, and
+nothing keeps a push off `main`. This section assumes them; setting them is the owner's.
 
 Dependencies move by the same road: the maintenance pass
-(`.claude/skills/guardian-maintenance`) is a branch from `dev`.
+(`.claude/skills/guardian-maintenance`) is a branch from `main`.
 
 ## What CI runs
 
 `.github/workflows/ci.yml`, on every pull request from this repository (a fork's runs nothing),
-on the organisation's self-hosted runner, each check in a container. The base decides the
-channel: conflux `latest` into `main`, `dev-latest` into `dev`.
+on the organisation's self-hosted runner, each check in a container. The channel is conflux's
+`latest`; a run started by hand can name `dev-latest` (its `channel` input).
 
 | Job | What it establishes |
 |---|---|
