@@ -29,8 +29,8 @@ for the series, not once per pull request.
 **guardian follows what anchor and conflux have released.** `main` is deployed, so it takes
 only an anchor that anchor has released: the contract in `api/proto/`, and the lock that names
 its commit (`pnpm proto:sync`, `pnpm proto`), are synced from anchor's `main`, and a pull
-request whose lock names a commit anchor's `main` does not hold fails. Release anchor first,
-then guardian. The conflux it builds, tests and deploys with is `latest`, which carries anchor's
+request whose lock names a commit anchor's `main` does not hold fails. Release anchor first
+(its dev into its main), then guardian. The conflux it builds, tests and deploys with is `latest`, which carries anchor's
 `latest`. `dev-latest`, pinned to the dev genesis, is used only where the owner names it:
 `setup.sh --channel dev-latest`, or a run of `ci.yml` started by hand with `channel: dev-latest`.
 
@@ -42,13 +42,13 @@ then guardian. The conflux it builds, tests and deploys with is `latest`, which 
 - one locked to an anchor commit anchor's `main` does not hold fails. It asks GitHub with the
   organisation's anchor read App, as `ci.yml`'s `anchor` job does;
 - one whose base was just moved fails until it is pushed again, or closed and reopened: `ci.yml`
-  does not run on an edit, so its checks are still those of its merge into the old base. A
-  later edit that runs `branch-flow` again (a title, say) lifts that, so push first.
+  runs for pull requests into `main` and not on an edit, so it has not run on the merge into
+  the new base. A later edit that runs `branch-flow` again (a title, say) lifts that, so push
+  first.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
 request's base fires, and an edit should cost a checkout and one question to GitHub (where the
-locked anchor stands) rather than the suite. It runs on
-`pull_request_target`, so the workflow and the script that judge a pull request are its base
+locked anchor stands) rather than the suite. It runs on `pull_request_target`, so the workflow and the script that judge a pull request are its base
 branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
 pull request is checked out or run, and its head is read as data, its commit for the anchor
 lock in it.
@@ -72,9 +72,10 @@ Dependencies move by the same road: the maintenance pass
 
 ## What CI runs
 
-`.github/workflows/ci.yml`, on every pull request from this repository (a fork's runs nothing),
-on the organisation's self-hosted runner, each check in a container. The channel is conflux's
-`latest`; a run started by hand can name `dev-latest` (its `channel` input).
+`.github/workflows/ci.yml`, on every pull request into `main` from this repository (a fork's
+runs nothing) and on a run started by hand, on the organisation's self-hosted runner, each
+check in a container. The channel is conflux's `latest`; a run started by hand can name
+`dev-latest` (its `channel` input).
 
 | Job | What it establishes |
 |---|---|

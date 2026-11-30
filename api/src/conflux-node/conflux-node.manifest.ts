@@ -4,7 +4,7 @@ import type { NodeRow, RealmRow } from '../database/schema';
  * The documents guardian hands to conflux: **anchor's anchor manifest**, which
  * `conflux enrol` installs. Two kinds —
  *
- * - a commissioned node's (`NodeManifest`), with the fields the issuing
+ * - a commissioned machine's (`NodeManifest`), with the fields the issuing
  *   service supplies added: where and how to renew, and the telemetry suggestion;
  * - an operator's control manifest in CLI mode (`ControlManifest`): fixed-term,
  *   carrying the powers asked for, and nothing to renew with.
@@ -97,7 +97,7 @@ export interface AnchorManifest {
   useExit: false;
 }
 
-/** A commissioned node's document: anchor's fields and the service's. */
+/** A commissioned machine's document: anchor's fields and the service's. */
 export interface NodeManifest extends AnchorManifest {
   /**
    * Where to come back for a fresh chain. **Always set on a node's, never
@@ -211,8 +211,8 @@ function anchorManifest(fields: AnchorFields): Omit<AnchorManifest, 'useExit'> {
 }
 
 /**
- * Builds a node's document. One function, so there is one place that decides
- * what a node is told.
+ * Builds a machine's document. One function, so there is one place that
+ * decides what a machine is told.
  */
 export function buildManifest(inputs: ManifestInputs): NodeManifest {
   const manifest: NodeManifest = {

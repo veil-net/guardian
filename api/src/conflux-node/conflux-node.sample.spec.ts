@@ -268,9 +268,7 @@ describe('the sample node manifest', () => {
     expect(doc.renewalSecret).toMatch(
       new RegExp(`^${NODE_ID}\\.[A-Za-z0-9_-]{43}$`),
     );
-    // §1: a member is dialled by nobody, is told nothing of relaying, and
-    // is told no exit.
-    expect(doc).not.toHaveProperty('relay');
+    // §1: a member is dialled by nobody, and is told no exit.
     expect(doc).not.toHaveProperty('listenPort');
     expect(doc.useExit).toBe(false);
     expect(doc.ipv4).toBe('10.30.0.20/24');

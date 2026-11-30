@@ -55,9 +55,10 @@ import { RealmControlModule } from './realm-control/realm-control.module';
      * them with the session-authenticated ones: the node renewal route and
      * the authorities' distribution point, which this throttles, and the
      * collector's OTLP ingestion, which it skips -- one caller on the stack's
-     * own network, held to its bearer before a byte of the body is read. A default this high
-     * is not a security control on the operator routes -- those need a Keycloak
-     * token with an audience and a role -- it is a backstop.
+     * own network, held to its bearer before a byte of the body is read. A
+     * default this high is not a security control on the operator routes --
+     * those need a Keycloak token with an audience and a role -- it is a
+     * backstop.
      *
      * In-process, which is what a single-instance deployment needs. Running two
      * of these behind a load balancer would want a shared store, and would want

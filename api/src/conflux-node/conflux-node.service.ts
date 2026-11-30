@@ -301,6 +301,7 @@ export class ConfluxNodeService {
     issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
+
     if (role === 'genesis' && !options.publicAddr) {
       throw new BadRequestException(
         'A node in the guardian realm is a genesis node and serves as the ' +

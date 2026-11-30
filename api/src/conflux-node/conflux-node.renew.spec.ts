@@ -258,8 +258,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
 
 /**
  * The route as a node meets it, over HTTP, with the pipe every request goes
- * through (`requestPipe`): a machine in a cupboard, or one that sleeps,
- * changes networks and is switched off for weeks at a time.
+ * through (`requestPipe`).
  */
 describe('POST /nodes/:id/credential', () => {
   const apps: INestApplication<App>[] = [];
@@ -523,7 +522,7 @@ describe('POST /nodes/:id/credential', () => {
       { body: { anchorId: 'anchornode' } },
       { body: { anchorId: NODE.anchorId, taints: 'finance' } },
       // A field the exchange does not name is refused, not dropped.
-      { body: { anchorId: NODE.anchorId, taints: [], platform: 'ios' } },
+      { body: { anchorId: NODE.anchorId, taints: [], extra: true } },
     ]) {
       await post(malformed).expect(400);
     }

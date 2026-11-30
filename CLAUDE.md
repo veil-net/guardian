@@ -15,7 +15,7 @@ These hold for every change, by anyone, and the maintenance skill
   (`api/proto/anchor.lock.json`) is synced from anchor's `main`, and a pull request fails while
   it names a commit anchor's `main` does not hold: release anchor first.
 - **The production release, unless the owner says otherwise.** The `anchord` the API runs, and
-  the conflux its nodes run, come from conflux's `latest`: what CI builds and tests against, and
+  the conflux its machines run, come from conflux's `latest`: what CI builds and tests against, and
   what `setup.sh` takes. `dev-latest` is used only where the owner names it (`setup.sh --channel
   dev-latest`, a manual CI run's `channel`). Nothing anchor-related is built or copied in by hand.
 - **Name the branch in full** where a command could take a tag as well: `origin/main`,

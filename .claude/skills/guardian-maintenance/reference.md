@@ -108,8 +108,8 @@ cannot read them), before a merge:
   none skipped` (`ci/system/inside.sh` fails a whole run that skipped one or ran fewer).
 - `API · unit`: `Test Suites: N passed`, the five real-`anchord` specs among them
   (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`,
-  `conflux-node.sample`: the
-  ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`),
+  `conflux-node.sample`: the ones that start the pinned `anchord`, through
+  `startSigner` or `PINNED_ANCHORD`),
   and `pki.tool`, which runs the real `conflux cert` (`PINNED_CONFLUX`).
 - `anchor`: `anchor-pair: … pinned to <ci/tree/genesis.pin>`, built or kept at the
   lock's commit. `conflux`: the commit the channel's release names, and

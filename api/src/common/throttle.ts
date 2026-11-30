@@ -7,7 +7,7 @@ import { sourceAddrOf } from './actor';
 
 /**
  * A bearer that is a JWT -- an operator's Keycloak token, which the BFF
- * attaches to every operator route -- as three base64url parts. A node's
+ * attaches to every operator route -- as three base64url parts. A machine's
  * bearer (`<nodeId>.<secret>`) is not one, and the routes reachable without a
  * session count by `addressTracker` and `nodeTracker` whatever their bearer.
  */
@@ -56,9 +56,9 @@ export function addressTracker(req: Record<string, unknown>): string {
  * session: the node its path names, at the address it came from.
  *
  * By the node as well as the address, because an address is shared here too:
- * the nodes of one site behind its NAT, or of one carrier behind a handful
- * of addresses. By the address alone they would spend one minute between them,
- * and one that asked too often would lock the rest out with it.
+ * the nodes of one site behind its NAT. By the address alone they would
+ * spend one minute between them, and one that asked too often would lock the
+ * rest out with it.
  *
  * By the id in the path, lower-cased: Postgres reads a UUID in any case, so
  * the same node spelt two ways is one count. The id is the caller's to write

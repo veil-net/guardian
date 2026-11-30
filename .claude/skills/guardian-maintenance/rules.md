@@ -118,7 +118,8 @@ only when the user says so.
     mode (they verify the stack's configuration works)
   - every image build
 - The system suite (`ci/system/run.sh`) runs in CI on same-repository pull
-  requests, one run per runner host, sealed as Rule 14 says.
+  requests and on a run started by hand, one run per runner host, sealed as
+  Rule 14 says.
 - The API e2e suite and `e2e-live` stay manual and run locally as part of this
   skill: they need real containers and volumes, or a deployed stack.
 - **Utility checks run locally, not in CI.** ESLint, Prettier, ShellCheck,

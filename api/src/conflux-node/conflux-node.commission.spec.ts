@@ -108,17 +108,13 @@ describe('commissioning a node', () => {
       };
     };
 
-    return { commission, inserted };
+    return { commission };
   };
 
   it('writes the export block with flow records on, and off where the operator turned them off', async () => {
     const { row, manifest } = await setup().commission();
 
     expect(row).toMatchObject({ role: 'member', exports: true, flows: true });
-    // A member is dialled by nobody, and its anchor decides its own relaying.
-    expect(manifest).not.toHaveProperty('listenPort');
-    expect(manifest).not.toHaveProperty('relay');
-    expect(manifest.useExit).toBe(false);
     expect(manifest.export).toMatchObject({
       enabled: true,
       metrics: true,

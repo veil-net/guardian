@@ -13,7 +13,7 @@ against this rather than against each other.
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
-| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`, which guardian's `dev` follows; its releases reach `version3` and `latest` from there) |
+| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`, which its `latest` release is built from and guardian's `main` follows) |
 | upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
 
 ---
@@ -215,10 +215,9 @@ its headers:
 | ten a minute | the node the path names, from one address | `Retry-After` |
 | a hundred a minute | the address, whatever nodes it names | `Retry-After-address` |
 
-By the node, because nodes share addresses: several behind one NAT, or a carrier's
-handful of addresses for all its subscribers. By the address as well, and first, so
-that a caller writing a fresh node id each time is stopped at a hundred. An IPv6
-address counts as its /64, the network one subscriber is given. A count that is spent
+By the node, because nodes share addresses: several behind one NAT. By the address as
+well, and first, so that a caller writing a fresh node id each time is stopped at a
+hundred. An IPv6 address counts as its /64, the network one subscriber is given. A count that is spent
 is refused for the next minute, so a node that waits a minute after any failure, as a
 running conflux does, never meets either limit by itself; nor does a conflux starting
 on a lapsed credential, which asks about six times in its first minute.

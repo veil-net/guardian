@@ -11,8 +11,8 @@ import {
 } from './conflux-node.manifest';
 
 /**
- * The documents guardian hands out, against `docs/contracts/guardian-node.md`:
- * a node's renews against this guardian, and an operator's control manifest
+ * The two documents conflux installs, against `docs/contracts/guardian-node.md`:
+ * a machine's renews against this guardian, and an operator's control manifest
  * renews against nothing.
  */
 describe('manifests', () => {
@@ -76,15 +76,6 @@ describe('manifests', () => {
 
     expect(renewed.issuedAt).toBe('2030-02-01T00:00:00.000Z');
     expect(renewed.listenPort).toBe(4700);
-  });
-
-  it('says nothing of relaying on a node’s document, and names no port for a member', () => {
-    const member = buildManifest(inputs);
-
-    // anchor decides a node's relaying from its own reachability; only an
-    // operator's control manifest is told (below).
-    expect(member).not.toHaveProperty('relay');
-    expect(member).not.toHaveProperty('listenPort');
   });
 
   describe('the export block', () => {
