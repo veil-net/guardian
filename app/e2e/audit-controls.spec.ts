@@ -100,7 +100,7 @@ test("a requirement opens with its evidence to download, its tests and the gaps 
   await expect(s).toContainText("Full coverage · 4 evidence items · 6 audit tests · 3 known gaps")
   await expect(s).toContainText("Summarised by guardian; the framework's own text is authoritative.")
   await expect(s).toContainText(/Test status\s*Failing, the worst of its 6 audit tests/)
-  await expect(s).toContainText(/Mapping\s*2026\.11\.4 · guidance for your compliance owner and auditor to review/)
+  await expect(s).toContainText(/Mapping\s*2026\.11\.5 · guidance for your compliance owner and auditor to review/)
 
   const evidence = s.getByRole("list", { name: "Evidence" }).getByRole("listitem")
   await expect(evidence).toHaveCount(4)
