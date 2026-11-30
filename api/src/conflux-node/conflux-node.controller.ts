@@ -40,7 +40,8 @@ import { ConfluxNodeService } from './conflux-node.service';
  * hit. Which overlay realm a node is in is not something a caller learns by
  * guessing at ids.
  *
- * **The whole write surface here is `manager`, and reading is `user`.** That is
+ * **The whole write surface here is `manager`, and reading is `user`** (the
+ * manifest again is `manager`, what became of a manifest link `auditor`). That is
  * the tier's definition rather than a split between additive and destructive:
  * a manager runs the fleet, and every credential this controller hands out or
  * withdraws belongs to a machine rather than to the tree above it, as does
@@ -144,7 +145,7 @@ export class ConfluxNodeController {
   /**
    * The manifest again, for a machine being rebuilt.
    *
-   * **`manager`, and it is the only read on this controller above `user`.**
+   * **`manager`, the one read on this controller that hands a secret over.**
    * Every other read here returns a view derived by omission; this one returns
    * the identity seed and the renewal bearer — the two things that make whoever
    * holds the document *be* that anchor and able to keep it current.
@@ -184,9 +185,13 @@ export class ConfluxNodeController {
     return this.links.issue(realmId, id, actor);
   }
 
-  /** Whether that link was collected, when and from where. */
+  /**
+   * Whether that link was collected, when and from where. `auditor`: it
+   * answers no bearer, and what became of a link the control record names
+   * (`details.link`) is theirs to read, as the record is.
+   */
   @Get(':id/manifest-links/:linkId')
-  @Roles(GuardianRole.Manager)
+  @Roles(GuardianRole.Auditor)
   manifestLink(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

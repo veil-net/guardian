@@ -442,7 +442,9 @@ describe('planView', () => {
     ...over,
   });
   const scope = (rows: InventoryFlowRow[]): Scope => ({
-    nodes: [{ id: A, name: 'alpha', realmId: REALM, flows: true }],
+    nodes: [
+      { id: A, name: 'alpha', realmId: REALM, exports: true, flows: true },
+    ],
     rows,
     now: NOW,
     since: NOW - 7 * 86_400_000,

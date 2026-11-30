@@ -23,6 +23,7 @@ describe('manifests', () => {
     name: 'gateway-2',
     role: 'member',
     kind: 'machine',
+    exports: true,
     flows: true,
     chain: 'Y2hhaW4=',
     address: '10.20.0.7',
@@ -40,7 +41,7 @@ describe('manifests', () => {
     taints: ['finance'],
     bootstrap: ['genesis-1:4700'],
     apiUrl: 'https://guardian.example.gov/',
-    exportConfig: null,
+    collector: null,
   };
 
   it('gives a machine everything it renews with, and its address in the realm', () => {
@@ -72,12 +73,10 @@ describe('manifests', () => {
         publicAddr: 'gen1.example.gov:4700',
         lastRenewedAt: new Date('2030-02-01T00:00:00Z'),
       },
-      exportConfig: { enabled: true },
     });
 
     expect(renewed.issuedAt).toBe('2030-02-01T00:00:00.000Z');
     expect(renewed.listenPort).toBe(4700);
-    expect(renewed.export).toEqual({ enabled: true });
   });
 
   it('gives a phone a machine’s document, told to relay for nobody', () => {
@@ -157,6 +156,27 @@ describe('manifests', () => {
       expect(block.headers).toEqual({
         authorization: `Basic ${collectorToken(node.id, 's3cret')}`,
       });
+    });
+
+    it('is written into the document of a node commissioned with it, where a collector is configured', () => {
+      const collector = { settings, secret: 's3cret' };
+      const block = exportBlock({
+        node,
+        realm,
+        settings,
+        collectorSecret: 's3cret',
+      });
+
+      expect(buildManifest({ ...inputs, collector }).export).toEqual(block);
+      // The row decides, whatever the deployment has configured since.
+      expect(
+        buildManifest({
+          ...inputs,
+          node: { ...node, exports: false },
+          collector,
+        }),
+      ).not.toHaveProperty('export');
+      expect(buildManifest(inputs)).not.toHaveProperty('export');
     });
 
     it('names the interval only where it is not anchor’s own, and the CA where one verifies the endpoint', () => {

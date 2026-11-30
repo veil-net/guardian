@@ -419,14 +419,16 @@ collects its manifest with the one-time bearer of a link a manager was shown
 (`POST /nodes/<id>/manifest`, contract §10). The others are
 the health probes, the certificate authorities' distribution point (`/ca/`,
 published files, read-only) and the collector's OTLP ingestion, which caddy
-does not forward and which takes a bearer only the collector and the API hold. It has no session, no Keycloak
+does not forward and which takes a bearer only the collector and the API hold. A node has no session, no Keycloak
 subject, and routinely an expired credential.
 
 `@Public()` is **not the same as unauthenticated.** It is public to
-`JwtAuthGuard`, which knows only about people. The bearer it presents —
+`JwtAuthGuard`, which knows only about people. The bearer a renewing node presents —
 `<nodeId>.<secret>` — is checked in the service, in constant time, against a
 per-node secret sealed in the database, together with the node id in the path and
-the AnchorID in the body.
+the AnchorID in the body. A manifest link's bearer has the same shape and is found by
+its SHA-256, which is all guardian keeps of it, for that node, while nobody has
+collected it and its ten minutes last.
 
 Keeping the two mechanisms visibly separate is the point: a node route sitting
 among session-authenticated ones invites somebody to assume it is one. It has its

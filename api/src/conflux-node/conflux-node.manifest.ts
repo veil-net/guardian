@@ -128,7 +128,10 @@ export interface NodeManifest extends AnchorManifest {
    */
   ipv4?: string;
 
-  /** `anchor.v1.ExportConfig`, field for field. Also seeded once at import. */
+  /**
+   * `anchor.v1.ExportConfig`, field for field. conflux seeds it once at
+   * import too; a phone reads it from the document at every start.
+   */
   export?: Record<string, unknown>;
 
   /**
@@ -187,8 +190,12 @@ export interface ManifestInputs {
   /** This guardian's genesis nodes as `host:port`, then the issuer's. */
   bootstrap: string[];
   apiUrl: string;
-  /** The node's export block (`exportBlock`), or null when it carries none. */
-  exportConfig: Record<string, unknown> | null;
+  /**
+   * This deployment's collector and the node's own secret for it, or null
+   * when no collector is configured. Whether the document carries a block is
+   * the node's row's to say (`exports`).
+   */
+  collector: { settings: ExportSettings; secret: string } | null;
 }
 
 /** anchor's fields, which every document here starts from. */
@@ -254,8 +261,16 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     manifest.relay = false;
   }
 
-  if (inputs.exportConfig) {
-    manifest.export = inputs.exportConfig;
+  // The column decides, as it decides the collector's file: a node
+  // commissioned without a block is handed none later either, whatever the
+  // deployment has configured since.
+  if (inputs.node.exports && inputs.collector) {
+    manifest.export = exportBlock({
+      node: inputs.node,
+      realm: inputs.realm,
+      settings: inputs.collector.settings,
+      collectorSecret: inputs.collector.secret,
+    });
   }
 
   return manifest;
@@ -439,6 +454,19 @@ export function isPeer(entry: string): boolean {
  */
 export function renewalUrl(apiUrl: string, nodeId: string): string {
   return `${apiUrl.replace(/\/+$/, '')}/nodes/${nodeId}/credential`;
+}
+
+/**
+ * A phone's manifest link (contract §10): where it asks, beside where it
+ * renews, with the bearer it presents as the fragment, which a browser that
+ * is handed the address never sends.
+ */
+export function manifestLinkUrl(
+  apiUrl: string,
+  nodeId: string,
+  token: string,
+): string {
+  return `${apiUrl.replace(/\/+$/, '')}/nodes/${nodeId}/manifest#${nodeId}.${token}`;
 }
 
 /**

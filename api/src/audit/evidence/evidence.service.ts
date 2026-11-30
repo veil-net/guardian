@@ -25,6 +25,7 @@ import {
   type Range,
 } from '../../common/paging';
 import type { GuardianConfig } from '../../config/guardian.config';
+import { nodeViewColumns } from '../../conflux-node/conflux-node.dto';
 import { ConfluxService } from '../../conflux/conflux.service';
 import { DRIZZLE, type Database } from '../../database/database.module';
 import {
@@ -323,7 +324,8 @@ export class EvidenceService {
 
   private async machines(q: EvidenceQuery): Promise<EvidenceOutput> {
     const rows = await this.db
-      .select({ node: nodes, realm: realms.name })
+      // The columns a view of a node holds: not its chain, seed or secrets.
+      .select({ node: nodeViewColumns, realm: realms.name })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
       .where(
@@ -690,6 +692,7 @@ export class EvidenceService {
       machines.map((m) => [
         realm.name,
         m.name,
+        String(m.exports),
         String(m.flows),
         m.state,
         m.lastRecordAt,
@@ -705,6 +708,7 @@ export class EvidenceService {
             [
               'realm',
               'node',
+              'telemetry_export',
               'flows_on',
               'state',
               'last_record_at',
@@ -717,7 +721,7 @@ export class EvidenceService {
       asOf: 'build',
       source: 'guardian',
       notes: [
-        'Whether each node reports flows, and its records over the last 7 days.',
+        'Whether each node was commissioned to export telemetry, whether to report flows, and its records over the last 7 days.',
       ],
     };
   }

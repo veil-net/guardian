@@ -73,7 +73,7 @@ const FIELDS = new Map(
 /** Every gauge at once, as a `__name__` alternation. The names are fixed. */
 const NAMES = Object.values(GAUGES).join('|');
 
-/** The label the export block stamps on every series. See `exportConfig`. */
+/** The label the export block stamps on every series. See `exportBlock`. */
 const NODE_LABEL = 'guardian_node';
 
 @Injectable()

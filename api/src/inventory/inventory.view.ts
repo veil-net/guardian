@@ -41,6 +41,7 @@ export interface ScopeNode {
   id: string;
   name: string;
   realmId: string;
+  exports: boolean;
   flows: boolean;
 }
 
@@ -495,6 +496,7 @@ export function machinesView(
         nodeId: node.id,
         name: node.name,
         realmId: node.realmId,
+        exports: node.exports,
         flows: node.flows,
         // What arrived is what arrived: a machine whose conflux.json turned the
         // observer on after commissioning is observing all the same.

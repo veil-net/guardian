@@ -225,8 +225,9 @@ phones, a carrier's handful of addresses for all its subscribers. By the address
 well, and first, so that a caller writing a fresh node id each time is stopped at a
 hundred. An IPv6 address counts as its /64, the network one subscriber is given. A
 count that is spent is refused for the next minute, so a node that waits a minute after
-any failure, as conflux does and the phone is asked to (§9), never meets either limit by
-itself.
+any failure, as a running conflux does and the phone is asked to (§9), never meets
+either limit by itself; nor does a conflux starting on a lapsed credential, which asks
+about six times in its first minute.
 
 conflux reads the `Date` header of every renewal answer and will not start an anchor on
 a clock more than ten minutes from it, so **the guardian host's clock is part of this
@@ -471,7 +472,7 @@ maintenance pass.
 ### What guardian writes for a phone
 
 A node is commissioned as a phone, which guardian keeps on its own record. Its manifest
-is a member machine's, with three differences, each derived from that and none of them a
+is a machine's, with three differences, each derived from that and none of them a
 field the phone must read to function:
 
 | Field | On a phone's manifest | Why |
@@ -491,6 +492,7 @@ is not written: whether an anchor searches the network it is on is that host's c
 | The document | copies what it needs into `conflux.json` at import, and keeps `manifest.b64` | **keeps the whole document** |
 | `ipv4`, `export` | once, at import (§4, §5) | **from the stored document at every start** |
 | `useExit`, `exit`, `listenPort` | passes its own exit flags; `listenPort` reaches anchor | ignores all three |
+| `relay` | does not read it: the document goes to `anchorctl start`, which applies it | **not stated to guardian.** Applied where the phone starts its anchor from the document; a build that composes its anchor's configuration itself carries `relay: false` across, or the phone may carry others' circuits |
 | `renewalUrl` | its origin becomes `apiBaseUrl`, which `--api` may override (§2) | **as written**: https, and the manifest's own host only |
 | Renewal | §4 | §4, the same exchange: `POST` with `Authorization: Bearer <renewalSecret>` and `{"anchorId", "taints"}`, at two thirds of `issuedAt..notAfter` |
 | After a renewal | rewrites `chain`, `notAfter`, `issuedAt`, and `bootstrap` when the answer carries a usable one (§1) | the same four, and **round-trips every other field** |
@@ -525,8 +527,10 @@ https://<guardian host>/nodes/<nodeId>/manifest#<nodeId>.<token>
 `POST /realms/:realmId/nodes/:id/manifest-links`, a manager's, issues one for a phone in
 service and answers it once. The fragment is the **complete bearer**, as `renewalSecret`
 is (§3): the node's id, a dot, and 32 bytes of CSPRNG output in base64url. A browser
-never sends a fragment, so the address alone, in a history or a proxy's log, is no
-credential. Guardian keeps the token's SHA-256 and nothing else of it.
+never sends a fragment, so the address a server or a proxy logs is no credential; a
+browser handed the whole link keeps the fragment in its own history, which is what the
+ten minutes and the single use bound. Guardian keeps the token's SHA-256 and nothing
+else of it.
 
 It can be redeemed **once**, for **ten minutes**, and a newer link for the same node
 ends it.
@@ -554,9 +558,12 @@ Refusals are the renewal route's (§3), under the same throttle (§4). A header 
 not `Bearer <id>.<token>`, or one naming another node than the path, is a `400`.
 **Every refusal of a well-formed request is the same `403`**: a bearer nobody issued,
 one already collected, one whose time is up, one a newer link ended, a node revoked
-since. What became of a link is the manager's to read, in the console that showed it:
-pending, expired, or collected, when and from which address. A manager who sees it
-collected before their phone has scanned it revokes the node.
+since, a manifest guardian can no longer hand out (a lapsed one in a realm whose own
+delegation has lapsed, which the API's log says). What became of a link is the
+manager's to read, in the console that showed it: pending, expired (its time up, a
+newer link, or its node revoked), or collected, when and from which address. An auditor
+reads the same of the link a control record names. A manager who sees it collected
+before their phone has scanned it revokes the node.
 
 Where the manifest cannot be built, a lapsed credential and a signer that is down, the
 answer is a `5xx` and the link is not spent: the phone asks again inside its ten
@@ -568,7 +575,9 @@ minutes.
 
 [`samples/phone.manifest.b64`](samples/phone.manifest.b64) is a phone's manifest as
 guardian writes one today, for a consumer's tests to load: the complete document, base64
-as it is handed over, every field of §1, §5 and §9 in it.
+as it is handed over, with every field of §1, §5 and §9 that guardian writes for a
+phone (so no `listenPort`, and no `metricIntervalNanos`, which §5 writes only where
+the interval is not anchor's own).
 
 **It is a real document, and nobody's.** Its chain is signed beneath guardian's CI tree
 (`ci/tree/`), a realm tree whose keys are committed because nothing real trusts them, to

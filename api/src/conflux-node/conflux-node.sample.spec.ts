@@ -11,7 +11,6 @@ import { issueNodeCredential } from './conflux-node.credential';
 import {
   buildManifest,
   encodeManifest,
-  exportBlock,
   type NodeManifest,
 } from './conflux-node.manifest';
 
@@ -34,9 +33,11 @@ import {
  *
  * This spec is what keeps it true. It mints one afresh on every run, so the
  * way it was made is exercised wherever the suite runs, and holds the
- * committed file to it: the same shape, a chain the signer verifies, and the
- * very bytes the builder writes for its contents. A change to what guardian
- * writes for a phone fails here until the sample is made again:
+ * committed file to it: the same shape, a chain the signer verifies that is
+ * link for link the one guardian signs, an identity that is the chain's
+ * subject, and the very bytes the builder writes for its contents. A change
+ * to what guardian writes or signs for a phone fails here until the sample is
+ * made again:
  *
  *   ci/run.sh node:26-trixie-slim api env GUARDIAN_WRITE_SAMPLE=1 \
  *     pnpm test src/conflux-node/conflux-node.sample.spec.ts
@@ -145,12 +146,7 @@ const write = (
       taints: [REALM_NAME],
       bootstrap: ['genesis-1.example.gov:4700'],
       apiUrl: API_URL,
-      exportConfig: exportBlock({
-        node,
-        realm,
-        settings: SETTINGS,
-        collectorSecret: of.collectorSecret,
-      }),
+      collector: { settings: SETTINGS, secret: of.collectorSecret },
     }),
   );
 };
@@ -158,6 +154,7 @@ const write = (
 describe('the sample phone manifest', () => {
   let client: AnchorClient;
   let stop: () => Promise<void>;
+  let anchorIdOf: (identity: Buffer) => Promise<string>;
   /** One made on this run, as the committed one was made. */
   let minted: string;
   let sample: string;
@@ -170,12 +167,15 @@ describe('the sample phone manifest', () => {
    */
   const mint = async () => {
     const sub = await client.generateRealmRoot();
+    // One level below the guardian realm's own, read from its verified
+    // chain, as `RealmService.mint` signs a sub-realm.
+    const above = await client.inspectCredential(given.chain, genesis);
     const delegation = await client.issueRealmCred({
       root: inline(given.key),
       rootPassphrase: undefined,
       parentChain: given.chain,
       subjectPublicKey: sub.publicKey,
-      pathLen: 0,
+      pathLen: above.links.at(-1)!.pathLen - 1,
       notBeforeUnixNanos: nanos(new Date()),
       notAfterUnixNanos: nanos(UNTIL),
       caps: SUB_REALM_CAPS,
@@ -208,7 +208,7 @@ describe('the sample phone manifest', () => {
   };
 
   beforeAll(async () => {
-    ({ client, stop } = await startSigner('sample'));
+    ({ client, stop, anchorIdOf } = await startSigner('sample'));
     minted = await mint();
 
     if (process.env.GUARDIAN_WRITE_SAMPLE === '1') {
@@ -305,6 +305,30 @@ describe('the sample phone manifest', () => {
         nanos(new Date(doc.notAfter)),
       );
       expect(Date.parse(doc.notAfter)).toBe(UNTIL.getTime());
+      // And the identity beside it is the anchor the chain admits: what a
+      // build pinned to this tree starts as.
+      expect(read.links.at(-1)!.subject).toBe(
+        await anchorIdOf(Buffer.from(doc.identity, 'hex')),
+      );
     }
+  });
+
+  it('is signed link for link as guardian signs today: the powers, the depth left and the compartments', async () => {
+    const links = async (manifest: string) =>
+      (
+        await client.inspectCredential(
+          Buffer.from(open(manifest).chain, 'base64'),
+          genesis,
+        )
+      ).links.map((link) => ({
+        kind: link.kind,
+        pathLen: link.pathLen,
+        caps: link.caps,
+        taints: link.taintDigest.toString('hex'),
+      }));
+
+    // What a sub-realm is delegated, and what a node in it is admitted with:
+    // a change to either makes a chain the committed one no longer matches.
+    expect(await links(sample)).toEqual(await links(minted));
   });
 });

@@ -380,7 +380,7 @@ CREATE TABLE "nodes" (
 	"anchor_id" text NOT NULL,
 	"identity_seed" jsonb NOT NULL,
 	"role" text NOT NULL,
-	"kind" text DEFAULT 'machine' NOT NULL,
+	"kind" text NOT NULL,
 	"public_addr" text,
 	"address" "inet",
 	"taints" jsonb,
@@ -500,7 +500,7 @@ CREATE UNIQUE INDEX "keycloak_events_kc_id" ON "keycloak_events" USING btree ("k
 CREATE INDEX "keycloak_events_kind_at" ON "keycloak_events" USING btree ("kind","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "keycloak_events_user_at" ON "keycloak_events" USING btree ("user_subject","type","at" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "node_manifest_links_token_hash" ON "node_manifest_links" USING btree ("token_hash");--> statement-breakpoint
-CREATE INDEX "node_manifest_links_node" ON "node_manifest_links" USING btree ("node_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "node_manifest_links_node" ON "node_manifest_links" USING btree ("node_id") WHERE "node_manifest_links"."used_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "node_renewals_node_at" ON "node_renewals" USING btree ("node_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "node_renewals_realm_at" ON "node_renewals" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "nodes_active_name" ON "nodes" USING btree ("realm_id",lower("name")) WHERE "nodes"."status" = 'active';--> statement-breakpoint

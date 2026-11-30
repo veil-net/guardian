@@ -38,6 +38,19 @@ export interface ControlEntry {
   message?: string | null;
 }
 
+/** An entry as the table takes it: what every writer of the record inserts. */
+export const controlRow = (entry: ControlEntry) => ({
+  actorSubject: entry.actor.subject,
+  actorUsername: entry.actor.username,
+  realmId: entry.realmId,
+  nodeId: entry.nodeId,
+  action: entry.action,
+  outcome: entry.outcome,
+  details: entry.details ?? {},
+  message: entry.message ?? null,
+  sourceAddr: entry.actor.sourceAddr,
+});
+
 /**
  * The record across realms as CSV: each action's realm by name beside the
  * columns a realm's own file has. Evidence's network-control-changes writes
@@ -72,8 +85,11 @@ export const REALM_CONTROL_CSV = {
 };
 
 /**
- * The AU-2 record of realm control: every action an operator took on a node,
- * and every control credential issued, written whether it worked or not.
+ * The AU-2 record of realm control: every action an operator took on a node
+ * through the overlay and every control credential issued, written whether it
+ * worked or not. A node's change of owner and a phone's manifest link are in
+ * the same table, written by what makes them, in its transaction, so only
+ * when done (`controlRow`).
  */
 @Injectable()
 export class ControlEventsService {
@@ -97,17 +113,7 @@ export class ControlEventsService {
     );
 
     try {
-      await this.db.insert(controlEvents).values({
-        actorSubject: entry.actor.subject,
-        actorUsername: entry.actor.username,
-        realmId: entry.realmId,
-        nodeId: entry.nodeId,
-        action: entry.action,
-        outcome: entry.outcome,
-        details,
-        message: entry.message ?? null,
-        sourceAddr: entry.actor.sourceAddr,
-      });
+      await this.db.insert(controlEvents).values(controlRow(entry));
     } catch (error) {
       this.logger.error(
         `Could not record that ${by} ${entry.action} node ${entry.nodeId ?? '-'}: ${String(error)}`,

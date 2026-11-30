@@ -77,7 +77,7 @@ its new value, and a Keycloak administrator sets it in both realms
 | AC-5 | Separation of duties: `guardian-auditor` reads everything including the renewal record and holds no write anywhere; every overlay realm write is `admin`, as are block, unblock and moving a node's compartments; the node write surface — commissioning, manifests, revocation, what a node serves, a CLI control credential — is `manager`. Certificates follow the same line: issuing and renewing (which lapse on their own) and probing are `manager`; revoking a certificate (final) and everything about an authority are `admin`; auditors read them all and change nothing | `docs/identity.md#where-they-bite`, [certificates.md](certificates.md#who-may-do-what) |
 | AC-3 | Token binding: asymmetric-only algorithm list (no HS256), issuer and audience both enforced | `api/src/auth/jwt.strategy.ts` |
 | AC-6 | Separate DB roles per service, `NOSUPERUSER NOCREATEDB NOCREATEROLE`; internal-only network for Postgres and Prometheus. One published port, caddy's 443, forwarding the API two routes that act — node renewal, and a phone's collection of its manifest by a single-use link — and four public reads of the certificate authorities' distribution point — see gap 6 | `01-init-databases.sh`, `docker-compose.yml` |
-| AC-6 | Node callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body | `api/src/conflux-node/conflux-node.machine.controller.ts` |
+| AC-6 | Node callers hold one capability and no more: a node's bearer renews that node's own credential and nothing else, checked against the path id and the AnchorID in the body; a manifest link's bearer collects that one phone's manifest, once, within ten minutes, and nothing else | `api/src/conflux-node/conflux-node.machine.controller.ts` |
 | AC-6 | The API's two Keycloak service accounts hold what each needs and no more: `guardian-accounts` four realm-management roles (`view-users`, `query-users`, `manage-users`, `view-clients`), `guardian-audit` `view-events` alone, which reads Keycloak's records and nothing else; each client one scope, `kc-admin-api`, so its tokens are good for Keycloak's admin API and carry no profile or role claims; all re-asserted by every `setup.sh` run that can sign in as `bootstrap-admin`, which creates `guardian-audit` where a realm imported before it lacks it, and named for an administrator to set when it cannot; it cannot list roles or grant an admin role, the API maps only the four guardian roles, and it refuses accounts holding anything else. No admin changes their own account, and the last enabled admin cannot be removed | `keycloak/realms/*.json`, `setup.sh`, `api/src/accounts/` |
 | AC-3 | Overlay authorisation is anchor's, enforced per frame rather than by this API: same-realm-and-nothing-else for data and telemetry, same-or-above for relaying. A telemetry order also needs `CAPABILITY_TELEMETRY` on every link of the asker's chain, and a taint or subnets order — and a block, which is a signed entry of the realm's knowledge rather than an order — the power it names: with console control on, only guardian's own admin nodes hold any — telemetry standing, the others for ten minutes around one operator's action; with it off, only an operator's control anchor holds them — minted by guardian for that one issue, handed over once as a fixed-term conflux manifest and stored nowhere, for at most a day, issued by role (block and taint `guardian-admin`, subnets `guardian-manager`) — and no node holds one | `anchor/internal/realm/policy.go` (connect, relay, data), `anchor/orders.go` and `anchor/block.go` (orders and blocks), `api/src/observability/admin-node.service.ts` |
 | AC-7 | Brute-force lockout with escalating backoff, in both realms: master's, where Keycloak's own administrators sign in, is held to the profile's by every `setup.sh` run, or, with `bootstrap-admin` disabled, by an administrator setting what setup names. The console shows which accounts are locked out, and an admin lets one in again, recorded in `account_events` as `unlocked` | realm `bruteForceProtected`, `setup.sh` (`reconcile_keycloak`), `api/src/accounts/` |
@@ -88,7 +88,7 @@ its new value, and a Keycloak administrator sets it in both realms
 
 | Control | Implementation | Where |
 |---|---|---|
-| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console, every control credential issued for the CLI, and every change of a node's owner, by person and with its outcome — refusals included — in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`; every evidence item downloaded and every readiness report read, by person, period and realm, in `evidence_downloads`, a report under the ID it carries. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/`, `api/src/audit/evidence/download.ts` |
+| AU-2 / AU-12 | Keycloak login + admin events with details, in both realms, the guardian realm's read into guardian's own `keycloak_events` every five minutes by `guardian-audit` and kept beyond Keycloak's expiry (gap 19); pgaudit `write, ddl, role, function`; account changes made in the console, by person, in `account_events`; every block, unblock, taint move and subnets change made in the console and every control credential issued for the CLI, by person and with its outcome — refusals included — and every change of a node's owner and every manifest link issued for a phone, by person, once made, in `control_events`; every certificate authority made or changed, list published, certificate issued, renewed or revoked and endpoint watched, by person and with conflux's own words for a refusal, and what the probes found whenever it changed, in `pki_events`; every evidence item downloaded and every readiness report read, by person, period and realm, in `evidence_downloads`, a report under the ID it carries. Reading what a node serves lends its admin node `subnets` for that one read, and is not recorded; nothing it reads changes | realm `eventsEnabled`, `postgresql.conf`, `api/src/accounts/`, `api/src/realm-control/`, `api/src/pki/`, `api/src/audit/evidence/download.ts` |
 | AU-3 | `log_line_prefix` captures time, pid, user, database, application, client host | `postgresql.conf` |
 | AU-7 | Every record guardian keeps -- account, control and certificate events, every renewal attempt, and Keycloak's sign-ins and admin changes as `keycloak_events` holds them -- is read over any period a page at a time, and saved whole for a period as CSV from one read-only snapshot, auditor and up; a cut-short export fails rather than ending as if whole | `api/src/common/`, [architecture](architecture.md#records-any-period-a-page-at-a-time) |
 | AU-9 | Audit output on a separate volume from data; `log_file_mode = 0600`; shipping it off-host is the deployer's (gap 5) | `docker-compose.yml` (`pgaudit` volume) |
@@ -121,7 +121,7 @@ server log either (`log_parameter_max_length = 0`).
 
 | Control | Implementation | Where |
 |---|---|---|
-| SC-5 | What anyone can make the console hold without a session is bounded: at most 10,000 sign-ins in progress, the oldest dropped first, and no request body read before its session is checked or past the API's own 100 KB. The API throttles every route before it checks a token: 120 a minute for each operator's token, or each address without one, and 1,200 a minute per address whatever the token, so a flood costs a counter and operators behind one NAT do not lock each other out; the node renewal route is held to 10 a minute for each node from each address and 100 a minute per address whatever nodes it names, the address counted first, so what one address can make the API count is bounded by its ceiling; an IPv6 address counts as its /64 | `app/lib/server/session.ts`, `app/app/api/guardian/[...path]/route.ts`, `api/src/common/throttle.ts` |
+| SC-5 | What anyone can make the console hold without a session is bounded: at most 10,000 sign-ins in progress, the oldest dropped first, and no request body read before its session is checked or past the API's own 100 KB. The API throttles every route before it checks a token: 120 a minute for each operator's token, or each address without one, and 1,200 a minute per address whatever the token, so a flood costs a counter and operators behind one NAT do not lock each other out; the node renewal route, and the route a phone collects its manifest by, are each held to 10 a minute for each node from each address and 100 a minute per address whatever nodes it names, the address counted first, so what one address can make the API count is bounded by its ceiling; an IPv6 address counts as its /64 | `app/lib/server/session.ts`, `app/app/api/guardian/[...path]/route.ts`, `api/src/common/throttle.ts` |
 | SC-6 | A memory limit on every container (CIS Docker Benchmark 5.11), so one runaway service cannot starve the identity provider or the signer. Sized well above working sets, so they bound a fault rather than ration normal load | compose `deploy.resources`, [deployment.md](deployment.md#resource-minimums) |
 | SC-8 | TLS at caddy for everything that reaches the stack; caddy → Keycloak re-encrypted and verified against the stack's CA (BCFKS keystore); Postgres `hostssl` only, plaintext explicitly rejected; `verify-full` from clients. Internal cleartext hops are gap 1 | `caddy/Caddyfile`, `pg_hba.conf`, compose |
 | SC-13 | Keycloak: BC-FIPS in strict mode. Node (the API and the console): the OpenSSL FIPS Provider 3.1.2 (cert #4985) when the deployment opts into the FIPS base. PBKDF2 for credentials. Edge and database TLS run outside a validated module — gap 15 | [fips.md](fips.md) |
@@ -185,13 +185,14 @@ Audit records are written to a dedicated volume with restrictive modes. Shipping
 them to a SIEM, and the tamper-evidence that implies, is the deployer's
 integration.
 
-### 6. The renewal endpoint, CA distribution point and collector are reachable from the network
+### 6. The node routes, CA distribution point and collector are reachable from the network
 
-The API is reachable from the network, through caddy, on its two node routes:
-**renewal and telemetry are inbound calls from nodes in the field**, and a node whose
+The API is reachable from the network, through caddy, on its two node routes, renewal
+and a phone's manifest link, and the collector beside it: **renewal and telemetry are
+inbound calls from nodes in the field**, and a node whose
 credential has already expired has no other route in — anchor will not start on an
-expired credential, so the node has no overlay to come over. A control plane
-its own fleet cannot reach is not one.
+expired credential, so the node has no overlay to come over. A phone collecting its
+manifest has no overlay yet. A control plane its own fleet cannot reach is not one.
 
 **Contained by:** caddy is the only published port, and forwards exactly two API
 routes that act. `POST /nodes/<id>/credential` is `@Public()` to the session guard
@@ -199,7 +200,9 @@ and authenticated in its service by constant-time comparison against a sealed
 per-node secret. `POST /nodes/<id>/manifest` hands a phone its manifest once, to the
 bearer of a link a manager asked for: 32 random bytes kept only as a hash, good for
 ten minutes, spent by one statement and ended by a newer link, with who issued it
-in the control record and when and where it was collected on the link itself. Both
+in the control record and when and where it was collected on the link itself, which
+an auditor reads by the id that record gives; a refused collection is counted by the
+throttle and recorded nowhere. Both
 are throttled per node and per source address, and every refusal of either is one
 `403`. Beside them, four reads under `/ca/`:
 each certificate authority's revocation lists and CA certificates, which relying
@@ -305,14 +308,15 @@ window until it lapses. One gap stays open: anchor takes a block only for a node
 whose realm a member has proved by meeting it, so a node that is off, and that the
 admin node has not met since it last started (an API restart, a new genesis node),
 cannot be blocked until it is seen. A phone is the plain case of it: lost or stolen
-and switched off, it is revoked, which refuses its next renewal, and is blocked only
-once it comes back. Raised with anchor, which could take the chain guardian holds for
+and switched off, it is revoked, which refuses its next renewal, and can be blocked
+only once it has been seen again, by somebody asking again: a refused block is
+recorded and not kept to be tried later. Raised with anchor, which could take the chain guardian holds for
 the node as that proof.
 
 ### Flow records are traffic metadata — by design, and auditor-only
 
-Every node guardian commissions exports **flow records** unless the operator turns them
-off at commissioning: conflux's observer, which the console's commands start with the
+Every machine guardian commissions exports **flow records** unless the operator turns them
+off at commissioning, and a phone only where the operator asks for them: conflux's observer, which the console's commands start with the
 anchor (`conflux up --observe`), records a flow per minute and as it ends, with the
 peer, both overlay addresses and ports, the transport, the relays it took and bytes and
 packets each way, and one per minute of each circuit it relays. Of the overlay's the

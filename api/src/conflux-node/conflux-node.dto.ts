@@ -316,10 +316,12 @@ export function toNodeView(row: NodeViewRow): NodeView {
  * *is* that anchor and can keep it current — the same statement conflux's own
  * security documentation makes about the file on the machine.
  *
- * Two routes return it and both are `manager`: this one, and
- * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt. The
- * second is why the four columns behind it are sealed rather than hashed, and
- * why it is logged every time.
+ * Two operator routes return it and both are `manager`: this one, and
+ * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt. A
+ * phone is answered with its own once, on `POST /nodes/:id/manifest`, for the
+ * bearer of a link a manager asked for (`ManifestLinks`). Handing it out again
+ * is why the four columns behind it are sealed rather than hashed, and why
+ * each time is logged.
  *
  * `manager` rather than `user` because this is the tier that *hands credentials
  * out*; a user is who receives one.

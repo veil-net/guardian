@@ -1,5 +1,5 @@
 {
-  "id": "fd55f37d-d837-4c02-9445-4794545a1e9a",
+  "id": "a753bad1-6791-41a7-82cd-63b3e7260fe1",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2732,15 +2732,10 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "last"
             }
           ],
           "isUnique": false,
+          "where": "\"node_manifest_links\".\"used_at\" IS NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2974,8 +2969,7 @@
           "name": "kind",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'machine'"
+          "notNull": true
         },
         "public_addr": {
           "name": "public_addr",

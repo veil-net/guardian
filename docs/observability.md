@@ -133,7 +133,7 @@ The true, narrower claim:
 > peer by **short ID** where the metric does — dropped frames per peer, for one — and
 > include what it relayed for others in total, never whose traffic it was.
 >
-> **OTLP flow records do carry traffic metadata**, and are on by default: for each flow
+> **OTLP flow records do carry traffic metadata**, and are on by default for a machine (a phone sends them only where its operator asked): for each flow
 > a node carries, the peer's AnchorID, both overlay addresses (and their IPv4 images),
 > the transport, the destination port, and bytes and packets each way. Never a payload,
 > and never anything about traffic it relays for others but the two hops and the bytes.
@@ -196,7 +196,7 @@ rotating every node in its realm — and rotating means editing `conflux.json` o
 each of them and **restarting** conflux, which writes the export block into its
 anchor's configuration as it starts it (anchor itself would take a new one live).
 
-Guardian writes one line per active node — `base64(nodeId:secret)` — into a token
+Guardian writes one line per active node whose manifest carries the export block — `base64(nodeId:secret)` — into a token
 file in a volume the collector reads, rewritten whole from the database whenever a
 node is commissioned or revoked. The collector's `bearertokenauth` compares it
 under the scheme `Basic`, so what a node sends is the same
@@ -581,7 +581,7 @@ The collector replaces `guardian_node` with the node its token names, so that on
 is the collector's word, not the node's; the rest are labels for a reader, and
 guardian decides nothing by them. `guardian_kind` (`machine` or `phone`) is the
 one that tells a phone's series from a machine's: the service name is `anchord` on
-both. A node enrolled before the label existed has none until it is enrolled again.
+both.
 
 Underscored rather than the dotted convention OpenTelemetry prefers, because
 they become Prometheus label names directly and a dot is not one — letting the

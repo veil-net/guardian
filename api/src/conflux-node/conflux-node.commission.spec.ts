@@ -162,7 +162,7 @@ describe('commissioning a machine, and a phone', () => {
     expect(manifest.relay).toBe(false);
   });
 
-  it('writes no block for anybody where no collector is configured', async () => {
+  it('writes no block where no collector is configured, whatever was asked', async () => {
     const { row, manifest } = await setup('').commission({ kind: 'phone' });
 
     expect(row).toMatchObject({ exports: false, flows: false });
@@ -191,7 +191,7 @@ describe('commissioning a machine, and a phone', () => {
     ]) {
       await expect(refusal).rejects.toBeInstanceOf(BadRequestException);
     }
-    // Refused before an identity is drawn or a row written.
+    // Refused, and no row written.
     expect(inserted).toEqual([]);
   });
 });

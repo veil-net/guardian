@@ -66,10 +66,10 @@ const office = (rows: InventoryFlowRow[]): RealmScope => ({
   realm: { id: OFFICE, name: 'office', cidr: '10.20.0.0/24' },
   scope: {
     nodes: [
-      { id: A, name: 'alpha', realmId: OFFICE, flows: true },
-      { id: B, name: 'bravo', realmId: OFFICE, flows: true },
-      { id: C, name: 'charlie', realmId: OFFICE, flows: false },
-      { id: D, name: 'delta', realmId: OFFICE, flows: true },
+      { id: A, name: 'alpha', realmId: OFFICE, exports: true, flows: true },
+      { id: B, name: 'bravo', realmId: OFFICE, exports: true, flows: true },
+      { id: C, name: 'charlie', realmId: OFFICE, exports: true, flows: false },
+      { id: D, name: 'delta', realmId: OFFICE, exports: true, flows: true },
     ],
     rows,
     lastRecord: new Map(rows.map((r) => [r.nodeId, r.lastSeen])),
@@ -81,7 +81,9 @@ const office = (rows: InventoryFlowRow[]): RealmScope => ({
 const field = (rows: InventoryFlowRow[]): RealmScope => ({
   realm: { id: FIELD, name: 'field', cidr: '10.30.0.0/24' },
   scope: {
-    nodes: [{ id: F, name: 'foxtrot', realmId: FIELD, flows: true }],
+    nodes: [
+      { id: F, name: 'foxtrot', realmId: FIELD, exports: true, flows: true },
+    ],
     rows: rows.map((r) => ({ ...r, nodeId: F })),
     lastRecord: new Map(rows.map((r) => [F, r.lastSeen])),
     now: NOW,

@@ -56,12 +56,12 @@ import {
   type RealmRenewalSummary,
   type RealmRenewalView,
 } from './conflux-node.dto';
+import { controlRow } from '../realm-control/control-events.service';
 import {
   buildManifest,
   collectorToken,
   dialPort,
   encodeManifest,
-  exportBlock,
   type ExportSettings,
   isPeer,
   renewalUrl,
@@ -70,7 +70,7 @@ import {
 /** Who a node is, as `ConfluxNodeService.roster` reads it. */
 export type NodeRosterRow = Pick<
   NodeRow,
-  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'flows'
+  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'exports' | 'flows'
 >;
 
 /** Where a node sits, sealed as stored: what `compartmentsOf` opens. */
@@ -103,7 +103,7 @@ export interface NodeOwner {
 /** A node, plus the one-time material, as commissioning returns it. */
 export interface CommissionedNode {
   node: NodeRow;
-  /** The base64 manifest. The only time any of this leaves the database. */
+  /** The base64 manifest: the node's seed and bearers, leaving the database. */
   manifest: string;
 }
 
@@ -166,6 +166,7 @@ export class ConfluxNodeService {
         name: nodes.name,
         anchorId: nodes.anchorId,
         status: nodes.status,
+        exports: nodes.exports,
         flows: nodes.flows,
       })
       .from(nodes)
@@ -390,7 +391,8 @@ export class ConfluxNodeService {
     // Whether its manifest carries the block: a collector is configured, and a
     // phone was not commissioned without it. The block itself is built per
     // node, once the row exists.
-    const exports = this.exportSettings() !== null && options.exports !== false;
+    const collector = this.exportSettings();
+    const exports = collector !== null && options.exports !== false;
 
     const row = await this.db.transaction(async (tx) => {
       // The commissioner owns it: not an account being deleted meanwhile.
@@ -467,7 +469,12 @@ export class ConfluxNodeService {
       }
     });
 
-    const manifest = await this.manifestFor(row, options.realm, held);
+    const manifest = await this.manifestFor(
+      row,
+      options.realm,
+      held,
+      collector,
+    );
 
     this.logger.log(
       `Commissioned ${role} node ${row.name} (${row.anchorId}), a ${kind}, in realm ` +
@@ -500,15 +507,14 @@ export class ConfluxNodeService {
     node: NodeRow,
     realm: RealmRow,
     held?: GuardianRow,
+    read?: ExportSettings | null,
   ): Promise<string> {
     // First: a node whose compartments will not unseal is issued nothing.
     const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
     const bootstrap = await this.bootstrap(guardianRow.bootstrap);
-    // The column decides, as it decides the collector's file: a node
-    // commissioned without a block is handed none later either, whatever the
-    // deployment has configured since.
-    const settings = node.exports ? this.exportSettings() : null;
+    // The deployment's collector, as commissioning already read it.
+    const collector = read === undefined ? this.exportSettings() : read;
 
     return encodeManifest(
       buildManifest({
@@ -528,25 +534,23 @@ export class ConfluxNodeService {
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
-        exportConfig: settings
-          ? exportBlock({
-              node,
-              realm,
-              settings,
-              collectorSecret: this.sealer
-                .open(
-                  node.collectorSecret,
-                  sealedAt(nodes.collectorSecret, node.anchorId),
-                )
-                .toString('utf8'),
-            })
-          : null,
+        // Whether the block is written is the row's to say (`buildManifest`).
+        collector: collector && {
+          settings: collector,
+          secret: this.sealer
+            .open(
+              node.collectorSecret,
+              sealedAt(nodes.collectorSecret, node.anchorId),
+            )
+            .toString('utf8'),
+        },
       }),
     );
   }
 
   /**
-   * Hands an admin the manifest for a machine they are rebuilding.
+   * Hands a manager the manifest for a machine they are rebuilding, and a
+   * phone its own by a link (`ManifestLinks.redeem`).
    *
    * Refused for a revoked node. Its credential is no longer renewed, so the
    * document would install an identity that stops working at its next expiry
@@ -1093,19 +1097,19 @@ export class ConfluxNodeService {
         .where(eq(nodes.id, row.id))
         .returning();
 
-      await tx.insert(controlEvents).values({
-        actorSubject: actor.subject,
-        actorUsername: actor.username,
-        realmId,
-        nodeId: row.id,
-        action: 'owner-changed',
-        outcome: 'done',
-        details: {
-          from: { subject: row.ownerSubject, username: row.ownerUsername },
-          to: { subject: owner.subject, username: owner.username },
-        },
-        sourceAddr: actor.sourceAddr,
-      });
+      await tx.insert(controlEvents).values(
+        controlRow({
+          actor,
+          realmId,
+          nodeId: row.id,
+          action: 'owner-changed',
+          outcome: 'done',
+          details: {
+            from: { subject: row.ownerSubject, username: row.ownerUsername },
+            to: { subject: owner.subject, username: owner.username },
+          },
+        }),
+      );
 
       this.logger.log(
         `Node ${row.name} (${row.anchorId}) handed from ` +

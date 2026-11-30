@@ -270,7 +270,7 @@ attention on a phone is what needs it on a machine, a block or a refused renewal
 
 ### The manifest
 
-Base64 of JSON, handed over exactly once. It carries the identity seed inline, the
+Base64 of JSON, handed over at commissioning. It carries the identity seed inline, the
 credential chain, the bootstrap list, the renewal URL and the
 per-node renewal bearer — so **anyone holding it is that anchor, and can keep it
 current.** Treat it the way you would treat an SSH host key.

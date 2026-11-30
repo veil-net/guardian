@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   type INestApplication,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -19,7 +20,11 @@ import { IS_PUBLIC_KEY, REQUIRED_ROLES_KEY } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { requestPipe } from '../common/dto';
 import type { Database } from '../database/database.module';
-import { controlEvents, nodeManifestLinks } from '../database/schema';
+import {
+  controlEvents,
+  nodeManifestLinks,
+  nodes as nodesTable,
+} from '../database/schema';
 import { ConfluxNodeController } from './conflux-node.controller';
 import { MANIFEST_LINK_MINUTES, ManifestLinks } from './conflux-node.links';
 import { ConfluxNodeMachineController } from './conflux-node.machine.controller';
@@ -54,49 +59,75 @@ describe('a phone’s manifest link', () => {
 
   /**
    * The service over a table of links kept in memory, which reads a
-   * statement's conditions as Postgres would for the two that matter: the
+   * statement's conditions as Postgres would for the ones that matter: the
    * node and the link (or its bearer's hash) by the statement's parameters,
-   * and "pending" by the row. Every statement's SQL is kept, to be read.
+   * and "pending" by the moment the statement itself compares `expires_at`
+   * with, never by this fake's own clock. Every statement's SQL is kept, to
+   * be read, and every row lock asked for.
    */
   const setup = (node: Record<string, unknown> | null = PHONE) => {
     const links: Link[] = [];
     const events: Record<string, unknown>[] = [];
     const statements: string[] = [];
+    const locks: string[] = [];
     const dialect = new PgDialect();
     const read = (condition: SQL | undefined) => {
       const query = dialect.sqlToQuery(condition!);
       statements.push(query.sql);
       return query.params.map(String);
     };
-    const pending = (link: Link) =>
-      link.usedAt === null && link.expiresAt > new Date();
+    // A statement that names no moment asked for no pending link.
+    const pending = (link: Link, params: string[]) => {
+      const moment = params.find((p) => /^\d{4}-\d\d-\d\dT/.test(p));
+      return (
+        moment === undefined ||
+        (link.usedAt === null && link.expiresAt > new Date(moment))
+      );
+    };
     const named = (link: Link, params: string[]) =>
       params.includes(link.nodeId) &&
       (params.includes(link.id) || params.includes(link.tokenHash));
 
-    const select = () => ({
-      from: () => ({
-        // A redemption reads the link with its node: pending ones alone.
-        innerJoin: () => ({
-          where: (condition: SQL) => {
-            const params = read(condition);
-            const found = links.filter((l) => named(l, params) && pending(l));
-            return {
-              limit: () =>
-                Promise.resolve(
-                  found.map((l) => ({ id: l.id, realmId: REALM })),
-                ),
-            };
-          },
-        }),
-        // Its status reads the link whatever became of it.
-        where: (condition: SQL) => {
-          const params = read(condition);
-          return {
-            limit: () => Promise.resolve(links.filter((l) => named(l, params))),
-          };
-        },
-      }),
+    const select = (columns: Record<string, unknown>) => ({
+      from: (table: unknown) =>
+        table === nodesTable
+          ? {
+              // Issuing reads the node through its realm, and holds its row.
+              where: (condition: SQL) => {
+                const params = read(condition);
+                const found =
+                  node && params.includes(REALM) && params.includes(PHONE.id)
+                    ? [node]
+                    : [];
+                return {
+                  for: (strength: string) => {
+                    locks.push(strength);
+                    return { limit: () => Promise.resolve(found) };
+                  },
+                };
+              },
+            }
+          : {
+              innerJoin: () => ({
+                where: (condition: SQL) => {
+                  const params = read(condition);
+                  // Its status reads the whole link, whatever became of it,
+                  // through the node's realm; a redemption, which knows no
+                  // realm, reads a pending link alone, and learns the realm.
+                  const found =
+                    'link' in columns
+                      ? links
+                          .filter(
+                            (l) => named(l, params) && params.includes(REALM),
+                          )
+                          .map((link) => ({ link, node: node?.status }))
+                      : links
+                          .filter((l) => named(l, params) && pending(l, params))
+                          .map((l) => ({ id: l.id, realmId: REALM }));
+                  return { limit: () => Promise.resolve(found) };
+                },
+              }),
+            },
     });
     const update = () => ({
       set: (values: Partial<Link>) => ({
@@ -107,7 +138,7 @@ describe('a phone’s manifest link', () => {
           const one = links.some((l) => params.includes(l.id));
           const affected = links.filter(
             (l) =>
-              pending(l) &&
+              pending(l, params) &&
               (one ? params.includes(l.id) : params.includes(l.nodeId)),
           );
           for (const link of affected) Object.assign(link, values);
@@ -142,23 +173,16 @@ describe('a phone’s manifest link', () => {
       transaction: (run: (t: typeof tx) => unknown) => run(tx),
     };
 
-    const nodes = {
-      findOne: jest.fn(() =>
-        node
-          ? Promise.resolve(node)
-          : Promise.reject(new NotFoundException('Node not found')),
-      ),
-      manifest: jest.fn(() => Promise.resolve(MANIFEST)),
-    };
+    const nodes = { manifest: jest.fn(() => Promise.resolve(MANIFEST)) };
     const service = new ManifestLinks(
       db as unknown as Database,
       nodes as unknown as ConfluxNodeService,
       {
-        getOrThrow: () => 'https://guardian.example.gov/',
+        getOrThrow: () => 'https://guardian.example.gov',
       } as unknown as ConfigService,
     );
 
-    return { service, links, events, statements, nodes };
+    return { service, links, events, statements, locks, nodes };
   };
 
   /** The bearer a link's fragment carries: `<nodeId>.<token>`. */
@@ -204,9 +228,20 @@ describe('a phone’s manifest link', () => {
           action: 'manifest-link-issued',
           outcome: 'done',
           details: { link: issued.id, expiresAt: issued.expiresAt },
+          message: null,
           sourceAddr: '10.0.0.9',
         },
       ]);
+    });
+
+    it('holds the node’s row while the link is made, so two asked for at once are made in turn', async () => {
+      const { service, locks } = setup();
+
+      await service.issue(REALM, PHONE.id, ACTOR);
+
+      // Without it each of two transactions ends the pending links it can
+      // see, which is not the other's, and both stay good for ten minutes.
+      expect(locks).toEqual(['update']);
     });
 
     it('ends the node’s pending link when another is issued', async () => {
@@ -248,9 +283,33 @@ describe('a phone’s manifest link', () => {
       expect(elsewhere.links).toEqual([]);
       expect(elsewhere.events).toEqual([]);
     });
+
+    it('is read through its node’s realm, and through no other', async () => {
+      const { service } = setup();
+      const issued = await service.issue(REALM, PHONE.id, ACTOR);
+
+      await expect(
+        service.status(REALM, PHONE.id, issued.id),
+      ).resolves.toMatchObject({ id: issued.id, state: 'pending' });
+      await expect(
+        service.status('realm-2', PHONE.id, issued.id),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('reads as over once its node is revoked, which no redemption survives', async () => {
+      const phone = { ...PHONE };
+      const { service } = setup(phone);
+      const issued = await service.issue(REALM, PHONE.id, ACTOR);
+
+      phone.status = 'revoked';
+
+      expect((await service.status(REALM, PHONE.id, issued.id)).state).toBe(
+        'expired',
+      );
+    });
   });
 
-  it('is a manager’s to issue and to read, and the phone’s route is open to no session at all', () => {
+  it('is a manager’s to issue and an auditor’s to read, and the phone’s route is open to no session at all', () => {
     const of = (key: string, controller: object, handler: string) =>
       Reflect.getMetadata(
         key,
@@ -262,8 +321,9 @@ describe('a phone’s manifest link', () => {
     expect(of(REQUIRED_ROLES_KEY, operator, 'issueManifestLink')).toEqual([
       GuardianRole.Manager,
     ]);
+    // What became of it answers no bearer, and is the record's reader's too.
     expect(of(REQUIRED_ROLES_KEY, operator, 'manifestLink')).toEqual([
-      GuardianRole.Manager,
+      GuardianRole.Auditor,
     ]);
     // Public to the session guard, and held to its bearer in the service.
     expect(
@@ -346,6 +406,45 @@ describe('a phone’s manifest link', () => {
         ForbiddenException,
       );
       expect(nodes.manifest).not.toHaveBeenCalled();
+    });
+
+    it('refuses a link whose time ran out while its manifest was being built', async () => {
+      const { service, links, nodes } = setup();
+      const token = tokenOf((await service.issue(REALM, PHONE.id, ACTOR)).url);
+
+      // Found pending; a lapsed manifest takes the signer a while.
+      nodes.manifest.mockImplementationOnce(() => {
+        links[0].expiresAt = new Date(Date.now() - 1);
+        return Promise.resolve(MANIFEST);
+      });
+
+      // The spend asks again, at its own moment, and finds nothing.
+      await expect(service.redeem(PHONE.id, token, null)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(links[0].usedAt).toBeNull();
+    });
+
+    it('says in the log why guardian itself refused one, which the phone is not told', async () => {
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      const { service, nodes } = setup();
+      const issued = await service.issue(REALM, PHONE.id, ACTOR);
+
+      // Lapsed, in a realm whose own delegation has lapsed: nothing to sign.
+      nodes.manifest.mockRejectedValueOnce(
+        new ConflictException('Realm "field" is past its delegation'),
+      );
+      await expect(
+        service.redeem(PHONE.id, tokenOf(issued.url), null),
+      ).rejects.toThrow(new ForbiddenException('Not redeemable'));
+
+      expect(warn).toHaveBeenCalledWith(
+        `Manifest link ${issued.id} for node ${PHONE.id} was not redeemed: ` +
+          'Realm "field" is past its delegation',
+      );
+      warn.mockRestore();
     });
 
     it('keeps the link when the manifest could not be built, and spends it on the next try', async () => {

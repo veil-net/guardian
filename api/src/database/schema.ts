@@ -417,10 +417,11 @@ export const nodes = pgTable(
      * secret beside it, as anchor draws one.
      *
      * Drawn with no `savePath`, so it comes back in the daemon's reply and the
-     * daemon keeps nothing. It leaves here only inside the machine's manifest:
-     * handed to the operator at commissioning, and again by `GET
-     * …/nodes/:id/manifest` for a manager rebuilding the machine — which is
-     * why the manifest is the machine, and why conflux's security
+     * daemon keeps nothing. It leaves here only inside the node's manifest:
+     * handed to the operator at commissioning, again by `GET
+     * …/nodes/:id/manifest` for a manager rebuilding the machine, and once to
+     * a phone by a link its manager asked for (`nodeManifestLinks`) — which is
+     * why the manifest is the node, and why conflux's security
      * documentation says anyone holding it *is* that anchor.
      */
     identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
@@ -462,7 +463,7 @@ export const nodes = pgTable(
      * A phone is always a member. A genesis node is dialled by the whole tree,
      * which a phone cannot be, and the check below makes that a rule.
      */
-    kind: text('kind').$type<NodeKind>().notNull().default('machine'),
+    kind: text('kind').$type<NodeKind>().notNull(),
 
     /**
      * `host:port`, as a client dials it. Genesis nodes only.
@@ -540,12 +541,12 @@ export const nodes = pgTable(
      * The `<nodeId>.<secret>` bearer this machine presents to renew, sealed.
      *
      * **Sealed rather than hashed**, which is the weaker of the two and is
-     * forced by one route. A secret handed over once and never reproduced should
-     * be hashed. This one is written into a manifest a manager may download
-     * again for a machine they are rebuilding —
-     * `GET /realms/:id/nodes/:id/manifest` — so it has to survive the round
-     * trip. Take that route away and this column should go back to being a
-     * hash.
+     * forced by the manifest being handed out again. A secret handed over once
+     * and never reproduced should be hashed. This one is written into a
+     * manifest a manager may download again for a machine they are rebuilding
+     * (`GET /realms/:id/nodes/:id/manifest`), and a phone collects by a link
+     * (`POST /nodes/:id/manifest`), so it has to survive the round trip. Take
+     * both away and this column should go back to being a hash.
      *
      * The comparison is still constant-time. Sealing changes where the value can
      * be recovered from, not how it is checked.
@@ -583,9 +584,11 @@ export const nodes = pgTable(
     /**
      * Whether this node's export block turns flow records on.
      *
-     * On unless the operator unticked it at commissioning. The block is seeded
-     * on the machine at enrolment and never again, so this records what the
-     * node was told rather than what it does now.
+     * A machine's is on unless the operator unticked it at commissioning; a
+     * phone's is off unless it was asked for. conflux seeds the block on a
+     * machine at enrolment and never again, so for a machine this records what
+     * it was told rather than what it does now; a phone reads the block from
+     * the document it keeps, at every start.
      */
     flows: boolean('flows').notNull().default(true),
 
@@ -946,7 +949,7 @@ export const accountEvents = pgTable(
 /**
  * A phone's manifest, to be collected once (contract §10).
  *
- * A manager asks for a link for a phone they commissioned; the console shows
+ * A manager asks for a link for a phone in the realm; the console shows
  * it as a QR code; the phone presents the link's bearer and is answered with
  * its manifest, once. This row is what makes "once" and "for ten minutes"
  * true, and it is the record of the collection: when, and from where.
@@ -995,7 +998,11 @@ export const nodeManifestLinks = pgTable(
       sql`${table.usedFrom} IS NULL OR ${table.usedAt} IS NOT NULL`,
     ),
     uniqueIndex('node_manifest_links_token_hash').on(table.tokenHash),
-    index('node_manifest_links_node').on(table.nodeId, table.createdAt.desc()),
+    // A node's link nobody has collected, which issuing a newer one ends:
+    // small, in a table nothing is deleted from.
+    index('node_manifest_links_node')
+      .on(table.nodeId)
+      .where(sql`${table.usedAt} IS NULL`),
   ],
 );
 

@@ -135,6 +135,33 @@ describe('OtlpController', () => {
     expect(ingest).not.toHaveBeenCalled();
   });
 
+  it('answers its own path alone: one that only starts with it is no route of this API', async () => {
+    // As written, dot segments and all, which supertest would fold away. An
+    // edge that matches a cleaned path forwards the one it was sent.
+    const server = app.getHttpServer() as unknown as Server;
+    const { port } = server.address() as AddressInfo;
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: `${OTLP_LOGS_PATH}/../../../nodes/6f1c2a5e-0000-4000-8000-000000000001/credential`,
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+    // Not this parser's 401, which is answered ahead of every guard.
+    expect(status).toBe(404);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
   it('refuses a caller without the bearer before reading its body, however large', async () => {
     // Past the 4 MiB limit: read, this would be 413. Unread, it is the 401.
     const res = await supertest(app.getHttpServer())
