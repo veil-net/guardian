@@ -9,9 +9,9 @@ import type { NodeManifest } from './conflux-node.manifest';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
- * What commissioning writes of a node's telemetry: the row's `exports` and
- * `flows`, which the collector's file and every later manifest read, and the
- * block in the manifest handed over.
+ * What commissioning writes of a node's telemetry: the row's `exports`, which
+ * the collector's file reads, its `flows`, which every later manifest reads,
+ * and the block in the manifest handed over.
  */
 describe('commissioning a node', () => {
   const OFFICE = {
@@ -133,7 +133,7 @@ describe('commissioning a node', () => {
   it('writes no block where no collector is configured, whatever was asked', async () => {
     const { row, manifest } = await setup('').commission({ flows: true });
 
-    // The column the collector's file reads is the one the manifest reads.
+    // No collector: the row says so, and the manifest carries no block.
     expect(row).toMatchObject({ exports: false, flows: false });
     expect(manifest).not.toHaveProperty('export');
   });

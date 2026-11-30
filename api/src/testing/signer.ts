@@ -16,7 +16,7 @@ import { PINNED_ANCHORD } from './credential';
 
 /**
  * The pinned `anchord` as the API runs its signer, in a directory of its own:
- * for a spec that signs beneath the CI tree's realm (`givenCredential`).
+ * for a spec, or the e2e support, that needs the pinned signer alone.
  *
  * `stop` closes the client, ends the daemon and removes the directory; call
  * it in `afterAll`.
