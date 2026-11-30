@@ -106,6 +106,8 @@ interface Manifest {
   renewalSecret: string;
   ipv4?: string;
   export?: Record<string, unknown>;
+  relay?: boolean;
+  listenPort?: number;
 }
 
 interface RenewalView {
@@ -655,6 +657,59 @@ describe('Guardian (e2e)', () => {
       // a bootstrap pointing upstream stops answering when the delegation above
       // lapses, and the operator's own never does.
       expect(document.bootstrap).toContain('guardian.example.gov:4700');
+    });
+
+    /**
+     * A phone, running KyberSpace (contract §9): the document a machine is
+     * handed, told to relay for nobody, with flow records off until its
+     * observer can run beside its tunnel.
+     */
+    it('commissions a phone in a sub-realm, and refuses one in the guardian realm', async () => {
+      const phone = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'phone-ana', kind: 'phone' })
+          .expect(201),
+      );
+
+      expect(phone.node).toMatchObject({
+        kind: 'phone',
+        role: 'member',
+        flows: false,
+      });
+
+      const document = openManifest(phone.manifest);
+      expect(document.relay).toBe(false);
+      expect(document).not.toHaveProperty('listenPort');
+      expect(document.renewalUrl).toBe(phone.renewalUrl);
+      expect(document.export).toMatchObject({
+        flows: false,
+        resourceAttributes: { guardian_kind: 'phone' },
+      });
+
+      // Nobody dials a phone, so it is no genesis node.
+      await as('admin')
+        .post(`/realms/${realmId}/nodes`)
+        .send({
+          name: 'phone-genesis',
+          kind: 'phone',
+          publicAddr: 'phone.example.gov:4700',
+        })
+        .expect(400);
+
+      // And only a phone goes without its export block.
+      await as('manager')
+        .post(`/realms/${subRealmId}/nodes`)
+        .send({ name: 'quiet-machine', exports: false })
+        .expect(400);
+      const quiet = body<CommissionedNodeView>(
+        await as('manager')
+          .post(`/realms/${subRealmId}/nodes`)
+          .send({ name: 'phone-quiet', kind: 'phone', exports: false })
+          .expect(201),
+      );
+      expect(quiet.node).toMatchObject({ exports: false, flows: false });
+      expect(openManifest(quiet.manifest)).not.toHaveProperty('export');
     });
 
     it('allocates the same address in two realms that share a range', async () => {

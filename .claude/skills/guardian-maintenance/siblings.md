@@ -100,7 +100,7 @@ Traveller's docs: `docs/guardian.md` (routes, tiers, renewal artifacts),
 `docs/release.md`, and `docs/auth.md` (public routes, machine token, rate
 limits).
 
-## conflux: the other half of `docs/contracts/guardian-node.md`
+## conflux: the machine's half of `docs/contracts/guardian-node.md`
 
 | Surface | Where |
 |---|---|

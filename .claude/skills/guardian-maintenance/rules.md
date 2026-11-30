@@ -21,8 +21,8 @@ only when the user says so.
    - the node manifest and renewal exchange in `docs/contracts/guardian-node.md`
    - `formatVersion` and `kind` equality
 
-   Guardian follows anchor and traveller on these, and may add fields conflux
-   ignores, but never a field conflux must read. A needed change is flagged as a
+   Guardian follows anchor and traveller on these, and may add fields a consumer
+   (conflux, or the KyberSpace phone app) ignores, but never a field one must read. A needed change is flagged as a
    coordinated release across the repositories involved. Accepting an absent
    renewal pair (offline credentials) and an expired delegation are the only
    relaxations guardian applies on its own.

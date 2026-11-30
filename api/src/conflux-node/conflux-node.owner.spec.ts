@@ -211,7 +211,7 @@ describe('a node’s owner', () => {
         resignable: () => Promise.resolve(true),
       } as unknown as RealmService,
       {} as SealService,
-      { getOrThrow: () => 90 } as unknown as ConfigService,
+      { getOrThrow: () => 90, get: () => null } as unknown as ConfigService,
     );
     jest
       .spyOn(

@@ -27,6 +27,10 @@ forks, and no paid tier anywhere.
     commissioned, never enrolled: guardian serves no enrolment route. The
     operator hands each node one manifest file to install with `conflux enrol`.
   - What a node does follows from where it sits. It is derived, not accepted.
+    What a node is, a machine running conflux or a phone running KyberSpace, is
+    stated at commissioning (`nodes.kind`), since no realm says it. It moves no
+    power, and what follows from it (a phone relays for nobody, is never a
+    genesis node, and is away rather than failing when it is off) is derived.
 - **The realm credential:**
   - It is one base64 artifact, anchor's **realm manifest** (`formatVersion` 1 and
     `kind: "realm"`, both compared for equality), issued by our team and placed at
@@ -137,8 +141,11 @@ forks, and no paid tier anywhere.
     reference for patterns guardian mirrors (anchor supervision and client, proto
     sync/lock, setup and FIPS scripts, the CI anchor action). Traveller's own
     console UX for guardians is traveller's concern, not guardian's.
-  - **conflux** shares the `guardian-node` contract
-    (`docs/contracts/guardian-node.md`). Neither repository owns it alone.
+  - **conflux** and **KyberSpace**, the VeilNet phone app, share the
+    `guardian-node` contract (`docs/contracts/guardian-node.md`): guardian issues
+    by it, conflux consumes it on a machine and KyberSpace on a phone, and none of
+    the three owns it alone. KyberSpace is not a sibling a run reads (Rule 2): its
+    side of the contract is as its authors state it.
 
 ## Threat model
 

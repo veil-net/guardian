@@ -1,24 +1,29 @@
 import type { NodeRow, RealmRow } from '../database/schema';
 import {
   buildManifest,
+  collectorToken,
   controlManifest,
   dialPort,
   encodeManifest,
+  exportBlock,
   exportCaCert,
   isPeer,
 } from './conflux-node.manifest';
 
 /**
- * The two documents conflux installs, against `docs/contracts/guardian-node.md`:
- * a machine's renews against this guardian, and an operator's control manifest
- * renews against nothing.
+ * The documents guardian hands out, against `docs/contracts/guardian-node.md`:
+ * a node's, a machine's or a phone's, renews against this guardian, and an
+ * operator's control manifest renews against nothing.
  */
 describe('manifests', () => {
   const realm = { realmId: 'realm9', cidr: '10.20.0.0/24' } as RealmRow;
   const seed = Buffer.alloc(32, 1);
   const node = {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
+    name: 'gateway-2',
     role: 'member',
+    kind: 'machine',
+    flows: true,
     chain: 'Y2hhaW4=',
     address: '10.20.0.7',
     publicAddr: null,
@@ -73,6 +78,103 @@ describe('manifests', () => {
     expect(renewed.issuedAt).toBe('2030-02-01T00:00:00.000Z');
     expect(renewed.listenPort).toBe(4700);
     expect(renewed.export).toEqual({ enabled: true });
+  });
+
+  it('gives a phone a machine’s document, told to relay for nobody', () => {
+    const phone = buildManifest({
+      ...inputs,
+      node: { ...node, kind: 'phone' },
+    });
+
+    // Everything a machine renews with, and anchor's `relay` beside it. A
+    // member, so no port to listen on either.
+    expect(phone).toEqual({ ...buildManifest(inputs), relay: false });
+    expect(buildManifest(inputs)).not.toHaveProperty('relay');
+    expect(phone).not.toHaveProperty('listenPort');
+  });
+
+  describe('the export block', () => {
+    const settings = {
+      endpoint: 'guardian.example.gov:443',
+      insecure: false,
+      caCert: null,
+      metricIntervalSeconds: 60,
+    };
+    const office = { realmId: 'realm9', name: 'office' };
+
+    it('is anchor’s ExportConfig, labelled with the node, its realm, its role and what it is', () => {
+      expect(
+        exportBlock({
+          node,
+          realm: office,
+          settings,
+          collectorSecret: 's3cret',
+        }),
+      ).toEqual({
+        enabled: true,
+        endpoint: 'guardian.example.gov:443',
+        insecure: false,
+        metrics: true,
+        flows: true,
+        serviceName: 'anchord',
+        headers: {
+          authorization: `Basic ${Buffer.from(`${node.id}:s3cret`).toString('base64')}`,
+        },
+        resourceAttributes: {
+          guardian_node: node.id,
+          guardian_node_name: 'gateway-2',
+          guardian_realm: 'realm9',
+          guardian_realm_name: 'office',
+          guardian_role: 'member',
+          guardian_kind: 'machine',
+        },
+      });
+    });
+
+    it('says a phone’s series are a phone’s, under the same service name, with flows as it was commissioned', () => {
+      const block = exportBlock({
+        node: { ...node, kind: 'phone', flows: false },
+        realm: office,
+        settings,
+        collectorSecret: 's3cret',
+      });
+
+      expect(block.flows).toBe(false);
+      expect(block.serviceName).toBe('anchord');
+      expect(block.resourceAttributes).toMatchObject({
+        guardian_kind: 'phone',
+      });
+    });
+
+    it('sends the token the collector’s file lists for the node', () => {
+      const block = exportBlock({
+        node,
+        realm: office,
+        settings,
+        collectorSecret: 's3cret',
+      });
+
+      expect(block.headers).toEqual({
+        authorization: `Basic ${collectorToken(node.id, 's3cret')}`,
+      });
+    });
+
+    it('names the interval only where it is not anchor’s own, and the CA where one verifies the endpoint', () => {
+      const pem =
+        '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+      const block = exportBlock({
+        node,
+        realm: office,
+        settings: { ...settings, caCert: pem, metricIntervalSeconds: 5 },
+        collectorSecret: 's3cret',
+      });
+
+      expect(block.metricIntervalNanos).toBe(5_000_000_000);
+      expect(block.caCert).toEqual(exportCaCert(pem, false).caCert);
+      expect(
+        exportBlock({ node, realm: office, settings, collectorSecret: 's' }),
+      ).not.toHaveProperty('metricIntervalNanos');
+    });
   });
 
   it('gives an operator a fixed-term document in a compartment of its own, relaying for nobody', () => {

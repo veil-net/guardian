@@ -294,8 +294,11 @@ with the cryptography of each handshake, which the
 source port, the flow id, the relays the traffic took and the handshake's facts, which
 the counters leave out (below).
 
-- **On by default.** Every node guardian commissions carries the export block with
-  `flows: true`, unless "Observe traffic" was unticked when it was commissioned, and
+- **On by default, on a machine.** Every machine guardian commissions carries the export
+  block with `flows: true`, unless "Observe traffic" was unticked when it was
+  commissioned; a phone's says `flows: false` unless it was ticked, since a phone's
+  observer cannot yet run beside its tunnel, and a phone can be commissioned with no
+  export block at all. For a machine,
   the console's commands for it bring the node up with `--observe`. The block is
   seeded on the node at enrolment and never again; turning flows off later is
   `conflux up --no-observe` on the node, and on again `conflux up --observe`. A
@@ -572,10 +575,13 @@ expression language behind an authenticated route.
 anchor exports the `anchor_*` series under its own names and nothing else, so
 the only thing saying which node a series came from is the resource
 attributes guardian writes into each node's export block: `guardian_node`,
-`guardian_node_name`, `guardian_realm`, `guardian_realm_name`, `guardian_role`.
+`guardian_node_name`, `guardian_realm`, `guardian_realm_name`, `guardian_role`,
+`guardian_kind`.
 The collector replaces `guardian_node` with the node its token names, so that one
 is the collector's word, not the node's; the rest are labels for a reader, and
-guardian decides nothing by them.
+guardian decides nothing by them. `guardian_kind` (`machine` or `phone`) is the
+one that tells a phone's series from a machine's: the service name is `anchord` on
+both. A node enrolled before the label existed has none until it is enrolled again.
 
 Underscored rather than the dotted convention OpenTelemetry prefers, because
 they become Prometheus label names directly and a dot is not one — letting the

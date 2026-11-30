@@ -121,6 +121,7 @@ export function exportLogs(
             keyValue('guardian_realm', node.realm ?? 'realm'),
             keyValue('guardian_realm_name', 'office'),
             keyValue('guardian_role', 'member'),
+            keyValue('guardian_kind', 'machine'),
           ],
         },
         scopeLogs: [

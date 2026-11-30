@@ -37,7 +37,7 @@ prometheus 3.16   the anchor_* metrics, under anchor's own names
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
 | **[docs/observability.md](docs/observability.md)** | Where telemetry goes, and the privacy claim that is narrower than it looks |
 | **[docs/certificates.md](docs/certificates.md)** | Certificate authorities, post-quantum certificates and TLS probes, made by conflux cert |
-| **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ conflux exchange, implemented in two repositories |
+| **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ node exchange: what guardian issues, and conflux on a machine and KyberSpace on a phone consume |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
 Preparing an accreditation package? Read `compliance.md` and `fips.md`, and pay

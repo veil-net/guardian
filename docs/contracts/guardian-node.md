@@ -1,20 +1,21 @@
 # The guardian ⇄ node contract
 
-**Two repositories implement this document and neither owns it.** `guardian` issues
-the artifacts described here; `conflux` consumes them. A change to any field below is
-a change to both, released in the order at the bottom of this page, or it is a fleet
-that cannot be provisioned or cannot be renewed.
+**Three repositories work to this document and none of them owns it.** `guardian` issues
+the artifacts described here; `conflux`, on a machine, and KyberSpace, on a phone, consume
+them. A change to any field below is a change to all three, released in the order at the
+bottom of this page, or it is a fleet that cannot be provisioned or cannot be renewed.
 
 It exists because the alternative was a shape agreed in two commit messages. The
 `renewalAuth` value, the name of the secret beside it, the request and response bodies
-and the `export` block are each written down once, here, and both sides are read
-against this rather than against each other.
+and the `export` block are each written down once, here, and every side is read
+against this rather than against another.
 
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
 | conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`, which its `latest` release is built from and guardian's `main` follows) |
-| upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
+| KyberSpace | the VeilNet phone app (`veil-net/kyberspace`): a person loads the manifest under Kyber Veil › Your servers, and the app starts a tunnel under it, renews it, and exports once its anchor module can. §9 is its side, as its authors state it: guardian reads none of its source |
+| upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope every side sits inside |
 
 ---
 
@@ -39,10 +40,12 @@ structural rather than polite: `enrol.Manifest` holds the document as
 `chain`, `notAfter` and `issuedAt`, and `bootstrap` when the renewal carries a usable
 one, and drops `severedAt`, which a renewal answers with none of (guardian writes no
 `severedAt` into a node's manifest, so this changes nothing here). So guardian may add
-fields, and a renewal will not delete them.
+fields, and a renewal will not delete them. The phone keeps the whole document and
+round-trips what it does not rewrite in the same way (§9).
 
-**Guardian must never require conflux to understand a new field.** A field conflux
-ignores is fine; a field conflux must read to function is a coordinated release.
+**Guardian must never require a consumer to understand a new field.** A field conflux
+or the phone ignores is fine; a field either must read to function is a coordinated
+release, and a phone's release reaches people only as fast as they update an app.
 
 ### Fields guardian is responsible for
 
@@ -62,6 +65,7 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 | `export` | no | see §5 |
 | `useExit` | yes | always `false`. conflux passes its exit flags itself and obeys no document's |
 | `listenPort` | genesis nodes only | the port of the node's `publicAddr`, which it is dialled at; anchor's field, and `conflux up --port` overrides it |
+| `relay` | phones only | `false`: anchor's field, which keeps the anchor from carrying circuits for other members. A machine's manifest does not say, and its anchor decides from its own reachability. §9 |
 
 Guardian never writes `exit`. conflux reads it only to tell whoever runs `conflux enrol`
 that `up` needs `--serve-exit`, and never obeys it.
@@ -80,8 +84,9 @@ lapse at the end of its first window, and refuses one that names `renewalAuth` o
 `renewalSecret` but no URL at import. There is no default route to fall back on.
 
 Guardian asserts the field is present in a test. It is not a default and it is not
-conditional. The one document guardian writes without it is an operator's control
-manifest (§8), which is meant to lapse.
+conditional. A phone's manifest carries it as a machine's does, and the phone renews
+against it as written (§9). The one document guardian writes without it is an
+operator's control manifest (§8), which is meant to lapse.
 
 **This field is where `apiBaseUrl` comes from.** `conflux enrol` reads the origin out
 of it — scheme, host and port — and writes that into `conflux.json`, so the ordinary
@@ -307,7 +312,8 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
   "headers": { "authorization": "Basic <base64 nodeId:collectorSecret>" },
   "resourceAttributes": {
     "guardian_node": "<node uuid>", "guardian_node_name": "gateway-2",
-    "guardian_realm": "realm…", "guardian_realm_name": "field", "guardian_role": "member"
+    "guardian_realm": "realm…", "guardian_realm_name": "field", "guardian_role": "member",
+    "guardian_kind": "machine"
   }
 }
 ```
@@ -315,7 +321,9 @@ for name**, including `metricIntervalNanos` and the other nanosecond durations.
 `guardian_node` is written here for a collector that does not check it, and the one in
 a guardian stack does: it replaces it with the node named in the `authorization`
 header it accepted, so a node cannot report as another. The other attributes are
-display labels; guardian maps a node to its realm from its own records.
+display labels; guardian maps a node to its realm from its own records. `guardian_kind`
+is `machine` or `phone`, and is what tells a phone's series from a machine's:
+`serviceName` is `anchord` on both.
 
 The exactness is the point. conflux renders this straight into `anchord`'s own
 `-config` file, `anchord` parses that as protojson, and **an unknown field there is an
@@ -356,6 +364,12 @@ deliberate and is argued in `conflux/internal/enrol/manifest.go`: a document mak
 suggestion once at commissioning time is a different thing from one that keeps deciding
 on every boot, which is why the exit flags are refused outright and this is not.
 
+**The phone does not copy it.** It keeps the whole document and reads the block from it
+at every start (§9), so the block a phone runs on is the one in the manifest it last
+loaded. A phone's block is the same message, with `flows` `false` unless the operator
+asked for flow records at commissioning, since a phone's observer cannot yet run beside
+its tunnel; and a phone may be commissioned with no block at all.
+
 ---
 
 ## 6. No telemetry secret in a manifest
@@ -372,7 +386,7 @@ configured for it. The fleet also reports over the OTLP `export` block in §5.
 
 ## 7. What guardian must never do
 
-- **Omit `renewalUrl` from a machine's manifest.** §2.
+- **Omit `renewalUrl` from a node's manifest**, a machine's or a phone's. §2.
 - **Clamp a node credential to guardian's own delegation from us.** A member node's
   `notAfter` is `min(the configured window, the sub-realm delegation)`, a genesis node's
   is the configured window, and nothing else. Clamping
@@ -380,13 +394,17 @@ configured for it. The fleet also reports over the OTLP `export` block in §5.
   stop the operator renewing their own fleet, which is the opposite of what self-hosting
   is for. anchor cuts rather than revokes; see `anchor/internal/realm/policy.go`.
 - **Serve an enrolment route.** Machines are commissioned; `conflux enrol` installs.
-- **Require conflux to read a new field.** §1.
+- **Require conflux or the phone to read a new field.** §1. A phone runs whatever build
+  its owner last installed, so a field a phone must understand is a field some phones
+  do not.
+- **Issue a phone's manifest that relays or listens.** `relay` is `false` and there is no
+  `listenPort`, at commissioning and at every later download. §9.
 - **Return the identity seed, the renewal secret or the collector secret in any
   response body** other than the manifest: the commissioning response and
   `GET /realms/:id/nodes/:id/manifest`. An operator's control manifest (§8) carries a
   seed of its own, minted for it, in the one response that issues it.
-- **Issue a machine's manifest carrying a power.** Powers go to guardian's admin nodes
-  and to an operator's control manifest, never to a node.
+- **Issue a node's manifest carrying a power.** Powers go to guardian's admin nodes
+  and to an operator's control manifest, never to a node, machine or phone.
 
 ---
 
@@ -418,6 +436,58 @@ it does not own to the anchorctl it embeds: `conflux connect`, `block`, `unblock
 
 ---
 
+## 9. The phone
+
+KyberSpace, the VeilNet phone app, is the other consumer. A person in an organisation is
+handed the manifest guardian issued for their phone, the same base64 document a machine
+is handed, and loads it under Kyber Veil › Your servers; the app starts a tunnel under it
+and keeps it current.
+
+**This section is the phone's side as its authors state it.** Guardian reads none of
+KyberSpace's source, so what the phone does is written down here and not checked from
+here, where the conflux column of this page is checked against conflux at every
+maintenance pass.
+
+### What guardian writes for a phone
+
+A node is commissioned as a phone, which guardian keeps on its own record. Its manifest
+is a member machine's, with three differences, each derived from that and none of them a
+field the phone must read to function:
+
+| Field | On a phone's manifest | Why |
+|---|---|---|
+| `relay` | `false` | anchor's own field, as §8 writes it: a phone on mobile data, on a battery, carries no circuits for the rest of the fleet. Whatever starts the anchor from the document applies it |
+| `listenPort` | absent | a phone is always a member, never a genesis node: nobody dials it |
+| `export` | optional | there unless the operator commissioned the phone without it; `flows` is `false` unless they asked for flow records; `resourceAttributes.guardian_kind` is `"phone"` (§5) |
+
+`useExit` is `false` as on every manifest, the chain carries no capability, and `taints`,
+`ipv4`, `bootstrap` and the three renewal fields are exactly a machine's. `lanDiscovery`
+is not written: whether an anchor searches the network it is on is that host's call.
+
+### What the phone reads
+
+| | conflux | the phone |
+|---|---|---|
+| The document | copies what it needs into `conflux.json` at import, and keeps `manifest.b64` | **keeps the whole document** |
+| `ipv4`, `export` | once, at import (§4, §5) | **from the stored document at every start** |
+| `useExit`, `exit`, `listenPort` | passes its own exit flags; `listenPort` reaches anchor | ignores all three |
+| `renewalUrl` | its origin becomes `apiBaseUrl`, which `--api` may override (§2) | **as written**: https, and the manifest's own host only |
+| Renewal | §4 | §4, the same exchange: `POST` with `Authorization: Bearer <renewalSecret>` and `{"anchorId", "taints"}`, at two thirds of `issuedAt..notAfter` |
+| After a renewal | rewrites `chain`, `notAfter`, `issuedAt`, and `bootstrap` when the answer carries a usable one (§1) | the same four, and **round-trips every other field** |
+
+A phone sleeps, changes networks and is switched off for long stretches, and the exchange
+of §4 holds through all of it. Renewal works after the credential has lapsed, from
+whatever address the phone has that day, for a phone that has started on its manifest
+before; one whose credential lapsed before it ever started is handed its manifest again,
+which guardian re-signs for the same identity.
+
+A `403` says "not now" and nothing more (§3). Some of its causes pass, a sub-realm
+whose delegation lapsed and was renewed among them, so a refused phone keeps its manifest
+and asks again at its ordinary pace; it does not discard the document, and it does not
+ask faster. After any failure it waits at least a minute (§4).
+
+---
+
 ## What conflux must never do
 
 - **Fall back to unauthenticated** on an unrecognised `renewalAuth`. §3.
@@ -426,16 +496,39 @@ it does not own to the anchorctl it embeds: `conflux connect`, `block`, `unblock
 - **Change what a manifest with no `renewalAuth`, or `"anchor-id"`, sends.** Pinned by
   `internal/enrol/alpha_test.go`.
 
+## What the phone must never do
+
+- **Renew against any host but its manifest's own, or over anything but https.** §9.
+- **Drop a field it does not know** when it rewrites the document after a renewal. That
+  is what lets guardian add one. §1.
+- **Fall back** to an unauthenticated renewal on an unrecognised `renewalAuth`, or to a
+  new enrolment when a renewal is refused: a new identity is a new AnchorID and a new
+  overlay address. §3, §4.
+
 ---
 
 ## Ship order
 
-**conflux first, always.**
+**The consumers first, always, and guardian last.** A change to this document ships in
+three parts:
+
+1. **conflux**, to its release channel, and from there to the machines being
+   commissioned.
+2. **KyberSpace**, through the app stores: a review on the way out, and then only as
+   fast as people update. Old builds stay on phones for months, which is the strongest
+   reason for §7's rule that guardian never issues a field a phone must understand.
+3. **guardian**, once the builds that carry the change are the ones in the field.
 
 A manifest carrying `renewalAuth: "node-secret"` is refused by a conflux that does not
 implement it, and without `conflux enrol` there is no way to install one at all. So a
 guardian release that issues these manifests is only usable once a conflux carrying
-both has shipped and reached the machines being commissioned.
+both has shipped and reached the machines being commissioned. A guardian that
+commissions phones is likewise only useful once a KyberSpace that loads this document is
+on them.
 
 The reverse order is safe: a conflux that implements this and never meets a guardian
-behaves exactly as it did before, which is what `alpha_test.go` exists to prove.
+behaves exactly as it did before, which is what `alpha_test.go` exists to prove, and a
+KyberSpace that implements it and is handed no manifest has nothing to do.
+
+What guardian adds for a consumer to ignore, a label or a field the other consumer
+reads, needs no order at all (§1).

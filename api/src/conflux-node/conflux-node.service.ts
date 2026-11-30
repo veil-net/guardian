@@ -41,6 +41,7 @@ import {
   nodes,
   realms,
   type GuardianRow,
+  type NodeKind,
   type NodeRow,
   type RealmRow,
 } from '../database/schema';
@@ -56,9 +57,11 @@ import {
 } from './conflux-node.dto';
 import {
   buildManifest,
+  collectorToken,
   dialPort,
   encodeManifest,
-  exportCaCert,
+  exportBlock,
+  type ExportSettings,
   isPeer,
   renewalUrl,
 } from './conflux-node.manifest';
@@ -283,6 +286,11 @@ export class ConfluxNodeService {
    * The refusals around `publicAddr` are symmetric for the same reason: required
    * on a genesis node, forbidden on a member. A genesis node exists to be dialed,
    * and one without an address is a bootstrap entry that answers nothing.
+   *
+   * **What the node is, is taken from the caller**, because no realm says it: a
+   * machine unless a phone (`kind`). It moves no power, since the credential
+   * signed below is the same for both, and it is held to where the node sits: a
+   * phone is refused in the guardian realm, whose nodes the whole tree dials.
    */
   async commission(options: {
     realm: RealmRow;
@@ -291,12 +299,39 @@ export class ConfluxNodeService {
     publicAddr?: string;
     address?: string;
     taints?: string[];
-    /** Flow records in the export block; on unless turned off. */
+    /** What the device is; a machine unless said. */
+    kind?: NodeKind;
+    /** A phone only: false leaves the export block out of its manifest. */
+    exports?: boolean;
+    /** Flow records in the export block: a machine's on unless turned off, a phone's off unless asked for. */
     flows?: boolean;
     /** The commissioner, who owns the machine until a manager hands it on. */
     issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
+    const kind = options.kind ?? 'machine';
+
+    if (kind === 'phone' && role === 'genesis') {
+      throw new BadRequestException(
+        'A node in the guardian realm is a genesis node, which every other ' +
+          'node in the tree dials and relays through. A phone cannot be one: ' +
+          'commission it into a sub-realm.',
+      );
+    }
+
+    if (kind === 'machine' && options.exports === false) {
+      throw new BadRequestException(
+        'Every machine is commissioned with the export block. Only a phone ' +
+          'can be commissioned without it.',
+      );
+    }
+
+    if (options.exports === false && options.flows) {
+      throw new BadRequestException(
+        'Flow records travel in the export block, so a node commissioned ' +
+          'without it exports none. Ask for one or the other.',
+      );
+    }
 
     if (role === 'genesis' && !options.publicAddr) {
       throw new BadRequestException(
@@ -351,13 +386,10 @@ export class ConfluxNodeService {
     const renewalSecret = randomBytes(32).toString('base64url');
     const collectorSecret = randomBytes(32).toString('base64url');
 
-    // Whether a collector is configured at all, which is what the column
-    // records. The block itself is built per node, once the row exists.
-    const exports = Boolean(
-      this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
-        'guardian.otlpEndpoint',
-      ),
-    );
+    // Whether its manifest carries the block: a collector is configured, and a
+    // phone was not commissioned without it. The block itself is built per
+    // node, once the row exists.
+    const exports = this.exportSettings() !== null && options.exports !== false;
 
     const row = await this.db.transaction(async (tx) => {
       // The commissioner owns it: not an account being deleted meanwhile.
@@ -384,6 +416,7 @@ export class ConfluxNodeService {
               sealedAt(nodes.identitySeed, identity.id),
             ),
             role,
+            kind,
             publicAddr: options.publicAddr ?? null,
             address,
             chain: credential.chain,
@@ -397,7 +430,13 @@ export class ConfluxNodeService {
               sealedAt(nodes.collectorSecret, identity.id),
             ),
             exports,
-            flows: exports && options.flows !== false,
+            // A phone's observer cannot yet run beside its tunnel, so a phone
+            // exports flows only where the operator asked for them.
+            flows:
+              exports &&
+              (kind === 'phone'
+                ? options.flows === true
+                : options.flows !== false),
             // Sealed on the way in, once. An empty list is stored as null
             // rather than as a sealed empty array: "this guardian did not
             // decide" and "this guardian decided on nothing" are the same
@@ -430,7 +469,7 @@ export class ConfluxNodeService {
     const manifest = await this.manifestFor(row, options.realm, held);
 
     this.logger.log(
-      `Commissioned ${role} node ${row.name} (${row.anchorId}) in realm ` +
+      `Commissioned ${role} node ${row.name} (${row.anchorId}), a ${kind}, in realm ` +
         `${options.realm.name}, until ${row.notAfter.toISOString()}`,
     );
 
@@ -465,7 +504,10 @@ export class ConfluxNodeService {
     const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
     const bootstrap = await this.bootstrap(guardianRow.bootstrap);
-    const exportConfig = this.exportConfig(node, realm);
+    // The column decides, as it decides the collector's file: a node
+    // commissioned without a block is handed none later either, whatever the
+    // deployment has configured since.
+    const settings = node.exports ? this.exportSettings() : null;
 
     return encodeManifest(
       buildManifest({
@@ -485,19 +527,18 @@ export class ConfluxNodeService {
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
-        exportConfig: exportConfig
-          ? {
-              ...exportConfig,
-              headers: this.collectorHeaders(
-                node.id,
-                this.sealer
-                  .open(
-                    node.collectorSecret,
-                    sealedAt(nodes.collectorSecret, node.anchorId),
-                  )
-                  .toString('utf8'),
-              ),
-            }
+        exportConfig: settings
+          ? exportBlock({
+              node,
+              realm,
+              settings,
+              collectorSecret: this.sealer
+                .open(
+                  node.collectorSecret,
+                  sealedAt(nodes.collectorSecret, node.anchorId),
+                )
+                .toString('utf8'),
+            })
           : null,
       }),
     );
@@ -1315,108 +1356,35 @@ export class ConfluxNodeService {
   // --- the collector -------------------------------------------------------
 
   /**
-   * The export block written into a manifest. Null only when no collector is
-   * configured, which setup no longer allows: every manifest carries one.
-   *
-   * Metrics, and flow records unless the node was commissioned without them.
-   * Traces and daemon logs are available and are not on: a daemon's logs are
-   * already on the machine's own journal, and control-plane spans are a
-   * debugging tool rather than something an operator reads. The block is seeded
-   * on the machine at enrolment and never again, so changing any of it later is
-   * an edit to `conflux.json` on the node and a restart.
+   * Where this deployment's nodes export, for `exportBlock`: null when no
+   * collector is configured, and then no manifest carries a block.
    */
-  private exportConfig(
-    node: NodeRow,
-    realm: RealmRow,
-  ): Record<string, unknown> | null {
+  private exportSettings(): ExportSettings | null {
     const endpoint = this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
       'guardian.otlpEndpoint',
     );
 
     if (!endpoint) return null;
 
-    const metricIntervalSeconds = this.config.getOrThrow<
-      GuardianConfig['metricIntervalSeconds']
-    >('guardian.metricIntervalSeconds');
-    const insecure = this.config.getOrThrow<boolean>('guardian.otlpInsecure');
-
     return {
-      enabled: true,
       endpoint,
-      insecure,
-      // The stack's CA, under GUARDIAN_TLS=internal: what lets a node verify
-      // caddy at the endpoint with nothing installed, which matters most behind
-      // a tunnel, where the endpoint is this host's IP and everything else
-      // presents Cloudflare's certificate.
-      ...exportCaCert(
+      insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
+      caCert:
         this.config.get<GuardianConfig['otlpCaCert']>('guardian.otlpCaCert') ??
-          null,
-        insecure,
-      ),
-      metrics: true,
-      // Flow records: one per flow per interval, with both ends, the
-      // destination port and the bytes each way. The collector turns them into
-      // counters (collector/config.yaml); docs/observability.md says what they
-      // reveal and who may read them.
-      flows: node.flows,
-
-      /**
-       * **Without these, every node's metrics are indistinguishable.**
-       *
-       * anchor exports the `anchor_*` series under its own names and nothing
-       * else; the collector turns resource attributes into labels, and they are
-       * the only thing that says which machine a series came from. A fleet
-       * reporting into one Prometheus with no labels is one time series per
-       * metric, overwritten by whichever node scraped last — which looks like
-       * working telemetry right up until somebody asks about a specific
-       * machine.
-       *
-       * Underscored keys rather than the dotted convention OpenTelemetry
-       * prefers, because these become Prometheus label names directly and a
-       * dot is not one. Letting the exporter sanitise them would work and would
-       * mean the name an operator queries is not the name written here.
-       */
-      // anchor's own default is 60 s, and a manifest at the default says
-      // nothing. The system suite runs at 5 s.
-      ...(metricIntervalSeconds === DEFAULT_METRIC_INTERVAL_SECONDS
-        ? {}
-        : { metricIntervalNanos: metricIntervalSeconds * 1_000_000_000 }),
-      serviceName: 'anchord',
-      resourceAttributes: {
-        guardian_node: node.id,
-        guardian_node_name: node.name,
-        guardian_realm: realm.realmId,
-        guardian_realm_name: realm.name,
-        guardian_role: node.role,
-      },
+        null,
+      metricIntervalSeconds: this.config.getOrThrow<
+        GuardianConfig['metricIntervalSeconds']
+      >('guardian.metricIntervalSeconds'),
     };
-  }
-
-  /**
-   * How a node identifies itself to the collector.
-   *
-   * `Authorization: Basic base64(nodeId:secret)`, which the collector's
-   * `bearertokenauth` compares against one line per active node in a file this
-   * guardian writes (see `collectorTokens`), so revoking a node removes its line
-   * and the collector refuses it on the next connection. Per node rather than
-   * per realm, because per realm makes revoking one machine mean rotating every
-   * machine in its realm, and rotating means restarting each of them: the export
-   * block is start-time configuration.
-   *
-   * Anything in here is a credential. It reaches the manifest and nothing else.
-   */
-  private collectorHeaders(
-    nodeId: string,
-    secret: string,
-  ): Record<string, string> {
-    return { authorization: `Basic ${collectorToken(nodeId, secret)}` };
   }
 
   /**
    * Every active node's collector token, for the collector's credential file.
    *
-   * Built by the same function as the header in its manifest, so the line the
-   * collector compares and the value the node sends cannot drift apart.
+   * Built by the same function as the header in its manifest
+   * (`collectorToken`), so the line the collector compares and the value the
+   * node sends cannot drift apart. Only the nodes whose manifest carries an
+   * export block: the same column decides both.
    */
   async collectorTokens(): Promise<string[]> {
     const rows = await this.db
@@ -1467,17 +1435,5 @@ export class ConfluxNodeService {
   }
 }
 
-/**
- * A node's collector token: the credential half of its `Basic` header, and one
- * line of the collector's file. Exported for the spec; the service is the only
- * caller.
- */
-export function collectorToken(nodeId: string, secret: string): string {
-  return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
-}
-
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-
-/** anchor's own metric export interval, which a manifest leaves unsaid. */
-const DEFAULT_METRIC_INTERVAL_SECONDS = 60;

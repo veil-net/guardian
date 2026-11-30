@@ -1,5 +1,5 @@
 {
-  "id": "6a08549a-a272-4f42-a55b-fb92c34928aa",
+  "id": "f7b63e7a-bee0-4ab4-a1fc-38d57f0c69af",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2857,6 +2857,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'machine'"
+        },
         "public_addr": {
           "name": "public_addr",
           "type": "text",
@@ -3115,6 +3122,14 @@
         "nodes_role_valid": {
           "name": "nodes_role_valid",
           "value": "\"nodes\".\"role\" IN ('genesis', 'member')"
+        },
+        "nodes_kind_valid": {
+          "name": "nodes_kind_valid",
+          "value": "\"nodes\".\"kind\" IN ('machine', 'phone')"
+        },
+        "nodes_phone_is_a_member": {
+          "name": "nodes_phone_is_a_member",
+          "value": "\"nodes\".\"kind\" = 'machine' OR \"nodes\".\"role\" = 'member'"
         },
         "nodes_public_addr_matches_role": {
           "name": "nodes_public_addr_matches_role",

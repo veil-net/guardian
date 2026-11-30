@@ -848,7 +848,8 @@ recreates the roles and databases the first start already made, so psql's
 > their observers report. The guardian row's `release` column, the credential's
 > anchor release block that nothing read, is no longer kept, and every sealed
 > value is now sealed for its own row and column, so one sealed before does not
-> open: a database built before either starts over.
+> open: a database built before either starts over. So does one built before
+> every node said what it is (`nodes.kind`, a machine or a phone).
 
 > ### Changing the Keycloak realm needs its database dropped
 >

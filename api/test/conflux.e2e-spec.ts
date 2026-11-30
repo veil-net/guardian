@@ -11,8 +11,8 @@ import { provision, type Keycloak, type Who } from './support/keycloak';
 /**
  * Guardian and the real `conflux`, against each other.
  *
- * **The contract lives in two repositories and neither owns it**, so this is the
- * only place the two halves meet. Everything guardian asserts about a manifest
+ * **The contract is nobody's alone**, guardian issuing by it and conflux
+ * consuming by it, so this is the only place those two halves meet. Everything guardian asserts about a manifest
  * on its own is an assertion about a document it wrote; whether the tool that
  * consumes it accepts one has exactly one honest answer, which is to run it.
  *
