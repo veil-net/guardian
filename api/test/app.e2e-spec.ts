@@ -1979,6 +1979,131 @@ describe('Guardian (e2e)', () => {
   });
 
   // ==========================================================================
+  // a phone: renewing as any node does, and collecting its manifest by a link
+  // ==========================================================================
+
+  /**
+   * A phone, running KyberSpace (contract §9, §10). It renews over the route
+   * every node does; what is its own is the link a manager can hand it its
+   * manifest by, answered once.
+   */
+  describe('a phone', () => {
+    let realmId: string;
+    let phone: CommissionedNodeView;
+    let machine: CommissionedNodeView;
+
+    beforeAll(async () => {
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      realmId = realms.find((r) => r.name === 'office')!.id;
+      const commission = async (name: string, kind?: string) =>
+        body<CommissionedNodeView>(
+          await as('manager')
+            .post(`/realms/${realmId}/nodes`)
+            .send({ name, kind })
+            .expect(201),
+        );
+      phone = await commission('phone-link', 'phone');
+      machine = await commission('not-a-phone');
+    });
+
+    const links = () =>
+      `/realms/${realmId}/nodes/${phone.node.id}/manifest-links`;
+    /** The phone's own request: the link's fragment as its bearer, no session. */
+    const collect = (bearer: string) =>
+      anonymous()
+        .post(`/nodes/${phone.node.id}/manifest`)
+        .set('Authorization', `Bearer ${bearer}`);
+
+    it('renews with its bearer, as a machine does', async () => {
+      const document = openManifest(phone.manifest);
+
+      await anonymous()
+        .post(`/nodes/${phone.node.id}/credential`)
+        .set('Authorization', `Bearer ${document.renewalSecret}`)
+        .send({ anchorId: phone.node.anchorId, taints: document.taints })
+        .expect(200);
+    });
+
+    it('is handed its manifest once by the link a manager was given, and nobody is again', async () => {
+      const issued = body<{ id: string; url: string; state: string }>(
+        await as('manager').post(links()).expect(201),
+      );
+
+      // Where the phone asks, with its one-time bearer as the fragment.
+      expect(issued.state).toBe('pending');
+      expect(issued.url).toMatch(
+        new RegExp(
+          `/nodes/${phone.node.id}/manifest#${phone.node.id}\\.[A-Za-z0-9_-]{43}$`,
+        ),
+      );
+      const bearer = issued.url.slice(issued.url.indexOf('#') + 1);
+
+      // A GET of the address, as a preview makes, is no route and spends nothing.
+      await anonymous().get(`/nodes/${phone.node.id}/manifest`).expect(404);
+
+      const collected = body<{ manifest: string }>(
+        await collect(bearer).expect(200),
+      );
+      // The document a manager would download: the same node, the same bearer.
+      expect(openManifest(collected.manifest).renewalSecret).toBe(
+        openManifest(phone.manifest).renewalSecret,
+      );
+      expect(openManifest(collected.manifest).relay).toBe(false);
+
+      // Spent, and a made-up bearer: the same refusal, saying nothing of which.
+      const spent = await collect(bearer).expect(403);
+      const unknown = await collect(`${phone.node.id}.never-issued`).expect(
+        403,
+      );
+      expect(spent.text).toBe(unknown.text);
+
+      // The manager who issued it reads what became of it.
+      const status = body<{ state: string; usedFrom: string | null }>(
+        await as('manager').get(`${links()}/${issued.id}`).expect(200),
+      );
+      expect(status.state).toBe('collected');
+      expect(status.usedFrom).toBeTruthy();
+    });
+
+    it('ends a link when a newer one is issued, and when its node is revoked', async () => {
+      const bearerOf = async () => {
+        const { url } = body<{ url: string }>(
+          await as('manager').post(links()).expect(201),
+        );
+        return url.slice(url.indexOf('#') + 1);
+      };
+      const first = await bearerOf();
+      const second = await bearerOf();
+      await collect(first).expect(403);
+
+      await as('admin')
+        .delete(`/realms/${realmId}/nodes/${phone.node.id}`)
+        .expect(200);
+      await collect(second).expect(403);
+      await as('manager').post(links()).expect(409);
+    });
+
+    it('is a manager’s to issue, for a phone alone, and is on the record', async () => {
+      await as('auditor').post(links()).expect(403);
+      await as('user').post(links()).expect(403);
+      await as('manager')
+        .post(`/realms/${realmId}/nodes/${machine.node.id}/manifest-links`)
+        .expect(400);
+
+      const { items } = body<{ items: { action: string; nodeId: string }[] }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/control-events?node=${phone.node.id}`)
+          .expect(200),
+      );
+      expect(
+        items.filter((e) => e.action === 'manifest-link-issued').length,
+      ).toBeGreaterThanOrEqual(3);
+    });
+  });
+
+  // ==========================================================================
   // the delegation above: slow, online, re-issued offline
   // ==========================================================================
 
