@@ -16,7 +16,7 @@ import {
   NodesNeedingAttention,
   Sparkline,
 } from "@/components/console/protect/overview-panels"
-import { credentialTally, LAPSED_INFO, machinesHref, reportingTally, reportingTile } from "@/components/console/protect/vocabulary"
+import { machinesHref } from "@/components/console/protect/vocabulary"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
 import { useRealmHours } from "@/hooks/use-telemetry"
@@ -46,14 +46,13 @@ function ProtectOverview() {
 
   const readings = g.active.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const live = readings.flatMap(({ n, t }) => (t.silent ? [] : [{ n, t }]))
-  // Every node in service counts; the phones that are away are said apart from the nodes not reporting.
-  const fleet = reportingTally(readings)
-  const reporting = reportingTile(fleet, "connected")
+  const silent = readings.length - live.length
   const connections = live.reduce((sum, { t }) => sum + t.conn, 0)
   const relay = live.reduce((sum, { t }) => sum + t.relay, 0)
   const mtus = live.flatMap(({ t }) => (t.mtu === null ? [] : [t.mtu]))
   const mtu = mtus.length ? (Math.min(...mtus) === Math.max(...mtus) ? String(mtus[0]) : `${Math.min(...mtus)}–${Math.max(...mtus)}`) : "—"
-  const { expired, soon, lapsed, healthy } = credentialTally(readings.map(({ n }) => n))
+  const expired = readings.filter(({ n }) => n.days < 0).length
+  const soon = readings.filter(({ n }) => n.days >= 0 && n.days <= 7).length
   const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
   const points = hours.data?.connections ?? []
   const attempts = g.renewed24 + g.refused24
@@ -64,12 +63,19 @@ function ProtectOverview() {
       key: "fleet",
       area: "Nodes",
       label: "Fleet",
-      action: { href: machinesHref({ filter: fleet.silent ? "silent" : "connected" }), label: "Nodes" },
-      figure: fleet.connected,
+      action: { href: machinesHref({ filter: silent ? "silent" : "connected" }), label: "Nodes" },
+      figure: live.length,
       context: `of ${plural(each, "node")} reporting`,
-      bar: reporting.bar,
+      bar: {
+        label: `${live.length} connected, ${silent} not reporting`,
+        parts: [
+          { key: "connected", value: live.length, tone: "ok" },
+          { key: "silent", value: silent, tone: "muted" },
+        ],
+      },
       counts: [
-        ...reporting.counts,
+        { key: "connected", tone: "ok", n: live.length, word: "connected" },
+        { key: "silent", tone: "muted", n: silent, word: "not reporting" },
         { key: "blocks", tone: blocks ? "bad" : undefined, n: blocks, word: blocks === 1 ? "block in force" : "blocks in force" },
       ],
     },
@@ -77,24 +83,20 @@ function ProtectOverview() {
       key: "credentials",
       area: "Nodes",
       label: "Node credentials",
-      info: lapsed ? LAPSED_INFO : undefined,
       action: { href: machinesHref({ filter: "expiring" }), label: "Expiring", name: "node credentials" },
       figure: expired + soon,
       context: `of ${each} ${expired + soon === 1 ? "needs" : "need"} attention`,
       bar: {
-        label: `${expired} expired, ${soon} expire within 7 days, ${healthy} healthy${lapsed ? `, ${lapsed} lapsed` : ""}`,
+        label: `${expired} expired, ${soon} expire within 7 days, ${each - expired - soon} healthy`,
         parts: [
           { key: "expired", value: expired, tone: "bad" },
           { key: "soon", value: soon, tone: "warn" },
-          { key: "healthy", value: healthy, tone: "ok" },
-          { key: "lapsed", value: lapsed, tone: "muted" },
+          { key: "healthy", value: each - expired - soon, tone: "ok" },
         ],
       },
       counts: [
         { key: "expired", tone: "bad", n: expired, word: "expired" },
         { key: "soon", tone: "warn", n: soon, word: soon === 1 ? "expires within 7 days" : "expire within 7 days" },
-        // A phone's credential past its date renews on its next start: said, and asked of nobody.
-        ...(lapsed ? [{ key: "lapsed", tone: "muted" as const, n: lapsed, word: "lapsed" }] : []),
       ],
     },
     // The renewal record is an auditor's: a user sees no figure from it.

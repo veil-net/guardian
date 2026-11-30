@@ -5,7 +5,7 @@ import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, productPa
 /**
  * Discover's overview over the fixture fleet. Every realm sums to 41 service
  * pairs in 7 days, 2 with no cryptography and 19 of the other 39 quantum-safe,
- * with 9 of 18 nodes reporting; office alone is 31 pairs, 1 with no
+ * with 9 of 17 nodes reporting; office alone is 31 pairs, 1 with no
  * cryptography, 12 safe, 4 at critical risk. The certificates are 20 valid, 18
  * on ML-DSA, and 3 of the 6 endpoints pass.
  */
@@ -24,7 +24,7 @@ test("every realm, summed: readiness, coverage, remediation, exposures, changes,
   await expect(
     readiness(page).getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, 19 quantum-safe, \d+ not assessed, 2 no cryptography$/ })
   ).toBeVisible()
-  await expect(readiness(page)).toContainText("of 18 nodes reporting")
+  await expect(readiness(page)).toContainText("of 17 nodes reporting")
 
   const stands = page.getByRole("region", { name: "Risk breakdown" })
   await expect(stands).toContainText("17 pairs at risk")

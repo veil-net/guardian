@@ -369,7 +369,6 @@ CREATE TABLE "nodes" (
 	"anchor_id" text NOT NULL,
 	"identity_seed" jsonb NOT NULL,
 	"role" text NOT NULL,
-	"kind" text NOT NULL,
 	"public_addr" text,
 	"address" "inet",
 	"taints" jsonb,
@@ -394,8 +393,6 @@ CREATE TABLE "nodes" (
 	CONSTRAINT "nodes_taint_move_consistent" CHECK (("nodes"."taint_grant" IS NULL) = ("nodes"."taints_moved_at" IS NULL)),
 	CONSTRAINT "nodes_revocation_consistent" CHECK (("nodes"."status" = 'revoked') = ("nodes"."revoked_at" IS NOT NULL)),
 	CONSTRAINT "nodes_role_valid" CHECK ("nodes"."role" IN ('genesis', 'member')),
-	CONSTRAINT "nodes_kind_valid" CHECK ("nodes"."kind" IN ('machine', 'phone')),
-	CONSTRAINT "nodes_phone_is_a_member" CHECK ("nodes"."kind" = 'machine' OR "nodes"."role" = 'member'),
 	CONSTRAINT "nodes_public_addr_matches_role" CHECK (("nodes"."role" = 'genesis') = ("nodes"."public_addr" IS NOT NULL))
 );
 --> statement-breakpoint

@@ -29,7 +29,7 @@ import { ConfluxUpdater } from './conflux.updater';
  * public release, its `anchord` pinned to a public realm id, its `anchorctl` the
  * lockdown build that cannot create a realm root — but this API serves operators
  * through the console and nobody else, so the routes sit behind a session like the
- * rest of it rather than beside the one node route.
+ * rest of it rather than beside the one machine route.
  *
  * **Checking now is `admin`.** A new `anchord` restarts the signer, which is the
  * deployment's to decide on, as the overlay realm tree is.

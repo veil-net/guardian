@@ -174,7 +174,7 @@ goes into every pack whose frameworks call on it.
 ## Tests
 
 Guardian tests its own records against statements that should hold -- no
-connection on a NULL cipher or TLS older than 1.2, no computer on an expired
+connection on a NULL cipher or TLS older than 1.2, no node on an expired
 credential, nobody changing their own access, every certificate authority
 signing with ML-DSA -- each tied in the catalogue to
 the requirements it bears on. They run hourly, and when a manager asks
@@ -186,10 +186,6 @@ the requirements it bears on. They run hourly, and when a manager asks
   manager asks for moves neither. Kept by the API that runs the timers, so it
   starts again with it.
 
-- **A lapsed phone is not a failing control.** The expired-credential test counts
-  machines. A phone (`nodes.kind`) lapses while it is switched off, admits nothing
-  while lapsed, and renews at its next start, so it is away and not counted; the node
-  inventory says what each node is, and its credential's date, all the same.
 - **A status, and what it found.** `failing` is a control not holding;
   `attention` is something a person should look at, including a source that
   could not be read this run (Keycloak, an admin node), which is never taken as

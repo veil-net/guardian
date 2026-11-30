@@ -73,8 +73,8 @@ export class ConfluxNodeMachineController {
    * one address whatever nodes it names (`common/throttle.ts`).
    *
    * By the node and not the address alone, because the callers share
-   * addresses: several machines behind one NAT, or an office of phones, each
-   * of which sleeps, wakes and comes back on its own schedule. By the address
+   * addresses: several machines behind one NAT, each of which sleeps, wakes
+   * and comes back on its own schedule. By the address
    * alone they spent one minute between them, and the eleventh request of any
    * of them locked all of them out for the next.
    */

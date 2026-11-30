@@ -417,11 +417,11 @@ One route in this API that changes anything is `@Public()` to the session guard:
 where a commissioned node comes back for a fresh credential. The others are
 the health probes, the certificate authorities' distribution point (`/ca/`,
 published files, read-only) and the collector's OTLP ingestion, which caddy
-does not forward and which takes a bearer only the collector and the API hold. A node has no session, no Keycloak
+does not forward and which takes a bearer only the collector and the API hold. It has no session, no Keycloak
 subject, and routinely an expired credential.
 
 `@Public()` is **not the same as unauthenticated.** It is public to
-`JwtAuthGuard`, which knows only about people. The bearer a renewing node presents —
+`JwtAuthGuard`, which knows only about people. The bearer it presents —
 `<nodeId>.<secret>` — is checked in the service, in constant time, against a
 per-node secret sealed in the database, together with the node id in the path and
 the AnchorID in the body.

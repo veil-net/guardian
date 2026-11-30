@@ -42,7 +42,6 @@ import {
   nodes,
   realms,
   type GuardianRow,
-  type NodeKind,
   type NodeRow,
   type RealmRow,
 } from '../database/schema';
@@ -288,11 +287,6 @@ export class ConfluxNodeService {
    * The refusals around `publicAddr` are symmetric for the same reason: required
    * on a genesis node, forbidden on a member. A genesis node exists to be dialed,
    * and one without an address is a bootstrap entry that answers nothing.
-   *
-   * **What the node is, is taken from the caller**, because no realm says it: a
-   * machine unless a phone (`kind`). It moves no power, since the credential
-   * signed below is the same for both, and it is held to where the node sits: a
-   * phone is refused in the guardian realm, whose nodes the whole tree dials.
    */
   async commission(options: {
     realm: RealmRow;
@@ -301,40 +295,12 @@ export class ConfluxNodeService {
     publicAddr?: string;
     address?: string;
     taints?: string[];
-    /** What the device is; a machine unless said. */
-    kind?: NodeKind;
-    /** A phone only: false leaves the export block out of its manifest. */
-    exports?: boolean;
-    /** Flow records in the export block: a machine's on unless turned off, a phone's off unless asked for. */
+    /** Flow records in the export block; on unless turned off. */
     flows?: boolean;
     /** The commissioner, who owns the machine until a manager hands it on. */
     issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
     const role = options.realm.parentRealmId === null ? 'genesis' : 'member';
-    const kind = options.kind ?? 'machine';
-
-    if (kind === 'phone' && role === 'genesis') {
-      throw new BadRequestException(
-        'A node in the guardian realm is a genesis node, which every other ' +
-          'node in the tree dials and relays through. A phone cannot be one: ' +
-          'commission it into a sub-realm.',
-      );
-    }
-
-    if (kind === 'machine' && options.exports === false) {
-      throw new BadRequestException(
-        'Every machine is commissioned with the export block. Only a phone ' +
-          'can be commissioned without it.',
-      );
-    }
-
-    if (options.exports === false && options.flows) {
-      throw new BadRequestException(
-        'Flow records travel in the export block, so a node commissioned ' +
-          'without it exports none. Ask for one or the other.',
-      );
-    }
-
     if (role === 'genesis' && !options.publicAddr) {
       throw new BadRequestException(
         'A node in the guardian realm is a genesis node and serves as the ' +
@@ -388,11 +354,10 @@ export class ConfluxNodeService {
     const renewalSecret = randomBytes(32).toString('base64url');
     const collectorSecret = randomBytes(32).toString('base64url');
 
-    // Whether its manifest carries the block: a collector is configured, and a
-    // phone was not commissioned without it. The block itself is built per
-    // node, once the row exists.
+    // Whether a collector is configured at all, which is what the column
+    // records. The block itself is built per node, once the row exists.
     const collector = this.exportSettings();
-    const exports = collector !== null && options.exports !== false;
+    const exports = collector !== null;
 
     const row = await this.db.transaction(async (tx) => {
       // The commissioner owns it: not an account being deleted meanwhile.
@@ -419,7 +384,6 @@ export class ConfluxNodeService {
               sealedAt(nodes.identitySeed, identity.id),
             ),
             role,
-            kind,
             publicAddr: options.publicAddr ?? null,
             address,
             chain: credential.chain,
@@ -433,13 +397,7 @@ export class ConfluxNodeService {
               sealedAt(nodes.collectorSecret, identity.id),
             ),
             exports,
-            // A phone's observer cannot yet run beside its tunnel, so a phone
-            // exports flows only where the operator asked for them.
-            flows:
-              exports &&
-              (kind === 'phone'
-                ? options.flows === true
-                : options.flows !== false),
+            flows: exports && options.flows !== false,
             // Sealed on the way in, once. An empty list is stored as null
             // rather than as a sealed empty array: "this guardian did not
             // decide" and "this guardian decided on nothing" are the same
@@ -477,7 +435,7 @@ export class ConfluxNodeService {
     );
 
     this.logger.log(
-      `Commissioned ${role} node ${row.name} (${row.anchorId}), a ${kind}, in realm ` +
+      `Commissioned ${role} node ${row.name} (${row.anchorId}) in realm ` +
         `${options.realm.name}, until ${row.notAfter.toISOString()}`,
     );
 
@@ -549,8 +507,7 @@ export class ConfluxNodeService {
   }
 
   /**
-   * Hands a manager the manifest again: for a machine they are rebuilding,
-   * or a phone whose file is to be shared with it once more.
+   * Hands a manager the manifest for a machine they are rebuilding.
    *
    * Refused for a revoked node. Its credential is no longer renewed, so the
    * document would install an identity that stops working at its next expiry

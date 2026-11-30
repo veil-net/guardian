@@ -13,13 +13,7 @@ import {
 } from 'class-validator';
 
 import { NAME, trim } from '../common/dto';
-import {
-  NODE_KINDS,
-  nodes,
-  type NodeKind,
-  type NodeRenewalRow,
-  type NodeRow,
-} from '../database/schema';
+import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
 import { ANCHOR_ID } from './conflux-node.manifest';
 
 /**
@@ -60,13 +54,6 @@ export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
  * already written a machine into a routing table, or who runs compartments
  * inside a realm, can say so at commissioning rather than editing each machine
  * afterwards.
- *
- * `kind` is here too, and it is no second role. Where a node sits says nothing
- * of what device it is, so that is stated: a machine, unless it is a phone. It
- * moves no power (a phone's chain is a machine's), and what it changes is
- * derived from it, never asked for beside it: there is no `relay` here and no
- * `listenPort`. It is held to where the node sits all the same: a phone in the
- * guardian realm is refused, since a genesis node is dialled by the whole tree.
  */
 export class CommissionNodeDto {
   @IsString()
@@ -137,33 +124,12 @@ export class CommissionNodeDto {
   taints?: string[];
 
   /**
-   * What the device is: a `machine` running conflux, which it is unless said,
-   * or a `phone` running KyberSpace. A phone's manifest says `relay: false`,
-   * and the console reads a phone that is asleep, or lapsed while it was off,
-   * as away rather than as failing.
-   */
-  @IsOptional()
-  @IsIn(NODE_KINDS)
-  kind?: NodeKind;
-
-  /**
-   * Whether a phone's manifest carries the export block. On unless turned off
-   * here, so that a phone reports as soon as its build can. A phone only: every
-   * machine is commissioned with the block, and `false` on one is refused.
-   */
-  @IsOptional()
-  @IsBoolean()
-  exports?: boolean;
-
-  /**
    * Whether the node exports flow records: who it talks to, on what port, and
-   * how much. A machine's are on unless turned off here; a phone's are off
-   * unless asked for, since its observer cannot yet run beside its tunnel. On
-   * a machine they are recorded by conflux's observer, which the console's
-   * commands start (`conflux up --observe`), so turning them off later is
-   * `conflux up --no-observe` on the machine, and on again for one commissioned
-   * with them off `conflux up --observe --export <collector>`: its export block
-   * says flows off until `--export` turns them on.
+   * how much. On unless turned off here. They are recorded by conflux's
+   * observer, which the console's commands start (`conflux up --observe`), so
+   * turning them off later is `conflux up --no-observe` on the machine, and on
+   * again for one commissioned with them off `conflux up --observe --export
+   * <collector>`: its export block says flows off until `--export` turns them on.
    */
   @IsOptional()
   @IsBoolean()
@@ -237,8 +203,6 @@ export interface NodeView {
   description: string;
   anchorId: string;
   role: string;
-  /** `machine` or `phone`: what the device is, as it was commissioned. */
-  kind: NodeKind;
   publicAddr: string | null;
   address: string | null;
   notAfter: string;
@@ -266,7 +230,6 @@ export const nodeViewColumns = {
   description: nodes.description,
   anchorId: nodes.anchorId,
   role: nodes.role,
-  kind: nodes.kind,
   publicAddr: nodes.publicAddr,
   address: nodes.address,
   notAfter: nodes.notAfter,
@@ -293,7 +256,6 @@ export function toNodeView(row: NodeViewRow): NodeView {
     description: row.description,
     anchorId: row.anchorId,
     role: row.role,
-    kind: row.kind,
     publicAddr: row.publicAddr,
     address: row.address,
     notAfter: row.notAfter.toISOString(),
@@ -317,9 +279,9 @@ export function toNodeView(row: NodeViewRow): NodeView {
  * security documentation makes about the file on the machine.
  *
  * Two routes return it and both are `manager`: this one, and
- * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt, or a
- * phone handed its file again. The second is why the four columns behind it
- * are sealed rather than hashed, and why it is logged every time.
+ * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt. The
+ * second is why the four columns behind it are sealed rather than hashed, and
+ * why it is logged every time.
  *
  * `manager` rather than `user` because this is the tier that *hands credentials
  * out*; a user is who receives one.

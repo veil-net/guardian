@@ -95,7 +95,7 @@ test("every realm: the API's one CBOM, and a CSV for each realm", async ({ page 
   await expect(page.getByRole("link", { name: "Download lab CBOM" })).toHaveCount(0)
   await expect(page.getByText("Nothing to export").filter({ visible: true })).toHaveCount(1)
   // What every file is read against.
-  await expect(downloads(page)).toContainText("Built from flow records of 9 of 18 nodes.")
+  await expect(downloads(page)).toContainText("Built from flow records of 9 of 17 nodes.")
 })
 
 test("the report opens as a document: its marking, its designation, its findings worst first, its roadmap", async ({ page }) => {

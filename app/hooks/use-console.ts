@@ -57,20 +57,7 @@ export interface NodeView extends ConfluxNode {
   revoked: boolean
   /** The block in force on it, if its realm's admin node holds one. */
   block: ApiBlock | null
-  /** A phone running KyberSpace, not a computer running conflux. Named so because `phone` is the viewport elsewhere. */
-  isPhone: boolean
   days: number
-  /**
-   * What its credential's clock asks of an operator: expired, or within 7
-   * days. Null when it asks nothing: a credential with longer to run, a
-   * revoked node's, and always a phone's, which renews whenever it next
-   * starts, however long after its date. Every count and list of expiring or
-   * expired nodes reads this, never `days`.
-   */
-  due: CredentialDue
-  /** A phone in service whose credential is past its date: away, not failing, and it renews on its next start. */
-  lapsed: boolean
-  /** Its credential's level: `due`'s, and muted for a revoked node and for a phone at or near its date. */
   credTone: Tone
   credLabel: string
   /** Credential remaining, as a bar width in percent. */
@@ -115,24 +102,6 @@ function lastRenewalOf(d: Deployment): { tone: Tone; word: string; detail: strin
   if (at) return { tone: "ok", word: "OK", detail: ftime(at) }
   return { tone: "muted", word: "Not yet due", detail: `renews in its last ${plural(d.renewalLeadDays, "day")}` }
 }
-
-/** What a node credential's clock asks of an operator (`NodeView.due`). */
-export type CredentialDue = "expired" | "soon" | null
-
-/**
- * A node credential's `due`, from the node as the API holds it: the one place
- * the 7 days and the two exceptions are written. A revoked node renews no
- * more, and a phone sleeps, changes networks and is switched off for days,
- * then renews when it next starts: neither is asked of anyone.
- */
-function credentialDue(n: Pick<ConfluxNode, "kind" | "status" | "notAfter">): CredentialDue {
-  if (n.status === "revoked" || n.kind === "phone") return null
-  const d = daysLeft(n.notAfter)
-  return d < 0 ? "expired" : d <= 7 ? "soon" : null
-}
-
-/** A credential's level by what its clock asks: Critical once expired, High within 7 days. */
-const DUE_TONE: Record<NonNullable<CredentialDue>, Tone> = { expired: "bad", soon: "warn" }
 
 /** The overlay realms whose fleet is read: every one not archived. */
 const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !== "archived").map((r) => r.id)
@@ -242,9 +211,6 @@ export function useConsole() {
     const genesis = isGenesis(n)
     const realm = realmById(n.realm)
     const block = blocksQ.byAnchor[n.anchor] ?? null
-    const isPhone = n.kind === "phone"
-    const due = credentialDue(n)
-    const lapsed = isPhone && !revoked && d < 0
     return {
       ...n,
       realmName: realm ? realm.name : n.realm,
@@ -254,19 +220,9 @@ export function useConsole() {
       addrShown: genesis ? n.publicAddr : n.address,
       revoked,
       block,
-      isPhone,
       days: d,
-      due,
-      lapsed,
-      // A phone is never Critical or High for its credential: at or near its date it is muted, as one away is.
-      credTone: due ? DUE_TONE[due] : revoked || (isPhone && d <= 7) ? "muted" : "default",
-      credLabel: revoked
-        ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}`
-        : lapsed
-          ? `lapsed ${-d}d ago · renews on next start`
-          : d < 0
-            ? `expired ${-d}d ago`
-            : `${d} days`,
+      credTone: revoked ? "muted" : toneForDays(d),
+      credLabel: revoked ? `revoked · ${d < 0 ? "lapsed" : `${d}d left`}` : d < 0 ? `expired ${-d}d ago` : `${d} days`,
       pct: revoked ? 0 : barPct(d, credDays, 2),
       renewedAgo: ago(n.lastRenewed),
     }
@@ -296,11 +252,9 @@ export function useConsole() {
     telemetryQ.data[n.id] ??
     (n.status === "revoked"
       ? { silent: true, why: "revoked" }
-      : n.kind === "phone"
-        ? { silent: true, why: "away" }
-        : !n.exports
-          ? { silent: true, why: "export off" }
-          : { silent: true, why: "never reported" })
+      : !n.exports
+        ? { silent: true, why: "export off" }
+        : { silent: true, why: "never reported" })
 
   const credNotAfter = deployment.credentialNotAfter
   const credLeft = credNotAfter ? daysLeft(credNotAfter) : 0
@@ -360,8 +314,7 @@ export function useConsole() {
     nodes,
     allNodes,
     active,
-    /** The nodes whose credential's clock asks something of an operator (`due`): expired, or within 7 days. Never a phone. */
-    expiring: active.filter((n) => credentialDue(n) !== null),
+    expiring: active.filter((n) => daysLeft(n.notAfter) <= 7),
     renewals,
     /** The latest renewal refused in any shown realm's last day, as the API names it; null when none was. */
     lastRefusal: renewalsQ.lastRefusal,

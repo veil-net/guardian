@@ -5,17 +5,17 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Meter, StatusDot } from "@/components/console/primitives"
-import { credShort, machineState, observerOf, PhoneMark } from "@/components/console/protect/vocabulary"
+import { credShort, machineState, observerOf } from "@/components/console/protect/vocabulary"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { meterTone, toneBadge } from "@/lib/guardian/tone"
 
 /** What its observer says, in a phone row's words. */
-const OBSERVER_SAID = { Observing: "Observing", "Not reporting": "Observer not reporting", Away: "Observer away", Off: "Observer off" } as const
+const OBSERVER_SAID = { Observing: "Observing", "Not reporting": "Observer not reporting", Off: "Observer off" } as const
 
 /**
- * One node on a phone's screen: the whole row opens it. Its name (a phone
- * marked as one) and its credential's days, its state as the dot and the word
- * with its realm and the credential's meter, then its observer and its address.
+ * One node on a phone: the whole row opens it. Its name and its credential's
+ * days, its state as the dot and the word with its realm and the credential's
+ * meter, then its observer and its address.
  */
 export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void }) {
   const g = useConsole()
@@ -34,14 +34,11 @@ export function NodeListItem({ n, onOpen }: { n: NodeView; onOpen: () => void })
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         {/* Its name is what it shows, "Open" first: a label that left the rest out would not match what a voice user reads. */}
         <span className="flex min-w-0 items-center gap-2">
-          <span className="flex min-w-0 flex-1 items-baseline gap-2">
-            <span className="min-w-0 truncate font-mono font-medium">
-              <span className="sr-only">Open </span>
-              {n.name}
-            </span>
-            <PhoneMark n={n} />
+          <span className="min-w-0 flex-1 truncate font-mono font-medium">
+            <span className="sr-only">Open </span>
+            {n.name}
           </span>
-          <span className={cn("shrink-0 font-mono text-xs tabular-nums", n.lapsed && "text-muted-foreground")}>
+          <span className="shrink-0 font-mono text-xs tabular-nums">
             <span className="sr-only">Credential </span>
             {credShort(n)}
           </span>

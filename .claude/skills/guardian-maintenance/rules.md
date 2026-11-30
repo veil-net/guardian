@@ -21,8 +21,8 @@ only when the user says so.
    - the node manifest and renewal exchange in `docs/contracts/guardian-node.md`
    - `formatVersion` and `kind` equality
 
-   Guardian follows anchor and traveller on these, and may add fields a consumer
-   (conflux, or the KyberSpace phone app) ignores, but never a field one must read. A needed change is flagged as a
+   Guardian follows anchor and traveller on these, and may add fields conflux
+   ignores, but never a field conflux must read. A needed change is flagged as a
    coordinated release across the repositories involved. Accepting an absent
    renewal pair (offline credentials) and an expired delegation are the only
    relaxations guardian applies on its own.
@@ -69,7 +69,7 @@ only when the user says so.
 14. **Secrets and production:**
     - Never commit or log secrets, credentials, manifests, keys, renewal tokens,
       or `secrets/` contents. The one manifest committed is the sample consumers
-      test against (`docs/contracts/samples/phone.manifest.b64`): signed beneath
+      test against (`docs/contracts/samples/node.manifest.b64`): signed beneath
       the CI tree, for a node no database holds and a host that is nobody's, and
       made only by its spec (`conflux-node.sample.spec.ts`).
     - Never mint a genesis, a pin, or a realm credential, but the CI tree's

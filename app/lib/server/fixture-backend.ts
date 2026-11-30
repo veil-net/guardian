@@ -91,7 +91,6 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     description: n.desc,
     anchorId: n.anchor,
     role: realms.find((r) => r.id === n.realm)?.depth === 0 ? "genesis" : "member",
-    kind: n.kind,
     publicAddr: n.publicAddr,
     address: n.address,
     notAfter: n.notAfter,
@@ -125,7 +124,7 @@ const silent = (): ApiTelemetry => ({
 
 /** The shape of a node the fixture telemetry is computed from. */
 const asConflux = (n: ApiNode): ConfluxNode => ({
-  ...makeNode(n.realmId, n.name, n.address, { kind: n.kind }),
+  ...makeNode(n.realmId, n.name, n.address),
   id: n.id,
   anchor: n.anchorId,
   publicAddr: n.publicAddr,
@@ -141,9 +140,9 @@ function toApiTelemetry(n: ApiNode): ApiTelemetry {
   const t = telemetryFor(node)
   const asked = { askedAt: new Date(getNow() - 12_000).toISOString(), failure: null }
   if (t.silent) {
-    // "Not heard from" is a node that reported once, as a phone that has renewed did; the rest never have.
+    // "Not heard from" is a node that reported once; the rest never have.
     const inBand = { ...asked, failure: t.detail ?? null }
-    return t.why === "not heard from" || (t.why === "away" && n.lastRenewedAt)
+    return t.why === "not heard from"
       ? { ...silent(), lastSeen: n.lastRenewedAt, inBand }
       : { ...silent(), inBand: t.why === "revoked" ? silent().inBand : inBand }
   }
@@ -794,18 +793,6 @@ function createFixtureBackend(): FixtureBackend {
       }
       if (method === "POST") {
         const input = body as CommissionBody
-        // What the node is, held to where it sits and to what it sends, as the API holds it.
-        const kind = input.kind ?? "machine"
-        if (kind !== "machine" && kind !== "phone") throw new Refusal(400, "kind must be one of the following values: machine, phone")
-        if (kind === "phone" && realm.depth === 0)
-          throw new Refusal(
-            400,
-            "A node in the guardian realm is a genesis node, which every other node in the tree dials and relays through. A phone cannot be one: commission it into a sub-realm."
-          )
-        if (kind === "machine" && input.exports === false)
-          throw new Refusal(400, "Every machine is commissioned with the export block. Only a phone can be commissioned without it.")
-        if (input.exports === false && input.flows)
-          throw new Refusal(400, "Flow records travel in the export block, so a node commissioned without it exports none. Ask for one or the other.")
         const at = getNow()
         // As the API allocates: with no address asked for, the lowest one in the
         // range no active node holds.
@@ -816,18 +803,16 @@ function createFixtureBackend(): FixtureBackend {
         if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full: every address is assigned to an active node.`)
         const made = {
           ...makeNode(id, input.name, input.address ?? free!, {
-            kind,
             pub: input.publicAddr ?? null,
             taints: input.taints ?? [],
             na: new Date(at + DEPLOYMENT.nodeCredentialDays * DAY).toISOString(),
             lr: null,
             ia: new Date(at).toISOString(),
             by: "r.okafor",
-            ex: input.exports !== false,
-            // A computer's flow records are on unless turned off; a phone's off unless asked for.
-            fl: kind === "phone" ? input.flows === true : input.flows !== false,
+            ex: true,
             desc: input.description ?? "",
           }),
+          flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
         }
         const node = toApiNode({ ...made, owner: { subject: me.id, username: me.username } }, realms)

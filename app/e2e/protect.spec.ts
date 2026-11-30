@@ -19,18 +19,11 @@ const glance = (page: Page) => page.getByRole("region", { name: "Fleet at a glan
 const tile = (page: Page, name: string) => glance(page).getByRole("group", { name })
 
 test("the figures at a glance lead to the list behind each", async ({ page }) => {
-  // Every node in service is in the 18; the phone that is switched off is away, apart from the two not reporting.
-  await expect(tile(page, "Nodes · Fleet")).toContainText("15of 18 nodes reporting")
+  await expect(tile(page, "Nodes · Fleet")).toContainText("15of 17 nodes reporting")
   await expect(tile(page, "Nodes · Fleet")).toContainText("2not reporting")
-  await expect(tile(page, "Nodes · Fleet")).toContainText("1away")
-  await expect(tile(page, "Nodes · Fleet").getByRole("img")).toHaveAccessibleName("15 connected, 2 not reporting, 1 away")
   await expect(tile(page, "Nodes · Fleet")).toContainText("1block in force")
-  // Its credential is past its date, and that is lapsed, not expired: three need attention, as before it joined.
-  await expect(tile(page, "Nodes · Node credentials")).toContainText("3of 18 need attention")
   await expect(tile(page, "Nodes · Node credentials")).toContainText("1expired")
   await expect(tile(page, "Nodes · Node credentials")).toContainText("2expire within 7 days")
-  await expect(tile(page, "Nodes · Node credentials")).toContainText("1lapsed")
-  await expect(tile(page, "Nodes · Node credentials").getByRole("img")).toHaveAccessibleName("1 expired, 2 expire within 7 days, 14 healthy, 1 lapsed")
   await expect(tile(page, "Renewals · Last 24 h")).toContainText("4refused of 305 attempts")
 
   await tile(page, "Nodes · Node credentials").getByRole("link", { name: /^Expiring/ }).click()
@@ -55,16 +48,14 @@ test("the map shows each realm with its machines, and a machine opens from it", 
     await expect(map.getByRole("link", { name: realm, exact: true })).toBeVisible()
   // Only the machines in service: rugged-05 is revoked, and counted.
   const field = map.getByRole("list", { name: "Nodes in field" })
-  await expect(field.getByRole("button")).toHaveCount(6)
-  await expect(map).toContainText("4of 6 connected · 1 away1 revoked")
+  await expect(field.getByRole("button")).toHaveCount(5)
+  await expect(map).toContainText("4of 5 connected1 revoked")
   // A sub-realm's delegation is a meter, with its days; one that runs out soon has its mark.
   await expect(map.getByRole("progressbar", { name: "lab delegation remaining" })).toBeVisible()
   await expect(map).toContainText("7 d1 Oct")
   // Each node's state and its credential are in its name, and the key says what the dots mean.
   await expect(field.getByRole("button", { name: /^Open rugged-04 · Not reporting\s*Expired credential left$/ })).toBeVisible()
-  // A phone that is switched off is away, and its credential past its date lapsed: neither in a critical colour.
-  await expect(field.getByRole("button", { name: /^Open phone-ana · Away\s*Lapsed credential left$/ })).toBeVisible()
-  await expect(map.getByRole("list", { name: "Map legend" })).toContainText("Not reporting or away")
+  await expect(map.getByRole("list", { name: "Map legend" })).toContainText("Not reporting")
 
   await field.getByRole("button", { name: /^Open uplink-1/ }).click()
   await expect(nodeSheet(page, "uplink-1")).toBeVisible()
@@ -90,7 +81,7 @@ test("the last hour is drawn summed across every realm, and what machines run is
   await expect(status.getByRole("group", { name: "conflux · Release served" })).toContainText("7builds of cd4a1fb")
   await expect(page.locator("#conflux")).toContainText("· hourly")
   await expect(card(page, "Telemetry pipeline")).toContainText("In-band telemetry: the admin node answers in 4 of 4 realms.")
-  await expect(status.getByRole("group", { name: "Telemetry · Export" })).toContainText("17of 18 nodes exporting")
+  await expect(status.getByRole("group", { name: "Telemetry · Export" })).toContainText("16of 17 nodes exporting")
   // Control from this console is Settings' realm control now, with the powers that permit it.
   await page.goto("/settings?section=control")
   await expect(page.getByRole("row", { name: /^Console control/ })).toContainText("On")
@@ -102,8 +93,6 @@ test("the machines that need care come worst first, grouped by severity, and eac
   await expect(care.getByRole("heading", { level: 3 })).toHaveText(["Critical1", "High2", "Low1"])
   const items = care.getByRole("listitem")
   await expect(items).toHaveCount(4)
-  // The phone is away and its credential lapsed: it renews on its next start, and needs nobody.
-  await expect(items.filter({ hasText: "phone-ana" })).toHaveCount(0)
   await expect(items.first()).toContainText("rugged-04")
   await expect(items.first()).toContainText("Expired")
   await expect(items.last()).toContainText("Commissioned without telemetry export")

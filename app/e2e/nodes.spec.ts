@@ -28,8 +28,8 @@ test("search matches name, address, AnchorID and owner, and says when nothing do
 test("a realm narrows the list and its counts, and the address keeps it", async ({ page }) => {
   await chooseRealm(page, "field")
   await expect(page).toHaveURL(/\/protect\/nodes\?realm=field$/)
-  await expect(page.getByRole("tab", { name: "All 7" })).toHaveAttribute("aria-selected", "true")
-  await expect(tableRows(page)).toHaveCount(7)
+  await expect(page.getByRole("tab", { name: "All 6" })).toHaveAttribute("aria-selected", "true")
+  await expect(tableRows(page)).toHaveCount(6)
   await expect(tableRows(page).first()).toContainText("field")
   await page.reload()
   await expectScope(page, "field")
@@ -48,7 +48,7 @@ test("refresh reads the fleet again, and says when", async ({ page }) => {
 
 test("filters carry counts, are reachable by keyboard, and sit in the address", async ({ page }) => {
   const filters = page.getByRole("tablist", { name: "Filter nodes" })
-  await expect(filters.getByRole("tab", { name: "All 19" })).toHaveAttribute("aria-selected", "true")
+  await expect(filters.getByRole("tab", { name: "All 18" })).toHaveAttribute("aria-selected", "true")
   await filters.getByRole("tab", { name: "Connected 15" }).click()
   await expect(tableRows(page)).toHaveCount(10)
   await expect(page).toHaveURL(/\?filter=connected$/)
@@ -74,12 +74,12 @@ test("each row says the machine's state, how it is reached, its credential and i
 
 test("pages ten at a time, or more on request", async ({ page }) => {
   await expect(tableRows(page)).toHaveCount(10)
-  await expect(page.getByText("Showing 1–10 of 19")).toBeVisible()
+  await expect(page.getByText("Showing 1–10 of 18")).toBeVisible()
   await page.getByRole("button", { name: "Next page" }).click()
-  await expect(tableRows(page)).toHaveCount(9)
+  await expect(tableRows(page)).toHaveCount(8)
   await expect(page.getByRole("button", { name: "Next page" })).toBeDisabled()
   await page.getByRole("combobox", { name: "Rows" }).selectOption("20")
-  await expect(tableRows(page)).toHaveCount(19)
+  await expect(tableRows(page)).toHaveCount(18)
   // A new search starts from the first page again.
   await page.getByRole("combobox", { name: "Rows" }).selectOption("10")
   await page.getByRole("button", { name: "2", exact: true }).click()
@@ -93,117 +93,15 @@ test("exports the rows on screen as CSV", async ({ page }) => {
   expect(download.suggestedFilename()).toBe("nodes-2026-09-23.csv")
   const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
   expect(lines).toHaveLength(7)
-  expect(lines[0]).toBe("Node,Device,Realm,Overlay address,Public address,Status,Reached,Peers,Credential,Not after,Owner,Observer,AnchorID")
-  // What each node is has a column of its own: every node in office is a computer.
-  expect(lines.find((l) => l.startsWith("gateway-2,Computer,office,"))).toContain(",Morgan Hale,")
+  expect(lines[0]).toBe("Node,Realm,Overlay address,Public address,Status,Reached,Peers,Credential,Not after,Owner,Observer,AnchorID")
+  expect(lines.find((l) => l.startsWith("gateway-2,"))).toContain(",Morgan Hale,")
   await expect(toast(page, "nodes-2026-09-23.csv downloaded · 6 rows.")).toBeVisible()
-})
-
-test.describe("a phone", () => {
-  // phone-ana, in field: switched off, and its credential a week past its date. Neither is a fault.
-  test("that is away reads Away and Lapsed, is marked as a phone, and is under Away alone", async ({ page }) => {
-    const filters = page.getByRole("tablist", { name: "Filter nodes" })
-    const phone = tableRows(page).filter({ hasText: "phone-ana" })
-    await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
-    await expect(phone).toHaveCount(1)
-    await expect(phone).toContainText("Phone")
-    await expect(phone).toContainText("Away")
-    await expect(phone).toContainText("Lapsed")
-    await expect(phone).not.toContainText("Expired")
-    await expect(phone).not.toContainText("Not reporting")
-    // Its observer was never on: a phone's cannot yet run beside its tunnel.
-    await expect(phone).toContainText("Off")
-    // Still the meter, as every credential reads: a phone's is muted, never the critical or high colour.
-    await expect(phone.getByRole("progressbar", { name: "phone-ana credential remaining", includeHidden: true })).toHaveCount(1)
-    await page.getByRole("searchbox", { name: "Search nodes" }).fill("")
-
-    // Not under Not reporting, nor under Expiring: both ask something of an operator, and a phone away asks nothing.
-    await filters.getByRole("tab", { name: "Not reporting 2" }).click()
-    await expect(tableRows(page)).toHaveCount(2)
-    await expect(phone).toHaveCount(0)
-    await filters.getByRole("tab", { name: "Expiring 3" }).click()
-    await expect(tableRows(page)).toHaveCount(3)
-    await expect(phone).toHaveCount(0)
-
-    // Under Away, which a link can open.
-    await filters.getByRole("tab", { name: "Away 1" }).click()
-    await expect(page).toHaveURL(/\?filter=away$/)
-    await expect(tableRows(page)).toHaveCount(1)
-    await expect(phone).toHaveCount(1)
-    await page.reload()
-    await expect(filters.getByRole("tab", { name: "Away 1" })).toHaveAttribute("aria-selected", "true")
-  })
-
-  test("Away is offered only where the nodes in scope include a phone", async ({ page }) => {
-    const filters = page.getByRole("tablist", { name: "Filter nodes" })
-    await expect(filters.getByRole("tab", { name: "Away 1" })).toBeVisible()
-    await chooseRealm(page, "office")
-    await expect(filters.getByRole("tab", { name: "All 6" })).toBeVisible()
-    await expect(filters.getByRole("tab", { name: /^Away/ })).toHaveCount(0)
-    await chooseRealm(page, "field")
-    await expect(filters.getByRole("tab", { name: "Away 1" })).toBeVisible()
-  })
-
-  test("its sheet says it is a phone, why it is away, and that its credential lapsed and renews", async ({ page }) => {
-    await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
-    await page.getByRole("button", { name: "Open phone-ana" }).click()
-    const sheet = nodeSheet(page, "phone-ana")
-    await expect(sheet).toContainText("Phone · field")
-    await expect(sheet).toContainText("Away")
-    await expect(sheet).toContainText("Asleep, switched off or out of reach; it reconnects and renews when KyberSpace is next opened.")
-    await expect(sheet).toContainText("Credential lapsed 8 days ago")
-    const details = sheet.getByRole("region", { name: "phone-ana details" })
-    await expect(details).toContainText("days since it lapsed")
-    await expect(details).toContainText("Lapsed")
-    await expect(details).toContainText("It renews on its next start, however long after, and keeps its AnchorID and address")
-    await expect(sheet).not.toContainText("Expired")
-    await expect(sheet).not.toContainText("expired")
-
-    // Nothing to run on a phone: no conflux command in its telemetry or its flows.
-    await sheet.getByRole("tab", { name: "Telemetry" }).click()
-    await expect(sheet).toContainText("The phone is asleep, switched off or out of reach.")
-    await sheet.getByRole("tab", { name: "Flows" }).click()
-    await expect(sheet).toContainText("This phone does not export flow records: its observer cannot yet run beside its tunnel.")
-    await expect(sheet).not.toContainText("conflux")
-  })
-
-  test("the Nodes CSV says which node is a phone", async ({ page }) => {
-    await chooseRealm(page, "field")
-    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export CSV" }).click()])
-    const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
-    expect(lines).toHaveLength(8)
-    expect(lines.find((l) => l.startsWith("phone-ana,"))).toMatch(/^phone-ana,Phone,field,10\.30\.0\.20,,Away,,,Lapsed,2026-09-16T00:00:00Z,Rhea Okafor,Off,anchor1/)
-    expect(lines.find((l) => l.startsWith("uplink-1,"))).toMatch(/^uplink-1,Computer,field,/)
-  })
-
-  test("a user is not offered its manifest", async ({ page }) => {
-    await asRole(page, "user")
-    await page.reload()
-    await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
-    await page.getByRole("button", { name: "Open phone-ana" }).click()
-    const sheet = nodeSheet(page, "phone-ana")
-    await expect(sheet).toContainText("Away")
-    await expect(sheet.getByRole("button", { name: "Download manifest again" })).toHaveCount(0)
-  })
-
-  test("a manager downloads its manifest again from its sheet, to share with the phone once more", async ({ page }) => {
-    await asRole(page, "manager")
-    await page.reload()
-    await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
-    await page.getByRole("button", { name: "Open phone-ana" }).click()
-    await nodeSheet(page, "phone-ana").getByRole("button", { name: "Download manifest again" }).click()
-    const manifest = dialog(page, "Manifest for phone-ana")
-    await expect(manifest).toContainText("for sharing with the phone again. Every download is logged.")
-    await expect(manifest.getByRole("button", { name: /Download phone-ana\.b64/ })).toBeEnabled()
-    await expect(manifest.getByRole("region", { name: "Load it in KyberSpace" })).toBeVisible()
-    await expect(manifest).not.toContainText("conflux")
-  })
 })
 
 test.describe("the owner", () => {
   test("filters by owner, in the address, so a link opens it", async ({ page }) => {
     const owner = page.getByRole("combobox", { name: "Owner" })
-    await expect(owner.locator("option")).toHaveText(["Any owner", "Morgan Hale · 4", "Rhea Okafor · 15"])
+    await expect(owner.locator("option")).toHaveText(["Any owner", "Morgan Hale · 4", "Rhea Okafor · 14"])
     await owner.selectOption(HALE)
     await expect(page).toHaveURL(new RegExp(`\\?owner=${HALE}$`))
     await expect(page.getByRole("tab", { name: "All 4" })).toHaveAttribute("aria-selected", "true")

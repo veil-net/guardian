@@ -61,39 +61,6 @@ test("each machine's gauges, and a silent one as silent", async ({ page }) => {
   await expect(nodeSheet(page, "gateway-1")).toBeVisible()
 })
 
-test("a phone that is away is counted apart from the nodes not reporting, and filtered as on Nodes", async ({ page }) => {
-  await chooseRealm(page, "field")
-  // Six nodes in service, the phone among them: four report, rugged-04 does not, and phone-ana is away.
-  const reporting = page.getByRole("region", { name: "field now" }).getByRole("group", { name: "Reporting", exact: true })
-  await expect(reporting).toContainText("4of 6 nodes")
-  await expect(reporting.getByRole("img")).toHaveAccessibleName("4 reporting, 1 not reporting, 1 away")
-  await expect(reporting.getByRole("listitem")).toHaveText(["4reporting", "1not reporting", "1away"])
-
-  const rows = machines(page)
-  await expect(rows).toHaveCount(6)
-  const phone = rows.filter({ hasText: "phone-ana" })
-  await expect(phone).toContainText("Away")
-  await expect(phone).toContainText("No reading")
-  await expect(phone).not.toContainText("Not reporting")
-
-  const filter = page.getByRole("tablist", { name: "Filter by reporting" })
-  await filter.getByRole("tab", { name: "Not reporting 1" }).click()
-  await expect(rows).toHaveCount(1)
-  await expect(rows).toContainText("rugged-04")
-  await filter.getByRole("tab", { name: "Away 1" }).click()
-  await expect(rows).toHaveCount(1)
-  await expect(rows).toContainText("phone-ana")
-
-  // A realm with no phone has no such choice, and reads as it always has.
-  await filter.getByRole("tab", { name: /^All/ }).click()
-  await chooseRealm(page, "office")
-  await expect(page.getByRole("region", { name: "office now" }).getByRole("group", { name: "Reporting", exact: true }).getByRole("listitem")).toHaveText([
-    "5reporting",
-    "1not reporting",
-  ])
-  await expect(filter.getByRole("tab", { name: /^Away/ })).toHaveCount(0)
-})
-
 test("the realm's largest flows, over the page's window and a count both in the address @desktop", async ({ page }) => {
   await chooseRealm(page, "office")
   const card = flows(page)

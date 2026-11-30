@@ -12,8 +12,8 @@ import {
 
 /**
  * The documents guardian hands out, against `docs/contracts/guardian-node.md`:
- * a node's, a machine's or a phone's, renews against this guardian, and an
- * operator's control manifest renews against nothing.
+ * a node's renews against this guardian, and an operator's control manifest
+ * renews against nothing.
  */
 describe('manifests', () => {
   const realm = { realmId: 'realm9', cidr: '10.20.0.0/24' } as RealmRow;
@@ -22,7 +22,6 @@ describe('manifests', () => {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
     name: 'gateway-2',
     role: 'member',
-    kind: 'machine',
     exports: true,
     flows: true,
     chain: 'Y2hhaW4=',
@@ -79,17 +78,13 @@ describe('manifests', () => {
     expect(renewed.listenPort).toBe(4700);
   });
 
-  it('gives a phone a machine’s document, told to relay for nobody', () => {
-    const phone = buildManifest({
-      ...inputs,
-      node: { ...node, kind: 'phone' },
-    });
+  it('says nothing of relaying on a node’s document, and names no port for a member', () => {
+    const member = buildManifest(inputs);
 
-    // Everything a machine renews with, and anchor's `relay` beside it. A
-    // member, so no port to listen on either.
-    expect(phone).toEqual({ ...buildManifest(inputs), relay: false });
-    expect(buildManifest(inputs)).not.toHaveProperty('relay');
-    expect(phone).not.toHaveProperty('listenPort');
+    // anchor decides a node's relaying from its own reachability; only an
+    // operator's control manifest is told (below).
+    expect(member).not.toHaveProperty('relay');
+    expect(member).not.toHaveProperty('listenPort');
   });
 
   describe('the export block', () => {
@@ -101,7 +96,7 @@ describe('manifests', () => {
     };
     const office = { realmId: 'realm9', name: 'office' };
 
-    it('is anchor’s ExportConfig, labelled with the node, its realm, its role and what it is', () => {
+    it('is anchor’s ExportConfig, labelled with the node, its realm and its role', () => {
       expect(
         exportBlock({
           node,
@@ -125,24 +120,21 @@ describe('manifests', () => {
           guardian_realm: 'realm9',
           guardian_realm_name: 'office',
           guardian_role: 'member',
-          guardian_kind: 'machine',
         },
       });
     });
 
-    it('says a phone’s series are a phone’s, under the same service name, with flows as it was commissioned', () => {
+    it('turns flow records off for a node commissioned without them, under the same service name', () => {
       const block = exportBlock({
-        node: { ...node, kind: 'phone', flows: false },
+        node: { ...node, flows: false },
         realm: office,
         settings,
         collectorSecret: 's3cret',
       });
 
       expect(block.flows).toBe(false);
+      expect(block.metrics).toBe(true);
       expect(block.serviceName).toBe('anchord');
-      expect(block.resourceAttributes).toMatchObject({
-        guardian_kind: 'phone',
-      });
     });
 
     it('sends the token the collector’s file lists for the node', () => {

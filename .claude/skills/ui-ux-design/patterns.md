@@ -27,7 +27,7 @@ the code is the reference, and this page says when to reach for which.
 | A log read a page at a time, while it has more | `LoadOlder` (`framed` under a card's table; `what` the entries it names) | `primitives.tsx` |
 | Refreshing what a table reads | `useRefresh`, or one built on it: `useRefreshFleet`, `useRefreshTelemetry`, `useRefreshManageRecords` (`use-console.ts`), `useRefreshRenewalRecord`, `useRefreshAccounts`, `useRefreshCertificates`, `useRefreshControl`, `useRefreshNodeFlows`, `useRefreshRealmFlows`, `useRefreshInventories`, `useRefreshInventoryMachines`, `useRefreshAuditTests`, `useRefreshCatalogue`, `useRefreshPacks`, `useRefreshReviews`, `useRefreshAudits` | `hooks/` |
 | A node row on a phone | `NodeListItem` (its name and days, its state's dot and word with its realm and meter, its observer and address) | `node-list.tsx` |
-| A node as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `REACH_SAID`, `CredentialMeter` (the meter in its level, the days in the page's colour), `observerOf`, `ownerName`, `careOf`; a phone, `PhoneMark`, `DEVICE_WORD`, `isAway`; the counts, `reportingTally` (with `reportingTile`, `reportingSaid`) and `credentialTally`; links to Nodes with its filter, realm and owner, `machinesHref`, and to a realm, `realmHref` | `protect/vocabulary.tsx` |
+| A node as Protect says it: its state, how it is reached, its credential, its observer, its owner, why it needs someone | `machineState` + `StateMark` (the dot and the word), `reachedText`, `REACH_WORD`, `REACH_SAID`, `CredentialMeter` (the meter in its level, the days in the page's colour), `observerOf`, `ownerName`, `careOf`; links to Nodes with its filter, realm and owner, `machinesHref`, and to a realm, `realmHref` | `protect/vocabulary.tsx` |
 | A node's facts that change, in its sheet | `PlacementRows` (owner, compartments, networks), `NodeAccess`, `ControlRow` (a fact's row: name and tip, value and pencil) | `node-controls.tsx` |
 | How a control order went | `ControlOutcome` (Done, Refused, Failed as the dot and the word), `ACTION`, `detailOf`; a realm's blocks, `BlocksCard` (`title`) | `realm-control.tsx` |
 | Who answers for a node, edited in place | `OwnerEdit` (a manager's pencil, an enabled person, Hand over); the people the role may read, `usePeople` | `protect/owner.tsx` |
@@ -103,15 +103,11 @@ auditors. Its copy is precise, neutral and the same everywhere:
 
 - **Standard terms, one per concept**, in the title, column, filter, tooltip,
   toast and aria-label alike. A conflux instance is a **node** (it may run in a
-  container), never a machine, and so is a phone running KyberSpace; which of
-  the two is its **Device**, **Computer** or **Phone**, the choice at
-  commissioning. The network it runs on is the **host network**;
+  container), never a machine; the network it runs on is the **host network**;
   the other is the **overlay**. Traffic with no cryptographic protocol has **no
   cryptography**; a TLS NULL suite is a **NULL cipher suite**; never "in the
   clear". A node that has sent nothing recently is **Not reporting**, its last
-  contact **Last seen**; what is not yet measured is **Unknown**. A phone that
-  is not reporting is **Away**, and its credential past its date **Lapsed**,
-  never Expired: it renews when it next starts, so neither is a fault.
+  contact **Last seen**; what is not yet measured is **Unknown**.
 - **Sentence case** for every label, heading, button, tab and toast; capitals
   only for proper nouns, the products (Overview, Discover, Protect, Manage,
   Audit), standards and algorithms (TLS, ML-KEM, FIPS 203) and acronyms.
@@ -304,15 +300,8 @@ line names (a person, a certificate) is the link or button in it. A table inside
 
 - Every Protect page says a node the same way: its state as the dot and the
   word (`StateMark`: Connected, Not heard from, Never reported, Blocked,
-  Revoked; a phone that is not reporting, Away), its credential as
-  `CredentialMeter` (a phone's past its date Lapsed, muted), how it is reached,
-  its owner with `OwnerEdit` where a manager may hand it on. A phone is marked
-  as one beside its name (`PhoneMark`).
-- A phone that is away is not a node that is failing, and one judgement says
-  so everywhere: a node's `due` (`nodeView`: expired, soon, or null, always
-  null for a phone) is what every count and list of expiring nodes reads, and
-  `reportingTally` counts connected, not reporting and away, the away part
-  shown only when there is one. "N of M reporting" keeps every node in M.
+  Revoked), its credential as `CredentialMeter`, how it is reached, its owner
+  with `OwnerEdit` where a manager may hand it on.
 - A page's choices that a link can open are in the address: Nodes'
   `?filter=&owner=`, Telemetry's `?window=&top=`, and the realm scope's
   `?realm=` beside them (`useScopedParams`). Telemetry and Access read one

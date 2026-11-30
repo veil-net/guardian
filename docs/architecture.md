@@ -337,4 +337,4 @@ papered over. See [compliance.md](compliance.md#known-gaps).
 - [deployment.md](deployment.md) — the host prerequisites contract
 - [overlay.md](overlay.md) — the realm tree, the three tiers, and who renews what
 - [observability.md](observability.md) — telemetry, and the claim that is narrower than it looks
-- [contracts/guardian-node.md](contracts/guardian-node.md) — the exchange between guardian and a node, a machine's conflux or a phone's KyberSpace
+- [contracts/guardian-node.md](contracts/guardian-node.md) — the guardian/conflux exchange

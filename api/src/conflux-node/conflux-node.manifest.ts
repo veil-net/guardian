@@ -1,27 +1,24 @@
 import type { NodeRow, RealmRow } from '../database/schema';
 
 /*
- * The documents guardian hands out: **anchor's anchor manifest**, which
- * `conflux enrol` installs on a machine and KyberSpace loads on a phone. Two
- * kinds —
+ * The documents guardian hands to conflux: **anchor's anchor manifest**, which
+ * `conflux enrol` installs. Two kinds —
  *
- * - a commissioned node's (`NodeManifest`), a machine's or a phone's, with the
- *   fields the issuing service supplies added: where and how to renew, and the
- *   telemetry suggestion;
+ * - a commissioned node's (`NodeManifest`), with the fields the issuing
+ *   service supplies added: where and how to renew, and the telemetry suggestion;
  * - an operator's control manifest in CLI mode (`ControlManifest`): fixed-term,
  *   carrying the powers asked for, and nothing to renew with.
  *
- * The contract is `docs/contracts/guardian-node.md`, which guardian issues by
- * and conflux and KyberSpace consume by, and none of them owns. Anything here
- * that disagrees with that document is a bug here.
+ * The contract is `docs/contracts/guardian-node.md`, which two repositories
+ * implement and neither owns. Anything here that disagrees with that document is
+ * a bug here.
  *
- * `conflux/internal/enrol/manifest.go` holds the document as
- * `map[string]json.RawMessage`, and the phone keeps the whole of it — so every
- * field a consumer has no opinion about is **round-tripped untouched** through
- * a renewal, and guardian may add fields that they ignore. What guardian must
- * never do is add one a consumer has to *read* in order to work: a field older
- * builds lack cannot become required without a coordinated release, which is
- * what `formatVersion` is for.
+ * `conflux/internal/enrol/manifest.go` is the consumer and holds it as
+ * `map[string]json.RawMessage` — so every field conflux has no opinion about is
+ * **round-tripped untouched** through a renewal, and guardian may add fields
+ * that conflux ignores. What guardian must never do is add one conflux has to
+ * *read* in order to work: a field older builds lack cannot become required
+ * without a coordinated release, which is what `formatVersion` is for.
  */
 
 /**
@@ -128,10 +125,7 @@ export interface NodeManifest extends AnchorManifest {
    */
   ipv4?: string;
 
-  /**
-   * `anchor.v1.ExportConfig`, field for field. conflux seeds it once at
-   * import too; a phone reads it from the document at every start.
-   */
+  /** `anchor.v1.ExportConfig`, field for field. Also seeded once at import. */
   export?: Record<string, unknown>;
 
   /**
@@ -144,16 +138,6 @@ export interface NodeManifest extends AnchorManifest {
    * node is dialled by nobody and has none.
    */
   listenPort?: number;
-
-  /**
-   * `false` on a phone's, and absent from a machine's.
-   *
-   * anchor's manifest field, which whatever starts the anchor from the document
-   * applies: a phone on mobile data, on a battery, carries no circuits for the
-   * rest of the fleet. A machine's says nothing, which leaves its anchor to
-   * decide from its own reachability, as it always has.
-   */
-  relay?: false;
 }
 
 /**
@@ -257,10 +241,6 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     manifest.listenPort = port;
   }
 
-  if (inputs.node.kind === 'phone') {
-    manifest.relay = false;
-  }
-
   // The column decides, as it decides the collector's file: a node
   // commissioned without a block is handed none later either, whatever the
   // deployment has configured since.
@@ -304,10 +284,9 @@ export function collectorToken(nodeId: string, secret: string): string {
  * Metrics, and flow records where the node was commissioned with them. Traces
  * and daemon logs are available and are not on: a daemon's logs are already on
  * the machine's own journal, and control-plane spans are a debugging tool
- * rather than something an operator reads. conflux seeds the block on a machine
+ * rather than something an operator reads. The block is seeded on the machine
  * at enrolment and never again, so changing any of it later is an edit to
- * `conflux.json` on the node and a restart; a phone reads it from the document
- * it keeps, at every start.
+ * `conflux.json` on the node and a restart.
  *
  * `headers` is how the node identifies itself to the collector:
  * `Authorization: Basic base64(nodeId:secret)`, which the collector's
@@ -319,7 +298,7 @@ export function collectorToken(nodeId: string, secret: string): string {
  * manifest and nothing else.
  */
 export function exportBlock(options: {
-  node: Pick<NodeRow, 'id' | 'name' | 'role' | 'kind' | 'flows'>;
+  node: Pick<NodeRow, 'id' | 'name' | 'role' | 'flows'>;
   realm: Pick<RealmRow, 'realmId' | 'name'>;
   settings: ExportSettings;
   /** The node's own collector secret, unsealed. */
@@ -370,9 +349,7 @@ export function exportBlock(options: {
      * mean the name an operator queries is not the name written here.
      *
      * `guardian_node` is the one guardian reads, and the collector replaces it
-     * with the node its credential names. The rest are labels for a reader:
-     * `guardian_kind` is what says a series is a phone's rather than a
-     * machine's, which the service name, the same for both, does not.
+     * with the node its credential names. The rest are labels for a reader.
      */
     resourceAttributes: {
       guardian_node: node.id,
@@ -380,7 +357,6 @@ export function exportBlock(options: {
       guardian_realm: realm.realmId,
       guardian_realm_name: realm.name,
       guardian_role: node.role,
-      guardian_kind: node.kind,
     },
   };
 }

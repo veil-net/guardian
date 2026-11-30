@@ -232,9 +232,6 @@ export interface ApiRealm {
   archivedAt: string | null
 }
 
-/** What a node's device is, as it was commissioned: a computer running conflux, or a phone running KyberSpace. */
-export type ApiNodeKind = "machine" | "phone"
-
 export interface ApiNode {
   id: string
   realmId: string
@@ -242,7 +239,6 @@ export interface ApiNode {
   description: string
   anchorId: string
   role: string
-  kind: ApiNodeKind
   publicAddr: string | null
   address: string | null
   notAfter: string
@@ -329,11 +325,7 @@ export interface CommissionBody {
   publicAddr?: string
   address?: string
   taints?: string[]
-  /** What the device is; a machine unless said. A phone is refused in the guardian realm. */
-  kind?: ApiNodeKind
-  /** A phone only: false leaves the export block out of its manifest. Refused on a machine, and together with `flows: true`. */
-  exports?: boolean
-  /** Flow records in the export block: a machine's on unless false, a phone's off unless true. */
+  /** Flow records in the export block; on unless false. */
   flows?: boolean
 }
 

@@ -8,10 +8,9 @@ import { saveFile } from "@/components/console/save-file"
 import { useConsole } from "@/hooks/use-console"
 
 /**
- * A manifest as an operator takes it away: a masked preview (evidence
- * screenshots blank `data-sensitive`), the file `conflux enrol` reads on a
- * computer and KyberSpace loads on a phone, and the clipboard. A node's and an
- * operator's control manifest alike.
+ * A conflux manifest as an operator takes it away: a masked preview (evidence
+ * screenshots blank `data-sensitive`), the file `conflux enrol` reads, and the
+ * clipboard. A node's and an operator's control manifest alike.
  */
 export function ManifestFile({ blob, file, pending }: { blob: string; file: string; pending?: string }) {
   const g = useConsole()

@@ -34,16 +34,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { Sparkline } from "@/components/console/protect/overview-panels"
-import {
-  isAway,
-  machineState,
-  REACH_ORDER,
-  REACH_SAID,
-  REACH_WORD,
-  reportingTally,
-  reportingTile,
-  StateMark,
-} from "@/components/console/protect/vocabulary"
+import { machineState, REACH_ORDER, REACH_SAID, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshTelemetry, type NodeView } from "@/hooks/use-console"
 import { useRealmFlows, useRealmHour, useRealmSeries, useRefreshRealmFlows, type SeriesRange } from "@/hooks/use-telemetry"
 import type { ApiRealmFlow } from "@/lib/guardian/api-types"
@@ -52,15 +43,7 @@ import { bytes } from "@/lib/guardian/metric-format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
 
-type HeardFilter = "all" | "reporting" | "silent" | "away"
-
-/** A reading under each choice, as Nodes filters them: a phone that is away is not a node not reporting. */
-const HEARD: Record<HeardFilter, (t: NodeTelemetry) => boolean> = {
-  all: () => true,
-  reporting: (t) => !t.silent,
-  silent: (t) => t.silent && !isAway(t),
-  away: isAway,
-}
+type HeardFilter = "all" | "reporting" | "silent"
 
 const WINDOWS = ["15m", "1h", "24h"] as const
 type FlowWindow = (typeof WINDOWS)[number]
@@ -112,7 +95,6 @@ function Telemetry() {
   const nodes = g.active.filter((n) => n.realm === realmId).map(g.nodeView)
   const readings = nodes.map((n) => ({ n, t: g.telemetryOf(n) }))
   const live = readings.flatMap(({ n, t }) => (t.silent ? [] : [{ n, t }]))
-  const reporting = reportingTile(reportingTally(readings), "reporting")
 
   const ok = g.store === "ok"
   const down = g.store === "down"
@@ -138,8 +120,17 @@ function Telemetry() {
       label: "Reporting",
       figure: live.length,
       context: `of ${plural(nodes.length, "node")}`,
-      bar: reporting.bar,
-      counts: reporting.counts,
+      bar: {
+        label: `${live.length} reporting, ${nodes.length - live.length} not reporting`,
+        parts: [
+          { key: "reporting", value: live.length, tone: "ok" },
+          { key: "silent", value: nodes.length - live.length, tone: "muted" },
+        ],
+      },
+      counts: [
+        { key: "reporting", tone: "ok", n: live.length, word: "reporting" },
+        { key: "silent", tone: "muted", n: nodes.length - live.length, word: "not reporting" },
+      ],
     },
     {
       key: "connections",
@@ -301,10 +292,7 @@ function EachMachine({
   const [query, setQuery] = React.useState("")
   const q = query.trim().toLowerCase()
   const searched = readings.filter(({ n }) => !q || n.name.toLowerCase().includes(q))
-  const shown = searched.filter(({ t }) => HEARD[heard](t))
-  const counted = (f: HeardFilter) => searched.filter(({ t }) => HEARD[f](t)).length
-  // Away is offered only where the realm has a phone, or it is already chosen.
-  const phones = heard === "away" || readings.some(({ n }) => n.isPhone)
+  const shown = searched.filter(({ t }) => heard === "all" || (heard === "silent" ? t.silent : !t.silent))
   const { pageRows, pager } = usePager(shown, 20, `${realmId}|${heard}|${q}`)
   const line = (n: NodeView) => ({ range, pending: series.isPending, points: series.data?.nodes?.[n.id] ?? [] })
 
@@ -335,10 +323,9 @@ function EachMachine({
           value={heard}
           onValueChange={setHeard}
           items={[
-            { value: "all", label: "All", count: counted("all") },
-            { value: "reporting", label: "Reporting", count: counted("reporting") },
-            { value: "silent", label: "Not reporting", count: counted("silent") },
-            ...(phones ? [{ value: "away" as const, label: "Away", count: counted("away") }] : []),
+            { value: "all", label: "All", count: searched.length },
+            { value: "reporting", label: "Reporting", count: searched.filter(({ t }) => !t.silent).length },
+            { value: "silent", label: "Not reporting", count: searched.filter(({ t }) => t.silent).length },
           ]}
         />
         <TableRefresh refresh={refresh} label="Refresh readings" />

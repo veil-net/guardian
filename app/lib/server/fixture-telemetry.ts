@@ -192,8 +192,7 @@ export function fixtureFlows(n: ConfluxNode, window: string, nodes: ApiNode[], s
   if (!n.flows) return { prometheus: store, exportsFlows: false, window }
   if (store !== "ok") return { prometheus: store, exportsFlows: true, window }
 
-  // A fixture phone is away, so nothing reaches it: it is nobody's peer in the window.
-  const peers = nodes.filter((p) => p.realmId === n.realm && p.id !== n.id && p.status === "active" && p.kind !== "phone").slice(0, 6)
+  const peers = nodes.filter((p) => p.realmId === n.realm && p.id !== n.id && p.status === "active").slice(0, 6)
   const v6 = (name: string) => `fd7a:115c:a1e0::${(seeded(name, 1, 4000)).toString(16)}`
   const flows = peers.flatMap((p, i) => {
     const out = seeded(`${n.name}${p.name}o`, 40, 9000) * 1024

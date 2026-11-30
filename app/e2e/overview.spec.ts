@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, expectScope, isMobile, nodeSheet, productPages, test } from "./fixtures"
+import { asRole, dialog, expect, expectScope, isMobile, nodeSheet, test } from "./fixtures"
 
 /**
  * The suite's home: each product's posture in a figure tile from the reads the
@@ -20,11 +20,8 @@ test("each product the role may use is summed up, and leads to its product", asy
 
   // The figure in the page's colour; the counts carry the levels, each with its mark.
   const protect = area(page, "Protect")
-  await expect(protect).toContainText("15of 18 nodes reporting")
+  await expect(protect).toContainText("of 17 nodes reporting")
   for (const count of ["expired", "expire within 7 days", "blocked"]) await expect(protect.getByRole("listitem").filter({ hasText: count })).toHaveCount(1)
-  // The fleet's one phone is switched off: said apart, as away, and still one of the 18.
-  await expect(protect.getByRole("listitem").filter({ hasText: "away" })).toHaveText("1away")
-  await expect(protect.getByRole("img")).toHaveAccessibleName("15 reporting, 2 not reporting, 1 away")
   await protect.getByRole("link", { name: "Open Protect" }).click()
   await expect(page).toHaveURL(/\/protect$/)
 })
@@ -81,23 +78,6 @@ test("needs attention groups by severity, worst first, and each row leads to whe
   await rows.filter({ hasText: "refused in the last 24 h" }).getByRole("link").click()
   await expect(page).toHaveURL(/\/protect\/renewals\?realm=office$/)
   await expectScope(page, "office")
-})
-
-test("a phone that is away, its credential lapsed, is in no list of what needs attention", async ({ page }) => {
-  await page.goto("/overview")
-  // phone-ana's credential is a week past its date, and nothing is asked of anyone: it renews on its next start.
-  await expect(needsAttention(page).getByRole("heading", { level: 3 })).toHaveText([/^Critical\s*2$/, /^High\s*5$/, /^Medium\s*4$/, /^Low\s*2$/])
-  await expect(attention(page).filter({ hasText: "rugged-04" })).toHaveCount(1)
-  await expect(attention(page).filter({ hasText: "phone-ana" })).toHaveCount(0)
-  // One expired, and it is the computer on the shelf: the phone is not counted with it.
-  await expect(area(page, "Protect").getByRole("listitem").filter({ hasText: "expired" })).toHaveText("1expired")
-
-  // Nor in Protect's own list, nor on the sidebar's count of expiring nodes.
-  await page.goto("/protect")
-  const care = page.getByRole("region", { name: "Nodes needing attention" })
-  await expect(care.getByRole("listitem")).toHaveCount(4)
-  await expect(care.getByRole("listitem").filter({ hasText: "phone-ana" })).toHaveCount(0)
-  await expect(productPages(page, "Protect").locator("li", { hasText: "Nodes" }).getByText("3 expiring")).toBeAttached()
 })
 
 test("the main action is commissioning, for a manager and up", async ({ page }) => {

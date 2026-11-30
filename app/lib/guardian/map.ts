@@ -59,7 +59,6 @@ export function nodeFromApi(n: ApiNode): ConfluxNode {
     id: n.id,
     realm: n.realmId,
     name: n.name,
-    kind: n.kind === "phone" ? "phone" : "machine",
     address: n.address,
     publicAddr: n.publicAddr,
     taints: null,
@@ -93,9 +92,6 @@ export function telemetryFromApi(n: ApiNode, t: ApiTelemetry): NodeTelemetry {
   if (n.status === "revoked") return { silent: true, why: "revoked" }
   if (!t.reporting) {
     const detail = t.inBand.failure ?? undefined
-    // A phone sleeps, changes networks and is switched off for days: one that
-    // says nothing is away, whatever its export block says.
-    if (n.kind === "phone") return { silent: true, why: "away", detail }
     // "Export off" only when nothing asks it in-band either: the admin node reads
     // a node whatever its export block says.
     if (!n.exports && !t.inBand.askedAt) return { silent: true, why: "export off" }

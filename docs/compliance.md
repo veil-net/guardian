@@ -300,16 +300,13 @@ node for good is still refusing to renew it, and the block is what covers the
 window until it lapses. One gap stays open: anchor takes a block only for a node
 whose realm a member has proved by meeting it, so a node that is off, and that the
 admin node has not met since it last started (an API restart, a new genesis node),
-cannot be blocked until it is seen. A phone is the plain case of it: lost or stolen
-and switched off, it is revoked, which refuses its next renewal, and can be blocked
-only once it has been seen again, by somebody asking again: a refused block is
-recorded and not kept to be tried later. Raised with anchor, which could take the chain guardian holds for
-the node as that proof.
+cannot be blocked until it is seen. Raised with anchor, which could take the chain
+guardian holds for the node as that proof.
 
 ### Flow records are traffic metadata — by design, and auditor-only
 
-Every machine guardian commissions exports **flow records** unless the operator turns them
-off at commissioning, and a phone only where the operator asks for them: conflux's observer, which the console's commands start with the
+Every node guardian commissions exports **flow records** unless the operator turns them
+off at commissioning: conflux's observer, which the console's commands start with the
 anchor (`conflux up --observe`), records a flow per minute and as it ends, with the
 peer, both overlay addresses and ports, the transport, the relays it took and bytes and
 packets each way, and one per minute of each circuit it relays. Of the overlay's the

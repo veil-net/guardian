@@ -43,8 +43,8 @@ export function operatorTracker(req: Record<string, unknown>): string {
  *
  * An IPv6 address is counted by its /64, as the throttler's own default
  * tracker counts one (`normalizeIp`) and as traveller does: a /64 is what one
- * subscriber is given, and a phone on mobile data takes a new address inside
- * its own every so often. Counted whole, every one of those would be a caller
+ * subscriber is given, and a host takes a new address inside its own every
+ * so often. Counted whole, every one of those would be a caller
  * nobody had heard from, and no limit here would hold it.
  */
 export function addressTracker(req: Record<string, unknown>): string {
@@ -56,7 +56,7 @@ export function addressTracker(req: Record<string, unknown>): string {
  * session: the node its path names, at the address it came from.
  *
  * By the node as well as the address, because an address is shared here too:
- * the phones of one office behind its NAT, or of one carrier behind a handful
+ * the nodes of one site behind its NAT, or of one carrier behind a handful
  * of addresses. By the address alone they would spend one minute between them,
  * and one that asked too often would lock the rest out with it.
  *
@@ -96,9 +96,8 @@ export const ADDRESS_CEILING = 1_200;
  * off. A running machine retries a failure a minute later (conflux's
  * `minSleep`). One starting on an expired credential renews before each try of
  * its restart loop, which backs off from a second to thirty, so it asks about
- * six times in its first half-minute and twice a minute after. A phone is
- * asked to wait a minute after any failure (contract §9). Ten covers one
- * node's worst case with room over.
+ * six times in its first half-minute and twice a minute after. Ten covers
+ * one node's worst case with room over.
  */
 export const NODE_REQUESTS = 10;
 
@@ -109,7 +108,7 @@ export const NODE_REQUESTS = 10;
  * What it bounds is the cost of being asked on the routes an unauthenticated
  * caller on the internet can reach: a database read each, an unseal for a node
  * that exists, a row in its renewal record, and for a good bearer an ML-DSA
- * signature. A backlog behind one address -- an office of phones coming back
+ * signature. A backlog behind one address -- a site's nodes coming back
  * after a guardian outage -- drains at this rate, each of them on its own
  * next try.
  */

@@ -43,7 +43,7 @@ test("lists every person with their role, state, last sign-in and the nodes they
   await expect(cells("j.wren").nth(2)).toContainText("Disabled")
   await expect(cells("m.hale").nth(2)).toContainText("Active")
   await expect(cells("s.ibarra").nth(3)).toHaveText("28 Oct 2026")
-  await expect(cells("r.okafor").nth(4)).toHaveText("14")
+  await expect(cells("r.okafor").nth(4)).toHaveText("13")
   await expect(cells("m.hale").nth(4)).toHaveText("4")
   // The certificates each issued are the overview's Ownership and the person's page.
   await expect(page.getByRole("columnheader", { name: "Nodes owned" })).toBeVisible()
@@ -76,7 +76,7 @@ test("a phone lists the people, each opening the person, where every change wait
   await expect(listed(page, "s.ibarra")).toContainText("Locked out")
   await expect(listed(page, "s.ibarra")).toContainText(/Last sign-in\s*28 Oct 2026/)
   await expect(listed(page, "t.nguyen")).toContainText("Pending setup")
-  await expect(listed(page, "r.okafor")).toContainText("14 nodes")
+  await expect(listed(page, "r.okafor")).toContainText("13 nodes")
   await page.getByRole("link", { name: /^Open Jo Wren/ }).click()
   await expect(page.getByRole("heading", { level: 1, name: "Jo Wren" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Enable", exact: true })).toBeVisible()

@@ -38,11 +38,7 @@ export function History({ n }: { n: NodeView }) {
   if (!n.exports) {
     return (
       <Body controls={controls}>
-        <Note>
-          {n.isPhone
-            ? "This phone was commissioned with Send telemetry off, so it sends no history to Prometheus."
-            : "This node was commissioned without OTLP export, so it sends no history to Prometheus."}
-        </Note>
+        <Note>This node was commissioned without OTLP export, so it sends no history to Prometheus.</Note>
       </Body>
     )
   }

@@ -324,7 +324,6 @@ export class AuditTestsService
       .select({
         realm: realms.name,
         name: nodes.name,
-        kind: nodes.kind,
         status: nodes.status,
         notAfter: nodes.notAfter,
         issuedBy: nodes.issuedBy,

@@ -244,11 +244,10 @@ describe('the evidence registry', () => {
     };
   };
 
-  it('says what each node is in the node inventory, a phone beside a computer', async () => {
+  it('puts each node’s cells under their headings in the node inventory', async () => {
     const node = {
       name: 'gateway-2',
       role: 'member',
-      kind: 'machine',
       status: 'active',
       address: '10.20.0.7',
       anchorId: 'anchor-a',
@@ -263,7 +262,7 @@ describe('the evidence registry', () => {
     };
     const listed = [
       { node, realm: 'office' },
-      { node: { ...node, name: 'phone-ana', kind: 'phone' }, realm: 'office' },
+      { node: { ...node, name: 'web', anchorId: 'anchor-b' }, realm: 'office' },
     ];
     const db = {
       select: () => ({
@@ -289,25 +288,19 @@ describe('the evidence registry', () => {
 
     const { header, cell } = await csvOf(evidence, 'machine-inventory');
 
-    expect(header.slice(0, 5)).toEqual([
-      'realm',
-      'node',
-      'role',
-      'kind',
-      'status',
-    ]);
+    expect(header.slice(0, 4)).toEqual(['realm', 'node', 'role', 'status']);
     // Each cell under its own heading: a column added to one and not the
     // other would shift every cell after it.
-    expect([cell(0, 'node'), cell(0, 'kind'), cell(0, 'status')]).toEqual([
+    expect([cell(0, 'node'), cell(0, 'status'), cell(0, 'owner')]).toEqual([
       'gateway-2',
-      'machine',
       'active',
+      'mo',
     ]);
-    expect([cell(1, 'node'), cell(1, 'kind'), cell(1, 'anchor_id')]).toEqual([
-      'phone-ana',
-      'phone',
-      'anchor-a',
+    expect([cell(1, 'node'), cell(1, 'anchor_id')]).toEqual([
+      'web',
+      'anchor-b',
     ]);
+    expect(cell(1, 'credential_not_after')).toBe('2027-02-01T00:00:00.000Z');
   });
 
   it('says in the coverage file which nodes export telemetry at all, and which observe', async () => {
@@ -336,12 +329,12 @@ describe('the evidence registry', () => {
       none,
       { configured: true } as never,
       {
-        // A computer that observes nothing still sends its metrics; a phone
-        // commissioned without the block sends nothing.
+        // A node that observes nothing still sends its metrics; one
+        // commissioned before a collector was configured sends nothing.
         machines: () =>
           Promise.resolve([
             machine,
-            { ...machine, nodeId: 'b', name: 'phone-ana', exports: false },
+            { ...machine, nodeId: 'b', name: 'early', exports: false },
           ]),
       } as never,
       none,
@@ -372,7 +365,7 @@ describe('the evidence registry', () => {
       ]),
     ).toEqual([
       ['gateway-2', 'true', 'false', 'not-observing'],
-      ['phone-ana', 'false', 'false', 'not-observing'],
+      ['early', 'false', 'false', 'not-observing'],
     ]);
   });
 });

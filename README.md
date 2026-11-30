@@ -37,7 +37,7 @@ prometheus 3.16   the anchor_* metrics, under anchor's own names
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
 | **[docs/observability.md](docs/observability.md)** | Where telemetry goes, and the privacy claim that is narrower than it looks |
 | **[docs/certificates.md](docs/certificates.md)** | Certificate authorities, post-quantum certificates and TLS probes, made by conflux cert |
-| **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ node exchange: what guardian issues, and conflux on a machine and KyberSpace on a phone consume |
+| **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ conflux exchange, implemented in two repositories |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
 Preparing an accreditation package? Read `compliance.md` and `fips.md`, and pay
@@ -165,7 +165,6 @@ Verified working end to end on a clean slate (teardown → `setup.sh` → `up`):
 | The delegation above — online renewal, a failing or slow traveller, offline re-issue and rejoin | Verified against a stub built from traveller's contract, on a network with no egress; issuing beneath an expired delegation, by the real-`anchord` unit specs |
 | conflux — install, two members exchanging data through a genesis node, renew, reboot, revocation | Verified with conflux built from its checkout around the CI pair |
 | conflux by channel — the image's release fetched and checked, the pin proven at boot, the hourly updater, `GET /conflux` | Verified by the unit specs against the CI-pinned `anchord`; the API image from conflux's `latest` in CI |
-| Phones — a node commissioned as a phone (KyberSpace), a manifest that relays for nobody, shared as a file, renewal after a lapse and from behind a shared address | Verified by the unit specs (every refusal the one 403, each limit on the real throttler), by the sample manifest held to the builder and to the CI-pinned `anchord`, and by the system suite, where a phone is commissioned in the console and renews through caddy |
 | Collector — per-node credentials | Verified: each node gets its own, and it is not its renewal bearer |
 | Accounts — made, re-roled, disabled, reset and deleted in the console; each change applying at the person's next request | Verified by the system suite against a real Keycloak in strict FIPS, first sign-ins and one-time codes included |
 | Login banner (AC-8) — the profile's notice on Keycloak's sign-in page in both realms, the form waiting for consent | Verified by the system suite on `us-dod`; smartcard sign-in would bypass it, see [compliance.md](docs/compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy) |

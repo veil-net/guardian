@@ -15,15 +15,14 @@ import {
 } from './conflux-node.manifest';
 
 /**
- * The sample phone manifest consumers test against
- * (`docs/contracts/samples/phone.manifest.b64`, contract "A sample").
+ * The sample node manifest consumers test against
+ * (`docs/contracts/samples/node.manifest.b64`, contract "A sample").
  *
- * **A real document, and nobody's.** It is what guardian writes for a phone,
- * built by `buildManifest` and signed by the pinned `anchord` beneath the CI
- * tree (`ci/tree/`), whose keys are committed because nothing real trusts
- * them: every `anchord` anchor or conflux publishes, and every build of a
- * phone's anchor module pinned to the production or the dev genesis, refuses
- * this chain. Its node id is in no database, its bearer and collector secret
+ * **A real document, and nobody's.** It is what guardian writes for a member
+ * node, built by `buildManifest` and signed by the pinned `anchord` beneath
+ * the CI tree (`ci/tree/`), whose keys are committed because nothing real
+ * trusts them: every `anchord` anchor or conflux publishes is pinned to the
+ * production or the dev genesis, and refuses this chain. Its node id is in no database, its bearer and collector secret
  * were drawn for it and open nothing, and its `renewalUrl` names
  * `guardian.example.gov`, which is nobody's host.
  *
@@ -36,7 +35,7 @@ import {
  * committed file to it: the same shape, a chain the signer verifies that is
  * link for link the one guardian signs, an identity that is the chain's
  * subject, and the very bytes the builder writes for its contents. A change
- * to what guardian writes or signs for a phone fails here until the sample is
+ * to what guardian writes or signs for a node fails here until the sample is
  * made again:
  *
  *   ci/run.sh node:26-trixie-slim api env GUARDIAN_WRITE_SAMPLE=1 \
@@ -44,7 +43,7 @@ import {
  */
 jest.setTimeout(120_000);
 
-const SAMPLE = join(ROOT, 'docs', 'contracts', 'samples', 'phone.manifest.b64');
+const SAMPLE = join(ROOT, 'docs', 'contracts', 'samples', 'node.manifest.b64');
 
 /** The sample's own node id, which no deployment's database holds. */
 const NODE_ID = 'c0ffee00-0000-4000-8000-000000000001';
@@ -84,7 +83,7 @@ type ExportBlock = {
   caCert: { inline: string };
   resourceAttributes: Record<string, string>;
 };
-type PhoneManifest = NodeManifest & { export: ExportBlock };
+type SampleManifest = NodeManifest & { export: ExportBlock };
 
 const given = givenCredential();
 const genesis = { source: { $case: 'inline' as const, inline: given.genesis } };
@@ -93,16 +92,18 @@ const inline = (value: Uint8Array) => ({
 });
 const nanos = (at: Date) => BigInt(at.getTime()) * 1_000_000n;
 const open = (manifest: string) =>
-  JSON.parse(Buffer.from(manifest, 'base64').toString('utf8')) as PhoneManifest;
+  JSON.parse(
+    Buffer.from(manifest, 'base64').toString('utf8'),
+  ) as SampleManifest;
 
 /** A document's fields by name, its export block's and its labels' among them. */
-const shape = (doc: PhoneManifest) => ({
+const shape = (doc: SampleManifest) => ({
   manifest: Object.keys(doc),
   export: Object.keys(doc.export),
   labels: Object.keys(doc.export.resourceAttributes),
 });
 
-/** The phone's row and its realm's, as far as a manifest reads them. */
+/** The node's row and its realm's, as far as a manifest reads them. */
 const rows = (of: {
   realmId: string;
   chain: string;
@@ -111,11 +112,10 @@ const rows = (of: {
 }) => ({
   node: {
     id: NODE_ID,
-    name: 'phone-sample',
+    name: 'node-sample',
     role: 'member',
-    kind: 'phone',
     exports: true,
-    flows: false,
+    flows: true,
     address: '10.30.0.20',
     publicAddr: null,
     chain: of.chain,
@@ -151,7 +151,7 @@ const write = (
   );
 };
 
-describe('the sample phone manifest', () => {
+describe('the sample node manifest', () => {
   let client: AnchorClient;
   let stop: () => Promise<void>;
   let anchorIdOf: (identity: Buffer) => Promise<string>;
@@ -161,7 +161,7 @@ describe('the sample phone manifest', () => {
 
   /**
    * A sub-realm beneath the CI tree's guardian realm, delegated as guardian
-   * delegates one; a phone admitted to it as guardian admits a node; and its
+   * delegates one; a member admitted to it as guardian admits a node; and its
    * document. Signed to the tree's own end, where a deployment signs ninety
    * days: a sample that lapsed would be one no consumer's test could load.
    */
@@ -226,7 +226,7 @@ describe('the sample phone manifest', () => {
 
   afterAll(() => stop?.());
 
-  it('has every field guardian writes for a phone today, and no other', () => {
+  it('has every field guardian writes for a member node today, and no other', () => {
     expect(shape(open(sample))).toEqual(shape(open(minted)));
   });
 
@@ -253,7 +253,7 @@ describe('the sample phone manifest', () => {
     ).toBe(sample);
   });
 
-  it('says what the contract says of a phone’s manifest', () => {
+  it('says what the contract says of a member node’s manifest', () => {
     const doc = open(sample);
 
     // §1: the envelope, compared for equality on the other side.
@@ -268,18 +268,19 @@ describe('the sample phone manifest', () => {
     expect(doc.renewalSecret).toMatch(
       new RegExp(`^${NODE_ID}\\.[A-Za-z0-9_-]{43}$`),
     );
-    // §9: a phone relays for nobody, listens nowhere, and is told no exit.
-    expect(doc.relay).toBe(false);
+    // §1: a member is dialled by nobody, is told nothing of relaying, and
+    // is told no exit.
+    expect(doc).not.toHaveProperty('relay');
     expect(doc).not.toHaveProperty('listenPort');
     expect(doc.useExit).toBe(false);
     expect(doc.ipv4).toBe('10.30.0.20/24');
     expect(doc.taints).toEqual([REALM_NAME]);
-    // §5: its block, with flows off, labelled a phone's.
-    expect(doc.export.flows).toBe(false);
+    // §5: its block, with flow records on, labelled with the node.
+    expect(doc.export.flows).toBe(true);
     expect(doc.export.serviceName).toBe('anchord');
     expect(doc.export.resourceAttributes).toMatchObject({
       guardian_node: NODE_ID,
-      guardian_kind: 'phone',
+      guardian_node_name: 'node-sample',
       guardian_role: 'member',
     });
     // anchor's Secret: base64 of the PEM, which parses as a certificate.

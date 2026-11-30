@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
@@ -10,12 +9,11 @@ import type { NodeManifest } from './conflux-node.manifest';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
- * What commissioning writes for a machine and for a phone, and what it refuses.
- *
- * A node's kind is stated, and everything else that differs is derived from
- * it: the row's `exports` and `flows`, and the manifest's `relay` and labels.
+ * What commissioning writes of a node's telemetry: the row's `exports` and
+ * `flows`, which the collector's file and every later manifest read, and the
+ * block in the manifest handed over.
  */
-describe('commissioning a machine, and a phone', () => {
+describe('commissioning a node', () => {
   const OFFICE = {
     id: 'realm-1',
     realmId: 'realmoffice',
@@ -25,7 +23,6 @@ describe('commissioning a machine, and a phone', () => {
     notAfter: new Date(Date.now() + 365 * 86_400_000),
     chain: Buffer.from('parent').toString('base64'),
   } as unknown as RealmRow;
-  const GUARDIAN = { ...OFFICE, id: 'root', parentRealmId: null } as RealmRow;
   const OWNER = { subject: 'sub-mgr', username: 'mo' };
 
   /** A deployment with a collector, unless `endpoint` is empty. */
@@ -114,84 +111,34 @@ describe('commissioning a machine, and a phone', () => {
     return { commission, inserted };
   };
 
-  it('writes a machine unless told: export and flows on, and nothing said of relaying', async () => {
+  it('writes the export block with flow records on, and off where the operator turned them off', async () => {
     const { row, manifest } = await setup().commission();
 
-    expect(row).toMatchObject({
-      kind: 'machine',
-      role: 'member',
-      exports: true,
-      flows: true,
-    });
+    expect(row).toMatchObject({ role: 'member', exports: true, flows: true });
+    // A member is dialled by nobody, and its anchor decides its own relaying.
+    expect(manifest).not.toHaveProperty('listenPort');
     expect(manifest).not.toHaveProperty('relay');
-    expect(manifest).not.toHaveProperty('listenPort');
-    expect(manifest.export).toMatchObject({
-      flows: true,
-      resourceAttributes: { guardian_kind: 'machine' },
-    });
-  });
-
-  it('writes a phone that relays for nobody, exports, and observes nothing unless asked', async () => {
-    const { row, manifest } = await setup().commission({ kind: 'phone' });
-
-    expect(row).toMatchObject({ kind: 'phone', exports: true, flows: false });
-    expect(manifest.relay).toBe(false);
-    expect(manifest).not.toHaveProperty('listenPort');
     expect(manifest.useExit).toBe(false);
     expect(manifest.export).toMatchObject({
       enabled: true,
       metrics: true,
-      flows: false,
-      resourceAttributes: { guardian_kind: 'phone', guardian_role: 'member' },
+      flows: true,
+      resourceAttributes: { guardian_role: 'member' },
     });
 
-    const asked = await setup().commission({ kind: 'phone', flows: true });
-    expect(asked.row).toMatchObject({ flows: true });
-    expect(asked.manifest.export).toMatchObject({ flows: true });
+    const quiet = await setup().commission({ flows: false });
+    expect(quiet.row).toMatchObject({ exports: true, flows: false });
+    expect(quiet.manifest.export).toMatchObject({
+      metrics: true,
+      flows: false,
+    });
   });
 
-  it('leaves the export block out of a phone’s manifest when asked, whatever collector is configured', async () => {
-    const { row, manifest } = await setup().commission({
-      kind: 'phone',
-      exports: false,
-    });
+  it('writes no block where no collector is configured, whatever was asked', async () => {
+    const { row, manifest } = await setup('').commission({ flows: true });
 
     // The column the collector's file reads is the one the manifest reads.
     expect(row).toMatchObject({ exports: false, flows: false });
     expect(manifest).not.toHaveProperty('export');
-    expect(manifest.relay).toBe(false);
-  });
-
-  it('writes no block where no collector is configured, whatever was asked', async () => {
-    const { row, manifest } = await setup('').commission({ kind: 'phone' });
-
-    expect(row).toMatchObject({ exports: false, flows: false });
-    expect(manifest).not.toHaveProperty('export');
-  });
-
-  it('refuses a phone in the guardian realm, a machine without its export block, and flows without one', async () => {
-    const { commission, inserted } = setup();
-
-    await expect(
-      commission({
-        realm: GUARDIAN,
-        kind: 'phone',
-        publicAddr: 'gen1.example.gov:4700',
-      }),
-    ).rejects.toThrow(/A phone cannot be one/);
-    await expect(commission({ exports: false })).rejects.toThrow(
-      /Every machine is commissioned with the export block/,
-    );
-    await expect(
-      commission({ kind: 'phone', exports: false, flows: true }),
-    ).rejects.toThrow(/Flow records travel in the export block/);
-    for (const refusal of [
-      commission({ realm: GUARDIAN, kind: 'phone' }),
-      commission({ exports: false }),
-    ]) {
-      await expect(refusal).rejects.toBeInstanceOf(BadRequestException);
-    }
-    // Refused, and no row written.
-    expect(inserted).toEqual([]);
   });
 });

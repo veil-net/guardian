@@ -37,18 +37,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
-import {
-  credentialTally,
-  CredentialMeter,
-  LAPSED_INFO,
-  machinesHref,
-  machineState,
-  ownerName,
-  PhoneMark,
-  reportingTally,
-  reportingTile,
-  StateMark,
-} from "@/components/console/protect/vocabulary"
+import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } from "@/components/console/protect/vocabulary"
 import { exchange } from "@/components/console/reach-grid"
 import { ACTION, BlocksCard, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
@@ -106,10 +95,9 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
   const rename = useRenameRealm()
   const all = g.nodes.filter((n) => n.realm === r.id).map(g.nodeView)
   const active = all.filter((n) => !n.revoked)
-  // Every node in service counts; a phone that is away, or past its date, is said apart from the nodes that need someone.
-  const fleet = reportingTally(active.map((n) => ({ n, t: g.telemetryOf(n) })))
-  const reporting = reportingTile(fleet, "connected")
-  const { expired, soon, lapsed, healthy } = credentialTally(active)
+  const heard = active.filter((n) => !g.telemetryOf(n).silent).length
+  const expired = active.filter((n) => n.days < 0).length
+  const soon = active.filter((n) => n.days >= 0 && n.days <= 7).length
   const renewals = useRenewals([r.id], g.can.audit)
   const renewed = renewals.byHour.reduce((sum, h) => sum + h.renewed, 0)
   const refused = renewals.byHour.reduce((sum, h) => sum + h.refused, 0)
@@ -124,34 +112,39 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       area: "Nodes",
       label: "Connected",
       action: { href: `/protect/telemetry?realm=${encodeURIComponent(r.id)}`, label: "Telemetry" },
-      figure: fleet.connected,
+      figure: heard,
       context: `of ${plural(active.length, "node")} reporting`,
-      bar: reporting.bar,
-      counts: reporting.counts,
+      bar: {
+        label: `${heard} connected, ${active.length - heard} not reporting`,
+        parts: [
+          { key: "connected", value: heard, tone: "ok" },
+          { key: "silent", value: active.length - heard, tone: "muted" },
+        ],
+      },
+      counts: [
+        { key: "connected", tone: "ok", n: heard, word: "connected" },
+        { key: "silent", tone: "muted", n: active.length - heard, word: "not reporting" },
+      ],
     },
     {
       key: "credentials",
       area: "Nodes",
       label: "Credentials",
-      info: lapsed ? LAPSED_INFO : undefined,
       action: { href: machinesHref({ realm: r.id, filter: "expiring" }), label: "Expiring", name: `node credentials in ${r.label}` },
       figure: expired + soon,
       context: `of ${active.length} ${expired + soon === 1 ? "needs" : "need"} attention`,
       bar: {
-        label: `${expired} expired, ${soon} expire within 7 days, ${healthy} healthy${lapsed ? `, ${lapsed} lapsed` : ""}`,
+        label: `${expired} expired, ${soon} expire within 7 days, ${active.length - expired - soon} healthy`,
         parts: [
           { key: "expired", value: expired, tone: "bad" },
           { key: "soon", value: soon, tone: "warn" },
-          { key: "healthy", value: healthy, tone: "ok" },
-          { key: "lapsed", value: lapsed, tone: "muted" },
+          { key: "healthy", value: active.length - expired - soon, tone: "ok" },
         ],
       },
       counts: [
         ...(expired ? [{ key: "expired", tone: "bad" as const, n: expired, word: "expired" }] : []),
         { key: "soon", tone: "warn", n: soon, word: soon === 1 ? "expires within 7 days" : "expire within 7 days" },
-        { key: "healthy", tone: "ok", n: healthy, word: "healthy" },
-        // A phone's credential past its date renews on its next start: said, and asked of nobody.
-        ...(lapsed ? [{ key: "lapsed", tone: "muted" as const, n: lapsed, word: "lapsed" }] : []),
+        { key: "healthy", tone: "ok", n: active.length - expired - soon, word: "healthy" },
       ],
     },
     {
@@ -378,12 +371,9 @@ function RealmNodes({ r, all, className }: { r: OverlayRealmView; all: NodeView[
                     <TableRow key={n.id} {...open} className={cn(open.className, "hover:bg-muted", n.revoked && "text-muted-foreground")}>
                       <TableCell className={cell}>
                         <div className="min-w-0">
-                          <div className="flex min-w-0 items-baseline gap-2">
-                            <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
-                              {n.name}
-                            </RowOpenButton>
-                            <PhoneMark n={n} />
-                          </div>
+                          <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                            {n.name}
+                          </RowOpenButton>
                           <div className="max-w-56 truncate text-xs text-muted-foreground">{n.desc || `Last renewed ${n.renewedAgo}`}</div>
                         </div>
                       </TableCell>

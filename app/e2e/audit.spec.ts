@@ -70,7 +70,7 @@ test("the tests needing attention, worst first, each opened from its row", async
   }
   const look = items(page, "Tests needing attention")
   await expect(look).toHaveCount(8)
-  await expect(look.first()).toContainText("No commissioned computer runs on an expired credential")
+  await expect(look.first()).toContainText("No commissioned node runs on an expired credential")
   await expect(look.first()).toContainText("Exceptions 1 of 17 · Unassigned")
   await expect(look.nth(2)).toContainText("No expired certificate is still in service")
   await expect(look.nth(3)).toContainText("Admin accounts are kept to a minimum")
@@ -81,9 +81,9 @@ test("the tests needing attention, worst first, each opened from its row", async
   }
   await expect(attention.getByRole("link", { name: "All tests" })).toHaveAttribute("href", "/audit/tests")
 
-  await look.first().getByRole("link", { name: isMobile(page) ? /No commissioned computer runs/ : "Open test No commissioned computer runs on an expired credential" }).click()
+  await look.first().getByRole("link", { name: isMobile(page) ? /No commissioned node runs/ : "Open test No commissioned node runs on an expired credential" }).click()
   await expect(page).toHaveURL(/\/audit\/tests\?test=no-expired-machine-credential$/)
-  await expect(dialog(page, "No commissioned computer runs on an expired credential")).toBeVisible()
+  await expect(dialog(page, "No commissioned node runs on an expired credential")).toBeVisible()
 })
 
 test("the access review in progress, and what outside auditors wait on", async ({ page }) => {

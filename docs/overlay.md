@@ -8,7 +8,7 @@ of that without asking anybody.
 
 This page is the model, the three tiers, and who renews what. The exchange between
 guardian and a node is in [contracts/guardian-node.md](contracts/guardian-node.md),
-which conflux, on a machine, and KyberSpace, on a phone, implement on the other side.
+which conflux implements on the other side.
 
 ---
 
@@ -247,27 +247,6 @@ could use; a "member node" in the guardian realm would be a node in the tier tha
 carries everyone's traffic and can read none of it. Both would mint cleanly and fail
 as something else.
 
-### What a node is, is said
-
-Where a node sits says nothing of what device it is, so commissioning states it:
-a **machine**, running conflux, unless it is a **phone**, running KyberSpace
-(`kind`). It is no second role and moves no power: a phone's credential is a
-machine's, with no capability, the same compartments and the same window. What it
-changes follows from it and is never asked for beside it:
-
-| | a machine | a phone |
-|---|---|---|
-| where | either tier | a sub-realm only: nobody dials a phone, so it is never a genesis node |
-| relays for others | as its anchor decides from its reachability | never: its manifest says `relay: false` |
-| export block | always, where a collector is configured | unless commissioned without it |
-| flow records | on unless turned off | off unless asked for: its observer cannot yet run beside its tunnel |
-| asleep, or off | not reporting: one to go and look at | away |
-| credential lapsed while off | expired, and counted | lapsed: it renews at its next start, and is not counted against the fleet |
-
-A phone that is away is not a node that is failing. It sleeps, changes networks and
-is switched off for days, and its renewal works through all of it; what does need
-attention on a phone is what needs it on a machine, a block or a refused renewal.
-
 ### The manifest
 
 Base64 of JSON, handed over at commissioning. It carries the identity seed inline, the
@@ -275,13 +254,8 @@ credential chain, the bootstrap list, the renewal URL and the
 per-node renewal bearer — so **anyone holding it is that anchor, and can keep it
 current.** Treat it the way you would treat an SSH host key.
 
-A phone's manifest is that same file. Its manager downloads it and shares it with the
-phone, by whatever means the organisation trusts with a credential, and KyberSpace
-loads it; guardian offers a phone no other way to it, and from then on the phone
-renews by itself.
-
-Full field list, what a phone's carries, and the refusals on every
-side: [contracts/guardian-node.md](contracts/guardian-node.md).
+Full field list and the refusals on both sides:
+[contracts/guardian-node.md](contracts/guardian-node.md).
 
 ### Renewal, and revocation
 

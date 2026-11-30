@@ -258,7 +258,7 @@ describe('ConfluxNodeService.renew, against a revoke', () => {
 
 /**
  * The route as a node meets it, over HTTP, with the pipe every request goes
- * through (`requestPipe`): a machine in a cupboard, or a phone that sleeps,
+ * through (`requestPipe`): a machine in a cupboard, or one that sleeps,
  * changes networks and is switched off for weeks at a time.
  */
 describe('POST /nodes/:id/credential', () => {
@@ -317,8 +317,8 @@ describe('POST /nodes/:id/credential', () => {
     };
     const { post, sets, recorded } = await route([{ id: NODE.id }], lapsed);
 
-    // A phone back from a drawer, on mobile data today and an office network
-    // tomorrow: nothing ties a node to an address, or to having asked in time.
+    // A node back from a shelf, on one network today and another tomorrow:
+    // nothing ties a node to an address, or to having asked in time.
     const first = await post({ from: '198.51.100.20' }).expect(200);
     await post({ from: '2001:db8:20::7' }).expect(200);
 

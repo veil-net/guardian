@@ -52,11 +52,11 @@ test("every test with its status and since, what it found, its owner and deadlin
     await expect(weak).toContainText("10 requirements in 5 frameworks")
     await expect(weak.getByTitle("SOC 2: CC3.2, CC4.1, CC6.7 · ISO 27001: 8.8, 8.24 · CPS 234: testing · ASD ISM: cryptography · NIST 800-53: CA-7, SC-8, SC-8(1)")).toBeVisible()
     // Worst first.
-    await expect(page.locator("tbody tr").first()).toHaveAccessibleName("No commissioned computer runs on an expired credential")
+    await expect(page.locator("tbody tr").first()).toHaveAccessibleName("No commissioned node runs on an expired credential")
   } else {
     // In the failing group, worst first.
     await expect(page.getByRole("list", { name: "Failing", exact: true }).getByRole("listitem")).toHaveCount(3)
-    await expect(page.getByRole("list", { name: "Failing", exact: true }).getByRole("listitem").first()).toContainText("No commissioned computer runs on an expired credential")
+    await expect(page.getByRole("list", { name: "Failing", exact: true }).getByRole("listitem").first()).toContainText("No commissioned node runs on an expired credential")
     await group(page, "Passing").click()
     await expect(page.getByRole("list", { name: "Passing", exact: true }).getByRole("listitem")).toHaveCount(8)
   }
@@ -73,7 +73,7 @@ test("the status and the framework sit in the address, and a search narrows", as
   await page.getByRole("combobox", { name: "Framework" }).selectOption({ label: "CPS 230" })
   await expect(page).toHaveURL(/\/audit\/tests\?status=failing&framework=cps230$/)
   await expect(shown(page, 1)).toBeVisible()
-  await expect(listed(page, "No commissioned computer runs on an expired credential")).toBeVisible()
+  await expect(listed(page, "No commissioned node runs on an expired credential")).toBeVisible()
   if (isMobile(page)) await expect(group(page, "Needs attention")).toHaveCount(0)
   else await expect(filter.getByRole("tab", { name: "All 2" })).toBeVisible()
 

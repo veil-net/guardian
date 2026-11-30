@@ -147,8 +147,7 @@ processors:
   # a series without the label belongs to no node's page.
   #
   # The realm is never read from a record: the API maps node to realm from its
-  # own database. `guardian_realm`, the names, `guardian_role` and
-  # `guardian_kind` stay as written, display only.
+  # own database. `guardian_realm` and the names stay as written, display only.
   resource/identity:
     attributes:
       - key: guardian_node
@@ -282,9 +281,8 @@ exporters:
     # and their `_total`, so no suffix is needed; histograms keep their
     # `_bucket`, `_sum` and `_count`, which are structure rather than suffix.
     translation_strategy: UnderscoreEscapingWithoutSuffixes
-    # The resource attributes a node was commissioned with -- its realm, its
-    # name, its role and what it is -- become labels, which is what makes a
-    # fleet readable. Every
+    # The resource attributes a node was commissioned with -- its realm and its
+    # name -- become labels, which is what makes a fleet readable. Every
     # attribute, as `resource_to_telemetry_conversion` did before it was
     # deprecated: guardian queries the guardian_* ones.
     resource_constant_labels:

@@ -104,8 +104,8 @@ describe('the throttle', () => {
     const from = (ip: string) =>
       addressTracker({ headers: {}, ip, socket: {} });
 
-    // One subscriber's network: a phone on mobile data takes a new address
-    // inside it every so often, and is still one caller.
+    // One subscriber's network: a host takes a new address inside it every
+    // so often, and is still one caller.
     expect(from('2001:db8:20:1:aaaa:bbbb:cccc:dddd')).toBe(
       'address:2001:db8:20:1::/64',
     );
@@ -181,7 +181,7 @@ describe('the routes reachable without a session', () => {
     `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
   it('gives each node behind one address ten a minute of its own', async () => {
-    // Two phones behind one office NAT.
+    // Two nodes behind one site's NAT.
     for (let n = 0; n < NODE_REQUESTS; n++) {
       expect((await renew(ID, '203.0.113.20')).status).not.toBe(429);
     }
@@ -193,8 +193,8 @@ describe('the routes reachable without a session', () => {
     for (let n = 0; n < NODE_REQUESTS; n++) {
       expect((await renew(OTHER, '203.0.113.20')).status).not.toBe(429);
     }
-    // ...and the first, from another address, is another count: a phone that
-    // left the office for mobile data is not held by what it asked there.
+    // ...and the first, from another address, is another count: a node that
+    // moved networks is not held by what it asked from the last one.
     expect((await renew(ID, '198.51.100.9')).status).not.toBe(429);
   });
 

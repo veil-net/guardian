@@ -31,8 +31,6 @@ import {
   REACH_ORDER,
   REACH_SAID,
   realmHref,
-  reportingTally,
-  type ReportingTally,
 } from "@/components/console/protect/vocabulary"
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useConflux } from "@/hooks/use-conflux"
@@ -68,8 +66,7 @@ function MapNode({ x, onFocusNode }: { x: Reading; onFocusNode?: OnFocusNode }) 
   const { n } = x
   const state = machineState(n, x.t)
   const meta = mapMeta(x)
-  // Flagged when its credential's clock asks something of an operator: a phone's past its date is muted like the rest.
-  const flagged = n.due !== null
+  const flagged = n.credTone !== "default"
   return (
     <li>
       <button
@@ -118,20 +115,13 @@ function MapNodes({ r, active, onFocusNode }: { r: RealmView; active: Reading[];
   )
 }
 
-/**
- * "3 of 3 connected": its dot, its count in the page's colour, its words
- * muted; "· 1 away" after them when a phone is. The dot is healthy when every
- * node that should be heard is: a phone that is away is not one that fails.
- */
-function Connected({ tally }: { tally: ReportingTally }) {
-  const { connected, silent, away } = tally
+/** "3 of 3 connected": its dot, its count in the page's colour, its words muted. */
+function Connected({ connected, of }: { connected: number; of: number }) {
   return (
     <span className="inline-flex items-center gap-1.5">
-      <StatusDot tone={connected > 0 && silent === 0 ? "ok" : "muted"} className="size-2" />
+      <StatusDot tone={!of ? "muted" : connected === of ? "ok" : "muted"} className="size-2" />
       <b className="font-semibold tabular-nums">{connected}</b>
-      <span className="text-muted-foreground">
-        of {connected + silent + away} connected{away ? ` · ${away} away` : ""}
-      </span>
+      <span className="text-muted-foreground">of {of} connected</span>
     </span>
   )
 }
@@ -146,6 +136,7 @@ function Connected({ tally }: { tally: ReportingTally }) {
 function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Reading[]; onFocusNode?: OnFocusNode }) {
   const active = readings.filter(({ n }) => !n.revoked)
   const revoked = readings.length - active.length
+  const connected = active.filter(({ t }) => !t.silent).length
   const relay = active.reduce((sum, { t }) => sum + (t.silent ? 0 : t.relay), 0)
   const extra = [r.sharesRangeWith.length ? `Range shared with ${r.sharesRangeWith.join(", ")}` : "", revoked ? `${revoked} revoked` : ""]
     .filter(Boolean)
@@ -159,7 +150,7 @@ function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Readin
         <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
       </div>
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
-        <Connected tally={reportingTally(active)} />
+        <Connected connected={connected} of={active.length} />
         {r.isRoot ? (
           <span className="text-muted-foreground">
             <b className="font-semibold text-foreground tabular-nums">{relay}</b> relay {relay === 1 ? "circuit" : "circuits"}
@@ -195,19 +186,17 @@ function MapFooter({ readings, drawn }: { readings: Reading[]; drawn: { flows: b
   const live = readings.flatMap(({ n, t }) => (t.silent || n.revoked ? [] : [t]))
   const count = (reach: string) => live.filter((t) => t.reach === reach).length
   const parts = REACH_ORDER.filter((reach) => count(reach) > 0).map((reach) => `${count(reach)} ${REACH_SAID[reach]}`)
-  // The muted mark is a node that says nothing: a phone that is away wears it too, and is named only where there is one.
-  const quiet = reportingTally(readings.filter(({ n }) => !n.revoked)).away ? "Not reporting or away" : "Not reporting"
   // In the view a delegation's line is its meter's colour too: Expiring and expired join the states.
   const marks: [Tone, string][] = drawn
     ? [
         ["ok", "Connected"],
         ["warn", "Expiring"],
         ["bad", "Blocked or expired"],
-        ["muted", quiet],
+        ["muted", "Not reporting"],
       ]
     : [
         ["ok", "Connected"],
-        ["muted", quiet],
+        ["muted", "Not reporting"],
         ["bad", "Blocked"],
       ]
   return (
@@ -304,8 +293,8 @@ export function NetworkMap({ className }: { className?: string }) {
 /**
  * The nodes that need someone, worst first, grouped by severity: an expired
  * credential or a block is Critical, a credential within 7 days High, a node
- * not reporting or not exporting Low (`careOf`: a phone only for a block).
- * Each with its credential's meter and the button that opens it.
+ * not reporting or not exporting Low. Each with its credential's meter and the
+ * button that opens it.
  */
 export function NodesNeedingAttention({ className }: { className?: string }) {
   const g = useConsole()

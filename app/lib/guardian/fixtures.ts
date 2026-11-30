@@ -117,8 +117,6 @@ export const REALMS: Omit<OverlayRealm, "anchorRealmId">[] = [
 ]
 
 interface NodeOpts {
-  /** What the device is: a computer running conflux unless a phone. */
-  kind?: ConfluxNode["kind"]
   pub?: string | null
   taints?: string[]
   na?: string
@@ -128,7 +126,7 @@ interface NodeOpts {
   ia?: string
   desc?: string
   ex?: boolean
-  /** Observes traffic (flow records and the PQC inventory): a computer's on wherever export is unless false, a phone's off unless true. */
+  /** Observes traffic (flow records and the PQC inventory); on wherever export is unless false. */
   fl?: boolean
   ra?: string
   rb?: string
@@ -144,12 +142,10 @@ const SUBJECT: Record<string, string> = {
 }
 
 export function makeNode(realm: string, name: string, address: string | null, o: NodeOpts = {}): ConfluxNode {
-  const kind = o.kind ?? "machine"
   return {
     id: `n-${name}`,
     realm,
     name,
-    kind,
     address,
     publicAddr: o.pub ?? null,
     taints: o.taints ?? (realm === GUARDIAN_REALM_ID ? [] : [realm]),
@@ -161,9 +157,8 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     issuedAt: o.ia ?? "2026-06-05T10:00:00Z",
     desc: o.desc ?? "",
     exports: o.ex !== false,
-    // On wherever export is, the default for a computer guardian commissions; a
-    // phone's observer cannot yet run beside its tunnel, so its are off unless asked for.
-    flows: o.ex !== false && (kind === "phone" ? o.fl === true : o.fl !== false),
+    // On wherever export is: the default for a node guardian commissions.
+    flows: o.ex !== false && o.fl !== false,
     revokedAt: o.ra ?? null,
     revokedBy: o.rb ?? null,
     owner: { subject: SUBJECT[o.ow ?? o.by ?? "r.okafor"] ?? (o.ow ?? o.by ?? "r.okafor"), username: o.ow ?? o.by ?? "r.okafor" },
@@ -191,10 +186,6 @@ export const NODES: ConfluxNode[] = [
   N("lab", "bench-1", "10.20.0.5", { na: "2026-10-14T00:00:00Z", lr: "2026-09-14T11:00:00Z", by: "m.hale", desc: "Same address as ws-ops-01 — two addresses that never meet." }),
   N("lab", "bench-2", "10.20.0.6", { na: "2026-10-14T00:00:00Z", lr: "2026-09-14T11:02:00Z", by: "m.hale" }),
   N("lab", "bench-3", "10.20.0.7", { na: "2026-10-15T00:00:00Z", lr: "2026-09-15T09:00:00Z", by: "m.hale", ex: false }),
-  // The fleet's one phone, in field: away, and its credential a week past its
-  // date. Neither is a fault: it renews when KyberSpace is next opened. Last in
-  // the list, since a renewal's source address is seeded by a node's place in it.
-  N("field", "phone-ana", "10.30.0.20", { kind: "phone", na: "2026-09-16T00:00:00Z", lr: "2026-08-17T07:30:00Z", ia: "2026-07-20T09:00:00Z", desc: "Liaison officer's phone. Switched off between deployments." }),
 ]
 
 const SOURCE_PREFIX: Record<string, string> = { g: "198.51.100.", office: "192.0.2.", field: "100.64.12.", lab: "192.0.2." }
@@ -239,8 +230,6 @@ export const uptimeFor = (n: Pick<ConfluxNode, "name">) =>
  */
 export function telemetryFor(n: ConfluxNode): NodeTelemetry {
   if (n.status !== "active") return { silent: true, why: "revoked" }
-  // Every fixture phone is away: asleep or switched off, as a phone is between uses.
-  if (n.kind === "phone") return { silent: true, why: "away", detail: "no route from the admin node" }
   if (!n.lastRenewed) return { silent: true, why: "never reported", detail: "no route from the admin node" }
   if (daysLeft(n.notAfter) < 0 || n.name === "ws-ops-03")
     return { silent: true, why: "not heard from", detail: "no route from the admin node" }
@@ -319,9 +308,7 @@ export const FIXTURE_TEMPORARY_PASSWORD = "Hq7#vR2m-Kx9pW!c4ZtB"
 /**
  * A stand-in for the manifest the API returns, in its shape
  * (`api/src/conflux-node/conflux-node.manifest.ts`): base64 of the document
- * `conflux enrol` reads on a computer and KyberSpace loads on a phone. A
- * phone's says `relay: false`, since a phone carries no circuits for others;
- * the export block is there unless the node was commissioned without it.
+ * `conflux enrol` reads.
  */
 export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: string) {
   const doc = {
@@ -340,29 +327,6 @@ export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: st
     renewalSecret: `${n.id}.${h32(`${n.name}b`, 40)}`,
     useExit: false,
     ...(n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
-    ...(n.kind === "phone" ? { relay: false } : {}),
-    // The API's export block (`exportBlock`), field for field.
-    ...(n.exports
-      ? {
-          export: {
-            enabled: true,
-            endpoint: deployment.otlpEndpoint,
-            insecure: false,
-            metrics: true,
-            flows: n.flows,
-            serviceName: "anchord",
-            headers: { authorization: `Basic ${btoa(`${n.id}:${h32(`${n.name}c`, 40)}`)}` },
-            resourceAttributes: {
-              guardian_node: n.id,
-              guardian_node_name: n.name,
-              guardian_realm: `realm1${h32(n.realm, 38)}`,
-              guardian_realm_name: n.realm,
-              guardian_role: n.realm === GUARDIAN_REALM_ID ? "genesis" : "member",
-              guardian_kind: n.kind,
-            },
-          },
-        }
-      : {}),
   }
   return btoa(JSON.stringify(doc))
 }

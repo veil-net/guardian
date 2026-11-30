@@ -18,7 +18,7 @@ export const AUDIT_TESTS: AuditTest[] = [
   },
   {
     id: 'no-expired-machine-credential',
-    title: 'No commissioned computer runs on an expired credential',
+    title: 'No commissioned node runs on an expired credential',
     area: 'protect',
   },
   {

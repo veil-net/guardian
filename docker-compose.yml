@@ -18,12 +18,12 @@
 #
 # **The API is reachable from outside, through caddy.** It has no published
 # port of its own; caddy forwards it one route that acts, on purpose, because
-# renewal is an inbound call from nodes in the field -- and a node whose
+# renewal is an inbound call from machines in the field -- and a node whose
 # credential has already expired has no other route in: anchor will not start
-# on an expired credential, so the node has no overlay to come over.
+# on an expired credential, so the machine has no overlay to come over.
 #
 # That widens SC-7, and AC-6 cannot claim the API is unpublished; see
-# docs/compliance.md, gap 6. What contains it is what caddy forwards: the node
+# docs/compliance.md, gap 6. What contains it is what caddy forwards: the machine
 # route, which authenticates in its service against a sealed per-node secret,
 # and four reads of the certificate authorities' distribution point -- each
 # authority's revocation lists and CA certificates, public by design, answered

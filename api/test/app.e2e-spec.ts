@@ -106,8 +106,6 @@ interface Manifest {
   renewalSecret: string;
   ipv4?: string;
   export?: Record<string, unknown>;
-  relay?: boolean;
-  listenPort?: number;
 }
 
 interface RenewalView {
@@ -657,59 +655,6 @@ describe('Guardian (e2e)', () => {
       // a bootstrap pointing upstream stops answering when the delegation above
       // lapses, and the operator's own never does.
       expect(document.bootstrap).toContain('guardian.example.gov:4700');
-    });
-
-    /**
-     * A phone, running KyberSpace (contract §9): the document a machine is
-     * handed, told to relay for nobody, with flow records off until its
-     * observer can run beside its tunnel.
-     */
-    it('commissions a phone in a sub-realm, and refuses one in the guardian realm', async () => {
-      const phone = body<CommissionedNodeView>(
-        await as('manager')
-          .post(`/realms/${subRealmId}/nodes`)
-          .send({ name: 'phone-ana', kind: 'phone' })
-          .expect(201),
-      );
-
-      expect(phone.node).toMatchObject({
-        kind: 'phone',
-        role: 'member',
-        flows: false,
-      });
-
-      const document = openManifest(phone.manifest);
-      expect(document.relay).toBe(false);
-      expect(document).not.toHaveProperty('listenPort');
-      expect(document.renewalUrl).toBe(phone.renewalUrl);
-      expect(document.export).toMatchObject({
-        flows: false,
-        resourceAttributes: { guardian_kind: 'phone' },
-      });
-
-      // Nobody dials a phone, so it is no genesis node.
-      await as('admin')
-        .post(`/realms/${realmId}/nodes`)
-        .send({
-          name: 'phone-genesis',
-          kind: 'phone',
-          publicAddr: 'phone.example.gov:4700',
-        })
-        .expect(400);
-
-      // And only a phone goes without its export block.
-      await as('manager')
-        .post(`/realms/${subRealmId}/nodes`)
-        .send({ name: 'quiet-machine', exports: false })
-        .expect(400);
-      const quiet = body<CommissionedNodeView>(
-        await as('manager')
-          .post(`/realms/${subRealmId}/nodes`)
-          .send({ name: 'phone-quiet', kind: 'phone', exports: false })
-          .expect(201),
-      );
-      expect(quiet.node).toMatchObject({ exports: false, flows: false });
-      expect(openManifest(quiet.manifest)).not.toHaveProperty('export');
     });
 
     it('allocates the same address in two realms that share a range', async () => {
@@ -1975,73 +1920,6 @@ describe('Guardian (e2e)', () => {
       await as('admin')
         .delete(`/realms/${realmId}/nodes/${other.node.id}`)
         .expect(409);
-    });
-  });
-
-  // ==========================================================================
-  // a phone: commissioned as one, renewing as any node does
-  // ==========================================================================
-
-  /**
-   * A phone, running KyberSpace (contract §9). Its manifest is a file its
-   * manager shares with it, and it renews over the route every node does.
-   */
-  describe('a phone', () => {
-    let realmId: string;
-    let phone: CommissionedNodeView;
-
-    beforeAll(async () => {
-      const realms = body<RealmView[]>(
-        await as('admin').get('/realms').expect(200),
-      );
-      realmId = realms.find((r) => r.name === 'office')!.id;
-      phone = body<CommissionedNodeView>(
-        await as('manager')
-          .post(`/realms/${realmId}/nodes`)
-          .send({ name: 'phone-renews', kind: 'phone' })
-          .expect(201),
-      );
-    });
-
-    it('renews with its bearer, as a machine does', async () => {
-      const document = openManifest(phone.manifest);
-
-      await anonymous()
-        .post(`/nodes/${phone.node.id}/credential`)
-        .set('Authorization', `Bearer ${document.renewalSecret}`)
-        .send({ anchorId: phone.node.anchorId, taints: document.taints })
-        .expect(200);
-    });
-
-    it('is handed the same document again by a manager, to share once more', async () => {
-      const again = openManifest(
-        body<{ manifest: string }>(
-          await as('manager')
-            .get(`/realms/${realmId}/nodes/${phone.node.id}/manifest`)
-            .expect(200),
-        ).manifest,
-      );
-      const first = openManifest(phone.manifest);
-
-      // The same identity and bearer, still a phone's: relaying for nobody.
-      expect(again.identity).toBe(first.identity);
-      expect(again.renewalSecret).toBe(first.renewalSecret);
-      expect(again.relay).toBe(false);
-      expect(again).not.toHaveProperty('listenPort');
-    });
-
-    it('is revoked as any node is, and its next renewal is the one refusal', async () => {
-      const document = openManifest(phone.manifest);
-      await as('manager')
-        .delete(`/realms/${realmId}/nodes/${phone.node.id}`)
-        .expect(200);
-
-      const refused = await anonymous()
-        .post(`/nodes/${phone.node.id}/credential`)
-        .set('Authorization', `Bearer ${document.renewalSecret}`)
-        .send({ anchorId: phone.node.anchorId, taints: document.taints })
-        .expect(403);
-      expect(body<{ message: string }>(refused).message).toBe('Not renewable');
     });
   });
 

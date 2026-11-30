@@ -372,10 +372,6 @@ export const realms = pgTable(
   ],
 );
 
-/** What a node's device is: see `nodes.kind`. */
-export const NODE_KINDS = ['machine', 'phone'] as const;
-export type NodeKind = (typeof NODE_KINDS)[number];
-
 /**
  * A node — one machine, one identity, one credential.
  *
@@ -417,12 +413,11 @@ export const nodes = pgTable(
      * secret beside it, as anchor draws one.
      *
      * Drawn with no `savePath`, so it comes back in the daemon's reply and the
-     * daemon keeps nothing. It leaves here only inside the node's manifest:
+     * daemon keeps nothing. It leaves here only inside the machine's manifest:
      * handed to the operator at commissioning, and again by `GET
-     * …/nodes/:id/manifest` for a manager rebuilding the machine, or handing
-     * a phone its file again — which is why the manifest is the node, and
-     * why conflux's security documentation says anyone holding it *is* that
-     * anchor.
+     * …/nodes/:id/manifest` for a manager rebuilding the machine — which is
+     * why the manifest is the machine, and why conflux's security
+     * documentation says anyone holding it *is* that anchor.
      */
     identitySeed: jsonb('identity_seed').$type<Sealed>().notNull(),
 
@@ -442,28 +437,6 @@ export const nodes = pgTable(
      * that carries everyone's traffic and can read none of it.
      */
     role: text('role').notNull(),
-
-    /**
-     * What the device is: a `machine` running conflux, or a `phone` running
-     * KyberSpace.
-     *
-     * **Stated at commissioning, as `address` and `flows` are, and no second
-     * role.** `role` is where a node sits, and stays derived. Nothing about a
-     * realm says what device is in it: a phone shares a realm with the machines
-     * it exists to reach, because `MayExchangeData` is same-realm-only. And it
-     * moves no power. A phone's chain is a machine's: no capability, the same
-     * compartments, the same window.
-     *
-     * What it changes is derived from it and never asked for separately. A
-     * phone's manifest says `relay: false`, since a phone on mobile data is
-     * nobody's relay. And the console judges it as what it is: a phone that is
-     * asleep, or whose credential lapsed while it was off, is away, where a
-     * machine in either state is one to go and look at.
-     *
-     * A phone is always a member. A genesis node is dialled by the whole tree,
-     * which a phone cannot be, and the check below makes that a rule.
-     */
-    kind: text('kind').$type<NodeKind>().notNull(),
 
     /**
      * `host:port`, as a client dials it. Genesis nodes only.
@@ -569,26 +542,19 @@ export const nodes = pgTable(
     collectorSecret: jsonb('collector_secret').$type<Sealed>().notNull(),
 
     /**
-     * Whether this node's manifest carries an export block: a collector was
-     * configured when it was commissioned and, for a phone, the operator did not
-     * turn it off.
+     * Whether this node's manifest carried an export block.
      *
-     * Read by the manifest, at commissioning and at every later download, and
-     * by the collector's credential file generator, which must not have to
-     * unseal a secret to find out whether a row is supposed to have one. The two
-     * read the one column, so a node is never handed a block whose credential
-     * the collector was never given.
+     * Read by the collector's credential file generator, which must not have to
+     * unseal a secret to find out whether a row is supposed to have one.
      */
     exports: boolean('exports').notNull().default(false),
 
     /**
      * Whether this node's export block turns flow records on.
      *
-     * A machine's is on unless the operator unticked it at commissioning; a
-     * phone's is off unless it was asked for. conflux seeds the block on a
-     * machine at enrolment and never again, so for a machine this records what
-     * it was told rather than what it does now; a phone reads the block from
-     * the document it keeps, at every start.
+     * On unless the operator unticked it at commissioning. The block is seeded
+     * on the machine at enrolment and never again, so this records what the
+     * node was told rather than what it does now.
      */
     flows: boolean('flows').notNull().default(true),
 
@@ -655,13 +621,6 @@ export const nodes = pgTable(
       sql`(${table.status} = 'revoked') = (${table.revokedAt} IS NOT NULL)`,
     ),
     check('nodes_role_valid', sql`${table.role} IN ('genesis', 'member')`),
-    check('nodes_kind_valid', sql`${table.kind} IN ('machine', 'phone')`),
-
-    // Nobody dials a phone, so a phone is no genesis node.
-    check(
-      'nodes_phone_is_a_member',
-      sql`${table.kind} = 'machine' OR ${table.role} = 'member'`,
-    ),
 
     // A genesis node is reachable or it is not a genesis node. Both directions,
     // so neither "a genesis node nobody can dial" nor "a member node advertising

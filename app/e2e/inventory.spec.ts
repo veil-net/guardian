@@ -206,7 +206,7 @@ test("every realm, one realm at a time, summed, with the API's one CBOM of them 
   await page.goto("/discover/inventory?realm=all")
   await expectRealm(page, "all")
   await expect(showing(page, 41)).toBeVisible()
-  await expect(page.getByText("9 of 18 nodes reporting")).toBeVisible()
+  await expect(page.getByText("9 of 17 nodes reporting")).toBeVisible()
   for (const realm of ["g", "office", "field", "lab"]) expect(asked).toContain(`/api/guardian/realms/${realm}/inventory`)
   // A pair from field, beside office's.
   await search(page).fill("connectivity-check")
@@ -289,7 +289,7 @@ test.describe("roles", () => {
     await expect(page).toHaveURL(/\/discover\/inventory$/)
     // The top bar's scope opens on every realm.
     await expectRealm(page, "all")
-    await expect(page.getByText("9 of 18 nodes reporting")).toBeVisible()
+    await expect(page.getByText("9 of 17 nodes reporting")).toBeVisible()
     if (isMobile(page)) return
     await page.keyboard.press("Control+k")
     const palette = dialog(page, "Search or jump to")

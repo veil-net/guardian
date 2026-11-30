@@ -391,7 +391,7 @@ real-`anchord` specs (`anchor.client`, `realm.admin-node`, `admin-node.client`,
 `conflux.pin`, `conflux-node.sample`) throw at import. `src/testing/signer.ts`
 (`startSigner`) is the pinned `anchord` as a signer in a directory of its own, for a
 spec that needs no more than that. `conflux-node.sample.spec.ts` holds the committed
-sample phone manifest (`docs/contracts/samples/phone.manifest.b64`) to what guardian
+sample node manifest (`docs/contracts/samples/node.manifest.b64`) to what guardian
 writes, and makes it again under `GUARDIAN_WRITE_SAMPLE=1`
 (`ci/run.sh $N api env GUARDIAN_WRITE_SAMPLE=1 pnpm test src/conflux-node/conflux-node.sample.spec.ts`). The real-`anchord` unit specs sign beneath the CI tree's realm
 (a lapsed link is a sub-realm delegated with a window already over);
