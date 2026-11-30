@@ -71,6 +71,7 @@ const gathered = (now: Date, expired: boolean): Gathered => ({
     {
       realm: 'field',
       name: 'late',
+      kind: 'machine',
       status: 'active',
       notAfter: new Date(
         expired ? '2026-11-01T00:00:00Z' : '2027-01-01T00:00:00Z',

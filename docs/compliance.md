@@ -299,8 +299,10 @@ node for good is still refusing to renew it, and the block is what covers the
 window until it lapses. One gap stays open: anchor takes a block only for a node
 whose realm a member has proved by meeting it, so a node that is off, and that the
 admin node has not met since it last started (an API restart, a new genesis node),
-cannot be blocked until it is seen. Raised with anchor, which could take the chain
-guardian holds for the node as that proof.
+cannot be blocked until it is seen. A phone is the plain case of it: lost or stolen
+and switched off, it is revoked, which refuses its next renewal, and is blocked only
+once it comes back. Raised with anchor, which could take the chain guardian holds for
+the node as that proof.
 
 ### Flow records are traffic metadata — by design, and auditor-only
 

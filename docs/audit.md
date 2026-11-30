@@ -186,6 +186,10 @@ the requirements it bears on. They run hourly, and when a manager asks
   manager asks for moves neither. Kept by the API that runs the timers, so it
   starts again with it.
 
+- **A lapsed phone is not a failing control.** The expired-credential test counts
+  machines. A phone (`nodes.kind`) lapses while it is switched off, admits nothing
+  while lapsed, and renews at its next start, so it is away and not counted; the node
+  inventory says what each node is, and its credential's date, all the same.
 - **A status, and what it found.** `failing` is a control not holding;
   `attention` is something a person should look at, including a source that
   could not be read this run (Keycloak, an admin node), which is never taken as

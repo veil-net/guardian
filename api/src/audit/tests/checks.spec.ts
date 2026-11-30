@@ -167,13 +167,14 @@ describe('the audit tests', () => {
     ]);
   });
 
-  it('fails an active machine whose credential has lapsed, and not a revoked one', () => {
+  it('fails an active machine whose credential has lapsed, and not a revoked one or a phone that is away', () => {
     const g = {
       ...empty(),
       machines: [
         {
           realm: 'field',
           name: 'late',
+          kind: 'machine' as const,
           status: 'active',
           notAfter: new Date('2026-11-01T00:00:00Z'),
           issuedBy: '0b0f1c55-1a51-4d7e-9a0b-000000000001',
@@ -182,16 +183,28 @@ describe('the audit tests', () => {
         {
           realm: 'field',
           name: 'gone',
+          kind: 'machine' as const,
           status: 'revoked',
           notAfter: new Date('2026-11-01T00:00:00Z'),
           issuedBy: '0b0f1c55-1a51-4d7e-9a0b-000000000001',
           revokedAt: new Date('2026-10-01T00:00:00Z'),
         },
+        // Switched off since October: it renews at its next start.
+        {
+          realm: 'field',
+          name: 'phone-ana',
+          kind: 'phone' as const,
+          status: 'active',
+          notAfter: new Date('2026-11-01T00:00:00Z'),
+          issuedBy: '0b0f1c55-1a51-4d7e-9a0b-000000000001',
+          revokedAt: null,
+        },
       ],
     };
-    expect(
-      CHECKS['no-expired-machine-credential'](g).items.map((i) => i.label),
-    ).toEqual(['late']);
+    const found = CHECKS['no-expired-machine-credential'](g);
+    expect(found.items.map((i) => i.label)).toEqual(['late']);
+    // Of the machines in service: neither the revoked one nor the phone.
+    expect(found).toMatchObject({ status: 'failing', total: 1 });
   });
 
   it('fails a renewal granted after revocation, and an access change someone made to themselves', () => {

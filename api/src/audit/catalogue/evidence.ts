@@ -32,7 +32,7 @@ export const EVIDENCE: EvidenceItem[] = [
     name: 'Node inventory',
     kind: 'snapshot',
     description:
-      'Every commissioned node with its realm, address, owner, commissioner, credential and expiry.',
+      'Every commissioned node with its realm, what it is (a machine or a phone), address, owner, commissioner, credential and expiry.',
   },
   {
     id: 'credential-renewals',

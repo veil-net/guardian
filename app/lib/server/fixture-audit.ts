@@ -649,7 +649,7 @@ const EVIDENCE: ApiCatalogue["evidence"] = [
   { id: "people-roles", name: "People and roles", kind: "snapshot", description: "Every account with its role, sign-in status, authenticator setup and last sign-in." },
   { id: "access-changes", name: "Access changes", kind: "log", description: "Account changes (created, role changed, disabled, enabled, password reset, deleted, signed out, unlocked), with the actor, source address and Keycloak outcome." },
   { id: "privileged-accounts", name: "Privileged accounts", kind: "snapshot", description: "Admin and manager accounts, with the nodes each commissioned and the certificates each issued." },
-  { id: "machine-inventory", name: "Node inventory", kind: "snapshot", description: "Every commissioned node with its realm, address, owner, commissioner, credential and expiry." },
+  { id: "machine-inventory", name: "Node inventory", kind: "snapshot", description: "Every commissioned node with its realm, what it is (a machine or a phone), address, owner, commissioner, credential and expiry." },
   { id: "credential-renewals", name: "Credential renewals", kind: "log", description: "Every node's renewal attempts, with the reason and source address of each refusal." },
   { id: "revocations", name: "Revocations", kind: "log", description: "Revoked nodes and certificates, with the actor, time and reason." },
   { id: "network-control-changes", name: "Network control changes", kind: "log", description: "Blocks, compartment changes, served networks and control credentials issued, with the actor and outcome." },

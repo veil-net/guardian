@@ -7,6 +7,7 @@ import type {
   EndpointView,
 } from '../../pki/pki.dto';
 import { tlsVersion, type RiskCode } from '../../inventory/inventory.risk';
+import type { NodeKind } from '../../database/schema';
 import type { BlockView } from '../../realm-control/realm-control.dto';
 
 /** What a test found: passing, something to look at, or a control not holding. */
@@ -42,6 +43,8 @@ export interface Gathered {
   machines: {
     realm: string;
     name: string;
+    /** What the node is: a machine, or a phone (`nodes.kind`). */
+    kind: NodeKind;
     status: string;
     notAfter: Date | null;
     issuedBy: string;
@@ -151,8 +154,12 @@ export const CHECKS: Record<TestId, (g: Gathered) => TestResult> = {
     );
   },
 
+  // A machine's alone. A phone lapses while it is off, admits nothing while
+  // lapsed, and renews at its next start: it is away, and no control has failed.
   'no-expired-machine-credential': (g) => {
-    const active = g.machines.filter((m) => m.status === 'active');
+    const active = g.machines.filter(
+      (m) => m.status === 'active' && m.kind === 'machine',
+    );
     return result(
       active.length,
       active
