@@ -185,7 +185,7 @@ test("one's own page and a protected one offer no change to the account", async 
   await expect(region(page, "Profile").getByRole("button", { name: /^(Edit|Unlock|Reset|Sign out|Delete)/ })).toHaveCount(0)
   await expect(page.getByRole("button", { name: /^(Disable|Enable)$/ })).toHaveCount(0)
   await expect(region(page, "Account actions")).toHaveCount(0)
-  await expect(region(page, "Nodes")).toContainText("13 owned · 14 commissioned")
+  await expect(region(page, "Nodes")).toContainText("14 owned · 15 commissioned")
 
   await page.goto("/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0006")
   await expect(region(page, "Profile")).toContainText("Keycloak only")
@@ -298,7 +298,7 @@ test("a log that could not be read says so, and the rest is not called the whole
 test("a long list of nodes pages, with its search", async ({ page }) => {
   await page.goto(`/manage/people/${RHEA}`)
   const machines = region(page, "Nodes")
-  await expect(machines.getByText(/^Showing 1–10 of 14$/)).toBeVisible()
+  await expect(machines.getByText(/^Showing 1–10 of 15$/)).toBeVisible()
   await machines.getByRole("searchbox", { name: "Search nodes" }).fill("rugged")
   await expect(machines.getByText(/^Showing 1–4 of 4$/)).toBeVisible()
   if (!isMobile(page)) await expect(machines.locator("tbody tr")).toHaveCount(4)

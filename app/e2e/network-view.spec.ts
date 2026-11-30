@@ -13,8 +13,8 @@ const map = (page: Page) =>
   page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Network map" }) })
 const picture = (page: Page) => map(page).getByRole("img", { name: /^The network in three dimensions/ })
 
-/** The fixture fleet's lines without flows: the tree, 3 delegations, 17 members, 4 relayed. */
-const LINES = 25
+/** The fixture fleet's lines without flows: the tree, 3 delegations, 18 members (the phone that is away among them), 4 relayed. */
+const LINES = 26
 
 /** Where the scene put a node, from its tooltip as the list's row lifts it, against the picture's corner. */
 async function nodeAt(page: Page, row: Locator, id: string) {
@@ -38,13 +38,13 @@ test("the realms, every node in service and the lines between them, with the las
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   // rugged-05 is revoked: not drawn, and counted on its realm's label.
-  await expect(card).toHaveAttribute("data-nodes", "17")
+  await expect(card).toHaveAttribute("data-nodes", "18")
   await expect(card.locator('[data-at="hub:field"]')).toHaveText("field · 1 revoked")
   await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
   const flows = Number(await card.getAttribute("data-flows"))
   await expect(card).toHaveAttribute("data-edges", String(LINES + flows))
   await expect(picture(page)).toHaveAccessibleName(
-    `The network in three dimensions: the guardian realm with 3 genesis nodes, and 3 sub-realms with 14 members, and the last hour's flows between ${flows} pairs of nodes. The list beside it names every node.`
+    `The network in three dimensions: the guardian realm with 3 genesis nodes, and 3 sub-realms with 15 members, and the last hour's flows between ${flows} pairs of nodes. The list beside it names every node.`
   )
   await expect(card.getByRole("list", { name: "Map legend" })).toContainText("Observed flow, thicker for more bytes")
   await expect(card.getByRole("group", { name: "View" }).getByRole("button")).toHaveCount(5)
@@ -152,7 +152,7 @@ test("a context the browser takes away leaves the list, with no warning or error
   await expect(card).toHaveAttribute("data-state", "fallback")
   await expect(picture(page)).toHaveCount(0)
   await expect(card.getByRole("group", { name: "View" })).toHaveCount(0)
-  await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
+  await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(6)
   // Leaving tears the scene down, which must not ask a lost context to be lost.
   await page.goto("/discover")
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
@@ -199,7 +199,7 @@ test("commissioning a node moves no other, nor the camera", async ({ page }) => 
   await form.getByRole("button", { name: "Commission and sign" }).click()
   await dialog(page, "gateway-3 commissioned").getByRole("button", { name: "Done" }).click()
 
-  await expect(map(page)).toHaveAttribute("data-nodes", "18")
+  await expect(map(page)).toHaveAttribute("data-nodes", "19")
   const after = await nodeAt(page, row(), "n-gateway-1")
   expect(after.x).toBeCloseTo(before.x, 0)
   expect(after.y).toBeCloseTo(before.y, 0)
@@ -219,8 +219,9 @@ test("without WebGL the map is the list alone, and nothing is said in the consol
   await expect(card).toHaveAttribute("data-state", "fallback")
   await expect(picture(page)).toHaveCount(0)
   await expect(card.getByRole("group", { name: "View" })).toHaveCount(0)
-  await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
-  await expect(card.getByRole("list", { name: "Map legend" })).toContainText("Not reporting")
+  await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(6)
+  // The muted mark is a node that says nothing, and the fleet has a phone that is away: the key names both.
+  await expect(card.getByRole("list", { name: "Map legend" })).toContainText("Not reporting or away")
   await expect(card.getByRole("list", { name: "Map legend" })).not.toContainText("Realm")
   expect(asked.filter((p) => p.endsWith("/flows")), "flows nothing draws").toEqual([])
 })

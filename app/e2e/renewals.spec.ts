@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test("lists the record newest first, twenty to a page", async ({ page }) => {
-  await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 72")).toBeVisible()
   await expect(page.getByText("Newest first · all realms")).toBeVisible()
   await expect(tableRows(page)).toHaveCount(20)
   await expect(tableRows(page).first()).toContainText("23 Sep 04:02")
@@ -31,7 +31,7 @@ test("filters by outcome and realm, kept in the address", async ({ page }) => {
 
   await page.getByRole("tab", { name: "Renewed" }).click()
   await chooseRealm(page, "all")
-  await expect(page.getByText("Showing 1–20 of 67")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 68")).toBeVisible()
 })
 
 test("exports a realm's whole record as the API's CSV, one file a realm", async ({ page }) => {
@@ -45,7 +45,7 @@ test("exports a realm's whole record as the API's CSV, one file a realm", async 
 
   // One realm: its file, every outcome, whatever the filter.
   await chooseRealm(page, "field")
-  await expect(page.getByText("Showing 1–20 of 23")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 24")).toBeVisible()
   await expect(page.getByText("Newest first · field")).toBeVisible()
   await page.getByRole("tab", { name: "Refused" }).click()
   await expect(page.getByText("Showing 1–3 of 3")).toBeVisible()
@@ -56,13 +56,13 @@ test("exports a realm's whole record as the API's CSV, one file a realm", async 
   expect(download.suggestedFilename()).toBe("renewals-field-start-to-2026-09-23.csv")
   const lines = (await readFile((await download.path())!, "utf8")).trim().split(/\r?\n/)
   expect(lines[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
-  expect(lines).toHaveLength(23 + 1)
+  expect(lines).toHaveLength(24 + 1)
   expect(lines.filter((l) => l.includes(",refused,"))).toHaveLength(3)
 })
 
 test("a realm's records are saved under its name as the API puts it in a file name", async ({ page, baseURL }) => {
   // The page has its fleet, so the requests below are made of the same one.
-  await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 72")).toBeVisible()
   // Its last character a separator: the API's slug leaves no dash at the end.
   const minted = await page.request.post("/api/guardian/realms", {
     headers: { origin: new URL(baseURL!).origin },
@@ -93,16 +93,16 @@ test("reads older entries a page at a time, merging every realm's in order", asy
   await expect(older).toBeVisible()
   await expect(page.getByText("Older entries are available.")).toBeVisible()
   let read = await entries()
-  expect(read).toBeLessThan(71)
+  expect(read).toBeLessThan(72)
   // Merged only down to the oldest entry read of a realm with more: newest first throughout.
   await expect(tableRows(page).first()).toContainText("23 Sep 04:02")
 
-  while (read < 71) {
+  while (read < 72) {
     await older.click()
     await expect.poll(entries).toBeGreaterThan(read)
     read = await entries()
   }
-  await expect(page.getByText("Showing 1–20 of 71")).toBeVisible()
+  await expect(page.getByText("Showing 1–20 of 72")).toBeVisible()
   await expect(older).toHaveCount(0)
 })
 

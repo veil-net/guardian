@@ -12,6 +12,7 @@ import { ChoiceList } from "@/components/console/choice-list"
 import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
 import { softBadge, StatusDot } from "@/components/console/primitives"
+import { DEVICE_WORD } from "@/components/console/protect/vocabulary"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
@@ -20,7 +21,7 @@ import { lowestFree } from "@/lib/guardian/address"
 import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
 import { timeLeftTone, toneBadge } from "@/lib/guardian/tone"
-import type { OverlayRealm } from "@/lib/guardian/types"
+import type { NodeKind, OverlayRealm } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
@@ -58,11 +59,18 @@ export function CommissionDialog() {
   )
 }
 
+/** What each device is, in the line under its name: the choice a sub-realm's node is given. */
+const DEVICES: { value: NodeKind; detail: string }[] = [
+  { value: "machine", detail: "A server, gateway, workstation or container running conflux." },
+  { value: "phone", detail: "A phone running KyberSpace." },
+]
+
 /**
  * Commissioning, one group of decisions at a time: where the node goes, what
- * it is called and where it sits, what it exports, then every choice once more
- * before anything is signed. Each step is checked before the next, with the
- * API's own rules, so the last one fails only on what only the API can say.
+ * it is called and where it sits, what device it is and what it exports, then
+ * every choice once more before anything is signed. Each step is checked
+ * before the next, with the API's own rules, so the last one fails only on
+ * what only the API can say.
  */
 function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const g = useConsole()
@@ -90,9 +98,23 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const [flows, setFlows] = React.useState(true)
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  // What the device is: a computer running conflux unless a phone, which only
+  // a sub-realm takes (a genesis node is dialled by the whole tree). A phone's
+  // observer cannot yet run beside its tunnel, so its Observe traffic starts
+  // off; and a phone alone may be commissioned with no telemetry at all.
+  const [device, setDevice] = React.useState<NodeKind>("machine")
+  const [telemetry, setTelemetry] = React.useState(true)
+  const chooseDevice = (next: NodeKind) => {
+    setDevice(next)
+    setFlows(next === "machine")
+    setTelemetry(true)
+    setError("")
+  }
   const commission = useCommissionNode()
   const set = (k: keyof typeof f) => (v: string) => {
     if (k === "taints") setOwnTaints(true)
+    // The guardian realm takes no phone: back to a computer, as it is offered.
+    if (k === "realm" && device === "phone" && g.realmById(v)?.depth === 0) chooseDevice("machine")
     setF((s) => ({ ...s, [k]: v, ...(k === "realm" && !ownTaints ? { taints: offered(v) } : {}) }))
     setError("")
     setProblem(null)
@@ -104,6 +126,9 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
 
   const cr = g.realms.find((r) => r.id === f.realm) ?? g.realms[0]
   const genesis = cr.depth === 0
+  const phone = device === "phone" && !genesis
+  // Flow records travel with telemetry: none without it.
+  const observes = flows && (!phone || telemetry)
   // As the API will allocate it: active nodes only, within the realm's range.
   const nextAddr =
     lowestFree(
@@ -150,7 +175,11 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
           publicAddr: genesis ? f.pub.trim() : undefined,
           address: f.addr.trim() || undefined,
           taints: genesis || !taints.length ? undefined : taints,
-          flows,
+          // A computer is the API's default, and says nothing; a phone says so,
+          // and that it carries no export block only when Send telemetry is off.
+          ...(phone ? { kind: "phone" as const } : {}),
+          ...(phone && !telemetry ? { exports: false } : {}),
+          flows: observes,
         },
       })
       // The manifest goes to the dialog that asked for it, if it is still open.
@@ -236,19 +265,57 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             </FieldLabel>
             <Input id="c-desc" {...field("desc")} placeholder="Location and responsible team" autoFocus />
           </Field>
+          {!genesis && (
+            <ChoiceList
+              name="c-device"
+              legend="Device"
+              info={{
+                label: "About devices",
+                text: "A phone sleeps, changes networks and is switched off for days. It renews whenever KyberSpace next starts, so one that is away is not reported as failing.",
+              }}
+              value={device}
+              onChange={(v) => chooseDevice(v as NodeKind)}
+              choices={DEVICES.map((d) => ({ value: d.value, title: DEVICE_WORD[d.value], detail: d.detail }))}
+            />
+          )}
           <Field orientation="horizontal">
-            <Checkbox id="c-flows" checked={flows} onCheckedChange={(v) => setFlows(v === true)} />
+            <Checkbox id="c-flows" checked={observes} disabled={phone && !telemetry} onCheckedChange={(v) => setFlows(v === true)} />
             <FieldContent>
               <LabelWithInfo
                 htmlFor="c-flows"
                 infoLabel="About observing traffic"
-                info="The node starts with conflux up --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux up --no-observe on the node; to turn it on later, use the command the PQC inventory shows."
+                info={
+                  phone
+                    ? "The observer records which services and applications the phone reaches, never their content: flow records and the PQC inventory. On a phone it runs only in a KyberSpace build that can observe beside its tunnel."
+                    : "The node starts with conflux up --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux up --no-observe on the node; to turn it on later, use the command the PQC inventory shows."
+                }
               >
                 Observe traffic
               </LabelWithInfo>
-              <FieldDescription>Auditors see its connections, traffic volume and quantum risk, never the content.</FieldDescription>
+              <FieldDescription>
+                {!phone
+                  ? "Auditors see its connections, traffic volume and quantum risk, never the content."
+                  : telemetry
+                    ? "A phone’s observer cannot yet run beside its tunnel. Tick it only for a KyberSpace build that can."
+                    : "Off while Send telemetry is off: flow records travel with telemetry."}
+              </FieldDescription>
             </FieldContent>
           </Field>
+          {phone && (
+            <Field orientation="horizontal">
+              <Checkbox id="c-telemetry" checked={telemetry} onCheckedChange={(v) => setTelemetry(v === true)} />
+              <FieldContent>
+                <LabelWithInfo
+                  htmlFor="c-telemetry"
+                  infoLabel="About sending telemetry"
+                  info="The phone’s manifest carries its export block, so it reports its connections and peers to this guardian while it is in use. Unticked, the manifest has no export block and the phone sends nothing."
+                >
+                  Send telemetry
+                </LabelWithInfo>
+                <FieldDescription>Its readings reach this guardian while the phone is in use.</FieldDescription>
+              </FieldContent>
+            </Field>
+          )}
         </FieldGroup>
       )}
 
@@ -269,7 +336,10 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
                   ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
                 ] as [string, string, number][])),
             ["Description", f.desc.trim() || "—", 2],
-            ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", 2],
+            // A genesis node is always a computer: nothing was chosen, so nothing to change.
+            ...(genesis ? [] : ([["Device", `${DEVICE_WORD[device]} · runs ${phone ? "KyberSpace" : "conflux"}`, 2]] as [string, string, number][])),
+            ["Observe traffic", observes ? "On · flow records and PQC inventory" : "Off", 2],
+            ...(phone ? ([["Send telemetry", telemetry ? "On" : "Off · no export block in its manifest", 2]] as [string, string, number][]) : []),
           ]}
         >
           {!genesis && delegation <= 30 && (

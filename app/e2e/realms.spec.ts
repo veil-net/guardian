@@ -10,7 +10,16 @@ test("the tree shows the guardian realm over its sub-realms", async ({ page }) =
     await expect(tree.getByRole("row").nth(1)).toContainText("Root key held here")
     await expect(tree.getByRole("row").nth(1)).toContainText("Genesis nodes")
     await expect(tree.getByRole("row", { name: /^lab/ })).toContainText("Shared with office")
-  } else await expect(main.getByRole("link", { name: /^Guardian realm/ })).toBeVisible()
+    // Every node in service counts in a realm's total; a phone that is away is said apart from one not reporting.
+    await expect(tree.getByRole("row", { name: /^field/ })).toContainText("4of 6 · 1 not reporting · 1 away")
+    await expect(tree.getByRole("row", { name: /^office/ })).toContainText("5of 6 · 1 not reporting")
+  } else {
+    await expect(main.getByRole("link", { name: /^Guardian realm/ })).toBeVisible()
+    await expect(main.getByRole("link", { name: /^field/ })).toContainText("4 of 6 · 1 not reporting · 1 away")
+  }
+  const connected = main.getByRole("region", { name: "Realms at a glance" }).getByRole("group", { name: "Nodes · Connected" })
+  await expect(connected).toContainText("15of 18 nodes reporting")
+  await expect(connected.getByRole("listitem")).toHaveText(["15connected", "2not reporting", "1away"])
   for (const name of ["office", "field", "lab"]) {
     await expect(main.getByRole("link", { name: new RegExp(`^${name}`) })).toBeVisible()
   }
@@ -65,6 +74,32 @@ test("an overlay realm lists its machines, its figures lead on, and a machine op
   await figures.getByRole("link", { name: /^Expiring/ }).click()
   await expect(page).toHaveURL(/\/protect\/nodes\?filter=expiring&realm=office$/)
   await expect(page.getByRole("tab", { name: "Expiring 1" })).toHaveAttribute("aria-selected", "true")
+})
+
+test("a realm with a phone that is away counts it apart, its lapsed credential asked of nobody", async ({ page }) => {
+  await page.goto("/protect/realms/field")
+  await expect(page.getByText("6 commissioned · all members")).toBeVisible()
+  const figures = page.getByRole("region", { name: "field at a glance" })
+  // Six in service: four connected, rugged-04 not reporting, and phone-ana away.
+  const connected = figures.getByRole("group", { name: "Nodes · Connected" })
+  await expect(connected).toContainText("4of 6 nodes reporting")
+  await expect(connected.getByRole("listitem")).toHaveText(["4connected", "1not reporting", "1away"])
+  // rugged-04 expired and rugged-03 within 7 days need someone; the phone's lapsed credential renews on its next start.
+  const credentials = figures.getByRole("group", { name: "Nodes · Credentials" })
+  await expect(credentials).toContainText("2of 6 need attention")
+  await expect(credentials.getByRole("listitem")).toHaveText(["1expired", "1expires within 7 days", "3healthy", "1lapsed"])
+  await expect(credentials.getByRole("img")).toHaveAccessibleName("1 expired, 1 expire within 7 days, 3 healthy, 1 lapsed")
+  await credentials.getByRole("button", { name: "About lapsed credentials" }).click()
+  await expect(page.locator("[data-slot=tooltip-content]")).toContainText("lapsed, not expired")
+
+  const nodeRows = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Nodes/ }) }).locator("tbody tr")
+  const phone = nodeRows.filter({ hasText: "phone-ana" })
+  await expect(phone).toContainText("Phone")
+  await expect(phone).toContainText("Away")
+  await expect(phone).toContainText("Lapsed")
+  await figures.getByRole("link", { name: /^Expiring/ }).click()
+  await expect(page).toHaveURL(/\/protect\/nodes\?filter=expiring&realm=field$/)
+  await expect(page.getByRole("tab", { name: "Expiring 2" })).toHaveAttribute("aria-selected", "true")
 })
 
 test("archiving waits until no node in the realm is active, and says so beside the button", async ({ page }) => {

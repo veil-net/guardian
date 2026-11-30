@@ -370,14 +370,14 @@ function createFixtureBackend(): FixtureBackend {
     ...(served[nodeId] ?? { entries: [], source: "machine", by: null, at: null, withheld: [], offered: [] }),
   })
   const me = accounts.find((a) => a.self)!
-  // The manifest links issued, by id: when each stops working. No phone ever
-  // collects a fixture's, so one is pending until its ten minutes are up.
-  // Measured on the real clock, which the browser counts down on: the fixture
-  // clock stands still, and a link on it would never run out.
+  // The manifest links issued, by id: whose, and when each stops working. No
+  // phone collects a fixture's, so one is pending until its ten minutes are up
+  // by the fixtures' clock (which stands still unless a test moves it), or a
+  // newer link for its node ends it.
   const links = new Map<string, { nodeId: string; expiresAt: number }>()
   const linkView = (linkId: string, link: { expiresAt: number }): ApiManifestLinkStatus => ({
     id: linkId,
-    state: link.expiresAt > Date.now() ? "pending" : "expired",
+    state: link.expiresAt > getNow() ? "pending" : "expired",
     expiresAt: new Date(link.expiresAt).toISOString(),
     usedAt: null,
     usedFrom: null,
@@ -420,7 +420,7 @@ function createFixtureBackend(): FixtureBackend {
   const audit = createFixtureAudit(() => accounts)
 
   function route(method: string, path: string, query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown {
-    const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
+    const [a, id, b, nodeId, c, d] = path.split("/").filter(Boolean)
 
     // An outside auditor reaches who it is and the audits it is in, and nothing else.
     if (caller.role === "external-auditor") {
@@ -879,6 +879,35 @@ function createFixtureBackend(): FixtureBackend {
           message: null,
           sourceAddr: "10.4.0.12",
         })
+      // /realms/:id/nodes/:nodeId/manifest-links[/:linkId]: a phone's manifest,
+      // handed over once by a link. Held to the API's rules: a phone only, not
+      // a revoked one, one link pending at a time, and the link answered once.
+      if (c === "manifest-links") {
+        if (node.realmId !== id) throw new Refusal(404, "Node not found")
+        if (!d && method === "POST") {
+          if (node.kind !== "phone")
+            throw new Refusal(
+              400,
+              `Node "${node.name}" is a machine, which installs its manifest from a file (conflux enrol --manifest FILE). A manifest link is for a phone, which scans it.`
+            )
+          if (node.status !== "active") throw new Refusal(409, `Node "${node.name}" is revoked, so its manifest is no longer handed out.`)
+          const now = getNow()
+          for (const link of links.values()) if (link.nodeId === node.id && link.expiresAt > now) link.expiresAt = now
+          const linkId = crypto.randomUUID()
+          const link = { nodeId: node.id, expiresAt: now + MANIFEST_LINK_MS }
+          links.set(linkId, link)
+          record("manifest-link-issued", { link: linkId, expiresAt: new Date(link.expiresAt).toISOString() })
+          // The bearer rides in the fragment, as the API's does: 32 random bytes, kept nowhere here.
+          const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
+          const issued: ApiManifestLink = { ...linkView(linkId, link), url: `${DEPLOYMENT.apiUrl}/nodes/${node.id}/manifest#${node.id}.${token}` }
+          return issued
+        }
+        if (d && method === "GET") {
+          const link = links.get(d)
+          if (!link || link.nodeId !== node.id) throw new Refusal(404, "Manifest link not found")
+          return linkView(d, link)
+        }
+      }
       // Held to the API's rules: an enabled person, an active node, and the
       // owner it already has changes nothing.
       if (!c && method === "PATCH") {

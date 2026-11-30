@@ -107,7 +107,7 @@ test("an admin unlocks from the overview, and an auditor opens the account @desk
 test("ownership: each person's nodes, those needing attention, and what they issued", async ({ page }) => {
   await page.goto("/manage")
   const who = card(page, "Ownership")
-  await expect(who).toContainText("17 nodes · 24 certificates")
+  await expect(who).toContainText("18 nodes · 24 certificates")
   // Those who own or issued anything; the rest named once under them.
   await expect(rows(who)).toHaveCount(2)
   await expect(who).toContainText("Break Glass, Jo Wren, Sol Ibarra and Thi Nguyen own no nodes and have issued no certificates.")
@@ -119,7 +119,7 @@ test("ownership: each person's nodes, those needing attention, and what they iss
   } else {
     const hale = rows(who).filter({ hasText: "Morgan Hale" })
     await expect(hale.getByRole("cell")).toHaveText([/Morgan Hale\s*Manager\s*1 node needs attention/, "4", "8"])
-    await expect(rows(who).filter({ hasText: "Rhea Okafor" }).getByRole("cell")).toHaveText([/Rhea Okafor\s*Admin · you\s*3 nodes need attention/, "13", "16"])
+    await expect(rows(who).filter({ hasText: "Rhea Okafor" }).getByRole("cell")).toHaveText([/Rhea Okafor\s*Admin · you\s*3 nodes need attention/, "14", "16"])
     // What needs attention leads to their nodes in Protect.
     await hale.getByRole("link", { name: "1 node needs attention" }).click()
     await expect(page).toHaveURL(/\/protect\/nodes\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)

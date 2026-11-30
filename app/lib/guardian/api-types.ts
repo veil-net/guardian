@@ -867,7 +867,7 @@ export interface ApiConfluxBuild {
 
 /** Where this deployment's conflux stands, and what its updater last did. */
 export interface ApiConfluxStatus {
-  /** `latest` on a deployment of guardian's main, `dev-latest` on one of dev; null for a local conflux. */
+  /** `latest`, the production release, unless `setup.sh` was told `dev-latest`; null for a local conflux. */
   channel: "latest" | "dev-latest" | null
   source: "image" | "local" | "update" | null
   tag: string | null
