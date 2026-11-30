@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -56,9 +57,10 @@ import {
 } from './conflux-node.dto';
 import {
   buildManifest,
+  collectorToken,
   dialPort,
   encodeManifest,
-  exportCaCert,
+  type ExportSettings,
   isPeer,
   renewalUrl,
 } from './conflux-node.manifest';
@@ -465,7 +467,7 @@ export class ConfluxNodeService {
     const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
     const bootstrap = await this.bootstrap(guardianRow.bootstrap);
-    const exportConfig = this.exportConfig(node, realm);
+    const collector = this.exportSettings();
 
     return encodeManifest(
       buildManifest({
@@ -485,20 +487,15 @@ export class ConfluxNodeService {
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
-        exportConfig: exportConfig
-          ? {
-              ...exportConfig,
-              headers: this.collectorHeaders(
-                node.id,
-                this.sealer
-                  .open(
-                    node.collectorSecret,
-                    sealedAt(nodes.collectorSecret, node.anchorId),
-                  )
-                  .toString('utf8'),
-              ),
-            }
-          : null,
+        collector: collector && {
+          settings: collector,
+          secret: this.sealer
+            .open(
+              node.collectorSecret,
+              sealedAt(nodes.collectorSecret, node.anchorId),
+            )
+            .toString('utf8'),
+        },
       }),
     );
   }
@@ -681,7 +678,12 @@ export class ConfluxNodeService {
 
     // Signed, and the bootstrap list read, side by side. A window that has
     // closed -- a sub-realm whose delegation lapsed -- is the same refusal as
-    // any other, and recorded with its reason.
+    // any other, and recorded with its reason. So is anything else the signer
+    // answers that is not a failure of its own: the request is this API's,
+    // from a node already proven, so a "bad request" or a "forbidden" in the
+    // signer's words is no answer to hand a node, which is told the one thing.
+    // What the signer could not do at all (5xx) stays a failure, and is not
+    // recorded as a refusal.
     const resignable = await this.realms.resignable(realm);
     const [credential, bootstrap] = await Promise.all([
       issueNodeCredential({
@@ -693,7 +695,7 @@ export class ConfluxNodeService {
         days,
         resignable,
       }).catch(async (error: unknown) => {
-        if (error instanceof ConflictException) {
+        if (error instanceof HttpException && error.getStatus() < 500) {
           throw await refuse(error.message);
         }
         throw error;
@@ -1315,101 +1317,26 @@ export class ConfluxNodeService {
   // --- the collector -------------------------------------------------------
 
   /**
-   * The export block written into a manifest. Null only when no collector is
-   * configured, which setup no longer allows: every manifest carries one.
-   *
-   * Metrics, and flow records unless the node was commissioned without them.
-   * Traces and daemon logs are available and are not on: a daemon's logs are
-   * already on the machine's own journal, and control-plane spans are a
-   * debugging tool rather than something an operator reads. The block is seeded
-   * on the machine at enrolment and never again, so changing any of it later is
-   * an edit to `conflux.json` on the node and a restart.
+   * Where this deployment's nodes export, for `exportBlock`: null when no
+   * collector is configured, and then no manifest carries a block.
    */
-  private exportConfig(
-    node: NodeRow,
-    realm: RealmRow,
-  ): Record<string, unknown> | null {
+  private exportSettings(): ExportSettings | null {
     const endpoint = this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
       'guardian.otlpEndpoint',
     );
 
     if (!endpoint) return null;
 
-    const metricIntervalSeconds = this.config.getOrThrow<
-      GuardianConfig['metricIntervalSeconds']
-    >('guardian.metricIntervalSeconds');
-    const insecure = this.config.getOrThrow<boolean>('guardian.otlpInsecure');
-
     return {
-      enabled: true,
       endpoint,
-      insecure,
-      // The stack's CA, under GUARDIAN_TLS=internal: what lets a node verify
-      // caddy at the endpoint with nothing installed, which matters most behind
-      // a tunnel, where the endpoint is this host's IP and everything else
-      // presents Cloudflare's certificate.
-      ...exportCaCert(
+      insecure: this.config.getOrThrow<boolean>('guardian.otlpInsecure'),
+      caCert:
         this.config.get<GuardianConfig['otlpCaCert']>('guardian.otlpCaCert') ??
-          null,
-        insecure,
-      ),
-      metrics: true,
-      // Flow records: one per flow per interval, with both ends, the
-      // destination port and the bytes each way. The collector turns them into
-      // counters (collector/config.yaml); docs/observability.md says what they
-      // reveal and who may read them.
-      flows: node.flows,
-
-      /**
-       * **Without these, every node's metrics are indistinguishable.**
-       *
-       * anchor exports the `anchor_*` series under its own names and nothing
-       * else; the collector turns resource attributes into labels, and they are
-       * the only thing that says which machine a series came from. A fleet
-       * reporting into one Prometheus with no labels is one time series per
-       * metric, overwritten by whichever node scraped last — which looks like
-       * working telemetry right up until somebody asks about a specific
-       * machine.
-       *
-       * Underscored keys rather than the dotted convention OpenTelemetry
-       * prefers, because these become Prometheus label names directly and a
-       * dot is not one. Letting the exporter sanitise them would work and would
-       * mean the name an operator queries is not the name written here.
-       */
-      // anchor's own default is 60 s, and a manifest at the default says
-      // nothing. The system suite runs at 5 s.
-      ...(metricIntervalSeconds === DEFAULT_METRIC_INTERVAL_SECONDS
-        ? {}
-        : { metricIntervalNanos: metricIntervalSeconds * 1_000_000_000 }),
-      serviceName: 'anchord',
-      resourceAttributes: {
-        guardian_node: node.id,
-        guardian_node_name: node.name,
-        guardian_realm: realm.realmId,
-        guardian_realm_name: realm.name,
-        guardian_role: node.role,
-      },
+        null,
+      metricIntervalSeconds: this.config.getOrThrow<
+        GuardianConfig['metricIntervalSeconds']
+      >('guardian.metricIntervalSeconds'),
     };
-  }
-
-  /**
-   * How a node identifies itself to the collector.
-   *
-   * `Authorization: Basic base64(nodeId:secret)`, which the collector's
-   * `bearertokenauth` compares against one line per active node in a file this
-   * guardian writes (see `collectorTokens`), so revoking a node removes its line
-   * and the collector refuses it on the next connection. Per node rather than
-   * per realm, because per realm makes revoking one machine mean rotating every
-   * machine in its realm, and rotating means restarting each of them: the export
-   * block is start-time configuration.
-   *
-   * Anything in here is a credential. It reaches the manifest and nothing else.
-   */
-  private collectorHeaders(
-    nodeId: string,
-    secret: string,
-  ): Record<string, string> {
-    return { authorization: `Basic ${collectorToken(nodeId, secret)}` };
   }
 
   /**
@@ -1467,17 +1394,5 @@ export class ConfluxNodeService {
   }
 }
 
-/**
- * A node's collector token: the credential half of its `Basic` header, and one
- * line of the collector's file. Exported for the spec; the service is the only
- * caller.
- */
-export function collectorToken(nodeId: string, secret: string): string {
-  return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
-}
-
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-
-/** anchor's own metric export interval, which a manifest leaves unsaid. */
-const DEFAULT_METRIC_INTERVAL_SECONDS = 60;

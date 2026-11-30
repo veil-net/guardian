@@ -1,14 +1,11 @@
-import {
-  type INestApplication,
-  NotFoundException,
-  ValidationPipe,
-} from '@nestjs/common';
+import { type INestApplication, NotFoundException } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
+import { requestPipe } from '../common/dto';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
@@ -67,13 +64,7 @@ describe('InventoryController', () => {
       next();
     });
     // As main.ts has it.
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-      }),
-    );
+    app.useGlobalPipes(requestPipe());
     await app.init();
   });
 

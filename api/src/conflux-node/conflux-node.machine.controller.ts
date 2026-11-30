@@ -13,7 +13,7 @@ import type { Request } from 'express';
 import { Public } from '../auth/decorators';
 import { parseMachineToken } from '../auth/machine.token';
 import { sourceAddrOf } from '../common/actor';
-import { addressTracker } from '../common/throttle';
+import { NODE_THROTTLE } from '../common/throttle';
 import { RenewNodeDto } from './conflux-node.dto';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -56,40 +56,30 @@ import { ConfluxNodeService } from './conflux-node.service';
  *
  * **Throttled, and not because the secret is guessable.** It is 256 bits of
  * CSPRNG output compared in constant time, so a brute force is not the threat.
- * What is left is the cost of being asked: this is the one route an
- * unauthenticated caller on the internet can reach, and each request is a
- * database read, an unseal and — when it succeeds — an ML-DSA signature. The
- * limit is generous against honest traffic and bounds the rest.
+ * What is left is the cost of being asked: this is a route an unauthenticated
+ * caller on the internet can reach, and each request is a database read, an
+ * unseal and — when it succeeds — an ML-DSA signature. The limits are generous
+ * against honest traffic and bound the rest (`NODE_THROTTLE`).
  *
- * It also bounds how fast the renewal audit table can grow, which is the other
- * reason a refusal is only recorded for a node that exists.
+ * They also bound how fast the renewal audit table can grow, which is the
+ * other reason a refusal is only recorded for a node that exists.
  */
 @Controller('nodes/:id/credential')
 export class ConfluxNodeMachineController {
   constructor(private readonly nodes: ConfluxNodeService) {}
 
   /**
-   * Ten a minute per address.
+   * Ten a minute for each node from each address, and a hundred a minute from
+   * one address whatever nodes it names (`common/throttle.ts`).
    *
-   * A machine renews at two thirds of its window — once every sixty days on the
-   * default — and, at a start, only when that is due or its clock was found
-   * off. A running machine retries a failure a minute later (conflux's
-   * `minSleep`). One starting on an expired credential renews before each try
-   * of its restart loop, which backs off from a second to thirty, so it asks
-   * about six times in its first half-minute and twice a minute after. Ten
-   * covers one machine's worst case with room over, and about five machines
-   * behind one NAT all failing at once; more are throttled and catch up on
-   * their next try, which is the cost of a bound on the one route an
-   * unauthenticated caller can reach.
-   *
-   * By the address alone, whatever the bearer: one shaped like an operator's
-   * token would otherwise be a count of its own (`operatorTracker`), and a
-   * caller writing a fresh one each time would never meet this limit.
+   * By the node and not the address alone, because the callers share
+   * addresses: several machines behind one NAT, which by the address alone
+   * would spend one minute between them (`nodeTracker`).
    */
   @Post()
   @HttpCode(HttpStatus.OK)
   @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000, getTracker: addressTracker } })
+  @Throttle(NODE_THROTTLE)
   renew(
     @Req() request: Request,
     @Param('id') id: string,
@@ -103,7 +93,7 @@ export class ConfluxNodeMachineController {
     // What was observed rather than what was claimed: the address caddy saw.
     // main.ts trusts exactly one proxy hop and caddy discards any
     // X-Forwarded-For a client sent, so this is the node's own address -- and
-    // the one the throttle above counts per, rather than caddy's for the whole
+    // the one the throttle above counts by, rather than caddy's for the whole
     // fleet.
     return this.nodes.renew(
       nodeId,

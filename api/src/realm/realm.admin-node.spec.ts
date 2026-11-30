@@ -1,18 +1,14 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 
-import { AnchorClient } from '../anchor/anchor.client';
-import { loadAnchorConfig } from '../anchor/anchor.config';
-import { AnchorDaemon } from '../anchor/anchor.daemon';
+import type { AnchorClient } from '../anchor/anchor.client';
 import {
   Capability,
   CredentialLink_Kind,
 } from '../anchor/gen/anchor/v1/credentials';
 import { sealedAt } from '../crypto/seal';
-import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
+import { givenCredential } from '../testing/credential';
 import { testSealer } from '../testing/sealer';
+import { startSigner } from '../testing/signer';
 import type { Database } from '../database/database.module';
 import { adminNodes, realms, type RealmRow } from '../database/schema';
 import { RealmChainVerifier, type Grants } from './realm.chain';
@@ -41,31 +37,14 @@ const BLOCK = 1n << 18n;
 describe('RealmService admitting an admin node, against a real signer', () => {
   /** Each realm's seed sealed for its row, and each admin node's opened from its own. */
   const sealer = testSealer();
-  let runtimeDir: string;
-  let daemon: AnchorDaemon;
   let signer: AnchorClient;
+  let stop: () => Promise<void>;
 
   beforeAll(async () => {
-    runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-realm-'));
-    const config = {
-      ...loadAnchorConfig({}),
-      binary: PINNED_ANCHORD,
-      runtimeDir,
-      credentialsDir: join(runtimeDir, 'creds'),
-      socketPath: join(runtimeDir, 'd.sock'),
-      tokenFile: join(runtimeDir, 'token'),
-      pidFile: join(runtimeDir, 'anchord.pid'),
-      allowCredentials: true,
-    };
-    daemon = new AnchorDaemon(config);
-    signer = new AnchorClient(daemon, config);
-    await signer.ready();
+    ({ client: signer, stop } = await startSigner('realm'));
   });
 
-  afterAll(async () => {
-    await daemon.onApplicationShutdown();
-    rmSync(runtimeDir, { recursive: true, force: true });
-  });
+  afterAll(() => stop?.());
 
   /** A sub-realm of the given realm, delegated every power as `mint` does. */
   const subRealm = async () => {

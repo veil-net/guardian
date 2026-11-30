@@ -34,7 +34,12 @@ export function otlpJsonBody(token: string, limit = OTLP_BODY_LIMIT) {
   const logger = new Logger('OtlpTokenGuard');
 
   return function otlpBody(req: Request, res: Response, next: NextFunction) {
-    if (req.method !== 'POST') {
+    // Its own path, and nothing beneath it. Express mounts by prefix on the
+    // path as it was written, so a path that only starts with this one --
+    // dot segments leading somewhere else, which caddy matches once cleaned
+    // and forwards as written -- would otherwise be answered here, ahead of
+    // the throttle, with a bearer check and a line in the log.
+    if (req.method !== 'POST' || req.path !== '/') {
       next();
       return;
     }

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { AnchorClient } from '../anchor/anchor.client';
+import type { AnchorClient } from '../anchor/anchor.client';
 import { type AnchorConfig, loadAnchorConfig } from '../anchor/anchor.config';
 import { AnchorDaemon } from '../anchor/anchor.daemon';
 import { anchorReason } from '../anchor/anchor.errors';
@@ -11,6 +11,7 @@ import { Reason, Tristate } from '../anchor/gen/anchor/v1/common';
 import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import { Config } from '../anchor/gen/anchor/v1/lifecycle';
 import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
+import { startSigner } from '../testing/signer';
 import { AdminNodeClient } from './admin-node.client';
 
 /**
@@ -57,8 +58,10 @@ describe('AdminNodeClient against real anchord', () => {
   const daemons: AnchorDaemon[] = [];
   const clients: AdminNodeClient[] = [];
   let signer: AnchorClient;
+  let stopSigner: () => Promise<void>;
 
-  const daemonConfig = (allowCredentials: boolean): AnchorConfig => {
+  /** A daemon hosting no Credentials service: an admin node's, or a member's. */
+  const daemonConfig = (): AnchorConfig => {
     const runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-adm-'));
     dirs.push(runtimeDir);
 
@@ -70,13 +73,13 @@ describe('AdminNodeClient against real anchord', () => {
       socketPath: join(runtimeDir, 'd.sock'),
       tokenFile: join(runtimeDir, 'token'),
       pidFile: join(runtimeDir, 'anchord.pid'),
-      allowCredentials,
+      allowCredentials: false,
     };
   };
 
-  /** A daemon hosting no Credentials service, and a Lifecycle/Node client. */
+  /** Such a daemon, and a Lifecycle/Node client to it. */
   const hostDaemon = async () => {
-    const config = daemonConfig(false);
+    const config = daemonConfig();
     const daemon = new AnchorDaemon(config);
     const client = new AdminNodeClient(daemon, config);
     daemons.push(daemon);
@@ -87,17 +90,14 @@ describe('AdminNodeClient against real anchord', () => {
   };
 
   beforeAll(async () => {
-    const config = daemonConfig(true);
-    const daemon = new AnchorDaemon(config);
-    daemons.push(daemon);
-    signer = new AnchorClient(daemon, config);
-    await signer.ready();
+    ({ client: signer, stop: stopSigner } = await startSigner('adm'));
   });
 
   afterAll(async () => {
     for (const client of clients) client.close();
     for (const daemon of daemons) await daemon.onApplicationShutdown();
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    await stopSigner?.();
   });
 
   /**

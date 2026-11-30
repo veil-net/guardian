@@ -147,7 +147,7 @@ the root seed into Postgres, and never returns it.
 | `realmId` | optional; checked against the verified chain, which names the realm when it is absent |
 | `guardianId`, `guardianName`, `tier` | traveller's, optional; `tier` is display only — see below |
 | `issuedAt` | when it was issued. A later one for the same realm is a fresh credential, and adopted |
-| `release` | the issuer's record of the anchor release its tree runs. Not read: this guardian's `anchord` comes out of conflux's release for its branch, proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
+| `release` | the issuer's record of the anchor release its tree runs. Not read: this guardian's `anchord` comes out of the conflux release its deployment runs (`latest` unless `setup.sh` was told otherwise), proven at boot to be pinned to `genesis` ([deployment.md](deployment.md#conflux-and-the-anchor-pair)), and the pinned `anchord` itself refuses a tree that is not its genesis |
 
 **Online, offline, expired.** With a renewal pair, guardian renews its delegation in
 the background as it nears `notAfter`; a failure is recorded and stops nothing. A

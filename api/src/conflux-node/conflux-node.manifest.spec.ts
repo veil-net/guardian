@@ -1,9 +1,11 @@
 import type { NodeRow, RealmRow } from '../database/schema';
 import {
   buildManifest,
+  collectorToken,
   controlManifest,
   dialPort,
   encodeManifest,
+  exportBlock,
   exportCaCert,
   isPeer,
 } from './conflux-node.manifest';
@@ -18,7 +20,9 @@ describe('manifests', () => {
   const seed = Buffer.alloc(32, 1);
   const node = {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
+    name: 'gateway-2',
     role: 'member',
+    flows: true,
     chain: 'Y2hhaW4=',
     address: '10.20.0.7',
     publicAddr: null,
@@ -35,7 +39,7 @@ describe('manifests', () => {
     taints: ['finance'],
     bootstrap: ['genesis-1:4700'],
     apiUrl: 'https://guardian.example.gov/',
-    exportConfig: null,
+    collector: null,
   };
 
   it('gives a machine everything it renews with, and its address in the realm', () => {
@@ -67,12 +71,101 @@ describe('manifests', () => {
         publicAddr: 'gen1.example.gov:4700',
         lastRenewedAt: new Date('2030-02-01T00:00:00Z'),
       },
-      exportConfig: { enabled: true },
     });
 
     expect(renewed.issuedAt).toBe('2030-02-01T00:00:00.000Z');
     expect(renewed.listenPort).toBe(4700);
-    expect(renewed.export).toEqual({ enabled: true });
+  });
+
+  describe('the export block', () => {
+    const settings = {
+      endpoint: 'guardian.example.gov:443',
+      insecure: false,
+      caCert: null,
+      metricIntervalSeconds: 60,
+    };
+    const office = { realmId: 'realm9', name: 'office' };
+
+    it('is anchor’s ExportConfig, labelled with the node, its realm and its role', () => {
+      expect(
+        exportBlock({
+          node,
+          realm: office,
+          settings,
+          collectorSecret: 's3cret',
+        }),
+      ).toEqual({
+        enabled: true,
+        endpoint: 'guardian.example.gov:443',
+        insecure: false,
+        metrics: true,
+        flows: true,
+        serviceName: 'anchord',
+        headers: {
+          // The token the collector's file lists for the node.
+          authorization: `Basic ${collectorToken(node.id, 's3cret')}`,
+        },
+        resourceAttributes: {
+          guardian_node: node.id,
+          guardian_node_name: 'gateway-2',
+          guardian_realm: 'realm9',
+          guardian_realm_name: 'office',
+          guardian_role: 'member',
+        },
+      });
+    });
+
+    it('turns flow records off for a node commissioned without them, and keeps its metrics', () => {
+      const block = exportBlock({
+        node: { ...node, flows: false },
+        realm: office,
+        settings,
+        collectorSecret: 's3cret',
+      });
+
+      // Everything else as a flows node's: its metrics, its name, its token.
+      expect(block).toEqual({
+        ...exportBlock({
+          node,
+          realm: office,
+          settings,
+          collectorSecret: 's3cret',
+        }),
+        flows: false,
+      });
+    });
+
+    it('is written into a node’s document where a collector is configured, and only there', () => {
+      const block = exportBlock({
+        node,
+        realm,
+        settings,
+        collectorSecret: 's3cret',
+      });
+
+      expect(
+        buildManifest({ ...inputs, collector: { settings, secret: 's3cret' } })
+          .export,
+      ).toEqual(block);
+      expect(buildManifest(inputs)).not.toHaveProperty('export');
+    });
+
+    it('names the interval only where it is not anchor’s own, and the CA where one verifies the endpoint', () => {
+      const pem =
+        '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----';
+      const block = exportBlock({
+        node,
+        realm: office,
+        settings: { ...settings, caCert: pem, metricIntervalSeconds: 5 },
+        collectorSecret: 's3cret',
+      });
+
+      expect(block.metricIntervalNanos).toBe(5_000_000_000);
+      expect(block.caCert).toEqual(exportCaCert(pem, false).caCert);
+      expect(
+        exportBlock({ node, realm: office, settings, collectorSecret: 's' }),
+      ).not.toHaveProperty('metricIntervalNanos');
+    });
   });
 
   it('gives an operator a fixed-term document in a compartment of its own, relaying for nobody', () => {

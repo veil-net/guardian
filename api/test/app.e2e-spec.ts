@@ -5,7 +5,6 @@ import { join } from 'node:path';
 
 import request from 'supertest';
 
-import { PINNED_ANCHORD } from '../src/testing/credential';
 import { exportLogs, observedFlow } from '../src/testing/otlp';
 import {
   blocker,
@@ -357,7 +356,7 @@ describe('Guardian (e2e)', () => {
       // Everything else here is the API signing under the pin. This is the pin
       // refusing: the binary the image was built with, asked to issue under a
       // root of another tree.
-      const refused = await withSigner(PINNED_ANCHORD, async (c) => {
+      const refused = await withSigner(async (c) => {
         const stranger = await c.generateRealmRoot();
         const member = await c.generateIdentity();
         const now = BigInt(Date.now()) * 1_000_000n;

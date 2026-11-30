@@ -1,4 +1,4 @@
-import { type INestApplication, ValidationPipe } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
@@ -8,6 +8,7 @@ import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
+import { requestPipe } from '../../common/dto';
 import { AccountsService } from '../../accounts/accounts.service';
 import {
   EXTERNAL_AUDITOR,
@@ -285,13 +286,7 @@ describe('WorkspaceController', () => {
       Object.assign(req, { user: { subject: SOMEONE, roles } });
       next();
     });
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-      }),
-    );
+    app.useGlobalPipes(requestPipe());
     await app.init();
   });
 

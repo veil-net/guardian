@@ -1,6 +1,6 @@
 ---
 name: guardian-maintenance
-description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included, on a fresh branch from dev. Syncs guardian with anchor's dev (proto contract, anchord behaviour, manifest formats, telemetry), with traveller (the guardian renewal API and the conventions guardian mirrors) and with conflux (the guardian-node contract, and the conflux releases guardian runs and serves), rebuilds the CI tree's pinned anchord/anchorctl pair and conflux, updates dependencies and images, audits every area, sweeps the whole tree for redundancy, optimizes and consolidates area by area, audits the run's own changes until clean, keeps this skill accurate, then verifies the branch in CI on a pull request into dev and merges it there. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor, traveller or conflux, or after one has changed; or to rebuild guardian's CI binaries.
+description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included, on a fresh branch from main. Syncs guardian with anchor's main (proto contract, anchord behaviour, manifest formats, telemetry), with traveller (the guardian renewal API and the conventions guardian mirrors) and with conflux (the guardian-node contract, and the conflux releases guardian runs and serves), rebuilds the CI tree's pinned anchord/anchorctl pair and conflux, updates dependencies and images, audits every area, sweeps the whole tree for redundancy, optimizes and consolidates area by area, audits the run's own changes until clean, keeps this skill accurate, then verifies the branch in CI on a pull request into main, which the owner merges. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor, traveller or conflux, or after one has changed; or to rebuild guardian's CI binaries.
 ---
 
 # Guardian maintenance
@@ -10,8 +10,8 @@ current `anchor`, `traveller` and `conflux` siblings, rebuilds the binaries the
 suites run, updates dependencies, then audits every area and the whole tree for
 redundancy, fixes, optimizes and consolidates area by area, audits its own
 changes until clean, verifies the result, and keeps this skill accurate. It starts from an
-up-to-date `dev` and ends in a pull request into `dev`, merged once CI is green
-(`CLAUDE.md`; `docs/ci.md`, Branches).
+up-to-date `main` and ends in a pull request into `main`, green in CI, which the
+owner merges (`CLAUDE.md`; `docs/ci.md`, Branches).
 
 Read every file here before step 1:
 
@@ -77,10 +77,11 @@ These cost something that can't be undone. Check each one before acting.
 
 ### 1. Sync
 
-Switch to `dev`, fast-forward it from origin, and branch `maintenance/<date>`
-from it, never from `main` (`CLAUDE.md`). Then fetch `../anchor`, `../traveller`
-and `../conflux`, and fast-forward each to its `dev`, which guardian's `dev`
-follows. The commands are in `siblings.md`. Record which branch each sibling was
+Switch to `main`, fast-forward it from origin, and branch `maintenance/<date>`
+from it (`CLAUDE.md`). Then fetch `../anchor`, `../traveller` and `../conflux`,
+and fast-forward each to the branch it releases from (anchor's and traveller's
+`main`, conflux's `version3`), which guardian's `main` follows; a sibling's `dev`
+only where the owner says so. The commands are in `siblings.md`. Record which branch each sibling was
 on. If any is missing, stop and say so: conflux builds the binaries the suites
 run. A dirty or stale sibling is never synced or built against.
 
@@ -131,7 +132,7 @@ Follow `reference.md` (Binaries):
 
 1. The pair: `ci/anchor-pair.sh` from anchor at the proto lock's commit, into
    `bin/`, pinned to the CI tree.
-2. conflux: `ci/conflux-build.sh` from conflux at the commit its `dev-latest`
+2. conflux: `ci/conflux-build.sh` from conflux at the commit its `latest`
    release was built from, around that pair, into `$S/conflux`.
 3. Verify: what each script checks itself (the lockdown `anchorctl`, the pair
    conflux carries), no `anchoradmin*` anywhere, `git ls-files bin` empty, the
@@ -290,23 +291,22 @@ concise, with detail in the supporting files. Never edit `context.md` or
 `rules.md`: propose changes to them in the summary. Commit skill updates on the
 same branch.
 
-### 9. Verify in CI, merge, finish
+### 9. Verify in CI, hand over, finish
 
 Commit on the branch, in reviewable commits by area. Then (commands in
 `reference.md`, CI):
 
-- Push the branch and open a pull request against `dev`, naming the base
-  (`--base dev`): `main` is the default branch, and `branch-flow` fails a pull
-  request into it once `main` holds the `pull_request_target` copy (until then
-  none runs there: docs/ci.md, "Branches"). The body is the summary below.
+- Push the branch and open a pull request against `main`, the default branch
+  (`branch-flow` fails one into any other base: docs/ci.md, "Branches"). The
+  body is the summary below.
 - Watch the run. On a failure, read the failed steps' logs, fix the cause on the
   branch, rerun the local checks the fix touched, audit the fix as step 6's last
   point says, push, and watch again, until
   one run is green throughout. Fix what is wrong, the code or the test; never
   skip or weaken a test. A run that never starts means the runner is down: stop
   and say so.
-- Merge into `dev` (a merge commit) and fast-forward local `dev`. Never open or
-  merge a pull request into `main`: that is the owner's, from `dev`. Publish no
+- Leave the merge to the owner: `main` is what `setup.sh` deploys, and nobody
+  else merges into it unless the owner says so for that pull request. Publish no
   image and deploy nothing.
 
 Write no report file. Switch each sibling back to the branch it was on. End with

@@ -68,7 +68,10 @@ only when the user says so.
       or deploy, and never break the opt-in path.
 14. **Secrets and production:**
     - Never commit or log secrets, credentials, manifests, keys, renewal tokens,
-      or `secrets/` contents.
+      or `secrets/` contents. The one manifest committed is the sample consumers
+      test against (`docs/contracts/samples/node.manifest.b64`): signed beneath
+      the CI tree, for a node no database holds and a host that is nobody's, and
+      made only by its spec (`conflux-node.sample.spec.ts`).
     - Never mint a genesis, a pin, or a realm credential, but the CI tree's
       (`ci/tree/`), and that only when the user asks. Every test runs pinned
       binaries, never an unpinned one: the pair `ci/anchor-pair.sh` builds
@@ -115,7 +118,8 @@ only when the user says so.
     mode (they verify the stack's configuration works)
   - every image build
 - The system suite (`ci/system/run.sh`) runs in CI on same-repository pull
-  requests, one run per runner host, sealed as Rule 14 says.
+  requests and on a run started by hand, one run per runner host, sealed as
+  Rule 14 says.
 - The API e2e suite and `e2e-live` stay manual and run locally as part of this
   skill: they need real containers and volumes, or a deployed stack.
 - **Utility checks run locally, not in CI.** ESLint, Prettier, ShellCheck,
@@ -136,6 +140,6 @@ only when the user says so.
 - Keep the fork guard and the self-hosted `[self-hosted, Linux, X64, Docker]`
   runner. The only credential is the anchor GitHub App's read token; the suites
   sign beneath the committed CI tree.
-- CI runs on the pull request into `dev`. Validate workflow changes locally
+- CI runs on the pull request into `main`. Validate workflow changes locally
   (`actionlint`) before pushing them, and prove every change on that pull
   request's run before merging it.

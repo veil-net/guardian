@@ -174,8 +174,11 @@ export interface ManifestInputs {
   /** This guardian's genesis nodes as `host:port`, then the issuer's. */
   bootstrap: string[];
   apiUrl: string;
-  /** Null when this deployment has no collector configured. */
-  exportConfig: Record<string, unknown> | null;
+  /**
+   * This deployment's collector and the node's own secret for it, or null
+   * when no collector is configured.
+   */
+  collector: { settings: ExportSettings; secret: string } | null;
 }
 
 /** anchor's fields, which every document here starts from. */
@@ -237,11 +240,121 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     manifest.listenPort = port;
   }
 
-  if (inputs.exportConfig) {
-    manifest.export = inputs.exportConfig;
+  if (inputs.collector) {
+    manifest.export = exportBlock({
+      node: inputs.node,
+      realm: inputs.realm,
+      settings: inputs.collector.settings,
+      collectorSecret: inputs.collector.secret,
+    });
   }
 
   return manifest;
+}
+
+/** Where and how this deployment's nodes export: its collector, as configured. */
+export interface ExportSettings {
+  /** `host:port`, as `GUARDIAN_OTLP_ENDPOINT` names the collector. */
+  endpoint: string;
+  insecure: boolean;
+  /** The stack CA's PEM, or null: see `exportCaCert`. */
+  caCert: string | null;
+  metricIntervalSeconds: number;
+}
+
+/** anchor's own metric export interval, which a block leaves unsaid. */
+const DEFAULT_METRIC_INTERVAL_SECONDS = 60;
+
+/**
+ * A node's collector token: the credential half of its `Basic` header, and one
+ * line of the collector's file. One function for both, so the line the
+ * collector compares and the value the node sends cannot drift apart.
+ */
+export function collectorToken(nodeId: string, secret: string): string {
+  return Buffer.from(`${nodeId}:${secret}`, 'utf8').toString('base64');
+}
+
+/**
+ * A node's export block: `anchor.v1.ExportConfig`, field for field.
+ *
+ * Metrics, and flow records where the node was commissioned with them. Traces
+ * and daemon logs are available and are not on: a daemon's logs are already on
+ * the machine's own journal, and control-plane spans are a debugging tool
+ * rather than something an operator reads. The block is seeded on the machine
+ * at enrolment and never again, so changing any of it later is an edit to
+ * `conflux.json` on the node and a restart.
+ *
+ * `headers` is how the node identifies itself to the collector:
+ * `Authorization: Basic base64(nodeId:secret)`, which the collector's
+ * `bearertokenauth` compares against one line per exporting node in a file this
+ * guardian writes, so revoking a node removes its line and the collector
+ * refuses it on the next connection. Per node rather than per realm, because
+ * per realm makes revoking one node mean rotating every node in its realm, and
+ * rotating means restarting each of them. It is a credential, and reaches the
+ * manifest and nothing else.
+ */
+export function exportBlock(options: {
+  node: Pick<NodeRow, 'id' | 'name' | 'role' | 'flows'>;
+  realm: Pick<RealmRow, 'realmId' | 'name'>;
+  settings: ExportSettings;
+  /** The node's own collector secret, unsealed. */
+  collectorSecret: string;
+}): Record<string, unknown> {
+  const { node, realm, settings } = options;
+
+  return {
+    enabled: true,
+    endpoint: settings.endpoint,
+    insecure: settings.insecure,
+    // The stack's CA, under GUARDIAN_TLS=internal: what lets a node verify
+    // caddy at the endpoint with nothing installed, which matters most behind
+    // a tunnel, where the endpoint is this host's IP and everything else
+    // presents Cloudflare's certificate.
+    ...exportCaCert(settings.caCert, settings.insecure),
+    metrics: true,
+    // Flow records: one per flow per interval, with both ends, the
+    // destination port and the bytes each way. The collector turns them into
+    // counters (collector/config.yaml); docs/observability.md says what they
+    // reveal and who may read them.
+    flows: node.flows,
+    // anchor's own default is 60 s, and a block at the default says nothing.
+    // The system suite runs at 5 s.
+    ...(settings.metricIntervalSeconds === DEFAULT_METRIC_INTERVAL_SECONDS
+      ? {}
+      : {
+          metricIntervalNanos: settings.metricIntervalSeconds * 1_000_000_000,
+        }),
+    serviceName: 'anchord',
+    headers: {
+      authorization: `Basic ${collectorToken(node.id, options.collectorSecret)}`,
+    },
+
+    /**
+     * **Without these, every node's metrics are indistinguishable.**
+     *
+     * anchor exports the `anchor_*` series under its own names and nothing
+     * else; the collector turns resource attributes into labels, and they are
+     * the only thing that says which node a series came from. A fleet
+     * reporting into one Prometheus with no labels is one time series per
+     * metric, overwritten by whichever node scraped last — which looks like
+     * working telemetry right up until somebody asks about a specific node.
+     *
+     * Underscored keys rather than the dotted convention OpenTelemetry
+     * prefers, because these become Prometheus label names directly and a
+     * dot is not one. Letting the exporter sanitise them would work and would
+     * mean the name an operator queries is not the name written here.
+     *
+     * `guardian_node` is the one guardian reads, and the collector replaces it
+     * with the node its credential names. The rest are labels for a reader.
+     */
+    resourceAttributes: {
+      guardian_node: node.id,
+      guardian_node_name: node.name,
+      guardian_realm: realm.realmId,
+      guardian_realm_name: realm.name,
+      guardian_role: node.role,
+    },
+  };
 }
 
 /** Builds an operator's control manifest: anchor's fields, and `relay: false`. */

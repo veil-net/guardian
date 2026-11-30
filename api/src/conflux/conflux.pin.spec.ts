@@ -1,19 +1,17 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { status } from '@grpc/grpc-js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { AnchorClient } from '../anchor/anchor.client';
-import { loadAnchorConfig, type AnchorConfig } from '../anchor/anchor.config';
-import { AnchorDaemon } from '../anchor/anchor.daemon';
+import type { AnchorClient } from '../anchor/anchor.client';
 import { mapGrpcError } from '../anchor/anchor.errors';
 import { Reason } from '../anchor/gen/anchor/v1/common';
 import { RealmChainVerifier } from '../realm/realm.chain';
 import type { RealmService } from '../realm/realm.service';
 import { refusal } from '../testing/anchord.errors';
-import { givenCredential, PINNED_ANCHORD, ROOT } from '../testing/credential';
+import { givenCredential, ROOT } from '../testing/credential';
+import { startSigner } from '../testing/signer';
 import { ConfluxPin, PinRefused, realmIdOf, type Tree } from './conflux.pin';
 
 const CI_TREE = join(ROOT, 'ci', 'tree');
@@ -38,9 +36,8 @@ describe('realmIdOf', () => {
  */
 describe('ConfluxPin against a real anchord', () => {
   const given = givenCredential();
-  let runtimeDir: string;
-  let daemon: AnchorDaemon;
   let client: AnchorClient;
+  let stop: () => Promise<void>;
   let pin: ConfluxPin;
 
   const tree: Tree = {
@@ -50,19 +47,7 @@ describe('ConfluxPin against a real anchord', () => {
   };
 
   beforeAll(async () => {
-    runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-pin-'));
-    const config: AnchorConfig = {
-      ...loadAnchorConfig({}),
-      binary: PINNED_ANCHORD,
-      runtimeDir,
-      credentialsDir: join(runtimeDir, 'creds'),
-      socketPath: join(runtimeDir, 'd.sock'),
-      tokenFile: join(runtimeDir, 'token'),
-      pidFile: join(runtimeDir, 'anchord.pid'),
-    };
-    daemon = new AnchorDaemon(config);
-    client = new AnchorClient(daemon, config);
-    await client.ready();
+    ({ client, stop } = await startSigner('pin'));
     pin = new ConfluxPin(
       client,
       new RealmChainVerifier(client),
@@ -71,10 +56,7 @@ describe('ConfluxPin against a real anchord', () => {
     );
   });
 
-  afterAll(async () => {
-    await daemon?.onApplicationShutdown();
-    if (runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
-  });
+  afterAll(() => stop?.());
 
   it('derives the realm id anchord gives a root it draws', async () => {
     const root = await client.generateRealmRoot();

@@ -10,10 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { CollectorCredentials } from './conflux-node.collector';
-import {
-  collectorToken,
-  type ConfluxNodeService,
-} from './conflux-node.service';
+import { collectorToken } from './conflux-node.manifest';
+import { type ConfluxNodeService } from './conflux-node.service';
 
 /**
  * The collector's token file, which is the whole of per-node revocation at the

@@ -113,7 +113,7 @@ export function ConfluxPanel() {
               <Fact k="Channel">
                 {c.channel ?? "local"}{" "}
                 <span className="text-muted-foreground">
-                  · {c.channel === "latest" ? "follows main" : c.channel === "dev-latest" ? "follows dev" : "installed with setup.sh"}
+                  · {c.channel === "latest" ? "production release" : c.channel === "dev-latest" ? "dev release" : "installed with setup.sh"}
                 </span>
               </Fact>
               <Fact k="Release">{c.commit ? releaseOf(c) : "None"}</Fact>

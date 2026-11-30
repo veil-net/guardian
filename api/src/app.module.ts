@@ -44,20 +44,21 @@ import { RealmControlModule } from './realm-control/realm-control.module';
       cache: true,
     }),
     /**
-     * A ceiling on every route, and a tighter one on the machine route: per
-     * operator on the routes they reach with a token, per address on the rest,
-     * and a flood ceiling per address on them all (`common/throttle.ts`).
-     * Each is counted per route.
+     * A ceiling on every route, and tighter ones on the routes a node reaches:
+     * a flood ceiling per address on them all, counted first, then per operator
+     * on the routes they reach with a token, per node on the node's own, and per
+     * address on the rest (`common/throttle.ts`). Each is counted per route.
      *
      * Global because the alternative is remembering to decorate each new route
-     * that ever becomes reachable without a session. The two reachable today
+     * that ever becomes reachable without a session. Those reachable today
      * each have a controller of their own, precisely so nobody would confuse
-     * them with the session-authenticated ones: the machine route, which this
-     * throttles, and the collector's OTLP ingestion, which it skips -- one
-     * caller on the stack's own network, held to its bearer before a byte of
-     * the body is read. A default this high
-     * is not a security control on the operator routes -- those need a Keycloak
-     * token with an audience and a role -- it is a backstop.
+     * them with the session-authenticated ones: the node renewal route and
+     * the authorities' distribution point, which this throttles, and the
+     * collector's OTLP ingestion, which it skips -- one caller on the stack's
+     * own network, held to its bearer before a byte of the body is read. A
+     * default this high is not a security control on the operator routes --
+     * those need a Keycloak token with an audience and a role -- it is a
+     * backstop.
      *
      * In-process, which is what a single-instance deployment needs. Running two
      * of these behind a load balancer would want a shared store, and would want

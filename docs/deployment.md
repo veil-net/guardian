@@ -321,8 +321,8 @@ $EDITOR .env.example
 
 # 3. Setup. It checks every setting and the credential, and stops naming every
 #    problem before it changes anything; then populates secrets/ and builds and
-#    starts the stack. Run it from main (or dev): the branch names the conflux
-#    channel the API image is built with.
+#    starts the stack. The API image is built with conflux's `latest`, the
+#    production release, unless --channel names dev-latest.
 ./setup.sh
 ```
 
@@ -334,7 +334,7 @@ from the host there, beside the credential:
 | In `secrets/` | What it is |
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
-| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel, whether the sign-in pages show the use notice) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
+| `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel this deployment runs, whether the sign-in pages show the use notice) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
 | `postgres_superuser_password` … `inventory_token` | eleven generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
 | `inventory_token` | among them, the bearer the collector presents when it hands observed flows to the API for the post-quantum inventory (`POST /otlp/v1/logs`, which caddy does not forward); mounted into those two alone |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
@@ -394,13 +394,16 @@ every jar and release they fetch against the digests they carry.
 ### conflux and the anchor pair
 
 Nothing anchor-related is built or copied in by hand. The API image takes
-**conflux**, the tool every node this guardian commissions runs, from conflux's
-release for the branch this checkout is on:
+**conflux**, the tool every node this guardian commissions runs, from one of
+conflux's two channels. It is `latest` unless setup is told otherwise:
 
-| Branch | conflux channel | Its `anchord` is pinned to |
+| conflux channel | Setup takes it | Its `anchord` is pinned to |
 |---|---|---|
-| `main` | `latest`, conflux's release, with anchor's | the production genesis |
-| `dev` | `dev-latest`, conflux's dev build, with anchor's | the dev genesis |
+| `latest`, conflux's production release, with anchor's | when no channel has been named | the production genesis |
+| `dev-latest`, conflux's dev build, with anchor's | with `--channel dev-latest` | the dev genesis |
+
+A channel once named stays: a later `./setup.sh` that names none builds for the
+channel the deployment already runs, and `--channel latest` goes back.
 
 Every conflux build carries the pinned `anchord` and the lockdown `anchorctl`.
 Setup reads which release the channel names -- the SHA-256 of its `SHA256SUMS`,
@@ -413,12 +416,10 @@ to the release's `SHA256SUMS`, refuses one that carries an `anchoradmin` or whos
 `anchorctl` answers `root`, and keeps the release in `/opt/conflux`; the API runs
 its `anchord` as the signer and as each realm's admin node, and hands each
 platform's build to operators (`GET /conflux`, and `GET /conflux/<name>` for one
-build or `SHA256SUMS`, to any signed-in tier). Any other branch, a detached HEAD
-or a checkout with no git is refused unless `--channel latest` or
-`--channel dev-latest` names one.
+build or `SHA256SUMS`, to any signed-in tier).
 
 **The credential has to descend from the genesis the channel is pinned to**: a
-production credential on `main`, one under the dev genesis on `dev`. Setup prints
+production credential on `latest`, one under the dev genesis on `dev-latest`. Setup prints
 the pin the credential needs, and the API proves at boot that its `anchord` is
 pinned there — it asks the daemon to sign beneath this guardian's realm — and
 will not start on one pinned elsewhere, naming both realm ids. When the signer
@@ -444,9 +445,8 @@ both, when that copy is gone.
 ### What setup.sh does
 
 1. Checks, changing nothing: docker, compose, openssl and python3; the conflux
-   channel, from `--channel`, `--conflux`, the conflux an earlier run was given,
-   or the branch ([above](#conflux-and-the-anchor-pair)), refusing any other
-   branch — or, with
+   channel, from `--channel`, `--conflux`, the conflux or the channel an earlier
+   run was given, or `latest` ([above](#conflux-and-the-anchor-pair)) — or, with
    `--skip-build`, the one the loaded API image was built with; every setting, from
    `secrets/.env` or, before the first run, `.env.example`, reporting every
    problem at once — the login banner among them, `true` or `false` and, on,
@@ -735,8 +735,8 @@ the keystore is unreadable; losing `guardian_seal_key` makes everything sealed
 in the database unreadable. A backup that contains both the database and the
 keys protecting it is a single point of compromise.
 
-**Restoring** onto a fresh host is a checkout of the same branch,
-`./secrets/` copied back, and the dump loaded **before** anything else starts —
+**Restoring** onto a fresh host is a checkout of `main`,
+`./secrets/` copied back (the conflux channel it runs is in `secrets/.env`), and the dump loaded **before** anything else starts —
 an API that boots on an empty database ingests the credential afresh and
 generates a telemetry secret, and Keycloak imports its realm, both of which the
 dump would then land on top of:
@@ -753,6 +753,18 @@ recreates the roles and databases the first start already made, so psql's
 `already exists` for those is expected.
 
 ## Upgrades
+
+> ### The checkout is `main`
+>
+> guardian has one branch. A deployment whose checkout is the former `dev`
+> branch moves to `main` (`git switch main && git pull --ff-only origin main`)
+> and keeps the conflux channel it runs: `./setup.sh` no longer reads the
+> channel off the branch, and a run that names none builds for the one in
+> `secrets/.env`, which for such a deployment is `dev-latest`.
+> `./setup.sh --channel latest` moves it to the production release, whose
+> `anchord` runs only beneath the production genesis: for a deployment whose
+> realm credential descends from it
+> ([above](#conflux-and-the-anchor-pair)).
 
 > ### Re-run `./setup.sh` before `docker compose up`
 >

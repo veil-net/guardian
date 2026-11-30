@@ -1,30 +1,31 @@
 name: branch-flow
 
-# Whether a pull request goes where this repository's branches allow: from this repository, never a
-# fork, work into dev, main from dev alone, dev never behind main, and main only on an anchor that
-# anchor has released (docs/ci.md, "Branches"; .github/scripts/branch-flow.sh).
+# Whether a pull request goes where this repository's branch allows: from this repository, never a
+# fork, into main and nowhere else, and only on an anchor that anchor has released (docs/ci.md,
+# "Branches"; .github/scripts/branch-flow.sh).
 #
 # A workflow of its own rather than a job in ci.yml, for its triggers. Moving an open pull
-# request's base from dev to main fires `edited` and nothing else, so this has to run on it, and
-# ci.yml, which cancels a run in progress for a newer one, would then rerun the whole suite every
-# time a title or a description changed. Here an edit costs a checkout, and one that moved the
-# base fails until the pull request is pushed again: ci.yml's checks are still the old base's.
+# request's base fires `edited` and nothing else, so this has to run on it, and ci.yml, which
+# cancels a run in progress for a newer one, would then rerun the whole suite every time a title
+# or a description changed. Here an edit costs a checkout and one question to GitHub, of where
+# the locked anchor stands, and one that moved the base fails until the pull request is pushed
+# again: ci.yml does not run on an edit, so it has not run since the move.
 #
-# On pull_request_target, so what holds a pull request to the branches is the base branch's own
+# On pull_request_target, so what holds a pull request to the branch is the base branch's own
 # workflow and script. On pull_request it would be the pull request's: its copy of this file and
 # of branch-flow.sh, which it could rewrite to pass. Nothing of the pull request is checked out,
 # built or run here: the checkout is the base branch, and the pull request's head is read as data
-# alone -- its commit, which the checkout of every branch holds, for git to compare, and the
-# anchor lock in it. So a change to this file or the script judges nothing until it is in the
-# base: a base whose copy still answers pull_request runs it on neither trigger (docs/ci.md,
-# "Branches"). The token reads contents and nothing more, and is not kept.
+# alone -- its commit, which the checkout of every branch holds, for the anchor lock in it. So a
+# change to this file or the script judges nothing until main holds it: the pull request that
+# makes it is judged by the copy it replaces (docs/ci.md, "Branches"). The token reads contents
+# and nothing more, and is not kept.
 #
-# Meant to be required on dev and on main alike, beside ci.yml's checks, which the branches do
-# not yet enforce (docs/ci.md, "Branch protection"). Wherever it runs it fails rather than skips,
-# since a skipped required check counts as passing. On a hosted runner, not the self-hosted
-# one ci.yml shares with the organisation's other repositories: it is seconds of work, and would
-# otherwise queue behind a whole suite. It holds no secret but the anchor read token, minted only
-# for dev into main from this repository.
+# Meant to be required on main, beside ci.yml's checks, which the branch does not yet enforce
+# (docs/ci.md, "Branch protection"). Wherever it runs it fails rather than skips, since a skipped
+# required check counts as passing. On a hosted runner, not the self-hosted one ci.yml shares
+# with the organisation's other repositories: it is seconds of work, and would otherwise queue
+# behind a whole suite. It holds no secret but the anchor read token, minted only for a pull
+# request into main from this repository.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited]
@@ -44,20 +45,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # The base branch, which is what pull_request_target checks out, with every branch for
-      # origin/main. The script that runs is the base's.
+      # The base branch, which is what pull_request_target checks out, with every branch, so that
+      # the pull request's head commit is here to read. The script that runs is the base's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Into main from this repository's dev only, which is the one pull request that asks anchor
+      # Into main from this repository only, which is the pull request that asks anchor
       # anything: whether anchor has released the commit the proto lock names. Read access to
       # anchor's contents, from the organisation's GitHub App, as ci.yml's anchor job has it.
-      # Any other head into main is refused by the script without one, and a fork's pull request,
-      # to which pull_request_target would hand the secrets, never mints one.
+      # Any other base is refused by the script without one, and a fork's pull request, to which
+      # pull_request_target would hand the secrets, never mints one.
       - name: a token that can read anchor
         id: app
-        if: github.base_ref == 'main' && github.head_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.ANCHOR_APP_ID }}

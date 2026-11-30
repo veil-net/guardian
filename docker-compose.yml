@@ -210,10 +210,10 @@ services:
       args:
         NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
         # Where the anchord, and the conflux machines are handed, come from:
-        # latest from guardian's main, dev-latest from its dev -- the image
-        # fetches that channel's newest release -- or local, the conflux
-        # setup.sh --conflux copied into api/conflux-local/. setup.sh reads the
-        # channel off the branch and writes it into secrets/.env; without one the
+        # latest, the production release, or dev-latest -- the image fetches
+        # that channel's newest release -- or local, the conflux setup.sh
+        # --conflux copied into api/conflux-local/. setup.sh takes latest unless
+        # told otherwise and writes the channel into secrets/.env; without one the
         # build stops and says so, and nothing else here needs it.
         CONFLUX_CHANNEL: "${CONFLUX_CHANNEL:-unset}"
         # Which release of the channel: the SHA-256 of its SHA256SUMS, which
