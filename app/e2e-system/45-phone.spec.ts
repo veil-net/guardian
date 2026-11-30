@@ -11,8 +11,9 @@ import { load } from "./support/state"
  * this suite, so what a phone does is done here as a phone does it -- over
  * HTTPS, through caddy, with nothing but what its manifest carries:
  *
+ *   - its manifest is the file its manager downloads and shares with it,
+ *     and guardian answers a phone nothing else of it;
  *   - it renews with its bearer, as a machine does;
- *   - it collects its manifest by the link its manager was shown, once;
  *   - and, never having started, it is away, which the console does not count
  *     against the fleet.
  *
@@ -49,12 +50,15 @@ test("a manager commissions a phone in the console, and is handed a manifest tha
   await mgr.getByRole("button", { name: "Commission node" }).click()
   const form = mgr.getByRole("dialog", { name: "Commission node" })
   const next = form.getByRole("button", { name: "Next" })
+  // Realm, identity, options, then the review that signs it.
   await form.getByRole("radio", { name: /^office/ }).check()
   await next.click()
   await form.getByLabel("Name", { exact: true }).fill(NAME)
-  // What the node is: a computer unless said.
-  await form.getByRole("radio", { name: /^Phone/ }).check()
   await next.click()
+  // What the node is: a computer unless said.
+  const device = form.getByRole("group", { name: "Device" })
+  await expect(device.getByRole("radio", { name: /^Computer/ })).toBeChecked()
+  await device.getByRole("radio", { name: /^Phone/ }).check()
   // A phone's observer cannot yet run beside its tunnel: off unless asked for.
   await expect(form.getByRole("checkbox", { name: "Observe traffic" })).not.toBeChecked()
   await expect(form.getByRole("checkbox", { name: "Send telemetry" })).toBeChecked()
@@ -63,9 +67,11 @@ test("a manager commissions a phone in the console, and is handed a manifest tha
   await form.getByRole("button", { name: "Commission and sign" }).click()
 
   const shown = mgr.getByRole("dialog", { name: `${NAME} commissioned` })
-  // Nothing to install with: a phone loads the document in KyberSpace.
-  await expect(shown).toContainText("KyberSpace")
-  await expect(shown).not.toContainText("conflux enrol")
+  // Nothing to install with: the file is shared with the phone, which loads
+  // it in KyberSpace. No code to scan and no link: the file is the only way.
+  await expect(shown.getByRole("region", { name: "Share the manifest" })).toBeVisible()
+  await expect(shown.getByRole("region", { name: "Load it in KyberSpace" })).toBeVisible()
+  await expect(shown).not.toContainText("conflux")
   const [download] = await Promise.all([
     mgr.waitForEvent("download"),
     shown.getByRole("button", { name: `Download ${NAME}.b64` }).click(),
@@ -122,38 +128,19 @@ test("the phone renews through caddy with its bearer, and the record says so", a
   expect(history[0].sourceAddr).toBeTruthy()
 })
 
-test("the phone collects its manifest once by the link its manager is shown", async ({ as, request }) => {
+test("the manifest again is its manager's to download and share, and no route of a phone's", async ({ as, request }) => {
+  // No session, as a phone has none: caddy forwards a node its renewal alone,
+  // and this is the console's own 404.
+  const asked = await request.get(`/nodes/${phone.id}/manifest`)
+  expect(asked.status()).toBe(404)
+  expect(asked.headers()["content-type"]).toContain("text/html")
+
   const mgr = await as("mgr")
-  const links = `/realms/${phone.realmId}/nodes/${phone.id}/manifest-links`
-  const issued = (await call(mgr, "POST", links)).body as { id: string; url: string; state: string }
-  expect(issued.state).toBe("pending")
-  // Where the phone asks, with its one-time bearer as the fragment, which no browser sends.
-  const [address, bearer] = issued.url.split("#")
-  expect(address).toBe(`https://${HOST}/nodes/${phone.id}/manifest`)
-  expect(bearer.startsWith(`${phone.id}.`)).toBe(true)
-
-  // A GET of the address, as a link preview makes: the console's own 404, and nothing spent.
-  const preview = await request.get(`/nodes/${phone.id}/manifest`)
-  expect(preview.status()).toBe(404)
-  expect(preview.headers()["content-type"]).toContain("text/html")
-
-  const collect = () => request.post(`/nodes/${phone.id}/manifest`, { headers: { Authorization: `Bearer ${bearer}` } })
-  const collected = await collect()
-  expect(collected.status()).toBe(200)
-  // The document the manager downloaded: the same node, renewing at the same place.
-  const doc = open(((await collected.json()) as { manifest: string }).manifest)
+  const again = (await call(mgr, "GET", `/realms/${phone.realmId}/nodes/${phone.id}/manifest`)).body as { manifest: string }
+  const doc = open(again.manifest)
   expect(doc.renewalUrl).toBe(open(phone.manifest!).renewalUrl)
+  expect(doc.renewalSecret === open(phone.manifest!).renewalSecret, "the same bearer").toBe(true)
   expect(doc.relay).toBe(false)
-
-  // Once: the same bearer again is refused as one nobody issued is.
-  const again = await collect()
-  expect(again.status()).toBe(403)
-  expect(((await again.json()) as { message: string }).message).toBe("Not redeemable")
-
-  // And the manager reads what became of it: collected, and from where.
-  const status = (await call(mgr, "GET", `${links}/${issued.id}`)).body as { state: string; usedFrom: string | null }
-  expect(status.state).toBe("collected")
-  expect(status.usedFrom).toBeTruthy()
 })
 
 test("a phone that has never started is away, and is not counted against the fleet", async ({ as }) => {

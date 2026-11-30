@@ -2,7 +2,7 @@
 
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 
-import type { ApiManifestLink, ApiManifestLinkStatus, ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
+import type { ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
 import { nodeFromApi } from "@/lib/guardian/map"
 import type { ConfluxNode } from "@/lib/guardian/types"
 import { byId, type ById, jsonBody, putEntry, read, readOnce, retryUnlessAnswered } from "@/lib/query"
@@ -15,15 +15,11 @@ import { telemetryKeys } from "@/hooks/use-telemetry"
  *     ["realms", realmId, "nodes"]                       that realm's nodes, by id
  *     ["realms", realmId, "nodes", nodeId]               one node
  *     ["realms", realmId, "nodes", nodeId, "manifest"]   its manifest
- *     ["realms", realmId, "nodes", nodeId, "manifest-links", linkId]
- *                                                        what became of a phone's one-time manifest link
  */
 const nodeKeys = {
   nodes: (realmId: string) => [...realmKeys.realm(realmId), "nodes"] as const,
   node: (realmId: string, nodeId: string) => [...nodeKeys.nodes(realmId), nodeId] as const,
   manifest: (realmId: string, nodeId: string) => [...nodeKeys.node(realmId, nodeId), "manifest"] as const,
-  manifestLink: (realmId: string, nodeId: string, linkId: string) =>
-    [...nodeKeys.node(realmId, nodeId), "manifest-links", linkId] as const,
 }
 
 const enc = encodeURIComponent
@@ -78,57 +74,6 @@ function useNodeManifest(node: ConfluxNode | undefined, enabled: boolean) {
       (await read<{ manifest: string }>(await fetch(`${nodesPath(node!.realm)}/${enc(node!.id)}/manifest`))).manifest,
     enabled: enabled && !!node,
     ...readOnce,
-  })
-}
-
-/** How often a pending manifest link is asked after: the phone scans it within moments, or not at all. */
-const LINK_POLL_MS = 3_000
-
-/**
- * What became of a phone's manifest link: pending, collected (when, and from
- * which address) or expired. `GET /realms/:id/nodes/:id/manifest-links/:linkId`.
- * Requires manager. Never the link itself, which only its issue answers.
- *
- * Read by the one panel that shows the link, and asked again every few
- * seconds only while it is pending: a link collected or expired is settled,
- * and the panel going away with its dialog stops the read.
- */
-const manifestLinkQuery = (realmId: string, nodeId: string, linkId: string) =>
-  queryOptions({
-    queryKey: nodeKeys.manifestLink(realmId, nodeId, linkId),
-    queryFn: async () =>
-      read<ApiManifestLinkStatus>(await fetch(`${nodesPath(realmId)}/${enc(nodeId)}/manifest-links/${enc(linkId)}`)),
-    refetchInterval: (query) => (query.state.data?.state === "pending" ? LINK_POLL_MS : false),
-    retry: retryUnlessAnswered,
-  })
-
-function useManifestLinkStatus(node: Pick<ConfluxNode, "id" | "realm">, linkId: string | undefined) {
-  return useQuery({ ...manifestLinkQuery(node.realm, node.id, linkId ?? ""), enabled: !!linkId })
-}
-
-/**
- * Issues a one-time link to a phone's manifest, which the console shows as a
- * QR code: `POST /realms/:id/nodes/:id/manifest-links`. Requires manager; a
- * phone only, and not a revoked one. The link works once, for ten minutes,
- * and a newer one for the same node ends it.
- */
-function useIssueManifestLink() {
-  return useMutation({
-    mutationFn: async (node: Pick<ConfluxNode, "id" | "realm">) =>
-      read<ApiManifestLink>(await fetch(`${nodesPath(node.realm)}/${enc(node.id)}/manifest-links`, { method: "POST" })),
-    // The answer is the link, the way to the node's identity seed: gone from the mutation cache once the dialog lets go of it.
-    gcTime: 0,
-    // Its status starts from the answer, with no read of its own: everything in it but the link, which the cache never holds.
-    onSuccess: ({ id, state, expiresAt, usedAt, usedFrom }, node, _result, { client }) => {
-      client.setQueryData(manifestLinkQuery(node.realm, node.id, id).queryKey, { id, state, expiresAt, usedAt, usedFrom })
-    },
-    // Issuing one is recorded as a control event: its realm's record and every
-    // realm's, spelled out as `useSetNodeOwner` spells them.
-    onSettled: (_res, _error, node, _result, { client }) =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
-        client.invalidateQueries({ queryKey: ["control-events"] }),
-      ]),
   })
 }
 
@@ -196,15 +141,4 @@ function useSetNodeOwner() {
   })
 }
 
-export {
-  nodeKeys,
-  nodesQuery,
-  useCommissionNode,
-  useIssueManifestLink,
-  useManifestLinkStatus,
-  useNode,
-  useNodeManifest,
-  useRealmNodes,
-  useRevokeNode,
-  useSetNodeOwner,
-}
+export { nodeKeys, nodesQuery, useCommissionNode, useNode, useNodeManifest, useRealmNodes, useRevokeNode, useSetNodeOwner }

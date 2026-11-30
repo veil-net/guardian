@@ -79,7 +79,6 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "subnets-set": "set the networks served by",
   "credential-issued": "issued a control credential",
   "owner-changed": "transferred ownership of",
-  "manifest-link-issued": "issued a manifest link for",
 }
 
 export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
@@ -119,8 +118,6 @@ export function detailOf(e: ApiControlEvent) {
     const to = d.to as { subject?: string; username?: string | null } | undefined
     return `to ${to?.username ?? to?.subject ?? "another account"}`
   }
-  // Never the link: the record holds when it stops working, and it works once.
-  if (e.action === "manifest-link-issued") return d.expiresAt ? `single use · expires ${ftime(String(d.expiresAt))}` : "single use"
   if (e.action === "subnets-set") {
     const offered = (d.offered as string[] | undefined) ?? []
     const withheld = (d.withheld as string[] | undefined) ?? []
@@ -137,7 +134,6 @@ const ACTION_FILTERS: { value: string; label: string; actions: ApiControlAction[
   { value: "networks", label: "Networks", actions: ["subnets-set"] },
   { value: "owners", label: "Ownership", actions: ["owner-changed"] },
   { value: "credentials", label: "Control credentials", actions: ["credential-issued"] },
-  { value: "links", label: "Manifest links", actions: ["manifest-link-issued"] },
 ]
 
 /**
@@ -196,8 +192,8 @@ export function ControlActivity({ r }: { r: RealmView }) {
           <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
             <p className="text-sm font-medium">No control actions recorded in {r.label}</p>
             <p className="max-w-xl text-xs text-muted-foreground">
-              Blocks, compartment moves, networks, ownership changes, control credentials and manifest links are recorded
-              here with their outcome, and export as CSV.
+              Blocks, compartment moves, networks, ownership changes and control credentials are recorded here with their
+              outcome, and export as CSV.
             </p>
           </div>
         )

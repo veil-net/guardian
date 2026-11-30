@@ -343,6 +343,7 @@ export function fixtureInventoryMachines(nodes: ApiNode[], realmId: string, wind
         nodeId: n.id,
         name: n.name,
         realmId: n.realmId,
+        exports: n.exports,
         flows: n.flows,
         state: records ? "observing" : n.flows ? "silent" : "not-observing",
         lastRecordAt: mine.length ? iso(Math.max(...mine.map((m) => m.b.lastSeen))) : null,

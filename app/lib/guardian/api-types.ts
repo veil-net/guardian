@@ -182,15 +182,7 @@ export interface ApiControlCredential {
   manifest: string
 }
 
-export type ApiControlAction =
-  | "blocked"
-  | "unblocked"
-  | "taints-moved"
-  | "subnets-set"
-  | "credential-issued"
-  | "owner-changed"
-  /** A one-time link to a phone's manifest; its details are `{ link, expiresAt }`, never the link itself. */
-  | "manifest-link-issued"
+export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued" | "owner-changed"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {
@@ -270,29 +262,6 @@ export interface ApiNode {
 /** `PATCH /realms/:id/nodes/:id`: the account that answers for the machine from now on. Manager. */
 export interface UpdateNodeBody {
   owner: string
-}
-
-/**
- * `GET /realms/:id/nodes/:id/manifest-links/:linkId`: what became of a phone's
- * one-time manifest link, for the manager who issued it. Never the link.
- */
-export interface ApiManifestLinkStatus {
-  id: string
-  /** Pending until the phone collects it or its ten minutes are up, by the API's clock. */
-  state: "pending" | "collected" | "expired"
-  expiresAt: string
-  /** When the manifest was handed over, and to which address. */
-  usedAt: string | null
-  usedFrom: string | null
-}
-
-/**
- * `POST /realms/:id/nodes/:id/manifest-links`: the link, answered this once.
- * `url` is a secret: `https://<guardian>/nodes/<nodeId>/manifest#<nodeId>.<token>`,
- * redeemed once within ten minutes. Manager; a phone only.
- */
-export interface ApiManifestLink extends ApiManifestLinkStatus {
-  url: string
 }
 
 /**
@@ -846,6 +815,8 @@ export interface ApiInventoryMachine {
   nodeId: string
   name: string
   realmId: string
+  /** Whether its manifest carries the export block: without it, it reports no telemetry at all. */
+  exports: boolean
   /** Whether it was commissioned to observe. */
   flows: boolean
   /** `silent`: asked to observe, and nothing in the window. */

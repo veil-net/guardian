@@ -176,7 +176,7 @@ test.describe("a phone", () => {
     expect(lines.find((l) => l.startsWith("uplink-1,"))).toMatch(/^uplink-1,Computer,field,/)
   })
 
-  test("a user is not offered its manifest, nor a QR code for it", async ({ page }) => {
+  test("a user is not offered its manifest", async ({ page }) => {
     await asRole(page, "user")
     await page.reload()
     await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
@@ -184,21 +184,19 @@ test.describe("a phone", () => {
     const sheet = nodeSheet(page, "phone-ana")
     await expect(sheet).toContainText("Away")
     await expect(sheet.getByRole("button", { name: "Download manifest again" })).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Show QR code" })).toHaveCount(0)
   })
 
-  test("a manager reaches the QR code from its sheet, beside the file", async ({ page }) => {
+  test("a manager downloads its manifest again from its sheet, to share with the phone once more", async ({ page }) => {
     await asRole(page, "manager")
     await page.reload()
     await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
     await page.getByRole("button", { name: "Open phone-ana" }).click()
     await nodeSheet(page, "phone-ana").getByRole("button", { name: "Download manifest again" }).click()
     const manifest = dialog(page, "Manifest for phone-ana")
-    await expect(manifest).toContainText("for loading into KyberSpace again. Every download is logged.")
+    await expect(manifest).toContainText("for sharing with the phone again. Every download is logged.")
     await expect(manifest.getByRole("button", { name: /Download phone-ana\.b64/ })).toBeEnabled()
-    await manifest.getByRole("button", { name: "Show QR code" }).click()
-    await expect(manifest.getByRole("img", { name: "QR code for phone-ana's manifest link" })).toBeVisible()
-    await expect(manifest).toContainText("Waiting for the phone")
+    await expect(manifest.getByRole("region", { name: "Load it in KyberSpace" })).toBeVisible()
+    await expect(manifest).not.toContainText("conflux")
   })
 })
 

@@ -174,7 +174,7 @@ goes into every pack whose frameworks call on it.
 ## Tests
 
 Guardian tests its own records against statements that should hold -- no
-connection on a NULL cipher or TLS older than 1.2, no node on an expired
+connection on a NULL cipher or TLS older than 1.2, no computer on an expired
 credential, nobody changing their own access, every certificate authority
 signing with ML-DSA -- each tied in the catalogue to
 the requirements it bears on. They run hourly, and when a manager asks

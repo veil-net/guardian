@@ -176,7 +176,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     return found.includes("failing") ? "failing" : found.includes("attention") ? "attention" : "passing"
   }
   const catalogue = (): ApiCatalogue => ({
-    version: "2026.11.4",
+    version: "2026.11.5",
     frameworks: FRAMEWORKS.map((f) => ({ ...f, controls: f.controls.map((c) => ({ ...c, status: statusOf(c.tests) })) })),
     evidence: EVIDENCE,
     tests: tests.map(({ id, title, area }) => ({ id, title, area })),
@@ -469,7 +469,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       if (!file) return pack
       if (pack.status !== "complete") throw new AuditRefusal(404, "This pack has no manifest because it did not complete.")
       if (file === "manifest.json") {
-        return new AuditFile({ type: "application/json", filename: `manifest-${id}.json`, text: `${JSON.stringify({ pack: id, catalogue: "2026.11.4", frameworks: pack.frameworks, period: pack.period }, null, 2)}\n` })
+        return new AuditFile({ type: "application/json", filename: `manifest-${id}.json`, text: `${JSON.stringify({ pack: id, catalogue: "2026.11.5", frameworks: pack.frameworks, period: pack.period }, null, 2)}\n` })
       }
       if (file === "signatures" && algorithm) {
         const known = { es384: "ES384", "ml-dsa-87": "ML-DSA-87" }[algorithm]
@@ -519,7 +519,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
 type Framework = Omit<ApiCatalogue["frameworks"][number], "controls"> & { controls: Omit<ApiCatalogueControl, "status">[] }
 
 /**
- * The API's catalogue (`api/src/audit/catalogue/`), version 2026.11.4, as data:
+ * The API's catalogue (`api/src/audit/catalogue/`), version 2026.11.5, as data:
  * the API's is the one that counts, and is reviewed there.
  */
 const FRAMEWORKS: Framework[] = [
@@ -652,13 +652,13 @@ const EVIDENCE: ApiCatalogue["evidence"] = [
   { id: "machine-inventory", name: "Node inventory", kind: "snapshot", description: "Every commissioned node with its realm, what it is (a machine or a phone), address, owner, commissioner, credential and expiry." },
   { id: "credential-renewals", name: "Credential renewals", kind: "log", description: "Every node's renewal attempts, with the reason and source address of each refusal." },
   { id: "revocations", name: "Revocations", kind: "log", description: "Revoked nodes and certificates, with the actor, time and reason." },
-  { id: "network-control-changes", name: "Network control changes", kind: "log", description: "Blocks, compartment changes, served networks and control credentials issued, with the actor and outcome." },
+  { id: "network-control-changes", name: "Network control changes", kind: "log", description: "Blocks, compartment changes, served networks, control credentials issued and changes of a node's owner, with the actor and outcome." },
   { id: "blocks-in-force", name: "Blocks in force", kind: "snapshot", description: "Nodes currently blocked from the overlay, with the start time and reason." },
   { id: "cbom", name: "Cryptographic inventory", kind: "snapshot", description: "A CycloneDX CBOM per realm: every key exchange observed, and its risk to a quantum-capable adversary." },
   { id: "certificate-inventory", name: "Certificate inventory", kind: "snapshot", description: "Every certificate guardian issued, with its key, validity period and revocation status." },
   { id: "key-management-record", name: "Key management record", kind: "log", description: "Certificate authorities created and changed; certificates issued, renewed and revoked; revocation lists published." },
   { id: "tls-probes", name: "Encryption-in-transit tests", kind: "snapshot", description: "The latest probe of each watched TLS endpoint: protocol version, key exchange and certificate." },
-  { id: "monitoring-coverage", name: "Monitoring coverage", kind: "snapshot", description: "Which nodes report telemetry and which observe flows." },
+  { id: "monitoring-coverage", name: "Monitoring coverage", kind: "snapshot", description: "Which nodes were commissioned to export telemetry, which to observe flows, and what each reported." },
   { id: "platform-configuration", name: "Platform configuration", kind: "document", description: "Published ports, conflux release, control mode and stack components, as declared by setup.sh." },
   { id: "sign-ins", name: "Sign-ins", kind: "log", description: "Every successful and failed sign-in recorded by Keycloak, as retained by guardian." },
   { id: "keycloak-changes", name: "Identity provider changes", kind: "log", description: "Every change made through Keycloak's admin API, from guardian or from the Keycloak admin console." },
@@ -761,7 +761,7 @@ const TESTS: TestState[] = [
     ["ldap.office.example.gov:636", "Key exchange P-256 (classical)"],
     ["vpn.example.gov:443", "Key exchange P-384 (classical)"],
   ]),
-  testOf("no-expired-machine-credential", "No commissioned node runs on an expired credential", "protect", [["2026-06-02T09:00:00Z", "passing", 12, 0], ["2026-10-27T08:00:00Z", "failing", 17, 1]], [["rugged-04 · field", "Credential expired 2026-09-12T00:00:00Z"]]),
+  testOf("no-expired-machine-credential", "No commissioned computer runs on an expired credential", "protect", [["2026-06-02T09:00:00Z", "passing", 12, 0], ["2026-10-27T08:00:00Z", "failing", 17, 1]], [["rugged-04 · field", "Credential expired 2026-09-12T00:00:00Z"]]),
   testOf("no-refused-renewals", "No renewal refused in the last 24 hours", "protect", [["2026-06-02T09:00:00Z", "passing", 0, 0], ["2026-11-02T22:00:00Z", "attention", 1, 1]], [["rugged-05 · field", "Refused 2026-11-02T22:00:00Z, node is revoked"]]),
   testOf("named-commissioner", "Every node was commissioned by a named person", "protect", [["2026-06-02T09:00:00Z", "passing", 18, 0]]),
   testOf("revoked-refused", "Revoked nodes are refused at renewal", "protect", [["2026-06-02T09:00:00Z", "passing", 1, 0]]),

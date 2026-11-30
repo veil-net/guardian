@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises"
 
 import {
-  asRole,
   commissionToReview,
   dialog,
   expect,
@@ -255,7 +254,7 @@ test.describe("a phone", () => {
     return JSON.parse(Buffer.from(await readFile((await download.path())!, "utf8"), "base64").toString()) as Record<string, unknown>
   }
 
-  test("is commissioned as one into a sub-realm, and its manifest is handed over as a QR code or a file", async ({ page, expectAccessible }) => {
+  test("is commissioned as one into a sub-realm, and its manifest is a file to share with it", async ({ page, expectAccessible }) => {
     const form = dialog(page, "Commission node")
     await toOptions(form, "field", "phone-ben")
 
@@ -298,100 +297,32 @@ test.describe("a phone", () => {
     const manifest = dialog(page, "phone-ben commissioned")
     await expect(manifest).toContainText("Signed from the field sub-realm root · valid 90 days.")
     await expect(manifest).toContainText("Shown once.")
-    await expect(manifest.getByRole("region", { name: "Hand it to the phone" })).toBeVisible()
+    await expect(manifest.getByRole("region", { name: "Share the manifest" })).toContainText(
+      "Send the file to the phone by a channel you would trust with a credential, and delete the copies it leaves on the way."
+    )
     await expect(manifest.getByRole("region", { name: "Load it in KyberSpace" })).toContainText(
-      "On the phone, open KyberSpace, go to Kyber Veil › Your servers, and scan the code or load the file."
+      "On the phone, open KyberSpace, go to Kyber Veil › Your servers, and load the file."
     )
     await expect(manifest).toContainText("The phone then starts, renews automatically against this guardian, and keeps 10.30.0.2.")
     await expect(manifest.getByRole("region", { name: "Get conflux" })).toHaveCount(0)
     await expect(manifest.getByRole("combobox", { name: "Platform" })).toHaveCount(0)
     await expect(manifest).not.toContainText("conflux")
     await expect(manifest).not.toContainText("renewalUrl")
-    await expect(manifest).toContainText("The code works once, for ten minutes. If it reads Collected before your phone scanned it, revoke the node.")
+    // The file is the only way it reaches the phone: no code to scan, no link.
+    await expect(manifest.getByRole("button", { name: /code|link/i })).toHaveCount(0)
+    await expectAccessible("[data-slot=dialog-content]")
 
     // The file, exactly as any node's: a phone's says it relays for nobody, and exports its readings without flow records.
     const doc = await documentOf(page, manifest, "phone-ben")
     expect(doc).toMatchObject({ formatVersion: 1, kind: "anchor", renewalAuth: "node-secret", ipv4: "10.30.0.2/22", taints: ["field"], relay: false })
     expect(doc.export).toMatchObject({ enabled: true, metrics: true, flows: false })
 
-    // The QR code: a link issued on asking, answered once and kept by nothing.
-    let scanned = false
-    await page.route("**/api/guardian/realms/field/nodes/*/manifest-links/*", async (route) => {
-      if (!scanned) return route.fallback()
-      const response = await route.fetch()
-      await route.fulfill({
-        response,
-        json: { ...((await response.json()) as object), state: "collected", usedAt: "2026-09-23T05:50:00.000Z", usedFrom: "100.64.12.77" },
-      })
-    })
-    const [issued] = await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith("/manifest-links") && r.request().method() === "POST"),
-      manifest.getByRole("button", { name: "Show QR code" }).click(),
-    ])
-    expect(issued.headers()["cache-control"]).toBe("no-store")
-    const link = (await issued.json()) as { url: string; state: string }
-    expect(link.state).toBe("pending")
-    expect(link.url).toMatch(/^https:\/\/guardian\.example\.gov\/nodes\/([^/#.]+)\/manifest#\1\.[A-Za-z0-9_-]{43}$/)
-    const code = manifest.getByRole("img", { name: "QR code for phone-ben's manifest link" })
-    await expect(code).toBeVisible()
-    await expect(manifest.getByRole("status").filter({ hasText: "Waiting for the phone" })).toBeVisible()
-    await expect(manifest).toContainText("Expires in 10:00")
-    // Dark on light, whatever the theme: a camera reads no other.
-    await expect(code.locator("path").first()).toHaveAttribute("fill", "#ffffff")
-    await expect(code.locator("path").last()).toHaveAttribute("fill", "#000000")
-    // Drawn, never written: not in the dialog's words, nor in the address.
-    await expect(manifest).not.toContainText("manifest#")
-    await expect(manifest).not.toContainText(link.url.split("#")[1])
-    expect(page.url()).not.toContain("manifest")
-    await expectAccessible("[data-slot=dialog-content]")
-
-    // The phone collects it: the panel's own read says when, and from where, and the spent code goes.
-    scanned = true
-    // Asked again every few seconds while it is pending: the next answer is the phone's.
-    const collected = manifest.getByRole("status").filter({ hasText: "Collected" })
-    await expect(collected).toContainText("23 Sep 05:50 from 100.64.12.77", { timeout: 10_000 })
-    await expect(code).toHaveCount(0)
-
-    // Issuing one is on the node's record, without the link.
+    // Commissioned, it is away until KyberSpace first starts under it.
     await manifest.getByRole("button", { name: "Done" }).click()
     await expectNoOverlay(page)
     await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ben")
     await expect(tableRows(page)).toHaveCount(1)
     await expect(tableRows(page)).toContainText("Away")
-    await page.getByRole("button", { name: "Open phone-ben" }).click()
-    const sheet = nodeSheet(page, "phone-ben")
-    await sheet.getByRole("tab", { name: "Access" }).click()
-    await expect(sheet).toContainText("r.okafor issued a manifest link for")
-    await expect(sheet).toContainText("single use · expires 23 Sep 05:58")
-    await expect(sheet).not.toContainText("manifest#")
-  })
-
-  test("a code that ran out says so, and a new one takes its place", async ({ page }) => {
-    await dialog(page, "Commission node").getByRole("button", { name: "Cancel" }).click()
-    await page.getByRole("searchbox", { name: "Search nodes" }).fill("phone-ana")
-    await page.getByRole("button", { name: "Open phone-ana" }).click()
-    await nodeSheet(page, "phone-ana").getByRole("button", { name: "Download manifest again" }).click()
-    const manifest = dialog(page, "Manifest for phone-ana")
-    const code = manifest.getByRole("img", { name: "QR code for phone-ana's manifest link" })
-
-    const [issued] = await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith("/manifest-links") && r.request().method() === "POST"),
-      manifest.getByRole("button", { name: "Show QR code" }).click(),
-    ])
-    const first = ((await issued.json()) as { id: string }).id
-    await expect(code).toBeVisible()
-    // Its ten minutes pass, by the API's clock: the first link's status alone.
-    await page.route(`**/api/guardian/realms/field/nodes/n-phone-ana/manifest-links/${first}`, async (route) => {
-      const response = await route.fetch()
-      await route.fulfill({ response, json: { ...((await response.json()) as object), state: "expired" } })
-    })
-    await expect(manifest.getByRole("status").filter({ hasText: "Expired" })).toContainText("The phone did not collect it.", { timeout: 10_000 })
-    await expect(code).toHaveCount(0)
-
-    await manifest.getByRole("button", { name: "New code" }).click()
-    await expect(code).toBeVisible()
-    await expect(manifest.getByRole("status").filter({ hasText: "Waiting for the phone" })).toBeVisible()
-    await expect(manifest.getByRole("button", { name: "New code" })).toHaveCount(0)
   })
 
   test("with Send telemetry off sends no export block, and observes nothing", async ({ page }) => {
@@ -482,15 +413,6 @@ test.describe("a phone", () => {
     await refused(await commission("g", { name: "phone-g", kind: "phone", publicAddr: "phone.example.gov:4700" }), "A phone cannot be one: commission it into a sub-realm.")
     await refused(await commission("office", { name: "ws-quiet", exports: false }), "Only a phone can be commissioned without it.")
     await refused(await commission("office", { name: "phone-x", kind: "phone", exports: false, flows: true }), "Ask for one or the other.")
-
-    // A link is a phone's alone, and its status the link's own.
-    const link = await page.request.post("/api/guardian/realms/office/nodes/n-gateway-1/manifest-links", { headers: { origin } })
-    await refused(link, "A manifest link is for a phone, which scans it.")
-    expect((await page.request.get("/api/guardian/realms/field/nodes/n-phone-ana/manifest-links/none")).status()).toBe(404)
-
-    // And of a role what the API refuses it: an auditor may not ask for one.
-    await asRole(page, "auditor")
-    expect((await page.request.post("/api/guardian/realms/field/nodes/n-phone-ana/manifest-links", { headers: { origin } })).status()).toBe(403)
   })
 })
 

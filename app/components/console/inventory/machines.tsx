@@ -148,9 +148,12 @@ export function InventoryMachines({
   )
 }
 
-/** How to turn the observer on, on the node itself. */
-function TurnItOn({ className }: { className?: string }) {
-  const command = observeCommand(useConsole().deployment.otlpEndpoint)
+/** How to turn the observer on, on the node itself. A phone has no command to run: its observer is the app's. */
+function TurnItOn({ nodeId, className }: { nodeId: string; className?: string }) {
+  const g = useConsole()
+  const command = observeCommand(g.deployment.otlpEndpoint)
+  if (g.nodeById(nodeId)?.kind === "phone")
+    return <p className={cn("text-xs text-muted-foreground", className)}>A phone’s observer cannot yet run beside its tunnel.</p>
   return (
     <div className={cn("flex items-center gap-2", className)}>
       <span className="text-xs text-muted-foreground max-md:hidden">Enable observer:</span>
@@ -190,7 +193,7 @@ function MachineRow({ m }: { m: ApiInventoryMachine }) {
       </TableCell>
       {m.state === "not-observing" ? (
         <TableCell colSpan={3} className={tableCell}>
-          <TurnItOn />
+          <TurnItOn nodeId={m.nodeId} />
         </TableCell>
       ) : (
         <>
@@ -251,7 +254,7 @@ function MachineListItem({ m, address }: { m: ApiInventoryMachine; address: stri
         {m.safePct !== null && <span className="shrink-0 font-mono text-xs">{m.safePct}%</span>}
         <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </button>
-      {m.state === "not-observing" && <TurnItOn className="px-4 pb-3 pl-8.5" />}
+      {m.state === "not-observing" && <TurnItOn nodeId={m.nodeId} className="px-4 pb-3 pl-8.5" />}
     </>
   )
 }
