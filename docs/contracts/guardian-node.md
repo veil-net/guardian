@@ -564,6 +564,34 @@ minutes.
 
 ---
 
+## A sample
+
+[`samples/phone.manifest.b64`](samples/phone.manifest.b64) is a phone's manifest as
+guardian writes one today, for a consumer's tests to load: the complete document, base64
+as it is handed over, every field of §1, §5 and §9 in it.
+
+**It is a real document, and nobody's.** Its chain is signed beneath guardian's CI tree
+(`ci/tree/`), a realm tree whose keys are committed because nothing real trusts them, to
+just before that tree's own end in 2036, where a deployment signs ninety days. Its
+identity seed was drawn for it, its node id is in no database, its renewal bearer and
+collector secret open nothing, its `caCert` is a certificate whose key was never kept,
+and its `renewalUrl` and export endpoint name `guardian.example.gov`, which is nobody's
+host.
+
+So a consumer can decode it, read every field, rewrite `chain`, `notAfter`, `issuedAt`
+and `bootstrap` as a renewal does, and check that the rest round-trips. **It cannot
+start an anchor under it with a released build:** every `anchord` anchor and conflux
+publish, and any phone build pinned to the production or the dev genesis, refuses a
+chain beneath another genesis. A build pinned to the CI tree (`ci/tree/genesis.pin`)
+starts under it, and that is a test build.
+
+Guardian's suite holds the file to what it writes (`conflux-node.sample.spec.ts`): the
+same fields, the very bytes its builder produces for the sample's contents, and a chain
+its pinned signer verifies. A change to a phone's manifest fails there until the sample
+is made again, so the file follows the code and not the other way round.
+
+---
+
 ## What conflux must never do
 
 - **Fall back to unauthenticated** on an unrecognised `renewalAuth`. §3.

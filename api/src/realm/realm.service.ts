@@ -1166,7 +1166,7 @@ const TIER_PATH_LEN: Record<string, number> = {
  * for at most ten minutes after an action. The root seed that could sign more
  * is sealed here, as it always was.
  */
-const SUB_REALM_CAPS: Capability[] = [
+export const SUB_REALM_CAPS: Capability[] = [
   Capability.CAPABILITY_TELEMETRY,
   Capability.CAPABILITY_BLOCK,
   Capability.CAPABILITY_TAINT,

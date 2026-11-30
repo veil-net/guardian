@@ -105,8 +105,9 @@ Caddy, actionlint, a `postgres -C` check in the pinned image).
 cannot read them), before a merge:
 - `System`: after its Playwright summary, `N tests ran of the N the suite holds,
   none skipped` (`ci/system/inside.sh` fails a whole run that skipped one or ran fewer).
-- `API · unit`: `Test Suites: N passed`, the four real-`anchord` specs among them
-  (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`: the
+- `API · unit`: `Test Suites: N passed`, the five real-`anchord` specs among them
+  (`anchor.client`, `admin-node.client`, `realm.admin-node`, `conflux.pin`,
+  `conflux-node.sample`: the
   ones importing `PINNED_ANCHORD` or `PINNED_BIN` from `src/testing/credential.ts`),
   and `pki.tool`, which runs the real `conflux cert` (`PINNED_CONFLUX`).
 - `anchor`: `anchor-pair: … pinned to <ci/tree/genesis.pin>`, built or kept at the
@@ -382,9 +383,14 @@ suite and the API e2e that pair inside conflux. Never build an unpinned pair
 genesis, and never hand a deployment anything built here.
 
 `api/src/testing/credential.ts` finds both (`GUARDIAN_TEST_CREDENTIAL` overrides
-the credential's path), and fails a suite that lacks either: the four
+the credential's path), and fails a suite that lacks either: the five
 real-`anchord` specs (`anchor.client`, `realm.admin-node`, `admin-node.client`,
-`conflux.pin`) throw at import. The real-`anchord` unit specs sign beneath the CI tree's realm
+`conflux.pin`, `conflux-node.sample`) throw at import. `src/testing/signer.ts`
+(`startSigner`) is the pinned `anchord` as a signer in a directory of its own, for a
+spec that needs no more than that. `conflux-node.sample.spec.ts` holds the committed
+sample phone manifest (`docs/contracts/samples/phone.manifest.b64`) to what guardian
+writes, and makes it again under `GUARDIAN_WRITE_SAMPLE=1`
+(`ci/run.sh $N api env GUARDIAN_WRITE_SAMPLE=1 pnpm test src/conflux-node/conflux-node.sample.spec.ts`). The real-`anchord` unit specs sign beneath the CI tree's realm
 (a lapsed link is a sub-realm delegated with a window already over);
 `test:e2e`'s tree is that credential with unsigned fields changed in the run's
 own copies (`givenTree()`). What needs a second tree (a lapsed or other-realm

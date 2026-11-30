@@ -68,7 +68,10 @@ only when the user says so.
       or deploy, and never break the opt-in path.
 14. **Secrets and production:**
     - Never commit or log secrets, credentials, manifests, keys, renewal tokens,
-      or `secrets/` contents.
+      or `secrets/` contents. The one manifest committed is the sample consumers
+      test against (`docs/contracts/samples/phone.manifest.b64`): signed beneath
+      the CI tree, for a node no database holds and a host that is nobody's, and
+      made only by its spec (`conflux-node.sample.spec.ts`).
     - Never mint a genesis, a pin, or a realm credential, but the CI tree's
       (`ci/tree/`), and that only when the user asks. Every test runs pinned
       binaries, never an unpinned one: the pair `ci/anchor-pair.sh` builds

@@ -1,11 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
-import { givenCredential, PINNED_ANCHORD } from '../testing/credential';
-import { AnchorClient } from './anchor.client';
-import { type AnchorConfig, loadAnchorConfig } from './anchor.config';
-import { AnchorDaemon } from './anchor.daemon';
+import { givenCredential } from '../testing/credential';
+import { startSigner } from '../testing/signer';
+import type { AnchorClient } from './anchor.client';
 import { CredentialLink_Kind } from './gen/anchor/v1/credentials';
 
 /**
@@ -34,33 +29,14 @@ const realm = {
 const genesis = { source: { $case: 'inline' as const, inline: given.genesis } };
 
 describe('AnchorClient against a real anchord', () => {
-  let runtimeDir: string;
-  let daemon: AnchorDaemon;
   let client: AnchorClient;
+  let stop: () => Promise<void>;
 
   beforeAll(async () => {
-    runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-anchor-'));
-
-    const config: AnchorConfig = {
-      ...loadAnchorConfig({}),
-      binary: PINNED_ANCHORD,
-      runtimeDir,
-      credentialsDir: join(runtimeDir, 'creds'),
-      socketPath: join(runtimeDir, 'd.sock'),
-      tokenFile: join(runtimeDir, 'token'),
-      pidFile: join(runtimeDir, 'anchord.pid'),
-    };
-
-    daemon = new AnchorDaemon(config);
-    client = new AnchorClient(daemon, config);
-
-    await client.ready();
+    ({ client, stop } = await startSigner('anchor'));
   });
 
-  afterAll(async () => {
-    await daemon?.onApplicationShutdown();
-    if (runtimeDir) rmSync(runtimeDir, { recursive: true, force: true });
-  });
+  afterAll(() => stop?.());
 
   it('draws an identity whose seed comes back inline', async () => {
     const identity = await client.generateIdentity();
