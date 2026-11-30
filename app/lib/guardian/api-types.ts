@@ -182,7 +182,15 @@ export interface ApiControlCredential {
   manifest: string
 }
 
-export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued" | "owner-changed"
+export type ApiControlAction =
+  | "blocked"
+  | "unblocked"
+  | "taints-moved"
+  | "subnets-set"
+  | "credential-issued"
+  | "owner-changed"
+  /** A one-time link to a phone's manifest; its details are `{ link, expiresAt }`, never the link itself. */
+  | "manifest-link-issued"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {
@@ -232,6 +240,9 @@ export interface ApiRealm {
   archivedAt: string | null
 }
 
+/** What a node's device is, as it was commissioned: a computer running conflux, or a phone running KyberSpace. */
+export type ApiNodeKind = "machine" | "phone"
+
 export interface ApiNode {
   id: string
   realmId: string
@@ -239,6 +250,7 @@ export interface ApiNode {
   description: string
   anchorId: string
   role: string
+  kind: ApiNodeKind
   publicAddr: string | null
   address: string | null
   notAfter: string
@@ -258,6 +270,29 @@ export interface ApiNode {
 /** `PATCH /realms/:id/nodes/:id`: the account that answers for the machine from now on. Manager. */
 export interface UpdateNodeBody {
   owner: string
+}
+
+/**
+ * `GET /realms/:id/nodes/:id/manifest-links/:linkId`: what became of a phone's
+ * one-time manifest link, for the manager who issued it. Never the link.
+ */
+export interface ApiManifestLinkStatus {
+  id: string
+  /** Pending until the phone collects it or its ten minutes are up, by the API's clock. */
+  state: "pending" | "collected" | "expired"
+  expiresAt: string
+  /** When the manifest was handed over, and to which address. */
+  usedAt: string | null
+  usedFrom: string | null
+}
+
+/**
+ * `POST /realms/:id/nodes/:id/manifest-links`: the link, answered this once.
+ * `url` is a secret: `https://<guardian>/nodes/<nodeId>/manifest#<nodeId>.<token>`,
+ * redeemed once within ten minutes. Manager; a phone only.
+ */
+export interface ApiManifestLink extends ApiManifestLinkStatus {
+  url: string
 }
 
 /**
@@ -325,7 +360,11 @@ export interface CommissionBody {
   publicAddr?: string
   address?: string
   taints?: string[]
-  /** Flow records in the export block; on unless false. */
+  /** What the device is; a machine unless said. A phone is refused in the guardian realm. */
+  kind?: ApiNodeKind
+  /** A phone only: false leaves the export block out of its manifest. Refused on a machine, and together with `flows: true`. */
+  exports?: boolean
+  /** Flow records in the export block: a machine's on unless false, a phone's off unless true. */
   flows?: boolean
 }
 

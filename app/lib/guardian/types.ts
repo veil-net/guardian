@@ -160,11 +160,20 @@ export interface OverlayRealm {
   archivedAt?: string
 }
 
-/** A commissioned machine. Its role follows from the overlay realm it sits in. */
+/**
+ * What a node's device is: a computer running conflux (a server, a gateway, a
+ * workstation, a container), or a phone running KyberSpace. A phone sleeps,
+ * changes networks and is switched off for days, and renews whenever it next
+ * starts: one that is away is not a node that is failing.
+ */
+export type NodeKind = "machine" | "phone"
+
+/** A commissioned node. Its role follows from the overlay realm it sits in. */
 export interface ConfluxNode {
   id: string
   realm: string
   name: string
+  kind: NodeKind
   address: string | null
   publicAddr: string | null
   /** Null when sealed: the API never returns a node's taints. */
@@ -210,7 +219,8 @@ export type InBandState = "running" | "starting" | "withheld" | "failed" | "off"
 export type NodeTelemetry =
   | {
       silent: true
-      why: "revoked" | "export off" | "never reported" | "not heard from"
+      /** `away`: a phone that is not reporting, which is what a phone asleep or out of reach does. */
+      why: "revoked" | "export off" | "never reported" | "not heard from" | "away"
       /** Why the admin node's last order went unanswered, when it was asked. */
       detail?: string
     }

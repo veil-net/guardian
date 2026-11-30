@@ -75,6 +75,15 @@ function Now({ n }: { n: NodeView }) {
   if (!answer) {
     if (inBand.state === "withheld" || inBand.state === "failed")
       return <Silent title="No admin node" line={`No admin node in this realm: ${inBand.reason ?? inBand.state}.`} />
+    // A phone that says nothing is away, which is what a phone does: no failed request to report, no command to run.
+    if (n.isPhone && t.silent)
+      return (
+        <Silent
+          title="Away"
+          line="The phone is asleep, switched off or out of reach."
+          note="Figures appear here once KyberSpace is next opened and the phone answers."
+        />
+      )
     if (failure)
       return (
         <Silent

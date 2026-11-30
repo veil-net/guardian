@@ -64,7 +64,7 @@ import {
   TableRows,
 } from "@/components/console/primitives"
 import { OwnerEdit } from "@/components/console/protect/owner"
-import { careOf, CredentialMeter, machinesHref, machineState, StateMark } from "@/components/console/protect/vocabulary"
+import { careOf, CredentialMeter, dueShort, machinesHref, machineState, PhoneMark, StateMark } from "@/components/console/protect/vocabulary"
 import { useAccountEvents, useAccounts, useUnlockAccount } from "@/hooks/use-accounts"
 import { useKeycloakChanges, useSignIns } from "@/hooks/use-audit"
 import { useCertificates, usePkiEvents, useRefreshCertificates } from "@/hooks/use-certificates"
@@ -310,7 +310,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
         </>
       ),
       sub: [n.realmName, n.addrShown].filter(Boolean).join(" · "),
-      due: n.days <= 7 ? (n.days < 0 ? "Expired" : `${n.days} d`) : undefined,
+      due: dueShort(n),
       action: "Open node",
       name: n.name,
       onOpen: () => g.openNode(n.id),
@@ -570,9 +570,12 @@ function Machines({ a }: { a: ApiAccount }) {
                   return (
                     <TableRow key={n.id} {...open}>
                       <TableCell className={cell}>
-                        <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
-                          {n.name}
-                        </RowOpenButton>
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                            {n.name}
+                          </RowOpenButton>
+                          <PhoneMark n={n} />
+                        </div>
                         <div className="truncate text-xs text-muted-foreground">
                           {n.realmName} · <span className="font-mono">{n.addrShown ?? "—"}</span>
                           {madeIds.has(n.id) ? ` · commissioned ${fdate(n.issuedAt)}` : ""}

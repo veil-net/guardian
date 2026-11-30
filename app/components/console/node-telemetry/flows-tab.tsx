@@ -108,6 +108,8 @@ export function FlowsTab({ n }: { n: NodeView }) {
     const f = q.data
     const arrived = (f.flows?.length ?? 0) + (f.circuits?.length ?? 0) > 0
     if (!f.exportsFlows && !arrived) {
+      // A phone has no command to run: its observer is the app's, and cannot yet run beside its tunnel.
+      if (n.isPhone) return <Note>This phone does not export flow records: its observer cannot yet run beside its tunnel.</Note>
       return (
         <Note>
           <span className="inline-flex items-center gap-1.5">
@@ -135,7 +137,9 @@ export function FlowsTab({ n }: { n: NodeView }) {
       <>
         {!f.exportsFlows && (
           <Note>
-            Commissioned without flow records, which were later enabled in its conflux.json. These are the records it sent.
+            {n.isPhone
+              ? "Commissioned without flow records, which were later enabled on the phone. These are the records it sent."
+              : "Commissioned without flow records, which were later enabled in its conflux.json. These are the records it sent."}
           </Note>
         )}
         {flows.length ? (

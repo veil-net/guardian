@@ -30,7 +30,7 @@ import {
   UnderlineTabs,
 } from "@/components/console/primitives"
 import { FlowsTab } from "@/components/console/node-telemetry/flows-tab"
-import { machineState, REACH_SAID, realmHref, StateMark } from "@/components/console/protect/vocabulary"
+import { machineState, type MachineState, REACH_SAID, realmHref, StateMark } from "@/components/console/protect/vocabulary"
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useCertificates } from "@/hooks/use-certificates"
 import { useNodeControlEvents } from "@/hooks/use-control"
@@ -92,8 +92,9 @@ export function NodeSheet() {
   )
 }
 
-/** Why a node says nothing, in a few words after its state. */
+/** Why a node says nothing, in a few words after its state; for a phone that is away, that this is what a phone does. */
 function silentWhy(t: Extract<NodeTelemetry, { silent: true }>) {
+  if (t.why === "away") return "Asleep, switched off or out of reach; it reconnects and renews when KyberSpace is next opened."
   if (t.detail) return t.detail
   if (t.why === "never reported") return "no telemetry received yet"
   if (t.why === "export off") return "no in-band response, and no OTLP export"
@@ -106,10 +107,16 @@ function renewalsCounted(n: number | undefined) {
   return n >= RENEWAL_COUNT_CAP ? `${RENEWAL_COUNT_CAP - 1}+` : n
 }
 
-/** Its credential in words, where it needs someone: "Credential expires in 3 days". */
-function credentialSaid(n: NodeView) {
-  if (n.revoked || n.credTone === "default") return null
-  return n.days < 0 ? `Credential expired ${plural(-n.days, "day")} ago` : `Credential expires in ${plural(n.days, "day")}`
+/**
+ * Its credential in words, where its clock asks something of an operator
+ * (`due`): "Credential expires in 3 days". A phone's past its date is said
+ * too, muted: it is away, not failing, and its state's line says it renews.
+ */
+function credentialSaid(n: NodeView): MachineState | null {
+  if (n.lapsed) return { tone: n.credTone, word: `Credential lapsed ${plural(-n.days, "day")} ago` }
+  if (n.due === "expired") return { tone: n.credTone, word: `Credential expired ${plural(-n.days, "day")} ago` }
+  if (n.due === "soon") return { tone: n.credTone, word: `Credential expires in ${plural(n.days, "day")}` }
+  return null
 }
 
 function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButtonElement> }) {
@@ -143,7 +150,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
     <>
       <SheetHeader className="gap-1 border-b px-4 py-3.5 pr-12 sm:px-5">
         <Eyebrow className="text-foreground/60">
-          {n.genesis ? "Genesis node" : "Node"} ·{" "}
+          {n.isPhone ? "Phone" : n.genesis ? "Genesis node" : "Node"} ·{" "}
           <Link href={realmHref(n.realm)} onClick={() => g.closeNode()} className={cn(linkText, "text-xs font-medium underline")}>
             {n.realmName}
           </Link>
@@ -173,7 +180,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
               <span aria-hidden className="text-muted-foreground max-sm:hidden">
                 ·
               </span>
-              <StateMark state={{ tone: n.credTone, word: cred }} className="font-medium" />
+              <StateMark state={cred} className="font-medium" />
             </>
           )}
         </div>
@@ -214,11 +221,16 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
   )
 }
 
-/** Its credential's level, in the words of its badge; none once it is revoked, which its state already says. */
+/**
+ * Its credential's level, in the words of its badge; none once it is revoked,
+ * which its state already says. A phone's past its date is Lapsed, muted: it
+ * renews on its next start, and its clock asks nothing of anyone (`due`).
+ */
 function credentialBadge(n: NodeView) {
   if (n.revoked) return null
-  if (n.days < 0) return { tone: "bad" as const, word: "Expired" }
-  if (n.days <= 7) return { tone: "warn" as const, word: "Within 7 days" }
+  if (n.lapsed) return { tone: "muted" as const, word: "Lapsed" }
+  if (n.due === "expired") return { tone: "bad" as const, word: "Expired" }
+  if (n.due === "soon") return { tone: "warn" as const, word: "Within 7 days" }
   return { tone: "ok" as const, word: "Valid" }
 }
 
@@ -231,7 +243,9 @@ function OverviewTab({ n }: { n: NodeView }) {
     ? `Revoked ${n.revokedAt ? ftime(n.revokedAt) : ""} by ${n.revokedBy}. Its next renewal will be refused; it stops working when its current credential expires.`
     : n.genesis
       ? "Renewed by this guardian with the guardian realm's root key. Its public address is in the bootstrap list of every manifest."
-      : "Renews automatically against this guardian. Its validity is capped by its sub-realm's delegation, not by this guardian's credential."
+      : n.isPhone
+        ? "Renews against this guardian whenever KyberSpace next starts, even after this date: a phone that is away is not failing. Its validity is capped by its sub-realm's delegation."
+        : "Renews automatically against this guardian. Its validity is capped by its sub-realm's delegation, not by this guardian's credential."
 
   return (
     <div aria-label={`${n.name} details`} role="region" className="flex flex-col gap-7">
@@ -244,7 +258,7 @@ function OverviewTab({ n }: { n: NodeView }) {
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="text-3xl font-semibold tracking-tight tabular-nums">{Math.abs(d)}</span>
           <span className="text-sm text-muted-foreground">
-            {d < 0 ? "days since it expired" : "days left"} · not after {fdate(n.notAfter)}
+            {d >= 0 ? "days left" : n.lapsed ? "days since it lapsed" : "days since it expired"} · not after {fdate(n.notAfter)}
           </span>
           {level && (
             <Badge variant="outline" className={cn(toneBadge[level.tone], "ml-auto self-center")}>
@@ -265,11 +279,17 @@ function OverviewTab({ n }: { n: NodeView }) {
                 ? "Not any more: its next renewal is refused"
                 : n.genesis
                   ? "Automatically against this guardian, with the guardian realm's root key"
-                  : `Automatically against this guardian; validity capped by the ${n.realmName} delegation`,
+                  : n.isPhone
+                    ? `Whenever KyberSpace next starts; validity capped by the ${n.realmName} delegation`
+                    : `Automatically against this guardian; validity capped by the ${n.realmName} delegation`,
             },
             {
               k: n.revoked ? "Until" : "After expiry",
-              v: n.revoked ? `It works until ${fdate(n.notAfter)}, when its current credential expires` : "It can still renew, and keeps its AnchorID and address",
+              v: n.revoked
+                ? `It works until ${fdate(n.notAfter)}, when its current credential expires`
+                : n.isPhone
+                  ? "It renews on its next start, however long after, and keeps its AnchorID and address"
+                  : "It can still renew, and keeps its AnchorID and address",
             },
           ].map((f) => ({ ...f, v: <span className="font-sans">{f.v}</span> }))}
         />
@@ -436,7 +456,13 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
   if (record.isPending) return <Loading label="Loading renewals…" lines={4} />
   if (record.error) return <ReadError title="Renewals could not be loaded" error={record.error} retry={record} className="p-0" />
   if (!renewals.length) {
-    return <p className="text-xs text-muted-foreground">No renewals yet. The node renews automatically once conflux up is running.</p>
+    return (
+      <p className="text-xs text-muted-foreground">
+        {n.isPhone
+          ? "No renewals yet. The phone renews automatically once KyberSpace has loaded its manifest."
+          : "No renewals yet. The node renews automatically once conflux up is running."}
+      </p>
+    )
   }
 
   const [last] = renewals

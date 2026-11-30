@@ -32,12 +32,15 @@ import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import {
   CredentialMeter,
   credShort,
+  DEVICE_WORD,
+  isAway,
   machinesHref,
   machineState,
   observerOf,
   type MachineFilter,
   type MachinesParams,
   ownerName,
+  PhoneMark,
   reachedText,
   StateMark,
 } from "@/components/console/protect/vocabulary"
@@ -48,11 +51,17 @@ import type { NodeTelemetry } from "@/lib/guardian/types"
 
 type Row = { n: NodeView; t: NodeTelemetry }
 
+/**
+ * A phone that is away is not a node that is not reporting, and its
+ * credential's clock asks nothing (`due`): it is under Away, never under Not
+ * reporting or Expiring.
+ */
 const FILTERS: { value: MachineFilter; label: string; test: (r: Row) => boolean }[] = [
   { value: "all", label: "All", test: () => true },
   { value: "connected", label: "Connected", test: ({ n, t }) => !n.revoked && !t.silent },
-  { value: "silent", label: "Not reporting", test: ({ n, t }) => !n.revoked && t.silent },
-  { value: "expiring", label: "Expiring", test: ({ n }) => !n.revoked && n.days <= 7 },
+  { value: "silent", label: "Not reporting", test: ({ n, t }) => !n.revoked && t.silent && !isAway(t) },
+  { value: "away", label: "Away", test: ({ n, t }) => !n.revoked && isAway(t) },
+  { value: "expiring", label: "Expiring", test: ({ n }) => n.due !== null },
   { value: "blocked", label: "Blocked", test: ({ n }) => n.block !== null },
   { value: "revoked", label: "Revoked", test: ({ n }) => n.revoked },
 ]
@@ -95,6 +104,8 @@ function Machines() {
     .sort((a, b) => ownerName(a.owner, people).localeCompare(ownerName(b.owner, people)))
   const scoped = inRealm.filter(({ n }) => !owner || n.owner.subject === owner)
   const test = (FILTERS.find((f) => f.value === filter) ?? FILTERS[0]).test
+  // Away is offered only where a phone is in service, or the address already names it: a fleet with none never sees it.
+  const filters = FILTERS.filter((f) => f.value !== "away" || filter === "away" || scoped.some(({ n }) => n.isPhone && !n.revoked))
   const q = query.trim().toLowerCase()
   const rows = scoped
     .filter(test)
@@ -119,9 +130,10 @@ function Machines() {
   const exportCsv = () => {
     const file = `nodes-${today()}.csv`
     downloadCsv(file, [
-      ["Node", "Realm", "Overlay address", "Public address", "Status", "Reached", "Peers", "Credential", "Not after", "Owner", "Observer", "AnchorID"],
+      ["Node", "Device", "Realm", "Overlay address", "Public address", "Status", "Reached", "Peers", "Credential", "Not after", "Owner", "Observer", "AnchorID"],
       ...rows.map(({ n, t }) => [
         n.name,
+        DEVICE_WORD[n.kind],
         n.realmName,
         n.address ?? "",
         n.publicAddr ?? "",
@@ -165,7 +177,7 @@ function Machines() {
             label="Filter nodes"
             value={filter}
             onValueChange={(f) => set({ filter: f })}
-            items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: scoped.filter(f.test).length }))}
+            items={filters.map((f) => ({ value: f.value, label: f.label, count: scoped.filter(f.test).length }))}
           />
           <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
             <NativeSelectOption value="">Any owner</NativeSelectOption>
@@ -223,9 +235,12 @@ function Machines() {
                   <TableRow key={n.id} {...open} className={cn(open.className, n.revoked && "text-muted-foreground")}>
                     <TableCell className={cell}>
                       <div className="min-w-0">
-                        <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
-                          {n.name}
-                        </RowOpenButton>
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                            {n.name}
+                          </RowOpenButton>
+                          <PhoneMark n={n} />
+                        </div>
                         <div className="max-w-64 truncate text-xs text-muted-foreground">
                           {n.realmName}
                           {n.desc ? ` · ${n.desc}` : ""}

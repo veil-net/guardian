@@ -14,6 +14,7 @@ import { testsHref } from "@/components/console/audit/vocabulary"
 import { accountNeed, peopleHref, personHref, personName } from "@/components/console/manage/vocabulary"
 import { Page, PageHeader } from "@/components/console/primitives"
 import { CredentialCard, PlatformCard } from "@/components/console/protect/overview-panels"
+import { dueShort, reportingTally, reportingTile } from "@/components/console/protect/vocabulary"
 import { useNavPages, type ProductId } from "@/components/nav-pages"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useAuditTests } from "@/hooks/use-audit"
@@ -174,28 +175,24 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
 
   // Protect: the fleet the console already holds, and what each node reports.
   const protect = product("protect")!
-  const reporting = g.active.filter((n) => !g.telemetryOf(n).silent).length
+  // Every node in service is in the count; a phone that is away is said apart, and its credential's clock asks nothing (`due`).
+  const fleet = reportingTally(g.active.map((n) => ({ n, t: g.telemetryOf(n) })))
   const views = g.active.map(g.nodeView).sort((a, b) => a.days - b.days)
-  const expired = views.filter((n) => n.days < 0)
-  const expiring = views.filter((n) => n.days >= 0 && n.days <= 7)
+  const expired = views.filter((n) => n.due === "expired")
+  const expiring = views.filter((n) => n.due === "soon")
   const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
   tiles.push({
     key: "protect",
     area: protect.title,
     label: "Fleet",
-    figure: reporting,
+    figure: fleet.connected,
     context: `of ${plural(g.active.length, "node")} reporting`,
-    bar: {
-      label: `${reporting} reporting, ${g.active.length - reporting} not reporting`,
-      parts: [
-        { key: "reporting", value: reporting, tone: "ok" },
-        { key: "silent", value: g.active.length - reporting, tone: "muted" },
-      ],
-    },
+    bar: reportingTile(fleet, "reporting").bar,
     counts: [
       { key: "expired", tone: "bad", n: expired.length, word: "expired" },
       { key: "expiring", tone: "warn", n: expiring.length, word: expiring.length === 1 ? "expires within 7 days" : "expire within 7 days" },
       { key: "blocked", tone: "muted", n: blocks, word: "blocked" },
+      ...(fleet.away ? [{ key: "away", tone: "muted" as const, n: fleet.away, word: "away" }] : []),
     ],
     action: { href: protect.href, label: "Open", name: protect.title },
   })
@@ -225,7 +222,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         </>
       ),
       sub: "Renews automatically on next start; the node keeps its address.",
-      due: "Expired",
+      due: dueShort(n),
       action: "Open node",
       name: n.name,
       onOpen: () => g.openNode(n.id),
@@ -245,7 +242,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         </>
       ),
       sub: `Last renewed ${n.renewedAgo}.`,
-      due: dueIn(n.days),
+      due: dueShort(n),
       action: "Open node",
       name: n.name,
       onOpen: () => g.openNode(n.id),

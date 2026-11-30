@@ -29,7 +29,13 @@ import {
   tableHeadRow,
   TableRows,
 } from "@/components/console/primitives"
-import { realmHref } from "@/components/console/protect/vocabulary"
+import {
+  realmHref,
+  reportingSaid,
+  reportingTally,
+  reportingTile,
+  type ReportingTally,
+} from "@/components/console/protect/vocabulary"
 import { TreeCell, treeIndent, treeRows } from "@/components/console/tree-table"
 import { fdate, plural, tierLabel } from "@/lib/guardian/format"
 import { useConsole, type RealmView } from "@/hooks/use-console"
@@ -56,10 +62,11 @@ function Realms() {
   const credentialDays = g.credential.days
   const daysOf = (r: RealmView) => (r.isRoot ? credentialDays : r.days)
 
-  // Who is connected, realm by realm.
-  const activeIn = (r: RealmView) => g.active.filter((n) => n.realm === r.id)
-  const heardIn = (r: RealmView) => activeIn(r).filter((n) => !g.telemetryOf(n).silent).length
-  const heard = views.reduce((sum, r) => sum + heardIn(r), 0)
+  // Who is connected, realm by realm and in all: every node in service counts, a phone that is away said apart.
+  const readings = g.active.map((n) => ({ n, t: g.telemetryOf(n) }))
+  const tallyIn = (r: RealmView) => reportingTally(readings.filter(({ n }) => n.realm === r.id))
+  const fleet = reportingTally(readings)
+  const reporting = reportingTile(fleet, "connected")
   const shared = new Set(subs.filter((r) => r.sharesRangeWith.length).map((r) => r.cidr)).size
 
   // The delegation that ends first, and every realm's on the time-left scale.
@@ -85,19 +92,10 @@ function Realms() {
       area: "Nodes",
       label: "Connected",
       action: { href: "/protect/nodes", label: "Nodes" },
-      figure: heard,
+      figure: fleet.connected,
       context: `of ${plural(g.active.length, "node")} reporting`,
-      bar: {
-        label: `${heard} connected, ${g.active.length - heard} not reporting`,
-        parts: [
-          { key: "connected", value: heard, tone: "ok" },
-          { key: "silent", value: g.active.length - heard, tone: "muted" },
-        ],
-      },
-      counts: [
-        { key: "connected", tone: "ok", n: heard, word: "connected" },
-        { key: "silent", tone: "muted", n: g.active.length - heard, word: "not reporting" },
-      ],
+      bar: reporting.bar,
+      counts: reporting.counts,
     },
     ...(soonest
       ? [
@@ -176,7 +174,7 @@ function Realms() {
       )}
 
       <div className="flex flex-wrap items-start gap-4">
-        <RealmTree className="min-w-0 grow-999 basis-160" views={views} heardIn={heardIn} activeIn={activeIn} />
+        <RealmTree className="min-w-0 grow-999 basis-160" views={views} tallyIn={tallyIn} />
 
         <Card className="min-w-0 grow basis-75 gap-0 py-0">
           <PanelHeader title="Delegation chain" meta="From the verified chain" />
@@ -247,13 +245,12 @@ function Realms() {
  */
 function RealmTree({
   views,
-  heardIn,
-  activeIn,
+  tallyIn,
   className,
 }: {
   views: RealmView[]
-  heardIn: (r: RealmView) => number
-  activeIn: (r: RealmView) => unknown[]
+  /** A realm's nodes in service by whether they report (`reportingTally`). */
+  tallyIn: (r: RealmView) => ReportingTally
   className?: string
 }) {
   const g = useConsole()
@@ -265,17 +262,20 @@ function RealmTree({
   )
   const subs = views.filter((r) => !r.isRoot).length
   const facts = (r: RealmView) => {
-    const of = activeIn(r).length
-    const heard = heardIn(r)
+    const tally = tallyIn(r)
+    const heard = tally.connected
+    const of = heard + tally.silent + tally.away
     const days = r.isRoot ? g.credential.days : r.days
     return {
       of,
       heard,
+      // Healthy when every node that should be heard is: a phone that is away is not one that fails.
+      allHeard: heard > 0 && tally.silent === 0,
       days,
       tone: timeLeftTone(days),
       until: r.isRoot ? `${g.credential.notAfterLabel} · ${g.renewal.source}` : r.notAfterLabel,
       pct: r.isRoot ? g.credential.pct : r.pct,
-      connected: of ? `of ${of}${of - heard ? ` · ${of - heard} not reporting` : ""}` : "No nodes",
+      connected: of ? reportingSaid(tally) : "No nodes",
     }
   }
 
@@ -305,7 +305,7 @@ function RealmTree({
                       <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
                     </span>
                     <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <StatusDot tone={f.of && f.heard === f.of ? "ok" : "muted"} />
+                      <StatusDot tone={f.allHeard ? "ok" : "muted"} />
                       {f.heard} {f.connected}
                       <span className="ml-auto flex shrink-0 items-center gap-1.5 text-foreground">
                         {f.tone !== "ok" && <StatusDot tone={f.tone} className="size-2" />}
