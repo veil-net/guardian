@@ -187,16 +187,21 @@ integration.
 
 ### 6. The renewal endpoint, CA distribution point and collector are reachable from the network
 
-The API is reachable from the network, through caddy, on one route: **renewal and
-telemetry are inbound calls from nodes in the field**, and a node whose
+The API is reachable from the network, through caddy, on its two node routes:
+**renewal and telemetry are inbound calls from nodes in the field**, and a node whose
 credential has already expired has no other route in — anchor will not start on an
 expired credential, so the node has no overlay to come over. A control plane
 its own fleet cannot reach is not one.
 
-**Contained by:** caddy is the only published port, and forwards exactly one API
-route that acts — `POST /nodes/<id>/credential` — which is `@Public()` to the session guard
+**Contained by:** caddy is the only published port, and forwards exactly two API
+routes that act. `POST /nodes/<id>/credential` is `@Public()` to the session guard
 and authenticated in its service by constant-time comparison against a sealed
-per-node secret, throttled per node and per source address. Beside it, four reads under `/ca/`:
+per-node secret. `POST /nodes/<id>/manifest` hands a phone its manifest once, to the
+bearer of a link a manager asked for: 32 random bytes kept only as a hash, good for
+ten minutes, spent by one statement and ended by a newer link, with who issued it
+in the control record and when and where it was collected on the link itself. Both
+are throttled per node and per source address, and every refusal of either is one
+`403`. Beside them, four reads under `/ca/`:
 each certificate authority's revocation lists and CA certificates, which relying
 parties fetch and which are public by design (RFC 5280). They are answered from the
 database, sign nothing, take no input but an authority's slug, and are throttled at
@@ -208,7 +213,7 @@ on caddy's network at all, and the observed flows to the API's ingestion route,
 which caddy does not forward: the collector reaches it on the compose network,
 with a bearer only the two of them are given (`secrets/inventory_token`).
 **Against:** a strict reading of SC-7 — nodes on an untrusted network reach
-one route of the API and the collector, rather than nothing.
+two routes of the API and the collector, rather than nothing.
 **To close:** an allow-list of the deployment's own node addresses at caddy,
 where the fleet is static enough for that to be maintainable. It usually is not,
 which is why it is not the default.

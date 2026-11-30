@@ -418,9 +418,11 @@ configured for it. The fleet also reports over the OTLP `export` block in §5.
 - **Issue a phone's manifest that relays or listens.** `relay` is `false` and there is no
   `listenPort`, at commissioning and at every later download. §9.
 - **Return the identity seed, the renewal secret or the collector secret in any
-  response body** other than the manifest: the commissioning response and
-  `GET /realms/:id/nodes/:id/manifest`. An operator's control manifest (§8) carries a
-  seed of its own, minted for it, in the one response that issues it.
+  response body** other than the manifest: the commissioning response,
+  `GET /realms/:id/nodes/:id/manifest`, and the one answer to a phone's manifest link
+  (§10), which is that same document, once, to the bearer of a link a manager issued in
+  the last ten minutes. An operator's control manifest (§8) carries a seed of its own,
+  minted for it, in the one response that issues it.
 - **Issue a node's manifest carrying a power.** Powers go to guardian's admin nodes
   and to an operator's control manifest, never to a node, machine or phone.
 
@@ -458,8 +460,8 @@ it does not own to the anchorctl it embeds: `conflux connect`, `block`, `unblock
 
 KyberSpace, the VeilNet phone app, is the other consumer. A person in an organisation is
 handed the manifest guardian issued for their phone, the same base64 document a machine
-is handed, and loads it under Kyber Veil › Your servers; the app starts a tunnel under it
-and keeps it current.
+is handed, and loads it under Kyber Veil › Your servers, from the file or by scanning a
+link for it (§10); the app starts a tunnel under it and keeps it current.
 
 **This section is the phone's side as its authors state it.** Guardian reads none of
 KyberSpace's source, so what the phone does is written down here and not checked from
@@ -506,6 +508,62 @@ ask faster. After any failure it waits at least a minute (§4).
 
 ---
 
+## 10. A phone's manifest by a link
+
+A manifest is tens of kilobytes holding an identity seed and two bearers, and a phone
+has nowhere to take a file from but mail and file sync, which keep what passes through
+them. So a manager may hand a phone its manifest by a link instead, which the console
+shows as a QR code and the phone scans. **Optional on both sides:** the file is still
+issued, and a phone build that cannot fetch a link loads the file.
+
+### The link
+
+```
+https://<guardian host>/nodes/<nodeId>/manifest#<nodeId>.<token>
+```
+
+`POST /realms/:realmId/nodes/:id/manifest-links`, a manager's, issues one for a phone in
+service and answers it once. The fragment is the **complete bearer**, as `renewalSecret`
+is (§3): the node's id, a dot, and 32 bytes of CSPRNG output in base64url. A browser
+never sends a fragment, so the address alone, in a history or a proxy's log, is no
+credential. Guardian keeps the token's SHA-256 and nothing else of it.
+
+It can be redeemed **once**, for **ten minutes**, and a newer link for the same node
+ends it.
+
+### The exchange
+
+```http
+POST /nodes/<nodeId>/manifest
+Authorization: Bearer <nodeId>.<token>
+```
+
+```json
+{ "manifest": "<base64: the document of §1>" }
+```
+
+No body, over https, to the host in the link and no other. The manifest answered is the
+one `GET /realms/:id/nodes/:id/manifest` would answer at that moment, re-signed first if
+its credential had lapsed.
+
+A `POST` carrying a header, never a `GET` of the address: whatever fetches a link on the
+way, a camera's preview or a mail scanner, sends neither, so it spends nothing and is
+told nothing.
+
+Refusals are the renewal route's (§3), under the same throttle (§4). A header that is
+not `Bearer <id>.<token>`, or one naming another node than the path, is a `400`.
+**Every refusal of a well-formed request is the same `403`**: a bearer nobody issued,
+one already collected, one whose time is up, one a newer link ended, a node revoked
+since. What became of a link is the manager's to read, in the console that showed it:
+pending, expired, or collected, when and from which address. A manager who sees it
+collected before their phone has scanned it revokes the node.
+
+Where the manifest cannot be built, a lapsed credential and a signer that is down, the
+answer is a `5xx` and the link is not spent: the phone asks again inside its ten
+minutes.
+
+---
+
 ## What conflux must never do
 
 - **Fall back to unauthenticated** on an unrecognised `renewalAuth`. §3.
@@ -522,6 +580,8 @@ ask faster. After any failure it waits at least a minute (§4).
 - **Fall back** to an unauthenticated renewal on an unrecognised `renewalAuth`, or to a
   new enrolment when a renewal is refused: a new identity is a new AnchorID and a new
   overlay address. §3, §4.
+- **Keep, log or pass on a manifest link.** Until it is collected or its ten minutes
+  are up it is the manifest. §10.
 
 ---
 
@@ -549,4 +609,6 @@ behaves exactly as it did before, which is what `alpha_test.go` exists to prove,
 KyberSpace that implements it and is handed no manifest has nothing to do.
 
 What guardian adds for a consumer to ignore, a label or a field the other consumer
-reads, needs no order at all (§1).
+reads, needs no order at all (§1). Nor does the manifest link of §10, which replaces
+nothing: a guardian that offers it to a phone that cannot scan it has offered a file as
+well.

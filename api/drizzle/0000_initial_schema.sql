@@ -244,7 +244,7 @@ CREATE TABLE "control_events" (
 	"details" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"message" text,
 	"source_addr" text,
-	CONSTRAINT "control_events_action_valid" CHECK ("control_events"."action" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')),
+	CONSTRAINT "control_events_action_valid" CHECK ("control_events"."action" IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'manifest-link-issued')),
 	CONSTRAINT "control_events_outcome_valid" CHECK ("control_events"."outcome" IN ('done', 'refused', 'failed'))
 );
 --> statement-breakpoint
@@ -347,6 +347,17 @@ CREATE TABLE "keycloak_events" (
 	"error" text,
 	"details" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	CONSTRAINT "keycloak_events_kind_valid" CHECK ("keycloak_events"."kind" IN ('user', 'admin'))
+);
+--> statement-breakpoint
+CREATE TABLE "node_manifest_links" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"node_id" uuid NOT NULL,
+	"token_hash" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	"used_at" timestamp with time zone,
+	"used_from" text,
+	CONSTRAINT "node_manifest_links_use_consistent" CHECK ("node_manifest_links"."used_from" IS NULL OR "node_manifest_links"."used_at" IS NOT NULL)
 );
 --> statement-breakpoint
 CREATE TABLE "node_renewals" (
@@ -460,6 +471,7 @@ ALTER TABLE "certificates" ADD CONSTRAINT "certificates_replaces_certificates_se
 ALTER TABLE "control_events" ADD CONSTRAINT "control_events_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "control_events" ADD CONSTRAINT "control_events_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "inventory_flows" ADD CONSTRAINT "inventory_flows_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "node_manifest_links" ADD CONSTRAINT "node_manifest_links_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "node_renewals" ADD CONSTRAINT "node_renewals_node_id_nodes_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."nodes"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "node_renewals" ADD CONSTRAINT "node_renewals_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "nodes" ADD CONSTRAINT "nodes_realm_id_realms_id_fk" FOREIGN KEY ("realm_id") REFERENCES "public"."realms"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
@@ -487,6 +499,8 @@ CREATE INDEX "inventory_flows_last_seen" ON "inventory_flows" USING btree ("last
 CREATE UNIQUE INDEX "keycloak_events_kc_id" ON "keycloak_events" USING btree ("kind","kc_id");--> statement-breakpoint
 CREATE INDEX "keycloak_events_kind_at" ON "keycloak_events" USING btree ("kind","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "keycloak_events_user_at" ON "keycloak_events" USING btree ("user_subject","type","at" DESC NULLS LAST);--> statement-breakpoint
+CREATE UNIQUE INDEX "node_manifest_links_token_hash" ON "node_manifest_links" USING btree ("token_hash");--> statement-breakpoint
+CREATE INDEX "node_manifest_links_node" ON "node_manifest_links" USING btree ("node_id","created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "node_renewals_node_at" ON "node_renewals" USING btree ("node_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "node_renewals_realm_at" ON "node_renewals" USING btree ("realm_id","at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "nodes_active_name" ON "nodes" USING btree ("realm_id",lower("name")) WHERE "nodes"."status" = 'active';--> statement-breakpoint

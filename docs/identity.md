@@ -413,8 +413,10 @@ renewal route either, and none is needed: the node renews itself over the
 
 ## Nodes are not people, and are authenticated somewhere else entirely
 
-One route in this API that changes anything is `@Public()` to the session guard:
-where a commissioned node comes back for a fresh credential. The others are
+Two routes in this API that change anything are `@Public()` to the session guard:
+where a commissioned node comes back for a fresh credential, and where a phone
+collects its manifest with the one-time bearer of a link a manager was shown
+(`POST /nodes/<id>/manifest`, contract §10). The others are
 the health probes, the certificate authorities' distribution point (`/ca/`,
 published files, read-only) and the collector's OTLP ingestion, which caddy
 does not forward and which takes a bearer only the collector and the API hold. It has no session, no Keycloak

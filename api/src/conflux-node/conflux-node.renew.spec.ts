@@ -26,6 +26,7 @@ import type { RealmChainVerifier } from '../realm/realm.chain';
 import { RealmService } from '../realm/realm.service';
 import { testSealer } from '../testing/sealer';
 import { RenewNodeDto } from './conflux-node.dto';
+import { ManifestLinks } from './conflux-node.links';
 import { ConfluxNodeMachineController } from './conflux-node.machine.controller';
 import { ConfluxNodeService } from './conflux-node.service';
 
@@ -273,7 +274,10 @@ describe('POST /nodes/:id/credential', () => {
     const made = setup(...fleet);
     const moduleRef = await Test.createTestingModule({
       controllers: [ConfluxNodeMachineController],
-      providers: [{ provide: ConfluxNodeService, useValue: made.service }],
+      providers: [
+        { provide: ConfluxNodeService, useValue: made.service },
+        { provide: ManifestLinks, useValue: {} },
+      ],
     }).compile();
     const app = moduleRef.createNestApplication<NestExpressApplication>();
     // As main.ts has it: one hop in front, and every body held to its DTO.

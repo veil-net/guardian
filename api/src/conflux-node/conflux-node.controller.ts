@@ -24,6 +24,11 @@ import {
   type NodeView,
 } from './conflux-node.dto';
 import { CollectorCredentials } from './conflux-node.collector';
+import {
+  type IssuedManifestLinkView,
+  ManifestLinks,
+  type ManifestLinkView,
+} from './conflux-node.links';
 import { ConfluxNodeService } from './conflux-node.service';
 
 /**
@@ -49,6 +54,7 @@ export class ConfluxNodeController {
     private readonly realms: RealmService,
     private readonly collector: CollectorCredentials,
     private readonly accounts: AccountsService,
+    private readonly links: ManifestLinks,
   ) {}
 
   @Post()
@@ -161,6 +167,32 @@ export class ConfluxNodeController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ): Promise<{ manifest: string }> {
     return { manifest: await this.nodes.manifest(realmId, id) };
+  }
+
+  /**
+   * A link by which a phone collects its manifest once, shown to the manager
+   * as a QR code (contract §10). `manager`, as the manifest itself is: it is
+   * the same hand-over, to whoever scans it.
+   */
+  @Post(':id/manifest-links')
+  @Roles(GuardianRole.Manager)
+  issueManifestLink(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentActor() actor: Actor,
+  ): Promise<IssuedManifestLinkView> {
+    return this.links.issue(realmId, id, actor);
+  }
+
+  /** Whether that link was collected, when and from where. */
+  @Get(':id/manifest-links/:linkId')
+  @Roles(GuardianRole.Manager)
+  manifestLink(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Param('linkId', new ParseUUIDPipe({ version: '4' })) linkId: string,
+  ): Promise<ManifestLinkView> {
+    return this.links.status(realmId, id, linkId);
   }
 
   @Delete(':id')

@@ -35,8 +35,8 @@ Postgres and Prometheus, with no route off the host) and `guardian-edge`.
 
 **One port is published: caddy's 443**, and everything reachable from the network
 is behind it, by path — the console, Keycloak at `/auth`, the node renewal
-route, each certificate authority's revocation lists and CA certificates at
-`/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
+route and a phone's manifest link beside it, each certificate authority's
+revocation lists and CA certificates at `/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
 because every node this deployment commissions renews over it, and a node
 whose credential has already expired has no other route in: anchor will not start
 on an expired credential, so the node has no overlay to come over. The
