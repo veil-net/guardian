@@ -20,23 +20,15 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { AnchorClient } from '../../src/anchor/anchor.client';
-import {
-  loadAnchorConfig,
-  type AnchorConfig,
-} from '../../src/anchor/anchor.config';
-import { AnchorDaemon } from '../../src/anchor/anchor.daemon';
+import type { AnchorClient } from '../../src/anchor/anchor.client';
 import {
   Capability,
   CredentialLink_Kind,
 } from '../../src/anchor/gen/anchor/v1/credentials';
 import type { GuardianCredential } from '../../src/guardian/guardian.credential';
 import { inline } from '../../src/realm/realm.chain';
-import {
-  givenCredential,
-  PINNED_ANCHORD,
-  PINNED_BIN,
-} from '../../src/testing/credential';
+import { givenCredential, PINNED_BIN } from '../../src/testing/credential';
+import { startSigner } from '../../src/testing/signer';
 import { confluxSource } from './conflux';
 
 /**
@@ -367,7 +359,7 @@ export async function givenTree(): Promise<Tree> {
   const notAfter = new Date(
     Math.floor((Date.now() + DELEGATION_DAYS * 86_400_000) / 1000) * 1000,
   );
-  const { chain, read } = await withSigner(PINNED_ANCHORD, async (client) => {
+  const { chain, read } = await withSigner(async (client) => {
     const now = BigInt(Date.now()) * 1_000_000n;
     const { chain } = await client.issueRealmCred({
       root: inline(keySeed(join(tree, 'parent.key'))),
@@ -437,33 +429,18 @@ export async function givenTree(): Promise<Tree> {
 }
 
 /**
- * A signing `anchord` from `binary`, on the host, for the length of `fn`: up,
- * handed to it, and stopped and swept away whatever it does.
+ * The pinned signing `anchord`, on the host, for the length of `fn`: up
+ * (`startSigner`), handed to it, and stopped and swept away whatever it does.
  */
 export async function withSigner<T>(
-  binary: string,
   fn: (client: AnchorClient) => Promise<T>,
 ): Promise<T> {
-  const runtimeDir = mkdtempSync(join(tmpdir(), 'guardian-e2e-anchor-'));
-  const config: AnchorConfig = {
-    ...loadAnchorConfig({}),
-    binary,
-    runtimeDir,
-    credentialsDir: join(runtimeDir, 'creds'),
-    socketPath: join(runtimeDir, 'd.sock'),
-    tokenFile: join(runtimeDir, 'token'),
-    pidFile: join(runtimeDir, 'anchord.pid'),
-  };
-  const daemon = new AnchorDaemon(config);
-  const client = new AnchorClient(daemon, config);
+  const { client, stop } = await startSigner('e2e-anchor');
 
   try {
-    await client.ready();
     return await fn(client);
   } finally {
-    client.onApplicationShutdown();
-    await daemon.onApplicationShutdown();
-    rmSync(runtimeDir, { recursive: true, force: true });
+    await stop();
   }
 }
 

@@ -96,7 +96,7 @@ export const ADDRESS_CEILING = 1_200;
  * off. A running machine retries a failure a minute later (conflux's
  * `minSleep`). One starting on an expired credential renews before each try of
  * its restart loop, which backs off from a second to thirty, so it asks about
- * six times in its first half-minute and twice a minute after. Ten covers
+ * six times in its first minute and twice a minute after. Ten covers
  * one node's worst case with room over.
  */
 export const NODE_REQUESTS = 10;

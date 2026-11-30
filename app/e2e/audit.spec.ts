@@ -24,7 +24,7 @@ test("each framework's requirements by their tests, each leading to its controls
   await expect(page.getByRole("heading", { level: 1, name: "Audit", exact: true })).toBeVisible()
   await expect(page.getByText("Evidence and audit tests from this guardian, mapped to six frameworks.")).toBeVisible()
   await expect(page.getByText("Guardian supplies evidence; it does not certify compliance.")).toBeVisible()
-  await expect(page.getByText(/^Guardian's mapping 2026\.11\.5$/)).toBeVisible()
+  await expect(page.getByText(/^Guardian's mapping 2026\.11\.4$/)).toBeVisible()
   for (const [name, value, of, counts, coverage] of [
     ["SOC 2", "13", "of 61 mapped", /4\s*failing\s*4\s*need attention/, "Coverage · 8 full · 5 partial"],
     ["ISO 27001", "15", "of 93 mapped", /3\s*failing\s*3\s*need attention/, "Coverage · 14 full · 1 partial"],

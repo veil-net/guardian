@@ -30,9 +30,10 @@ for the series, not once per pull request.
 only an anchor that anchor has released: the contract in `api/proto/`, and the lock that names
 its commit (`pnpm proto:sync`, `pnpm proto`), are synced from anchor's `main`, and a pull
 request whose lock names a commit anchor's `main` does not hold fails. Release anchor first
-(its dev into its main), then guardian. The conflux it builds, tests and deploys with is `latest`, which carries anchor's
-`latest`. `dev-latest`, pinned to the dev genesis, is used only where the owner names it:
-`setup.sh --channel dev-latest`, or a run of `ci.yml` started by hand with `channel: dev-latest`.
+(its dev into its main), then guardian. The conflux it builds, tests and deploys with is
+`latest`, which carries anchor's `latest`. `dev-latest`, pinned to the dev genesis, is used
+only where the owner names it: `setup.sh --channel dev-latest`, or a run of `ci.yml` started
+by hand with `channel: dev-latest`.
 
 **[`branch-flow.yml`](../.github/workflows/branch-flow.yml) holds the branch to that**
 (`.github/scripts/branch-flow.sh`), on every pull request:
@@ -42,14 +43,14 @@ request whose lock names a commit anchor's `main` does not hold fails. Release a
 - one locked to an anchor commit anchor's `main` does not hold fails. It asks GitHub with the
   organisation's anchor read App, as `ci.yml`'s `anchor` job does;
 - one whose base was just moved fails until it is pushed again, or closed and reopened: `ci.yml`
-  runs for pull requests into `main` and not on an edit, so it has not run on the merge into
-  the new base. A later edit that runs `branch-flow` again (a title, say) lifts that, so push
-  first.
+  does not run on an edit, so it has not run since the move. A later edit that runs
+  `branch-flow` again (a title, say) lifts that, so push first.
 
 It is a workflow of its own because it runs on `edited` too, which is what moving a pull
 request's base fires, and an edit should cost a checkout and one question to GitHub (where the
-locked anchor stands) rather than the suite. It runs on `pull_request_target`, so the workflow and the script that judge a pull request are its base
-branch's, never the pull request's own copies, which it could rewrite to pass: nothing of the
+locked anchor stands) rather than the suite. It runs on `pull_request_target`, so the workflow
+and the script that judge a pull request are its base branch's, never the pull request's own
+copies, which it could rewrite to pass: nothing of the
 pull request is checked out or run, and its head is read as data, its commit for the anchor
 lock in it.
 

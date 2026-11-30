@@ -176,8 +176,7 @@ export interface ManifestInputs {
   apiUrl: string;
   /**
    * This deployment's collector and the node's own secret for it, or null
-   * when no collector is configured. Whether the document carries a block is
-   * the node's row's to say (`exports`).
+   * when no collector is configured.
    */
   collector: { settings: ExportSettings; secret: string } | null;
 }
@@ -241,10 +240,7 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     manifest.listenPort = port;
   }
 
-  // The column decides, as it decides the collector's file: a node
-  // commissioned without a block is handed none later either, whatever the
-  // deployment has configured since.
-  if (inputs.node.exports && inputs.collector) {
+  if (inputs.collector) {
     manifest.export = exportBlock({
       node: inputs.node,
       realm: inputs.realm,

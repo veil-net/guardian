@@ -47,14 +47,8 @@ const row = (over: Partial<InventoryFlowRow> = {}): InventoryFlowRow => ({
 
 const scope = (rows: InventoryFlowRow[]): Scope => ({
   nodes: [
-    { id: A, name: 'alpha', realmId: 'r', exports: true, flows: true },
-    {
-      id: B,
-      name: 'bravo, the "second"',
-      realmId: 'r',
-      exports: true,
-      flows: true,
-    },
+    { id: A, name: 'alpha', realmId: 'r', flows: true },
+    { id: B, name: 'bravo, the "second"', realmId: 'r', flows: true },
   ],
   rows,
   now: NOW,

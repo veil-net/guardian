@@ -35,11 +35,11 @@ import {
  *
  * This spec is what keeps it true. It mints one afresh on every run, so the
  * way it was made is exercised wherever the suite runs, and holds the
- * committed file to it: the same shape, a chain the signer verifies that is
- * link for link the one guardian signs, an identity that is the chain's
- * subject, and the very bytes the builder writes for its contents. A change
- * to what guardian writes or signs for a node fails here until the sample is
- * made again:
+ * committed file to it: the same shape, a chain the signer verifies carrying
+ * link for link the powers guardian delegates a sub-realm and admits a node
+ * with, an identity that is the chain's subject, and the very bytes the
+ * builder writes for its contents. A change to what guardian writes for a
+ * node, or to those powers, fails here until the sample is made again:
  *
  *   ci/run.sh node:26-trixie-slim api env GUARDIAN_WRITE_SAMPLE=1 \
  *     pnpm test src/conflux-node/conflux-node.sample.spec.ts
@@ -113,7 +113,6 @@ const rows = (of: {
     id: NODE_ID,
     name: 'node-sample',
     role: 'member',
-    exports: true,
     flows: true,
     address: '10.30.0.20',
     publicAddr: null,
@@ -232,7 +231,11 @@ describe('the sample node manifest', () => {
         Buffer.from(open(manifest).chain, 'base64'),
         genesis,
       );
-    read = { sample: await inspect(sample), minted: await inspect(minted) };
+    const [ofSample, ofMinted] = await Promise.all([
+      inspect(sample),
+      inspect(minted),
+    ]);
+    read = { sample: ofSample, minted: ofMinted };
   });
 
   afterAll(() => stop?.());

@@ -493,7 +493,6 @@ export class InventoryService
         id: n.id,
         name: n.name,
         realmId: n.realmId,
-        exports: n.exports,
         flows: n.flows,
       })),
       rows,

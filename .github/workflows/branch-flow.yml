@@ -9,7 +9,7 @@ name: branch-flow
 # cancels a run in progress for a newer one, would then rerun the whole suite every time a title
 # or a description changed. Here an edit costs a checkout and one question to GitHub, of where
 # the locked anchor stands, and one that moved the base fails until the pull request is pushed
-# again: ci.yml has not run on its merge into the new base.
+# again: ci.yml does not run on an edit, so it has not run since the move.
 #
 # On pull_request_target, so what holds a pull request to the branch is the base branch's own
 # workflow and script. On pull_request it would be the pull request's: its copy of this file and

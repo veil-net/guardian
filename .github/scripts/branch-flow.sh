@@ -18,9 +18,8 @@
 #     whose head's api/proto/anchor.lock.json names a commit not yet on anchor's main fails. That
 #     check asks GitHub, with ANCHOR_TOKEN (read access to anchor's contents).
 #   - A pull request whose base was just moved (BASE_FROM, the base it had) fails until it is
-#     pushed again: ci.yml runs for pull requests into main and not on an edit, so one moved
-#     onto main has no run of its merge into main, and a required check would otherwise pass
-#     on whatever ran before, or on nothing.
+#     pushed again: ci.yml does not run on an edit, so it has not run since the move, and a
+#     required check would otherwise pass on whatever ran before.
 #
 # Each refusal names what to do instead. Fails, rather than skips: a skipped required check
 # counts as passing.
@@ -84,5 +83,5 @@ case "$status" in
 esac
 
 [ -z "${BASE_FROM:-}" ] ||
-  die "this pull request's base moved from $BASE_FROM to $BASE, and ci.yml, which an edit does not run, has not run on its merge into $BASE. Push to it again, or close and reopen it, so that it does."
+  die "this pull request's base moved from $BASE_FROM to $BASE, and ci.yml, which an edit does not run, has not run since. Push to it again, or close and reopen it, so that it does."
 echo "branch-flow: $HEAD_REF into main, locked to anchor $lock, which anchor has released"

@@ -170,11 +170,6 @@ export interface MachineView {
   nodeId: string;
   name: string;
   realmId: string;
-  /**
-   * Whether its manifest carries the export block: without it, it reports no
-   * telemetry at all, and so observes nothing either.
-   */
-  exports: boolean;
   /** Whether it was commissioned to observe: its manifest's flows. */
   flows: boolean;
   /** Reporting in the window; asked to and silent; or neither. */

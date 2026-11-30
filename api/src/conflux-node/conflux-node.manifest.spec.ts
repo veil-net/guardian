@@ -22,7 +22,6 @@ describe('manifests', () => {
     id: '6f1c2a5e-0000-4000-8000-000000000001',
     name: 'gateway-2',
     role: 'member',
-    exports: true,
     flows: true,
     chain: 'Y2hhaW4=',
     address: '10.20.0.7',
@@ -124,12 +123,19 @@ describe('manifests', () => {
         collectorSecret: 's3cret',
       });
 
-      expect(block.flows).toBe(false);
-      expect(block.metrics).toBe(true);
+      // Everything else as a flows node's: its metrics, its name, its token.
+      expect(block).toEqual({
+        ...exportBlock({
+          node,
+          realm: office,
+          settings,
+          collectorSecret: 's3cret',
+        }),
+        flows: false,
+      });
     });
 
-    it('is written into the document of a node commissioned with it, where a collector is configured', () => {
-      const collector = { settings, secret: 's3cret' };
+    it('is written into a node’s document where a collector is configured, and only there', () => {
       const block = exportBlock({
         node,
         realm,
@@ -137,15 +143,10 @@ describe('manifests', () => {
         collectorSecret: 's3cret',
       });
 
-      expect(buildManifest({ ...inputs, collector }).export).toEqual(block);
-      // The row decides, whatever the deployment has configured since.
       expect(
-        buildManifest({
-          ...inputs,
-          node: { ...node, exports: false },
-          collector,
-        }),
-      ).not.toHaveProperty('export');
+        buildManifest({ ...inputs, collector: { settings, secret: 's3cret' } })
+          .export,
+      ).toEqual(block);
       expect(buildManifest(inputs)).not.toHaveProperty('export');
     });
 

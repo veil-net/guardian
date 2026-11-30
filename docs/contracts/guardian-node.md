@@ -461,8 +461,9 @@ that is a test build.
 Guardian's suite holds the file to what it writes (`conflux-node.sample.spec.ts`): the
 same fields, the very bytes its builder produces for the sample's contents, a chain its
 pinned signer verifies, carrying link for link the powers guardian delegates a sub-realm
-and admits a node with, and an identity that derives the chain's subject. A change to a node's manifest fails there until the
-sample is made again, so the file follows the code and not the other way round.
+and admits a node with, and an identity that derives the chain's subject. A change to a
+node's manifest fails there until the sample is made again, so the file follows the code
+and not the other way round.
 
 ---
 

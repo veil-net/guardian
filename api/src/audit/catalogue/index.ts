@@ -16,7 +16,7 @@ import type { Catalogue } from './types';
  * change, so a pack says which mapping it used.
  */
 export const CATALOGUE: Catalogue = {
-  version: '2026.11.5',
+  version: '2026.11.4',
   frameworks: [SOC2, ISO27001, CPS234, CPS230, ISM, NIST_800_53],
   evidence: EVIDENCE,
   tests: AUDIT_TESTS,

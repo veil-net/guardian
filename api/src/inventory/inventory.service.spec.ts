@@ -419,7 +419,7 @@ describe('InventoryService', () => {
     beforeEach(() => {
       realms.findOne.mockResolvedValue({ id: REALM, name: 'Office' });
       nodes.roster.mockResolvedValue([
-        { id: A, name: 'alpha', realmId: REALM, exports: true, flows: true },
+        { id: A, name: 'alpha', realmId: REALM, flows: true },
       ]);
     });
 

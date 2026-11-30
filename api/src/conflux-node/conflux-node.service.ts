@@ -68,7 +68,7 @@ import {
 /** Who a node is, as `ConfluxNodeService.roster` reads it. */
 export type NodeRosterRow = Pick<
   NodeRow,
-  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'exports' | 'flows'
+  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'flows'
 >;
 
 /** Where a node sits, sealed as stored: what `compartmentsOf` opens. */
@@ -101,7 +101,7 @@ export interface NodeOwner {
 /** A node, plus the one-time material, as commissioning returns it. */
 export interface CommissionedNode {
   node: NodeRow;
-  /** The base64 manifest: the node's seed and bearers, leaving the database. */
+  /** The base64 manifest. The only time any of this leaves the database. */
   manifest: string;
 }
 
@@ -164,7 +164,6 @@ export class ConfluxNodeService {
         name: nodes.name,
         anchorId: nodes.anchorId,
         status: nodes.status,
-        exports: nodes.exports,
         flows: nodes.flows,
       })
       .from(nodes)
@@ -356,8 +355,11 @@ export class ConfluxNodeService {
 
     // Whether a collector is configured at all, which is what the column
     // records. The block itself is built per node, once the row exists.
-    const collector = this.exportSettings();
-    const exports = collector !== null;
+    const exports = Boolean(
+      this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
+        'guardian.otlpEndpoint',
+      ),
+    );
 
     const row = await this.db.transaction(async (tx) => {
       // The commissioner owns it: not an account being deleted meanwhile.
@@ -427,12 +429,7 @@ export class ConfluxNodeService {
       }
     });
 
-    const manifest = await this.manifestFor(
-      row,
-      options.realm,
-      held,
-      collector,
-    );
+    const manifest = await this.manifestFor(row, options.realm, held);
 
     this.logger.log(
       `Commissioned ${role} node ${row.name} (${row.anchorId}) in realm ` +
@@ -465,14 +462,12 @@ export class ConfluxNodeService {
     node: NodeRow,
     realm: RealmRow,
     held?: GuardianRow,
-    read?: ExportSettings | null,
   ): Promise<string> {
     // First: a node whose compartments will not unseal is issued nothing.
     const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
     const bootstrap = await this.bootstrap(guardianRow.bootstrap);
-    // The deployment's collector, as commissioning already read it.
-    const collector = read === undefined ? this.exportSettings() : read;
+    const collector = this.exportSettings();
 
     return encodeManifest(
       buildManifest({
@@ -492,20 +487,15 @@ export class ConfluxNodeService {
           .toString('utf8')}`,
         bootstrap,
         apiUrl: this.apiUrl(),
-        // Whether the block is written is the row's to say (`buildManifest`):
-        // a secret is opened only for a document that will carry it.
-        collector:
-          node.exports && collector
-            ? {
-                settings: collector,
-                secret: this.sealer
-                  .open(
-                    node.collectorSecret,
-                    sealedAt(nodes.collectorSecret, node.anchorId),
-                  )
-                  .toString('utf8'),
-              }
-            : null,
+        collector: collector && {
+          settings: collector,
+          secret: this.sealer
+            .open(
+              node.collectorSecret,
+              sealedAt(nodes.collectorSecret, node.anchorId),
+            )
+            .toString('utf8'),
+        },
       }),
     );
   }
@@ -1352,10 +1342,8 @@ export class ConfluxNodeService {
   /**
    * Every active node's collector token, for the collector's credential file.
    *
-   * Built by the same function as the header in its manifest
-   * (`collectorToken`), so the line the collector compares and the value the
-   * node sends cannot drift apart. Only the nodes whose manifest carries an
-   * export block: the same column decides both.
+   * Built by the same function as the header in its manifest, so the line the
+   * collector compares and the value the node sends cannot drift apart.
    */
   async collectorTokens(): Promise<string[]> {
     const rows = await this.db

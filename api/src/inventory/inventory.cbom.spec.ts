@@ -136,8 +136,8 @@ const ROWS = [
 
 const scope = (rows: InventoryFlowRow[]): Scope => ({
   nodes: [
-    { id: A, name: 'alpha', realmId: REALM.id, exports: true, flows: true },
-    { id: B, name: 'bravo', realmId: REALM.id, exports: true, flows: true },
+    { id: A, name: 'alpha', realmId: REALM.id, flows: true },
+    { id: B, name: 'bravo', realmId: REALM.id, flows: true },
   ],
   rows,
   now: NOW,

@@ -18,7 +18,8 @@ import { PINNED_ANCHORD } from './credential';
  * The pinned `anchord` as the API runs its signer, in a directory of its own:
  * for a spec that signs beneath the CI tree's realm (`givenCredential`).
  *
- * `stop` ends the daemon and removes the directory; call it in `afterAll`.
+ * `stop` closes the client, ends the daemon and removes the directory; call
+ * it in `afterAll`.
  * `anchorIdOf` asks it which AnchorID an identity derives: a call the API
  * never makes, since it only ever draws an identity and is told its id, and
  * one a spec needs to hold a stored identity to the chain beside it.

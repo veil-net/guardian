@@ -807,8 +807,6 @@ export interface ApiInventoryMachine {
   nodeId: string
   name: string
   realmId: string
-  /** Whether its manifest carries the export block: without it, it reports no telemetry at all. */
-  exports: boolean
   /** Whether it was commissioned to observe. */
   flows: boolean
   /** `silent`: asked to observe, and nothing in the window. */

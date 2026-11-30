@@ -76,10 +76,9 @@ const scope = (
   over: Partial<CoverageScope> = {},
 ): CoverageScope => ({
   nodes: [
-    { id: A, name: 'alpha', realmId: REALM, exports: true, flows: true },
-    { id: B, name: 'bravo', realmId: REALM, exports: true, flows: true },
-    // Commissioned without the export block: it reports nothing at all.
-    { id: C, name: 'charlie', realmId: REALM, exports: false, flows: false },
+    { id: A, name: 'alpha', realmId: REALM, flows: true },
+    { id: B, name: 'bravo', realmId: REALM, flows: true },
+    { id: C, name: 'charlie', realmId: REALM, flows: false },
   ],
   rows,
   lastRecord: new Map(
@@ -562,7 +561,6 @@ describe('machinesView', () => {
         nodeId: A,
         name: 'alpha',
         realmId: REALM,
-        exports: true,
         flows: true,
         state: 'observing',
         lastRecordAt: rows[0].lastSeen.toISOString(),
@@ -574,7 +572,6 @@ describe('machinesView', () => {
         nodeId: B,
         name: 'bravo',
         realmId: REALM,
-        exports: true,
         flows: true,
         state: 'silent',
         lastRecordAt: last.toISOString(),
@@ -585,7 +582,6 @@ describe('machinesView', () => {
         nodeId: C,
         name: 'charlie',
         realmId: REALM,
-        exports: false,
         flows: false,
         state: 'not-observing',
         lastRecordAt: null,

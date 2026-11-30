@@ -196,7 +196,7 @@ rotating every node in its realm — and rotating means editing `conflux.json` o
 each of them and **restarting** conflux, which writes the export block into its
 anchor's configuration as it starts it (anchor itself would take a new one live).
 
-Guardian writes one line per active node whose manifest carries the export block — `base64(nodeId:secret)` — into a token
+Guardian writes one line per active node — `base64(nodeId:secret)` — into a token
 file in a volume the collector reads, rewritten whole from the database whenever a
 node is commissioned or revoked. The collector's `bearertokenauth` compares it
 under the scheme `Basic`, so what a node sends is the same
