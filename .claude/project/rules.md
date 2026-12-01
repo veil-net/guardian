@@ -9,7 +9,7 @@ only when the user says so.
 1. Don't read commit history in any repo. Audit the code as it stands.
 2. **Scope:**
    - Changes cover the whole `guardian` repo, including CI/CD, every service
-     directory, and this skill's own folder.
+     directory, and `.claude/project/`.
    - `anchor`, `traveller`, and `conflux` are read-only references. Never modify,
      commit to, or push them. Running anchor's `make release` and conflux's
      `make build` is allowed, but only build output may appear, and their trees
@@ -125,7 +125,7 @@ only when the user says so.
 - **Utility checks run locally, not in CI.** ESLint, Prettier, ShellCheck,
   `caddy fmt`, `actionlint`, vulnerability and licence scans, the proto check,
   docs checks, and similar utility work are removed from CI and run locally as
-  part of this skill (workflow steps 4 and 7).
+  part of the maintenance pass (workflow steps 4 and 7).
 - **Optimize CI/CD for speed without reducing verification power.** Don't drop,
   skip, or weaken any build or test that verifies the code. Get speed from:
   - caching (the `ci/run.sh` cache, the pnpm store, Docker layers, Playwright's

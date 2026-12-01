@@ -3,7 +3,7 @@
 # configuration resolving, every image building, and the whole product working
 # with real machines (the system suite). Utility checks -- ESLint, Prettier,
 # ShellCheck, `caddy fmt`, actionlint, dependency and licence scans, the proto
-# check -- run locally, in the maintenance pass (.claude/skills/guardian-maintenance),
+# check -- run locally, in the maintenance pass (.claude/project/workflow.md),
 # not here.
 #
 # On pull requests into main (docs/ci.md, "Branches"); a merge runs nothing.

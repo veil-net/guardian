@@ -1,15 +1,14 @@
----
-name: guardian-maintenance
-description: Full maintenance pass on the guardian repo (the self-hosted Docker Compose control plane), CI/CD and deployment stack included, on a fresh branch from main. Syncs guardian with anchor's main (proto contract, anchord behaviour, manifest formats, telemetry), with traveller (the guardian renewal API and the conventions guardian mirrors) and with conflux (the guardian-node contract, and the conflux releases guardian runs and serves), rebuilds the CI tree's pinned anchord/anchorctl pair and conflux, updates dependencies and images, audits every area, sweeps the whole tree for redundancy, optimizes and consolidates area by area, audits the run's own changes until clean, keeps this skill accurate, then verifies the branch in CI on a pull request into main, which the owner merges. Use when asked to run maintenance on guardian; to audit, optimize or consolidate guardian; to sync guardian with anchor, traveller or conflux, or after one has changed; or to rebuild guardian's CI binaries.
----
+# guardian: the maintenance workflow
 
-# Guardian maintenance
+guardian's own steps for the shared maintenance skill (`veilnet:maintenance`), numbered as they
+run; where this file and the shared skill differ, this file holds, and the audit's rounds are the
+shared skill's `audit-rounds.md`.
 
 One pass over the whole guardian repo. It brings guardian in line with the
 current `anchor`, `traveller` and `conflux` siblings, rebuilds the binaries the
 suites run, updates dependencies, then audits every area and the whole tree for
 redundancy, fixes, optimizes and consolidates area by area, audits its own
-changes until clean, verifies the result, and keeps this skill accurate. It starts from an
+changes until clean, verifies the result, and keeps this pack accurate. It starts from an
 up-to-date `main` and ends in a pull request into `main`, green in CI, which the
 owner merges (`CLAUDE.md`; `docs/ci.md`, Branches).
 
@@ -79,9 +78,9 @@ These cost something that can't be undone. Check each one before acting.
 
 Switch to `main`, fast-forward it from origin, and branch `maintenance/<date>`
 from it (`CLAUDE.md`). Then fetch `../anchor`, `../traveller` and `../conflux`,
-and fast-forward each to the branch it releases from (anchor's and traveller's
-`main`, conflux's `version3`), which guardian's `main` follows; a sibling's `dev`
-only where the owner says so. The commands are in `siblings.md`. Record which branch each sibling was
+and bring each to what guardian's `main` follows: traveller's `main`, conflux's
+`version3`, and anchor at the commit its `latest` release was built from; a
+sibling's other branches only where the owner says so. The commands are in `siblings.md`. Record which branch each sibling was
 on. If any is missing, stop and say so: conflux builds the binaries the suites
 run. A dirty or stale sibling is never synced or built against.
 
@@ -225,11 +224,11 @@ never another auditor's findings or a suspected answer.
    them does or checks something it did not, or no longer does or checks
    something it did; a consolidation is such a change, its outcomes the same
    only once goal 3's bar has proven them so. A round whose findings changed
-   wording alone, in comments, docs, this skill or a commit's message, or the
+   wording alone, in comments, docs, this pack or a commit's message, or the
    code's form alone, its formatting, a name, a constant given one, with every
    outcome as it was, is the last, as one that finds nothing is. What such a
    round changed is still checked once, for accuracy alone: what it says of the
-   code against the code, what it changed in this skill against the skill's
+   code against the code, what it changed in this pack against the pack's
    purpose, and a change of form against the outcomes it was to leave as they
    were. That check is not a round of audit and starts none: what it corrects is
    checked as it is written, and no more. A change made after the audit has
@@ -270,9 +269,9 @@ Run everything below and fix what fails.
 - **Numbers:** re-measure the baseline.
 - **Invariants:** confirm every invariant in `audit.md`.
 
-### 8. Maintain this skill
+### 8. Maintain this pack
 
-Check every file in `.claude/skills/guardian-maintenance/` against guardian and
+Check CLAUDE.md and every file in `.claude/project/` against guardian and
 its siblings as they now stand, including what this run changed:
 
 - scripts, paths, and env variables
@@ -283,9 +282,9 @@ its siblings as they now stand, including what this run changed:
 - CI job names
 - the sibling surfaces
 - the invariants and area list
-- this description's triggers
+- the skills' trigger descriptions (proposed to veil-net/claude-skills by pull request)
 
-Run every command the skill names that can run without side effects. Fix what's
+Run every command the pack names that can run without side effects. Fix what's
 stale, add what's missing, and delete steps that no longer apply. Keep this file
 concise, with detail in the supporting files. Never edit `context.md` or
 `rules.md`: propose changes to them in the summary. Commit skill updates on the
@@ -331,6 +330,6 @@ a brief summary, the same as the pull request's body, covering:
   release
 - checks that couldn't run here (the FIPS base, a FIPS host, the clean-slate
   stack, egress blocking)
-- changes made to this skill, and proposed changes to `context.md` or
+- changes made to this pack, and proposed changes to `context.md` or
   `rules.md`
 - anything else left unclear

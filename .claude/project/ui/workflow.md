@@ -1,13 +1,11 @@
----
-name: ui-ux-design
-description: UI/UX design and optimisation for the guardian console in app/ (Next.js 16 App Router, shadcn base-nova on Base UI, Tailwind v4, motion). Designs first as a mock-up on a Design canvas for the user's approval, then implements. Use when asked to design, redesign, polish, declutter, simplify or optimise a console page, dialog, sheet, form or table; to make a screen mobile friendly; to add inline editing, tooltips, step-by-step flows, table search, filters, refresh or pagination, or animation; or to review the console's UI for consistency.
----
+# guardian console: what the UI/UX skill adds here
 
-# Guardian console UI/UX
+guardian's console specifics for the shared `veilnet:ui-ux-design` skill. Where they say more
+than the skill, or otherwise, they hold.
 
 The console is an operator tool. People scan it, act on one thing, and leave,
 so it must be quiet, consistent and quick to operate on a laptop or a phone.
-This skill is the rules for that, the order to work in, and the recipes that
+This is the rules for that, the order to work in, and the recipes that
 keep every page built the same way.
 
 Read before starting:
@@ -20,7 +18,7 @@ Read before starting:
 - [editable.md](editable.md): what the API lets each role change, so a design
   offers an edit only where a route takes it.
 - `app/CLAUDE.md` and `app/AGENTS.md`: the data layer, the BFF and the theme
-  rules. They still hold; this skill never overrides them.
+  rules. They still hold; this never overrides them.
 
 ## Ground rules that cost the most when broken
 
