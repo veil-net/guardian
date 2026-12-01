@@ -175,6 +175,17 @@ describe('assess', () => {
   describe('high: classical, harvest now, decrypt later', () => {
     it.each([
       ['TLS 1.3 with x25519', handshake({})],
+      // anchor's verdict for any tunnel, a pre-shared key or none, since a
+      // key mixed into the handshake leaves no mark on the wire.
+      [
+        'WireGuard with x25519',
+        handshake({
+          protocol: 'wireguard',
+          tlsVersion: null,
+          cipher: null,
+          lagging: 'unknown',
+        }),
+      ],
       [
         'TLS 1.2 with ECDHE',
         tls12('TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256', 'x25519'),
