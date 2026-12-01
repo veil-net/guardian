@@ -157,7 +157,7 @@ const UNREADABLE_CHANGE = "Check the server's encryption settings by hand"
 /** A sentence less its last one, where that is the change the sheet shows on its own line. */
 const without = (text: string, change: string) => (text.endsWith(`${change}.`) ? text.slice(0, -change.length - 1).trimEnd() : text)
 
-/** How the server proved itself is hidden from the observer: TLS 1.3 and QUIC encrypt the certificate; WireGuard seals both ends' keys. */
+/** A protocol whose handshake hides how each end proved itself, in its own words (TLS 1.3 and QUIC are read off the version: `encrypted`). */
 const SEALED: Record<string, string> = { wireguard: "WireGuard seals both ends' keys" }
 
 /** Facts the sheet says elsewhere, or that only restate the verdict. */
@@ -398,34 +398,35 @@ function ServiceBody({
               {unreadable ? without(s.why, UNREADABLE_CHANGE) : MEANS[s.risk](policy)}
             </FindingCallout>
 
-            {unreadable && (
-              <Section title="Remediation" meta="From the observed handshake">
+            {(s.blocker || unreadable) && (
+              <Section title="Remediation" meta={unreadable ? "From the application protocol" : "From the observed handshake"}>
                 <dl className="grid grid-cols-[8rem_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2.5 text-sm max-sm:grid-cols-1 max-sm:gap-y-1">
-                  <dt className="text-xs text-muted-foreground">Change</dt>
-                  <dd>{UNREADABLE_CHANGE}</dd>
-                </dl>
-              </Section>
-            )}
-
-            {s.blocker && (
-              <Section title="Remediation" meta="From the observed handshake">
-                <dl className="grid grid-cols-[8rem_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2.5 text-sm max-sm:grid-cols-1 max-sm:gap-y-1">
-                  <dt className="text-xs text-muted-foreground">Must change</dt>
-                  <dd className="flex flex-col gap-1">
-                    <span className="flex flex-wrap items-center gap-2">
-                      <b className="font-semibold">{WHO_LABEL[s.blocker]}</b>
-                      {certainty && (
-                        <Badge variant="outline" className={toneBadge.muted}>
-                          {certainty === "certain" ? "Certain" : "Likely"}
-                        </Badge>
-                      )}
-                    </span>
-                    {(said || why.more) && <span className="text-foreground/60">{[said, why.more].filter(Boolean).join(" ")}</span>}
-                  </dd>
-                  {planned && (
+                  {unreadable && (
                     <>
-                      <dt className="text-xs text-muted-foreground max-sm:mt-1.5">Change</dt>
-                      <dd>{changeWords(planned.change)}</dd>
+                      <dt className="text-xs text-muted-foreground">Change</dt>
+                      <dd>{UNREADABLE_CHANGE}</dd>
+                    </>
+                  )}
+                  {s.blocker && (
+                    <>
+                      <dt className="text-xs text-muted-foreground">Must change</dt>
+                      <dd className="flex flex-col gap-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <b className="font-semibold">{WHO_LABEL[s.blocker]}</b>
+                          {certainty && (
+                            <Badge variant="outline" className={toneBadge.muted}>
+                              {certainty === "certain" ? "Certain" : "Likely"}
+                            </Badge>
+                          )}
+                        </span>
+                        {(said || why.more) && <span className="text-foreground/60">{[said, why.more].filter(Boolean).join(" ")}</span>}
+                      </dd>
+                      {planned && (
+                        <>
+                          <dt className="text-xs text-muted-foreground max-sm:mt-1.5">Change</dt>
+                          <dd>{changeWords(planned.change)}</dd>
+                        </>
+                      )}
                     </>
                   )}
                   {s.blocker === "client" && (
@@ -502,26 +503,26 @@ function ServiceBody({
                   ...(unreadable
                     ? []
                     : [
-                  {
-                    k: (
-                      <span className="flex items-center gap-1.5">
-                        Accepts classical
-                        <InfoTip label="About accepts classical">
-                          A single hybrid flow does not show that the server requires post-quantum. This shows whether it also
-                          accepted a classical key exchange.
-                        </InfoTip>
-                      </span>
-                    ),
-                    v: (
-                      <span className="flex flex-col">
-                        <span className="flex items-center gap-2">
-                          <StatusDot tone={accepts.tone} className="size-2" />
-                          {accepts.word}
-                        </span>
-                        <span className="text-xs text-muted-foreground">{accepts.note}</span>
-                      </span>
-                    ),
-                  },
+                      {
+                        k: (
+                          <span className="flex items-center gap-1.5">
+                            Accepts classical
+                            <InfoTip label="About accepts classical">
+                              A single hybrid flow does not show that the server requires post-quantum. This shows whether it also
+                              accepted a classical key exchange.
+                            </InfoTip>
+                          </span>
+                        ),
+                        v: (
+                          <span className="flex flex-col">
+                            <span className="flex items-center gap-2">
+                              <StatusDot tone={accepts.tone} className="size-2" />
+                              {accepts.word}
+                            </span>
+                            <span className="text-xs text-muted-foreground">{accepts.note}</span>
+                          </span>
+                        ),
+                      },
                       ]),
                   ...(pick(facts, "cipher", "ciphersuite") ? [{ k: "Cipher suite", v: mono(pick(facts, "cipher", "ciphersuite")), span: 2 as const }] : []),
                   ...(certKey ? [{ k: "Certificate key", v: mono(certKey) }] : []),

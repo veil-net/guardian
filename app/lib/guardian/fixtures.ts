@@ -531,7 +531,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "none", group: null, risk: "none", riskReason: "No cryptographic protocol",
     seenBy: [{ name: "gateway-1", flows: 8, ago: 240 }, { name: "gateway-2", flows: 8, ago: 241 }], firstSeen: "2026-09-03T03:00:00Z",
     why: "This traffic carries no cryptographic protocol, so there is no key exchange to assess.",
-    evidence: { "network.protocol.name": "http", "payload": "plaintext" },
+    evidence: { "network.protocol.name": "http" },
     acceptsClassical: null, bytes: [0.3 * MIB, 41 * MIB],
   },
   {
@@ -763,7 +763,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "none", group: null, risk: "none", riskReason: "No cryptographic protocol",
     seenBy: [{ name: "rugged-01", flows: 30, ago: 141 }], firstSeen: "2026-09-12T06:00:00Z",
     why: "This traffic carries no cryptographic protocol, so there is no key exchange to assess.",
-    evidence: { "network.protocol.name": "http", "payload": "plaintext" },
+    evidence: { "network.protocol.name": "http" },
     acceptsClassical: null, bytes: [0.01 * MIB, 0.01 * MIB],
   },
   {
@@ -797,7 +797,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "unknown", group: null, risk: "unassessed", riskReason: "Encryption the observer cannot read",
     seenBy: [{ name: "rugged-01", flows: 7, ago: 146 }], firstSeen: "2026-09-13T08:00:00Z",
     why: "SQL Server encrypts with its own protocol, which the observer does not read, so its key exchange cannot be rated. Check the server's encryption settings by hand.",
-    evidence: { "network.protocol.name": "mssql", "payload": "opaque" },
+    evidence: { "network.protocol.name": "mssql" },
     acceptsClassical: null, bytes: [0.3 * MIB, 1.6 * MIB],
   },
   // Modbus/TCP carries no cryptography at all.
@@ -806,7 +806,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "none", group: null, risk: "none", riskReason: "No cryptographic protocol",
     seenBy: [{ name: "rugged-01", flows: 240, ago: 142 }], firstSeen: "2026-09-12T06:30:00Z",
     why: "This traffic carries no cryptographic protocol, so there is no key exchange to assess.",
-    evidence: { "network.protocol.name": "modbus", "payload": "binary" },
+    evidence: { "network.protocol.name": "modbus" },
     acceptsClassical: null, bytes: [0.4 * MIB, 0.9 * MIB],
   },
   // lab: bench-1 and bench-2 observe and have sent nothing; bench-3 does not observe.

@@ -64,7 +64,7 @@ const compare: Record<SortKey, (a: ScopedService, b: ScopedService) => number> =
 
 /** Everything a search matches in a pair, lower-cased. */
 const haystack = (s: ScopedService) =>
-  [serviceName(s), s.application, s.group, s.keyExchange, protocolLabel(s), s.appProtocol, appProtocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
+  [serviceName(s), s.application, s.group, s.keyExchange, keyExchangeLabel(s), protocolLabel(s), s.appProtocol, appProtocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
 
 /** Who must change, as its filter reads: the blocker, or a client-blocked pair whose server is ready. */
 const isWho = (s: ScopedService, w: WhoFilter) => (w === "ready" ? s.blocker === "client" && s.serverReady : s.blocker === w)

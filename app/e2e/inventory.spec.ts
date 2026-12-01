@@ -223,7 +223,7 @@ test.describe("what the observer names", () => {
     await expect(remediation).toContainText("WireGuard agrees its keys with x25519 alone and cannot negotiate another")
     // The change on its own line, never the same sentence twice.
     await expect(remediation.getByText("Move this tunnel to VeilNet", { exact: true })).toBeVisible()
-    await expect(remediation).not.toContainText("VeilNet. Move")
+    await expect(remediation).not.toContainText("post-quantum. Move")
     await expect(sheet).toContainText("Not observable: WireGuard seals both ends' keys")
   })
 
@@ -237,6 +237,7 @@ test.describe("what the observer names", () => {
     const finding = sheet.getByRole("region", { name: "Finding" })
     await expect(finding).toContainText("Encryption the observer cannot read.")
     await expect(finding).toContainText("SQL Server encrypts with its own protocol, which the observer does not read")
+    await expect(finding).not.toContainText("by hand")
     await expect(sheet.getByRole("region", { name: "Remediation" })).toContainText("Check the server's encryption settings by hand")
     await expect(sheet).toContainText("Application protocol")
     await expect(sheet).not.toContainText("Accepts classical")

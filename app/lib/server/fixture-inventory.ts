@@ -412,6 +412,11 @@ function algorithm(group: string) {
   }
 }
 
+/** CycloneDX 1.6's protocol types, as the API's CBOM gives them (`inventory.cbom.ts`); the rest are `other`. */
+const CBOM_TYPES: Record<string, string> = { tls: "tls", ssh: "ssh", ikev2: "ike", esp: "ipsec" }
+/** The protocols whose makers write their names otherwise than upper-cased, as the API's CBOM names them. */
+const CBOM_NAMES: Record<string, string> = { ikev2: "IKEv2", openvpn: "OpenVPN", wireguard: "WireGuard" }
+
 /** `GET /realms/:id/inventory/cbom`: CycloneDX 1.6, a cryptographic asset per protocol and algorithm seen. */
 export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {
   const seen = seenIn(nodes, realm.id, q)
@@ -425,8 +430,11 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
       assets.set(ref, {
         type: "cryptographic-asset",
         "bom-ref": ref,
-        name: `${r.protocol.toUpperCase()}${r.tlsVersion ? ` ${r.tlsVersion}` : ""}`,
-        cryptoProperties: { assetType: "protocol", protocolProperties: { type: r.protocol, ...(r.tlsVersion ? { version: r.tlsVersion } : {}) } },
+        name: `${CBOM_NAMES[r.protocol] ?? r.protocol.toUpperCase()}${r.tlsVersion ? ` ${r.tlsVersion}` : ""}`,
+        cryptoProperties: {
+          assetType: "protocol",
+          protocolProperties: { type: CBOM_TYPES[r.protocol] ?? "other", ...(r.tlsVersion ? { version: r.tlsVersion } : {}) },
+        },
       })
     }
     if (r.group) {

@@ -285,7 +285,7 @@ describe('readinessReport', () => {
     // the report: all but quantum-safe and no cryptography, which hold none.
     const safe = ['pqc', 'hybrid', 'pqc-signature', 'none'];
     expect(
-      Object.keys(REASONS).filter(
+      [...Object.keys(REASONS), 'legacy-tls'].filter(
         (c) => !safe.includes(c) && !codes.includes(c as never),
       ),
     ).toEqual([]);

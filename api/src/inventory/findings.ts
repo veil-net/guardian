@@ -236,9 +236,9 @@ export const FINDINGS: FindingSpec[] = [
     due: null,
     owner: "The server's operator: only its configuration says.",
     description:
-      "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request, RDP under its own security, SNMPv3 under its user model.",
+      "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request (or a TLS one whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model.",
     significance:
-      'Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later.',
+      "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later (SNMPv3's rests on keys set beforehand, outside any exchange).",
     remediation:
       'Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.',
     fixCheck:

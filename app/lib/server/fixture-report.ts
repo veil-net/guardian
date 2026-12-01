@@ -98,7 +98,7 @@ const FINDINGS: Spec[] = [
   ]),
   spec("PQ-07", ["classical"], "Classical key exchange: harvest now, decrypt later", "high", "pairs", ["key-exchange"], [
     "The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.",
-    "The key exchange was classical alone: ECDHE, DHE, or an SSH or IKE group with no post-quantum part.",
+    "The key exchange was classical alone: ECDHE, DHE, an SSH or IKE group with no post-quantum part, or a WireGuard tunnel's x25519.",
     "Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.",
     "Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one; where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.",
   ]),
@@ -137,8 +137,8 @@ const FINDINGS: Spec[] = [
   ]),
   spec("PQ-13", ["unreadable"], "Encryption the observer cannot read", "informational", "pairs", null, [
     "The server's operator: only its configuration says.",
-    "The service encrypts with its application's own protocol, which the observer does not read: SQL Server's or Oracle's, OPC UA under a security policy, PostgreSQL after a GSSAPI request.",
-    "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later.",
+    "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request (or a TLS one whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model.",
+    "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later (SNMPv3's rests on keys set beforehand, outside any exchange).",
     "Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.",
     "These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.",
   ]),

@@ -100,7 +100,8 @@ export function why(
     default:
       if (code === 'unreadable') {
         // The sentence's last is the change the console's sheet shows on its
-        // own line (`service-sheet.tsx`, UNREADABLE_CHANGE): it strips it here.
+        // own line (`service-sheet.tsx`, UNREADABLE_CHANGE), which the sheet strips
+        // from this sentence.
         const app = appProtocolOf(row.evidence) ?? '';
         return (
           `${appProtocolName(app)} ${OWN_ENCRYPTION[app] === 'does' ? 'encrypts' : 'may encrypt'} ` +
@@ -119,7 +120,8 @@ export function why(
  * A protocol whose one key exchange cannot be negotiated away: WireGuard
  * (`blockerOf`). The tunnel is replaced, by VeilNet's. The last sentence is
  * the change the console's sheet shows on its own line (`changeWords` in
- * `app/components/console/discover/plan.ts`): it strips it here.
+ * `app/components/console/discover/plan.ts`), which the sheet strips from
+ * this sentence.
  */
 function replace(row: Worst['row']): string {
   return (

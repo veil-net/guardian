@@ -399,7 +399,7 @@ so a policy is a query parameter and a change to the rules applies to everything
 | High risk | any other classical key exchange: harvest now, decrypt later |
 | Medium risk | post-quantum, but not NIST's (sntrup761, the Kyber drafts); under CNSA 2.0, a NIST group below ML-KEM-1024 |
 | Quantum-safe | hybrid or post-quantum with ML-KEM (FIPS 203) |
-| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole, or encryption the observer does not read (an application with an encryption of its own, named with no protocol it reads: SQL Server's, Oracle's, or one that may encrypt: OPC UA under a security policy, PostgreSQL after GSSAPI, RDP under its own security, SNMPv3 under its user model; MySQL is not one, since it goes on to TLS, so one with no protocol is a handshake not seen) |
+| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole, or encryption the observer does not read (an application with an encryption of its own, named with no protocol it reads: SQL Server's, Oracle's, or one that may encrypt: OPC UA under a security policy, PostgreSQL after GSSAPI (or a TLS request whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model; MySQL is not one, since it goes on to TLS, so one with no protocol is a handshake not seen) |
 | No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
 Each verdict carries a stable code beside its words (`riskCode` beside `riskReason`):
