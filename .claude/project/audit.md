@@ -1,6 +1,6 @@
 # Audit: areas, goals, invariants, tests
 
-Used by workflow steps 6, 7 and 8 in `SKILL.md`. Runs maintain this file: when
+Used by workflow steps 6, 7 and 8 in `workflow.md`. Runs maintain this file: when
 a path moves, a test is added, or an area appears or goes, update it here in the
 same change.
 
@@ -157,7 +157,7 @@ exist, add it.
 | An access review snapshots every account as it stood; nobody decides their own row; the starter never decides another admin's row; closing is for an admin other than the starter, or the starter when no other enabled admin exists now; every row some admin may decide is decided before it closes, and one nobody may stays open with the review saying `noIndependentReviewer` (two admins: the other one's row); a closed review's rows do not change (a decision holds the review open until it commits); a decision changes no account | `reviews.service.spec.ts` (one, two and three admins; the review held for share while a decision is written), system `99-reviews` (two) |
 | Every catalogue test has a check, each passing on an empty stack; a source not read is `attention`, never passing; only a change of status is stored, so `since` is exact; a requirement's status is its tests' worst, or `untested` | `checks.spec.ts`, `audit-tests.service.spec.ts`, system `99-tests` |
 | `guardian-external-auditor` stands outside the ladder (no composite holds it, it holds none), both templates carry it and `setup.sh` creates it; an account holding only it reaches `/auth/me` and the audits it is a current member of, for their period, and is refused every other route -- a route admits it only by naming it, and `RolesGuard` refuses it any route that names no role but `/auth/me`. Guardian never grants it and lists it as `externalAuditor`, not protected. Membership, requests and comments only grow: an answer replacing another keeps it, and its decision, in the comments, and an accepted request is settled; a closed audit takes no write, a close that lands while one is under way included: every write holds the audit open (`FOR SHARE`) until it commits. An audit's auditors read and cite only the evidence its frameworks call on, hold no ladder role, and nobody accepts their own answer | `roles.guard.spec.ts`, `workspace.service.spec.ts` (a close landing after each write's check; each write made holding the audit for share), system `00-stack`, `99-workspace` |
-| Every command, path, script, and file name this skill references exists and works | step 8 |
+| Every command, path, script, and file name this pack references exists and works | step 8 |
 
 ## Tests
 

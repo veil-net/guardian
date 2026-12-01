@@ -15,8 +15,8 @@
 #   - main is the one long-lived branch: a feature or maintenance branch is cut from it, and its
 #     pull request is opened against it. Any other base is refused.
 #   - main is what is deployed, so it holds only an anchor that anchor has released: a pull request
-#     whose head's api/proto/anchor.lock.json names a commit not yet on anchor's main fails. That
-#     check asks GitHub, with ANCHOR_TOKEN (read access to anchor's contents).
+#     whose head's api/proto/anchor.lock.json names a commit anchor's `latest` release does not
+#     hold fails. That check asks GitHub, with ANCHOR_TOKEN (read access to anchor's contents).
 #   - A pull request whose base was just moved (BASE_FROM, the base it had) fails until it is
 #     pushed again: ci.yml does not run on an edit, so it has not run since the move, and a
 #     required check would otherwise pass on whatever ran before.
@@ -29,11 +29,11 @@ set -euo pipefail
 
 die() { echo "::error::branch-flow: $*" >&2; exit 1; }
 
-# Where the locked anchor commit stands against anchor's main: GitHub's compare of the two, whose
-# status is "ahead" or "identical" when main holds the commit, and "behind" or "diverged" when it
-# does not.
+# Where the locked anchor commit stands against anchor's `latest` release: GitHub's compare of the
+# two, whose status is "ahead" or "identical" when the release holds the commit, and "behind" or
+# "diverged" when it does not.
 anchor_status() {
-  local lock=$1 answer main
+  local lock=$1 answer type latest
   [ -n "${ANCHOR_TOKEN:-}" ] || die "no anchor read token (ANCHOR_TOKEN), to ask whether anchor has released $lock"
   # The token goes to curl on stdin, as a header line (-H @-), never on its command line,
   # where every process on the machine can read it. GitHub's 5xx is asked again.
@@ -44,14 +44,19 @@ anchor_status() {
         -H 'X-GitHub-Api-Version: 2022-11-28' \
         "$1"
   }
-  # The branch, resolved to its commit first: a bare `main` in a compare
-  # would take a tag of that name as readily as the branch.
-  main=$(get "https://api.github.com/repos/veil-net/anchor/git/ref/heads/main" |
-    node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).object?.sha ?? "")') &&
-    [ -n "$main" ] ||
-    die "could not ask GitHub where anchor's main branch is"
-  answer=$(get "https://api.github.com/repos/veil-net/anchor/compare/$lock...$main") ||
-    die "could not ask GitHub where anchor $lock stands against anchor's main"
+  # The release's tag, resolved to its commit first, through an annotated tag where it is one:
+  # a bare `latest` in a compare would take a branch of that name as readily as the tag.
+  obj() { node -e 'const o = JSON.parse(require("fs").readFileSync(0, "utf8")).object ?? {}; process.stdout.write(`${o.type ?? ""} ${o.sha ?? ""}\n`)'; }
+  read -r type latest < <(get "https://api.github.com/repos/veil-net/anchor/git/ref/tags/latest" | obj) &&
+    [ -n "${latest:-}" ] ||
+    die "could not ask GitHub where anchor's latest release is"
+  if [ "$type" = tag ]; then
+    read -r type latest < <(get "https://api.github.com/repos/veil-net/anchor/git/tags/$latest" | obj) &&
+      [ "$type" = commit ] ||
+      die "anchor's latest tag does not name a commit"
+  fi
+  answer=$(get "https://api.github.com/repos/veil-net/anchor/compare/$lock...$latest") ||
+    die "could not ask GitHub where anchor $lock stands against anchor's latest release"
   node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).status ?? "")' <<<"$answer"
 }
 
@@ -77,9 +82,9 @@ status=$(anchor_status "$lock")
 case "$status" in
   ahead | identical) ;;
   behind | diverged)
-    die "api/proto/anchor.lock.json names anchor $lock, which anchor's main does not hold: anchor has not released it. Release anchor first (its dev into its main), then this." ;;
+    die "api/proto/anchor.lock.json names anchor $lock, which anchor's latest release does not hold: anchor has not released it. Ask anchor's owner for a release of anchor's main first, then this." ;;
   *)
-    die "GitHub's compare of anchor $lock with anchor's main answered status \"$status\"" ;;
+    die "GitHub's compare of anchor $lock with anchor's latest release answered status \"$status\"" ;;
 esac
 
 [ -z "${BASE_FROM:-}" ] ||

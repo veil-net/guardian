@@ -3,15 +3,15 @@
 anchor, traveller, and conflux are read-only (Rule 2). This file lists the
 surfaces step 2 diffs against. Values in parentheses are as last observed: re-read
 the source every run, and update this file when a surface moves (step 8). Each
-sibling keeps its own maintenance skill in `.claude/skills/*-maintenance/`, which
-is a useful map of that repo.
+sibling keeps its own project pack in `.claude/project/`, which is a useful map of
+that repo.
 
 ## Sync (step 1)
 
 ```bash
 git status --porcelain                      # guardian: must be empty
 git switch main && git pull --ff-only origin main && git switch -c "maintenance/$(date +%F)"
-for rb in anchor:main traveller:main conflux:version3; do
+for rb in traveller:main conflux:version3; do
   r=${rb%%:*} b=${rb#*:} d=../${rb%%:*}
   [ -d "$d/.git" ] || { echo "$r: missing"; continue; }   # anchor/traveller missing: stop. conflux: skip its suite.
   [ -z "$(git -C $d status --porcelain)" ] || { echo "$r: dirty, stop"; continue; }
@@ -19,12 +19,18 @@ for rb in anchor:main traveller:main conflux:version3; do
   git -C $d fetch --prune origin && git -C $d switch "$b" && git -C $d merge --ff-only "origin/$b"
   git -C $d rev-parse HEAD
 done
+# anchor: the commit its `latest` release was built from, which guardian's lock follows
+A=../anchor; [ -d "$A/.git" ] || echo "anchor: missing, stop"
+[ -z "$(git -C $A status --porcelain)" ] || echo "anchor: dirty, stop"
+echo "anchor was on $(git -C $A rev-parse --abbrev-ref HEAD)"           # switch back to it in step 9
+git -C $A fetch --prune --tags --force origin && git -C $A switch --detach 'refs/tags/latest^{commit}'
+git -C $A rev-parse HEAD
 ```
 
-All three are `github.com/veil-net/<name>`, and each has a `dev` of its own
-(each one's `CLAUDE.md`). guardian has none: its `main` follows only what they
-have released (anchor's `main`, traveller's `main`, conflux's `latest`, built
-from `version3`), and reads a sibling's `dev` only where the owner says so. conflux's default branch is `version3`, and its `main` is an older
+All three are `github.com/veil-net/<name>`, each with one long-lived branch
+(each one's `CLAUDE.md`), as guardian has: its `main` follows anchor's `latest` release,
+traveller's `main`, and conflux's `latest`, built from `version3`, and reads a
+sibling's other branches, or a `dev-latest` build, only where the owner says so. conflux's default branch is `version3`, and its `main` is an older
 codebase nothing uses. anchor is private: `gh` is logged in with read access,
 and CI reads it with the organisation's App (`ANCHOR_APP_ID`).
 
@@ -42,7 +48,7 @@ and CI reads it with the organisation's App (`ANCHOR_APP_ID`).
 | Lifetimes | no maximum anywhere. The CLI default is 30 days (`cmd/anchorctl/credentials.go` `defaultCredDays`). Guardian's 90-day node window is its own choice. |
 | Capabilities vs the design | anchor has no `CapAdmin` and no stop order: `CAPABILITY_BLOCK` (lifted by `unblock`), `_TELEMETRY`, `_TAINT`, `_SUBNETS`, `_ALL`. Guardian's mapping: nodes carry none; sub-realm delegations carry `_TELEMETRY`, `_BLOCK`, `_TAINT`, `_SUBNETS`; admin nodes carry `_TELEMETRY` standing and one of the others for ten minutes around an action; with console control off, an operator's control manifest carries the powers asked for, for at most a day. Flag a new capability, and any change to what an order carries. There is no telemetry secret in anchor any more; guardian keeps one per `context.md` and it is a field conflux ignores. |
 | Telemetry | `metrics.go` (`anchor_*`). Guardian queries seven in `api/src/observability/telemetry.service.ts`: `anchor_connections`, `anchor_peers_known`, `anchor_relay_circuits`, `anchor_reachability`, `anchor_overlay_mtu_bytes`, `anchor_neighbors`, `anchor_routes_served` — check each still exists. `observability.proto` `ExportConfig`. `api/src/observability/node-metrics.catalogue.ts` charts every one of `metrics.go`'s constants — diff the two each pass (`grep -oE '"anchor_[a-z0-9_]+"' metrics.go` against the catalogue) and add any new name. Flow records (`anchor.observed_flow` in `cmd/anchord/internal/export/observed.go`, recorded only while the observer runs; `anchor.circuit` in `circuits.go`) feed the collector by attribute name, and the observed flows the PQC inventory (`api/src/inventory/inventory.ingest.ts` reads the attributes, `inventory.risk.ts` the verdict values: `key_exchange`, `standing`, `lagging`, `tls.protocol.version`, `tls.cipher`, the SSH kex; diff them against `internal/inspect/facts.go` and `registry.go` each pass): `transform/overlay` maps the overlay's observed flows into guardian's own `anchor.flow.*` keys and `signal_to_metrics/flows` counts them and the circuits. Check every attribute both read still exists with the same meaning and value set (`source` `overlay`\|`interfaces`, `role` `client`\|`server`\|`forwarded`\|`unknown`), and the `anchor.circuit.*` names. The observer's own three metrics (`anchor_observed_flows_total`, `anchor_observed_flows`, `anchor_observe_capture_dropped_total`) are in `cmd/anchord/internal/observer/observer.go`, not `metrics.go`: diff them too. `tls.cipher` is the IANA name of every assigned suite (`0x%04X` only for an unassigned one), and a TLS 1.2 flow's `group` is its key-exchange family (`ecdhe`, `dhe`, their `_psk` forms, `rsa`, `rsa_psk`, `ecdh`, `dh`, `*_anon`, `psk`, `krb5`, `srp`, `eccpwd`, `null`) wherever no curve was read (`tls12KeyExchange` in `internal/inspect/tls.go`); `inventory.risk.ts` reads the family off `tls.cipher` the same way, never off the group, so check its `keyExchangeFamily` still matches `tls12KeyExchange` case for case. The observer exports nothing while its credential has lapsed. Telemetry pull is an order needing `CAPABILITY_TELEMETRY`, same realm only — guardian's admin nodes send it (`api/src/observability/in-band.telemetry.ts` reads `CollectTelemetryResponse` and the unlabelled samples `anchor_neighbors`, `anchor_relay_circuits`); check the response shape, the `REASON_ORDER_*` reasons and the cut-tree rule (`docs/hierarchy.md`) still hold. Compare with `prometheus/prometheus.yml`, `collector/config.yaml`, and `docs/observability.md`. |
-| Releases | `Makefile`: `release` (garble `-literals`, `-X github.com/veil-net/anchor.pinnedGenesis=<pin>`, lockdown `anchorctl`, plain `anchoradmin`, outputs `$(RELEASE)/<prog>-<os>-<arch>`), `GENESIS_DIR`/`genesis.pin` (the **mint rule**), `DIST_TARGETS`, `dist` (unpinned, lockdown `anchorctl`; `DIST` must be a path inside anchor — guardian uses `.bin/guardian-*`, which is gitignored). `.github/workflows/release.yml` publishes, on a pull request's merge alone (or a hand-run), a dated tag and `latest` from `main` (pinned from the repo variable `GENESIS_PIN`) and the pre-release `dev-latest` from `dev` (`GENESIS_PIN_DEV`); there is no `shelf` any more. `GENESIS_DIR` and `RELEASE` are paths relative to anchor's root. guardian builds its CI pair with `make release GENESIS_DIR=<ci/tree>` (`ci/anchor-pair.sh`) and takes no anchor release: its deployments run the pair conflux carries. `scripts/client-is-locked.sh` (a non-zero exit and `unknown command "root"`; anchorctl's own exit for it is 2, which `setup.sh` and `api/Dockerfile` require). |
+| Releases | `Makefile`: `release` (garble `-literals`, `-X github.com/veil-net/anchor.pinnedGenesis=<pin>`, lockdown `anchorctl`, plain `anchoradmin`, outputs `$(RELEASE)/<prog>-<os>-<arch>`), `GENESIS_DIR`/`genesis.pin` (the **mint rule**), `DIST_TARGETS`, `dist` (unpinned, lockdown `anchorctl`; `DIST` must be a path inside anchor — guardian uses `.bin/guardian-*`, which is gitignored). `.github/workflows/release.yml` publishes only when anchor's owner asks, of a tree anchor's CI passed: a dated tag and `latest` from `main` (pinned from the repo variable `GENESIS_PIN`), or the pre-release `dev-latest` from another branch (`GENESIS_PIN_DEV`); there is no `shelf` any more. `GENESIS_DIR` and `RELEASE` are paths relative to anchor's root. guardian builds its CI pair with `make release GENESIS_DIR=<ci/tree>` (`ci/anchor-pair.sh`) and takes no anchor release: its deployments run the pair conflux carries. `scripts/client-is-locked.sh` (a non-zero exit and `unknown command "root"`; anchorctl's own exit for it is 2, which `setup.sh` and `api/Dockerfile` require). |
 | Docs | `docs/hierarchy.md` (chains, cuts, pinning), `docs/operations.md` (manifests, renewing, when a realm above lapses), `docs/control.md`, `docs/security.md`, `docs/observability.md`, `docs/build.md`, `docs/ci.md` (releases and branches) |
 
 ## traveller: source of truth for the guardian-facing API and the credential
@@ -90,11 +96,11 @@ traveller.
 | `api/scripts/{proto-lock,proto-sync,proto-gen,proto-check,protoc}.mjs`, `api/proto/anchor.lock.json`, scripts `proto`/`proto:sync`/`proto:check` | the same five scripts and lock. Guardian locks the import closure of its three roots (`ROOTS`) where traveller copies everything, and records no local `syncedFrom` path. Only `proto:sync` writes `proto/`. |
 | `api/scripts/anchor-build.mjs` (unpinned test pair into gitignored `api/bin/`; `--pin` relinks for a run's genesis) | none: guardian runs a pair pinned to its CI tree (`ci/anchor-pair.sh`, `reference.md`, Binaries) |
 | `api/src/release/` (`anchor.release.ts`, `release.updater.ts`, `release.service.ts`, `release.controller.ts`: anchor's release), `api/scripts/release.mjs` (`stage`, `manifest`), the `api/Dockerfile` `release` stage, `setup.sh`'s channel | `api/src/conflux/` (the same, plus `conflux.pin.ts`: guardian proves the pin from its credential's genesis rather than an env var, and its routes are signed-in rather than public), `api/scripts/conflux.mjs`, `api/Dockerfile`, `setup.sh` |
-| `.github/scripts/branch-flow.sh` and its workflow (and `back-merge`, which guardian has none of) | the same layout, and branch-flow's anchor-released check (`anchor_status`, `ANCHOR_TOKEN`). The rest is conflux's (`scripts/branch-flow.sh` and its `branch-flow.yml`): branch-flow on `pull_request_target`, judging from a checkout of the base with the head's commit read as data (`HEAD_SHA`). guardian has one long-lived branch and so no back-merge, which conflux and traveller keep for their `dev`. The base-moved check (`BASE_FROM`) is guardian's own, and so is refusing a head its checkout lacks: guardian refuses a fork's pull request before reading the head and fetches nothing, where conflux, which takes forks into `dev`, fetches the head (`git fetch … "$HEAD_SHA"`); carrying conflux's script over must not bring that fetch back |
+| `.github/scripts/branch-flow.sh` and its workflow (and `back-merge`, which guardian has none of) | the same layout, and branch-flow's anchor-released check (`anchor_status`, `ANCHOR_TOKEN`). The rest is conflux's (`scripts/branch-flow.sh` and its `branch-flow.yml`): branch-flow on `pull_request_target`, judging from a checkout of the base with the head's commit read as data (`HEAD_SHA`). No repository keeps a back-merge now: each has one long-lived branch. The base-moved check (`BASE_FROM`) is guardian's own, and so is refusing a head its checkout lacks: guardian refuses a fork's pull request before reading the head and fetches nothing, as conflux's now does too |
 | `setup.sh` (`step`/`info`/`skip`/`warn`/`die`, idempotent, `umask 077`, atomic `secrets/.env`); the lockdown probe is in each release module (`checkHostPair` there, `extractPair` here) | `setup.sh` |
 | `script-build-fips-nodejs.sh` + `node-fips/Dockerfile` (Node version and the Active LTS check, OpenSSL versions, Debian base — both on trixie — uid, the FIPS self-test, the not-pushed warning) | `build-node-fips.sh` + `node-fips/Dockerfile` |
 | `.github/workflows/ci.yml`'s anchor checkout at the lock commit with the App token | `ci.yml`'s `anchor` job, which builds the pinned pair instead (`ci/anchor-pair.sh`) |
-| `.claude/skills/traveller-maintenance/{SKILL.md,reference.md,binaries.sh}` | this skill |
+| `.claude/project/{workflow.md,reference.md,binaries.sh}` | this pack |
 
 Traveller's docs: `docs/guardian.md` (routes, tiers, renewal artifacts),
 `docs/release.md`, and `docs/auth.md` (public routes, machine token, rate

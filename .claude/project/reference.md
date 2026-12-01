@@ -1,7 +1,7 @@
 # Reference: guardian commands, pins, binaries, measurements
 
 Every command here was taken from the repo as it stands. Runs keep this file
-accurate (`SKILL.md` step 8). Paths are relative to the guardian root.
+accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 `$S` is a scratch directory outside the repo: the session scratchpad, or
 `mktemp -d`. Unix sockets go under `/tmp`, because a socket path is capped near
 104 bytes.
@@ -327,7 +327,7 @@ repo has no image scanner, so image scanning is skipped unless one is added.
 ## Binaries (step 3)
 
 **The pair**, anchor at the commit `api/proto/anchor.lock.json` names (after step
-2 that is anchor's `main`; otherwise a detached worktree at the lock's commit):
+2 that is the commit anchor's `latest` names; otherwise a detached worktree at the lock's commit):
 
 ```bash
 A=../anchor; before=$(git -C $A status --porcelain)

@@ -28,9 +28,9 @@ for the series, not once per pull request.
 
 **guardian follows what anchor and conflux have released.** `main` is deployed, so it takes
 only an anchor that anchor has released: the contract in `api/proto/`, and the lock that names
-its commit (`pnpm proto:sync`, `pnpm proto`), are synced from anchor's `main`, and a pull
-request whose lock names a commit anchor's `main` does not hold fails. Release anchor first
-(its dev into its main), then guardian. The conflux it builds, tests and deploys with is
+its commit (`pnpm proto:sync`, `pnpm proto`), are synced from the commit anchor's `latest`
+release was built from, and a pull request whose lock names a commit that release does not
+hold fails. Ask anchor's owner for a release first, then guardian. The conflux it builds, tests and deploys with is
 `latest`, which carries anchor's `latest`. `dev-latest`, pinned to the dev genesis, is used
 only where the owner names it: `setup.sh --channel dev-latest`, or a run of `ci.yml` started
 by hand with `channel: dev-latest`.
@@ -40,7 +40,7 @@ by hand with `channel: dev-latest`.
 - one from a fork fails, whatever its base: `ci.yml` runs nothing for a fork's, and a skipped
   required check counts as passing;
 - one into any base but `main` fails;
-- one locked to an anchor commit anchor's `main` does not hold fails. It asks GitHub with the
+- one locked to an anchor commit anchor's `latest` release does not hold fails. It asks GitHub with the
   organisation's anchor read App, as `ci.yml`'s `anchor` job does;
 - one whose base was just moved fails until it is pushed again, or closed and reopened: `ci.yml`
   does not run on an edit, so it has not run since the move. A later edit that runs
@@ -69,7 +69,7 @@ listed no ruleset, 2026-11-26), so no check is required, a merge can ignore a re
 nothing keeps a push off `main`. This section assumes them; setting them is the owner's.
 
 Dependencies move by the same road: the maintenance pass
-(`.claude/skills/guardian-maintenance`) is a branch from `main`.
+(the shared `veilnet:maintenance` skill, with `.claude/project/`) is a branch from `main`.
 
 ## What CI runs
 
