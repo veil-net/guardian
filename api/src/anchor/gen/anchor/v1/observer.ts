@@ -125,8 +125,8 @@ export interface InventoryEntry {
   port: number;
   /**
    * Protocol is what the flows turned out to be — "tls", "quic", "dtls", "ssh", "ikev2",
-   * "openvpn", "dns", "esp", "icmp" — or empty, and Application the protocol carried, where one
-   * was named.
+   * "openvpn", "wireguard", "dns", "esp", "icmp" — or empty, and Application the protocol
+   * carried, where one was named.
    */
   protocol: string;
   application: string;

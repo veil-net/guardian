@@ -256,11 +256,10 @@ export enum Reason {
   REASON_EXPORT_NO_SIGNAL = 25,
   /**
    * REASON_TUN_UNAVAILABLE - Start asked for a TUN device and this host would not give the daemon one: none on the
-   * platform, no Wintun installed on Windows, not the privilege to create one —
-   * CAP_NET_ADMIN on Linux, root on macOS and the BSDs, Administrator on Windows — or no
-   * IPv6 on the host, a kernel booted without it, so the interface cannot hold the overlay's
-   * IPv6 address. Where the daemon runs decides it, not the request; userspace mode needs no
-   * device and no IPv6 on the host. FAILED_PRECONDITION.
+   * platform, no Wintun installed on Windows, or not the privilege to create one —
+   * CAP_NET_ADMIN on Linux, root on macOS and the BSDs, Administrator on Windows. Where the
+   * daemon runs decides it, not the request; userspace mode needs no device.
+   * FAILED_PRECONDITION.
    */
   REASON_TUN_UNAVAILABLE = 26,
   /**
@@ -357,6 +356,15 @@ export enum Reason {
    * observer with the credential instead. FAILED_PRECONDITION.
    */
   REASON_NOT_OBSERVING = 40,
+  /**
+   * REASON_TUN_NEEDS_IPV4 - Start or Restart asked for a TUN device on a host with no IPv6, a kernel booted without
+   * it, and named no IPv4. Every overlay address is IPv6, so such a host's interface holds the
+   * anchor's IPv4 alone, and without one nothing in the realm could reach the host: the same
+   * request with an ipv4 starts, as does one in userspace mode, which needs no interface and no
+   * IPv6 on the host.
+   * FAILED_PRECONDITION.
+   */
+  REASON_TUN_NEEDS_IPV4 = 41,
   UNRECOGNIZED = -1,
 }
 
@@ -467,6 +475,9 @@ export function reasonFromJSON(object: any): Reason {
     case 40:
     case "REASON_NOT_OBSERVING":
       return Reason.REASON_NOT_OBSERVING;
+    case 41:
+    case "REASON_TUN_NEEDS_IPV4":
+      return Reason.REASON_TUN_NEEDS_IPV4;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -546,6 +557,8 @@ export function reasonToJSON(object: Reason): string {
       return "REASON_CAPTURE_UNAVAILABLE";
     case Reason.REASON_NOT_OBSERVING:
       return "REASON_NOT_OBSERVING";
+    case Reason.REASON_TUN_NEEDS_IPV4:
+      return "REASON_TUN_NEEDS_IPV4";
     case Reason.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
