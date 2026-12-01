@@ -240,6 +240,48 @@ describe('cbom', () => {
     ).toHaveLength(5);
   });
 
+  it('names WireGuard and OpenVPN as their makers write them, each of type other', () => {
+    const tunnel = (protocol: string, server: string, group: string) =>
+      row({
+        server,
+        serverPort: 51820,
+        transport: 'udp',
+        protocol,
+        application: null,
+        keyExchange: 'classical',
+        group,
+        standing: null,
+        lagging: 'client',
+        tlsVersion: null,
+        cipher: null,
+      });
+    const bom = cbom(
+      scope([
+        tunnel('wireguard', 'wg.example.com', 'x25519'),
+        tunnel('openvpn', 'ovpn.example.com', 'secp384r1'),
+      ]),
+      Q,
+      REALM,
+    );
+    expect(validate(bom)).toBe(true);
+    const refs = byRef(bom);
+
+    // CycloneDX 1.6 has a protocol type for neither.
+    expect(refs.get('crypto/protocol/wireguard')).toMatchObject({
+      name: 'WireGuard',
+      cryptoProperties: {
+        protocolProperties: {
+          type: 'other',
+          cryptoRefArray: ['crypto/algorithm/x25519'],
+        },
+      },
+    });
+    expect(refs.get('crypto/protocol/openvpn')).toMatchObject({
+      name: 'OpenVPN',
+      cryptoProperties: { protocolProperties: { type: 'other' } },
+    });
+  });
+
   it('describes each key exchange by its primitive and NIST category', () => {
     const refs = byRef(cbom(scope(ROWS), Q, REALM));
     const alg = (name: string) =>

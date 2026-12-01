@@ -17,7 +17,10 @@ import { pairId, serviceRows, type Scope } from './inventory.view';
 
 const NS = 'guardian:inventory:';
 
-/** CycloneDX 1.6's protocol types, by anchor's protocol names. */
+/**
+ * CycloneDX 1.6's protocol types, by anchor's protocol names; the rest,
+ * QUIC, DTLS, OpenVPN and WireGuard among them, are `other`.
+ */
 const PROTOCOL_TYPES: Record<string, string> = {
   tls: 'tls',
   ssh: 'ssh',
@@ -74,6 +77,8 @@ function protocolOf(
     quic: 'QUIC',
     ssh: 'SSH 2',
     ikev2: 'IKEv2',
+    openvpn: 'OpenVPN',
+    wireguard: 'WireGuard',
   };
 
   return {
