@@ -150,6 +150,19 @@ test("the report opens as a document: its marking, its designation, its findings
   await expect(doc).toContainText("pqc-office-2026-09-23-cbom.json (CycloneDX 1.6)")
 })
 
+test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=field")
+  const doc = report(page)
+  await expect(doc.getByRole("heading", { name: "Post-quantum readiness assessment: field" })).toBeVisible()
+  const classical = doc.getByRole("region", { name: /^PQ-07 · / })
+  await expect(classical).toContainText("vpn.partner.example.net:51820 · wireguard-go")
+  await expect(classical).toContainText("WireGuard · x25519")
+  const unreadable = doc.getByRole("region", { name: "PQ-13 · Encryption the observer cannot read" })
+  await expect(unreadable).toContainText("10.30.0.20:1433 · sqlcmd · SQL Server")
+  await expect(unreadable).toContainText("not readable")
+  await expect(doc.getByRole("table", { name: "Steps" })).toContainText("Move this tunnel to VeilNet: vpn.partner.example.net:51820")
+})
+
 test("each view is one read, recorded under an id of its own", async ({ page }) => {
   const reads: string[] = []
   page.on("request", (r) => {

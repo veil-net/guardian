@@ -533,8 +533,8 @@ function ServiceBody({
                             <span className="flex items-center gap-1.5">
                               Authentication
                               <InfoTip label="About authentication">
-                                {s.protocol === "wireguard"
-                                  ? "WireGuard seals both ends' public keys in its handshake, so the observer cannot classify them."
+                                {s.protocol && SEALED[s.protocol]
+                                  ? `${SEALED[s.protocol]}, so the observer cannot classify them.`
                                   : "TLS 1.3 encrypts the certificate, so the observer cannot classify it."}
                               </InfoTip>
                             </span>

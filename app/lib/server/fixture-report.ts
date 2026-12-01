@@ -321,6 +321,7 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
                     service: `${d.server}:${d.port}`,
                     application: d.application,
                     appProtocol: d.appProtocol,
+                    riskCode: d.riskCode,
                     protocol: d.protocol,
                     tlsVersion: d.tlsVersion,
                     keyExchange: d.keyExchange,

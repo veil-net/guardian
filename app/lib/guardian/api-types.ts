@@ -706,6 +706,8 @@ export interface ApiReportFinding {
     service: string
     application: string | null
     appProtocol: string | null
+    /** Its verdict's code: `unreadable` for a key exchange the observer cannot read. */
+    riskCode: RiskCode
     protocol: string | null
     tlsVersion: string | null
     keyExchange: string

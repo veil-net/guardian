@@ -313,7 +313,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                       dueWords(r.actBy.medium),
                     ],
                     ["Quantum-safe", "ML-KEM, alone or in a hybrid with a classical group.", "Keep"],
-                    ["Informational", "No key exchange was seen, such as a resumed session.", "Observe longer"],
+                    ["Informational", "No key exchange was seen, such as a resumed session, or one could not be read, under an application's own encryption.", "Observe longer, or check the server"],
                   ].map(([s, when, act]) => (
                     <tr key={s} className="break-inside-avoid">
                       <td className={cn(cell, "font-medium")}>{s}</td>

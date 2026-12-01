@@ -4,6 +4,7 @@ import type * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { changeWords } from "@/components/console/discover/plan"
+import { appProtocolLabel, keyExchangeLabel, protocolFamily } from "@/components/console/inventory/vocabulary"
 import type { ApiReadinessReport, ApiReportFinding, ApiReportStep, ReportDue, ReportSeverity } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
 import { riskTone, toneBadge, type Tone } from "@/lib/guardian/tone"
@@ -194,10 +195,11 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
                       <td className="border-t px-3 py-1 font-mono wrap-anywhere">
                         {e.service}
                         {e.application ? ` · ${e.application}` : ""}
+                        {e.appProtocol ? ` · ${appProtocolLabel(e)}` : ""}
                       </td>
                       <td className="border-t px-2 py-1">{e.seenBy.length > 2 ? `${e.seenBy.length} nodes` : e.seenBy.join(", ")}</td>
                       <td className="border-t px-2 py-1 font-mono wrap-anywhere">
-                        {[e.tlsVersion ?? e.protocol?.toUpperCase(), e.group ?? e.keyExchange].filter(Boolean).join(" · ")}
+                        {[e.tlsVersion ?? (e.protocol && protocolFamily({ protocol: e.protocol, transport: "" })), keyExchangeLabel(e)].filter(Boolean).join(" · ")}
                       </td>
                       <td className="border-t px-2 py-1">{e.why}</td>
                     </tr>
