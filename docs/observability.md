@@ -399,7 +399,7 @@ so a policy is a query parameter and a change to the rules applies to everything
 | High risk | any other classical key exchange: harvest now, decrypt later |
 | Medium risk | post-quantum, but not NIST's (sntrup761, the Kyber drafts); under CNSA 2.0, a NIST group below ML-KEM-1024 |
 | Quantum-safe | hybrid or post-quantum with ML-KEM (FIPS 203) |
-| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole, or encryption the observer does not read (an application it named with no protocol it reads: SQL Server's, Oracle's, OPC UA under a security policy, PostgreSQL after GSSAPI) |
+| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole, or encryption the observer does not read (an application with an encryption of its own, named with no protocol it reads: SQL Server's, Oracle's, or one that may encrypt: OPC UA under a security policy, PostgreSQL after GSSAPI, RDP under its own security, SNMPv3 under its user model; MySQL is not one, since it goes on to TLS, so one with no protocol is a handshake not seen) |
 | No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
 Each verdict carries a stable code beside its words (`riskCode` beside `riskReason`):
@@ -485,7 +485,8 @@ window, source and policy they were read under, as a realm's own does. The realm
 at once. It is checked against the bundled CycloneDX 1.6 schema like the realm's.
 
 The plan gathers the at-risk pairs into the changes that fix them: every pair at critical
-or high risk, one change per server that must change and one per application that must,
+or high risk, one change per server that must change, one per application that must and one per
+tunnel to replace,
 those with a critical pair (exposed now) first, then each by the at-risk flows it fixes.
 It is worked out over every pair in scope, not the 1,000 an inventory lists, and each
 step names its pairs by id, so a pair's sheet names its step. Its `deadlines` are the

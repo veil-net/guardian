@@ -111,6 +111,8 @@ export interface ReportExample {
   service: string;
   application: string | null;
   appProtocol: string | null;
+  /** Its verdict's code: what the key exchange is said to be (`unreadable` for one it cannot read). */
+  riskCode: RiskCode;
   protocol: string | null;
   tlsVersion: string | null;
   keyExchange: string;
@@ -679,6 +681,7 @@ function examples(
           service: `${detail.server}:${detail.port}`,
           application: detail.application,
           appProtocol: detail.appProtocol,
+          riskCode: detail.riskCode,
           protocol: detail.protocol,
           tlsVersion: detail.tlsVersion,
           keyExchange: detail.keyExchange,

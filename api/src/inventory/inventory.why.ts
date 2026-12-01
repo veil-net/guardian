@@ -1,5 +1,9 @@
 import type { InventoryFlowRow } from '../database/schema';
-import { appProtocolName, appProtocolOf } from './app-protocols';
+import {
+  appProtocolName,
+  appProtocolOf,
+  OWN_ENCRYPTION,
+} from './app-protocols';
 import {
   mlkem1024,
   tlsVersion,
@@ -95,9 +99,12 @@ export function why(
 
     default:
       if (code === 'unreadable') {
+        // The sentence's last is the change the console's sheet shows on its
+        // own line (`service-sheet.tsx`, UNREADABLE_CHANGE): it strips it here.
+        const app = appProtocolOf(row.evidence) ?? '';
         return (
-          `${appProtocolName(appProtocolOf(row.evidence) ?? '')} encrypts with ` +
-          'its own protocol, which the observer does not read, so its key ' +
+          `${appProtocolName(app)} ${OWN_ENCRYPTION[app] === 'does' ? 'encrypts' : 'may encrypt'} ` +
+          'with its own protocol, which the observer does not read, so its key ' +
           "exchange cannot be rated. Check the server's encryption settings " +
           'by hand.'
         );
@@ -110,7 +117,9 @@ export function why(
 
 /**
  * A protocol whose one key exchange cannot be negotiated away: WireGuard
- * (`blockerOf`). The tunnel is replaced, by VeilNet's.
+ * (`blockerOf`). The tunnel is replaced, by VeilNet's. The last sentence is
+ * the change the console's sheet shows on its own line (`changeWords` in
+ * `app/components/console/discover/plan.ts`): it strips it here.
  */
 function replace(row: Worst['row']): string {
   return (

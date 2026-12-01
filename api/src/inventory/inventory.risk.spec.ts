@@ -349,9 +349,17 @@ describe('assess', () => {
 
     it('is encryption the observer cannot read, where it named the application and no protocol', () => {
       // SQL Server and Oracle encrypt with their own protocols, OPC UA under a
-      // security policy, PostgreSQL after a GSSAPI request: anchor names the
-      // application from its opening and says unknown of the key exchange.
-      for (const app of ['mssql', 'oracle', 'opcua', 'postgres']) {
+      // security policy, PostgreSQL after a GSSAPI request, RDP under its own
+      // security and SNMPv3 under its user model: anchor names the application
+      // from its opening and says unknown of the key exchange.
+      for (const app of [
+        'mssql',
+        'oracle',
+        'opcua',
+        'postgres',
+        'rdp',
+        'snmpv3',
+      ]) {
         expect(
           assess(
             handshake({
@@ -381,6 +389,24 @@ describe('assess', () => {
           'nist',
         ).code,
       ).toBe('not-observed');
+      // MySQL has no encryption of its own: after an SSLRequest it goes on to
+      // TLS or to nothing, so one with no protocol is TLS not seen, as is an
+      // application anchor names but this list does not.
+      for (const app of ['mysql', 'http']) {
+        expect(
+          assess(
+            handshake({
+              keyExchange: 'unknown',
+              group: null,
+              protocol: null,
+              tlsVersion: null,
+              cipher: null,
+              evidence: { 'network.protocol.name': app },
+            }),
+            'nist',
+          ).code,
+        ).toBe('not-observed');
+      }
       // Nor is anything named no application.
       expect(
         assess(

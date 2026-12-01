@@ -66,13 +66,13 @@ function judged(risk: InventoryRisk, reason: string, group: string | null, polic
  * The API's code for a pair's verdict (`api/src/inventory/inventory.risk.ts`),
  * read off the tier and the words the fixture writes beside each pair.
  */
-function codeOf(risk: InventoryRisk, reason: string, p: ObservedPair): RiskCode {
+function codeOf(risk: InventoryRisk, reason: string, p: Pick<ObservedPair, "keyExchange">): RiskCode {
   switch (risk) {
     case "none":
       return "none"
     case "unassessed":
       if (p.keyExchange === "resumed") return "resumed"
-      return p.keyExchange === "unknown" && !p.protocol && appProtocolOf(p) ? "unreadable" : "not-observed"
+      return reason === "Encryption the observer cannot read" ? "unreadable" : "not-observed"
     case "safe":
       return p.keyExchange === "pqc" ? "pqc" : "hybrid"
     case "medium":

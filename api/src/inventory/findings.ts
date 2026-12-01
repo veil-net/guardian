@@ -137,7 +137,7 @@ export const FINDINGS: FindingSpec[] = [
     owner:
       'The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.',
     description:
-      'The key exchange was classical alone: ECDHE, DHE, or an SSH or IKE group with no post-quantum part.',
+      "The key exchange was classical alone: ECDHE, DHE, an SSH or IKE group with no post-quantum part, or a WireGuard tunnel's x25519.",
     significance:
       'Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.',
     remediation:
@@ -236,7 +236,7 @@ export const FINDINGS: FindingSpec[] = [
     due: null,
     owner: "The server's operator: only its configuration says.",
     description:
-      "The service encrypts with its application's own protocol, which the observer does not read: SQL Server's or Oracle's, OPC UA under a security policy, PostgreSQL after a GSSAPI request.",
+      "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request, RDP under its own security, SNMPv3 under its user model.",
     significance:
       'Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later.',
     remediation:

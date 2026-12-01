@@ -183,6 +183,25 @@ describe('why', () => {
     );
   });
 
+  it('says an application that may encrypt may, where its opening does not say it does', () => {
+    // A PostgreSQL client that asked for GSSAPI, or for TLS and saw none; OPC
+    // UA, RDP and SNMPv3, which may also run in the clear.
+    expect(
+      say({
+        keyExchange: 'unknown',
+        group: null,
+        protocol: null,
+        tlsVersion: null,
+        cipher: null,
+        evidence: { 'network.protocol.name': 'postgres' },
+      }),
+    ).toBe(
+      'PostgreSQL may encrypt with its own protocol, which the observer does ' +
+        "not read, so its key exchange cannot be rated. Check the server's " +
+        'encryption settings by hand.',
+    );
+  });
+
   it('says why nothing could be assessed', () => {
     expect(say({ keyExchange: 'resumed', group: null })).toBe(
       'Every flow resumed an earlier session, so no key exchange was observed.',

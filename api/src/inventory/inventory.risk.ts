@@ -1,4 +1,4 @@
-import { appProtocolOf } from './app-protocols';
+import { appProtocolOf, OWN_ENCRYPTION } from './app-protocols';
 
 /**
  * What a handshake risks, in the words the console shows: one pure function,
@@ -168,11 +168,10 @@ export function assess(h: Handshake, policy: Policy): Assessment {
       return said('unassessed', 'resumed');
     default:
       // anchor named the application from its opening and no protocol it
-      // reads: the application's own encryption (SQL Server's, Oracle's, OPC
-      // UA's under a security policy, PostgreSQL's after GSSAPI).
+      // reads: the application's own encryption (`OWN_ENCRYPTION`).
       return h.keyExchange === 'unknown' &&
         !h.protocol &&
-        appProtocolOf(h.evidence) !== null
+        Object.hasOwn(OWN_ENCRYPTION, appProtocolOf(h.evidence) ?? '')
         ? said('unassessed', 'unreadable')
         : said('unassessed', 'not-observed');
   }
