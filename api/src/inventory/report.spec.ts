@@ -109,6 +109,7 @@ const ROWS = [
     server: 'syslog',
     serverPort: 6514,
     application: 'rsyslogd',
+    evidence: { 'network.protocol.name': 'syslog' },
     flows: 40,
   }),
   classical({ server: 'intranet.office.example.gov', flows: 9 }),
@@ -299,6 +300,7 @@ describe('readinessReport', () => {
       expect.objectContaining({
         service: 'syslog:6514',
         application: 'rsyslogd',
+        appProtocol: 'syslog',
         seenBy: ['alpha'],
         why: expect.stringContaining("server's RSA key") as string,
       }),

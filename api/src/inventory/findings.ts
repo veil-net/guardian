@@ -134,7 +134,8 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'high',
     on: 'pairs',
     due: ['key-exchange'],
-    owner: 'The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.',
+    owner:
+      'The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.',
     description:
       'The key exchange was classical alone: ECDHE, DHE, or an SSH or IKE group with no post-quantum part.',
     significance:
@@ -239,7 +240,7 @@ export const FINDINGS: FindingSpec[] = [
     significance:
       'Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later.',
     remediation:
-      "Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.",
+      'Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.',
     fixCheck:
       'These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.',
   },

@@ -1,5 +1,5 @@
-import { appProtocolName, appProtocolOf } from './app-protocols';
 import type { InventoryFlowRow } from '../database/schema';
+import { appProtocolName, appProtocolOf } from './app-protocols';
 import {
   mlkem1024,
   tlsVersion,

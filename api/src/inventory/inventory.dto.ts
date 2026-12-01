@@ -67,6 +67,11 @@ export interface ServiceRow {
   protocol: string | null;
   tlsVersion: string | null;
   application: string | null;
+  /**
+   * The application protocol anchor named (`postgres`, `modbus`), read from
+   * the worst row's evidence (`app-protocols.ts`); null where it named none.
+   */
+  appProtocol: string | null;
   source: 'interfaces' | 'overlay';
   /** The worst assessed row's; "unassessed" only when no row was assessed. */
   risk: Risk;

@@ -31,7 +31,8 @@ export type Phase = 'now' | 'later';
  * What the change is: move off old TLS or RSA, offer a hybrid group, update a
  * client, replace a protocol that cannot be upgraded, or find out.
  */
-export type ChangeKind = 'upgrade' | 'hybrid' | 'client' | 'replace' | 'unclear';
+export type ChangeKind =
+  'upgrade' | 'hybrid' | 'client' | 'replace' | 'unclear';
 
 /**
  * A pair as a step names it: its id, which the inventory and the detail
@@ -46,6 +47,7 @@ export type PlanPair = Pick<
   | 'protocol'
   | 'tlsVersion'
   | 'application'
+  | 'appProtocol'
   | 'keyExchange'
   | 'group'
   | 'serverReady'
@@ -139,6 +141,7 @@ const planPair = (s: ServiceRow): PlanPair => ({
   protocol: s.protocol,
   tlsVersion: s.tlsVersion,
   application: s.application,
+  appProtocol: s.appProtocol,
   keyExchange: s.keyExchange,
   group: s.group,
   serverReady: s.serverReady,

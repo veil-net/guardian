@@ -106,6 +106,7 @@ describe('inventoryView', () => {
         protocol: 'tls',
         tlsVersion: 'TLS 1.3',
         application: 'curl',
+        appProtocol: null,
         source: 'interfaces',
         risk: 'high',
         riskCode: 'classical',
@@ -203,6 +204,30 @@ describe('inventoryView', () => {
       blockedByProtocol: 1,
       blockedUnclear: 0,
     });
+  });
+
+  it('names the application protocol anchor named, from the evidence every row keeps', () => {
+    const view = inventoryView(
+      scope([
+        classical({
+          server: '10.20.0.12',
+          serverPort: 5432,
+          application: 'psql',
+          evidence: { 'network.protocol.name': 'postgres' },
+        }),
+        classical(),
+      ]),
+      Q,
+    );
+
+    expect(
+      view.services.map((s) => [s.server, s.protocol, s.appProtocol]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['10.20.0.12', 'tls', 'postgres'],
+        ['api.example.com', 'tls', null],
+      ]),
+    );
   });
 
   it('is server-ready only where the server was safe with another application or machine', () => {

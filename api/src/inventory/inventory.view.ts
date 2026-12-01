@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { InventoryFlowRow } from '../database/schema';
+import { appProtocolOf } from './app-protocols';
 import type {
   Change,
   InventoryQuery,
@@ -209,6 +210,7 @@ function serviceRow(pair: Pair, ready: boolean): ServiceRow {
     protocol: w.protocol,
     tlsVersion: w.tlsVersion,
     application: w.application,
+    appProtocol: appProtocolOf(w.evidence),
     source: w.source as ServiceRow['source'],
     risk: pair.worst.risk,
     riskCode: pair.worst.code,
@@ -277,8 +279,7 @@ export function inventoryView(
       none: count('none'),
       blockedByServer: services.filter((s) => s.blocker === 'server').length,
       blockedByClient: services.filter((s) => s.blocker === 'client').length,
-      blockedByProtocol: services.filter((s) => s.blocker === 'replace')
-        .length,
+      blockedByProtocol: services.filter((s) => s.blocker === 'replace').length,
       blockedUnclear: services.filter((s) => s.blocker === 'unclear').length,
       // Counted over every pair, not the `MAX_SERVICES` listed.
       serverReady: services.filter((s) => s.serverReady).length,

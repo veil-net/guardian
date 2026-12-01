@@ -423,6 +423,11 @@ otherwise. A WireGuard tunnel with a pre-shared key mixed in reads the same on t
 so it is rated as any x25519 flow. A client-blocked pair is **server-ready** when its server was seen
 quantum-safe with another application or from another node.
 
+A pair carries the **application protocol** anchor named (`network.protocol.name`:
+PostgreSQL inside TLS, Modbus/TCP or SQL Server on bare TCP), read from its worst row's
+evidence, which every row has kept, so the rows already stored name it too; it is the CSV's
+last column and is in the report's examples.
+
 Flows, bytes and the rest are each row's since it was made, not the window's: the
 window chooses which rows are read, by their last sighting, as the flows panel's does.
 The trend counts a row on every day between its first and last sighting, since nothing

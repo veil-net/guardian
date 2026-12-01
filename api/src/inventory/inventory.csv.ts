@@ -31,6 +31,7 @@ export const CSV_HEADER = [
   'Remediation',
   'First seen',
   'Last seen',
+  'Application protocol',
 ] as const;
 
 /** The console's words for a risk, which the CSV is read beside. */
@@ -76,6 +77,7 @@ export function csv(scope: Scope, q: InventoryQuery): string {
       s.blocker ? BLOCKER_WORDS[s.blocker] : null,
       s.firstSeen,
       s.lastSeen,
+      s.appProtocol,
     ]),
   );
 

@@ -110,6 +110,7 @@ export interface ReportExample {
   realm: string;
   service: string;
   application: string | null;
+  appProtocol: string | null;
   protocol: string | null;
   tlsVersion: string | null;
   keyExchange: string;
@@ -677,6 +678,7 @@ function examples(
           realm: realm.realm.name,
           service: `${detail.server}:${detail.port}`,
           application: detail.application,
+          appProtocol: detail.appProtocol,
           protocol: detail.protocol,
           tlsVersion: detail.tlsVersion,
           keyExchange: detail.keyExchange,
