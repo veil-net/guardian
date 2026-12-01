@@ -134,13 +134,13 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'high',
     on: 'pairs',
     due: ['key-exchange'],
-    owner: 'The side the observers saw hold it back, step by step.',
+    owner: 'The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.',
     description:
       'The key exchange was classical alone: ECDHE, DHE, or an SSH or IKE group with no post-quantum part.',
     significance:
       'Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.',
     remediation:
-      'Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one. The roadmap names the side for each server and application.',
+      'Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one; where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.',
     fixCheck: NEW_REPORT,
   },
   {

@@ -259,6 +259,13 @@ describe('readinessReport', () => {
     });
   });
 
+  it('says, for the classical finding, that a tunnel which cannot be upgraded moves to VeilNet', () => {
+    const pq07 = FINDINGS.find((f) => f.id === 'PQ-07')!;
+    expect(pq07.remediation).toContain(
+      'where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet',
+    );
+  });
+
   it('numbers each finding by its code, worst first, each code in exactly one', () => {
     const codes = FINDINGS.flatMap((f) => f.codes);
     expect(new Set(codes).size).toBe(codes.length);
