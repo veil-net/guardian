@@ -415,9 +415,12 @@ classical key; the rest are quantum-safe.
 
 A **service pair** — an application reaching a service — is at its worst assessed row's
 risk across the nodes that saw it in the window, and Not assessed only when none was
-assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: the server, when the client
-offered post-quantum and it chose otherwise; the client, when it offered none; unclear
-otherwise. A client-blocked pair is **server-ready** when its server was seen
+assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: `replace`, for a protocol
+with one key exchange and nothing to negotiate (WireGuard, x25519 alone), which neither
+end can upgrade and the plan moves to VeilNet; the server, when the client offered
+post-quantum and it chose otherwise; the client, when it offered none; unclear
+otherwise. A WireGuard tunnel with a pre-shared key mixed in reads the same on the wire,
+so it is rated as any x25519 flow. A client-blocked pair is **server-ready** when its server was seen
 quantum-safe with another application or from another node.
 
 Flows, bytes and the rest are each row's since it was made, not the window's: the

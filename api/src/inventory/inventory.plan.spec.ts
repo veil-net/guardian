@@ -372,6 +372,33 @@ describe('planOf', () => {
     ]);
   });
 
+  it('replaces a WireGuard tunnel, by its server, never as a quick win', () => {
+    const { steps } = planOf([
+      pair({
+        server: 'vpn.partner.example.net',
+        port: 51820,
+        transport: 'udp',
+        protocol: 'wireguard',
+        tlsVersion: null,
+        application: 'wireguard-go',
+        group: 'x25519',
+        blocker: 'replace',
+        serverReady: false,
+        flows: 7,
+      }),
+    ]);
+
+    expect(steps).toMatchObject([
+      {
+        who: 'replace',
+        kind: 'replace',
+        subject: 'vpn.partner.example.net:51820',
+        quickWin: false,
+        flows: 7,
+      },
+    ]);
+  });
+
   it('answers no steps for an inventory with nothing at risk', () => {
     expect(planOf([safe({}), pair({ risk: 'medium', blocker: null })])).toEqual(
       { steps: [], atRisk: 0, flows: 0 },

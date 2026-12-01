@@ -155,7 +155,7 @@ function pairsOf(rows: InventoryFlowRow[], policy: Policy): Pair[] {
       id,
       rows: list,
       worst,
-      blocker: blockerOf(worst.risk, lagging),
+      blocker: blockerOf(worst.risk, lagging, worst.row.protocol),
       firstSeen: list.reduce(
         (t, a) => (a.row.firstSeen < t ? a.row.firstSeen : t),
         list[0].row.firstSeen,
@@ -277,6 +277,8 @@ export function inventoryView(
       none: count('none'),
       blockedByServer: services.filter((s) => s.blocker === 'server').length,
       blockedByClient: services.filter((s) => s.blocker === 'client').length,
+      blockedByProtocol: services.filter((s) => s.blocker === 'replace')
+        .length,
       blockedUnclear: services.filter((s) => s.blocker === 'unclear').length,
       // Counted over every pair, not the `MAX_SERVICES` listed.
       serverReady: services.filter((s) => s.serverReady).length,

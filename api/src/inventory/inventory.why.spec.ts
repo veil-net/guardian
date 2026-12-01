@@ -22,7 +22,7 @@ const say = (
   const { risk, code, reason } = assess(row, policy);
   return why(
     { row, risk, code, reason },
-    blockerOf(risk, row.lagging),
+    blockerOf(risk, row.lagging, row.protocol),
     serverReady,
     policy,
   );
@@ -53,6 +53,21 @@ describe('why', () => {
       'The client offered sntrup761x25519-sha512; the server chose ' +
         'curve25519-sha256. The server must change.',
     );
+  });
+
+  it('says a WireGuard tunnel cannot be upgraded, and to move it to VeilNet', () => {
+    const wireguard = {
+      protocol: 'wireguard',
+      tlsVersion: null,
+      cipher: null,
+      authentication: 'unobservable',
+    };
+    const expected =
+      'WireGuard agrees its keys with x25519 alone and cannot negotiate ' +
+      'another, so neither end can be upgraded to post-quantum. Move this ' +
+      'tunnel to VeilNet.';
+    expect(say({ ...wireguard, lagging: 'client' })).toBe(expected);
+    expect(say({ ...wireguard, lagging: 'unknown' })).toBe(expected);
   });
 
   it('puts it on the client that offered nothing, and says when the server is ready', () => {

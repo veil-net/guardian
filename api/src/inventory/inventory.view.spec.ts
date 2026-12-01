@@ -167,6 +167,44 @@ describe('inventoryView', () => {
     );
   });
 
+  it('says a WireGuard tunnel must be replaced, and counts it apart', () => {
+    const tunnel = (over: Partial<InventoryFlowRow>) =>
+      classical({
+        server: 'vpn.partner.example.net',
+        serverPort: 51820,
+        transport: 'udp',
+        protocol: 'wireguard',
+        application: 'wireguard-go',
+        tlsVersion: null,
+        cipher: null,
+        evidence: {},
+        ...over,
+      });
+    const view = inventoryView(
+      scope([
+        tunnel({ lagging: 'client' }),
+        tunnel({ nodeId: B, lagging: 'unknown' }),
+        classical(),
+      ]),
+      Q,
+    );
+
+    expect(
+      view.services.map((s) => [s.protocol, s.risk, s.blocker, s.serverReady]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['wireguard', 'high', 'replace', false],
+        ['tls', 'high', 'client', false],
+      ]),
+    );
+    expect(view.summary).toMatchObject({
+      blockedByServer: 0,
+      blockedByClient: 1,
+      blockedByProtocol: 1,
+      blockedUnclear: 0,
+    });
+  });
+
   it('is server-ready only where the server was safe with another application or machine', () => {
     const ready = (rows: InventoryFlowRow[]) =>
       inventoryView(scope(rows), Q).services.find(
@@ -250,6 +288,7 @@ describe('inventoryView', () => {
       none: 1,
       blockedByServer: 0,
       blockedByClient: 2,
+      blockedByProtocol: 0,
       blockedUnclear: 0,
       serverReady: 0,
     });

@@ -55,7 +55,7 @@ describe('assess', () => {
 
     it('is neither at risk nor quantum-safe, and names nobody to change', () => {
       expect(atRisk('none')).toBe(false);
-      expect(blockerOf('none', 'client')).toBeNull();
+      expect(blockerOf('none', 'client', 'tls')).toBeNull();
     });
   });
 
@@ -407,13 +407,29 @@ describe('assessCertificate', () => {
 
 describe('blockerOf', () => {
   it('says who must change for critical and high only', () => {
-    expect(blockerOf('high', 'server')).toBe('server');
-    expect(blockerOf('high', 'client')).toBe('client');
-    expect(blockerOf('high', 'unknown')).toBe('unclear');
-    expect(blockerOf('critical', null)).toBe('unclear');
+    expect(blockerOf('high', 'server', 'tls')).toBe('server');
+    expect(blockerOf('high', 'client', 'tls')).toBe('client');
+    expect(blockerOf('high', 'unknown', 'tls')).toBe('unclear');
+    expect(blockerOf('critical', null, 'tls')).toBe('unclear');
     for (const risk of ['medium', 'safe', 'none', 'unassessed'] as Risk[]) {
-      expect(blockerOf(risk, 'server')).toBeNull();
+      expect(blockerOf(risk, 'server', 'tls')).toBeNull();
     }
+  });
+});
+
+describe('blockerOf, for a protocol that cannot be upgraded', () => {
+  it('says the tunnel must be replaced, whichever end began it', () => {
+    // WireGuard has one key exchange, x25519, and nothing to negotiate.
+    expect(blockerOf('high', 'client', 'wireguard')).toBe('replace');
+    expect(blockerOf('high', 'unknown', 'wireguard')).toBe('replace');
+    expect(blockerOf('critical', null, 'wireguard')).toBe('replace');
+    for (const risk of ['medium', 'safe', 'none', 'unassessed'] as Risk[]) {
+      expect(blockerOf(risk, 'client', 'wireguard')).toBeNull();
+    }
+    // Every other protocol is read from its lagging side, as before.
+    expect(blockerOf('high', 'client', 'openvpn')).toBe('client');
+    expect(blockerOf('high', 'server', 'tls')).toBe('server');
+    expect(blockerOf('high', null, null)).toBe('unclear');
   });
 });
 

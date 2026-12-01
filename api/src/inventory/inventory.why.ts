@@ -30,7 +30,8 @@ export interface Worst {
 /**
  * The detail sheet's one sentence: why this risk, from the handshake's own
  * evidence, and who must change ("The client offered ML-KEM-768; the server
- * chose x25519. The server must change.").
+ * chose x25519. The server must change."), or that the protocol cannot be
+ * upgraded and is replaced.
  */
 export function why(
   worst: Worst,
@@ -49,6 +50,7 @@ export function why(
       return 'This traffic carries no cryptographic protocol, so there is no key exchange to assess.';
 
     case 'high': {
+      if (blocker === 'replace') return replace(row);
       const offered = offeredPostQuantum(row.evidence);
       if (blocker === 'server') {
         return (
@@ -95,6 +97,18 @@ export function why(
         ? 'Every flow resumed an earlier session, so no key exchange was observed.'
         : 'The full handshake was not observed, so the key exchange is unknown.';
   }
+}
+
+/**
+ * A protocol whose one key exchange cannot be negotiated away: WireGuard
+ * (`blockerOf`). The tunnel is replaced, by VeilNet's.
+ */
+function replace(row: Worst['row']): string {
+  return (
+    `WireGuard agrees its keys with ${row.group ?? 'x25519'} alone and cannot ` +
+    'negotiate another, so neither end can be upgraded to post-quantum. Move ' +
+    'this tunnel to VeilNet.'
+  );
 }
 
 function critical(row: Worst['row'], code: RiskCode, reason: string): string {

@@ -118,6 +118,8 @@ export interface InventoryView {
     none: number;
     blockedByServer: number;
     blockedByClient: number;
+    /** At critical or high risk on a protocol that cannot be upgraded: replaced, not changed. */
+    blockedByProtocol: number;
     /** At critical or high risk with neither end shown to be the one behind. */
     blockedUnclear: number;
     /** Blocked by the client alone, with a server already quantum-safe: the quickest fixes. */

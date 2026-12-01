@@ -36,7 +36,7 @@
 export type Risk =
   'critical' | 'high' | 'medium' | 'safe' | 'none' | 'unassessed';
 export type Policy = 'nist' | 'cnsa';
-export type Blocker = 'server' | 'client' | 'unclear';
+export type Blocker = 'server' | 'client' | 'replace' | 'unclear';
 
 export const POLICIES: readonly Policy[] = ['nist', 'cnsa'];
 
@@ -340,12 +340,25 @@ export function assessCertificate(keyClass: 'pqc' | 'classical'): Assessment {
 }
 
 /**
- * Who must change, for a pair at critical or high risk: the server, when the
+ * Protocols with one key exchange and nothing to negotiate: neither end can
+ * be upgraded to post-quantum, so the protocol is replaced. WireGuard agrees
+ * its keys with x25519 alone (wireguard.com/protocol).
+ */
+const FIXED_KEY_EXCHANGE = new Set(['wireguard']);
+
+/**
+ * Who must change, for a pair at critical or high risk: nobody, for a
+ * protocol that cannot be upgraded, which is replaced; the server, when the
  * client offered post-quantum and it chose otherwise; the client, when it
  * offered nothing post-quantum; unclear otherwise. Null below those tiers.
  */
-export function blockerOf(risk: Risk, lagging: string | null): Blocker | null {
+export function blockerOf(
+  risk: Risk,
+  lagging: string | null,
+  protocol: string | null,
+): Blocker | null {
   if (risk !== 'critical' && risk !== 'high') return null;
+  if (protocol !== null && FIXED_KEY_EXCHANGE.has(protocol)) return 'replace';
   if (lagging === 'server') return 'server';
   if (lagging === 'client') return 'client';
   return 'unclear';

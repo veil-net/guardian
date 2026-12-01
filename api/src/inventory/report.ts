@@ -275,6 +275,7 @@ const STEP_SCOPES: Record<ReportStep['kind'], DeadlineScope[]> = {
   upgrade: ['tls', 'key-exchange'],
   hybrid: ['key-exchange'],
   client: ['key-exchange'],
+  replace: ['key-exchange'],
   unclear: ['key-exchange'],
   reissue: ['signatures'],
 };
@@ -775,6 +776,7 @@ function sumSummaries(
     none: 0,
     blockedByServer: 0,
     blockedByClient: 0,
+    blockedByProtocol: 0,
     blockedUnclear: 0,
     serverReady: 0,
   };

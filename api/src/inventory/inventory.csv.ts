@@ -46,6 +46,7 @@ const RISK_WORDS: Record<Risk, string> = {
 const BLOCKER_WORDS: Record<Blocker, string> = {
   server: 'Server',
   client: 'Client',
+  replace: 'Replace',
   unclear: 'Undetermined',
 };
 

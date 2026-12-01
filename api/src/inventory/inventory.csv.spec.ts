@@ -110,6 +110,27 @@ describe('csv', () => {
     ]);
   });
 
+  it('says a WireGuard tunnel must be replaced', () => {
+    const text = csv(
+      scope([
+        row({
+          server: 'vpn.partner.example.net',
+          serverPort: 51820,
+          transport: 'udp',
+          protocol: 'wireguard',
+          application: 'wireguard-go',
+          tlsVersion: null,
+          cipher: null,
+        }),
+      ]),
+      Q,
+    );
+    const [, line] = text.split('\r\n', 2);
+
+    expect(line).toContain(',wireguard,,wireguard-go,classical,x25519,High risk,');
+    expect(line).toContain('decrypt later",Replace,');
+  });
+
   it('carries a hostile name as text, in one field', () => {
     const text = csv(
       scope([row({ server: '=cmd|"/c calc"!A1,\r\nx', application: null })]),
