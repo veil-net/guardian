@@ -11,7 +11,7 @@ that repo.
 ```bash
 git status --porcelain                      # guardian: must be empty
 git switch main && git pull --ff-only origin main && git switch -c "maintenance/$(date +%F)"
-for rb in traveller:main conflux:version3; do
+for rb in traveller:main conflux:main; do
   r=${rb%%:*} b=${rb#*:} d=../${rb%%:*}
   [ -d "$d/.git" ] || { echo "$r: missing"; continue; }   # anchor/traveller missing: stop. conflux: skip its suite.
   [ -z "$(git -C $d status --porcelain)" ] || { echo "$r: dirty, stop"; continue; }
@@ -29,9 +29,9 @@ git -C $A rev-parse HEAD
 
 All three are `github.com/veil-net/<name>`, each with one long-lived branch
 (each one's `CLAUDE.md`), as guardian has: its `main` follows anchor's `latest` release,
-traveller's `main`, and conflux's `latest`, built from `version3`, and reads a
-sibling's other branches, or a `dev-latest` build, only where the owner says so. conflux's default branch is `version3`, and its `main` is an older
-codebase nothing uses. anchor is private: `gh` is logged in with read access,
+traveller's `main`, and conflux's `latest`, built from `main`, and reads a
+sibling's other branches, or a `dev-latest` build, only where the owner says so.
+anchor is private: `gh` is logged in with read access,
 and CI reads it with the organisation's App (`ANCHOR_APP_ID`).
 
 ## anchor: source of truth for proto, formats, policy, cuts, releases
@@ -117,7 +117,7 @@ limits).
 | The observer | `internal/cli/observe.go`: `conflux up --observe` (also `--observe-loopback`, `--observe-hide-names`, `--no-observe`), which flows nodes are brought up with. `--observe` alone records but keeps `export.flows` off, so a node commissioned without flows sends nothing; `--export HOST:PORT` (`chooseExport`) turns flows on and keeps the manifest's headers and CA, which is why the console gives such a node `sudo conflux up --observe --export <GUARDIAN_OTLP_ENDPOINT>` (`observeCommand`); the observer sees the host's interfaces and the anchor's overlay and has no overlay-only mode. anchor's `anchor.observed_flow` record (`cmd/anchord/internal/export/observed.go`) is what `collector/config.yaml` reads: `anchor.observed_flow.{source,role,to_server.*,to_client.*,server.ip,client.ipv4,server.ipv4}`, `client.address`, `server.port`, `network.transport`, `anchor.peer`. |
 | The certificate toolkit | `docs/cert.md` and `internal/cli/cert*.go`, `internal/pki/` (`show.go` `Shown`, `verify.go` `Result`, `tlsprobe/probe.go` `Report`, `ca/ca.go`: the directory's files, `issued/<lowercase hex>.pem`, `index.json`, the `.lock`, `checkDir`'s owner and mode). Guardian's `api/src/pki/pki.tool.ts` mirrors those JSON shapes and the exit codes (0, 1 refused, 2 usage, 3 check failed, 70 not FIPS), passes passphrases by `--passphrase-env`/`--p12-passphrase-env`, and `pki.workspace.ts` the directory's file names. Diff the shapes, the flags guardian passes (`ca init/issue/revoke/crl`, `genkey`, `req`, `show`, `verify`, `p12 export`, `probe`) and the toolkit check (`cert ca help`) each pass. Since 1.1.0; `latest` (1.0.0) has none. |
 | Layout (1.2.0) | Everything on a machine under one root, `/var/lib/.conflux` on Linux (`internal/paths`: `conflux.json`, `manifest.b64`, `state.json`, `anchord.json`), no `CONFLUX_DIR`; 1.1.0 kept `/etc/conflux`, `/var/lib/conflux`, `/run/conflux`. `uninstall --yes` leaves none of it. `conflux anchorctl` with `-socket` or a help flag runs anchorctl from memory and writes nothing; `conflux observe` runs the observer alone under the machine's credential. |
-| Build and releases | `make build` gives `bin/conflux`, embedding whatever pair is in `anchor/bin/`, each binary whole (`anchor/bin_<os>_<arch>.go`): guardian cuts the pair out of the build by those digests (`extractPair`), since no command writes it; `ci/conflux-build.sh` puts the CI pair there and builds, in Go's image. Releases: `latest` (from `version3`, anchor's `latest` embedded) and the pre-release `dev-latest` (from `dev`, anchor's `dev-latest`), each with `conflux-<os>-<arch>[.exe]` and `SHA256SUMS`, and `target_commitish` the commit built. `conflux version` names the embedded pair's digests, which guardian's staging and `ci/conflux-build.sh` check. Only gitignored build output may change in `../conflux`. |
+| Build and releases | `make build` gives `bin/conflux`, embedding whatever pair is in `anchor/bin/`, each binary whole (`anchor/bin_<os>_<arch>.go`): guardian cuts the pair out of the build by those digests (`extractPair`), since no command writes it; `ci/conflux-build.sh` puts the CI pair there and builds, in Go's image. Releases: `latest` (from `main`, anchor's `latest` embedded) and the pre-release `dev-latest` (from `dev`, anchor's `dev-latest`), each with `conflux-<os>-<arch>[.exe]` and `SHA256SUMS`, and `target_commitish` the commit built. `conflux version` names the embedded pair's digests, which guardian's staging and `ci/conflux-build.sh` check. Only gitignored build output may change in `../conflux`. |
 | Docs | `docs/credentials.md` ("A guardian-issued credential"), `docs/commands.md` (`conflux enrol`), `docs/testing.md` (guardian's `conflux.e2e-spec.ts`) |
 
 Diff every field and behaviour in `docs/contracts/guardian-node.md` against these

@@ -54,7 +54,7 @@ export const CONFLUX_DOWNLOADS =
   'https://github.com/veil-net/conflux/releases/download';
 
 /**
- * The two channels: `latest` is conflux's release (built from its `version3`, with
+ * The two channels: `latest` is conflux's release (built from its `main`, with
  * anchor's `latest` embedded), `dev-latest` its dev build (from its `dev`, with
  * anchor's `dev-latest`). A deployment runs the first, the production release, unless
  * `setup.sh` was told the second (`--channel dev-latest`).

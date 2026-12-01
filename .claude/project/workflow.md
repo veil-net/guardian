@@ -79,7 +79,7 @@ These cost something that can't be undone. Check each one before acting.
 Switch to `main`, fast-forward it from origin, and branch `maintenance/<date>`
 from it (`CLAUDE.md`). Then fetch `../anchor`, `../traveller` and `../conflux`,
 and bring each to what guardian's `main` follows: traveller's `main`, conflux's
-`version3`, and anchor at the commit its `latest` release was built from; a
+`main`, and anchor at the commit its `latest` release was built from; a
 sibling's other branches only where the owner says so. The commands are in `siblings.md`. Record which branch each sibling was
 on. If any is missing, stop and say so: conflux builds the binaries the suites
 run. A dirty or stale sibling is never synced or built against.

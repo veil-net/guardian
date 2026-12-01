@@ -13,7 +13,7 @@ against this rather than against each other.
 | | |
 |---|---|
 | guardian | `api/src/conflux-node/` issues; `api/src/conflux-node/conflux-node.machine.controller.ts` renews |
-| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `version3`, which its `latest` release is built from and guardian's `main` follows) |
+| conflux | `internal/enrol/{manifest,auth,client}.go`, `internal/cli/enrol.go`, `internal/config/{export,spec}.go`, `internal/daemon/{bringup,supervisor,renew,renewal}.go` (branch `main`, which its `latest` release is built from and guardian's `main` follows) |
 | upstream | [`anchor/cmd/anchorctl/manifest.go`](https://github.com/veil-net/anchor) defines the envelope both sides sit inside |
 
 ---

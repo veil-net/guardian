@@ -345,7 +345,7 @@ describe('conflux releases', () => {
       ['an id that is a fraction', (raw) => void (raw.id = 1.5)],
       [
         'a target that is a branch, not a commit',
-        (raw) => void (raw.target_commitish = 'version3'),
+        (raw) => void (raw.target_commitish = 'main'),
       ],
       [
         'a publication time that is no timestamp',
