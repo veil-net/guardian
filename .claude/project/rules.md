@@ -57,8 +57,7 @@ only when the user says so.
     `app/CLAUDE.md`, `app/AGENTS.md`) are updated in the same change as the code
     they describe. No end-of-run docs sweep.
 11. No audit or maintenance report files.
-12. WireGuard is forbidden anywhere in the project.
-13. **Licences and FIPS:**
+12. **Licences and FIPS:**
     - Only permissive licences, and no paid tiers.
     - PBKDF2, never argon2 or another non-FIPS-approved algorithm, for anything
       that may run in FIPS mode.
@@ -66,7 +65,7 @@ only when the user says so.
       least-privilege roles.
     - The FIPS Node base stays optional: never make it required to build, test,
       or deploy, and never break the opt-in path.
-14. **Secrets and production:**
+13. **Secrets and production:**
     - Never commit or log secrets, credentials, manifests, keys, renewal tokens,
       or `secrets/` contents. The one manifest committed is the sample consumers
       test against (`docs/contracts/samples/node.manifest.b64`): signed beneath
@@ -89,9 +88,9 @@ only when the user says so.
       outside its host. It issues one-day node credentials, and its artifacts
       carry no trace, manifest, seed or password (logs redacted by
       `ci/system/redact.py`).
-15. `anchoradmin` never enters guardian: not in `bin/`, not in an image, not in
+14. `anchoradmin` never enters guardian: not in `bin/`, not in an image, not in
     a conflux handed to `setup.sh`. It mints the CI tree only, run from scratch.
-16. The skill maintains itself under the same standards as the code: accurate,
+15. The skill maintains itself under the same standards as the code: accurate,
     concise, no dead steps, and no report files. `context.md` and this file
     change only when the user explicitly says so.
 
