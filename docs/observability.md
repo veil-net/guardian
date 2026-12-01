@@ -399,13 +399,13 @@ so a policy is a query parameter and a change to the rules applies to everything
 | High risk | any other classical key exchange: harvest now, decrypt later |
 | Medium risk | post-quantum, but not NIST's (sntrup761, the Kyber drafts); under CNSA 2.0, a NIST group below ML-KEM-1024 |
 | Quantum-safe | hybrid or post-quantum with ML-KEM (FIPS 203) |
-| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole |
+| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole, or encryption the observer does not read (an application it named with no protocol it reads: SQL Server's, Oracle's, OPC UA under a security policy, PostgreSQL after GSSAPI) |
 | No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
 Each verdict carries a stable code beside its words (`riskCode` beside `riskReason`):
 `null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`,
 `ssh-sha1`, `classical`, `not-nist`, `below-cnsa`, `hybrid`, `pqc`, `resumed`,
-`not-observed`, `none`. The words cannot be read back, since an old TLS version is said
+`not-observed`, `unreadable`, `none`. The words cannot be read back, since an old TLS version is said
 as its own label, so whatever counts verdicts reads the code. The same file rates the
 TLS endpoints guardian probes and the certificates its authorities issued, on the same
 tiers: an endpoint whose last probe agreed a classical key exchange is High
@@ -516,6 +516,7 @@ each one's words: what was seen, why it matters, what to do, how to see it done)
 | PQ-10 | `below-cnsa`, under that policy alone | Medium |
 | PQ-11 | `classical-signature`: live issued certificates and endpoints that hold, guardian-wide | Medium |
 | PQ-12 | `resumed`, `not-observed` | Informational |
+| PQ-13 | `unreadable`: to check on the server by hand | Informational |
 
 Each names its pairs, endpoints or certificates, the nodes and realms that saw them, who
 must change (each pair's blocker; the issuer for a certificate), its steps, when it is

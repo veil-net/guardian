@@ -166,6 +166,23 @@ describe('why', () => {
     );
   });
 
+  it('says whose encryption the observer cannot read, and to check it by hand', () => {
+    expect(
+      say({
+        keyExchange: 'unknown',
+        group: null,
+        protocol: null,
+        tlsVersion: null,
+        cipher: null,
+        evidence: { 'network.protocol.name': 'mssql' },
+      }),
+    ).toBe(
+      'SQL Server encrypts with its own protocol, which the observer does not ' +
+        "read, so its key exchange cannot be rated. Check the server's " +
+        'encryption settings by hand.',
+    );
+  });
+
   it('says why nothing could be assessed', () => {
     expect(say({ keyExchange: 'resumed', group: null })).toBe(
       'Every flow resumed an earlier session, so no key exchange was observed.',

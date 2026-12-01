@@ -266,6 +266,16 @@ describe('readinessReport', () => {
     );
   });
 
+  it('has a finding of its own for encryption the observer cannot read, to check by hand', () => {
+    expect(FINDINGS.find((f) => f.codes.includes('unreadable'))).toMatchObject({
+      id: 'PQ-13',
+      title: 'Encryption the observer cannot read',
+      severity: 'informational',
+      on: 'pairs',
+      due: null,
+    });
+  });
+
   it('numbers each finding by its code, worst first, each code in exactly one', () => {
     const codes = FINDINGS.flatMap((f) => f.codes);
     expect(new Set(codes).size).toBe(codes.length);

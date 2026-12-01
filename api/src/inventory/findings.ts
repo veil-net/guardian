@@ -226,4 +226,21 @@ export const FINDINGS: FindingSpec[] = [
       'Observe longer, or restart the client so it makes a full handshake.',
     fixCheck: 'A later report rates them once a full handshake is seen.',
   },
+  {
+    id: 'PQ-13',
+    codes: ['unreadable'],
+    title: 'Encryption the observer cannot read',
+    severity: 'informational',
+    on: 'pairs',
+    due: null,
+    owner: "The server's operator: only its configuration says.",
+    description:
+      "The service encrypts with its application's own protocol, which the observer does not read: SQL Server's or Oracle's, OPC UA under a security policy, PostgreSQL after a GSSAPI request.",
+    significance:
+      'Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later.',
+    remediation:
+      "Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.",
+    fixCheck:
+      'These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.',
+  },
 ];

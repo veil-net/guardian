@@ -1,3 +1,5 @@
+import { appProtocolOf } from './app-protocols';
+
 /**
  * What a handshake risks, in the words the console shows: one pure function,
  * applied to each inventory row on every read. The console never recomputes it.
@@ -15,8 +17,9 @@
  * - **medium**, post-quantum but not NIST's (sntrup761, the Kyber drafts), and
  *   under CNSA 2.0 a NIST group below ML-KEM-1024;
  * - **safe**, hybrid or post-quantum with ML-KEM (FIPS 203);
- * - **unassessed**, where no key exchange was seen: a resumed session, or a
- *   handshake the observer did not see whole;
+ * - **unassessed**, where no key exchange was seen: a resumed session, a
+ *   handshake the observer did not see whole, or encryption it does not read
+ *   (an application it named, such as SQL Server, under its own encryption);
  * - **none**, traffic that carries no cryptographic protocol at all (ICMP, DNS,
  *   service discovery, plain HTTP): there is no key exchange to rate, so it is
  *   neither at risk nor quantum-safe. Rated by the cryptography a flow uses,
@@ -49,6 +52,8 @@ export interface Handshake {
   protocol: string | null;
   tlsVersion: string | null;
   cipher: string | null;
+  /** The row's evidence, where the application protocol anchor named is read (`app-protocols.ts`). */
+  evidence?: Record<string, unknown>;
 }
 
 /**
@@ -75,6 +80,7 @@ export type RiskCode =
   | 'pqc'
   | 'resumed'
   | 'not-observed'
+  | 'unreadable'
   | 'none';
 
 export interface Assessment {
@@ -138,6 +144,7 @@ export const REASONS = {
   pqc: 'Post-quantum key exchange with ML-KEM',
   resumed: 'Resumed session: no key exchange observed',
   'not-observed': 'Key exchange not observed',
+  unreadable: 'Encryption the observer cannot read',
   none: 'No cryptographic protocol',
 } as const satisfies Record<Exclude<RiskCode, 'legacy-tls'>, string>;
 
@@ -160,7 +167,14 @@ export function assess(h: Handshake, policy: Policy): Assessment {
     case 'resumed':
       return said('unassessed', 'resumed');
     default:
-      return said('unassessed', 'not-observed');
+      // anchor named the application from its opening and no protocol it
+      // reads: the application's own encryption (SQL Server's, Oracle's, OPC
+      // UA's under a security policy, PostgreSQL's after GSSAPI).
+      return h.keyExchange === 'unknown' &&
+        !h.protocol &&
+        appProtocolOf(h.evidence) !== null
+        ? said('unassessed', 'unreadable')
+        : said('unassessed', 'not-observed');
   }
 }
 

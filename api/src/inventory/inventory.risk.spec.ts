@@ -347,6 +347,49 @@ describe('assess', () => {
       });
     });
 
+    it('is encryption the observer cannot read, where it named the application and no protocol', () => {
+      // SQL Server and Oracle encrypt with their own protocols, OPC UA under a
+      // security policy, PostgreSQL after a GSSAPI request: anchor names the
+      // application from its opening and says unknown of the key exchange.
+      for (const app of ['mssql', 'oracle', 'opcua', 'postgres']) {
+        expect(
+          assess(
+            handshake({
+              keyExchange: 'unknown',
+              group: null,
+              protocol: null,
+              tlsVersion: null,
+              cipher: null,
+              evidence: { 'network.protocol.name': app },
+            }),
+            'nist',
+          ),
+        ).toEqual({
+          risk: 'unassessed',
+          code: 'unreadable',
+          reason: 'Encryption the observer cannot read',
+        });
+      }
+      // A TLS handshake not seen whole, whatever it carries, was not observed.
+      expect(
+        assess(
+          handshake({
+            keyExchange: 'unknown',
+            group: null,
+            evidence: { 'network.protocol.name': 'postgres' },
+          }),
+          'nist',
+        ).code,
+      ).toBe('not-observed');
+      // Nor is anything named no application.
+      expect(
+        assess(
+          handshake({ keyExchange: 'unknown', group: null, protocol: null }),
+          'nist',
+        ).code,
+      ).toBe('not-observed');
+    });
+
     it('is a verdict it does not know, never safe', () => {
       expect(assess(handshake({ keyExchange: 'quantum' }), 'nist').risk).toBe(
         'unassessed',

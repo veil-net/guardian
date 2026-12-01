@@ -1,3 +1,4 @@
+import { appProtocolName, appProtocolOf } from './app-protocols';
 import type { InventoryFlowRow } from '../database/schema';
 import {
   mlkem1024,
@@ -93,6 +94,14 @@ export function why(
       );
 
     default:
+      if (code === 'unreadable') {
+        return (
+          `${appProtocolName(appProtocolOf(row.evidence) ?? '')} encrypts with ` +
+          'its own protocol, which the observer does not read, so its key ' +
+          "exchange cannot be rated. Check the server's encryption settings " +
+          'by hand.'
+        );
+      }
       return row.keyExchange === 'resumed'
         ? 'Every flow resumed an earlier session, so no key exchange was observed.'
         : 'The full handshake was not observed, so the key exchange is unknown.';
