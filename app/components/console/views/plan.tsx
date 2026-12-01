@@ -28,11 +28,13 @@ import { InfoTip } from "@/components/console/info-tip"
 import { Deadlines, safePct, TrendChart } from "@/components/console/inventory/charts"
 import { NothingAssessed } from "@/components/console/inventory/empty"
 import {
+  appProtocolLabel,
   cryptographicPairs,
   discoverHref,
   inventoryHref,
   keyExchangeLabel,
   POLICY_LABEL,
+  protocolFamily,
   protocolLabel,
   scopeFrom,
   serviceName,
@@ -71,7 +73,7 @@ interface PlanParams extends DiscoverScope {
   who: Who
 }
 
-const WHO: Who[] = ["all", "server", "client", "unclear"]
+const WHO: Who[] = ["all", "server", "client", "replace", "unclear"]
 
 /** The plan's address: the scope's, and the side its steps are narrowed to. */
 function planHref(p: PlanParams) {
@@ -298,8 +300,11 @@ function Steps({
     { value: "server", label: WHO_LABEL.server, count: plan.steps.filter((c) => c.who === "server").length },
     { value: "client", label: WHO_LABEL.client, count: plan.steps.filter((c) => c.who === "client").length },
   ]
-  const unclear = plan.steps.filter((c) => c.who === "unclear").length
-  if (unclear) items.push({ value: "unclear", label: WHO_LABEL.unclear, count: unclear })
+  // A protocol to replace, and a side undetermined, only where there is one.
+  for (const w of ["replace", "unclear"] as const) {
+    const count = plan.steps.filter((c) => c.who === w).length
+    if (count) items.push({ value: w, label: WHO_LABEL[w], count })
+  }
 
   return (
     <section aria-labelledby="plan-steps" className={className}>
@@ -392,6 +397,12 @@ function ChangeTitle({ c }: { c: ScopedStep }) {
           Update {mono(c.subject)} on {plural(c.machines, "node")}
         </>
       )
+    case "replace":
+      return (
+        <>
+          Replace the {protocolFamily(c.pairs[0])} tunnel to {mono(c.subject)} with VeilNet
+        </>
+      )
     default:
       return <>Identify the side blocking post-quantum on {mono(c.subject)}</>
   }
@@ -407,7 +418,9 @@ function detail(c: ScopedStep) {
       : `Offers no post-quantum group to ${c.pairs.map(serviceName).join(", ")}`
   }
   const apps = [...new Set(c.pairs.map((p) => p.application ?? "Unidentified application"))].join(", ")
-  return `${apps} · ${protocolLabel(s)} with ${keyExchangeLabel(s)}`
+  const app = appProtocolLabel(s)
+  const said = `${apps} · ${protocolLabel(s)}${app ? ` · ${app}` : ""} with ${keyExchangeLabel(s)}`
+  return c.kind === "replace" ? `${said}, which cannot be upgraded` : said
 }
 
 /** What changed for a step's pairs in the window: regressed, or no longer observed. */

@@ -200,6 +200,7 @@ const SUMMARY: (keyof ApiInventory["summary"])[] = [
   "none",
   "blockedByServer",
   "blockedByClient",
+  "blockedByProtocol",
   "blockedUnclear",
   "serverReady",
 ]

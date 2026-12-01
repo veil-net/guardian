@@ -14,6 +14,7 @@ import { FindingCallout } from "@/components/console/finding-callout"
 import { InfoTip } from "@/components/console/info-tip"
 import { KeyExchange } from "@/components/console/inventory/connections"
 import {
+  appProtocolLabel,
   discoverHref,
   inventoryHref,
   POLICY_LABEL,
@@ -150,6 +151,15 @@ const EVIDENCE: { keys: string[]; label: string; span?: "full" | "two" }[] = [
   { keys: ["incomplete"], label: "Incomplete handshake" },
 ]
 
+/** What to do where the observer cannot read the encryption: the API's sentence ends with it (`inventory.why.ts`). */
+const UNREADABLE_CHANGE = "Check the server's encryption settings by hand"
+
+/** A sentence less its last one, where that is the change the sheet shows on its own line. */
+const without = (text: string, change: string) => (text.endsWith(`${change}.`) ? text.slice(0, -change.length - 1).trimEnd() : text)
+
+/** How the server proved itself is hidden from the observer: TLS 1.3 and QUIC encrypt the certificate; WireGuard seals both ends' keys. */
+const SEALED: Record<string, string> = { wireguard: "WireGuard seals both ends' keys" }
+
 /** Facts the sheet says elsewhere, or that only restate the verdict. */
 const ELSEWHERE = new Set([
   "authentication",
@@ -190,11 +200,13 @@ const humane = (key: string) => {
 const PQ = /mlkem|kyber|sntrup/i
 
 /**
- * How sure the blocker is, for a server that refused: certain for SSH (both
- * sides' lists are unencrypted) or a post-quantum key share it was handed;
- * likely when the client only listed a post-quantum group.
+ * How sure the blocker is: certain for a protocol that must be replaced, its
+ * key exchange fixed by the protocol itself; for a server that refused,
+ * certain for SSH (both sides' lists are unencrypted) or a post-quantum key
+ * share it was handed, likely when the client only listed a post-quantum group.
  */
 function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number | boolean | string[]>) {
+  if (s.blocker === "replace") return "certain"
   if (s.blocker !== "server") return null
   if (s.protocol === "ssh") return "certain"
   const list = (k: string) => {
@@ -296,7 +308,11 @@ function ServiceBody({
   const encrypted =
     (s.protocol === "quic" || (typeof version === "string" && tlsVersionNumber(version) === "1.3")) &&
     !facts.has("certificatepublickey")
-  const authentication = facts.get("authentication") ?? (encrypted ? "unobservable" : undefined)
+  const sealed = (s.protocol && SEALED[s.protocol]) || (encrypted ? "TLS 1.3 encrypts the certificate" : null)
+  const authentication = facts.get("authentication") ?? (sealed ? "unobservable" : undefined)
+  const app = appProtocolLabel(s)
+  // Encryption the observer cannot read: the API's sentence explains it, and ends with what to do.
+  const unreadable = s.riskCode === "unreadable"
   const machineCount = s.machines.length
   const peer = s.machines.find((m) => m.peer)?.peer ?? null
   const realm = g.realmById(realmId)
@@ -310,6 +326,8 @@ function ServiceBody({
   const planned = plan && step ? { change: plan.steps[step - 1], step } : null
   const steps = plan?.steps.length ?? 0
   const phase = planned ? PHASES.find((p) => p.key === planned.change.phase)! : null
+  // What the handshake showed, less the change where the Change line says it.
+  const said = planned ? without(why.said, changeWords(planned.change)) : why.said
 
   // The handshake's facts, each by its name and the observer's, in the sheet's order and then the rest.
   const known = new Set(EVIDENCE.flatMap((e) => e.keys))
@@ -352,7 +370,8 @@ function ServiceBody({
             ·
           </span>
           <span>
-            {protocolLabel(s)} · {SOURCE_LABEL[s.source]}
+            {protocolLabel(s)}
+            {app ? ` · ${app}` : ""} · {SOURCE_LABEL[s.source]}
             {peer ? `, with ${peer}` : ""}
           </span>
           <span aria-hidden className="text-muted-foreground">
@@ -376,8 +395,17 @@ function ServiceBody({
         {tab === "finding" ? (
           <>
             <FindingCallout tone={tone} verdict={`${s.riskReason}.`}>
-              {MEANS[s.risk](policy)}
+              {unreadable ? without(s.why, UNREADABLE_CHANGE) : MEANS[s.risk](policy)}
             </FindingCallout>
+
+            {unreadable && (
+              <Section title="Remediation" meta="From the observed handshake">
+                <dl className="grid grid-cols-[8rem_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2.5 text-sm max-sm:grid-cols-1 max-sm:gap-y-1">
+                  <dt className="text-xs text-muted-foreground">Change</dt>
+                  <dd>{UNREADABLE_CHANGE}</dd>
+                </dl>
+              </Section>
+            )}
 
             {s.blocker && (
               <Section title="Remediation" meta="From the observed handshake">
@@ -392,7 +420,7 @@ function ServiceBody({
                         </Badge>
                       )}
                     </span>
-                    {(why.said || why.more) && <span className="text-foreground/60">{[why.said, why.more].filter(Boolean).join(" ")}</span>}
+                    {(said || why.more) && <span className="text-foreground/60">{[said, why.more].filter(Boolean).join(" ")}</span>}
                   </dd>
                   {planned && (
                     <>
@@ -469,7 +497,11 @@ function ServiceBody({
               <Facts
                 facts={[
                   { k: "Protocol", v: protocolLabel(s) },
+                  ...(app ? [{ k: "Application protocol", v: app }] : []),
                   { k: "Key exchange", v: <KeyExchange s={s} stack /> },
+                  ...(unreadable
+                    ? []
+                    : [
                   {
                     k: (
                       <span className="flex items-center gap-1.5">
@@ -490,6 +522,7 @@ function ServiceBody({
                       </span>
                     ),
                   },
+                      ]),
                   ...(pick(facts, "cipher", "ciphersuite") ? [{ k: "Cipher suite", v: mono(pick(facts, "cipher", "ciphersuite")), span: 2 as const }] : []),
                   ...(certKey ? [{ k: "Certificate key", v: mono(certKey) }] : []),
                   ...(pick(facts, "certificatesignature") ? [{ k: "Certificate signature", v: mono(pick(facts, "certificatesignature")), span: 2 as const }] : []),
@@ -499,12 +532,16 @@ function ServiceBody({
                           k: (
                             <span className="flex items-center gap-1.5">
                               Authentication
-                              <InfoTip label="About authentication">TLS 1.3 encrypts the certificate, so the observer cannot classify it.</InfoTip>
+                              <InfoTip label="About authentication">
+                                {s.protocol === "wireguard"
+                                  ? "WireGuard seals both ends' public keys in its handshake, so the observer cannot classify them."
+                                  : "TLS 1.3 encrypts the certificate, so the observer cannot classify it."}
+                              </InfoTip>
                             </span>
                           ),
                           v:
                             authentication === "unobservable" ? (
-                              <span className="text-muted-foreground">Not observable: TLS 1.3 encrypts the certificate</span>
+                              <span className="text-muted-foreground">Not observable: {sealed ?? "the handshake hides it"}</span>
                             ) : (
                               String(authentication)
                             ),

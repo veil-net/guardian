@@ -41,7 +41,7 @@ export function SeverityBadge({ severity }: { severity: ReportSeverity }) {
 /** When it is due: "Now", "By 31 Dec 2030", or a dash. */
 export const dueWords = (due: ReportDue) => (due === "now" ? "Now" : due ? `By ${due.text}` : "—")
 
-const WHO: Record<string, string> = { server: "server", client: "client", unclear: "undetermined", issuer: "issuer" }
+const WHO: Record<string, string> = { server: "server", client: "client", replace: "replace", unclear: "undetermined", issuer: "issuer" }
 
 /** Who must change, with how many each: "Server 5 · client 4", "Issuer". */
 export function whoWords(who: ApiReportFinding["who"]) {

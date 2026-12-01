@@ -3,8 +3,8 @@ import type { Page } from "@playwright/test"
 import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, productPages, test } from "./fixtures"
 
 /**
- * Discover's overview over the fixture fleet. Every realm sums to 41 service
- * pairs in 7 days, 2 with no cryptography and 19 of the other 39 quantum-safe,
+ * Discover's overview over the fixture fleet. Every realm sums to 44 service
+ * pairs in 7 days, 3 with no cryptography and 19 of the other 41 quantum-safe,
  * with 9 of 17 nodes reporting; office alone is 31 pairs, 1 with no
  * cryptography, 12 safe, 4 at critical risk. The certificates are 20 valid, 18
  * on ML-DSA, and 3 of the 6 endpoints pass.
@@ -17,17 +17,17 @@ test("every realm, summed: readiness, coverage, remediation, exposures, changes,
   await page.goto("/discover")
   await expect(page.getByRole("heading", { level: 1, name: "Discover", exact: true })).toBeVisible()
   await expectRealm(page, "all")
-  // Out of the 39 that use cryptography: the 2 with none are neither at risk nor quantum-safe.
-  await expect(readiness(page)).toContainText("49%")
-  await expect(readiness(page)).toContainText("19 of 39 cryptographic pairs")
+  // Out of the 41 that use cryptography: the 3 with none are neither at risk nor quantum-safe.
+  await expect(readiness(page)).toContainText("46%")
+  await expect(readiness(page)).toContainText("19 of 41 cryptographic pairs")
   // The mix in severity order, the worst first.
   await expect(
-    readiness(page).getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, 19 quantum-safe, \d+ not assessed, 2 no cryptography$/ })
+    readiness(page).getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, 19 quantum-safe, \d+ not assessed, 3 no cryptography$/ })
   ).toBeVisible()
   await expect(readiness(page)).toContainText("of 17 nodes reporting")
 
   const stands = page.getByRole("region", { name: "Risk breakdown" })
-  await expect(stands).toContainText("17 pairs at risk")
+  await expect(stands).toContainText("18 pairs at risk")
   await expect(stands.getByRole("list", { name: "Quantum-safe pairs by protocol" })).toContainText("TLS")
   await expect(stands.getByRole("link", { name: "TLS", exact: true })).toHaveAttribute("href", "/discover/inventory?realm=all&protocol=tls")
   await expect(stands.getByRole("link", { name: "Algorithms" })).toHaveAttribute("href", "/discover/inventory?tab=algorithms&realm=all")
@@ -35,7 +35,7 @@ test("every realm, summed: readiness, coverage, remediation, exposures, changes,
   // The worst first, each opening its finding, from whichever realm it was seen in.
   const top = page.getByRole("list", { name: "Top exposures" }).or(page.getByRole("table").filter({ hasText: "Remediation" }))
   await expect(top.filter({ visible: true })).toContainText("office")
-  await expect(page.getByRole("link", { name: "All 41 pairs" })).toHaveAttribute("href", "/discover/inventory?realm=all")
+  await expect(page.getByRole("link", { name: "All 44 pairs" })).toHaveAttribute("href", "/discover/inventory?realm=all")
 
   const held = page.getByRole("region", { name: "Changes, certificates and endpoints" })
   await expect(held).toContainText("of 20 valid certificates use ML-DSA keys")
@@ -73,6 +73,15 @@ test("one realm's figures, each leading to its pairs, and back returns here", as
   await page.getByRole("link", { name: "View pairs" }).click()
   await expect(page).toHaveURL(/blocker=ready/)
   await expect(showing(page, 2)).toBeVisible()
+})
+
+test("a protocol to replace is a remediation of its own, leading to its pairs", async ({ page }) => {
+  await page.goto("/discover?realm=field")
+  const remediation = page.getByRole("list", { name: "Remediation" })
+  await expect(remediation).toContainText("Replace")
+  await remediation.getByRole("link", { name: "Replace" }).click()
+  await expect(page).toHaveURL(/\/discover\/inventory\?.*blocker=replace/)
+  await expect(page.getByText(/^Showing \d+–\d+ of 1$/)).toBeVisible()
 })
 
 test("coverage first-hand: who is not reporting or not observing leads to the observers", async ({ page }) => {

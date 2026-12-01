@@ -13,6 +13,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { Facets, FilterChip, FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
 import {
+  appProtocolLabel,
   CRITICAL_WHY,
   KEX_WORDS,
   kexClass,
@@ -63,7 +64,7 @@ const compare: Record<SortKey, (a: ScopedService, b: ScopedService) => number> =
 
 /** Everything a search matches in a pair, lower-cased. */
 const haystack = (s: ScopedService) =>
-  [serviceName(s), s.application, s.group, s.keyExchange, protocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
+  [serviceName(s), s.application, s.group, s.keyExchange, protocolLabel(s), s.appProtocol, appProtocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
 
 /** Who must change, as its filter reads: the blocker, or a client-blocked pair whose server is ready. */
 const isWho = (s: ScopedService, w: WhoFilter) => (w === "ready" ? s.blocker === "client" && s.serverReady : s.blocker === w)
@@ -71,6 +72,7 @@ const isWho = (s: ScopedService, w: WhoFilter) => (w === "ready" ? s.blocker ===
 const WHO: { value: WhoFilter; label: string }[] = [
   { value: "server", label: WHO_LABEL.server },
   { value: "client", label: WHO_LABEL.client },
+  { value: "replace", label: WHO_LABEL.replace },
   { value: "unclear", label: WHO_LABEL.unclear },
   { value: "ready", label: "Server ready (update client)" },
 ]
@@ -168,7 +170,7 @@ export function InventoryConnections({
     {
       id: "protocol",
       title: "Protocol",
-      // The nine anchor identifies, always, then whatever else was seen, by transport.
+      // The ten anchor identifies, always, then whatever else was seen, by transport.
       options: [
         ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
         ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !PROTOCOLS.some((p) => p.key === key)),
@@ -240,7 +242,7 @@ export function InventoryConnections({
       <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <FiltersButton active={chips.length} open={filtersOpen} onOpen={() => setFiltersOpen(true)} />
-          <TableSearch value={query} onChange={setQuery} placeholder="Server, application or group" label="Search connections" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Server, application, protocol or group" label="Search connections" />
           {chips.map((c) => (
             <FilterChip key={c.id} title={c.title} words={c.words} onClear={c.clear} />
           ))}
@@ -322,7 +324,7 @@ const seenOn = (s: ScopedService, realm: string | null) =>
   [s.application ?? "Unidentified application", realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
 
 /** The key exchange, in mono, and its class mark beside it, or under it (`stack`) in a table's cell. */
-export function KeyExchange({ s, stack = false }: { s: Pick<ScopedService, "group" | "keyExchange">; stack?: boolean }) {
+export function KeyExchange({ s, stack = false }: { s: Pick<ScopedService, "group" | "keyExchange"> & { riskCode?: ScopedService["riskCode"] }; stack?: boolean }) {
   return <Algorithm name={keyExchangeLabel(s)} cls={kexClass(s)} muted={!kexClass(s)} stack={stack} />
 }
 
@@ -358,7 +360,10 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
           {seenOn(s, realm)}
         </span>
       </TableCell>
-      <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
+      <TableCell className={tableCell}>
+        {protocolLabel(s)}
+        {s.appProtocol && <span className="block text-xs text-muted-foreground">{appProtocolLabel(s)}</span>}
+      </TableCell>
       {/* A long group (sntrup761x25519-sha512) wraps at its hyphen rather than widening the table. */}
       <TableCell className={cn(tableCell, "whitespace-normal")}>
         <KeyExchange s={s} stack />
@@ -390,6 +395,7 @@ function ConnectionListItem({ s, onOpen }: { s: ScopedService; onOpen: (s: Scope
         </span>
         <span className="truncate text-xs text-muted-foreground">
           <span className="font-mono">{s.application ?? "unidentified"}</span> · {protocolLabel(s)} ·{" "}
+          {s.appProtocol && <>{appProtocolLabel(s)} · </>}
           <span className="font-mono text-foreground/60">{keyExchangeLabel(s)}</span>
         </span>
         <span className="flex min-h-5.5 flex-wrap items-center gap-2 text-xs">
