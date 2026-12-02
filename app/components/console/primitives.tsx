@@ -130,7 +130,9 @@ export function HeaderFold({ className, children }: { className?: string; childr
 /**
  * A page's title, one short line under it, and its actions, pinned at the
  * top as the page scrolls (`StickyHeader`). Anything longer than that line
- * goes in `info`, behind the mark beside the title. A page that reads the
+ * goes in `info`, behind the mark beside the title. A page with views of its
+ * own (tabs) passes them as `below`, so they stay in reach as it scrolls and
+ * a table panel under them fits the window (`dataPanel`). A page that reads the
  * realm scope passes its select as `scope`, drawn at the title's end on a
  * phone (`RealmScope place="page"`); from `md` up the top bar has it.
  */
@@ -140,6 +142,7 @@ export function PageHeader({
   info,
   status,
   scope,
+  below,
   children,
   className,
 }: {
@@ -151,6 +154,8 @@ export function PageHeader({
   status?: React.ReactNode
   /** The realm scope's select, for a page that reads it. */
   scope?: React.ReactNode
+  /** The page's own views (its tabs), pinned with the title: a row of their own, the header's width. */
+  below?: React.ReactNode
   children?: React.ReactNode
   className?: string
 }) {
@@ -172,6 +177,8 @@ export function PageHeader({
       </div>
       {/* On a phone the action takes the width: a big target at the top, where the page starts, and pinned there. */}
       {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">{children}</div>}
+      {/* To the header's foot, over its padding: the tabs' rule is the header's own edge. */}
+      {below && <div className="-mb-2 w-full min-w-0">{below}</div>}
     </StickyHeader>
   )
 }
@@ -747,7 +754,9 @@ export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
 /**
  * A table panel that fits the window from `md` up, below the console's sticky
  * header (3.5rem) and the page's own (`--page-header`, which `StickyHeader`
- * measures) and above the page's bottom margin: its toolbar and pager stay in
+ * measures) and above the page's bottom margin, inside the shell's inset
+ * (0.5rem at each end; 6.5rem with the gap under the header): the page itself
+ * does not scroll, its toolbar and pager stay in
  * place, and its rows scroll inside it under a column header that stays. On a
  * phone the page scrolls as a whole. `dataPanel` goes on the card,
  * `dataPanelBody` on what holds the table between the toolbar and the pager. The
@@ -757,7 +766,7 @@ export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
  * table may scroll on its own (no `overflow-x-auto` wrapper), or the header row
  * sticks to that instead.
  */
-export const dataPanel = "md:max-h-[calc(100svh-6rem-var(--page-header,0px))]"
+export const dataPanel = "md:max-h-[calc(100svh-6.5rem-var(--page-header,0px))]"
 export const dataPanelBody = cn(
   "md:min-h-0 md:flex-1 md:overflow-auto",
   "md:[&_[data-slot=table-container]]:overflow-visible",
@@ -771,7 +780,7 @@ export const dataPanelBody = cn(
  * window.
  */
 export const filterRail =
-  "lg:sticky lg:top-[calc(4.5rem+var(--page-header,0px))] lg:max-h-[calc(100svh-6rem-var(--page-header,0px))] lg:overflow-y-auto lg:pr-1"
+  "lg:sticky lg:top-[calc(4.5rem+var(--page-header,0px))] lg:max-h-[calc(100svh-6.5rem-var(--page-header,0px))] lg:overflow-y-auto lg:pr-1"
 
 /**
  * Under a log read a page at a time, while it has more: that older entries are

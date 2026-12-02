@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, nodeSheet, openPage, rail, tabBar, test } from "./fixtures"
+import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, nodeSheet, openPage, rail, tableRows, tabBar, test } from "./fixtures"
 
 /**
  * The PQC inventory over the fixture fleet. office's nodes see 31 service
@@ -300,6 +300,39 @@ test.describe("a fleet past one page of buttons", () => {
     expect((await next.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     await next.click()
     await expect(pager.getByText("Page 2 of 100")).toBeVisible()
+  })
+
+  test("the tabs stay in the page's header, and the filters and the table each scroll on their own @desktop", async ({ page }) => {
+    await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
+    await expect(tableRows(page)).toHaveCount(50)
+    // The page fits the window: nothing scrolls but the rail and the table.
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(0)
+    await tableRows(page).nth(5).hover()
+    await page.mouse.wheel(0, 1200)
+    // The rows moved inside the panel: something between a row and the page has scrolled.
+    const panelScroll = () =>
+      tableRows(page).first().evaluate((row) => {
+        for (let el = row.parentElement; el && el !== document.body; el = el.parentElement) if (el.scrollTop > 0) return el.scrollTop
+        return 0
+      })
+    await expect.poll(panelScroll).toBeGreaterThan(0)
+    await expect(page.getByRole("columnheader", { name: "Key exchange" })).toBeInViewport()
+    const filters = page.getByRole("complementary", { name: "Filters" })
+    await filters.hover()
+    await page.mouse.wheel(0, 1200)
+    await expect.poll(() => filters.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    await expect(page.getByRole("tablist", { name: "View" })).toBeInViewport()
+    await expect(page.getByText(/nodes reporting/)).toBeInViewport()
+    await expect(page.getByRole("navigation", { name: "Pagination" })).toBeInViewport()
+  })
+
+  test("on a phone the tabs stay pinned as the page scrolls", async ({ page }) => {
+    test.skip(!isMobile(page), "a phone's page scrolls")
+    await expect(showing(page, 1000)).toBeVisible()
+    await page.mouse.wheel(0, 900)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
+    await expect(page.getByRole("tablist", { name: "View" })).toBeInViewport()
   })
 })
 

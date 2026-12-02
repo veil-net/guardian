@@ -17,7 +17,7 @@ import { CoverageLine, NothingAssessed } from "@/components/console/inventory/em
 import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
-import { Loading, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
+import { HeaderFold, Loading, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
 import { useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
@@ -64,33 +64,10 @@ function Inventory() {
   const refresh = useRefreshInventories(realms, filters)
   const refreshMachines = useRefreshInventoryMachines(realms, params.window)
 
-  // The policy and the window sit at the end of the views' row; on a phone, in the scope sheet with the realm.
-  const header = (
-    <PageHeader
-      title="Inventory"
-      scope={g.can.audit && <ScopeSheet scope={params} set={set} />}
-      description="Every key exchange observed in the fleet's traffic, with its quantum risk."
-      info={{
-        label: "About the PQC inventory",
-        text: "Built from key exchanges that nodes with the observer enabled record in transit. A service pair is one application and the service it connects to.",
-      }}
-    >
-      {g.can.audit && <ExportMenu scope={params} />}
-    </PageHeader>
-  )
-
-  if (!g.can.audit)
-    return (
-      <NeedsAuditor
-        header={header}
-        title="Auditor role required"
-        text="The PQC inventory is available to the Auditor, Manager and Admin roles."
-      />
-    )
-
   const data = report.data
-  const tabs = (
-    <div className="flex flex-col gap-3">
+  // In the page's header, so they stay as the table scrolls beneath; on a phone the coverage line folds away once it has.
+  const tabs = g.can.audit && (
+    <div className="flex flex-col">
       <UnderlineTabs
         label="View"
         value={params.tab}
@@ -108,9 +85,39 @@ function Inventory() {
         }
       />
       {/* What every figure below is read against: over the facets, or the table where there are none. */}
-      {data && <CoverageLine coverage={data.coverage} />}
+      {data && (
+        // Padded by the reach of the line's info mark, so the fold measures nothing outside itself.
+        <HeaderFold className="py-2">
+          <CoverageLine coverage={data.coverage} />
+        </HeaderFold>
+      )}
     </div>
   )
+
+  // The policy and the window sit at the end of the views' row; on a phone, in the scope sheet with the realm.
+  const header = (
+    <PageHeader
+      title="Inventory"
+      scope={g.can.audit && <ScopeSheet scope={params} set={set} />}
+      description="Every key exchange observed in the fleet's traffic, with its quantum risk."
+      info={{
+        label: "About the PQC inventory",
+        text: "Built from key exchanges that nodes with the observer enabled record in transit. A service pair is one application and the service it connects to.",
+      }}
+      below={tabs}
+    >
+      {g.can.audit && <ExportMenu scope={params} />}
+    </PageHeader>
+  )
+
+  if (!g.can.audit)
+    return (
+      <NeedsAuditor
+        header={header}
+        title="Auditor role required"
+        text="The PQC inventory is available to the Auditor, Manager and Admin roles."
+      />
+    )
 
   const body = (() => {
     if (params.tab === "observers")
@@ -146,7 +153,6 @@ function Inventory() {
   return (
     <Page className="flex-1">
       {header}
-      {tabs}
       {body}
       <ServiceSheet
         open={open}

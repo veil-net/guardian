@@ -153,3 +153,13 @@ test("an auditor reads it; a user is told it is not theirs", async ({ page }) =>
   await page.reload()
   await expect(page.getByText("Auditor role required")).toBeVisible()
 })
+
+test("the frameworks stay in the page's header as the page scrolls", async ({ page }) => {
+  await page.goto("/audit/controls")
+  const frameworks = page.getByRole("tablist", { name: "Framework" })
+  await frameworks.getByRole("tab", { name: /^NIST 800-53/ }).click()
+  await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
+  await expect(frameworks).toBeInViewport()
+})
