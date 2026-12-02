@@ -201,7 +201,7 @@ test("on a phone Audit's pages are listed over the page's header, and scroll awa
   await expect(pages).toBeVisible()
   const top = async (of: typeof pages) => (await of.boundingBox())?.y ?? 0
   expect(await top(pages)).toBeLessThan(await top(page.getByRole("heading", { name: "Controls", level: 1 })))
-  // The last of them is on screen at the page's top (a short window, where it may not be, has no test).
+  // The last of them can be brought on screen (that nothing covers it there, in a short window, has no test).
   await pages.getByRole("link", { name: "Audits" }).scrollIntoViewIfNeeded()
   await expect(pages.getByRole("link", { name: "Audits" })).toBeInViewport()
   // While the list is still passing, the header has not reached the top: it is not yet pinned, and nothing of it folds.
