@@ -28,6 +28,9 @@ export function Page({ className, ...props }: HTMLMotionProps<"div">) {
   return <motion.div {...enter} className={cn("flex flex-col gap-4", className)} {...props} />
 }
 
+/** Back to the page's top: a view chosen from tabs pinned in the header starts there, wherever the last one was left. */
+export const toPageTop = () => window.scrollTo({ top: 0 })
+
 /** Whether the page has scrolled beneath its header: what `HeaderFold` and the title follow. */
 const Stuck = React.createContext(false)
 
@@ -132,7 +135,8 @@ export function HeaderFold({ className, children }: { className?: string; childr
  * top as the page scrolls (`StickyHeader`). Anything longer than that line
  * goes in `info`, behind the mark beside the title. A page with views of its
  * own (tabs) passes them as `below`, so they stay in reach as it scrolls and
- * a table panel under them fits the window (`dataPanel`). A page that reads the
+ * a table panel under them fits the window (`dataPanel`); a view chosen there
+ * starts at the page's top (`toPageTop`). A page that reads the
  * realm scope passes its select as `scope`, drawn at the title's end on a
  * phone (`RealmScope place="page"`); from `md` up the top bar has it.
  */
@@ -160,7 +164,8 @@ export function PageHeader({
   className?: string
 }) {
   return (
-    <StickyHeader className={cn("flex flex-wrap items-end gap-x-4 gap-y-3", className)}>
+    // With views at its foot the header ends at them: their rule is its edge, pinned or not, and it draws none of its own.
+    <StickyHeader className={cn("flex flex-wrap items-end gap-x-4 gap-y-3", below && "pb-0 data-stuck:border-transparent", className)}>
       <div className={cn("min-w-0 max-w-3xl", scope && "max-md:w-full")}>
         <div className="flex items-center gap-1.5">
           {/* Smaller once scrolled on a phone, on the same line height: the header folds only where HeaderFold says. */}
@@ -177,8 +182,7 @@ export function PageHeader({
       </div>
       {/* On a phone the action takes the width: a big target at the top, where the page starts, and pinned there. */}
       {children && <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">{children}</div>}
-      {/* To the header's foot, over its padding: the tabs' rule is the header's own edge. */}
-      {below && <div className="-mb-2 w-full min-w-0">{below}</div>}
+      {below && <div className="w-full min-w-0">{below}</div>}
     </StickyHeader>
   )
 }
@@ -755,9 +759,11 @@ export const tableCell = "px-1.5 py-2.5 first:pl-4 last:pr-4"
  * A table panel that fits the window from `md` up, below the console's sticky
  * header (3.5rem) and the page's own (`--page-header`, which `StickyHeader`
  * measures) and above the page's bottom margin, inside the shell's inset
- * (0.5rem at each end; 6.5rem with the gap under the header): the page itself
- * does not scroll, its toolbar and pager stay in
- * place, and its rows scroll inside it under a column header that stays. On a
+ * (0.5rem at each end; 6.5rem with the gap under the header): its toolbar and
+ * pager stay in place, and its rows scroll inside it under a column header that
+ * stays. Where the panel sits straight under the header the page itself does
+ * not scroll; where something sits between them (a summary, a banner) the page
+ * scrolls by that much. On a
  * phone the page scrolls as a whole. `dataPanel` goes on the card,
  * `dataPanelBody` on what holds the table between the toolbar and the pager. The
  * table's own horizontal scroller is lifted onto the body, so the header row

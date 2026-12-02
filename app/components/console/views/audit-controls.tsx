@@ -34,6 +34,7 @@ import { collapse } from "@/components/console/motion"
 import {
   dataPanel,
   dataPanelBody,
+  HeaderFold,
   Loading,
   Page,
   PageHeader,
@@ -44,6 +45,7 @@ import {
   tableCell,
   tableHead,
   tableHeadRow,
+  toPageTop,
   UnderlineTabs,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
@@ -151,34 +153,42 @@ function Controls() {
       <ControlsHeader
         framework={framework}
         tabs={
-          <UnderlineTabs
-            label="Framework"
-            value={params.framework}
-            onValueChange={(f) => {
-              set({ framework: f, status: "all", control: "" })
-              setQuery("")
-              setCoverage("")
-              setOutside(false)
-            }}
-            items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
-            end={
-              catalogue.data && (
-                <>
-                  <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
-                  <Badge variant="outline" className="font-mono">
-                    Mapping {catalogue.data.version}
-                  </Badge>
-                  <InfoTip label="About the mapping">
-                    Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
-                    requirement is met.
-                  </InfoTip>
-                </>
-              )
-            }
-          />
+          <>
+            {/* A phone's way to Audit's other pages, over the frameworks as it was: it folds away as the page scrolls. */}
+            <HeaderFold>
+              <div className="max-md:pb-3">
+                <ProductPages product="audit" />
+              </div>
+            </HeaderFold>
+            <UnderlineTabs
+              label="Framework"
+              value={params.framework}
+              onValueChange={(f) => {
+                set({ framework: f, status: "all", control: "" })
+                setQuery("")
+                setCoverage("")
+                setOutside(false)
+                toPageTop()
+              }}
+              items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
+              end={
+                catalogue.data && (
+                  <>
+                    <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
+                    <Badge variant="outline" className="font-mono">
+                      Mapping {catalogue.data.version}
+                    </Badge>
+                    <InfoTip label="About the mapping">
+                      Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
+                      requirement is met.
+                    </InfoTip>
+                  </>
+                )
+              }
+            />
+          </>
         }
       />
-      <ProductPages product="audit" />
 
       {catalogue.isPending ? (
         <Loading label="Loading catalogue…" lines={3} className="bg-card p-4 ring-1 ring-foreground/10" />
@@ -212,7 +222,7 @@ function Controls() {
         )}
       </AnimatePresence>
 
-      <Card className={cn("gap-0 py-0", dataPanel)}>
+      <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Requirement or evidence" label="Search requirements" />
           <Segmented

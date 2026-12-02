@@ -17,7 +17,7 @@ import { CoverageLine, NothingAssessed } from "@/components/console/inventory/em
 import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
-import { HeaderFold, Loading, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
+import { HeaderFold, Loading, Page, PageHeader, toPageTop, UnderlineTabs } from "@/components/console/primitives"
 import { useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
@@ -71,7 +71,10 @@ function Inventory() {
       <UnderlineTabs
         label="View"
         value={params.tab}
-        onValueChange={(tab: InventoryParams["tab"]) => set({ tab })}
+        onValueChange={(tab: InventoryParams["tab"]) => {
+          set({ tab })
+          toPageTop()
+        }}
         items={[
           // Every pair seen, which may be more than the API lists.
           { value: "connections", label: "Connections", count: data?.total },
@@ -87,9 +90,13 @@ function Inventory() {
       />
       {/* What every figure below is read against: over the facets, or the table where there are none. */}
       {data && (
-        // Padded by the reach of the line's info mark, so the fold measures nothing outside itself.
-        <HeaderFold className="py-2">
-          <CoverageLine coverage={data.coverage} />
+        <HeaderFold>
+          {/* Padded inside the fold, by the reach of the line's info mark: folded, nothing of it is left, and the fold
+              measures nothing outside itself. Under the tabs' rule it is the header's last line, so it rules the edge
+              once the page has scrolled beneath. */}
+          <div className="border-b border-transparent py-2 transition-colors duration-200 ease-out group-data-stuck/head:border-border motion-reduce:transition-none">
+            <CoverageLine coverage={data.coverage} />
+          </div>
         </HeaderFold>
       )}
     </div>

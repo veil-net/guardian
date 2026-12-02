@@ -261,6 +261,18 @@ test.describe("what the observer names", () => {
     await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(2)).toHaveText("—")
   })
 
+  test("with the new column a service's name is still whole, and the table still fits its panel @desktop", async ({ page }) => {
+    await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
+    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" })).toBeVisible()
+    // A name too long for the column goes on to a second line: none is cut short.
+    const cut = await tableRows(page).evaluateAll((rows) =>
+      rows.map((row) => row.querySelector("td button")).filter((name) => name && name.scrollWidth > name.clientWidth).map((name) => name?.textContent)
+    )
+    expect(cut).toEqual([])
+    const table = page.getByRole("table")
+    expect(await table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))).toBeLessThanOrEqual(0)
+  })
+
   test("the protocol filter lists the application protocols anchor names, as it lists WireGuard", async ({ page }) => {
     // What the box searches, in words that fit it.
     await expect(search(page)).toHaveAttribute("placeholder", "Server, app, protocol or group")
@@ -281,6 +293,30 @@ test("an application protocol inside TLS is found under both", async ({ page }) 
   await pick(page, "PostgreSQL")
   await expect(showing(page, 1)).toBeVisible()
   await expect(shown(page).getByText("10.20.0.12:5432")).toHaveCount(1)
+  // And still under TLS, which carries it.
+  await pick(page, "PostgreSQL", false)
+  await pick(page, "TLS")
+  await search(page).fill("10.20.0.12:5432")
+  await expect(showing(page, 1)).toBeVisible()
+  await expect(shown(page).getByText("10.20.0.12:5432")).toHaveCount(1)
+})
+
+test("a list the API holds whole says nothing of a limit", async ({ page }) => {
+  await page.goto("/discover/inventory?realm=office")
+  await expect(showing(page, 31)).toBeVisible()
+  await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 31" })).toBeVisible()
+  await expect(page.getByText(/most at risk/)).toHaveCount(0)
+})
+
+test("an application protocol the console has no name for is listed by anchor's", async ({ page }) => {
+  await page.route(/\/api\/guardian\/realms\/office\/inventory\?/, async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.services[0].appProtocol = "zeromq"
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto("/discover/inventory?realm=office")
+  await expect(await choice(page, "zeromq")).toHaveAccessibleName("zeromq 1")
 })
 
 /**
@@ -306,22 +342,44 @@ test.describe("a fleet past one page of buttons", () => {
 
   test("the pager offers the first and last pages and those around the current one @desktop", async ({ page }) => {
     const pager = page.getByRole("navigation", { name: "Pagination" })
+    const numbers = pager.getByRole("button", { name: /^Page \d+$/ })
     await expect(showing(page, 1000)).toBeVisible()
     await expect(pager.getByRole("button", { name: "Page 1", exact: true })).toHaveAttribute("aria-current", "page")
-    await expect(pager.getByRole("button", { name: "Page 2", exact: true })).toBeVisible()
-    await expect(pager.getByRole("button", { name: "Page 100", exact: true })).toBeVisible()
+    // At either end five in a row, a gap, and the other end: never a button for each of the hundred.
+    await expect(numbers).toHaveText(["1", "2", "3", "4", "5", "100"])
+    await expect(pager.getByText("…")).toHaveCount(1)
     await expect(pager.getByRole("button", { name: "Page 50", exact: true })).toHaveCount(0)
-    await expect(pager.getByRole("button")).toHaveCount(5)
+
+    // In the middle the current page between its neighbours, a gap on each side.
+    await pager.getByRole("button", { name: "Page 5", exact: true }).click()
+    await expect(page.getByText(/^Showing 41–50 of 1000$/)).toBeVisible()
+    await expect(numbers).toHaveText(["1", "4", "5", "6", "100"])
+    await expect(pager.getByText("…")).toHaveCount(2)
 
     await pager.getByRole("button", { name: "Page 100", exact: true }).click()
     await expect(page.getByText(/^Showing 991–1000 of 1000$/)).toBeVisible()
-    await pager.getByRole("button", { name: "Previous page" }).click()
-    await expect(pager.getByRole("button")).toHaveText(["", "1", "98", "99", "100", ""])
-    await pager.getByRole("button", { name: "Page 98", exact: true }).click()
-    // Every button within the window: nothing cut off at the panel's edge.
-    const box = await pager.boundingBox()
-    expect(box && box.x + box.width).toBeLessThanOrEqual(1440)
-    await expect(pager.getByRole("button")).toHaveText(["", "1", "97", "98", "99", "100", ""])
+    await expect(numbers).toHaveText(["1", "96", "97", "98", "99", "100"])
+    // Every button within the panel: nothing cut off at its edge.
+    const edges = await pager.evaluate((el) => [el.getBoundingClientRect().right, el.closest("[data-slot=card]")?.getBoundingClientRect().right ?? 0])
+    expect(edges[0]).toBeLessThanOrEqual(edges[1])
+  })
+
+  test("the pager's buttons hold still as the page turns @desktop", async ({ page }) => {
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    await pager.getByRole("button", { name: "Page 100", exact: true }).click()
+    await expect(page.getByText(/^Showing 991–1000 of 1000$/)).toBeVisible()
+    // Two presses in one spot go back two pages: Previous is still under the pointer after the first.
+    const previous = await pager.getByRole("button", { name: "Previous page" }).boundingBox()
+    if (!previous) throw new Error("no Previous button")
+    const spot = [previous.x + previous.width / 2, previous.y + previous.height / 2] as const
+    await page.mouse.click(...spot)
+    await expect(page.getByText(/^Showing 981–990 of 1000$/)).toBeVisible()
+    await page.mouse.click(...spot)
+    await expect(page.getByText(/^Showing 971–980 of 1000$/)).toBeVisible()
+    // And from the middle to an end, where the pages offered change.
+    await pager.getByRole("button", { name: "Page 1", exact: true }).click()
+    await expect(page.getByText(/^Showing 1–10 of 1000$/)).toBeVisible()
+    expect((await pager.getByRole("button", { name: "Previous page" }).boundingBox())?.x).toBe(previous.x)
   })
 
   test("on a phone the pager says the page, between two thumb-sized buttons", async ({ page }) => {
@@ -330,7 +388,10 @@ test.describe("a fleet past one page of buttons", () => {
     await expect(pager.getByText("Page 1 of 100")).toBeVisible()
     await expect(pager.getByRole("button", { name: /^Page \d+$/ })).toHaveCount(0)
     const next = pager.getByRole("button", { name: "Next page" })
-    expect((await next.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    for (const button of [pager.getByRole("button", { name: "Previous page" }), next]) {
+      const box = await button.boundingBox()
+      expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(44)
+    }
     await next.click()
     await expect(pager.getByText("Page 2 of 100")).toBeVisible()
   })
@@ -338,6 +399,15 @@ test.describe("a fleet past one page of buttons", () => {
   test("the real count, and that only the most at risk are listed", async ({ page }) => {
     await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 1234" })).toBeVisible()
     await expect(page.getByText("1234 seen, the 1000 most at risk listed")).toBeVisible()
+    // The overview's way here counts them all too.
+    await page.goto("/discover?realm=office")
+    await expect(page.getByRole("link", { name: "All 1234 pairs" })).toBeVisible()
+  })
+
+  test("over every realm the list is each realm's most at risk, and says so", async ({ page }) => {
+    await page.goto("/discover/inventory")
+    await expect(showing(page, 1013)).toBeVisible()
+    await expect(page.getByText("1247 seen, 1013 listed: each realm's most at risk")).toBeVisible()
   })
 
   test("the tabs stay in the page's header, and the filters and the table each scroll on their own @desktop", async ({ page }) => {
@@ -365,12 +435,24 @@ test.describe("a fleet past one page of buttons", () => {
     await expect(page.getByRole("navigation", { name: "Pagination" })).toBeInViewport()
   })
 
-  test("on a phone the tabs stay pinned as the page scrolls", async ({ page }) => {
+  test("on a phone the tabs stay pinned as the page scrolls, and the coverage line folds away", async ({ page }) => {
     test.skip(!isMobile(page), "a phone's page scrolls")
     await expect(showing(page, 1000)).toBeVisible()
+    await expect(page.getByText(/nodes reporting/)).toBeInViewport()
     await page.mouse.wheel(0, 900)
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
-    await expect(page.getByRole("tablist", { name: "View" })).toBeInViewport()
+    const tabs = page.getByRole("tablist", { name: "View" })
+    await expect(tabs).toBeInViewport()
+    await expect(page.getByText(/nodes reporting/)).not.toBeInViewport()
+    // Folded, the line leaves nothing: the tabs' rule is the pinned header's foot.
+    const gap = () =>
+      tabs.evaluate((el) => {
+        let head: Element | null = el
+        while (head && getComputedStyle(head).position !== "sticky") head = head.parentElement
+        return head ? head.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom : -1
+      })
+    await expect.poll(gap).toBeGreaterThanOrEqual(0)
+    await expect.poll(gap).toBeLessThanOrEqual(2)
   })
 })
 

@@ -43,27 +43,37 @@ export function usePager<T>(rows: T[], initialSize = 10, resetKey: unknown = nul
 
 export type Pager = ReturnType<typeof usePager>["pager"]
 
+/** How many numbered places a long pager holds: the first page, the last, and five between or beside them. */
+const SLOTS = 7
+
+/** A place's least width by the digits of the last page's number, so every place is as wide as the widest. */
+const SLOT_WIDTH = ["min-w-7", "min-w-7", "min-w-8", "min-w-10"]
+
 /**
- * The pages a pager offers by number: the first, the last and the ones beside
- * the current, with a gap (null) wherever pages are skipped. A gap of one page
- * is that page instead, so a gap always stands for two or more.
+ * The pages a pager offers by number, a gap (null) wherever pages are skipped:
+ * the first, the last and the ones beside the current. Past `SLOTS` pages it
+ * is always `SLOTS` places, so a button never moves under the pointer as the
+ * page turns: five in a row at either end (`1 2 3 4 5 … 100`), and the
+ * current between its neighbours in the middle (`1 … 60 61 62 … 100`). A gap
+ * always stands for two pages or more.
  */
-export function pageSlots(page: number, pages: number): (number | null)[] {
-  const kept = [...new Set([0, page - 1, page, page + 1, pages - 1])].filter((p) => p >= 0 && p < pages).sort((a, b) => a - b)
-  return kept.flatMap((p, i) => {
-    const gap = i ? p - kept[i - 1] : 1
-    return gap === 2 ? [p - 1, p] : gap > 2 ? [null, p] : [p]
-  })
+function pageSlots(page: number, pages: number): (number | null)[] {
+  if (pages <= SLOTS) return Array.from({ length: pages }, (_, p) => p)
+  const run = (from: number) => Array.from({ length: SLOTS - 2 }, (_, i) => from + i)
+  if (page < SLOTS - 3) return [...run(0), null, pages - 1]
+  if (page > pages - 1 - (SLOTS - 3)) return [0, null, ...run(pages - (SLOTS - 2))]
+  return [0, null, page - 1, page, page + 1, null, pages - 1]
 }
 
 /**
  * "Showing 1–10 of 18", what else the table would say of its count (`note`), a
- * page-size picker and the pages: on a wide screen the first, the last and
- * those around the current one; on a phone the page in words, between two
- * buttons a thumb can find.
+ * page-size picker and the pages: from `md` up the first, the last and those
+ * around the current one, each in a place that holds still; on a phone the
+ * page in words, between two buttons a thumb can find.
  */
 export function DataPager({ pager, note, className }: { pager: Pager; note?: React.ReactNode; className?: string }) {
   const { page, pages, size, total, from, to, go, setSize } = pager
+  const slot = SLOT_WIDTH[String(pages).length - 1] ?? "min-w-12"
   return (
     <div className={cn("flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground", className)}>
       <span>
@@ -74,46 +84,50 @@ export function DataPager({ pager, note, className }: { pager: Pager; note?: Rea
         of {total}
       </span>
       {note && <span>{note}</span>}
-      <label className="ml-auto flex items-center gap-2">
-        Rows
-        <NativeSelect size="sm" value={String(size)} onChange={(e) => setSize(Number(e.target.value))}>
-          {SIZES.map((s) => (
-            <NativeSelectOption key={s} value={s}>
-              {s}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </label>
-      <nav aria-label="Pagination" className="flex items-center gap-1 max-sm:w-full">
-        <Button variant="outline" size="icon-sm" className="max-sm:size-11" aria-label="Previous page" disabled={page === 0} onClick={() => go(page - 1)}>
-          <ChevronLeftIcon />
-        </Button>
-        {pageSlots(page, pages).map((p, i) =>
-          p === null ? (
-            <span key={`gap-${i}`} aria-hidden className="inline-flex size-7 items-end justify-center pb-1 max-sm:hidden">
-              …
-            </span>
-          ) : (
-            <Button
-              key={p}
-              variant="outline"
-              size="icon-sm"
-              aria-label={`Page ${p + 1}`}
-              aria-current={p === page ? "page" : undefined}
-              className={cn("w-auto min-w-7 px-1 font-mono text-xs max-sm:hidden", p === page && "border-ring bg-muted font-semibold")}
-              onClick={() => go(p)}
-            >
-              {p + 1}
-            </Button>
-          )
-        )}
-        <span className="flex-1 text-center text-sm text-foreground sm:hidden">
-          Page <span className="font-mono">{page + 1}</span> of <span className="font-mono">{pages}</span>
-        </span>
-        <Button variant="outline" size="icon-sm" className="max-sm:size-11" aria-label="Next page" disabled={page >= pages - 1} onClick={() => go(page + 1)}>
-          <ChevronRightIcon />
-        </Button>
-      </nav>
+      {/* The page size and the pages wrap as one, to the right; on a phone the pages take a row of their own. */}
+      <div className="ml-auto flex items-center gap-3 max-md:contents">
+        <label className="flex items-center gap-2 max-md:ml-auto">
+          Rows
+          <NativeSelect size="sm" value={String(size)} onChange={(e) => setSize(Number(e.target.value))}>
+            {SIZES.map((s) => (
+              <NativeSelectOption key={s} value={s}>
+                {s}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </label>
+        <nav aria-label="Pagination" className="flex items-center gap-1 max-md:w-full">
+          <Button variant="outline" size="icon-sm" className="max-md:size-11" aria-label="Previous page" disabled={page === 0} onClick={() => go(page - 1)}>
+            <ChevronLeftIcon />
+          </Button>
+          {pageSlots(page, pages).map((p, i) =>
+            p === null ? (
+              <span key={`gap-${i}`} aria-hidden className={cn("inline-flex h-7 items-end justify-center pb-1 max-md:hidden", slot)}>
+                …
+              </span>
+            ) : (
+              <Button
+                key={p}
+                variant="outline"
+                size="icon-sm"
+                aria-label={`Page ${p + 1}`}
+                aria-current={p === page ? "page" : undefined}
+                className={cn("w-auto px-1 font-mono text-xs max-md:hidden", slot, p === page && "border-ring bg-muted font-semibold")}
+                onClick={() => go(p)}
+              >
+                {p + 1}
+              </Button>
+            )
+          )}
+          {/* Said as it changes: on a phone no button carries the page. */}
+          <span aria-live="polite" className="flex-1 text-center text-sm text-foreground md:hidden">
+            Page <span className="font-mono">{page + 1}</span> of <span className="font-mono">{pages}</span>
+          </span>
+          <Button variant="outline" size="icon-sm" className="max-md:size-11" aria-label="Next page" disabled={page >= pages - 1} onClick={() => go(page + 1)}>
+            <ChevronRightIcon />
+          </Button>
+        </nav>
+      </div>
     </div>
   )
 }

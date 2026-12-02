@@ -111,7 +111,8 @@ export function TileStrip({
             role="group"
             aria-label={tileName(t)}
             className={cn(
-              "group/tile relative grid grid-rows-subgrid items-center gap-y-2.5 border-r border-b px-5 pt-4 pb-4.5 max-md:px-4",
+              // A stacking level of its own: what a tile lifts over its own link stays under the page's pinned header.
+              "group/tile relative isolate grid grid-rows-subgrid items-center gap-y-2.5 border-r border-b px-5 pt-4 pb-4.5 max-md:px-4",
               rows,
               leads(t) && "max-md:pr-10 max-md:has-[a:focus-visible]:bg-muted max-md:active:bg-muted"
             )}

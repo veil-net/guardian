@@ -1,3 +1,4 @@
+import * as React from "react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -230,12 +231,30 @@ export const APP_PROTOCOLS = Object.entries(APP_PROTOCOL)
   .map(([key, label]) => ({ key, label }))
   .sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }))
 
+/** Whether the protocol filter always lists a choice: one of the ten, or an application protocol with a name here. */
+export const isListedProtocol = (key: string) => PROTOCOLS.some((p) => p.key === key) || key in APP_PROTOCOL
+
 /** "PostgreSQL" for a pair anchor saw speak `postgres`; null where it named none. */
 export const appProtocolLabel = (s: Pick<ApiInventoryService, "appProtocol">) =>
   s.appProtocol ? (APP_PROTOCOL[s.appProtocol] ?? s.appProtocol) : null
 
 /** `name:port`, as a service is written everywhere. */
 export const serviceName = (s: Pick<ApiInventoryService, "server" | "port">) => `${s.server}:${s.port}`
+
+/**
+ * A service's name where a column may be narrower than it: whole, on a second
+ * line from a dot or its port's colon rather than cut short.
+ */
+export function ServiceName({ s }: { s: Pick<ApiInventoryService, "server" | "port"> }) {
+  return serviceName(s)
+    .split(/(?<=\.)|(?=:)/)
+    .map((part, i) => (
+      <React.Fragment key={i}>
+        {i > 0 && <wbr />}
+        {part}
+      </React.Fragment>
+    ))
+}
 
 /** Every Discover page reads one realm, or every realm summed: the scope's choice of them all. */
 export { ALL_REALMS }

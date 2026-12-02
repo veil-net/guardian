@@ -162,4 +162,44 @@ test("the frameworks stay in the page's header as the page scrolls", async ({ pa
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
   await expect(frameworks).toBeInViewport()
+
+  // Nothing of the page beneath shows through the pinned header or takes its clicks, wherever the page is scrolled.
+  for (const top of [60, 120, 160, 600]) {
+    await page.evaluate((y) => window.scrollTo(0, y), top)
+    const through = await frameworks.evaluate((el) => {
+      let head: Element | null = el
+      while (head && getComputedStyle(head).position !== "sticky") head = head.parentElement
+      if (!head) return ["no pinned header"]
+      const box = head.getBoundingClientRect()
+      const over: string[] = []
+      for (let x = box.left + 4; x < Math.min(box.right, window.innerWidth) - 4; x += 12)
+        for (let y = box.top + 4; y < box.bottom - 4; y += 12) {
+          const at = document.elementFromPoint(x, y)
+          if (at && !head.contains(at)) over.push(at.getAttribute("aria-label") ?? at.textContent?.slice(0, 40) ?? at.tagName)
+        }
+      return [...new Set(over)]
+    })
+    expect(through, `scrolled ${top}`).toEqual([])
+  }
+
+  // A framework chosen from down the page starts at its top.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(100)
+  await frameworks.getByRole("tab", { name: /^CPS 230/ }).click()
+  await expect(frameworks.getByRole("tab", { name: /^CPS 230/ })).toHaveAttribute("aria-selected", "true")
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+})
+
+test("on a phone Audit's pages are listed over the frameworks, and fold away as the page scrolls", async ({ page }) => {
+  test.skip(!isMobile(page), "a phone's list of the product's pages")
+  await page.goto("/audit/controls")
+  const pages = page.getByRole("navigation", { name: "Audit pages" })
+  const frameworks = page.getByRole("tablist", { name: "Framework" })
+  await expect(pages).toBeVisible()
+  const top = async (of: typeof pages) => (await of.boundingBox())?.y ?? 0
+  expect(await top(pages)).toBeLessThan(await top(frameworks))
+  await page.mouse.wheel(0, 900)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
+  await expect(frameworks).toBeInViewport()
+  await expect(pages).not.toBeInViewport()
 })

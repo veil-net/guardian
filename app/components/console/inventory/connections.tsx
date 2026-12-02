@@ -16,6 +16,7 @@ import {
   APP_PROTOCOLS,
   appProtocolLabel,
   CRITICAL_WHY,
+  isListedProtocol,
   KEX_WORDS,
   kexClass,
   keyExchangeLabel,
@@ -24,6 +25,7 @@ import {
   protocolLabel,
   RiskBadge,
   RISKS,
+  ServiceName,
   serviceName,
   SOURCE_LABEL,
   WHO_LABEL,
@@ -140,8 +142,6 @@ export function InventoryConnections({
     for (const s of all) seen.set(key(s), { label: label(s), n: (seen.get(key(s))?.n ?? 0) + 1 })
     return [...seen.entries()].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label))
   }
-  /** Whether the protocol filter always lists a choice: one of the ten, or an application protocol with a name here. */
-  const listed = (key: string) => PROTOCOLS.some((p) => p.key === key) || APP_PROTOCOLS.some((p) => p.key === key)
   // From the address as it is now, so two quick ticks both count.
   const toggler = (id: "risk" | "blocker" | "protocol" | "kex") => (value: string, on: boolean) =>
     set((now) => {
@@ -182,13 +182,16 @@ export function InventoryConnections({
       title: "Protocol",
       // The ten anchor identifies and the application protocols it names, always; then whatever else was seen:
       // an application protocol this console has no name for yet, and the rest by transport.
+      // A word anchor wrote as a protocol and as an application protocol is one choice: the first of them stands.
       options: [
         ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
         ...APP_PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
-        ...present((s) => s.appProtocol ?? "", (s) => s.appProtocol ?? "").filter(([key]) => key && !listed(key)),
-        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !listed(key)),
-        ...protocol.filter((p) => !listed(p) && !all.some((s) => isProtocol(s, p))).map((p) => [p, { label: p, n: 0 }] as const),
-      ].map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => isProtocol(s, value)).length })),
+        ...present((s) => s.appProtocol ?? "", (s) => s.appProtocol ?? "").filter(([key]) => key && !isListedProtocol(key)),
+        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !isListedProtocol(key)),
+        ...protocol.filter((p) => !isListedProtocol(p) && !all.some((s) => isProtocol(s, p))).map((p) => [p, { label: p, n: 0 }] as const),
+      ]
+        .filter(([value], i, choices) => choices.findIndex(([v]) => v === value) === i)
+        .map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => isProtocol(s, value)).length })),
       chosen: protocol,
       toggle: toggler("protocol"),
     },
@@ -253,7 +256,7 @@ export function InventoryConnections({
       <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <FiltersButton active={chips.length} open={filtersOpen} onOpen={() => setFiltersOpen(true)} />
-          <TableSearch value={query} onChange={setQuery} placeholder="Server, app, protocol or group" label="Search connections" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Server, app, protocol or group" label="Search connections" className="sm:max-md:w-72" />
           {chips.map((c) => (
             <FilterChip key={c.id} title={c.title} words={c.words} onClear={c.clear} />
           ))}
@@ -287,7 +290,8 @@ export function InventoryConnections({
                 <TableRow className={tableHeadRow}>
                   <SortHead label="Service" by="service" sort={sort} onSort={sortBy} />
                   <TableHead className={cn(tableHead, "w-18")}>Protocol</TableHead>
-                  <TableHead className={cn(tableHead, "w-32")}>Application protocol</TableHead>
+                  {/* Its name on two lines, so the column is as wide as what it holds and the service keeps the room. */}
+                  <TableHead className={cn(tableHead, "w-24 whitespace-normal")}>Application protocol</TableHead>
                   <TableHead className={cn(tableHead, "w-36")}>Key exchange</TableHead>
                   <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-24" />
                   <TableHead className={cn(tableHead, "w-28")}>Remediation</TableHead>
@@ -309,7 +313,17 @@ export function InventoryConnections({
           )}
         </div>
         {/* The API lists the pairs most at risk, up to its limit, and counts them all. */}
-        <DataPager pager={pager} note={report.total > all.length ? `${report.total} seen, the ${all.length} most at risk listed` : undefined} />
+        <DataPager
+          pager={pager}
+          note={
+            report.total <= all.length
+              ? undefined
+              : many
+                ? // Each realm answers for itself, so the list is each one's most at risk, not the most at risk of them all.
+                  `${report.total} seen, ${all.length} listed: each realm's most at risk`
+                : `${report.total} seen, the ${all.length} most at risk listed`
+          }
+        />
       </Card>
     </div>
   )
@@ -361,14 +375,15 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
   const open = rowOpenProps(openIt)
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
-      {/* The one column that gives: it takes the room the others leave, and a long name is cut short in it. */}
+      {/* The one column that gives: it takes the room the others leave. A name longer than that goes on to a second
+          line, whole; what it was seen from, under it, is cut short and whole in its title. */}
       <TableCell className={cn(tableCell, "w-full max-w-0")}>
         <RowOpenButton
           name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
           onOpen={openIt}
-          className="block max-w-full font-mono font-medium"
+          className="block max-w-full overflow-visible font-mono font-medium wrap-anywhere whitespace-normal"
         >
-          {serviceName(s)}
+          <ServiceName s={s} />
         </RowOpenButton>
         <span className="block truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
           {seenOn(s, realm)}
