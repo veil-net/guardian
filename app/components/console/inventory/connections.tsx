@@ -253,7 +253,7 @@ export function InventoryConnections({
       <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <FiltersButton active={chips.length} open={filtersOpen} onOpen={() => setFiltersOpen(true)} />
-          <TableSearch value={query} onChange={setQuery} placeholder="Server, application, protocol or group" label="Search connections" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Server, app, protocol or group" label="Search connections" />
           {chips.map((c) => (
             <FilterChip key={c.id} title={c.title} words={c.words} onClear={c.clear} />
           ))}

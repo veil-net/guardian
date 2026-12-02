@@ -262,6 +262,8 @@ test.describe("what the observer names", () => {
   })
 
   test("the protocol filter lists the application protocols anchor names, as it lists WireGuard", async ({ page }) => {
+    // What the box searches, in words that fit it.
+    await expect(search(page)).toHaveAttribute("placeholder", "Server, app, protocol or group")
     await expect(await choice(page, "Modbus/TCP")).toHaveAccessibleName("Modbus/TCP 1")
     await expect(await choice(page, "SQL Server")).toHaveAccessibleName("SQL Server 1")
     // Always listed, even when none was seen.
