@@ -181,13 +181,13 @@ export function InventoryConnections({
       id: "protocol",
       title: "Protocol",
       // The ten anchor identifies and the application protocols it names, always; then whatever else was seen:
-      // an application protocol this console has no name for yet, and the rest by transport.
-      // A word anchor wrote as a protocol and as an application protocol is one choice: the first of them stands.
+      // the rest by transport, and an application protocol this console has no name for yet.
+      // A word anchor wrote as a protocol and as an application protocol is one choice, under the protocol's name.
       options: [
         ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
         ...APP_PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
-        ...present((s) => s.appProtocol ?? "", (s) => s.appProtocol ?? "").filter(([key]) => key && !isListedProtocol(key)),
         ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !isListedProtocol(key)),
+        ...present((s) => s.appProtocol ?? "", (s) => s.appProtocol ?? "").filter(([key]) => key && !isListedProtocol(key)),
         ...protocol.filter((p) => !isListedProtocol(p) && !all.some((s) => isProtocol(s, p))).map((p) => [p, { label: p, n: 0 }] as const),
       ]
         .filter(([value], i, choices) => choices.findIndex(([v]) => v === value) === i)
@@ -256,7 +256,7 @@ export function InventoryConnections({
       <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <FiltersButton active={chips.length} open={filtersOpen} onOpen={() => setFiltersOpen(true)} />
-          <TableSearch value={query} onChange={setQuery} placeholder="Server, app, protocol or group" label="Search connections" className="sm:max-md:w-72" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Server, app, protocol or group" label="Search connections" className="sm:w-72" />
           {chips.map((c) => (
             <FilterChip key={c.id} title={c.title} words={c.words} onClear={c.clear} />
           ))}
@@ -375,13 +375,13 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
   const open = rowOpenProps(openIt)
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
-      {/* The one column that gives: it takes the room the others leave. A name longer than that goes on to a second
-          line, whole; what it was seen from, under it, is cut short and whole in its title. */}
+      {/* The one column that gives: it takes the room the others leave. A name longer than that goes on to further
+          lines, whole; what it was seen from, under it, is cut short and whole in its title. */}
       <TableCell className={cn(tableCell, "w-full max-w-0")}>
         <RowOpenButton
           name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
           onOpen={openIt}
-          className="block max-w-full overflow-visible font-mono font-medium wrap-anywhere whitespace-normal"
+          className="block max-w-full font-mono font-medium wrap-anywhere whitespace-normal"
         >
           <ServiceName s={s} />
         </RowOpenButton>
@@ -390,7 +390,10 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
         </span>
       </TableCell>
       <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
-      <TableCell className={tableCell}>{appProtocolLabel(s) ?? <span className="text-muted-foreground">—</span>}</TableCell>
+      {/* A name this console has not got is anchor's word, however long: cut short here, whole in its title. */}
+      <TableCell className={cn(tableCell, "max-w-32 truncate")} title={appProtocolLabel(s) ?? undefined}>
+        {appProtocolLabel(s) ?? <span className="text-muted-foreground">—</span>}
+      </TableCell>
       {/* A long group (sntrup761x25519-sha512) wraps at its hyphen rather than widening the table. */}
       <TableCell className={cn(tableCell, "whitespace-normal")}>
         <KeyExchange s={s} stack />

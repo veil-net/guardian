@@ -34,7 +34,6 @@ import { collapse } from "@/components/console/motion"
 import {
   dataPanel,
   dataPanelBody,
-  HeaderFold,
   Loading,
   Page,
   PageHeader,
@@ -92,9 +91,18 @@ export function AuditControlsView() {
       />
     )
   return (
-    <Page className="flex-1">
-      <Controls />
-    </Page>
+    <>
+      {/* A phone's way to Audit's other pages, over the page: it scrolls away, and the title and the frameworks pin
+          once it has. Under the header it would part the frameworks from what they switch; in the header, folding,
+          it would leave its room blank beneath; and inside `Page` the header would take the page for scrolled before
+          it had reached the top (`StickyHeader`'s sentinel sits where its `Page` starts). */}
+      <div className="pt-4 empty:hidden md:hidden">
+        <ProductPages product="audit" />
+      </div>
+      <Page className="flex-1">
+        <Controls />
+      </Page>
+    </>
   )
 }
 
@@ -153,40 +161,32 @@ function Controls() {
       <ControlsHeader
         framework={framework}
         tabs={
-          <>
-            {/* A phone's way to Audit's other pages, over the frameworks as it was: it folds away as the page scrolls. */}
-            <HeaderFold>
-              <div className="max-md:pb-3">
-                <ProductPages product="audit" />
-              </div>
-            </HeaderFold>
-            <UnderlineTabs
-              label="Framework"
-              value={params.framework}
-              onValueChange={(f) => {
-                set({ framework: f, status: "all", control: "" })
-                setQuery("")
-                setCoverage("")
-                setOutside(false)
-                toPageTop()
-              }}
-              items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
-              end={
-                catalogue.data && (
-                  <>
-                    <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
-                    <Badge variant="outline" className="font-mono">
-                      Mapping {catalogue.data.version}
-                    </Badge>
-                    <InfoTip label="About the mapping">
-                      Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
-                      requirement is met.
-                    </InfoTip>
-                  </>
-                )
-              }
-            />
-          </>
+          <UnderlineTabs
+            label="Framework"
+            value={params.framework}
+            onValueChange={(f) => {
+              set({ framework: f, status: "all", control: "" })
+              setQuery("")
+              setCoverage("")
+              setOutside(false)
+              toPageTop()
+            }}
+            items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
+            end={
+              catalogue.data && (
+                <>
+                  <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
+                  <Badge variant="outline" className="font-mono">
+                    Mapping {catalogue.data.version}
+                  </Badge>
+                  <InfoTip label="About the mapping">
+                    Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
+                    requirement is met.
+                  </InfoTip>
+                </>
+              )
+            }
+          />
         }
       />
 
