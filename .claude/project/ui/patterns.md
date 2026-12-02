@@ -6,7 +6,7 @@ the code is the reference, and this page says when to reach for which.
 
 | Need | Use | File |
 | --- | --- | --- |
-| A page's title, one line, actions, its why, pinned as the page scrolls | `Page`, `PageHeader` (`info` prop; `status`, a record's dot and word beside its title, outside the heading: an audit's); a header of its own, `StickyHeader` with `HeaderFold` (a realm's page) | `primitives.tsx` |
+| A page's title, one line, actions, its why, pinned as the page scrolls | `Page`, `PageHeader` (`info` prop; `status`, a record's dot and word beside its title, outside the heading: an audit's; `below`, the page's own tabs, pinned with it); a header of its own, `StickyHeader` with `HeaderFold` (a realm's page) | `primitives.tsx` |
 | Helper text on demand | `InfoTip`; a field's label with its tip, `LabelWithInfo` | `info-tip.tsx` |
 | Edit a value where it shows | `InlineEdit`, or `EditButton` + `EditForm` + `useEditing` | `inline-edit.tsx` |
 | A flow in steps | `StepsForm` + `StepsReview` + `useSteps`, in a `DialogContent` with `stepsDialog`; `submitHref` when the last action is a link the browser follows (a pack); the labelled step header is `StepsHeader` | `steps.tsx` |
@@ -43,7 +43,7 @@ the code is the reference, and this page says when to reach for which.
 | What needs someone, grouped by severity | `AttentionList` with `AttentionItem` (level, area, title, line, time left, one action or none); one kind of thing with a column of its own (a node's credential), `column` + `aside`; columns of its own (an account's role and last sign-in), `columns` + `cells`; groups other than the levels (expired, within 30 days, classical key; a test failing, needing attention), `bands`, each with its word for many in the header's badge (`many`); a title that opens the item, `open`; a link at the header's end, `action`; Protect's, `NodesNeedingAttention` | `attention-list.tsx`, `protect/overview-panels.tsx` |
 | Files to hand over, by scope, in one matrix | `ExportMatrix` (`ExportFormat` once over the rows, `ExportRow` with its figures and an `ExportFile` per column) | `export-matrix.tsx` |
 | A finding's verdict, first in its sheet | `FindingCallout` (the level's tint, the verdict in bold, what it means after it) | `finding-callout.tsx` |
-| Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels) | `primitives.tsx` |
+| Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels; `frame` wraps its row where the panels follow, as Settings' pinned header does) | `primitives.tsx` |
 | A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` (`href` to Telemetry) with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
 | Realms and their nodes, in three dimensions beside their list | `NetworkMap` (the view beside the realm list, how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it and lifts it in the view, a sub-realm's delegation as a meter); the view, `NetworkView` with `useNetworkView` and its header's `ViewButtons`, drawn by `NetworkScene` from `networkLayout`'s model (Network view) | `protect/overview-panels.tsx`, `protect/network-view.tsx`, `protect/network-scene.tsx`, `protect/network-layout.ts` |
@@ -248,6 +248,18 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
 
 - `usePager(rows, size, resetKey)`: put every filter and the search in
   `resetKey`, so a change returns to page 1.
+- `DataPager` offers the first page, the last and the ones beside the current
+  one, with a gap where pages are skipped (`pageSlots`), never a button per
+  page past seven pages. Past seven it is always seven places, each as wide
+  as the last page's number, so no place moves as the page turns and Previous
+  and Next stay under the pointer: five in a row at either end
+  (`1 2 3 4 5 … 100`), the current between its neighbours in the middle
+  (`1 … 60 61 62 … 100`). Below `md` it is "Page 3 of 40", said whole as it
+  changes, between two 44 px buttons on a row of their own. A page's button
+  is named "Page N". Its `note` is what else the table would say of its count
+  (the inventory's "1234 seen, the 1000 most at risk listed"). What does not
+  fit its bar goes on to a line of its own at the right, the page size before
+  the pages: nothing in it is held together that a narrow card would cut off.
 - `TableRows` in place of `TableBody`: its `animateKey` is the filters, the
   page and the page size, never the search (a fade per keystroke flickers)
   and never anything a poll changes.
@@ -275,7 +287,15 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   under the pinned page header, whose height `StickyHeader` keeps in
   `--page-header`: the toolbar, the column header row and the pager stay in
   place while rows scroll inside, and a facet column beside it (`filterRail`)
-  scrolls on its own, never stretching the panel or the page. Nothing between
+  scrolls on its own, never stretching the panel or the page. Where the panel
+  sits straight under the header, in a window tall enough for the panel's
+  least height (`min-h-70`), the page itself does not scroll (Inventory,
+  Nodes, Activity); where something sits between them the page scrolls by
+  that much (Controls' summary, a `CompactStrip`, a deployment banner, which
+  no budget counts). So what sits over the panel is in the header that is
+  measured wherever it can be: a page's tabs are `PageHeader`'s `below`,
+  never a row under it.
+  Nothing between
   the body and the table scrolls on its own (no `overflow-x-auto` wrapper), or
   the header row sticks to that instead. On a phone the page scrolls as a
   whole.
@@ -912,6 +932,23 @@ facts that back it; it is a region named Finding.
   nothing listens to the window's scroll.
 - Its height is measured by a ResizeObserver into `--page-header`, which
   `dataPanel` and `filterRail` subtract, so a fitted table still fits.
+- A page with views of its own passes its tabs as `below` (Inventory's
+  Connections, Algorithms and Observers; Controls' frameworks): a row the
+  header's width at its foot, pinned with the title. The header then ends at
+  them and draws no hairline of its own once scrolled (its shadow stays): the
+  tabs' rule is its edge, and a line under the tabs rules its own
+  (`group-data-stuck/head`). What may fold on a phone sits in a `HeaderFold`,
+  its padding inside the fold so nothing of it is left folded (the
+  inventory's coverage line); only a line or two folds, since the room a fold
+  took is kept under the header until the page has scrolled past it, and a
+  tall fold leaves a blank band. So Controls' `ProductPages` sits over its
+  `Page` on a phone, not in the header, and not inside the `Page` either:
+  the header's sentinel sits where its `Page` starts, so anything over the
+  header inside it makes the header take the page for scrolled too soon.
+  Each of the two pages calls `toPageTop` as a view is chosen, since the tabs
+  are in reach from anywhere down the page. Settings' header is `StickyHeader` with
+  `UnderlineTabs`' `frame`, the same edge by hand, because its tabs carry
+  their panels; it does not call `toPageTop`.
 - On a phone, once scrolled, the title shrinks to `text-xl` on the same line
   height and the description folds (`HeaderFold`, inert while folded), the
   room it took kept below the header so nothing beneath moves; the realm scope

@@ -387,7 +387,7 @@ export function TopExposures({
       <PanelHeader
         title="Top exposures"
         meta="Highest risk first, then most recent"
-        action={<PanelLink href={toInventory(scope)}>All {inv.services.length} pairs</PanelLink>}
+        action={<PanelLink href={toInventory(scope)}>All {inv.total} pairs</PanelLink>}
       />
       {rows.length === 0 ? (
         <NoMatch className="py-6">No pairs at critical or high risk.</NoMatch>

@@ -82,7 +82,8 @@ test("pages ten at a time, or more on request", async ({ page }) => {
   await expect(tableRows(page)).toHaveCount(18)
   // A new search starts from the first page again.
   await page.getByRole("combobox", { name: "Rows" }).selectOption("10")
-  await page.getByRole("button", { name: "2", exact: true }).click()
+  await page.getByRole("button", { name: "Next page" }).click()
+  await expect(page.getByText("Showing 11–18 of 18")).toBeVisible()
   await page.getByRole("searchbox", { name: "Search nodes" }).fill("o")
   await expect(page.getByText(/Showing 1–/)).toBeVisible()
 })

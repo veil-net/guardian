@@ -13,8 +13,10 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { Facets, FilterChip, FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
 import {
+  APP_PROTOCOLS,
   appProtocolLabel,
   CRITICAL_WHY,
+  isListedProtocol,
   KEX_WORDS,
   kexClass,
   keyExchangeLabel,
@@ -23,6 +25,7 @@ import {
   protocolLabel,
   RiskBadge,
   RISKS,
+  ServiceName,
   serviceName,
   SOURCE_LABEL,
   WHO_LABEL,
@@ -66,6 +69,12 @@ const compare: Record<SortKey, (a: ScopedService, b: ScopedService) => number> =
 const haystack = (s: ScopedService) =>
   [serviceName(s), s.application, s.group, s.keyExchange, keyExchangeLabel(s), protocolLabel(s), s.appProtocol, appProtocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
 
+/**
+ * Whether a pair is under a protocol filter's choice: its protocol group, or
+ * the application protocol it speaks, so PostgreSQL inside TLS is under both.
+ */
+const isProtocol = (s: ScopedService, p: string) => protocolGroup(s).key === p || s.appProtocol === p
+
 /** Who must change, as its filter reads: the blocker, or a client-blocked pair whose server is ready. */
 const isWho = (s: ScopedService, w: WhoFilter) => (w === "ready" ? s.blocker === "client" && s.serverReady : s.blocker === w)
 
@@ -81,7 +90,8 @@ type FacetId = "risk" | "blocker" | "protocol" | "kex" | "source"
 
 /**
  * The inventory's connections: every service pair in the window, narrowed by
- * the facets beside it (risk, remediation, protocol, key exchange, network)
+ * the facets beside it (risk, remediation, protocol, key exchange, network;
+ * the protocol's lists the application protocols too)
  * and a search, each row opening its finding. The network and the policy are
  * asked of the API; the rest narrow what came back.
  */
@@ -114,7 +124,7 @@ export function InventoryConnections({
     search: (s) => !needle || haystack(s).includes(needle),
     risk: (s) => !risk.length || risk.includes(s.risk),
     blocker: (s) => !blocker.length || blocker.some((w) => isWho(s, w)),
-    protocol: (s) => !protocol.length || protocol.includes(protocolGroup(s).key),
+    protocol: (s) => !protocol.length || protocol.some((p) => isProtocol(s, p)),
     kex: (s) => !kex.length || kex.includes(s.keyExchange),
     group: (s) => !group || keyExchangeLabel(s) === group,
     // Asked of the API: every row that came back passes.
@@ -170,14 +180,18 @@ export function InventoryConnections({
     {
       id: "protocol",
       title: "Protocol",
-      // The ten anchor identifies, always, then whatever else was seen, by transport.
+      // The ten anchor identifies and the application protocols it names, always; then whatever else was seen:
+      // the rest by transport, and an application protocol this console has no name for yet.
+      // A word anchor wrote as a protocol and as an application protocol is one choice, under the protocol's name.
       options: [
         ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
-        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !PROTOCOLS.some((p) => p.key === key)),
-        ...protocol
-          .filter((p) => !PROTOCOLS.some((x) => x.key === p) && !all.some((s) => protocolGroup(s).key === p))
-          .map((p) => [p, { label: p, n: 0 }] as const),
-      ].map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
+        ...APP_PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
+        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !isListedProtocol(key)),
+        ...present((s) => s.appProtocol ?? "", (s) => s.appProtocol ?? "").filter(([key]) => key && !isListedProtocol(key)),
+        ...protocol.filter((p) => !isListedProtocol(p) && !all.some((s) => isProtocol(s, p))).map((p) => [p, { label: p, n: 0 }] as const),
+      ]
+        .filter(([value], i, choices) => choices.findIndex(([v]) => v === value) === i)
+        .map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => isProtocol(s, value)).length })),
       chosen: protocol,
       toggle: toggler("protocol"),
     },
@@ -242,7 +256,7 @@ export function InventoryConnections({
       <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <FiltersButton active={chips.length} open={filtersOpen} onOpen={() => setFiltersOpen(true)} />
-          <TableSearch value={query} onChange={setQuery} placeholder="Server, application, protocol or group" label="Search connections" />
+          <TableSearch value={query} onChange={setQuery} placeholder="Server, app, protocol or group" label="Search connections" className="sm:w-80 md:w-72" />
           {chips.map((c) => (
             <FilterChip key={c.id} title={c.title} words={c.words} onClear={c.clear} />
           ))}
@@ -271,11 +285,13 @@ export function InventoryConnections({
             ))}
           </ul>
           <div className="max-md:hidden">
-            <Table className="min-w-200">
+            <Table className="min-w-216">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <SortHead label="Service" by="service" sort={sort} onSort={sortBy} />
                   <TableHead className={cn(tableHead, "w-18")}>Protocol</TableHead>
+                  {/* Its name on two lines, so the column is as wide as what it holds and the service keeps the room. */}
+                  <TableHead className={cn(tableHead, "w-24 whitespace-normal")}>Application protocol</TableHead>
                   <TableHead className={cn(tableHead, "w-36")}>Key exchange</TableHead>
                   <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-24" />
                   <TableHead className={cn(tableHead, "w-28")}>Remediation</TableHead>
@@ -296,7 +312,18 @@ export function InventoryConnections({
             </NoMatch>
           )}
         </div>
-        <DataPager pager={pager} />
+        {/* The API lists the pairs most at risk, up to its limit, and counts them all. */}
+        <DataPager
+          pager={pager}
+          note={
+            report.total <= all.length
+              ? undefined
+              : many
+                ? // Each realm answers for itself, so the list is each one's most at risk, not the most at risk of them all.
+                  `${report.total} seen, ${all.length} listed: each realm's most at risk`
+                : `${report.total} seen, the ${all.length} most at risk listed`
+          }
+        />
       </Card>
     </div>
   )
@@ -348,21 +375,24 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
   const open = rowOpenProps(openIt)
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
-      <TableCell className={tableCell}>
+      {/* The one column that gives: it takes the room the others leave. A name longer than that goes on to further
+          lines, whole; what it was seen from, under it, is cut short and whole in its title. */}
+      <TableCell className={cn(tableCell, "w-full max-w-0")}>
         <RowOpenButton
           name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
           onOpen={openIt}
-          className="block max-w-72 font-mono font-medium"
+          className="block max-w-full font-mono font-medium wrap-anywhere whitespace-normal"
         >
-          {serviceName(s)}
+          <ServiceName s={s} />
         </RowOpenButton>
-        <span className="block max-w-72 truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
+        <span className="block truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
           {seenOn(s, realm)}
         </span>
       </TableCell>
-      <TableCell className={tableCell}>
-        {protocolLabel(s)}
-        {s.appProtocol && <span className="block text-xs text-muted-foreground">{appProtocolLabel(s)}</span>}
+      <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
+      {/* A name this console has not got is anchor's word, however long: cut short here, whole in its title. */}
+      <TableCell className={cn(tableCell, "max-w-32 truncate")} title={appProtocolLabel(s) ?? undefined}>
+        {appProtocolLabel(s) ?? <span className="text-muted-foreground">—</span>}
       </TableCell>
       {/* A long group (sntrup761x25519-sha512) wraps at its hyphen rather than widening the table. */}
       <TableCell className={cn(tableCell, "whitespace-normal")}>

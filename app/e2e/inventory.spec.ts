@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, nodeSheet, openPage, rail, tabBar, test } from "./fixtures"
+import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, nodeSheet, openPage, rail, tableRows, tabBar, test } from "./fixtures"
 
 /**
  * The PQC inventory over the fixture fleet. office's nodes see 31 service
@@ -50,6 +50,9 @@ const openPair = (page: Page, service: string) =>
   page.getByRole("button", { name: new RegExp(`^Open ${service.replaceAll(".", "\\.")}\\b`) }).first().click()
 
 const search = (page: Page) => page.getByRole("searchbox", { name: "Search connections" })
+
+/** The connections shown: the table's rows on a wide screen, the list's cards on a phone. */
+const shown = (page: Page) => (isMobile(page) ? page.getByRole("list", { name: "Connections" }) : page.locator("table tbody"))
 
 test.describe("connections", () => {
   // office, as the address names it: the top bar's realm scope opens there.
@@ -246,7 +249,280 @@ test.describe("what the observer names", () => {
     // By its name or anchor's, whichever is searched.
     await search(page).fill("modbus")
     await expect(showing(page, 1)).toBeVisible()
-    await expect(page.getByText("Modbus/TCP").filter({ visible: true })).toHaveCount(1)
+    await expect(shown(page).getByText("Modbus/TCP")).toHaveCount(1)
+  })
+
+  test("the application protocol has its own column, and the protocol cell names the protocol alone @desktop", async ({ page }) => {
+    await expect(page.getByRole("columnheader", { name: "Application protocol" })).toBeVisible()
+    const modbus = tableRows(page).filter({ hasText: "10.30.0.60:502" })
+    await expect(modbus.getByRole("cell").nth(1)).toHaveText("TCP")
+    await expect(modbus.getByRole("cell").nth(2)).toHaveText("Modbus/TCP")
+    // Where anchor named none, a dash.
+    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(2)).toHaveText("—")
+  })
+
+  test("with the new column a service's name is still whole, and at 1440 the table still fits its panel @desktop", async ({ page }) => {
+    await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
+    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" })).toBeVisible()
+    // A name too long for the column goes on to the next line: none is cut short.
+    const names = await tableRows(page).evaluateAll((rows) =>
+      rows.flatMap((row) => {
+        const name = row.querySelector("td button")
+        if (!name) return []
+        // Each part between a dot or the port's colon and the next is on one line: the name breaks there, not mid-word.
+        const broken = [...name.childNodes].some((part) => {
+          if (part.nodeType !== Node.TEXT_NODE) return false
+          const range = document.createRange()
+          range.selectNodeContents(part)
+          return range.getClientRects().length > 1
+        })
+        return [{ name: name.textContent, cut: name.scrollWidth > name.clientWidth, broken, lines: Math.round(name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight)) }]
+      })
+    )
+    expect(names.filter((n) => n.cut || n.broken)).toEqual([])
+    // Some do need the second line here, or nothing above was put to the test.
+    expect(names.some((n) => n.lines > 1)).toBe(true)
+    const table = page.getByRole("table")
+    expect(await table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))).toBeLessThanOrEqual(0)
+    // The new column is as wide as what it holds, its heading on two lines, so the service keeps the room.
+    expect((await page.getByRole("columnheader", { name: "Application protocol" }).boundingBox())?.width).toBeLessThan(112)
+  })
+
+  test("the protocol filter lists the application protocols anchor names, as it lists WireGuard", async ({ page }) => {
+    // What the box searches, in words that fit it.
+    await expect(search(page)).toHaveAttribute("placeholder", "Server, app, protocol or group")
+    await expect(await choice(page, "Modbus/TCP")).toHaveAccessibleName("Modbus/TCP 1")
+    await expect(await choice(page, "SQL Server")).toHaveAccessibleName("SQL Server 1")
+    // Always listed, even when none was seen.
+    await expect(await choice(page, "OPC UA")).toHaveAccessibleName("OPC UA 0")
+    await pick(page, "Modbus/TCP")
+    await expect(showing(page, 1)).toBeVisible()
+    await expect(page).toHaveURL(/protocol=modbus/)
+    await expect(shown(page).getByText("10.30.0.60:502")).toHaveCount(1)
+  })
+})
+
+test("an application protocol inside TLS is found under both", async ({ page }) => {
+  await page.goto("/discover/inventory?realm=office")
+  await expect(await choice(page, "PostgreSQL")).toHaveAccessibleName("PostgreSQL 1")
+  await pick(page, "PostgreSQL")
+  await expect(showing(page, 1)).toBeVisible()
+  await expect(shown(page).getByText("10.20.0.12:5432")).toHaveCount(1)
+  // And still under TLS, which carries it.
+  await pick(page, "PostgreSQL", false)
+  await pick(page, "TLS")
+  await search(page).fill("10.20.0.12:5432")
+  await expect(showing(page, 1)).toBeVisible()
+  await expect(shown(page).getByText("10.20.0.12:5432")).toHaveCount(1)
+})
+
+test("a list the API holds whole says nothing of a limit", async ({ page }) => {
+  await page.goto("/discover/inventory?realm=office")
+  await expect(showing(page, 31)).toBeVisible()
+  await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 31" })).toBeVisible()
+  await expect(page.getByText(/most at risk/)).toHaveCount(0)
+})
+
+test("an application protocol the console has no name for is listed by anchor's", async ({ page }) => {
+  const word = "x-vendor-proprietary-fieldbus-v2"
+  await page.route(/\/api\/guardian\/realms\/office\/inventory\?/, async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.services[0].appProtocol = word
+    // And one anchor would have written with a transport's own word: one choice, under the transport's name.
+    body.services[1].appProtocol = "tcp"
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto("/discover/inventory?realm=office")
+  await expect(await choice(page, word)).toHaveAccessibleName(`${word} 1`)
+  await expect(await choice(page, "Other TCP")).toHaveCount(1)
+  await expect(page.getByRole("checkbox", { name: /^tcp \d+$/ })).toHaveCount(0)
+  if (!isMobile(page)) {
+    // However long anchor's word, its column stays narrow: cut short there, whole in its title.
+    const cell = tableRows(page).locator(`td[title="${word}"]`)
+    await expect(cell).toHaveCount(1)
+    expect((await cell.boundingBox())?.width).toBeLessThanOrEqual(128)
+  }
+})
+
+test("a protocol in the address the console does not know is a choice to clear, whatever its word", async ({ page }) => {
+  // A word every object carries is no more a listed protocol than any other unknown one.
+  await page.goto("/discover/inventory?realm=office&protocol=constructor")
+  await expect(showing(page, 0)).toBeVisible()
+  await expect(await choice(page, "constructor")).toBeChecked()
+})
+
+test("up to seven pages the pager has a button for each @desktop", async ({ page }) => {
+  await manyPairs(page, 70, 70)
+  await page.goto("/discover/inventory?realm=office")
+  const pager = page.getByRole("navigation", { name: "Pagination" })
+  await expect(pager.getByRole("button", { name: /^Page \d+$/ })).toHaveText(["1", "2", "3", "4", "5", "6", "7"])
+  await expect(pager.getByText("…")).toHaveCount(0)
+})
+
+/**
+ * office's inventory with its pairs copied out to `n`, each its own server, and
+ * the API's `total` beside them: a fleet past what one answer lists.
+ */
+async function manyPairs(page: Page, n: number, total: number) {
+  await page.route(/\/api\/guardian\/realms\/office\/inventory\?/, async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    const pairs: { id: string; server: string }[] = body.services
+    body.services = Array.from({ length: n }, (_, i) => ({ ...pairs[i % pairs.length], id: `${pairs[i % pairs.length].id}-${i}`, server: `host-${i}.example.net` }))
+    body.total = total
+    await route.fulfill({ response, json: body })
+  })
+}
+
+test.describe("a fleet past one page of buttons", () => {
+  test.beforeEach(async ({ page }) => {
+    await manyPairs(page, 1000, 1234)
+    await page.goto("/discover/inventory?realm=office")
+  })
+
+  test("the pager offers the first and last pages and those around the current one @desktop", async ({ page }) => {
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    const numbers = pager.getByRole("button", { name: /^Page \d+$/ })
+    await expect(showing(page, 1000)).toBeVisible()
+    await expect(pager.getByRole("button", { name: "Page 1", exact: true })).toHaveAttribute("aria-current", "page")
+    // At either end five in a row, a gap, and the other end: never a button for each of the hundred.
+    await expect(numbers).toHaveText(["1", "2", "3", "4", "5", "100"])
+    await expect(pager.getByText("…")).toHaveCount(1)
+    await expect(pager.getByRole("button", { name: "Page 50", exact: true })).toHaveCount(0)
+
+    // In the middle the current page between its neighbours, a gap on each side.
+    await pager.getByRole("button", { name: "Page 5", exact: true }).click()
+    await expect(page.getByText(/^Showing 41–50 of 1000$/)).toBeVisible()
+    await expect(numbers).toHaveText(["1", "4", "5", "6", "100"])
+    await expect(pager.getByText("…")).toHaveCount(2)
+
+    await pager.getByRole("button", { name: "Page 100", exact: true }).click()
+    await expect(page.getByText(/^Showing 991–1000 of 1000$/)).toBeVisible()
+    await expect(numbers).toHaveText(["1", "96", "97", "98", "99", "100"])
+    // Every button within the panel: nothing cut off at its edge.
+    const edges = await pager.evaluate((el) => [el.getBoundingClientRect().right, el.closest("[data-slot=card]")?.getBoundingClientRect().right ?? 0])
+    expect(edges[0]).toBeLessThanOrEqual(edges[1])
+  })
+
+  test("the pager's buttons hold still as the page turns @desktop", async ({ page }) => {
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    const numbers = pager.getByRole("button", { name: /^Page \d+$/ })
+    await pager.getByRole("button", { name: "Page 100", exact: true }).click()
+    await expect(page.getByText(/^Showing 991–1000 of 1000$/)).toBeVisible()
+    // Two presses in one spot go back two pages: Previous is still under the pointer after the first.
+    const previous = await pager.getByRole("button", { name: "Previous page" }).boundingBox()
+    if (!previous) throw new Error("no Previous button")
+    const spot = [previous.x + previous.width / 2, previous.y + previous.height / 2] as const
+    await page.mouse.click(...spot)
+    await expect(page.getByText(/^Showing 981–990 of 1000$/)).toBeVisible()
+    await page.mouse.click(...spot)
+    await expect(page.getByText(/^Showing 971–980 of 1000$/)).toBeVisible()
+    // Every place is as wide as the widest, "100" and a gap alike, so the places hold whatever they say.
+    const widths = () => pager.evaluate((el) => [...new Set([...el.children].slice(1, -1).filter((c) => c.getBoundingClientRect().width > 0).map((c) => c.getBoundingClientRect().width))])
+    expect(await widths()).toHaveLength(1)
+    // From an end to the middle, where the pages offered change, and on to the other end.
+    await pager.getByRole("button", { name: "Page 96", exact: true }).click()
+    await expect(numbers).toHaveText(["1", "95", "96", "97", "100"])
+    expect((await pager.getByRole("button", { name: "Previous page" }).boundingBox())?.x).toBe(previous.x)
+    expect(await widths()).toHaveLength(1)
+    await pager.getByRole("button", { name: "Page 1", exact: true }).click()
+    await expect(page.getByText(/^Showing 1–10 of 1000$/)).toBeVisible()
+    expect((await pager.getByRole("button", { name: "Previous page" }).boundingBox())?.x).toBe(previous.x)
+  })
+
+  test("between a phone and a wide screen the cards get the phone's pager, and the search's words fit @desktop", async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 900 })
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    await expect(page.getByRole("list", { name: "Connections" })).toBeVisible()
+    await expect(pager.getByText("Page 1 of 100")).toBeVisible()
+    await expect(pager.getByRole("button", { name: /^Page \d+$/ })).toHaveCount(0)
+    expect((await pager.getByRole("button", { name: "Next page" }).boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    // What the box searches is read whole, here where its letters are a phone's size.
+    const fit = await search(page).evaluate((box: HTMLInputElement) => {
+      const style = getComputedStyle(box)
+      const ink = document.createElement("canvas").getContext("2d")
+      if (!ink) return null
+      ink.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+      return { words: ink.measureText(box.placeholder).width, room: box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) }
+    })
+    expect(fit && fit.words).toBeLessThanOrEqual(fit?.room ?? 0)
+  })
+
+  test("on a phone the pager says the page, between two thumb-sized buttons", async ({ page }) => {
+    test.skip(!isMobile(page), "a phone's pager")
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    await expect(pager.getByText("Page 1 of 100")).toBeVisible()
+    await expect(pager.getByRole("button", { name: /^Page \d+$/ })).toHaveCount(0)
+    const next = pager.getByRole("button", { name: "Next page" })
+    for (const button of [pager.getByRole("button", { name: "Previous page" }), next]) {
+      const box = await button.boundingBox()
+      expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(44)
+    }
+    await next.click()
+    await expect(pager.getByText("Page 2 of 100")).toBeVisible()
+  })
+
+  test("the real count, and that only the most at risk are listed", async ({ page }) => {
+    await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 1234" })).toBeVisible()
+    await expect(page.getByText("1234 seen, the 1000 most at risk listed")).toBeVisible()
+    // The overview's way here counts them all too.
+    await page.goto("/discover?realm=office")
+    await expect(page.getByRole("link", { name: "All 1234 pairs" })).toBeVisible()
+  })
+
+  test("over every realm the list is each realm's most at risk, and says so", async ({ page }) => {
+    await page.goto("/discover/inventory")
+    await expect(showing(page, 1013)).toBeVisible()
+    await expect(page.getByText("1247 seen, 1013 listed: each realm's most at risk")).toBeVisible()
+  })
+
+  test("the tabs stay in the page's header, and the filters and the table each scroll on their own @desktop", async ({ page }) => {
+    await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
+    await expect(tableRows(page)).toHaveCount(50)
+    // The page fits the window: nothing scrolls but the rail and the table.
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(0)
+    await tableRows(page).nth(5).hover()
+    await page.mouse.wheel(0, 1200)
+    // The rows moved inside the panel: something between a row and the page has scrolled.
+    const panelScroll = () =>
+      tableRows(page).first().evaluate((row) => {
+        for (let el = row.parentElement; el && el !== document.body; el = el.parentElement) if (el.scrollTop > 0) return el.scrollTop
+        return 0
+      })
+    await expect.poll(panelScroll).toBeGreaterThan(0)
+    await expect(page.getByRole("columnheader", { name: "Key exchange" })).toBeInViewport()
+    const filters = page.getByRole("complementary", { name: "Filters" })
+    await filters.hover()
+    await page.mouse.wheel(0, 1200)
+    await expect.poll(() => filters.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    await expect(page.getByRole("tablist", { name: "View" })).toBeInViewport()
+    await expect(page.getByText(/nodes reporting/)).toBeInViewport()
+    await expect(page.getByRole("navigation", { name: "Pagination" })).toBeInViewport()
+  })
+
+  test("on a phone the tabs stay pinned as the page scrolls, and the coverage line folds away", async ({ page }) => {
+    test.skip(!isMobile(page), "a phone's page scrolls")
+    await expect(showing(page, 1000)).toBeVisible()
+    await expect(page.getByText(/nodes reporting/)).toBeInViewport()
+    await page.mouse.wheel(0, 900)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
+    const tabs = page.getByRole("tablist", { name: "View" })
+    await expect(tabs).toBeInViewport()
+    await expect(page.getByText(/nodes reporting/)).not.toBeInViewport()
+    // Folded, the line leaves nothing: the tabs' rule is the pinned header's foot.
+    const gap = async () => {
+      const [head, row] = [await page.locator("[data-stuck]").boundingBox(), await tabs.boundingBox()]
+      return head && row ? head.y + head.height - (row.y + row.height) : -1
+    }
+    await expect.poll(gap).toBeGreaterThanOrEqual(0)
+    await expect.poll(gap).toBeLessThanOrEqual(2)
+    // A view chosen from down the page starts at its top.
+    await tabs.getByRole("tab", { name: /^Algorithms/ }).click()
+    await expect(tabs.getByRole("tab", { name: /^Algorithms/ })).toHaveAttribute("aria-selected", "true")
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(100)
   })
 })
 

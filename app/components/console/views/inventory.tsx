@@ -17,7 +17,7 @@ import { CoverageLine, NothingAssessed } from "@/components/console/inventory/em
 import { InventoryMachines } from "@/components/console/inventory/machines"
 import { ServiceSheet, type OpenPair } from "@/components/console/inventory/service-sheet"
 import { inventoryHref, inventoryParamsFrom, type InventoryParams } from "@/components/console/inventory/vocabulary"
-import { Loading, Page, PageHeader, UnderlineTabs } from "@/components/console/primitives"
+import { HeaderFold, Loading, Page, PageHeader, toPageTop, UnderlineTabs } from "@/components/console/primitives"
 import { useScopedParams } from "@/components/console/realm-scope"
 import { useConsole } from "@/hooks/use-console"
 import {
@@ -64,6 +64,44 @@ function Inventory() {
   const refresh = useRefreshInventories(realms, filters)
   const refreshMachines = useRefreshInventoryMachines(realms, params.window)
 
+  const data = report.data
+  // In the page's header, so they stay as the table scrolls beneath; on a phone the coverage line folds away once it has.
+  const tabs = g.can.audit && (
+    <div className="flex flex-col">
+      <UnderlineTabs
+        label="View"
+        value={params.tab}
+        onValueChange={(tab: InventoryParams["tab"]) => {
+          set({ tab })
+          toPageTop()
+        }}
+        items={[
+          // Every pair seen, which may be more than the API lists.
+          { value: "connections", label: "Connections", count: data?.total },
+          { value: "algorithms", label: "Algorithms", count: data ? algorithmsOf(data.services).length : undefined },
+          { value: "observers", label: "Observers", count: data?.coverage.machines },
+        ]}
+        end={
+          <div className="flex flex-wrap items-center gap-2 max-md:hidden">
+            <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
+            <WindowChoice value={params.window} onChange={(window) => set({ window })} />
+          </div>
+        }
+      />
+      {/* What every figure below is read against: over the facets, or the table where there are none. */}
+      {data && (
+        <HeaderFold>
+          {/* Padded inside the fold, by the reach of the line's info mark: folded, nothing of it is left, and the fold
+              measures nothing outside itself. Under the tabs' rule it is the header's last line, so it rules the edge
+              once the page has scrolled beneath. */}
+          <div className="border-b border-transparent py-2 transition-colors duration-200 ease-out group-data-stuck/head:border-border motion-reduce:transition-none">
+            <CoverageLine coverage={data.coverage} />
+          </div>
+        </HeaderFold>
+      )}
+    </div>
+  )
+
   // The policy and the window sit at the end of the views' row; on a phone, in the scope sheet with the realm.
   const header = (
     <PageHeader
@@ -74,6 +112,7 @@ function Inventory() {
         label: "About the PQC inventory",
         text: "Built from key exchanges that nodes with the observer enabled record in transit. A service pair is one application and the service it connects to.",
       }}
+      below={tabs}
     >
       {g.can.audit && <ExportMenu scope={params} />}
     </PageHeader>
@@ -87,30 +126,6 @@ function Inventory() {
         text="The PQC inventory is available to the Auditor, Manager and Admin roles."
       />
     )
-
-  const data = report.data
-  const tabs = (
-    <div className="flex flex-col gap-3">
-      <UnderlineTabs
-        label="View"
-        value={params.tab}
-        onValueChange={(tab: InventoryParams["tab"]) => set({ tab })}
-        items={[
-          { value: "connections", label: "Connections", count: data?.services.length },
-          { value: "algorithms", label: "Algorithms", count: data ? algorithmsOf(data.services).length : undefined },
-          { value: "observers", label: "Observers", count: data?.coverage.machines },
-        ]}
-        end={
-          <div className="flex flex-wrap items-center gap-2 max-md:hidden">
-            <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
-            <WindowChoice value={params.window} onChange={(window) => set({ window })} />
-          </div>
-        }
-      />
-      {/* What every figure below is read against: over the facets, or the table where there are none. */}
-      {data && <CoverageLine coverage={data.coverage} />}
-    </div>
-  )
 
   const body = (() => {
     if (params.tab === "observers")
@@ -146,7 +161,6 @@ function Inventory() {
   return (
     <Page className="flex-1">
       {header}
-      {tabs}
       {body}
       <ServiceSheet
         open={open}

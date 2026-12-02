@@ -1,3 +1,4 @@
+import * as React from "react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -225,12 +226,36 @@ const APP_PROTOCOL: Record<string, string> = {
   tftp: "TFTP",
 }
 
+/** The application protocols anchor names, as a filter lists them: by their names, in order. */
+export const APP_PROTOCOLS = Object.entries(APP_PROTOCOL)
+  .map(([key, label]) => ({ key, label }))
+  .sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }))
+
+/** Whether the protocol filter always lists a choice: one of the ten, or an application protocol with a name here. */
+export const isListedProtocol = (key: string) => PROTOCOLS.some((p) => p.key === key) || Object.hasOwn(APP_PROTOCOL, key)
+
 /** "PostgreSQL" for a pair anchor saw speak `postgres`; null where it named none. */
 export const appProtocolLabel = (s: Pick<ApiInventoryService, "appProtocol">) =>
   s.appProtocol ? (APP_PROTOCOL[s.appProtocol] ?? s.appProtocol) : null
 
 /** `name:port`, as a service is written everywhere. */
 export const serviceName = (s: Pick<ApiInventoryService, "server" | "port">) => `${s.server}:${s.port}`
+
+/**
+ * A service's name where a column may be narrower than it: whole, going on to
+ * the next line after a dot or before a colon where it can (its caller lets a
+ * part longer than the column break anywhere), rather than cut short.
+ */
+export function ServiceName({ s }: { s: Pick<ApiInventoryService, "server" | "port"> }) {
+  return serviceName(s)
+    .split(/(?<=\.)|(?=:)/)
+    .map((part, i) => (
+      <React.Fragment key={i}>
+        {i > 0 && <wbr />}
+        {part}
+      </React.Fragment>
+    ))
+}
 
 /** Every Discover page reads one realm, or every realm summed: the scope's choice of them all. */
 export { ALL_REALMS }
@@ -251,7 +276,7 @@ export interface InventoryParams extends DiscoverScope {
   tab: "connections" | "algorithms" | "observers"
   risk: InventoryRisk[]
   blocker: WhoFilter[]
-  /** Protocol groups, by `protocolGroup(…).key`. */
+  /** Protocol groups, by `protocolGroup(…).key`, and application protocols, by anchor's name for them. */
   protocol: string[]
   /** Key exchange verdicts: classical, none, resumed… */
   kex: string[]

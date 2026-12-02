@@ -44,6 +44,7 @@ import {
   tableCell,
   tableHead,
   tableHeadRow,
+  toPageTop,
   UnderlineTabs,
 } from "@/components/console/primitives"
 import { ProductPages } from "@/components/product-pages"
@@ -81,11 +82,35 @@ const cell = tableCell
  */
 export function AuditControlsView() {
   const g = useConsole()
-  const catalogue = useAuditCatalogue(g.can.audit)
-  const [params] = useAddressParams(parse, controlsHref)
-  const framework = frameworkOf(catalogue.data, params.framework)
-  const header = (
-    <PageHeader title="Controls" description="Framework requirements mapped to guardian's evidence and audit tests.">
+  if (!g.can.audit)
+    return (
+      <NeedsAuditor
+        header={<ControlsHeader />}
+        title="Auditor role required"
+        text="The control mapping is available to the Auditor, Manager and Admin roles."
+      />
+    )
+  return (
+    <>
+      {/* A phone's way to Audit's other pages, over the page: it scrolls away, and the title and the frameworks pin
+          once it has. Under the header it would part the frameworks from what they switch; in the header, folding,
+          it would leave its room blank beneath; and inside `Page` the header would take the page for scrolled before
+          it had reached the top (`StickyHeader`'s sentinel sits where its `Page` starts). */}
+      <div className="pt-4 empty:hidden md:hidden">
+        <ProductPages product="audit" />
+      </div>
+      <Page className="flex-1">
+        <Controls />
+      </Page>
+    </>
+  )
+}
+
+/** The page's header: its title, the pack of the framework shown, and the frameworks' tabs, which stay as the page scrolls. */
+function ControlsHeader({ framework, tabs }: { framework?: ApiCatalogue["frameworks"][number]; tabs?: React.ReactNode }) {
+  const g = useConsole()
+  return (
+    <PageHeader title="Controls" description="Framework requirements mapped to guardian's evidence and audit tests." below={tabs}>
       {g.can.audit && framework && (
         <Button onClick={() => g.openModal({ kind: "evidence-pack", frameworks: [framework.id] })}>
           <PackageIcon data-icon="inline-start" />
@@ -93,21 +118,6 @@ export function AuditControlsView() {
         </Button>
       )}
     </PageHeader>
-  )
-  if (!g.can.audit)
-    return (
-      <NeedsAuditor
-        header={header}
-        title="Auditor role required"
-        text="The control mapping is available to the Auditor, Manager and Admin roles."
-      />
-    )
-  return (
-    <Page className="flex-1">
-      {header}
-      <ProductPages product="audit" />
-      <Controls />
-    </Page>
   )
 }
 
@@ -148,29 +158,35 @@ function Controls() {
 
   return (
     <>
-      <UnderlineTabs
-        label="Framework"
-        value={params.framework}
-        onValueChange={(f) => {
-          set({ framework: f, status: "all", control: "" })
-          setQuery("")
-          setCoverage("")
-          setOutside(false)
-        }}
-        items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
-        end={
-          catalogue.data && (
-            <>
-              <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
-              <Badge variant="outline" className="font-mono">
-                Mapping {catalogue.data.version}
-              </Badge>
-              <InfoTip label="About the mapping">
-                Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
-                requirement is met.
-              </InfoTip>
-            </>
-          )
+      <ControlsHeader
+        framework={framework}
+        tabs={
+          <UnderlineTabs
+            label="Framework"
+            value={params.framework}
+            onValueChange={(f) => {
+              set({ framework: f, status: "all", control: "" })
+              setQuery("")
+              setCoverage("")
+              setOutside(false)
+              toPageTop()
+            }}
+            items={(catalogue.data?.frameworks ?? []).map((f) => ({ value: f.id, label: frameworkWord(f.id), count: f.controls.length }))}
+            end={
+              catalogue.data && (
+                <>
+                  <span className="text-xs text-muted-foreground max-sm:hidden">Guardian&apos;s mapping, for your auditor to review</span>
+                  <Badge variant="outline" className="font-mono">
+                    Mapping {catalogue.data.version}
+                  </Badge>
+                  <InfoTip label="About the mapping">
+                    Guardian&apos;s mapping is guidance for your compliance owner and auditor to review. It does not assert that any
+                    requirement is met.
+                  </InfoTip>
+                </>
+              )
+            }
+          />
         }
       />
 
@@ -206,7 +222,7 @@ function Controls() {
         )}
       </AnimatePresence>
 
-      <Card className={cn("gap-0 py-0", dataPanel)}>
+      <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
         <DataToolbar>
           <TableSearch value={query} onChange={setQuery} placeholder="Requirement or evidence" label="Search requirements" />
           <Segmented
