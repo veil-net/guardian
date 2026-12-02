@@ -193,7 +193,7 @@ test("the frameworks stay in the page's header as the page scrolls", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(100)
 })
 
-test("on a phone Audit's pages are listed over the page's header, and scroll away under the pinned frameworks", async ({ page }) => {
+test("on a phone Audit's pages are listed over the page's header, and scroll away before the frameworks pin", async ({ page }) => {
   test.skip(!isMobile(page), "a phone's list of the product's pages")
   await page.goto("/audit/controls")
   const pages = page.getByRole("navigation", { name: "Audit pages" })
@@ -201,7 +201,7 @@ test("on a phone Audit's pages are listed over the page's header, and scroll awa
   await expect(pages).toBeVisible()
   const top = async (of: typeof pages) => (await of.boundingBox())?.y ?? 0
   expect(await top(pages)).toBeLessThan(await top(page.getByRole("heading", { name: "Controls", level: 1 })))
-  // Every one of them in reach, in the page itself: none folded away or under the pinned header.
+  // The last of them is on screen at the page's top (a short window, where it may not be, has no test).
   await pages.getByRole("link", { name: "Audits" }).scrollIntoViewIfNeeded()
   await expect(pages.getByRole("link", { name: "Audits" })).toBeInViewport()
   // While the list is still passing, the header has not reached the top: it is not yet pinned, and nothing of it folds.
@@ -212,7 +212,7 @@ test("on a phone Audit's pages are listed over the page's header, and scroll awa
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300)
   await expect(frameworks).toBeInViewport()
   await expect(pages).not.toBeInViewport()
-  // The header kept no more room under it than its one folded line took: no blank band where the list was.
+  // The header kept no more room under it than its folded description took (42 px here): no blank band where the list was.
   const kept = await page.locator("[data-stuck]").evaluate((head) => parseFloat(getComputedStyle(head).marginBottom))
   expect(kept).toBeLessThan(80)
 })

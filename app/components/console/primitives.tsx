@@ -29,8 +29,9 @@ export function Page({ className, ...props }: HTMLMotionProps<"div">) {
 }
 
 /**
- * Back to the page's top. A page whose tabs are pinned in its header calls it as a view is chosen (Inventory,
- * Controls), so the view starts there wherever the last one was left; the header does not do it for them.
+ * Back to the page's top. Inventory and Controls, whose tabs are `PageHeader`'s `below`, call it as a view is chosen,
+ * so the view starts there wherever the last one was left; the header does not do it for them, and Settings, with
+ * tabs pinned in a header of its own, does not call it.
  */
 export const toPageTop = () => window.scrollTo({ top: 0 })
 
