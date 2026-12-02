@@ -22,7 +22,7 @@ const say = (
   const { risk, code, reason } = assess(row, policy);
   return why(
     { row, risk, code, reason },
-    blockerOf(risk, row.lagging),
+    blockerOf(risk, row.lagging, row.protocol),
     serverReady,
     policy,
   );
@@ -53,6 +53,21 @@ describe('why', () => {
       'The client offered sntrup761x25519-sha512; the server chose ' +
         'curve25519-sha256. The server must change.',
     );
+  });
+
+  it('says a WireGuard tunnel cannot be upgraded, and to move it to VeilNet', () => {
+    const wireguard = {
+      protocol: 'wireguard',
+      tlsVersion: null,
+      cipher: null,
+      authentication: 'unobservable',
+    };
+    const expected =
+      'WireGuard agrees its keys with x25519 alone and cannot negotiate ' +
+      'another, so neither end can be upgraded to post-quantum. Move this ' +
+      'tunnel to VeilNet.';
+    expect(say({ ...wireguard, lagging: 'client' })).toBe(expected);
+    expect(say({ ...wireguard, lagging: 'unknown' })).toBe(expected);
   });
 
   it('puts it on the client that offered nothing, and says when the server is ready', () => {
@@ -148,6 +163,42 @@ describe('why', () => {
     ).toBe(
       'The key exchange used SecP384r1MLKEM1024 (ML-KEM-1024, FIPS 203), ' +
         'which meets CNSA 2.0.',
+    );
+  });
+
+  it('says whose encryption the observer cannot read, and to check it by hand', () => {
+    expect(
+      say({
+        keyExchange: 'unknown',
+        group: null,
+        protocol: null,
+        tlsVersion: null,
+        cipher: null,
+        evidence: { 'network.protocol.name': 'mssql' },
+      }),
+    ).toBe(
+      'SQL Server encrypts with its own protocol, which the observer does not ' +
+        "read, so its key exchange cannot be rated. Check the server's " +
+        'encryption settings by hand.',
+    );
+  });
+
+  it('says an application that may encrypt may, where its opening does not say it does', () => {
+    // A PostgreSQL client that asked for GSSAPI, or for TLS and saw none; OPC
+    // UA, RDP and SNMPv3, which may also run in the clear.
+    expect(
+      say({
+        keyExchange: 'unknown',
+        group: null,
+        protocol: null,
+        tlsVersion: null,
+        cipher: null,
+        evidence: { 'network.protocol.name': 'postgres' },
+      }),
+    ).toBe(
+      'PostgreSQL may encrypt with its own protocol, which the observer does ' +
+        "not read, so its key exchange cannot be rated. Check the server's " +
+        'encryption settings by hand.',
     );
   });
 

@@ -451,8 +451,12 @@ export interface ApiRealmSeries {
  * console shows the API's risk and never works one out itself.
  */
 export type InventoryRisk = "critical" | "high" | "medium" | "safe" | "unassessed" | "none"
-/** Who must change for a pair at risk: the server refused, the client never offered, or it cannot be told. */
-export type InventoryBlocker = "server" | "client" | "unclear"
+/**
+ * Who must change for a pair at risk: the server refused, the client never
+ * offered, nobody, for a protocol that cannot be upgraded and is replaced
+ * (WireGuard), or it cannot be told.
+ */
+export type InventoryBlocker = "server" | "client" | "replace" | "unclear"
 export type InventoryWindow = "24h" | "7d" | "30d" | "90d"
 /** `interfaces`: the machine's own network; `overlay`: between managed machines. */
 export type InventorySource = "interfaces" | "overlay" | "all"
@@ -481,6 +485,7 @@ export type RiskCode =
   | "pqc"
   | "resumed"
   | "not-observed"
+  | "unreadable"
   | "none"
 
 /** One service pair, as `GET /realms/:id/inventory` lists it. */
@@ -491,11 +496,13 @@ export interface ApiInventoryService {
   server: string
   port: number
   transport: string
-  /** anchor's word for it: tls, quic, ssh, dtls, ikev2, openvpn, dns… */
+  /** anchor's word for it: tls, quic, ssh, dtls, ikev2, openvpn, wireguard, dns… */
   protocol: string | null
   tlsVersion: string | null
   /** The process that opened the flow. */
   application: string | null
+  /** The application protocol anchor named: postgres, modbus, mssql…; null where it named none. */
+  appProtocol: string | null
   source: "interfaces" | "overlay"
   risk: InventoryRisk
   riskCode: RiskCode
@@ -548,6 +555,8 @@ export interface ApiInventory {
     none: number
     blockedByServer: number
     blockedByClient: number
+    /** At critical or high risk on a protocol that cannot be upgraded: replaced, not changed. */
+    blockedByProtocol: number
     /** At critical or high risk, neither end shown to be the one behind. */
     blockedUnclear: number
     /** Blocked by the client alone, the server already quantum-safe. Over every pair, not the listed. */
@@ -570,13 +579,13 @@ export interface ApiInventory {
 /** The migration plan's two phases, in the order they are done: exposed now, then harvest now, decrypt later. */
 export type PlanPhase = "now" | "later"
 
-/** What a change is: move off old TLS or RSA, offer a hybrid group, update a client, or find out. */
-export type PlanChangeKind = "upgrade" | "hybrid" | "client" | "unclear"
+/** What a change is: move off old TLS or RSA, offer a hybrid group, update a client, replace a tunnel, or find out. */
+export type PlanChangeKind = "upgrade" | "hybrid" | "client" | "replace" | "unclear"
 
 /** A pair as a plan step names it: its id, and what the step's line says of it. */
 export type ApiPlanPair = Pick<
   ApiInventoryService,
-  "id" | "server" | "port" | "transport" | "protocol" | "tlsVersion" | "application" | "keyExchange" | "group" | "serverReady"
+  "id" | "server" | "port" | "transport" | "protocol" | "tlsVersion" | "application" | "appProtocol" | "keyExchange" | "group" | "serverReady"
 >
 
 /** One change in the plan, and the pairs it fixes, worst first. */
@@ -670,7 +679,7 @@ export interface ApiReportCertificate {
   status: CertStatus
 }
 
-/** One finding, numbered by the risk codes it holds (PQ-01 to PQ-12), in the API's words. */
+/** One finding, numbered by the risk codes it holds (PQ-01 to PQ-13), in the API's words. */
 export interface ApiReportFinding {
   id: string
   title: string
@@ -696,6 +705,9 @@ export interface ApiReportFinding {
     realm: string
     service: string
     application: string | null
+    appProtocol: string | null
+    /** Its verdict's code: `unreadable` for a key exchange the observer cannot read. */
+    riskCode: RiskCode
     protocol: string | null
     tlsVersion: string | null
     keyExchange: string

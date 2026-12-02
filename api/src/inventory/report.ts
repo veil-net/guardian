@@ -110,6 +110,9 @@ export interface ReportExample {
   realm: string;
   service: string;
   application: string | null;
+  appProtocol: string | null;
+  /** Its verdict's code: what the key exchange is said to be (`unreadable` for one it cannot read). */
+  riskCode: RiskCode;
   protocol: string | null;
   tlsVersion: string | null;
   keyExchange: string;
@@ -275,6 +278,7 @@ const STEP_SCOPES: Record<ReportStep['kind'], DeadlineScope[]> = {
   upgrade: ['tls', 'key-exchange'],
   hybrid: ['key-exchange'],
   client: ['key-exchange'],
+  replace: ['key-exchange'],
   unclear: ['key-exchange'],
   reissue: ['signatures'],
 };
@@ -676,6 +680,8 @@ function examples(
           realm: realm.realm.name,
           service: `${detail.server}:${detail.port}`,
           application: detail.application,
+          appProtocol: detail.appProtocol,
+          riskCode: detail.riskCode,
           protocol: detail.protocol,
           tlsVersion: detail.tlsVersion,
           keyExchange: detail.keyExchange,
@@ -775,6 +781,7 @@ function sumSummaries(
     none: 0,
     blockedByServer: 0,
     blockedByClient: 0,
+    blockedByProtocol: 0,
     blockedUnclear: 0,
     serverReady: 0,
   };

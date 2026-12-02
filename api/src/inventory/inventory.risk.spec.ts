@@ -55,7 +55,7 @@ describe('assess', () => {
 
     it('is neither at risk nor quantum-safe, and names nobody to change', () => {
       expect(atRisk('none')).toBe(false);
-      expect(blockerOf('none', 'client')).toBeNull();
+      expect(blockerOf('none', 'client', 'tls')).toBeNull();
     });
   });
 
@@ -175,6 +175,17 @@ describe('assess', () => {
   describe('high: classical, harvest now, decrypt later', () => {
     it.each([
       ['TLS 1.3 with x25519', handshake({})],
+      // anchor's verdict for any tunnel, a pre-shared key or none, since a
+      // key mixed into the handshake leaves no mark on the wire.
+      [
+        'WireGuard with x25519',
+        handshake({
+          protocol: 'wireguard',
+          tlsVersion: null,
+          cipher: null,
+          lagging: 'unknown',
+        }),
+      ],
       [
         'TLS 1.2 with ECDHE',
         tls12('TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256', 'x25519'),
@@ -336,6 +347,75 @@ describe('assess', () => {
       });
     });
 
+    it('is encryption the observer cannot read, where it named the application and no protocol', () => {
+      // SQL Server and Oracle encrypt with their own protocols, OPC UA under a
+      // security policy, PostgreSQL after a GSSAPI request, RDP under its own
+      // security and SNMPv3 under its user model: anchor names the application
+      // from its opening and says unknown of the key exchange.
+      for (const app of [
+        'mssql',
+        'oracle',
+        'opcua',
+        'postgres',
+        'rdp',
+        'snmpv3',
+      ]) {
+        expect(
+          assess(
+            handshake({
+              keyExchange: 'unknown',
+              group: null,
+              protocol: null,
+              tlsVersion: null,
+              cipher: null,
+              evidence: { 'network.protocol.name': app },
+            }),
+            'nist',
+          ),
+        ).toEqual({
+          risk: 'unassessed',
+          code: 'unreadable',
+          reason: 'Encryption the observer cannot read',
+        });
+      }
+      // A TLS handshake not seen whole, whatever it carries, was not observed.
+      expect(
+        assess(
+          handshake({
+            keyExchange: 'unknown',
+            group: null,
+            evidence: { 'network.protocol.name': 'postgres' },
+          }),
+          'nist',
+        ).code,
+      ).toBe('not-observed');
+      // MySQL has no encryption of its own: after an SSLRequest it goes on to
+      // TLS or to nothing, so one with no protocol is TLS not seen, as is an
+      // application anchor names but this list does not.
+      for (const app of ['mysql', 'http']) {
+        expect(
+          assess(
+            handshake({
+              keyExchange: 'unknown',
+              group: null,
+              protocol: null,
+              tlsVersion: null,
+              cipher: null,
+              evidence: { 'network.protocol.name': app },
+            }),
+            'nist',
+          ).code,
+        ).toBe('not-observed');
+      }
+      // Nor is anything named no application.
+      expect(
+        assess(
+          handshake({ keyExchange: 'unknown', group: null, protocol: null }),
+          'nist',
+        ).code,
+      ).toBe('not-observed');
+    });
+
     it('is a verdict it does not know, never safe', () => {
       expect(assess(handshake({ keyExchange: 'quantum' }), 'nist').risk).toBe(
         'unassessed',
@@ -407,13 +487,29 @@ describe('assessCertificate', () => {
 
 describe('blockerOf', () => {
   it('says who must change for critical and high only', () => {
-    expect(blockerOf('high', 'server')).toBe('server');
-    expect(blockerOf('high', 'client')).toBe('client');
-    expect(blockerOf('high', 'unknown')).toBe('unclear');
-    expect(blockerOf('critical', null)).toBe('unclear');
+    expect(blockerOf('high', 'server', 'tls')).toBe('server');
+    expect(blockerOf('high', 'client', 'tls')).toBe('client');
+    expect(blockerOf('high', 'unknown', 'tls')).toBe('unclear');
+    expect(blockerOf('critical', null, 'tls')).toBe('unclear');
     for (const risk of ['medium', 'safe', 'none', 'unassessed'] as Risk[]) {
-      expect(blockerOf(risk, 'server')).toBeNull();
+      expect(blockerOf(risk, 'server', 'tls')).toBeNull();
     }
+  });
+});
+
+describe('blockerOf, for a protocol that cannot be upgraded', () => {
+  it('says the tunnel must be replaced, whichever end began it', () => {
+    // WireGuard has one key exchange, x25519, and nothing to negotiate.
+    expect(blockerOf('high', 'client', 'wireguard')).toBe('replace');
+    expect(blockerOf('high', 'unknown', 'wireguard')).toBe('replace');
+    expect(blockerOf('critical', null, 'wireguard')).toBe('replace');
+    for (const risk of ['medium', 'safe', 'none', 'unassessed'] as Risk[]) {
+      expect(blockerOf(risk, 'client', 'wireguard')).toBeNull();
+    }
+    // Every other protocol is read from its lagging side, as before.
+    expect(blockerOf('high', 'client', 'openvpn')).toBe('client');
+    expect(blockerOf('high', 'server', 'tls')).toBe('server');
+    expect(blockerOf('high', null, null)).toBe('unclear');
   });
 });
 

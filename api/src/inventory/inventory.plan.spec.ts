@@ -19,6 +19,7 @@ const pair = (over: Partial<ServiceRow>): ServiceRow => ({
   protocol: 'tls',
   tlsVersion: 'TLS 1.3',
   application: 'curl',
+  appProtocol: null,
   source: 'interfaces',
   risk: 'high',
   riskCode: 'classical',
@@ -91,6 +92,7 @@ const OFFICE: ServiceRow[] = [
     server: '10.20.0.12',
     port: 5432,
     application: 'psql',
+    appProtocol: 'postgres',
     machines: 2,
     flows: 53,
   }),
@@ -295,6 +297,7 @@ describe('planOf', () => {
         protocol: 'tls',
         tlsVersion: 'TLS 1.3',
         application: 'psql',
+        appProtocol: 'postgres',
         keyExchange: 'classical',
         group: 'x25519',
         serverReady: false,
@@ -369,6 +372,33 @@ describe('planOf', () => {
     expect(steps.map((s) => [s.who, s.kind, s.subject])).toEqual([
       ['client', 'client', 'an unidentified application'],
       ['unclear', 'unclear', 'intranet.office.example.gov:443'],
+    ]);
+  });
+
+  it('replaces a WireGuard tunnel, by its server, never as a quick win', () => {
+    const { steps } = planOf([
+      pair({
+        server: 'vpn.partner.example.net',
+        port: 51820,
+        transport: 'udp',
+        protocol: 'wireguard',
+        tlsVersion: null,
+        application: 'wireguard-go',
+        group: 'x25519',
+        blocker: 'replace',
+        serverReady: false,
+        flows: 7,
+      }),
+    ]);
+
+    expect(steps).toMatchObject([
+      {
+        who: 'replace',
+        kind: 'replace',
+        subject: 'vpn.partner.example.net:51820',
+        quickWin: false,
+        flows: 7,
+      },
     ]);
   });
 

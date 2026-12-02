@@ -409,7 +409,6 @@ const SIGNATURES = ["ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256", "ed25519", 
  */
 function tls13(offered: string[], shares: string[], chosen: string, cipher: string, alpn: string[] = []) {
   return {
-    "network.protocol.name": "tls",
     "tls.protocol.version": "TLS 1.3",
     "tls.cipher": cipher,
     "tls.curve": chosen,
@@ -424,7 +423,6 @@ function tls13(offered: string[], shares: string[], chosen: string, cipher: stri
 /** A TLS 1.2 or older handshake's facts: the certificate is in the clear, so it is there too. */
 function tlsOld(version: string, offered: string[], cipher: string, chosen: string | null, key = "rsa-2048") {
   return {
-    "network.protocol.name": "tls",
     "tls.protocol.version": `TLS ${version}`,
     "tls.cipher": cipher,
     ...(chosen ? { "tls.curve": chosen } : {}),
@@ -440,7 +438,6 @@ function tlsOld(version: string, offered: string[], cipher: string, chosen: stri
 /** An SSH key exchange: both sides' methods are in the clear. */
 function ssh(kex: string, client: string[], software = "OpenSSH_10.0") {
   return {
-    "network.protocol.name": "ssh",
     "ssh.kex": kex,
     "ssh.client_kex": client,
     "ssh.host_key": "ssh-ed25519",
@@ -493,7 +490,7 @@ export const OBSERVED: ObservedPair[] = [
     seenBy: [{ name: "ws-ops-01", flows: 41, ago: 20 }, { name: "ws-ops-02", flows: 12, ago: 130 }],
     firstSeen: "2026-09-16T09:12:00Z",
     why: "The client offered ML-KEM-768; the server chose x25519. The server must change.",
-    evidence: tls13(MODERN, ["X25519MLKEM768", "x25519"], "x25519", AES256, ["postgresql"]),
+    evidence: { ...tls13(MODERN, ["X25519MLKEM768", "x25519"], "x25519", AES256, ["postgresql"]), "network.protocol.name": "postgres" },
     acceptsClassical: true, bytes: [2.3 * MIB, 16.1 * MIB],
   },
   {
@@ -534,7 +531,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "none", group: null, risk: "none", riskReason: "No cryptographic protocol",
     seenBy: [{ name: "gateway-1", flows: 8, ago: 240 }, { name: "gateway-2", flows: 8, ago: 241 }], firstSeen: "2026-09-03T03:00:00Z",
     why: "This traffic carries no cryptographic protocol, so there is no key exchange to assess.",
-    evidence: { "network.protocol.name": "http", "payload": "http" },
+    evidence: { "network.protocol.name": "http" },
     acceptsClassical: null, bytes: [0.3 * MIB, 41 * MIB],
   },
   {
@@ -625,7 +622,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "classical", group: "ecp256", risk: "high", riskReason: HIGH, blocker: "client",
     seenBy: [{ name: "gateway-2", flows: 24, ago: 240 }], firstSeen: "2026-09-02T08:15:00Z",
     why: "The client offered no post-quantum group, so the server chose ecp256. The client must change.",
-    evidence: { "network.protocol.name": "ikev2" },
+    evidence: {},
     acceptsClassical: true, bytes: [0.4 * MIB, 0.4 * MIB],
   },
   {
@@ -692,7 +689,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "hybrid", group: "X25519MLKEM768", risk: "safe", riskReason: SAFE,
     seenBy: [{ name: "ws-ops-01", flows: 50, ago: 7 }], firstSeen: "2026-09-02T09:05:00Z",
     why: "The key exchange used X25519MLKEM768 (ML-KEM-768, FIPS 203).",
-    evidence: { ...tls13(["X25519MLKEM768", "x25519", "secp256r1", "secp384r1"], ["X25519MLKEM768", "x25519"], "X25519MLKEM768", AES128, ["h3"]), "network.protocol.name": "quic", "quic.version": "1" },
+    evidence: { ...tls13(["X25519MLKEM768", "x25519", "secp256r1", "secp384r1"], ["X25519MLKEM768", "x25519"], "X25519MLKEM768", AES128, ["h3"]), "quic.version": "1" },
     acceptsClassical: true, bytes: [6 * MIB, 140 * MIB],
   },
   {
@@ -718,7 +715,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "resumed", group: null, risk: "unassessed", riskReason: "Resumed session: no key exchange observed",
     seenBy: [{ name: "ws-ops-02", flows: 5, ago: 16 }], firstSeen: "2026-09-14T08:00:00Z",
     why: "Every flow resumed an earlier session, so no key exchange was observed.",
-    evidence: { "network.protocol.name": "tls", "tls.protocol.version": "TLS 1.3", "tls.resumed": true, "tls.cipher": AES128 },
+    evidence: { "tls.protocol.version": "TLS 1.3", "tls.resumed": true, "tls.cipher": AES128 },
     acceptsClassical: null, bytes: [0.1 * MIB, 0.8 * MIB],
   },
   {
@@ -726,7 +723,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "unknown", group: null, risk: "unassessed", riskReason: "Key exchange not observed",
     seenBy: [{ name: "gateway-2", flows: 2, ago: 95 }], firstSeen: "2026-09-21T02:00:00Z",
     why: "The full handshake was not observed, so the key exchange is unknown.",
-    evidence: { "network.protocol.name": "tls", "joined": true },
+    evidence: { "joined": true },
     acceptsClassical: null, bytes: [640 * MIB, 0.5 * MIB],
   },
 
@@ -766,7 +763,7 @@ export const OBSERVED: ObservedPair[] = [
     keyExchange: "none", group: null, risk: "none", riskReason: "No cryptographic protocol",
     seenBy: [{ name: "rugged-01", flows: 30, ago: 141 }], firstSeen: "2026-09-12T06:00:00Z",
     why: "This traffic carries no cryptographic protocol, so there is no key exchange to assess.",
-    evidence: { "network.protocol.name": "http", "payload": "http" },
+    evidence: { "network.protocol.name": "http" },
     acceptsClassical: null, bytes: [0.01 * MIB, 0.01 * MIB],
   },
   {
@@ -784,6 +781,33 @@ export const OBSERVED: ObservedPair[] = [
     why: "The key exchange used mlkem768x25519-sha256 (ML-KEM-768, FIPS 203).",
     evidence: ssh("mlkem768x25519-sha256", SSH_PQ),
     acceptsClassical: false, bytes: [0.1 * MIB, 0.4 * MIB],
+  },
+  // WireGuard agrees x25519 alone: no end can be upgraded, so the tunnel is replaced.
+  {
+    realm: "field", server: "vpn.partner.example.net", port: 51820, transport: "udp", protocol: "wireguard", tlsVersion: null, application: "wireguard-go", source: "interfaces",
+    keyExchange: "classical", group: "x25519", risk: "high", riskReason: HIGH, blocker: "replace",
+    seenBy: [{ name: "rugged-01", flows: 18, ago: 144 }], firstSeen: "2026-09-12T06:20:00Z",
+    why: "WireGuard agrees its keys with x25519 alone and cannot negotiate another, so neither end can be upgraded to post-quantum. Move this tunnel to VeilNet.",
+    evidence: {},
+    acceptsClassical: true, bytes: [6.4 * MIB, 22 * MIB],
+  },
+  // SQL Server encrypts inside its own packets, where the observer does not read.
+  {
+    realm: "field", server: "10.30.0.20", port: 1433, transport: "tcp", protocol: null, tlsVersion: null, application: "sqlcmd", source: "interfaces",
+    keyExchange: "unknown", group: null, risk: "unassessed", riskReason: "Encryption the observer cannot read",
+    seenBy: [{ name: "rugged-01", flows: 7, ago: 146 }], firstSeen: "2026-09-13T08:00:00Z",
+    why: "SQL Server encrypts with its own protocol, which the observer does not read, so its key exchange cannot be rated. Check the server's encryption settings by hand.",
+    evidence: { "network.protocol.name": "mssql" },
+    acceptsClassical: null, bytes: [0.3 * MIB, 1.6 * MIB],
+  },
+  // Modbus/TCP carries no cryptography at all.
+  {
+    realm: "field", server: "10.30.0.60", port: 502, transport: "tcp", protocol: null, tlsVersion: null, application: "scada-hmi", source: "interfaces",
+    keyExchange: "none", group: null, risk: "none", riskReason: "No cryptographic protocol",
+    seenBy: [{ name: "rugged-01", flows: 240, ago: 142 }], firstSeen: "2026-09-12T06:30:00Z",
+    why: "This traffic carries no cryptographic protocol, so there is no key exchange to assess.",
+    evidence: { "network.protocol.name": "modbus" },
+    acceptsClassical: null, bytes: [0.4 * MIB, 0.9 * MIB],
   },
   // lab: bench-1 and bench-2 observe and have sent nothing; bench-3 does not observe.
 ]

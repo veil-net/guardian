@@ -5,6 +5,7 @@ import type { InventoryQuery } from './inventory.dto';
 import { planView } from './inventory.plan';
 import { inventoryView } from './inventory.view';
 import { FINDINGS } from './findings';
+import { REASONS } from './inventory.risk';
 import { readinessReport, type RealmScope, type ReportInput } from './report';
 
 const DAY = 86_400_000;
@@ -109,6 +110,7 @@ const ROWS = [
     server: 'syslog',
     serverPort: 6514,
     application: 'rsyslogd',
+    evidence: { 'network.protocol.name': 'syslog' },
     flows: 40,
   }),
   classical({ server: 'intranet.office.example.gov', flows: 9 }),
@@ -259,9 +261,34 @@ describe('readinessReport', () => {
     });
   });
 
+  it('says, for the classical finding, that a tunnel which cannot be upgraded moves to VeilNet', () => {
+    const pq07 = FINDINGS.find((f) => f.id === 'PQ-07')!;
+    expect(pq07.remediation).toContain(
+      'where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet',
+    );
+  });
+
+  it('has a finding of its own for encryption the observer cannot read, to check by hand', () => {
+    expect(FINDINGS.find((f) => f.codes.includes('unreadable'))).toMatchObject({
+      id: 'PQ-13',
+      title: 'Encryption the observer cannot read',
+      severity: 'informational',
+      on: 'pairs',
+      due: null,
+    });
+  });
+
   it('numbers each finding by its code, worst first, each code in exactly one', () => {
     const codes = FINDINGS.flatMap((f) => f.codes);
     expect(new Set(codes).size).toBe(codes.length);
+    // Every verdict a pair can have is in a finding, or its pairs would leave
+    // the report: all but quantum-safe and no cryptography, which hold none.
+    const safe = ['pqc', 'hybrid', 'pqc-signature', 'none'];
+    expect(
+      [...Object.keys(REASONS), 'legacy-tls'].filter(
+        (c) => !safe.includes(c) && !codes.includes(c as never),
+      ),
+    ).toEqual([]);
 
     const report = readinessReport(input());
     expect(report.findings.map((f) => [f.id, f.severity])).toEqual([
@@ -282,8 +309,65 @@ describe('readinessReport', () => {
       expect.objectContaining({
         service: 'syslog:6514',
         application: 'rsyslogd',
+        appProtocol: 'syslog',
+        riskCode: 'rsa-key-transport',
         seenBy: ['alpha'],
         why: expect.stringContaining("server's RSA key") as string,
+      }),
+    ]);
+  });
+
+  it('replaces a WireGuard tunnel under PQ-07, and gives encryption it cannot read PQ-13, each with its example', () => {
+    const report = readinessReport(
+      input({
+        realms: [
+          field([
+            classical({
+              server: 'vpn.partner.example.net',
+              serverPort: 51820,
+              transport: 'udp',
+              protocol: 'wireguard',
+              application: 'wireguard-go',
+              tlsVersion: null,
+              cipher: null,
+              lagging: 'client',
+            }),
+            row({
+              server: 'sql',
+              serverPort: 1433,
+              protocol: null,
+              application: 'sqlcmd',
+              keyExchange: 'unknown',
+              group: null,
+              standing: null,
+              tlsVersion: null,
+              cipher: null,
+              evidence: { 'network.protocol.name': 'mssql' },
+            }),
+          ]),
+        ],
+        others: [],
+      }),
+    );
+    expect(finding(report, 'PQ-07')).toMatchObject({
+      pairs: 1,
+      who: { replace: 1 },
+    });
+    expect(report.steps.filter((s) => s.realm === 'field')).toEqual([
+      expect.objectContaining({
+        kind: 'replace',
+        subject: 'vpn.partner.example.net:51820',
+        findings: ['PQ-07'],
+        due: expect.objectContaining({ key: 'key-establishment' }) as object,
+      }),
+    ]);
+    expect(finding(report, 'PQ-13')).toMatchObject({ pairs: 1, who: {} });
+    expect(finding(report, 'PQ-13').examples).toEqual([
+      expect.objectContaining({
+        service: 'sql:1433',
+        appProtocol: 'mssql',
+        riskCode: 'unreadable',
+        keyExchange: 'unknown',
       }),
     ]);
   });

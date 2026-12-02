@@ -37,6 +37,8 @@ export function changeWords(c: Pick<ApiPlanStep, "kind" | "subject" | "machines"
       return "Enable hybrid key exchange on the server"
     case "client":
       return `Update ${c.subject} on ${c.machines === 1 ? "1 node" : `${c.machines} nodes`}`
+    case "replace":
+      return "Move this tunnel to VeilNet"
     default:
       return "Identify the side blocking post-quantum"
   }

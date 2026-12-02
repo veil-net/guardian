@@ -151,8 +151,8 @@ message InventoryEntry {
   uint32 port = 4;
 
   // Protocol is what the flows turned out to be — "tls", "quic", "dtls", "ssh", "ikev2",
-  // "openvpn", "dns", "esp", "icmp" — or empty, and Application the protocol carried, where one
-  // was named.
+  // "openvpn", "wireguard", "dns", "esp", "icmp" — or empty, and Application the protocol
+  // carried, where one was named.
   string protocol = 5;
   string application = 6;
 

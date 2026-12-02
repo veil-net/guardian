@@ -97,10 +97,10 @@ const FINDINGS: Spec[] = [
     "Remove the SHA-1 methods from the server's KexAlgorithms and offer mlkem768x25519-sha256 beside curve25519-sha256.",
   ]),
   spec("PQ-07", ["classical"], "Classical key exchange: harvest now, decrypt later", "high", "pairs", ["key-exchange"], [
-    "The side the observers saw hold it back, step by step.",
-    "The key exchange was classical alone: ECDHE, DHE, or an SSH or IKE group with no post-quantum part.",
+    "The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.",
+    "The key exchange was classical alone: ECDHE, DHE, an SSH or IKE group with no post-quantum part, or a WireGuard tunnel's x25519.",
     "Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.",
-    "Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one. The roadmap names the side for each server and application.",
+    "Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one; where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.",
   ]),
   spec("PQ-08", ["endpoint-classical"], "TLS endpoint agrees a classical key exchange", "high", "endpoints", ["key-exchange"], [
     "The server: guardian offered a post-quantum group, and it chose a classical one.",
@@ -135,6 +135,13 @@ const FINDINGS: Spec[] = [
     "Observe longer, or restart the client so it makes a full handshake.",
     "A later report rates them once a full handshake is seen.",
   ]),
+  spec("PQ-13", ["unreadable"], "Encryption the observer cannot read", "informational", "pairs", null, [
+    "The server's operator: only its configuration says.",
+    "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request (or a TLS one whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model.",
+    "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later (SNMPv3's rests on keys set beforehand, outside any exchange).",
+    "Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.",
+    "These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.",
+  ]),
 ]
 
 const SEVERITIES: ReportSeverity[] = ["critical", "high", "medium", "informational"]
@@ -142,6 +149,7 @@ const STEP_SCOPES: Record<ApiReportStep["kind"], Scope> = {
   upgrade: ["tls", "key-exchange"],
   hybrid: ["key-exchange"],
   client: ["key-exchange"],
+  replace: ["key-exchange"],
   unclear: ["key-exchange"],
   reissue: ["signatures"],
 }
@@ -312,6 +320,8 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
                     realm: realm.name,
                     service: `${d.server}:${d.port}`,
                     application: d.application,
+                    appProtocol: d.appProtocol,
+                    riskCode: d.riskCode,
                     protocol: d.protocol,
                     tlsVersion: d.tlsVersion,
                     keyExchange: d.keyExchange,
@@ -341,7 +351,7 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
     Object.fromEntries(keys.map((k) => [k, of.reduce((n, o) => n + o[k], 0)])) as Record<K, number>
   const summary = sum(
     rated.map((r) => r.view.summary),
-    ["pairs", "safe", "critical", "high", "medium", "unassessed", "none", "blockedByServer", "blockedByClient", "blockedUnclear", "serverReady"]
+    ["pairs", "safe", "critical", "high", "medium", "unassessed", "none", "blockedByServer", "blockedByClient", "blockedByProtocol", "blockedUnclear", "serverReady"]
   )
   const lastRecordAt = rated.map((r) => r.view.coverage.lastRecordAt).reduce<string | null>((t, x) => (x && (!t || x > t) ? x : t), null)
   const coverage = { ...sum(rated.map((r) => r.view.coverage), ["machines", "observing", "reporting"]), lastRecordAt }

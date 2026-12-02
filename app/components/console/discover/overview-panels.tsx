@@ -47,7 +47,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import type { ScopedChange, ScopedInventory, ScopedService } from "@/hooks/use-inventory"
-import type { ApiCertificate, ApiEndpoint, InventoryRisk } from "@/lib/guardian/api-types"
+import type { ApiCertificate, ApiEndpoint, InventoryBlocker, InventoryRisk } from "@/lib/guardian/api-types"
 import { ago, pct, plural } from "@/lib/guardian/format"
 import { riskTone, type Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
@@ -223,7 +223,11 @@ export function CoverageCard({ inv, scope }: { inv: ScopedInventory; scope: Disc
   )
 }
 
-/** Of the pairs at risk, which side must change: the server, the client, or undetermined; and those a client update fixes. */
+/**
+ * Of the pairs at risk, which side must change: the server, the client, a
+ * protocol to replace (shown where there is one), or undetermined; and those a
+ * client update fixes.
+ */
 export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope: DiscoverScope }) {
   const s = inv.summary
   const atRisk = s.critical + s.high
@@ -231,7 +235,7 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
   const unclear = s.blockedUnclear
   const ready = s.serverReady
   // A side is not a level: its bar is neutral, whichever side it is.
-  const bar = (key: "server" | "client" | "unclear", value: number) => ({
+  const bar = (key: InventoryBlocker, value: number) => ({
     key,
     name: WHO_LABEL[key],
     label: (
@@ -254,7 +258,12 @@ export function WhoMustChangeCard({ inv, scope }: { inv: ScopedInventory; scope:
             label="Remediation"
             className="p-4 text-sm"
             labelClassName="w-28"
-            bars={[bar("server", s.blockedByServer), bar("client", s.blockedByClient), bar("unclear", unclear)]}
+            bars={[
+              bar("server", s.blockedByServer),
+              bar("client", s.blockedByClient),
+              ...(s.blockedByProtocol ? [bar("replace", s.blockedByProtocol)] : []),
+              bar("unclear", unclear),
+            ]}
           />
           {ready > 0 && (
             <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-3 text-xs">

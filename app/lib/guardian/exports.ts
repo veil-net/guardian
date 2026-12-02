@@ -52,4 +52,4 @@ export const RISK_LABEL: Record<InventoryRisk, string> = {
 }
 
 /** The side that must change for a pair at risk (its remediation), as Discover and the inventory CSV say it. */
-export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", unclear: "Undetermined" }
+export const WHO_LABEL: Record<InventoryBlocker, string> = { server: "Server", client: "Client", replace: "Replace", unclear: "Undetermined" }

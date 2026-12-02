@@ -16,7 +16,8 @@ import { serviceRows, type Scope } from './inventory.view';
 /**
  * The migration plan, worked out from one realm's inventory: every pair at
  * critical or high risk, gathered into the changes that fix them (one per
- * server that must change, one per application that must), in two phases:
+ * server that must change or tunnel that must be replaced, one per
+ * application that must change), in two phases:
  * what is exposed now (critical) first, then what is open to harvest now,
  * decrypt later (high), each ranked by the at-risk flows its change fixes.
  * Pure, over the pairs `serviceRows` answers, so the plan is tested without a
@@ -26,8 +27,12 @@ import { serviceRows, type Scope } from './inventory.view';
 /** The plan's two phases, in the order they are done. */
 export type Phase = 'now' | 'later';
 
-/** What the change is: move off old TLS or RSA, offer a hybrid group, update a client, or find out. */
-export type ChangeKind = 'upgrade' | 'hybrid' | 'client' | 'unclear';
+/**
+ * What the change is: move off old TLS or RSA, offer a hybrid group, update a
+ * client, replace a protocol that cannot be upgraded, or find out.
+ */
+export type ChangeKind =
+  'upgrade' | 'hybrid' | 'client' | 'replace' | 'unclear';
 
 /**
  * A pair as a step names it: its id, which the inventory and the detail
@@ -42,6 +47,7 @@ export type PlanPair = Pick<
   | 'protocol'
   | 'tlsVersion'
   | 'application'
+  | 'appProtocol'
   | 'keyExchange'
   | 'group'
   | 'serverReady'
@@ -115,6 +121,7 @@ export const belowTls13 = (version: string) => versionNumber(version) !== '1.3';
 
 function kindOf(who: Blocker, pairs: PlanPair[]): ChangeKind {
   if (who === 'client') return 'client';
+  if (who === 'replace') return 'replace';
   if (who === 'unclear') return 'unclear';
   const oldTls = pairs.some(
     (s) =>
@@ -134,6 +141,7 @@ const planPair = (s: ServiceRow): PlanPair => ({
   protocol: s.protocol,
   tlsVersion: s.tlsVersion,
   application: s.application,
+  appProtocol: s.appProtocol,
   keyExchange: s.keyExchange,
   group: s.group,
   serverReady: s.serverReady,

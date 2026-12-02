@@ -32,11 +32,11 @@ test("Discover sums every realm's inventory, its mix has words, and it leads to 
   // The bar in severity order: the worst first.
   await expect(discover.getByRole("img", { name: /^Risk mix: \d+ critical, \d+ high, \d+ medium, \d+ quantum-safe, \d+ not assessed, \d+ no cryptography$/ })).toBeVisible()
   await expect(discover).toContainText(/\d+%/)
-  await expect(discover).toContainText("19 of 39 cryptographic pairs")
+  await expect(discover).toContainText("19 of 41 cryptographic pairs")
   await discover.getByRole("link", { name: "Open Discover" }).click()
   await expect(page).toHaveURL(/\/discover$/)
   // The same sum, every realm's, on Discover's own overview.
-  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("19 of 39 cryptographic pairs")
+  await expect(page.getByRole("region", { name: "Readiness" })).toContainText("19 of 41 cryptographic pairs")
 })
 
 test("needs attention groups by severity, worst first, and each row leads to where it is dealt with", async ({ page }) => {

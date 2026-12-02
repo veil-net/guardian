@@ -1,5 +1,10 @@
 import type { InventoryFlowRow } from '../database/schema';
 import {
+  appProtocolName,
+  appProtocolOf,
+  OWN_ENCRYPTION,
+} from './app-protocols';
+import {
   mlkem1024,
   tlsVersion,
   type Blocker,
@@ -30,7 +35,8 @@ export interface Worst {
 /**
  * The detail sheet's one sentence: why this risk, from the handshake's own
  * evidence, and who must change ("The client offered ML-KEM-768; the server
- * chose x25519. The server must change.").
+ * chose x25519. The server must change."), or that the protocol cannot be
+ * upgraded and is replaced.
  */
 export function why(
   worst: Worst,
@@ -49,6 +55,7 @@ export function why(
       return 'This traffic carries no cryptographic protocol, so there is no key exchange to assess.';
 
     case 'high': {
+      if (blocker === 'replace') return replace(row);
       const offered = offeredPostQuantum(row.evidence);
       if (blocker === 'server') {
         return (
@@ -91,10 +98,37 @@ export function why(
       );
 
     default:
+      if (code === 'unreadable') {
+        // The sentence's last is the change the console's sheet shows on its
+        // own line (`service-sheet.tsx`, UNREADABLE_CHANGE), which the sheet strips
+        // from this sentence.
+        const app = appProtocolOf(row.evidence) ?? '';
+        return (
+          `${appProtocolName(app)} ${OWN_ENCRYPTION[app] === 'does' ? 'encrypts' : 'may encrypt'} ` +
+          'with its own protocol, which the observer does not read, so its key ' +
+          "exchange cannot be rated. Check the server's encryption settings " +
+          'by hand.'
+        );
+      }
       return row.keyExchange === 'resumed'
         ? 'Every flow resumed an earlier session, so no key exchange was observed.'
         : 'The full handshake was not observed, so the key exchange is unknown.';
   }
+}
+
+/**
+ * A protocol whose one key exchange cannot be negotiated away: WireGuard
+ * (`blockerOf`). The tunnel is replaced, by VeilNet's. The last sentence is
+ * the change the console's sheet shows on its own line (`changeWords` in
+ * `app/components/console/discover/plan.ts`), which the sheet strips from
+ * this sentence.
+ */
+function replace(row: Worst['row']): string {
+  return (
+    `WireGuard agrees its keys with ${row.group ?? 'x25519'} alone and cannot ` +
+    'negotiate another, so neither end can be upgraded to post-quantum. Move ' +
+    'this tunnel to VeilNet.'
+  );
 }
 
 function critical(row: Worst['row'], code: RiskCode, reason: string): string {

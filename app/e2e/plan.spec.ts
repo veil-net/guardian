@@ -48,7 +48,7 @@ test("the steps: exposed now first, then by impact; the remediation, and what ea
 
   const psql = step(page, /Enable hybrid key exchange on 10\.20\.0\.12:5432/)
   await expect(psql).toContainText("Server")
-  await expect(psql).toContainText("psql · TLS 1.3 with x25519")
+  await expect(psql).toContainText("psql · TLS 1.3 · PostgreSQL with x25519")
 
   // Only the client must change, and the registry already agrees post-quantum with curl.
   const node = step(page, /Update node on 2 nodes/)
@@ -79,6 +79,16 @@ test("the steps narrow to one side, from the filter or its tile, and the address
   await expect(server.getByRole("button", { name: "Show all" })).toHaveAttribute("aria-pressed", "true")
   await page.reload()
   await expect(filter.getByRole("tab", { name: "Server 9" })).toHaveAttribute("aria-selected", "true")
+})
+
+test("a protocol that cannot be upgraded is a step of its own: replace it with VeilNet", async ({ page }) => {
+  await page.goto("/discover/plan?realm=field")
+  const filter = steps(page).getByRole("tablist", { name: "Remediation" })
+  await filter.getByRole("tab", { name: "Replace 1" }).click()
+  await expect(page).toHaveURL(/who=replace/)
+  const tunnel = step(page, /Replace the WireGuard tunnel to vpn\.partner\.example\.net:51820 with VeilNet/)
+  await expect(tunnel).toContainText("wireguard-go · WireGuard with x25519, which cannot be upgraded")
+  await expect(steps(page).getByRole("listitem")).toHaveCount(1)
 })
 
 test("a step leads to the pairs it fixes", async ({ page }) => {

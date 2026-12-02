@@ -46,6 +46,12 @@ export function inventoryQuery(q: URLSearchParams): InventoryQuery {
 }
 
 const iso = (t: number) => new Date(t).toISOString()
+
+/** The application protocol anchor named, which the API reads off a row's evidence (`app-protocols.ts`). */
+const appProtocolOf = (p: ObservedPair): string | null => {
+  const name = p.evidence["network.protocol.name"]
+  return typeof name === "string" && name !== "" ? name : null
+}
 const pairId = (p: ObservedPair) => h32(`${p.source}|${p.server}|${p.port}|${p.transport}|${p.protocol}|${p.application}`, 16)
 
 /** Under CNSA 2.0 a NIST group below ML-KEM-1024 no longer passes. */
@@ -60,14 +66,15 @@ function judged(risk: InventoryRisk, reason: string, group: string | null, polic
  * The API's code for a pair's verdict (`api/src/inventory/inventory.risk.ts`),
  * read off the tier and the words the fixture writes beside each pair.
  */
-function codeOf(risk: InventoryRisk, reason: string, keyExchange: ObservedPair["keyExchange"]): RiskCode {
+function codeOf(risk: InventoryRisk, reason: string, p: Pick<ObservedPair, "keyExchange">): RiskCode {
   switch (risk) {
     case "none":
       return "none"
     case "unassessed":
-      return keyExchange === "resumed" ? "resumed" : "not-observed"
+      if (p.keyExchange === "resumed") return "resumed"
+      return reason === "Encryption the observer cannot read" ? "unreadable" : "not-observed"
     case "safe":
-      return keyExchange === "pqc" ? "pqc" : "hybrid"
+      return p.keyExchange === "pqc" ? "pqc" : "hybrid"
     case "medium":
       return reason.includes("CNSA") ? "below-cnsa" : "not-nist"
     case "high":
@@ -116,9 +123,10 @@ function row(s: Seen, all: Seen[]): ApiInventoryService {
     protocol: p.protocol,
     tlsVersion: p.tlsVersion,
     application: p.application,
+    appProtocol: appProtocolOf(p),
     source: p.source,
     risk: s.risk,
-    riskCode: codeOf(s.risk, s.reason, p.keyExchange),
+    riskCode: codeOf(s.risk, s.reason, p),
     riskReason: s.reason,
     keyExchange: p.keyExchange,
     group: p.group,
@@ -188,6 +196,7 @@ export function fixtureInventory(nodes: ApiNode[], realmId: string, q: Inventory
       none: count("none"),
       blockedByServer: rows.filter((r) => r.blocker === "server").length,
       blockedByClient: rows.filter((r) => r.blocker === "client").length,
+      blockedByProtocol: rows.filter((r) => r.blocker === "replace").length,
       blockedUnclear: rows.filter((r) => r.blocker === "unclear").length,
       serverReady: rows.filter((r) => r.blocker === "client" && r.serverReady).length,
     },
@@ -207,6 +216,7 @@ const versionNumber = (v: string) => v.replace(/^d?tls\s*v?/i, "")
 
 function kindOf(who: InventoryBlocker, pairs: ApiInventoryService[]): PlanChangeKind {
   if (who === "client") return "client"
+  if (who === "replace") return "replace"
   if (who === "unclear") return "unclear"
   const oldTls = pairs.some((s) => (s.protocol === "tls" || s.protocol === "dtls") && s.tlsVersion !== null && versionNumber(s.tlsVersion) !== "1.3")
   if (oldTls || pairs.some((s) => s.group === "rsa")) return "upgrade"
@@ -250,6 +260,7 @@ function planOf(services: ApiInventoryService[]) {
         protocol: s.protocol,
         tlsVersion: s.tlsVersion,
         application: s.application,
+        appProtocol: s.appProtocol,
         keyExchange: s.keyExchange,
         group: s.group,
         serverReady: s.serverReady,
@@ -360,7 +371,7 @@ export interface Attachment {
   text: string
 }
 
-const CSV_HEADER = ["Nodes", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Remediation", "First seen", "Last seen"]
+const CSV_HEADER = ["Nodes", "Service", "Port", "Protocol", "TLS version", "Application", "Key exchange", "Group", "Risk", "Reason", "Remediation", "First seen", "Last seen", "Application protocol"]
 
 /** `GET /realms/:id/inventory/csv`: a line per service pair, in the spirit of OMB M-23-02's columns. */
 export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {
@@ -381,6 +392,7 @@ export function fixtureInventoryCsv(nodes: ApiNode[], realm: { id: string; name:
       r.blocker ? WHO_LABEL[r.blocker] : null,
       r.firstSeen,
       r.lastSeen,
+      r.appProtocol,
     ])
   })
   return {
@@ -400,6 +412,11 @@ function algorithm(group: string) {
   }
 }
 
+/** CycloneDX 1.6's protocol types, as the API's CBOM gives them (`inventory.cbom.ts`); the rest are `other`. */
+const CBOM_TYPES: Record<string, string> = { tls: "tls", ssh: "ssh", ikev2: "ike", esp: "ipsec" }
+/** The protocols whose makers write their names otherwise than upper-cased, as the API's CBOM names them. */
+const CBOM_NAMES: Record<string, string> = { ikev2: "IKEv2", openvpn: "OpenVPN", wireguard: "WireGuard" }
+
 /** `GET /realms/:id/inventory/cbom`: CycloneDX 1.6, a cryptographic asset per protocol and algorithm seen. */
 export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name: string }, q: InventoryQuery): Attachment {
   const seen = seenIn(nodes, realm.id, q)
@@ -413,8 +430,11 @@ export function fixtureInventoryCbom(nodes: ApiNode[], realm: { id: string; name
       assets.set(ref, {
         type: "cryptographic-asset",
         "bom-ref": ref,
-        name: `${r.protocol.toUpperCase()}${r.tlsVersion ? ` ${r.tlsVersion}` : ""}`,
-        cryptoProperties: { assetType: "protocol", protocolProperties: { type: r.protocol, ...(r.tlsVersion ? { version: r.tlsVersion } : {}) } },
+        name: `${CBOM_NAMES[r.protocol] ?? r.protocol.toUpperCase()}${r.tlsVersion ? ` ${r.tlsVersion}` : ""}`,
+        cryptoProperties: {
+          assetType: "protocol",
+          protocolProperties: { type: CBOM_TYPES[r.protocol] ?? "other", ...(r.tlsVersion ? { version: r.tlsVersion } : {}) },
+        },
       })
     }
     if (r.group) {

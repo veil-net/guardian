@@ -1,3 +1,5 @@
+import { appProtocolOf, OWN_ENCRYPTION } from './app-protocols';
+
 /**
  * What a handshake risks, in the words the console shows: one pure function,
  * applied to each inventory row on every read. The console never recomputes it.
@@ -15,8 +17,9 @@
  * - **medium**, post-quantum but not NIST's (sntrup761, the Kyber drafts), and
  *   under CNSA 2.0 a NIST group below ML-KEM-1024;
  * - **safe**, hybrid or post-quantum with ML-KEM (FIPS 203);
- * - **unassessed**, where no key exchange was seen: a resumed session, or a
- *   handshake the observer did not see whole;
+ * - **unassessed**, where no key exchange was seen: a resumed session, a
+ *   handshake the observer did not see whole, or encryption it does not read
+ *   (an application it named, such as SQL Server, under its own encryption);
  * - **none**, traffic that carries no cryptographic protocol at all (ICMP, DNS,
  *   service discovery, plain HTTP): there is no key exchange to rate, so it is
  *   neither at risk nor quantum-safe. Rated by the cryptography a flow uses,
@@ -36,7 +39,7 @@
 export type Risk =
   'critical' | 'high' | 'medium' | 'safe' | 'none' | 'unassessed';
 export type Policy = 'nist' | 'cnsa';
-export type Blocker = 'server' | 'client' | 'unclear';
+export type Blocker = 'server' | 'client' | 'replace' | 'unclear';
 
 export const POLICIES: readonly Policy[] = ['nist', 'cnsa'];
 
@@ -49,6 +52,8 @@ export interface Handshake {
   protocol: string | null;
   tlsVersion: string | null;
   cipher: string | null;
+  /** The row's evidence, where the application protocol anchor named is read (`app-protocols.ts`). */
+  evidence?: Record<string, unknown>;
 }
 
 /**
@@ -75,6 +80,7 @@ export type RiskCode =
   | 'pqc'
   | 'resumed'
   | 'not-observed'
+  | 'unreadable'
   | 'none';
 
 export interface Assessment {
@@ -138,6 +144,7 @@ export const REASONS = {
   pqc: 'Post-quantum key exchange with ML-KEM',
   resumed: 'Resumed session: no key exchange observed',
   'not-observed': 'Key exchange not observed',
+  unreadable: 'Encryption the observer cannot read',
   none: 'No cryptographic protocol',
 } as const satisfies Record<Exclude<RiskCode, 'legacy-tls'>, string>;
 
@@ -160,7 +167,13 @@ export function assess(h: Handshake, policy: Policy): Assessment {
     case 'resumed':
       return said('unassessed', 'resumed');
     default:
-      return said('unassessed', 'not-observed');
+      // anchor named the application from its opening and no protocol it
+      // reads: the application's own encryption (`OWN_ENCRYPTION`).
+      return h.keyExchange === 'unknown' &&
+        !h.protocol &&
+        Object.hasOwn(OWN_ENCRYPTION, appProtocolOf(h.evidence) ?? '')
+        ? said('unassessed', 'unreadable')
+        : said('unassessed', 'not-observed');
   }
 }
 
@@ -340,12 +353,25 @@ export function assessCertificate(keyClass: 'pqc' | 'classical'): Assessment {
 }
 
 /**
- * Who must change, for a pair at critical or high risk: the server, when the
+ * Protocols with one key exchange and nothing to negotiate: neither end can
+ * be upgraded to post-quantum, so the protocol is replaced. WireGuard agrees
+ * its keys with x25519 alone (wireguard.com/protocol).
+ */
+const FIXED_KEY_EXCHANGE = new Set(['wireguard']);
+
+/**
+ * Who must change, for a pair at critical or high risk: nobody, for a
+ * protocol that cannot be upgraded, which is replaced; the server, when the
  * client offered post-quantum and it chose otherwise; the client, when it
  * offered nothing post-quantum; unclear otherwise. Null below those tiers.
  */
-export function blockerOf(risk: Risk, lagging: string | null): Blocker | null {
+export function blockerOf(
+  risk: Risk,
+  lagging: string | null,
+  protocol: string | null,
+): Blocker | null {
   if (risk !== 'critical' && risk !== 'high') return null;
+  if (protocol !== null && FIXED_KEY_EXCHANGE.has(protocol)) return 'replace';
   if (lagging === 'server') return 'server';
   if (lagging === 'client') return 'client';
   return 'unclear';

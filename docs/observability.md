@@ -399,13 +399,13 @@ so a policy is a query parameter and a change to the rules applies to everything
 | High risk | any other classical key exchange: harvest now, decrypt later |
 | Medium risk | post-quantum, but not NIST's (sntrup761, the Kyber drafts); under CNSA 2.0, a NIST group below ML-KEM-1024 |
 | Quantum-safe | hybrid or post-quantum with ML-KEM (FIPS 203) |
-| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole |
+| Not assessed | no key exchange seen: a resumed session, a handshake not seen whole, or encryption the observer does not read (an application with an encryption of its own, named with no protocol it reads: SQL Server's, Oracle's, or one that may encrypt: OPC UA under a security policy, PostgreSQL after GSSAPI (or a TLS request whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model; MySQL is not one, since it goes on to TLS, so one with no protocol is a handshake not seen) |
 | No cryptography | a protocol with no cryptography of its own (ICMP, DNS, service discovery, plain HTTP): no key exchange to rate, so neither at risk nor quantum-safe; left out of the quantum-safe share |
 
 Each verdict carries a stable code beside its words (`riskCode` beside `riskReason`):
 `null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`,
 `ssh-sha1`, `classical`, `not-nist`, `below-cnsa`, `hybrid`, `pqc`, `resumed`,
-`not-observed`, `none`. The words cannot be read back, since an old TLS version is said
+`not-observed`, `unreadable`, `none`. The words cannot be read back, since an old TLS version is said
 as its own label, so whatever counts verdicts reads the code. The same file rates the
 TLS endpoints guardian probes and the certificates its authorities issued, on the same
 tiers: an endpoint whose last probe agreed a classical key exchange is High
@@ -415,10 +415,19 @@ classical key; the rest are quantum-safe.
 
 A **service pair** — an application reaching a service — is at its worst assessed row's
 risk across the nodes that saw it in the window, and Not assessed only when none was
-assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: the server, when the client
-offered post-quantum and it chose otherwise; the client, when it offered none; unclear
-otherwise. A client-blocked pair is **server-ready** when its server was seen
+assessed; any cryptography a pair was seen to use outranks No cryptography. At critical or high risk it has a **blocker**: `replace`, for a protocol
+with one key exchange and nothing to negotiate (WireGuard, x25519 alone), which neither
+end can upgrade and the plan moves to VeilNet; the server, when the client offered
+post-quantum and it chose otherwise; the client, when it offered none; unclear
+otherwise. A WireGuard tunnel with a pre-shared key mixed in reads the same on the wire,
+so it is rated as any x25519 flow. A client-blocked pair is **server-ready** when its server was seen
 quantum-safe with another application or from another node.
+
+A pair carries the **application protocol** anchor named (`network.protocol.name`:
+PostgreSQL inside TLS, Modbus/TCP or SQL Server on bare TCP), read from its worst row's
+evidence, which every row has kept, so the rows already stored name it too; it is the CSV's
+last column and is in the report's examples, and the console shows it under the protocol,
+where a search finds a pair by it.
 
 Flows, bytes and the rest are each row's since it was made, not the window's: the
 window chooses which rows are read, by their last sighting, as the flows panel's does.
@@ -476,7 +485,8 @@ window, source and policy they were read under, as a realm's own does. The realm
 at once. It is checked against the bundled CycloneDX 1.6 schema like the realm's.
 
 The plan gathers the at-risk pairs into the changes that fix them: every pair at critical
-or high risk, one change per server that must change and one per application that must,
+or high risk, one change per server that must change, one per application that must and one per
+tunnel to replace,
 those with a critical pair (exposed now) first, then each by the at-risk flows it fixes.
 It is worked out over every pair in scope, not the 1,000 an inventory lists, and each
 step names its pairs by id, so a pair's sheet names its step. Its `deadlines` are the
@@ -513,6 +523,7 @@ each one's words: what was seen, why it matters, what to do, how to see it done)
 | PQ-10 | `below-cnsa`, under that policy alone | Medium |
 | PQ-11 | `classical-signature`: live issued certificates and endpoints that hold, guardian-wide | Medium |
 | PQ-12 | `resumed`, `not-observed` | Informational |
+| PQ-13 | `unreadable`: to check on the server by hand | Informational |
 
 Each names its pairs, endpoints or certificates, the nodes and realms that saw them, who
 must change (each pair's blocker; the issuer for a certificate), its steps, when it is

@@ -134,13 +134,14 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'high',
     on: 'pairs',
     due: ['key-exchange'],
-    owner: 'The side the observers saw hold it back, step by step.',
+    owner:
+      'The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.',
     description:
-      'The key exchange was classical alone: ECDHE, DHE, or an SSH or IKE group with no post-quantum part.',
+      "The key exchange was classical alone: ECDHE, DHE, an SSH or IKE group with no post-quantum part, or a WireGuard tunnel's x25519.",
     significance:
       'Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.',
     remediation:
-      'Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one. The roadmap names the side for each server and application.',
+      'Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one; where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.',
     fixCheck: NEW_REPORT,
   },
   {
@@ -225,5 +226,22 @@ export const FINDINGS: FindingSpec[] = [
     remediation:
       'Observe longer, or restart the client so it makes a full handshake.',
     fixCheck: 'A later report rates them once a full handshake is seen.',
+  },
+  {
+    id: 'PQ-13',
+    codes: ['unreadable'],
+    title: 'Encryption the observer cannot read',
+    severity: 'informational',
+    on: 'pairs',
+    due: null,
+    owner: "The server's operator: only its configuration says.",
+    description:
+      "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request (or a TLS one whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model.",
+    significance:
+      "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later (SNMPv3's rests on keys set beforehand, outside any exchange).",
+    remediation:
+      'Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.',
+    fixCheck:
+      'These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.',
   },
 ];

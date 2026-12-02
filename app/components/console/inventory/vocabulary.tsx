@@ -9,6 +9,7 @@ import type {
   InventoryRisk,
   InventorySource,
   InventoryWindow,
+  RiskCode,
 } from "@/lib/guardian/api-types"
 import { RISK_LABEL, WHO_LABEL } from "@/lib/guardian/exports"
 import { riskBadge, type Tone } from "@/lib/guardian/tone"
@@ -96,8 +97,8 @@ export function RiskBadge({ risk, short = false, className }: { risk: InventoryR
 }
 
 /**
- * The nine protocols anchor's observer identifies, in the order every list
- * reads them: the first seven from their handshakes or headers, ESP and ICMP
+ * The ten protocols anchor's observer identifies, in the order every list
+ * reads them: the first eight from their handshakes or headers, ESP and ICMP
  * from the IP protocol alone. Traffic it identifies as none of them is named
  * by its transport.
  */
@@ -108,6 +109,7 @@ export const PROTOCOLS = [
   { key: "ssh", label: "SSH" },
   { key: "ikev2", label: "IKEv2" },
   { key: "openvpn", label: "OpenVPN" },
+  { key: "wireguard", label: "WireGuard" },
   { key: "dns", label: "DNS" },
   { key: "esp", label: "ESP" },
   { key: "icmp", label: "ICMP" },
@@ -153,7 +155,7 @@ export function protocolLabel(s: Pick<ApiInventoryService, "protocol" | "transpo
 
 /**
  * The protocol a pair is counted under in a filter or a summary: one of the
- * nine anchor identifies, or, for traffic it did not, its transport ("Other
+ * ten anchor identifies, or, for traffic it did not, its transport ("Other
  * TCP", "IGMP"). `key` is what an address names it by.
  */
 export function protocolGroup(s: Pick<ApiInventoryService, "protocol" | "transport">) {
@@ -179,9 +181,53 @@ export const KEX_WORDS: Record<string, string> = {
 
 const GROUP: Record<string, string> = { rsa: "RSA key transport", dhe: "finite-field DHE" }
 
-/** The key exchange as it is shown, in mono: the group, or what anchor said of one it could not name. */
-export const keyExchangeLabel = (s: Pick<ApiInventoryService, "group" | "keyExchange">) =>
-  s.group ? (GROUP[s.group] ?? s.group) : (KEX_WORDS[s.keyExchange] ?? s.keyExchange)
+/**
+ * The key exchange as it is shown, in mono: the group, or what anchor said of
+ * one it could not name. One the observer cannot read at all, under an
+ * application protocol's own encryption, is "not readable".
+ */
+export const keyExchangeLabel = (s: Pick<ApiInventoryService, "group" | "keyExchange"> & { riskCode?: RiskCode }) =>
+  s.group ? (GROUP[s.group] ?? s.group) : s.riskCode === "unreadable" ? "not readable" : (KEX_WORDS[s.keyExchange] ?? s.keyExchange)
+
+/**
+ * The application protocols anchor's observer names (`network.protocol.name`),
+ * as their makers write them, as the API names them (`app-protocols.ts`). A
+ * name not listed is shown as anchor wrote it.
+ */
+const APP_PROTOCOL: Record<string, string> = {
+  cassandra: "Cassandra",
+  dhcp: "DHCP",
+  dhcpv6: "DHCPv6",
+  ftp: "FTP",
+  http: "HTTP",
+  http2: "HTTP/2",
+  imap: "IMAP",
+  memcached: "memcached",
+  modbus: "Modbus/TCP",
+  mongodb: "MongoDB",
+  mssql: "SQL Server",
+  mysql: "MySQL",
+  ntp: "NTP",
+  opcua: "OPC UA",
+  oracle: "Oracle",
+  pop3: "POP3",
+  postgres: "PostgreSQL",
+  rdp: "RDP",
+  redis: "Redis",
+  sip: "SIP",
+  smtp: "SMTP",
+  snmp: "SNMP",
+  snmpv3: "SNMPv3",
+  ssdp: "SSDP",
+  stun: "STUN",
+  syslog: "syslog",
+  telnet: "Telnet",
+  tftp: "TFTP",
+}
+
+/** "PostgreSQL" for a pair anchor saw speak `postgres`; null where it named none. */
+export const appProtocolLabel = (s: Pick<ApiInventoryService, "appProtocol">) =>
+  s.appProtocol ? (APP_PROTOCOL[s.appProtocol] ?? s.appProtocol) : null
 
 /** `name:port`, as a service is written everywhere. */
 export const serviceName = (s: Pick<ApiInventoryService, "server" | "port">) => `${s.server}:${s.port}`
@@ -197,7 +243,7 @@ export interface DiscoverScope {
   policy: InventoryPolicy
 }
 
-/** Who must change, as a filter: the three blockers, and the client-blocked pairs whose server is ready. */
+/** Who must change, as a filter: the four blockers, and the client-blocked pairs whose server is ready. */
 export type WhoFilter = InventoryBlocker | "ready"
 
 /** What the inventory page opens on, and what a link to part of it names. */
@@ -243,7 +289,7 @@ export function inventoryParamsFrom(sp: URLSearchParams, realmIds: string[], fal
     ...scopeFrom(sp, realmIds, fallbackRealm),
     tab: pick(sp.get("tab"), ["connections", "algorithms", "observers"] as const, "connections"),
     risk: list(sp.get("risk"), RISKS),
-    blocker: list(sp.get("blocker"), ["server", "client", "unclear", "ready"] as const),
+    blocker: list(sp.get("blocker"), ["server", "client", "replace", "unclear", "ready"] as const),
     protocol: list(sp.get("protocol")),
     kex: list(sp.get("kex")),
     group: sp.get("group") || null,

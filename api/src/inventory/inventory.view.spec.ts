@@ -106,6 +106,7 @@ describe('inventoryView', () => {
         protocol: 'tls',
         tlsVersion: 'TLS 1.3',
         application: 'curl',
+        appProtocol: null,
         source: 'interfaces',
         risk: 'high',
         riskCode: 'classical',
@@ -164,6 +165,68 @@ describe('inventoryView', () => {
     expect(detail).toMatchObject({ blocker: 'server', group: 'secp256r1' });
     expect(detail.why).toBe(
       'The client offered ML-KEM-768; the server chose secp256r1. The server must change.',
+    );
+  });
+
+  it('says a WireGuard tunnel must be replaced, and counts it apart', () => {
+    const tunnel = (over: Partial<InventoryFlowRow>) =>
+      classical({
+        server: 'vpn.partner.example.net',
+        serverPort: 51820,
+        transport: 'udp',
+        protocol: 'wireguard',
+        application: 'wireguard-go',
+        tlsVersion: null,
+        cipher: null,
+        evidence: {},
+        ...over,
+      });
+    const view = inventoryView(
+      scope([
+        tunnel({ lagging: 'client' }),
+        tunnel({ nodeId: B, lagging: 'unknown' }),
+        classical(),
+      ]),
+      Q,
+    );
+
+    expect(
+      view.services.map((s) => [s.protocol, s.risk, s.blocker, s.serverReady]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['wireguard', 'high', 'replace', false],
+        ['tls', 'high', 'client', false],
+      ]),
+    );
+    expect(view.summary).toMatchObject({
+      blockedByServer: 0,
+      blockedByClient: 1,
+      blockedByProtocol: 1,
+      blockedUnclear: 0,
+    });
+  });
+
+  it('names the application protocol anchor named, from the evidence every row keeps', () => {
+    const view = inventoryView(
+      scope([
+        classical({
+          server: '10.20.0.12',
+          serverPort: 5432,
+          application: 'psql',
+          evidence: { 'network.protocol.name': 'postgres' },
+        }),
+        classical(),
+      ]),
+      Q,
+    );
+
+    expect(
+      view.services.map((s) => [s.server, s.protocol, s.appProtocol]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['10.20.0.12', 'tls', 'postgres'],
+        ['api.example.com', 'tls', null],
+      ]),
     );
   });
 
@@ -250,6 +313,7 @@ describe('inventoryView', () => {
       none: 1,
       blockedByServer: 0,
       blockedByClient: 2,
+      blockedByProtocol: 0,
       blockedUnclear: 0,
       serverReady: 0,
     });

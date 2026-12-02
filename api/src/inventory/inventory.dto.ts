@@ -67,6 +67,11 @@ export interface ServiceRow {
   protocol: string | null;
   tlsVersion: string | null;
   application: string | null;
+  /**
+   * The application protocol anchor named (`postgres`, `modbus`), read from
+   * the worst row's evidence (`app-protocols.ts`); null where it named none.
+   */
+  appProtocol: string | null;
   source: 'interfaces' | 'overlay';
   /** The worst assessed row's; "unassessed" only when no row was assessed. */
   risk: Risk;
@@ -118,6 +123,8 @@ export interface InventoryView {
     none: number;
     blockedByServer: number;
     blockedByClient: number;
+    /** At critical or high risk on a protocol that cannot be upgraded: replaced, not changed. */
+    blockedByProtocol: number;
     /** At critical or high risk with neither end shown to be the one behind. */
     blockedUnclear: number;
     /** Blocked by the client alone, with a server already quantum-safe: the quickest fixes. */

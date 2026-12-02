@@ -102,12 +102,60 @@ describe('csv', () => {
     expect(lines.slice(1)).toEqual([
       'alpha,legacy.example.com,443,tls,TLS 1.2,curl,classical,rsa,Critical risk,' +
         '"RSA key transport, no forward secrecy",Undetermined,' +
-        `${new Date(NOW - 7_200_000).toISOString()},${new Date(NOW - 3_600_000).toISOString()}`,
+        `${new Date(NOW - 7_200_000).toISOString()},${new Date(NOW - 3_600_000).toISOString()},`,
       // Every machine that saw it, in one field.
       '"alpha; bravo, the ""second""",api.example.com,443,tls,TLS 1.3,curl,classical,x25519,' +
         'High risk,"Classical key exchange: harvest now, decrypt later",Client,' +
-        `${new Date(NOW - 7_200_000).toISOString()},${new Date(NOW - 3_600_000).toISOString()}`,
+        `${new Date(NOW - 7_200_000).toISOString()},${new Date(NOW - 3_600_000).toISOString()},`,
     ]);
+  });
+
+  it('says a WireGuard tunnel must be replaced', () => {
+    const text = csv(
+      scope([
+        row({
+          server: 'vpn.partner.example.net',
+          serverPort: 51820,
+          transport: 'udp',
+          protocol: 'wireguard',
+          application: 'wireguard-go',
+          tlsVersion: null,
+          cipher: null,
+        }),
+      ]),
+      Q,
+    );
+    const [, line] = text.split('\r\n', 2);
+
+    expect(line).toContain(
+      ',wireguard,,wireguard-go,classical,x25519,High risk,',
+    );
+    expect(line).toContain('decrypt later",Replace,');
+  });
+
+  it('ends each line with the application protocol anchor named', () => {
+    expect(CSV_HEADER.at(-1)).toBe('Application protocol');
+    const text = csv(
+      scope([
+        row({
+          server: 'sql.office.example.gov',
+          serverPort: 1433,
+          protocol: null,
+          application: 'sqlcmd',
+          keyExchange: 'unknown',
+          group: null,
+          lagging: null,
+          tlsVersion: null,
+          cipher: null,
+          evidence: { 'network.protocol.name': 'mssql' },
+        }),
+      ]),
+      Q,
+    );
+    const [, line] = text.split('\r\n', 2);
+
+    expect(line).toContain(',Encryption the observer cannot read,,');
+    expect(line.endsWith(',mssql')).toBe(true);
   });
 
   it('carries a hostile name as text, in one field', () => {

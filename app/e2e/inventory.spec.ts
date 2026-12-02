@@ -8,7 +8,7 @@ import { asRole, dialog, discoverScope, expect, expectRealm, isMobile, nodeSheet
  * not assessed and 1 with no cryptography; servers block 9 and clients 6, and
  * 2 of those clients reach a server already quantum-safe. ws-ops-04 was
  * commissioned without the observer, ws-ops-03 has sent nothing, and lab has
- * no record yet. Every realm holds 41.
+ * no record yet. Every realm holds 44.
  */
 
 /** "Showing 1–10 of 11": how many rows the filters leave, whichever page is shown. */
@@ -128,7 +128,7 @@ test.describe("connections", () => {
     // Its risk as the dot and the word, then what was seen, in a line under its name.
     await expect(sheet.getByText("High risk", { exact: true })).toBeVisible()
     await expect(sheet.getByText("psql on 2 nodes", { exact: true })).toBeVisible()
-    await expect(sheet.getByText("TLS 1.3 · host network", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("TLS 1.3 · PostgreSQL · host network", { exact: true })).toBeVisible()
     const tabs = sheet.getByRole("tablist", { name: "Service pair" })
     await expect(tabs.getByRole("tab", { name: "Finding" })).toHaveAttribute("aria-selected", "true")
     // What the risk means, first.
@@ -192,9 +192,61 @@ test.describe("connections", () => {
     expect(bom.headers()["content-disposition"]).toBe('attachment; filename="pqc-office-2026-09-23-cbom.json"')
     expect(await bom.json()).toMatchObject({ bomFormat: "CycloneDX", specVersion: "1.6" })
     const lines = (await (await page.request.get("/api/guardian/realms/office/inventory/csv?window=7d&source=all&policy=nist")).text()).trim().split("\r\n")
-    expect(lines[0]).toBe("Nodes,Service,Port,Protocol,TLS version,Application,Key exchange,Group,Risk,Reason,Remediation,First seen,Last seen")
+    expect(lines[0]).toBe("Nodes,Service,Port,Protocol,TLS version,Application,Key exchange,Group,Risk,Reason,Remediation,First seen,Last seen,Application protocol")
     expect(lines).toHaveLength(32)
-    expect(lines.find((l) => l.includes(",psql,"))).toContain(",High risk,")
+    expect(lines.find((l) => l.includes(",psql,"))).toMatch(/,High risk,.*,postgres$/)
+  })
+})
+
+/**
+ * What anchor's observer names beyond a handshake, in field: a WireGuard
+ * tunnel, whose key exchange no end can upgrade; SQL Server, which encrypts
+ * inside its own packets where the observer does not read; and Modbus/TCP,
+ * which carries no cryptography.
+ */
+test.describe("what the observer names", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/discover/inventory?realm=field")
+  })
+
+  test("a WireGuard tunnel cannot be upgraded, so it is replaced with VeilNet", async ({ page }) => {
+    await expect(await choice(page, "WireGuard")).toHaveAccessibleName("WireGuard 1")
+    await pick(page, "Replace")
+    await expect(showing(page, 1)).toBeVisible()
+    await expect(page).toHaveURL(/blocker=replace/)
+    await openPair(page, "vpn.partner.example.net:51820")
+    const sheet = dialog(page, "vpn.partner.example.net:51820")
+    await expect(sheet.getByText("WireGuard · host network", { exact: true })).toBeVisible()
+    const remediation = sheet.getByRole("region", { name: "Remediation" })
+    await expect(remediation.getByText("Replace", { exact: true })).toBeVisible()
+    await expect(remediation.getByText("Certain", { exact: true })).toBeVisible()
+    await expect(remediation).toContainText("WireGuard agrees its keys with x25519 alone and cannot negotiate another")
+    // The change on its own line, never the same sentence twice.
+    await expect(remediation.getByText("Move this tunnel to VeilNet", { exact: true })).toBeVisible()
+    await expect(remediation).not.toContainText("post-quantum. Move")
+    await expect(sheet).toContainText("Not observable: WireGuard seals both ends' keys")
+  })
+
+  test("the application protocol is named, and encryption the observer cannot read is said so", async ({ page }) => {
+    await search(page).fill("SQL Server")
+    await expect(showing(page, 1)).toBeVisible()
+    await expect(page.getByText("not readable").filter({ visible: true })).toHaveCount(1)
+    await openPair(page, "10.30.0.20:1433")
+    const sheet = dialog(page, "10.30.0.20:1433")
+    await expect(sheet.getByText("TCP · SQL Server · host network", { exact: true })).toBeVisible()
+    const finding = sheet.getByRole("region", { name: "Finding" })
+    await expect(finding).toContainText("Encryption the observer cannot read.")
+    await expect(finding).toContainText("SQL Server encrypts with its own protocol, which the observer does not read")
+    await expect(finding).not.toContainText("by hand")
+    await expect(sheet.getByRole("region", { name: "Remediation" })).toContainText("Check the server's encryption settings by hand")
+    await expect(sheet).toContainText("Application protocol")
+    await expect(sheet).not.toContainText("Accepts classical")
+    await page.keyboard.press("Escape")
+
+    // By its name or anchor's, whichever is searched.
+    await search(page).fill("modbus")
+    await expect(showing(page, 1)).toBeVisible()
+    await expect(page.getByText("Modbus/TCP").filter({ visible: true })).toHaveCount(1)
   })
 })
 
@@ -205,7 +257,7 @@ test("every realm, one realm at a time, summed, with the API's one CBOM of them 
   })
   await page.goto("/discover/inventory?realm=all")
   await expectRealm(page, "all")
-  await expect(showing(page, 41)).toBeVisible()
+  await expect(showing(page, 44)).toBeVisible()
   await expect(page.getByText("9 of 17 nodes reporting")).toBeVisible()
   for (const realm of ["g", "office", "field", "lab"]) expect(asked).toContain(`/api/guardian/realms/${realm}/inventory`)
   // A pair from field, beside office's.
