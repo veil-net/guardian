@@ -225,6 +225,11 @@ const APP_PROTOCOL: Record<string, string> = {
   tftp: "TFTP",
 }
 
+/** The application protocols anchor names, as a filter lists them: by their names, in order. */
+export const APP_PROTOCOLS = Object.entries(APP_PROTOCOL)
+  .map(([key, label]) => ({ key, label }))
+  .sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }))
+
 /** "PostgreSQL" for a pair anchor saw speak `postgres`; null where it named none. */
 export const appProtocolLabel = (s: Pick<ApiInventoryService, "appProtocol">) =>
   s.appProtocol ? (APP_PROTOCOL[s.appProtocol] ?? s.appProtocol) : null
@@ -251,7 +256,7 @@ export interface InventoryParams extends DiscoverScope {
   tab: "connections" | "algorithms" | "observers"
   risk: InventoryRisk[]
   blocker: WhoFilter[]
-  /** Protocol groups, by `protocolGroup(…).key`. */
+  /** Protocol groups, by `protocolGroup(…).key`, and application protocols, by anchor's name for them. */
   protocol: string[]
   /** Key exchange verdicts: classical, none, resumed… */
   kex: string[]

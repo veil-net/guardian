@@ -260,6 +260,25 @@ test.describe("what the observer names", () => {
     // Where anchor named none, a dash.
     await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(2)).toHaveText("—")
   })
+
+  test("the protocol filter lists the application protocols anchor names, as it lists WireGuard", async ({ page }) => {
+    await expect(await choice(page, "Modbus/TCP")).toHaveAccessibleName("Modbus/TCP 1")
+    await expect(await choice(page, "SQL Server")).toHaveAccessibleName("SQL Server 1")
+    // Always listed, even when none was seen.
+    await expect(await choice(page, "OPC UA")).toHaveAccessibleName("OPC UA 0")
+    await pick(page, "Modbus/TCP")
+    await expect(showing(page, 1)).toBeVisible()
+    await expect(page).toHaveURL(/protocol=modbus/)
+    await expect(shown(page).getByText("10.30.0.60:502")).toHaveCount(1)
+  })
+})
+
+test("an application protocol inside TLS is found under both", async ({ page }) => {
+  await page.goto("/discover/inventory?realm=office")
+  await expect(await choice(page, "PostgreSQL")).toHaveAccessibleName("PostgreSQL 1")
+  await pick(page, "PostgreSQL")
+  await expect(showing(page, 1)).toBeVisible()
+  await expect(shown(page).getByText("10.20.0.12:5432")).toHaveCount(1)
 })
 
 /**

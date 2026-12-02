@@ -13,6 +13,7 @@ import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { Facets, FilterChip, FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
 import {
+  APP_PROTOCOLS,
   appProtocolLabel,
   CRITICAL_WHY,
   KEX_WORDS,
@@ -66,6 +67,12 @@ const compare: Record<SortKey, (a: ScopedService, b: ScopedService) => number> =
 const haystack = (s: ScopedService) =>
   [serviceName(s), s.application, s.group, s.keyExchange, keyExchangeLabel(s), protocolLabel(s), s.appProtocol, appProtocolLabel(s)].filter(Boolean).join(" ").toLowerCase()
 
+/**
+ * Whether a pair is under a protocol filter's choice: its protocol group, or
+ * the application protocol it speaks, so PostgreSQL inside TLS is under both.
+ */
+const isProtocol = (s: ScopedService, p: string) => protocolGroup(s).key === p || s.appProtocol === p
+
 /** Who must change, as its filter reads: the blocker, or a client-blocked pair whose server is ready. */
 const isWho = (s: ScopedService, w: WhoFilter) => (w === "ready" ? s.blocker === "client" && s.serverReady : s.blocker === w)
 
@@ -81,7 +88,8 @@ type FacetId = "risk" | "blocker" | "protocol" | "kex" | "source"
 
 /**
  * The inventory's connections: every service pair in the window, narrowed by
- * the facets beside it (risk, remediation, protocol, key exchange, network)
+ * the facets beside it (risk, remediation, protocol, key exchange, network;
+ * the protocol's lists the application protocols too)
  * and a search, each row opening its finding. The network and the policy are
  * asked of the API; the rest narrow what came back.
  */
@@ -114,7 +122,7 @@ export function InventoryConnections({
     search: (s) => !needle || haystack(s).includes(needle),
     risk: (s) => !risk.length || risk.includes(s.risk),
     blocker: (s) => !blocker.length || blocker.some((w) => isWho(s, w)),
-    protocol: (s) => !protocol.length || protocol.includes(protocolGroup(s).key),
+    protocol: (s) => !protocol.length || protocol.some((p) => isProtocol(s, p)),
     kex: (s) => !kex.length || kex.includes(s.keyExchange),
     group: (s) => !group || keyExchangeLabel(s) === group,
     // Asked of the API: every row that came back passes.
@@ -132,6 +140,8 @@ export function InventoryConnections({
     for (const s of all) seen.set(key(s), { label: label(s), n: (seen.get(key(s))?.n ?? 0) + 1 })
     return [...seen.entries()].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label))
   }
+  /** Whether the protocol filter always lists a choice: one of the ten, or an application protocol with a name here. */
+  const listed = (key: string) => PROTOCOLS.some((p) => p.key === key) || APP_PROTOCOLS.some((p) => p.key === key)
   // From the address as it is now, so two quick ticks both count.
   const toggler = (id: "risk" | "blocker" | "protocol" | "kex") => (value: string, on: boolean) =>
     set((now) => {
@@ -170,14 +180,15 @@ export function InventoryConnections({
     {
       id: "protocol",
       title: "Protocol",
-      // The ten anchor identifies, always, then whatever else was seen, by transport.
+      // The ten anchor identifies and the application protocols it names, always; then whatever else was seen:
+      // an application protocol this console has no name for yet, and the rest by transport.
       options: [
         ...PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
-        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !PROTOCOLS.some((p) => p.key === key)),
-        ...protocol
-          .filter((p) => !PROTOCOLS.some((x) => x.key === p) && !all.some((s) => protocolGroup(s).key === p))
-          .map((p) => [p, { label: p, n: 0 }] as const),
-      ].map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => protocolGroup(s).key === value).length })),
+        ...APP_PROTOCOLS.map((p) => [p.key, { label: p.label, n: 0 }] as const),
+        ...present((s) => s.appProtocol ?? "", (s) => s.appProtocol ?? "").filter(([key]) => key && !listed(key)),
+        ...present((s) => protocolGroup(s).key, (s) => protocolGroup(s).label).filter(([key]) => !listed(key)),
+        ...protocol.filter((p) => !listed(p) && !all.some((s) => isProtocol(s, p))).map((p) => [p, { label: p, n: 0 }] as const),
+      ].map(([value, { label }]) => ({ value, words: label, count: pool("protocol").filter((s) => isProtocol(s, value)).length })),
       chosen: protocol,
       toggle: toggler("protocol"),
     },
