@@ -250,6 +250,59 @@ test.describe("what the observer names", () => {
   })
 })
 
+/**
+ * office's inventory with its pairs copied out to `n`, each its own server, and
+ * the API's `total` beside them: a fleet past what one answer lists.
+ */
+async function manyPairs(page: Page, n: number, total: number) {
+  await page.route(/\/api\/guardian\/realms\/office\/inventory\?/, async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    const pairs: { id: string; server: string }[] = body.services
+    body.services = Array.from({ length: n }, (_, i) => ({ ...pairs[i % pairs.length], id: `${pairs[i % pairs.length].id}-${i}`, server: `host-${i}.example.net` }))
+    body.total = total
+    await route.fulfill({ response, json: body })
+  })
+}
+
+test.describe("a fleet past one page of buttons", () => {
+  test.beforeEach(async ({ page }) => {
+    await manyPairs(page, 1000, 1234)
+    await page.goto("/discover/inventory?realm=office")
+  })
+
+  test("the pager offers the first and last pages and those around the current one @desktop", async ({ page }) => {
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    await expect(showing(page, 1000)).toBeVisible()
+    await expect(pager.getByRole("button", { name: "Page 1", exact: true })).toHaveAttribute("aria-current", "page")
+    await expect(pager.getByRole("button", { name: "Page 2", exact: true })).toBeVisible()
+    await expect(pager.getByRole("button", { name: "Page 100", exact: true })).toBeVisible()
+    await expect(pager.getByRole("button", { name: "Page 50", exact: true })).toHaveCount(0)
+    await expect(pager.getByRole("button")).toHaveCount(5)
+
+    await pager.getByRole("button", { name: "Page 100", exact: true }).click()
+    await expect(page.getByText(/^Showing 991–1000 of 1000$/)).toBeVisible()
+    await pager.getByRole("button", { name: "Previous page" }).click()
+    await expect(pager.getByRole("button")).toHaveText(["", "1", "98", "99", "100", ""])
+    await pager.getByRole("button", { name: "Page 98", exact: true }).click()
+    // Every button within the window: nothing cut off at the panel's edge.
+    const box = await pager.boundingBox()
+    expect(box && box.x + box.width).toBeLessThanOrEqual(1440)
+    await expect(pager.getByRole("button")).toHaveText(["", "1", "97", "98", "99", "100", ""])
+  })
+
+  test("on a phone the pager says the page, between two thumb-sized buttons", async ({ page }) => {
+    test.skip(!isMobile(page), "a phone's pager")
+    const pager = page.getByRole("navigation", { name: "Pagination" })
+    await expect(pager.getByText("Page 1 of 100")).toBeVisible()
+    await expect(pager.getByRole("button", { name: /^Page \d+$/ })).toHaveCount(0)
+    const next = pager.getByRole("button", { name: "Next page" })
+    expect((await next.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await next.click()
+    await expect(pager.getByText("Page 2 of 100")).toBeVisible()
+  })
+})
+
 test("every realm, one realm at a time, summed, with the API's one CBOM of them all", async ({ page }) => {
   const asked: string[] = []
   page.on("request", (r) => {

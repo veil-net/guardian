@@ -43,7 +43,24 @@ export function usePager<T>(rows: T[], initialSize = 10, resetKey: unknown = nul
 
 export type Pager = ReturnType<typeof usePager>["pager"]
 
-/** "Showing 1–10 of 18", a page-size picker and the page buttons. */
+/**
+ * The pages a pager offers by number: the first, the last and the ones beside
+ * the current, with a gap (null) wherever pages are skipped. A gap of one page
+ * is that page instead, so a gap always stands for two or more.
+ */
+export function pageSlots(page: number, pages: number): (number | null)[] {
+  const kept = [...new Set([0, page - 1, page, page + 1, pages - 1])].filter((p) => p >= 0 && p < pages).sort((a, b) => a - b)
+  return kept.flatMap((p, i) => {
+    const gap = i ? p - kept[i - 1] : 1
+    return gap === 2 ? [p - 1, p] : gap > 2 ? [null, p] : [p]
+  })
+}
+
+/**
+ * "Showing 1–10 of 18", a page-size picker and the pages: on a wide screen the first, the last and
+ * those around the current one; on a phone the page in words, between two
+ * buttons a thumb can find.
+ */
 export function DataPager({ pager, className }: { pager: Pager; className?: string }) {
   const { page, pages, size, total, from, to, go, setSize } = pager
   return (
@@ -65,23 +82,33 @@ export function DataPager({ pager, className }: { pager: Pager; className?: stri
           ))}
         </NativeSelect>
       </label>
-      <nav aria-label="Pagination" className="flex gap-1">
-        <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={page === 0} onClick={() => go(page - 1)}>
+      <nav aria-label="Pagination" className="flex items-center gap-1 max-sm:w-full">
+        <Button variant="outline" size="icon-sm" className="max-sm:size-11" aria-label="Previous page" disabled={page === 0} onClick={() => go(page - 1)}>
           <ChevronLeftIcon />
         </Button>
-        {Array.from({ length: pages }, (_, i) => (
-          <Button
-            key={i}
-            variant="outline"
-            size="icon-sm"
-            aria-current={i === page ? "page" : undefined}
-            className={cn("font-mono text-xs", i === page && "border-ring bg-muted font-semibold")}
-            onClick={() => go(i)}
-          >
-            {i + 1}
-          </Button>
-        ))}
-        <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={page >= pages - 1} onClick={() => go(page + 1)}>
+        {pageSlots(page, pages).map((p, i) =>
+          p === null ? (
+            <span key={`gap-${i}`} aria-hidden className="inline-flex size-7 items-end justify-center pb-1 max-sm:hidden">
+              …
+            </span>
+          ) : (
+            <Button
+              key={p}
+              variant="outline"
+              size="icon-sm"
+              aria-label={`Page ${p + 1}`}
+              aria-current={p === page ? "page" : undefined}
+              className={cn("w-auto min-w-7 px-1 font-mono text-xs max-sm:hidden", p === page && "border-ring bg-muted font-semibold")}
+              onClick={() => go(p)}
+            >
+              {p + 1}
+            </Button>
+          )
+        )}
+        <span className="flex-1 text-center text-sm text-foreground sm:hidden">
+          Page <span className="font-mono">{page + 1}</span> of <span className="font-mono">{pages}</span>
+        </span>
+        <Button variant="outline" size="icon-sm" className="max-sm:size-11" aria-label="Next page" disabled={page >= pages - 1} onClick={() => go(page + 1)}>
           <ChevronRightIcon />
         </Button>
       </nav>
