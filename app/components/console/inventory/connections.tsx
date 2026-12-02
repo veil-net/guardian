@@ -271,11 +271,12 @@ export function InventoryConnections({
             ))}
           </ul>
           <div className="max-md:hidden">
-            <Table className="min-w-200">
+            <Table className="min-w-216">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <SortHead label="Service" by="service" sort={sort} onSort={sortBy} />
                   <TableHead className={cn(tableHead, "w-18")}>Protocol</TableHead>
+                  <TableHead className={cn(tableHead, "w-32")}>Application protocol</TableHead>
                   <TableHead className={cn(tableHead, "w-36")}>Key exchange</TableHead>
                   <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-24" />
                   <TableHead className={cn(tableHead, "w-28")}>Remediation</TableHead>
@@ -348,22 +349,21 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
   const open = rowOpenProps(openIt)
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
-      <TableCell className={tableCell}>
+      {/* The one column that gives: it takes the room the others leave, and a long name is cut short in it. */}
+      <TableCell className={cn(tableCell, "w-full max-w-0")}>
         <RowOpenButton
           name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
           onOpen={openIt}
-          className="block max-w-72 font-mono font-medium"
+          className="block max-w-full font-mono font-medium"
         >
           {serviceName(s)}
         </RowOpenButton>
-        <span className="block max-w-72 truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
+        <span className="block truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
           {seenOn(s, realm)}
         </span>
       </TableCell>
-      <TableCell className={tableCell}>
-        {protocolLabel(s)}
-        {s.appProtocol && <span className="block text-xs text-muted-foreground">{appProtocolLabel(s)}</span>}
-      </TableCell>
+      <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
+      <TableCell className={tableCell}>{appProtocolLabel(s) ?? <span className="text-muted-foreground">—</span>}</TableCell>
       {/* A long group (sntrup761x25519-sha512) wraps at its hyphen rather than widening the table. */}
       <TableCell className={cn(tableCell, "whitespace-normal")}>
         <KeyExchange s={s} stack />

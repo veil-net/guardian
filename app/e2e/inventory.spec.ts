@@ -51,6 +51,9 @@ const openPair = (page: Page, service: string) =>
 
 const search = (page: Page) => page.getByRole("searchbox", { name: "Search connections" })
 
+/** The connections shown: the table's rows on a wide screen, the list's cards on a phone. */
+const shown = (page: Page) => (isMobile(page) ? page.getByRole("list", { name: "Connections" }) : page.locator("table tbody"))
+
 test.describe("connections", () => {
   // office, as the address names it: the top bar's realm scope opens there.
   test.beforeEach(async ({ page }) => {
@@ -246,7 +249,16 @@ test.describe("what the observer names", () => {
     // By its name or anchor's, whichever is searched.
     await search(page).fill("modbus")
     await expect(showing(page, 1)).toBeVisible()
-    await expect(page.getByText("Modbus/TCP").filter({ visible: true })).toHaveCount(1)
+    await expect(shown(page).getByText("Modbus/TCP")).toHaveCount(1)
+  })
+
+  test("the application protocol has its own column, and the protocol cell names the protocol alone @desktop", async ({ page }) => {
+    await expect(page.getByRole("columnheader", { name: "Application protocol" })).toBeVisible()
+    const modbus = tableRows(page).filter({ hasText: "10.30.0.60:502" })
+    await expect(modbus.getByRole("cell").nth(1)).toHaveText("TCP")
+    await expect(modbus.getByRole("cell").nth(2)).toHaveText("Modbus/TCP")
+    // Where anchor named none, a dash.
+    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(2)).toHaveText("—")
   })
 })
 
