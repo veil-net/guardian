@@ -335,6 +335,11 @@ test.describe("a fleet past one page of buttons", () => {
     await expect(pager.getByText("Page 2 of 100")).toBeVisible()
   })
 
+  test("the real count, and that only the most at risk are listed", async ({ page }) => {
+    await expect(page.getByRole("tablist", { name: "View" }).getByRole("tab", { name: "Connections 1234" })).toBeVisible()
+    await expect(page.getByText("1234 seen, the 1000 most at risk listed")).toBeVisible()
+  })
+
   test("the tabs stay in the page's header, and the filters and the table each scroll on their own @desktop", async ({ page }) => {
     await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
     await expect(tableRows(page)).toHaveCount(50)

@@ -308,7 +308,8 @@ export function InventoryConnections({
             </NoMatch>
           )}
         </div>
-        <DataPager pager={pager} />
+        {/* The API lists the pairs most at risk, up to its limit, and counts them all. */}
+        <DataPager pager={pager} note={report.total > all.length ? `${report.total} seen, the ${all.length} most at risk listed` : undefined} />
       </Card>
     </div>
   )

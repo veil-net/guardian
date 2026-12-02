@@ -57,11 +57,12 @@ export function pageSlots(page: number, pages: number): (number | null)[] {
 }
 
 /**
- * "Showing 1–10 of 18", a page-size picker and the pages: on a wide screen the first, the last and
+ * "Showing 1–10 of 18", what else the table would say of its count (`note`), a
+ * page-size picker and the pages: on a wide screen the first, the last and
  * those around the current one; on a phone the page in words, between two
  * buttons a thumb can find.
  */
-export function DataPager({ pager, className }: { pager: Pager; className?: string }) {
+export function DataPager({ pager, note, className }: { pager: Pager; note?: React.ReactNode; className?: string }) {
   const { page, pages, size, total, from, to, go, setSize } = pager
   return (
     <div className={cn("flex flex-wrap items-center gap-3 border-t px-4 py-2.5 text-xs text-muted-foreground", className)}>
@@ -72,6 +73,7 @@ export function DataPager({ pager, className }: { pager: Pager; className?: stri
         </b>{" "}
         of {total}
       </span>
+      {note && <span>{note}</span>}
       <label className="ml-auto flex items-center gap-2">
         Rows
         <NativeSelect size="sm" value={String(size)} onChange={(e) => setSize(Number(e.target.value))}>

@@ -73,7 +73,8 @@ function Inventory() {
         value={params.tab}
         onValueChange={(tab: InventoryParams["tab"]) => set({ tab })}
         items={[
-          { value: "connections", label: "Connections", count: data?.services.length },
+          // Every pair seen, which may be more than the API lists.
+          { value: "connections", label: "Connections", count: data?.total },
           { value: "algorithms", label: "Algorithms", count: data ? algorithmsOf(data.services).length : undefined },
           { value: "observers", label: "Observers", count: data?.coverage.machines },
         ]}
