@@ -252,16 +252,21 @@ test.describe("what the observer names", () => {
     await expect(shown(page).getByText("Modbus/TCP")).toHaveCount(1)
   })
 
-  test("the application protocol has its own column, and the protocol cell names the protocol alone @desktop", async ({ page }) => {
+  test("the application and the application protocol each have their own column, and the protocol cell names the protocol alone @desktop", async ({ page }) => {
+    await expect(page.getByRole("columnheader", { name: "Application", exact: true })).toBeVisible()
     await expect(page.getByRole("columnheader", { name: "Application protocol" })).toBeVisible()
     const modbus = tableRows(page).filter({ hasText: "10.30.0.60:502" })
-    await expect(modbus.getByRole("cell").nth(1)).toHaveText("TCP")
-    await expect(modbus.getByRole("cell").nth(2)).toHaveText("Modbus/TCP")
+    await expect(modbus.getByRole("cell").nth(1)).toHaveText("scada-hmi")
+    await expect(modbus.getByRole("cell").nth(2)).toHaveText("TCP")
+    await expect(modbus.getByRole("cell").nth(3)).toHaveText("Modbus/TCP")
+    // Under the service, where it was seen, not what ran it.
+    await expect(modbus.getByRole("cell").nth(0)).toContainText("host network")
+    await expect(modbus.getByRole("cell").nth(0)).not.toContainText("scada-hmi")
     // Where anchor named none, a dash.
-    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(2)).toHaveText("—")
+    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(3)).toHaveText("—")
   })
 
-  test("with the new column a service's name is still whole, and at 1440 the table still fits its panel @desktop", async ({ page }) => {
+  test("with the new columns a service's name is still whole, every heading is on one line, and the table fits its panel from 1920 @desktop", async ({ page }) => {
     await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
     await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" })).toBeVisible()
     // A name too long for the column goes on to the next line: none is cut short.
@@ -282,10 +287,22 @@ test.describe("what the observer names", () => {
     expect(names.filter((n) => n.cut || n.broken)).toEqual([])
     // Some do need the second line here, or nothing above was put to the test.
     expect(names.some((n) => n.lines > 1)).toBe(true)
+    // At 1440 the table scrolls sideways in its panel rather than squeeze the names; on a wider screen it fits.
     const table = page.getByRole("table")
-    expect(await table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))).toBeLessThanOrEqual(0)
-    // The new column is as wide as what it holds, its heading on two lines, so the service keeps the room.
-    expect((await page.getByRole("columnheader", { name: "Application protocol" }).boundingBox())?.width).toBeLessThan(112)
+    const over = () => table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))
+    expect(await table.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth)).toBe(true)
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await expect.poll(over).toBeLessThanOrEqual(0)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    // Every heading on one line.
+    const lines = await page.getByRole("columnheader").evaluateAll((heads) =>
+      heads.map((el) => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        return [el.textContent, new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size] as const
+      })
+    )
+    expect(lines.filter(([, n]) => n > 1)).toEqual([])
   })
 
   test("the protocol filter lists the application protocols anchor names, as it lists WireGuard", async ({ page }) => {

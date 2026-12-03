@@ -427,7 +427,8 @@ A pair carries the **application protocol** anchor named (`network.protocol.name
 PostgreSQL inside TLS, Modbus/TCP or SQL Server on bare TCP), read from its worst row's
 evidence, which every row has kept, so the rows already stored name it too; it is the CSV's
 last column and is in the report's examples, and the console shows it in a column of its own
-beside the protocol, lists it in the Protocol filter (a pair is under its protocol and under
+beside the protocol (the application that ran the pair has its own column too, after the
+service, and the table scrolls sideways in a panel too narrow for them all), lists it in the Protocol filter (a pair is under its protocol and under
 its application protocol), and finds a pair by it in a search.
 
 Flows, bytes and the rest are each row's since it was made, not the window's: the
