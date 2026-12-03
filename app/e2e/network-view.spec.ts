@@ -50,6 +50,8 @@ test("each realm is a zone in its own colour, and a delegation that needs attent
   await page.goto("/protect")
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
+  // A phone opens flown in to one realm; the whole network shows every delegation.
+  if (isMobile(page)) await card.getByRole("group", { name: "View" }).getByRole("button", { name: "Reset view" }).click()
   const zones = card.locator("[data-zone]")
   await expect(zones).toHaveCount(4)
   const hues = await zones.evaluateAll((els) => els.map((el) => Number((el as HTMLElement).dataset.hue)))
@@ -244,7 +246,7 @@ test("Realms folds every realm into one tower, a card's + shows its nodes again,
   await expect(card.locator('[data-tower="office"]')).toHaveAttribute("data-storeys", "6")
   await expect(card.locator('[data-tag="realm:office"]')).toContainText("silent")
   // Folded, a realm's card still counts and lists its nodes, and the picture still names them.
-  await expect(card.locator('[data-realm-card="guardian"]')).toContainText(/\d+ relay circuits/)
+  if (!isMobile(page)) await expect(card.locator('[data-realm-card="guardian"]')).toContainText(/\d+ relay circuits/)
   await expect(picture(page)).toHaveAccessibleName(/^The network in three dimensions: the guardian realm with 3 genesis nodes, and 3 sub-realms with 14 members/)
   if (!isMobile(page)) {
     // A phone has no room for the cards beside the zones: its realm's card is in the corner (the phone's own test).
@@ -279,6 +281,42 @@ test("the map leads the overview: first under the page's title, the content's fu
   await expect(card.getByRole("button", { name: "List view" })).toHaveAttribute("aria-pressed", "true")
   await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
   await expect(card).toContainText("Reached: 3 public address")
+})
+
+test("on a phone the map opens flown in to the realm that needs someone, chips fly between realms, and a tap inspects", async ({ page }) => {
+  test.skip(!isMobile(page), "a phone's map")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await expect(card).toHaveAttribute("data-camera", "field")
+  const chips = card.getByRole("group", { name: "Realms" })
+  await expect(chips.getByRole("button")).toHaveCount(4)
+  await expect(chips.getByRole("button", { name: "field" })).toHaveAttribute("aria-pressed", "true")
+  // Its nodes in a panel at the map's foot, with no card beside a zone.
+  const roster = card.locator('[data-realm-card="field"]')
+  await expect(roster.getByRole("listitem")).toHaveCount(5)
+  await expect(card.locator("[data-label^='card:']")).toHaveCount(0)
+
+  await chips.getByRole("button", { name: "lab" }).click()
+  await expect(card).toHaveAttribute("data-camera", "lab")
+  await expect(card.locator('[data-realm-card="lab"]').getByRole("listitem")).toHaveCount(3)
+  await chips.getByRole("button", { name: "field" }).click()
+  await expect(card).toHaveAttribute("data-camera", "field")
+
+  await picture(page).scrollIntoViewIfNeeded()
+  await page.waitForTimeout(800)
+  const b = (await card.locator('[data-node="n-uplink-1"]').boundingBox())!
+  await page.touchscreen.tap(b.x, b.y + 8)
+  await expect(card).toHaveAttribute("data-selected", "n-uplink-1")
+  const inspector = card.getByRole("region", { name: "uplink-1" })
+  await expect(inspector).toBeVisible()
+  await inspector.getByRole("button", { name: "Close" }).click()
+  // A row taps to its inspector too, and the realm folds from its panel.
+  await roster.getByRole("listitem").filter({ hasText: "rugged-02" }).click()
+  await expect(card).toHaveAttribute("data-selected", "n-rugged-02")
+  await card.getByRole("region", { name: "rugged-02" }).getByRole("button", { name: "Close" }).click()
+  await roster.getByRole("button", { name: "Hide field's nodes" }).click()
+  await expect(card.locator('[data-tower="field"]')).toHaveCount(1)
 })
 
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
@@ -345,8 +383,14 @@ test("the buttons zoom the view in and out, and Reset view brings it back", asyn
   await page.goto("/protect")
   await expect(map(page)).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
-  const start = await spread(page)
   const view = map(page).getByRole("group", { name: "View" })
+  // A phone opens flown in to one realm: start from the whole network.
+  if (isMobile(page)) {
+    await view.getByRole("button", { name: "Reset view" }).click()
+    await expect(map(page)).toHaveAttribute("data-camera", "all")
+    await page.waitForTimeout(800)
+  }
+  const start = await spread(page)
   await view.getByRole("button", { name: "Zoom in" }).click()
   await expect.poll(() => spread(page), "zoomed in").toBeGreaterThan(start * 1.1)
   await view.getByRole("button", { name: "Reset view" }).click()

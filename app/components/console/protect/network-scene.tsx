@@ -13,8 +13,10 @@
  * click on a block, or on its row in its realm's card, selects its node: a
  * ring turns on the floor round it, the camera flies in to its realm, and an
  * inspector in the corner says its state, credential, path and last hour's
- * peers, with Open node for its sheet. On a phone one finger scrolls the
- * page, and two pan and pinch.
+ * peers, with Open node for its sheet. On a phone the map opens flown in to
+ * the realm that most needs someone, chips over it fly between realms, and
+ * the realm's nodes, or the selected node's inspector, fill its foot; one
+ * finger scrolls the page, and two pan and pinch.
  *
  * The floor is one plane that follows the camera, its grid drawn by a shader
  * and fading into the dark at the rim, so the view never reaches an edge.
@@ -124,6 +126,8 @@ interface SceneProps {
   summary: string
   /** Whether the last hour's flows were read: an inspector says a node's traffic only then. */
   traffic: boolean
+  /** A phone's map: realm chips over it, the realm's nodes at its foot, and no cards beside the zones. */
+  phone: boolean
   onOpen: (id: string) => void
   /** Show a realm folded into one tower, or its nodes. */
   onFold: (realm: string, folded: boolean) => void
@@ -271,6 +275,8 @@ const BEAM = { h: 5, haze: 0.5, core: 0.07 }
 /** A block's inset in its cell, and a genesis tower's tiers: inset and top of each. */
 const INSET = 0.15
 const TOWER_INSET = 0.1
+/** Lights from the calmest: a chip's mark is its realm's last, and a phone opens on the realm with the latest. */
+const CALM: Light[] = ["online", "silent", "expiring", "expired", "blocked"]
 const TIERS: [number, number][] = [
   [0.04, 0.35],
   [0.18, 1.15],
@@ -671,21 +677,40 @@ function createEngine(
   }
 
   /** The view that frames a box of the floor, filling `fill` of the canvas. */
+  /**
+   * The view that frames a box of the floor, filling `fill` of the canvas
+   * between what lies over its top and its foot (a phone's realm chips and
+   * node panel), the box's middle in the middle of what is left.
+   */
   const framing = (b: { x0: number; y0: number; x1: number; y1: number }, fill: number, tall = 2) => {
     const keep = { ...view }
+    const top = host.querySelector<HTMLElement>("[data-head]")?.offsetHeight ?? 0
+    const foot = host.querySelector<HTMLElement>("[data-foot]")?.offsetHeight ?? 0
+    const room = Math.max(1, h() - top - foot)
     Object.assign(view, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, scale: 1 })
     aim()
     const pts = [...corners4(b).map((c) => at(c)), at([b.x0, b.y0], tall), at([b.x1, b.y0], tall)].map(project)
     const sw = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x))
     const sh = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y))
-    const out = { x: view.x, y: view.y, scale: Math.min(SCALE.max, Math.max(SCALE.min, Math.min((w() * fill) / sw, (h() * fill) / sh))) }
+    view.scale = Math.min(SCALE.max, Math.max(SCALE.min, Math.min((w() * fill) / sw, (room * fill) / sh)))
+    aim()
+    const [x, y] = toFloor(w() / 2, h() / 2 + (foot - top) / 2)
+    const out = { x, y, scale: view.scale }
     Object.assign(view, keep)
+    aim()
     return out
   }
 
   const flyTo = (to: typeof view, realm: string | null) => {
-    flight = { from: { ...view }, to, t0: performance.now() }
     flown = realm
+    // Out of sight there is nothing to see it fly: it is there.
+    if (motion !== "running") {
+      flight = null
+      Object.assign(view, to)
+      still()
+      return
+    }
+    flight = { from: { ...view }, to, t0: performance.now() }
     invalidate()
   }
   const fly = (realm: string | null) => {
@@ -1159,7 +1184,7 @@ function createEngine(
 }
 
 /** The canvas and the labels laid over it. */
-export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, onFold, onReport, onView, ref }: SceneProps) {
+export function NetworkScene({ model, focus, theme, summary, traffic, phone, onOpen, onFold, onReport, onView, ref }: SceneProps) {
   const hostRef = React.useRef<HTMLDivElement>(null)
   const overlayRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
@@ -1237,6 +1262,16 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
     if (engine) report({ state: "ready", ...engine.setModel(model) })
   }, [model, theme])
 
+  // A phone opens flown in to the realm that most needs someone, once a scene.
+  const opened = React.useRef<Engine | null>(null)
+  React.useLayoutEffect(() => {
+    if (!phone || !engineRef.current || opened.current === engineRef.current) return
+    opened.current = engineRef.current
+    const worst = (z: Zone) => Math.max(...model.blocks.filter((b) => b.realm === z.id).map((b) => CALM.indexOf(b.light)), 0)
+    const first = [...model.zones].sort((a, b) => worst(b) - worst(a))[0]
+    if (first) engineRef.current.controls.fly(first.id)
+  }, [phone, model])
+
   React.useImperativeHandle(
     ref,
     () => ({
@@ -1249,7 +1284,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
 
   const hueOf = new Map(model.zones.map((z) => [z.id, z.hue]))
   const flown = camera ? model.zones.find((z) => z.id === camera) : undefined
-  const fly = (realm: string | null) => engineRef.current?.controls.fly(realm)
+  const fly = React.useCallback((realm: string | null) => engineRef.current?.controls.fly(realm), [])
   const cardOf = (z: Zone, pinned: boolean) => (
     <RealmCard
       key={z.id}
@@ -1258,6 +1293,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
       open={pinned || open === z.id}
       held={pinned || card === z.id}
       pinned={pinned}
+      phone={phone}
       hot={hover}
       onHover={(on) => setCard(on ? z.id : null)}
       onRow={setRow}
@@ -1340,7 +1376,36 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
               </span>
             )
         )}
-        {selected ? (
+        {phone ? (
+          <>
+            <div
+              data-head
+              data-obstacle
+              role="group"
+              aria-label="Realms"
+              className="pointer-events-auto absolute inset-x-0 top-0 z-10 flex gap-1.5 overflow-x-auto border-b bg-card/90 px-3 py-2"
+            >
+              {model.zones.map((z) => {
+                const light = model.blocks.filter((b) => b.realm === z.id).reduce<Light>((t, b) => (CALM.indexOf(b.light) > CALM.indexOf(t) ? b.light : t), "online")
+                return (
+                  <Button key={z.id} variant={camera === z.id ? "secondary" : "outline"} size="sm" aria-pressed={camera === z.id} onClick={() => fly(z.id)}>
+                    <StatusDot tone={LIGHT_TONE[light]} className="size-2" />
+                    {z.name}
+                  </Button>
+                )
+              })}
+            </div>
+            <div data-foot data-obstacle className="pointer-events-auto absolute inset-x-0 bottom-0 z-10 h-2/5 overflow-y-auto border-t bg-card/95">
+              {selected ? (
+                <Inspector model={model} id={selected} traffic={traffic} phone onOpen={onOpen} onClose={() => setPicked(null)} />
+              ) : flown ? (
+                cardOf(flown, true)
+              ) : (
+                <p className="px-3 py-2.5 text-sm text-foreground/60">Choose a realm above to list its nodes.</p>
+              )}
+            </div>
+          </>
+        ) : selected ? (
           <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
             <Inspector model={model} id={selected} traffic={traffic} onOpen={onOpen} onClose={() => setPicked(null)} />
           </div>
@@ -1353,7 +1418,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
         )}
         {shown && <Tip model={model} id={shown} />}
       </div>
-      <Minimap model={model} camera={camera} onFly={fly} />
+      {!phone && <Minimap model={model} camera={camera} onFly={fly} />}
     </div>
   )
 }
@@ -1370,6 +1435,7 @@ function RealmCard({
   open,
   held,
   pinned,
+  phone,
   hot,
   onHover,
   onRow,
@@ -1383,6 +1449,8 @@ function RealmCard({
   /** The pointer is on the card: its list takes the pointer, which it otherwise lets through to the map under it. */
   held: boolean
   pinned: boolean
+  /** On a phone: the width of the map's foot, and rows a finger can tap. */
+  phone: boolean
   hot: string | null
   onHover: (on: boolean) => void
   onRow: (id: string | null) => void
@@ -1397,8 +1465,8 @@ function RealmCard({
       data-realm-card={z.name}
       {...(pinned ? {} : { "data-label": `card:${z.id}`, "data-kind": "card", "data-card": z.id })}
       className={cn(
-        pinned ? "relative w-60" : cn(label, "w-60 whitespace-normal"),
-        "pointer-events-auto border border-l-4 bg-card/90 text-xs",
+        phone ? "relative w-full border-0 border-l-4" : pinned ? "relative w-60 border" : cn(label, "w-60 border whitespace-normal"),
+        "pointer-events-auto border-l-4 bg-card/90 text-xs",
         open && "z-20"
       )}
       style={{ borderLeftColor: realmCss(z.hue) }}
@@ -1441,7 +1509,7 @@ function RealmCard({
           {nodes.map((n) => (
             <li
               key={n.id}
-              className={cn("flex h-6 cursor-pointer items-center gap-2 px-3", hot === n.id && "bg-muted")}
+              className={cn("flex cursor-pointer items-center gap-2 px-3", phone ? "h-11 text-sm" : "h-6", hot === n.id && "bg-muted")}
               onPointerEnter={() => onRow(n.id)}
               onClick={() => onPick(n.id)}
             >
@@ -1495,12 +1563,14 @@ function Inspector({
   model,
   id,
   traffic,
+  phone = false,
   onOpen,
   onClose,
 }: {
   model: NetworkModel
   id: string
   traffic: boolean
+  phone?: boolean
   onOpen: (id: string) => void
   onClose: () => void
 }) {
@@ -1516,7 +1586,7 @@ function Inspector({
   const total = peers.reduce((t, p) => t + p.bytes, 0)
   const late = n.light === "expiring" || n.light === "expired"
   return (
-    <section aria-label={n.name} data-inspector={n.id} className="w-68 border bg-card/95 text-xs">
+    <section aria-label={n.name} data-inspector={n.id} className={cn("bg-card/95 text-xs", phone ? "w-full" : "w-68 border")}>
       <header className="flex items-center gap-2 border-b py-1 pr-1 pl-3">
         <StatusDot tone={LIGHT_TONE[n.light]} className="size-2.5" />
         <span className="font-mono text-sm font-semibold">{n.name}</span>

@@ -402,6 +402,11 @@ a `.dark` box and reads its colours there.
   credential, path and last hour's peers, with Open node. Realms or Nodes in
   the header folds or shows every realm; − or + on a card that one; a click on
   a tower shows its nodes.
+- On a phone (`useIsMobile`) the map opens flown in to the realm that most
+  needs someone, a row of realm chips over its top flies between realms, and
+  the realm's card with a row a finger can tap per node, or the selected
+  node's inspector, fills its foot; no card stands beside a zone and there is
+  no minimap. A tap on a block inspects its node.
 - It moves all the time, reduced motion or not, because its motion is what it
   says (rules.md, rule 4): pulses from the nodes that report, trails along the
   delegations and flows, an expiring node's edges blinking, the beacons. It

@@ -28,6 +28,7 @@ import type { SceneControls, SceneReport, SceneView } from "@/components/console
 import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
 import { useTheme } from "@/components/theme"
 import { useConsole, type NodeView } from "@/hooks/use-console"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { useAllRealmFlows } from "@/hooks/use-telemetry"
 import { fdate, plural } from "@/lib/guardian/format"
 import { meterTone } from "@/lib/guardian/tone"
@@ -160,6 +161,7 @@ export function NetworkView({
 }) {
   const g = useConsole()
   const { theme } = useTheme()
+  const phone = useIsMobile()
   const flows = useAllRealmFlows(
     g.realms.map((r) => r.id),
     { enabled: g.can.audit && view.webgl === true }
@@ -233,6 +235,7 @@ export function NetworkView({
           theme={theme}
           summary={summary}
           traffic={g.can.audit}
+          phone={phone}
           onOpen={g.openNode}
           onFold={view.onFold}
           onReport={view.onReport}

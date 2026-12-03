@@ -249,7 +249,7 @@ export function NetworkMap({ className }: { className?: string }) {
       />
       {scene ? (
         <div className="relative">
-          <NetworkView view={view} readings={all} controls={controls} focus={focus} className="h-96 @4xl:h-180" />
+          <NetworkView view={view} readings={all} controls={controls} focus={focus} className="h-144 @4xl:h-180" />
           {list && (
             <div data-obstacle className="absolute inset-y-0 right-0 z-30 w-80 max-w-full overflow-y-auto border-l bg-card">
               <Reached readings={all} />
