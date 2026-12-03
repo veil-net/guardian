@@ -109,20 +109,25 @@ test("the report opens as a document: its marking, its designation, its findings
 
   // The profile's marking, at its top and foot.
   await expect(doc.getByRole("note", { name: "Marking" })).toHaveText(["CUI", "CUI"])
-  // The cover's designation: the record's id, who controls it and who made it.
+  // The cover's designation, in a report's usual words: its id, who it is for and who prepared it.
   const designation = doc.getByRole("definition").filter({ hasText: /^[0-9a-f]{8}-[0-9a-f]{4}-4/ })
   await expect(designation).toHaveCount(1)
   const id = await designation.innerText()
   for (const [term, value] of [
     ["Marking", "CUI"],
-    ["Controlled by", "Northern Command"],
-    ["Point of contact", "Rhea Okafor (r.okafor), who generated it"],
+    ["Prepared for", "Northern Command"],
+    ["Prepared by", "Rhea Okafor (r.okafor), Admin"],
     ["Generated", "23 Sep 2026, 05:48 UTC"],
     ["Scope", "Realm office · all traffic"],
     ["Policy and profile", "NIST / OMB · US DoD"],
   ])
     await expect(doc.getByRole("group", { name: "Designation" })).toContainText(`${term}${value}`)
-  await expect(doc.getByRole("table", { name: "Document control" })).toContainText(`${id} (guardian-readiness-report/1)`)
+  await expect(doc.getByRole("group", { name: "Designation" })).not.toContainText("Record")
+  const control = doc.getByRole("table", { name: "Document control" })
+  await expect(control).toContainText(`${id} (guardian-readiness-report/1)`)
+  // Who may read it, and that each copy opened is logged, where a document says so.
+  await expect(control).toContainText("DistributionAs the marking allows.")
+  await expect(control).toContainText("Access recordEach copy opened is logged under its own ID in guardian's evidence downloads.")
 
   // The overall rating: the worst open finding, and the share; nothing scored.
   await expect(doc).toContainText("Overall rating: Critical.")

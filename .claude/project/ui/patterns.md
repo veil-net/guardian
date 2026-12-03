@@ -1039,8 +1039,9 @@ print styles are its own `<style>`, theme variables only:
 
 Discover's readiness report is the API's document (`GET
 /realms/:id/inventory/report`, `GET /inventory/report`), laid out, never worked
-out: its marking, a cover with the designation block (marking, controlled by,
-point of contact, generated, report ID, scope, policy and profile, record),
+out: its marking, a cover with the designation block (marking, prepared for,
+prepared by with their role, generated, report ID, scope, policy and profile;
+document control then holds distribution and the access record),
 document control, then 1 the executive summary (the overall rating and one
 sentence on what it means, then the pairs and guardian's own endpoints and
 certificates counted apart, so that the figures, each level its pairs plus

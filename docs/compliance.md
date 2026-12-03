@@ -115,7 +115,7 @@ server log either (`log_parameter_max_length = 0`).
 
 | Control | Implementation | Where |
 |---|---|---|
-| MP-3 | The readiness report carries its handling marking on every printed page and in its cover's designation block, with who controls it, its point of contact, its date and its ID: the profile's own (CUI under 32 CFR 2002 for US DoD; OFFICIAL: Sensitive, as the PSPF and the ISM mark it, for Australia; OFFICIAL-SENSITIVE under the UK's Government Security Classifications), or `GUARDIAN_REPORT_MARKING` where a deployment's handling instructions differ. Checked at boot. The files guardian hands out otherwise (CBOM, CSV, evidence) carry none | `api/src/config/profiles.ts`, `api/src/inventory/report.ts`, `app/components/console/discover/report/` (`PrintFrame`) |
+| MP-3 | The readiness report carries its handling marking on every printed page and in its cover's designation block, with who it is prepared for, who prepared it, its date and its ID: the profile's own (CUI under 32 CFR 2002 for US DoD; OFFICIAL: Sensitive, as the PSPF and the ISM mark it, for Australia; OFFICIAL-SENSITIVE under the UK's Government Security Classifications), or `GUARDIAN_REPORT_MARKING` where a deployment's handling instructions differ. Checked at boot. The files guardian hands out otherwise (CBOM, CSV, evidence) carry none | `api/src/config/profiles.ts`, `api/src/inventory/report.ts`, `app/components/console/discover/report/` (`PrintFrame`) |
 
 ### System and communications protection
 
