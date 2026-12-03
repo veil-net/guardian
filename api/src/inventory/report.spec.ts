@@ -4,7 +4,7 @@ import type { CertificateView, EndpointView } from '../pki/pki.dto';
 import type { InventoryQuery } from './inventory.dto';
 import { planView } from './inventory.plan';
 import { inventoryView } from './inventory.view';
-import { FINDINGS } from './findings';
+import { FINDINGS, type Severity } from './findings';
 import { REASONS } from './inventory.risk';
 import { readinessReport, type RealmScope, type ReportInput } from './report';
 
@@ -449,6 +449,32 @@ describe('readinessReport', () => {
     expect(pairsAt('high')).toBe(view.summary.high);
     expect(pairsAt('medium')).toBe(view.summary.medium);
     expect(pairsAt('informational')).toBe(view.summary.unassessed);
+  });
+
+  it('control: rates each severity as its pairs, which the summary counts, plus guardian’s own endpoints and certificates', () => {
+    const report = readinessReport(input());
+    const at = (severity: Severity, wide: boolean) =>
+      report.findings
+        .filter((f) => f.severity === severity && f.guardianWide === wide)
+        .reduce((n, f) => n + f.count, 0);
+    const tier = {
+      critical: report.summary.critical,
+      high: report.summary.high,
+      medium: report.summary.medium,
+      informational: report.summary.unassessed,
+    };
+    for (const s of ['critical', 'high', 'medium', 'informational'] as const) {
+      expect(at(s, false)).toBe(tier[s]);
+      expect(report.posture.open[s]).toBe(tier[s] + at(s, true));
+    }
+    // A guardian-wide finding counts its endpoints and certificates, not its pairs.
+    for (const f of report.findings.filter((f) => f.guardianWide)) {
+      expect(f.pairs).toBe(0);
+      expect(f.count).toBe(
+        f.certificates + f.affected.endpoints.filter((e) => !e.alsoIn).length,
+      );
+    }
+    expect(at('high', true) + at('medium', true)).toBeGreaterThan(0);
   });
 
   it('takes the plan’s steps as they are, then guardian’s own, each dated', () => {

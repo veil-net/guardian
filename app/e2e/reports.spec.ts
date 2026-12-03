@@ -124,8 +124,8 @@ test("the report opens as a document: its marking, its designation, its findings
     await expect(doc.getByRole("group", { name: "Designation" })).toContainText(`${term}${value}`)
   await expect(doc.getByRole("table", { name: "Document control" })).toContainText(`${id} (guardian-readiness-report/1)`)
 
-  // The posture: the worst open finding, and the share; nothing scored.
-  await expect(doc).toContainText("Posture: critical.")
+  // The overall rating: the worst open finding, and the share; nothing scored.
+  await expect(doc).toContainText("Overall rating: Critical.")
   await expect(doc.getByRole("group", { name: "Figures" })).toContainText("Quantum-safe40%")
 
   // The findings, worst first, each numbered by its code.
@@ -148,6 +148,34 @@ test("the report opens as a document: its marking, its designation, its findings
   else await expect(doc.getByRole("img", { name: /^Now; then TLS 1\.3 required 2 Jan 2030, Post-quantum key establishment 31 Dec 2030/ })).toBeVisible()
   // The full pair list is the files, named.
   await expect(doc).toContainText("pqc-office-2026-09-23-cbom.json (CycloneDX 1.6)")
+})
+
+test("the summary opens with the overall rating and what it means, and counts what the figures count", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office")
+  const doc = report(page)
+  const verdict = doc.getByRole("note", { name: "Overall rating" })
+  await expect(verdict).toHaveText(
+    "Overall rating: Critical. Realm office is not ready for post-quantum cryptography: 4 of its service pairs have weaknesses an attacker can exploit today, without a quantum computer."
+  )
+  // The pairs, then guardian's own endpoints and certificates, apart: together the figures.
+  await expect(doc.getByRole("region", { name: "1 · Executive summary" })).toContainText(
+    "Of the 30 service pairs that use encryption, 12 (40%) are already quantum-safe. 4 are critical, 11 high and 1 medium, and 2 could not be assessed. " +
+      "Guardian's own TLS endpoints and certificates add 1 high and 3 medium. The overall rating is the severity of the worst open finding."
+  )
+  const figures = doc.getByRole("group", { name: "Figures" })
+  for (const [, value, of] of [
+    ["Critical", "4", "4 pairs"],
+    ["High", "12", "11 pairs · 1 endpoint"],
+    ["Medium", "4", "1 pair · 2 certificates · 1 endpoint"],
+  ])
+    await expect(figures.getByRole("definition").filter({ has: page.getByText(of, { exact: true }) })).toHaveText(`${value}${of}`)
+  await expect(figures).toContainText(/Critical4.*High12.*Medium4/)
+
+  // A realm with nothing weak today says what it is open to instead.
+  await page.goto("/discover/reports/readiness?realm=field")
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: High. Realm field is not ready for post-quantum cryptography: nothing is weak today, but 4 items use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists."
+  )
 })
 
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {

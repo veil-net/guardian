@@ -75,6 +75,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
   const share = pct(r.posture.safe, r.posture.cryptographic)
   const period = `${fdate(r.period.from)} to ${fdate(r.period.to)}`
   const urgent = r.steps.slice(0, 3)
+  const wide = guardianWide(r)
 
   return (
     <article aria-label="Readiness report" data-report className="mx-auto w-full max-w-4xl bg-card ring-1 ring-foreground/10 print:max-w-none print:bg-transparent print:ring-0">
@@ -135,32 +136,31 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
           </Section>
 
           <Section id="summary" title="1 · Executive summary">
-            <div className={cn("flex items-start gap-3 border px-4 py-3", POSTURE_TINT[r.posture.level])}>
+            <div role="note" aria-label="Overall rating" className={cn("flex items-start gap-3 border px-4 py-3", POSTURE_TINT[r.posture.level])}>
               <ToneMark tone={POSTURE_TONE[r.posture.level]} className="mt-1.5" />
               <p className="text-sm">
-                <strong>Posture: {r.posture.level === "clear" ? "clear" : SEVERITY_WORD[r.posture.level].toLowerCase()}.</strong> Open findings
-                cover {r.posture.open.critical} critical, {r.posture.open.high} high and {r.posture.open.medium} medium items: service pairs,
-                probed endpoints and issued certificates. {share}% of the {plural(r.posture.cryptographic, "service pair")} that carry
-                cryptography are quantum-safe. The worst open finding sets the posture; nothing else is weighed in.
+                <strong>Overall rating: {r.posture.level === "clear" ? "Clear" : SEVERITY_WORD[r.posture.level]}.</strong> {verdict(r, name)}
               </p>
             </div>
+            <p className="text-sm">{[pairWords(r, share), wideWords(wide), "The overall rating is the severity of the worst open finding."].filter(Boolean).join(" ")}</p>
             <div role="group" aria-label="Figures">
             <dl className="grid grid-cols-3 border max-sm:grid-cols-2">
               {(
                 [
-                  ["Service pairs", String(r.summary.pairs), undefined],
-                  ["Quantum-safe", `${share}%`, "ok"],
-                  ["Critical", String(r.summary.critical), "bad"],
-                  ["High", String(r.summary.high), "warn"],
-                  ["Medium", String(r.summary.medium), undefined],
-                  ["Nodes reporting", `${r.scope.coverage.reporting} of ${r.scope.coverage.machines}`, undefined],
-                ] as [string, string, Tone | undefined][]
-              ).map(([k, v, tone]) => (
+                  ["Service pairs", String(r.summary.pairs), undefined, undefined],
+                  ["Quantum-safe", `${share}%`, "ok", undefined],
+                  ...LEVELS.map((s) => [SEVERITY_WORD[s], String(r.posture.open[s]), FIGURE_TONE[s], parts(r.summary[TIER[s]], wide[s])] as const),
+                  ["Nodes reporting", `${r.scope.coverage.reporting} of ${r.scope.coverage.machines}`, undefined, undefined],
+                ] as [string, string, Tone | undefined, string | undefined][]
+              ).map(([k, v, tone, of]) => (
                 <div key={k} className="border-r border-b px-3.5 py-2.5">
                   <dt className="text-xs text-muted-foreground">{k}</dt>
-                  <dd className="mt-0.5 flex items-center gap-1.5 text-2xl font-semibold tabular-nums">
-                    <ToneMark tone={tone} />
-                    {v}
+                  <dd className="mt-0.5">
+                    <span className="flex items-center gap-1.5 text-2xl font-semibold tabular-nums">
+                      <ToneMark tone={tone} />
+                      {v}
+                    </span>
+                    {of && <span className="block text-xs text-foreground/60">{of}</span>}
                   </dd>
                 </div>
               ))}
@@ -574,6 +574,73 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
       </PrintFrame>
     </article>
   )
+}
+
+type Level = Exclude<ApiReadinessReport["posture"]["level"], "clear">
+
+/** The three levels the figures and the rating sentence count, worst first. */
+const LEVELS: Level[] = ["critical", "high", "medium"]
+
+/** The summary's tier for each level: the pairs the inventory counts there. */
+const TIER = { critical: "critical", high: "high", medium: "medium" } as const satisfies Record<Level, keyof ApiReadinessReport["summary"]>
+
+const FIGURE_TONE: Record<Level, Tone | undefined> = { critical: "bad", high: "warn", medium: undefined }
+
+/**
+ * Guardian's own endpoints and certificates at each level: what its
+ * guardian-wide findings count beside the pairs. An endpoint a pair already
+ * counts (`alsoIn`) is not counted twice.
+ */
+function guardianWide(r: ApiReadinessReport): Record<Level, { endpoints: number; certificates: number }> {
+  const out = Object.fromEntries(LEVELS.map((s) => [s, { endpoints: 0, certificates: 0 }])) as Record<Level, { endpoints: number; certificates: number }>
+  for (const f of r.findings) {
+    if (!f.guardianWide || f.severity === "informational") continue
+    out[f.severity].certificates += f.certificates
+    out[f.severity].endpoints += f.count - f.pairs - f.certificates
+  }
+  return out
+}
+
+/** "11 pairs · 1 endpoint": what a level's figure is made of. */
+const parts = (pairs: number, w: { endpoints: number; certificates: number }) =>
+  [plural(pairs, "pair"), w.certificates ? plural(w.certificates, "certificate") : "", w.endpoints ? plural(w.endpoints, "endpoint") : ""].filter(Boolean).join(" · ")
+
+/** The rating in one sentence: what it means for the scope. */
+function verdict(r: ApiReadinessReport, name: string) {
+  const scope = r.scope.all ? "Every realm" : `Realm ${name}`
+  const { open } = r.posture
+  switch (r.posture.level) {
+    case "critical":
+      return `${scope} is not ready for post-quantum cryptography: ${open.critical} of its service ${open.critical === 1 ? "pair has" : "pairs have"} weaknesses an attacker can exploit today, without a quantum computer.`
+    case "high":
+      return `${scope} is not ready for post-quantum cryptography: nothing is weak today, but ${plural(open.high, "item")} ${open.high === 1 ? "uses" : "use"} a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists.`
+    case "medium":
+      return `${scope} has no quantum-vulnerable key exchange, but ${plural(open.medium, "item")} ${open.medium === 1 ? "falls" : "fall"} short of the standard the policy requires or ${open.medium === 1 ? "relies" : "rely"} on a classical signature.`
+    default:
+      return "Everything in scope is quantum-safe or carries no cryptography."
+  }
+}
+
+/** "a, b and c". */
+const listed = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : (words[0] ?? ""))
+
+/** The pairs alone, as the inventory counts them: the share, then each level, then what could not be rated. */
+function pairWords(r: ApiReadinessReport, share: number) {
+  const s = r.summary
+  const levels = LEVELS.filter((l) => s[TIER[l]] > 0).map((l, i) => {
+    const n = s[TIER[l]]
+    return i === 0 ? `${n} ${n === 1 ? "is" : "are"} ${l}` : `${n} ${l}`
+  })
+  const unrated = s.unassessed ? `${s.unassessed} could not be assessed` : ""
+  const rest = levels.length ? `${listed(levels)}${unrated ? `, and ${unrated}` : ""}` : unrated
+  const safe = `Of the ${plural(r.posture.cryptographic, "service pair")} that use encryption, ${r.posture.safe} (${share}%) ${r.posture.safe === 1 ? "is" : "are"} already quantum-safe.`
+  return rest ? `${safe} ${rest}.` : safe
+}
+
+/** Guardian's own endpoints and certificates, apart from the pairs: "Guardian's own … add 1 high and 3 medium." */
+function wideWords(wide: Record<Level, { endpoints: number; certificates: number }>) {
+  const levels = LEVELS.filter((l) => wide[l].endpoints + wide[l].certificates > 0).map((l) => `${wide[l].endpoints + wide[l].certificates} ${l}`)
+  return levels.length ? `Guardian's own TLS endpoints and certificates add ${listed(levels)}.` : ""
 }
 
 const POSTURE_TONE: Record<ApiReadinessReport["posture"]["level"], Tone> = {

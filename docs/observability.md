@@ -505,8 +505,10 @@ assessor (`api/src/inventory/report.ts`, built from what the routes above alread
 over the same query): who it is for (the deployment, its profile, the handling marking,
 who opened it), its scope and what it left out and why (a node not reporting or not
 observing, the pairs with no cryptography, the network not asked for, the realms outside
-it, an endpoint unreachable or not yet probed), the posture (the worst open finding and
-the quantum-safe share, nothing weighed or scored), the findings, the plan's steps
+it, an endpoint unreachable or not yet probed), the overall rating (`posture`: the worst
+open finding and the quantum-safe share, nothing weighed or scored; each level's count is
+its pairs, as the summary counts them, plus guardian's own endpoints and certificates),
+the findings, the plan's steps
 against the profile's deadlines, what already holds, the catalogue's controls that call on
 the inventory, the probes, the certificates or the coverage (the profile's framework
 first), the changes and the trend, and an appendix of node coverage, endpoints and

@@ -1032,8 +1032,11 @@ Discover's readiness report is the API's document (`GET
 /realms/:id/inventory/report`, `GET /inventory/report`), laid out, never worked
 out: its marking, a cover with the designation block (marking, controlled by,
 point of contact, generated, report ID, scope, policy and profile, record),
-document control, then 1 the executive summary (the posture, the figures, a
-`MixBar` of the tiers, what needs doing first, what holds, the deadlines), 2
+document control, then 1 the executive summary (the overall rating and one
+sentence on what it means, then the pairs and guardian's own endpoints and
+certificates counted apart, so that the figures, each level its pairs plus
+guardian's own, add up to what the sentences say; a `MixBar` of the tiers,
+what needs doing first, what holds, the deadlines), 2
 scope and method (what was in scope, what was not and why, how it was
 assessed, the rating criteria, limitations), 3 the findings summary, 4 each
 finding in full, 5 the roadmap (`DeadlineLine` and the steps), 6 the controls,
@@ -1052,7 +1055,7 @@ files holding the full pair list, and terms.
   page sideways.
 - **Its levels** are the finding's soft badge (`SeverityBadge`: Critical, High,
   Medium, Informational on the calm scale) and `ToneMark`s on the figures; the
-  posture is a tint on the level's colour.
+  overall rating (the API's `posture`) is a tint on the level's colour.
 
 ## Motion
 
