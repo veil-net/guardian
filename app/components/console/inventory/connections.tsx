@@ -390,8 +390,8 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
         </span>
       </TableCell>
       {/* What ran it, as the observer named it: cut short here, whole in its title. */}
-      <TableCell className={cn(tableCell, "max-w-28 truncate")} title={s.application ?? undefined}>
-        {s.application ?? <span className="text-muted-foreground">Unidentified</span>}
+      <TableCell className={cn(tableCell, "max-w-28 truncate font-mono")} title={s.application ?? undefined}>
+        {s.application ?? <span className="text-muted-foreground">unidentified</span>}
       </TableCell>
       <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
       {/* A name this console has not got is anchor's word, however long: cut short here, whole in its title. */}

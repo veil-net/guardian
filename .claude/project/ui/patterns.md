@@ -295,6 +295,10 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   no budget counts). So what sits over the panel is in the header that is
   measured wherever it can be: a page's tabs are `PageHeader`'s `below`,
   never a row under it.
+  A table too wide for its panel scrolls sideways inside it, never the page:
+  the inventory's connections table is at least 1024 px (`min-w-256`), so a
+  service's name breaks only at its dots, and it fits its panel from a
+  1920 px window.
   Nothing between
   the body and the table scrolls on its own (no `overflow-x-auto` wrapper), or
   the header row sticks to that instead. On a phone the page scrolls as a
@@ -375,7 +379,8 @@ a `.dark` box and reads its colours there.
   revoking a node moves only those named after it, each by one slot; a zone
   grows only when its square is full, and the other zones may then shift.
   Each delegation runs along grid lines through no other realm's zone
-  (one turn, or two where one would cross), and each flow along grid lines.
+  (one turn, or two where one would cross); a flow runs from one block's
+  middle to the other's, drawn as an arc (`arc`).
   Revoked nodes are counted on their realm's card, not drawn. A realm may be
   folded into one tower in its middle cell, a storey a node; its zone keeps
   its cells.
@@ -401,8 +406,10 @@ a `.dark` box and reads its colours there.
   list its nodes with their states and credentials while the pointer is on
   it, its zone or a block of it, and flying in to its realm when clicked; a
   tag over every node, its words where it needs someone ("expired", "5 d
-  left", "silent · 3 d left") and its name where it does not, clear of the
-  other blocks' tops; each delegation's days on its line; a tooltip on hover. A
+  left", "silent · 3 d left") and its name where it does not, over its
+  block, or beside it or on the floor in front of it where the blocks behind
+  fill the room, and never over another block, so each block can still be
+  pointed at; each delegation's days on its line; a tooltip on hover. A
   level on the map is a `ToneMark` beside words in the page's colour, as
   everywhere else. Cards, tags and days are laid so that none covers another,
   cards off every zone where there is room (over one where there is not) and
@@ -427,8 +434,14 @@ a `.dark` box and reads its colours there.
   panel: state, credential and its last day, renewed, address, AnchorID,
   owner, path, when it last reported and its uptime, its connections and
   peers now, and, where its realm's flows were read, its last hour's peers
-  ("Not read" where they were not), with Open node. A click on a tag selects
-  its node too; the tags are for the pointer, the list the way in by keyboard. Flying out or to another realm lets the node go.
+  ("Not read" where they were not), with Open node. The panel is always
+  shown: where no place beside the block is free it may lie over a realm's
+  name, and failing that it is moved into the view on the side with room,
+  never over its own block. A tag is part of the map under the pointer: a
+  click on it selects its node, hovering it is hovering its block, a drag
+  from it pans and the wheel over it zooms; the tags are for the pointer, the
+  list the way in by keyboard. Flying out or to another realm, or folding its
+  realm, lets the node go, and showing its nodes again does not bring it back.
   Realms or Nodes in the header folds or shows every realm, and neither is
   chosen while some are folded and some not; − or + on a card that one; a
   click on a tower shows its nodes.
@@ -1040,12 +1053,16 @@ print styles are its own `<style>`, theme variables only:
 Discover's readiness report is the API's document (`GET
 /realms/:id/inventory/report`, `GET /inventory/report`), laid out, never worked
 out: its marking, a cover with the designation block (marking, prepared for,
-prepared by with their role, generated, report ID, scope, policy and profile;
-document control then holds distribution and the access record),
-document control, then 1 the executive summary (the overall rating and one
-sentence on what it means, then the pairs and guardian's own endpoints and
+prepared by with their role (`roleWord`), generated, report ID, scope,
+policy and profile, the last field across the row where the count is odd),
+document control (with the distribution and the access record), then 1 the
+executive summary (the overall rating and one sentence on what it means,
+whose items it counts, guardian's own named as such, and for a clear rating
+what could not be assessed; then the pairs and guardian's own endpoints and
 certificates counted apart, so that the figures, each level its pairs plus
-guardian's own, add up to what the sentences say; a `MixBar` of the tiers,
+guardian's own, add up to what the sentences say, a scope with no
+cryptographic pair saying so rather than a share of nothing; a `MixBar` of
+the pairs' tiers, captioned as service pairs,
 top priorities, already in good shape, the deadlines), 2 scope and method (in
 scope, out of scope, method, rating criteria, limitations), 3 the findings
 summary, 4 each finding in full, 5 the roadmap (`DeadlineLine` and the steps),

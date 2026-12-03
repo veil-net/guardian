@@ -266,6 +266,26 @@ test.describe("what the observer names", () => {
     await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(3)).toHaveText("—")
   })
 
+  test("an application the observer could not name says so, and a long one is cut short in its column, whole on hover @desktop", async ({ page }) => {
+    const long = "com.example.historian-collector-service-with-a-long-name"
+    await page.route(/\/api\/guardian\/realms\/field\/inventory\?/, async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      const services: { server: string; port: number; application: string | null }[] = body.services
+      body.services = services.map((s) =>
+        s.server === "10.30.0.60" && s.port === 502 ? { ...s, application: null } : s.application ? { ...s, application: s.application === "scada-hmi" ? s.application : long } : s
+      )
+      await route.fulfill({ response, json: body })
+    })
+    await page.reload()
+    const modbus = tableRows(page).filter({ hasText: "10.30.0.60:502" }).getByRole("cell").nth(1)
+    await expect(modbus).toHaveText("unidentified")
+    const named = tableRows(page).getByRole("cell").filter({ hasText: long }).first()
+    await expect(named).toHaveAttribute("title", long)
+    expect(await named.evaluate((el) => el.scrollWidth > el.clientWidth), "cut short").toBe(true)
+    expect(await named.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/mono/i)
+  })
+
   test("with the new columns a service's name is still whole, every heading is on one line, and the table fits its panel from 1920 @desktop", async ({ page }) => {
     await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
     await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" })).toBeVisible()
@@ -290,7 +310,8 @@ test.describe("what the observer names", () => {
     // At 1440 the table scrolls sideways in its panel rather than squeeze the names; on a wider screen it fits.
     const table = page.getByRole("table")
     const over = () => table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))
-    expect(await table.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth)).toBe(true)
+    expect(await table.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth), "the panel scrolls").toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "the page does not").toBe(true)
     await page.setViewportSize({ width: 1920, height: 1080 })
     await expect.poll(over).toBeLessThanOrEqual(0)
     await page.setViewportSize({ width: 1440, height: 900 })
