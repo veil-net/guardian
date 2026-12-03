@@ -265,6 +265,7 @@ export function NetworkMap({ className }: { className?: string }) {
       data-state={view.state}
       data-nodes={drawn?.nodes}
       data-flows={drawn?.flows}
+      data-online={drawn?.online}
       data-camera={drawn ? view.where.camera ?? "all" : undefined}
       data-floor={drawn ? view.where.floor : undefined}
       data-motion={drawn ? view.where.motion : undefined}

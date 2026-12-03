@@ -24,7 +24,8 @@
  * `.dark` box and reads its colours there.
  *
  * It moves all the time, whatever the system's reduced-motion setting, because
- * its motion is what it says: a light trail runs along each delegation, an
+ * its motion is what it says: a ring pulses out from the base of every node
+ * that reports, one after another, a light trail runs along each delegation, an
  * expiring node's edges blink to the critical tone, light rises up each
  * genesis beam and its halo turns. It stops drawing only while nobody can see
  * it: scrolled out of view, or the tab hidden.
@@ -111,8 +112,9 @@ const FILL = 0.86
 const FILL_REALM = 0.5
 /** A flight's length in ms, eased out. */
 const FLIGHT = 700
-/** How long an expiring node's edges hold each colour, in seconds. */
+/** How long an expiring node's edges hold each colour, and a pulse takes to spread, in seconds. */
 const BLINK = 0.55
+const PULSE = 2.2
 /** How far a key pans, in pixels, and how far a press may move and still be a click. */
 const KEY_PAN = 60
 const SLOP = 4
@@ -645,6 +647,20 @@ function createEngine(
     })
   }
 
+  /** A ring on the floor growing out from a block's base and fading, the next block's a beat later. */
+  let order = 0
+  const pulse = (group: Group, p: Palette, light: Light, i: number) => {
+    const ring = glowLines(square(0, 0, 0.5, 0.004), p.tone(light === "expiring" ? "ok" : LIGHT_TONE[light]), 1.25, { halo: 2 })
+    group.add(ring.group)
+    const lag = (i * 0.37) % PULSE
+    tickers.push((t) => {
+      const k = ((t + lag) % PULSE) / PULSE
+      ring.group.scale.setScalar(0.6 + 1.3 * k)
+      ring.materials[0].opacity = 0.16 * (1 - k)
+      ring.materials[1].opacity = 0.9 * (1 - k)
+    })
+  }
+
   const drawBlock = (b: Block, p: Palette) => {
     const group = new Group()
     const bodies =
@@ -652,7 +668,8 @@ function createEngine(
         ? TIERS.map(([inset, top], i) => tier(group, b.light, p, inset, i ? TIERS[i - 1][1] : 0, top, i === TIERS.length - 1))
         : [tier(group, b.light, p, INSET, 0, b.height)]
     for (const body of bodies) body.userData = { block: b.id }
-    if (b.kind === "genesis" && b.light === "online") beacon(group, p)
+    if (b.kind === "genesis" && b.live) beacon(group, p)
+    if (b.live) pulse(group, p, b.light, order++)
     group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
     content.add(group)
   }
@@ -665,6 +682,7 @@ function createEngine(
       content.remove(child)
     }
     tickers = []
+    order = 0
     const p = palette(host)
     srgb(p.tone("ok"), (floor.material as ShaderMaterial).uniforms.uColour.value)
 
@@ -923,7 +941,8 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
             data-at={`block:${b.id}`}
             data-node={b.node?.id}
             data-light={b.light}
-            data-beacon={b.kind === "genesis" ? (b.light === "online" ? "lit" : "dark") : undefined}
+            data-beacon={b.kind === "genesis" ? (b.live ? "lit" : "dark") : undefined}
+            data-pulse={b.live ? "on" : "still"}
             className={point}
           />
         ))}

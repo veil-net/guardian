@@ -166,6 +166,7 @@ export function NetworkView({
         anchor: n.anchor,
         genesis: n.genesis,
         ...nodeLight(n, t),
+        live: !t.silent,
         word: machineState(n, t).word,
         meta: [t.silent ? "" : t.reach === "symmetric NAT" ? "relayed" : reachedText(t), credShort(n)].filter(Boolean).join(" · "),
         relayed: !t.silent && t.reach === "symmetric NAT",

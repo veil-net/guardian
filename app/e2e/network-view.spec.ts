@@ -182,6 +182,16 @@ test("a genesis node not reporting is unlit, and its beacon goes dark", async ({
   await expect(card.locator('[data-beacon="lit"]')).toHaveCount(2)
 })
 
+test("every node reporting pulses from its base, and one not reporting stays still", async ({ page }) => {
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  // 17 in service, ws-ops-03 and rugged-04 not reporting.
+  await expect(card).toHaveAttribute("data-online", "15")
+  await expect(card.locator('[data-node="n-ws-ops-03"]')).toHaveAttribute("data-pulse", "still")
+  await expect(card.locator('[data-node="n-rugged-03"]')).toHaveAttribute("data-pulse", "on")
+})
+
 test("a user sees the realms and nodes, and no flows are asked for", async ({ page }) => {
   await asRole(page, "user")
   const asked: string[] = []

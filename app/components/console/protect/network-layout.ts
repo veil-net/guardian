@@ -52,6 +52,8 @@ export interface LayoutNode {
   meta: string
   /** Over its block when it needs someone: "expired", "5 d left", "silent"; empty when it does not. */
   tag: string
+  /** Reporting: its block pulses, and a genesis node's beacon is lit. */
+  live: boolean
   /** Behind a symmetric NAT: its traffic is relayed through the genesis nodes. */
   relayed: boolean
   /** The relay circuits a genesis node carries. */
@@ -107,6 +109,8 @@ export interface Block {
   tag: string
   /** A tower's storeys, bottom first, one per node; a node's block has none. */
   storeys: Light[]
+  /** It pulses: its node reports, or for a tower, any of its nodes. */
+  live: boolean
   node: LayoutNode | null
 }
 
@@ -140,7 +144,7 @@ export interface NetworkModel {
   flows: Trail[]
   /** Nodes in service. */
   nodes: number
-  /** Blocks that pulse: online nodes, and folded realms with any node online. */
+  /** Blocks that pulse: nodes reporting, and folded realms with any node reporting. */
   online: number
   bounds: { x0: number; y0: number; x1: number; y1: number }
 }
@@ -281,7 +285,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
       x1: x0 + w,
       y1: y0 + h,
       folded: fold.has(r.id),
-      online: own.filter((n) => n.light === "online").length,
+      online: own.filter((n) => n.live).length,
       total: own.length,
       revoked: r.revoked,
       nodes: own.map((n) => n.id),
@@ -321,6 +325,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
         light: worst,
         tag: said.join(" · "),
         storeys,
+        live: own.some((n) => n.live),
         node: null,
       })
       continue
@@ -335,6 +340,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
         light: n.light,
         tag: n.tag,
         storeys: [],
+        live: n.live,
         node: n,
       })
   }
@@ -402,7 +408,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
     wires,
     flows: trails,
     nodes: nodes.filter((n) => cellOf.has(n.id)).length,
-    online: blocks.filter((b) => (b.kind === "tower" ? b.storeys.includes("online") : b.light === "online")).length,
+    online: blocks.filter((b) => b.live).length,
     bounds,
   }
 }
