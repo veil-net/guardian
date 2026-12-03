@@ -66,7 +66,7 @@ type MapState = "loading" | "ready" | "fallback"
 export function useNetworkView() {
   const webgl = React.useSyncExternalStore(never, canDraw, () => null)
   const [report, setReport] = React.useState<SceneReport | null>(null)
-  const [where, setWhere] = React.useState<SceneView>({ camera: null, floor: "", motion: "off-screen", focus: null, lit: 0 })
+  const [where, setWhere] = React.useState<SceneView>({ camera: null, floor: "", motion: "off-screen", focus: null, lit: 0, selected: null })
   const state: MapState =
     webgl === false || report?.state === "fallback" ? "fallback" : report?.state === "ready" ? "ready" : "loading"
   return { webgl, state, report, onReport: setReport, where, onView: setWhere }
@@ -205,6 +205,7 @@ export function NetworkView({
           focus={focus}
           theme={theme}
           summary={summary}
+          traffic={g.can.audit}
           onOpen={g.openNode}
           onReport={view.onReport}
           onView={view.onView}

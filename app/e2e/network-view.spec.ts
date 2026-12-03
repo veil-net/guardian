@@ -209,6 +209,30 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
+test("a click on a block selects its node: a ring marks it, and the inspector says its path and peers and opens it", async ({ page }) => {
+  test.skip(isMobile(page), "a phone taps: its own test")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
+  await picture(page).scrollIntoViewIfNeeded()
+  const b = (await card.locator('[data-node="n-rugged-02"]').boundingBox())!
+  await page.mouse.click(b.x, b.y + 8)
+  await expect(card).toHaveAttribute("data-selected", "n-rugged-02")
+  await expect(card).toHaveAttribute("data-camera", "field")
+  const inspector = card.getByRole("region", { name: "rugged-02" })
+  await expect(inspector).toContainText("Relayed through the genesis nodes")
+  await expect(inspector).toContainText(/Credential\s*18 d left/)
+  await expect(inspector.getByRole("listitem")).toHaveCount(3)
+
+  // Closed, the realm's card is back in the corner, and a row of it selects too.
+  await inspector.getByRole("button", { name: "Close" }).click()
+  await expect(card).not.toHaveAttribute("data-selected", /./)
+  await card.locator('[data-realm-card="field"]').getByRole("listitem").filter({ hasText: "uplink-1" }).click()
+  await expect(card).toHaveAttribute("data-selected", "n-uplink-1")
+  await card.getByRole("region", { name: "uplink-1" }).getByRole("button", { name: "Open node" }).click()
+  await expect(nodeSheet(page, "uplink-1")).toBeVisible()
+})
+
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
   await page.goto("/protect")
   const card = map(page)

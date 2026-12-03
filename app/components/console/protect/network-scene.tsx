@@ -9,8 +9,12 @@
  * The camera never turns. A drag pans it, the wheel or a pinch zooms it about
  * the pointer, W A S D and the arrow keys pan it; a click on a realm's zone,
  * or on it in the minimap, flies it in to the realm, eased, and Esc, a click
- * on the open floor or Reset view flies it back out to the whole network. On
- * a phone one finger scrolls the page, and two pan and pinch.
+ * on the open floor or Reset view flies it back out to the whole network. A
+ * click on a block, or on its row in its realm's card, selects its node: a
+ * ring turns on the floor round it, the camera flies in to its realm, and an
+ * inspector in the corner says its state, credential, path and last hour's
+ * peers, with Open node for its sheet. On a phone one finger scrolls the
+ * page, and two pan and pinch.
  *
  * The floor is one plane that follows the camera, its grid drawn by a shader
  * and fading into the dark at the rim, so the view never reaches an edge.
@@ -69,9 +73,14 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js"
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js"
 import { cn } from "cn"
 
+import { XIcon } from "lucide-react"
+
 import { StatusDot } from "@/components/console/primitives"
+import { Button } from "@/components/ui/button"
 import { HEIGHT, LIGHT_TONE, type Block, type Cell, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
 import { cssRgb, mixRgb, realmCss, surfaceRgb, themeRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
+import { plural } from "@/lib/guardian/format"
+import { bytes } from "@/lib/guardian/metric-format"
 import type { Tone } from "@/lib/guardian/tone"
 
 /** What the buttons over the view do: a step each, or a flight. */
@@ -94,6 +103,8 @@ export interface SceneView {
   /** The node under the pointer or in the list's focus, and how many of its flows are lit. */
   focus: string | null
   lit: number
+  /** The node selected, whose inspector is open. */
+  selected: string | null
 }
 
 /** What the scene says of itself: drawn, with what it drew, or gone to the list. */
@@ -107,6 +118,8 @@ interface SceneProps {
   theme: string
   /** What the picture shows, for a screen reader. */
   summary: string
+  /** Whether the last hour's flows were read: an inspector says a node's traffic only then. */
+  traffic: boolean
   onOpen: (id: string) => void
   onReport: (report: SceneReport) => void
   onView: (view: SceneView) => void
@@ -393,6 +406,7 @@ type Hit = { block?: string; zone?: string }
 interface Engine {
   setModel: (model: NetworkModel) => { nodes: number; flows: number; online: number }
   setFocus: (id: string | null) => void
+  setSelected: (id: string | null) => void
   controls: SceneControls
   dispose: () => void
 }
@@ -406,7 +420,7 @@ function createEngine(
   overlay: HTMLDivElement,
   canvas: HTMLCanvasElement,
   gl: WebGL2RenderingContext,
-  on: { lost: () => void; view: (view: SceneView) => void; hover: (hit: Hit | null) => void }
+  on: { lost: () => void; view: (view: SceneView) => void; hover: (hit: Hit | null) => void; select: (id: string | null) => void }
 ): Engine {
   const renderer = new WebGLRenderer({ canvas, context: gl, antialias: true, alpha: true })
   renderer.setClearColor(0x000000, 0)
@@ -437,6 +451,12 @@ function createEngine(
   let lifts = new Map<string, Group>()
   let trails: { a: string; b: string; route: LineMaterial[]; moving: Group | null }[] = []
 
+  /** The node selected, and the ring turning on the floor round its block. */
+  let selected: string | null = null
+  const marks = new Group()
+  scene.add(marks)
+  let turn: ((t: number) => void) | null = null
+
   let model: NetworkModel | null = null
   let raf = 0
   let disposing = false
@@ -459,8 +479,8 @@ function createEngine(
     camera.updateMatrixWorld()
     // The floor follows the camera, a whole cell at a time, so its lines stay on the cells.
     floor.position.set(Math.round(view.x), 0, Math.round(view.y))
-    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}`, motion, focus, lit }
-    const key = `${now.camera}|${now.floor}|${now.motion}|${now.focus}|${now.lit}`
+    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}`, motion, focus, lit, selected }
+    const key = `${now.camera}|${now.floor}|${now.motion}|${now.focus}|${now.lit}|${now.selected}`
     if (key !== told) {
       told = key
       on.view(now)
@@ -677,6 +697,7 @@ function createEngine(
     if (disposing || motion !== "running") return
     const t = performance.now() / 1000
     for (const tick of tickers) tick(t)
+    turn?.(t)
     if (flight) {
       const t = Math.min(1, (performance.now() - flight.t0) / FLIGHT)
       const e = ease(t)
@@ -878,6 +899,26 @@ function createEngine(
     }
   }
 
+  /** A dashed ring round the selected node's block, turning, and a fainter square outside it. */
+  const mark = () => {
+    for (const child of [...marks.children]) {
+      release(child)
+      marks.remove(child)
+    }
+    turn = null
+    const b = selected ? model?.blocks.find((x) => x.id === selected) : undefined
+    if (!b) return
+    const fg = themeRgb(host, "--foreground", [250, 250, 250])
+    const ring = glowLines(square(0, 0, 0.72, 0.006), fg, 1.5, { halo: 2, dash: [0.4, 0.2] })
+    const frame = glowLines(square(0, 0, 0.9, 0.006), fg, 1, { halo: 1, opacity: 0.35 })
+    const group = new Group().add(ring.group, frame.group)
+    group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
+    marks.add(group)
+    turn = (t) => {
+      ring.group.rotation.y = (t * 0.6) % (Math.PI * 2)
+    }
+  }
+
   const setModel = (m: NetworkModel) => {
     const first = !model
     model = m
@@ -933,6 +974,7 @@ function createEngine(
     anchors = next
 
     mini = miniMap(m.zones)
+    mark()
     if (first) frame(m)
     if (motion === "running") invalidate()
     else still()
@@ -948,8 +990,13 @@ function createEngine(
   }
   const click = (sx: number, sy: number) => {
     const hit = pick(sx, sy)
-    if (hit?.zone) fly(hit.zone)
-    else if (!hit) fly(null)
+    if (hit?.block) {
+      if (model?.blocks.find((b) => b.id === hit.block)?.node) on.select(hit.block)
+    } else if (hit?.zone) fly(hit.zone)
+    else {
+      on.select(null)
+      fly(null)
+    }
   }
 
   // A mouse or pen drags the floor; on a touch screen one finger is the
@@ -1025,7 +1072,10 @@ function createEngine(
     if (step[k]) panBy(...step[k])
     else if (k === "+" || k === "=") zoomAt(ZOOM)
     else if (k === "-") zoomAt(1 / ZOOM)
-    else if (k === "escape") fly(null)
+    else if (k === "escape") {
+      on.select(null)
+      fly(null)
+    }
     else return
     e.preventDefault()
   }
@@ -1050,6 +1100,12 @@ function createEngine(
       focus = id
       light()
       canvas.style.cursor = id ? "pointer" : "grab"
+      aim()
+      invalidate()
+    },
+    setSelected: (id) => {
+      selected = id
+      mark()
       aim()
       invalidate()
     },
@@ -1083,7 +1139,7 @@ function createEngine(
 }
 
 /** The canvas and the labels laid over it. */
-export function NetworkScene({ model, focus, theme, summary, onReport, onView, ref }: SceneProps) {
+export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, onReport, onView, ref }: SceneProps) {
   const hostRef = React.useRef<HTMLDivElement>(null)
   const overlayRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
@@ -1099,6 +1155,15 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
   const shown = hover ?? focus
   // A realm's card opens while the pointer is on it, its zone or one of its blocks.
   const open = card ?? (hit?.block ? model.blocks.find((b) => b.id === hit.block)?.realm : hit?.zone) ?? null
+  const [picked, setPicked] = React.useState<string | null>(null)
+  const selected = picked && model.blocks.some((b) => b.id === picked && b.node) ? picked : null
+  /** Select a node, flying in to its realm; or let it go. */
+  const select = (id: string | null) => {
+    setPicked(id)
+    const b = id ? model.blocks.find((x) => x.id === id) : undefined
+    if (b) engineRef.current?.controls.fly(b.realm)
+  }
+  const selectEvent = React.useEffectEvent((id: string | null) => select(id))
   const hovered = React.useEffectEvent((h: Hit | null) => setHit((was) => (was?.block === h?.block && was?.zone === h?.zone ? was : h)))
   const viewed = React.useEffectEvent((v: SceneView) => {
     setCamera(v.camera)
@@ -1122,7 +1187,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
     }
     host.prepend(canvas)
     canvasRef.current = canvas
-    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (h) => hovered(h) })
+    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (h) => hovered(h), select: (id) => selectEvent(id) })
     engineRef.current = engine
     return () => {
       engineRef.current = null
@@ -1139,6 +1204,10 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
   React.useLayoutEffect(() => {
     engineRef.current?.setFocus(shown)
   }, [shown, model])
+
+  React.useLayoutEffect(() => {
+    engineRef.current?.setSelected(selected)
+  }, [selected, model])
 
   React.useLayoutEffect(() => {
     const engine = engineRef.current
@@ -1169,6 +1238,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
       hot={hover}
       onHover={(on) => setCard(on ? z.id : null)}
       onRow={setRow}
+      onPick={select}
       onFly={() => fly(pinned ? null : z.id)}
     />
   )
@@ -1244,7 +1314,11 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
               </span>
             )
         )}
-        {flown ? (
+        {selected ? (
+          <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
+            <Inspector model={model} id={selected} traffic={traffic} onOpen={onOpen} onClose={() => setPicked(null)} />
+          </div>
+        ) : flown ? (
           <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
             {cardOf(flown, true)}
           </div>
@@ -1273,6 +1347,7 @@ function RealmCard({
   hot,
   onHover,
   onRow,
+  onPick,
   onFly,
 }: {
   model: NetworkModel
@@ -1284,6 +1359,7 @@ function RealmCard({
   hot: string | null
   onHover: (on: boolean) => void
   onRow: (id: string | null) => void
+  onPick: (id: string) => void
   onFly: () => void
 }) {
   const nodes = z.nodes.map((id) => model.blocks.find((b) => b.node?.id === id)?.node ?? null).filter((n) => n !== null)
@@ -1327,8 +1403,9 @@ function RealmCard({
           {nodes.map((n) => (
             <li
               key={n.id}
-              className={cn("flex h-6 items-center gap-2 px-3", hot === n.id && "bg-muted")}
+              className={cn("flex h-6 cursor-pointer items-center gap-2 px-3", hot === n.id && "bg-muted")}
               onPointerEnter={() => onRow(n.id)}
+              onClick={() => onPick(n.id)}
             >
               <StatusDot tone={LIGHT_TONE[n.light]} className="size-2" />
               <span className="font-mono">{n.name}</span>
@@ -1368,6 +1445,80 @@ function Minimap({ model, camera, onFly }: { model: NetworkModel; camera: string
       ))}
       <polygon data-mini-view points="" className="pointer-events-none fill-none stroke-foreground" />
     </svg>
+  )
+}
+
+/**
+ * The selected node's inspector, in the view's corner: its state, its
+ * credential, how it is reached, and, when the flows were read, its last
+ * hour's traffic with its three largest peers; Open node opens its sheet.
+ */
+function Inspector({
+  model,
+  id,
+  traffic,
+  onOpen,
+  onClose,
+}: {
+  model: NetworkModel
+  id: string
+  traffic: boolean
+  onOpen: (id: string) => void
+  onClose: () => void
+}) {
+  const b = model.blocks.find((x) => x.id === id)
+  const n = b?.node
+  if (!b || !n) return null
+  const zone = model.zones.find((z) => z.id === b.realm)
+  const names = new Map(model.blocks.flatMap((x) => (x.node ? [[x.node.id, x.node.name] as const] : [])))
+  const peers = model.flows
+    .filter((f) => f.a === n.id || f.b === n.id)
+    .map((f) => ({ id: f.a === n.id ? f.b : f.a, bytes: f.bytes }))
+    .sort((p, q) => q.bytes - p.bytes)
+  const total = peers.reduce((t, p) => t + p.bytes, 0)
+  const late = n.light === "expiring" || n.light === "expired"
+  return (
+    <section aria-label={n.name} data-inspector={n.id} className="w-68 border bg-card/95 text-xs">
+      <header className="flex items-center gap-2 border-b py-1 pr-1 pl-3">
+        <StatusDot tone={LIGHT_TONE[n.light]} className="size-2.5" />
+        <span className="font-mono text-sm font-semibold">{n.name}</span>
+        <span className="text-foreground/60">{zone?.name}</span>
+        <span className="flex-1" />
+        <Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
+          <XIcon />
+        </Button>
+      </header>
+      <dl className="grid grid-cols-[6rem_1fr] gap-x-2 gap-y-1 px-3 py-2">
+        <dt className="text-foreground/60">State</dt>
+        <dd>{n.genesis ? `Genesis · ${n.word}` : n.word}</dd>
+        <dt className="text-foreground/60">Credential</dt>
+        <dd className={cn("font-mono", late && "text-destructive")}>{n.cred === "Expired" ? "Expired" : `${n.cred} left`}</dd>
+        <dt className="text-foreground/60">Path</dt>
+        <dd>{!n.live ? "Not reporting" : n.genesis ? `Relays ${plural(n.relay, "circuit")}` : n.relayed ? "Relayed through the genesis nodes" : "Direct"}</dd>
+        {traffic && (
+          <>
+            <dt className="text-foreground/60">Last hour</dt>
+            <dd className="font-mono">{peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
+          </>
+        )}
+      </dl>
+      {traffic && peers.length > 0 && (
+        <ul aria-label="Top peers" className="px-3 pb-2">
+          {peers.slice(0, 3).map((p) => (
+            <li key={p.id} className="flex h-5 items-center gap-2">
+              <span className="font-mono">{names.get(p.id) ?? p.id}</span>
+              <span className="flex-1" />
+              <span className="font-mono text-foreground/60">{bytes(p.bytes)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="border-t px-1 py-1">
+        <Button variant="link" size="sm" onClick={() => onOpen(n.id)}>
+          Open node
+        </Button>
+      </div>
+    </section>
   )
 }
 
