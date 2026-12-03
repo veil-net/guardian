@@ -4,7 +4,7 @@ import { asRole, commissionToReview, dialog, expect, isMobile, nodeSheet, produc
 
 /**
  * Protect's network map on its grid floor: drawn only when something changes,
- * the flows for an auditor and up, the list beside it the way in by keyboard,
+ * the flows for an auditor and up, the list behind List view the way in by keyboard,
  * and the list alone without WebGL. What the scene drew is on the map's card
  * (`data-state`, `data-nodes`, `data-flows`) and on the labels it lays over
  * the canvas, since the pixels of a software renderer differ from host to
@@ -41,9 +41,8 @@ test("the realms, every node in service and the lines between them, with the las
   await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
   const flows = Number(await card.getAttribute("data-flows"))
   await expect(picture(page)).toHaveAccessibleName(
-    `The network in three dimensions: the guardian realm with 3 genesis nodes, and 3 sub-realms with 14 members, and the last hour's flows between ${flows} pairs of nodes. The list beside it names every node.`
+    `The network in three dimensions: the guardian realm with 3 genesis nodes, and 3 sub-realms with 14 members, and the last hour's flows between ${flows} pairs of nodes. List view names every node.`
   )
-  await expect(card.getByRole("list", { name: "Map legend" })).toContainText("Observed flow, thicker for more bytes")
   await expect(card.getByRole("group", { name: "View" }).getByRole("button")).toHaveCount(3)
 })
 
@@ -163,6 +162,7 @@ test("each node's block shows its light, and each genesis node is a lit beacon",
   await expect(card.locator("[data-beacon]")).toHaveCount(3)
   for (const g of ["genesis-1", "genesis-2", "genesis-3"]) await expect(node(g)).toHaveAttribute("data-beacon", "lit")
   // Relayed is said in words, not drawn.
+  await map(page).getByRole("button", { name: "List view" }).click()
   await map(page).getByRole("button", { name: /^Open rugged-02/ }).focus()
   await expect(card.locator("[data-tip]")).toContainText("relayed")
 })
@@ -259,6 +259,28 @@ test("Realms folds every realm into one tower, a card's + shows its nodes again,
   await expect(card.locator("[data-node]")).toHaveCount(17)
 })
 
+test("the map leads the overview: first under the page's title, the content's full width, with no legend", async ({ page }) => {
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  const [m, tiles, care] = [
+    (await card.boundingBox())!,
+    (await page.getByRole("region", { name: "Fleet at a glance" }).boundingBox())!,
+    (await page.getByRole("region", { name: "Nodes needing attention" }).boundingBox())!,
+  ]
+  expect(m.y, "above the figures").toBeLessThan(tiles.y)
+  expect(m.y, "above the attention table").toBeLessThan(care.y)
+  expect(m.width).toBeCloseTo(tiles.width, 0)
+  if (!isMobile(page)) expect((await picture(page).boundingBox())!.height, "about 720 px").toBeGreaterThanOrEqual(640)
+  await expect(card.getByRole("list", { name: "Map legend" })).toHaveCount(0)
+  // The list is the keyboard's way to every node, behind List view.
+  await expect(card.getByRole("list", { name: "Nodes in field" })).toBeHidden()
+  await card.getByRole("button", { name: "List view" }).click()
+  await expect(card.getByRole("button", { name: "List view" })).toHaveAttribute("aria-pressed", "true")
+  await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
+  await expect(card).toContainText("Reached: 3 public address")
+})
+
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
   await page.goto("/protect")
   const card = map(page)
@@ -302,13 +324,13 @@ test("a user sees the realms and nodes, and no flows are asked for", async ({ pa
   await expect(card).toHaveAttribute("data-state", "ready")
   await expect(card).toHaveAttribute("data-flows", "0")
   await expect(card).toContainText("Realms and their active nodes")
-  await expect(card.getByRole("list", { name: "Map legend" })).not.toContainText("Observed flow")
   expect(asked.filter((p) => p.endsWith("/flows")), "flows a user may not read").toEqual([])
 })
 
 test("a row shows its node's tooltip over its block, and opens it", async ({ page }) => {
   await page.goto("/protect")
   await expect(map(page)).toHaveAttribute("data-state", "ready")
+  await map(page).getByRole("button", { name: "List view" }).click()
   const row = map(page).getByRole("list", { name: "Nodes in field" }).getByRole("button", { name: /^Open uplink-1/ })
   await row.focus()
   const tip = map(page).locator("[data-tip]")
@@ -397,6 +419,7 @@ test("the map moves all the time, reduced motion or not, with no Pause button, a
 test("commissioning a node moves neither the camera nor the nodes named before it", async ({ page }) => {
   await page.goto("/protect")
   await expect(map(page)).toHaveAttribute("data-state", "ready")
+  await map(page).getByRole("button", { name: "List view" }).click()
   const row = () => map(page).getByRole("list", { name: "Nodes in office" }).getByRole("button", { name: /^Open gateway-1/ })
   const before = await nodeAt(page, row(), "n-gateway-1")
 
@@ -427,8 +450,8 @@ test("without WebGL the map is the list alone, and nothing is said in the consol
   await expect(picture(page)).toHaveCount(0)
   await expect(card.getByRole("group", { name: "View" })).toHaveCount(0)
   await expect(card.getByRole("list", { name: "Nodes in field" }).getByRole("button")).toHaveCount(5)
-  await expect(card.getByRole("list", { name: "Map legend" })).toContainText("Not reporting")
-  await expect(card.getByRole("list", { name: "Map legend" })).not.toContainText("Realm")
+  await expect(card.getByRole("list", { name: "Map legend" })).toHaveCount(0)
+  await expect(card).toContainText("Reached: 3 public address")
   expect(asked.filter((p) => p.endsWith("/flows")), "flows nothing draws").toEqual([])
 })
 

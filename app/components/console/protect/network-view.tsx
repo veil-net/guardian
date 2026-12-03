@@ -3,9 +3,9 @@
 /**
  * Protect's network map: the realms as lit zones on a grid floor, each node a
  * block on its cell in its state's light, the delegations between them and,
- * for an auditor and up, the flows observed in the last hour. The realm list
- * beside it names every node and is the way in by keyboard or screen reader;
- * a row under the pointer or in focus shows its node's tooltip here.
+ * for an auditor and up, the flows observed in the last hour. The realm list,
+ * behind List view, names every node and is the way in by keyboard or screen
+ * reader; a row under the pointer or in focus shows its node's tooltip here.
  *
  * The scene (`network-scene.tsx`, and three with it) loads only once a probe
  * has found WebGL2, and the probe's context is let go at once. Without WebGL,
@@ -214,11 +214,11 @@ export function NetworkView({
     `The network in three dimensions: the guardian realm with ${plural(genesis, "genesis node")}, ` +
     `and ${plural(subs, "sub-realm")} with ${plural(model.nodes - genesis, "member")}` +
     (model.flows.length ? `, and the last hour's flows between ${plural(model.flows.length, "pair")} of nodes` : "") +
-    ". The list beside it names every node."
+    ". List view names every node."
 
   return (
     // Dark in either theme: the scene reads its colours in here.
-    <div className={cn("dark relative h-72 min-w-0 overflow-hidden bg-background text-foreground @4xl:h-112", className)}>
+    <div className={cn("dark relative min-w-0 overflow-hidden bg-background text-foreground", className)}>
       {view.state === "loading" && (
         <div role="status" className="absolute inset-0">
           <span className="sr-only">Loading the network map</span>

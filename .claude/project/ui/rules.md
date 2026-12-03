@@ -77,6 +77,11 @@ spinner, table, tabs, textarea, toast, tooltip.
 - 150–250 ms, ease-out, no bounce, no stagger longer than 150 ms in total.
 - Under reduced motion nothing animates (`MotionGlobalConfig.skipAnimations`,
   set in `motion.tsx`), and nothing depends on an animation finishing.
+- One exception: Protect's network view (patterns.md, Network view) is a live
+  picture whose motion is what it says, a node reporting, a flow running, a
+  credential about to lapse. It moves all the time, reduced motion or not,
+  with its camera's flights eased over 700 ms, and stops drawing only while
+  nobody can see it. Nothing else on the page moves because of it.
 
 ## 5. Consistent, and backed by the API
 

@@ -542,7 +542,8 @@ function createEngine(
     if (!host || !model) return
     const [W, H] = [w(), h()]
     const r0 = host.getBoundingClientRect()
-    const taken: Box[] = [...host.querySelectorAll<HTMLElement>("[data-obstacle]")].map((el) => {
+    // What lies over the view, inside it or over it from the map around it: the minimap, a pinned panel, the list.
+    const taken: Box[] = [...(host.closest("[data-slot=card]") ?? host).querySelectorAll<HTMLElement>("[data-obstacle]")].map((el) => {
       const r = el.getBoundingClientRect()
       return { x0: r.left - r0.left, y0: r.top - r0.top, x1: r.right - r0.left, y1: r.bottom - r0.top }
     })
