@@ -264,7 +264,7 @@ describe('readinessReport', () => {
   it('says, for the classical finding, that a tunnel which cannot be upgraded moves to VeilNet', () => {
     const pq07 = FINDINGS.find((f) => f.id === 'PQ-07')!;
     expect(pq07.remediation).toContain(
-      'where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet',
+      'Where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet.',
     );
   });
 

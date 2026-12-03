@@ -134,10 +134,10 @@ test("the report opens as a document: its marking, its designation, its findings
   )
   await expect(ids.filter({ hasText: /PQ-\d\d/ })).toHaveText([/PQ-02/, /PQ-03/, /PQ-07/, /PQ-08/, /PQ-09/, /PQ-11/, /PQ-12/])
   await expect(doc.getByRole("region", { name: "PQ-03 · RSA key transport" })).toContainText(
-    "The client encrypted the session keys with the server's RSA key."
+    "The client encrypted the session keys with the server's RSA key instead of agreeing them in an ephemeral key exchange."
   )
   // A guardian-wide finding says so.
-  await expect(doc.getByRole("region", { name: "PQ-11 · Classical signatures" })).toContainText("guardian-wide, whatever the realm")
+  await expect(doc.getByRole("region", { name: "PQ-11 · Quantum-vulnerable signatures" })).toContainText("guardian-wide, whatever the realm")
 
   // The roadmap: now, then the profile's deadlines; each step and when it is due.
   const steps = doc.getByRole("table", { name: "Steps" })
@@ -219,7 +219,7 @@ test("each view is one read, recorded under an id of its own", async ({ page }) 
   const id = report(page).getByRole("definition").filter({ hasText: /^[0-9a-f]{8}-[0-9a-f]{4}-4/ })
   await expect(id).toBeVisible()
   const first = await id.innerText()
-  await expect(report(page)).toContainText("Post-quantum, below CNSA 2.0")
+  await expect(report(page)).toContainText("Post-quantum, but below CNSA 2.0")
   // Past the console's staleTime and back to the window, the page's other
   // reads are asked again, and the report's is not.
   await page.clock.fastForward("02:00")

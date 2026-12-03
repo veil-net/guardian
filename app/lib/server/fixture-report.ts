@@ -51,7 +51,7 @@ interface Spec {
 }
 
 const NEW_REPORT =
-  "Open a new report after the change: the services leave this finding from their next flow, and the Inventory shows what they agree now."
+  "After the change, open a new report: each service leaves this finding from its next flow, and the Inventory shows what it negotiates now."
 
 const spec = (id: string, codes: RiskCode[], title: string, severity: ReportSeverity, on: Spec["on"], due: Spec["due"], words: string[]): Spec => {
   const [owner, description, significance, remediation, fixCheck = NEW_REPORT] = words
@@ -59,88 +59,88 @@ const spec = (id: string, codes: RiskCode[], title: string, severity: ReportSeve
 }
 
 /** The API's findings and their words, in its order. */
-const FINDINGS: Spec[] = [
-  spec("PQ-01", ["null-cipher"], "NULL cipher suite: traffic not encrypted", "critical", "pairs", "now", [
-    "The server and the client: either may allow it.",
-    "The connection agreed a NULL cipher suite: the traffic is at most authenticated, never encrypted.",
-    "Anyone on the network path reads the traffic as it passes. No key, and no quantum computer, is needed.",
-    "Remove every NULL cipher suite from the server and the client, so no handshake can agree one, and move to TLS 1.3, whose suites all encrypt.",
+export const FINDINGS: Spec[] = [
+  spec("PQ-01", ["null-cipher"], "NULL cipher suite: traffic is not encrypted", "critical", "pairs", "now", [
+    "The server and the client: either can allow it.",
+    "The connection negotiated a NULL cipher suite, so the traffic is at most authenticated and is never encrypted.",
+    "Anyone on the network path can read the traffic as it passes. No key and no quantum computer are needed.",
+    "Remove every NULL cipher suite from the server and the client so that no handshake can negotiate one, and move to TLS 1.3, whose cipher suites all encrypt.",
   ]),
-  spec("PQ-02", ["legacy-tls"], "Deprecated TLS or SSL (TLS 1.1 or older)", "critical", "pairs", "now", [
+  spec("PQ-02", ["legacy-tls"], "Deprecated TLS or SSL version (TLS 1.1 or older)", "critical", "pairs", "now", [
     "The server: it chose the version.",
-    "The handshake agreed TLS 1.1 or older, DTLS 1.0, or SSL, which RFC 8996 deprecates.",
-    "These versions rest on cryptography that is weak today, without a quantum computer, and none of them can carry a post-quantum key exchange.",
-    "Disable SSL, TLS 1.0 and TLS 1.1 on the server; allow TLS 1.2 at least, and offer TLS 1.3 with a hybrid ML-KEM group such as X25519MLKEM768.",
+    "The handshake negotiated TLS 1.1 or older, DTLS 1.0, or SSL, all deprecated by RFC 8996.",
+    "These versions rely on cryptography that can be broken today, without a quantum computer, and none of them can carry a post-quantum key exchange.",
+    "Disable SSL, TLS 1.0 and TLS 1.1 on the server. Require TLS 1.2 at minimum, and offer TLS 1.3 with a hybrid ML-KEM group such as X25519MLKEM768.",
   ]),
   spec("PQ-03", ["rsa-key-transport"], "RSA key transport", "critical", "pairs", "now", [
     "The server: it chose the cipher suite.",
-    "The client encrypted the session keys with the server's RSA key. There is no ephemeral key exchange.",
-    "Anyone who ever obtains the server's private key can decrypt every recorded session, with no quantum computer needed. This is the weakest transport protection the observers saw.",
-    "Allow only ephemeral (ECDHE) cipher suites with TLS 1.2, or move to TLS 1.3 and offer X25519MLKEM768; then retire the RSA key-transport suites.",
+    "The client encrypted the session keys with the server's RSA key instead of agreeing them in an ephemeral key exchange.",
+    "Anyone who obtains the server's private key, now or in the future, can decrypt every recorded session. No quantum computer is needed. This is the weakest transport protection the observers saw.",
+    "Allow only ephemeral (ECDHE) cipher suites with TLS 1.2, or move to TLS 1.3 and offer X25519MLKEM768. Then remove the RSA key-transport cipher suites.",
   ]),
   spec("PQ-04", ["no-forward-secrecy"], "No forward secrecy", "critical", "pairs", "now", [
     "The server: it chose the cipher suite.",
-    "The cipher suite agrees its keys without an ephemeral key: static (EC)DH, a pre-shared key, Kerberos, or GOST's.",
-    "Whoever later holds the long-term key decrypts every recorded session, with no quantum computer needed.",
+    "The cipher suite derives its keys without an ephemeral key: static (EC)DH, a pre-shared key, Kerberos, or GOST.",
+    "Anyone who later obtains the long-term key can decrypt every recorded session. No quantum computer is needed.",
     "Allow only ephemeral (ECDHE or DHE) cipher suites, or move to TLS 1.3 with a hybrid ML-KEM group.",
   ]),
   spec("PQ-05", ["anonymous"], "Unauthenticated key exchange", "critical", "pairs", "now", [
     "The server: it chose the cipher suite.",
-    "The key exchange was anonymous (DH_anon or ECDH_anon): neither end proved who it was.",
-    "Anyone on the network path can stand between the two ends and read or change the traffic.",
+    "The key exchange was anonymous (DH_anon or ECDH_anon), so neither end proved its identity.",
+    "An attacker on the network path can sit between the two ends and read or change the traffic.",
     "Remove the anonymous cipher suites, authenticate the server with a certificate, and move to TLS 1.3.",
   ]),
   spec("PQ-06", ["ssh-sha1"], "SHA-1 SSH key exchange", "critical", "pairs", "now", [
-    "The server: it chose the method.",
-    "The SSH key exchange was a SHA-1 method, such as diffie-hellman-group14-sha1, which RFC 9142 deprecates.",
-    "SHA-1 is broken for collision resistance, and these methods use fixed or small groups.",
-    "Remove the SHA-1 methods from the server's KexAlgorithms and offer mlkem768x25519-sha256 beside curve25519-sha256.",
+    "The server: it chose the key exchange method.",
+    "The SSH key exchange used a SHA-1 method, such as diffie-hellman-group14-sha1, deprecated by RFC 9142.",
+    "SHA-1 is broken for collision resistance, and these methods use fixed or small groups, so they are weak today, without a quantum computer.",
+    "Remove the SHA-1 methods from the server's KexAlgorithms, and offer mlkem768x25519-sha256 alongside curve25519-sha256.",
   ]),
-  spec("PQ-07", ["classical"], "Classical key exchange: harvest now, decrypt later", "high", "pairs", ["key-exchange"], [
-    "The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.",
-    "The key exchange was classical alone: ECDHE, DHE, an SSH or IKE group with no post-quantum part, or a WireGuard tunnel's x25519.",
-    "Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.",
-    "Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one; where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.",
+  spec("PQ-07", ["classical"], "Quantum-vulnerable key exchange (harvest now, decrypt later)", "high", "pairs", ["key-exchange"], [
+    "The side the observers saw holding it back, step by step; for a tunnel that is replaced, neither.",
+    "The key exchange used classical cryptography alone, which NIST calls quantum-vulnerable: ECDHE, DHE, an SSH or IKE group with no post-quantum component, or a WireGuard tunnel's x25519.",
+    "An attacker can record this traffic now and decrypt it once a cryptographically relevant quantum computer exists. Data that must stay confidential for years is already exposed.",
+    "Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH). Where the client must change, update it to a version that offers one. Where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.",
   ]),
-  spec("PQ-08", ["endpoint-classical"], "TLS endpoint agrees a classical key exchange", "high", "endpoints", ["key-exchange"], [
-    "The server: guardian offered a post-quantum group, and it chose a classical one.",
-    "Guardian's probe completed a handshake with the endpoint, offering a post-quantum group, and the endpoint agreed a classical one.",
-    "Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists.",
-    "Enable a hybrid ML-KEM group (X25519MLKEM768 or SecP256r1MLKEM768) on the endpoint's TLS server, which takes TLS 1.3.",
-    "Probe the endpoint again from Discover, TLS endpoints: it passes once it agrees ML-KEM.",
+  spec("PQ-08", ["endpoint-classical"], "TLS endpoint negotiates a quantum-vulnerable key exchange", "high", "endpoints", ["key-exchange"], [
+    "The server: guardian offered a post-quantum group, and the server chose a quantum-vulnerable one.",
+    "Guardian's probe completed a TLS handshake with the endpoint and offered a post-quantum group, but the endpoint chose a quantum-vulnerable one.",
+    "An attacker can record this traffic now and decrypt it once a cryptographically relevant quantum computer exists.",
+    "Enable a hybrid ML-KEM group (X25519MLKEM768 or SecP256r1MLKEM768) on the endpoint's TLS server. Both require TLS 1.3.",
+    "Probe the endpoint again from Discover, TLS endpoints. It passes once it negotiates ML-KEM.",
   ]),
-  spec("PQ-09", ["not-nist"], "Post-quantum, not NIST-standard", "medium", "pairs", ["key-exchange"], [
-    "Whichever end chose the group; most often the server.",
+  spec("PQ-09", ["not-nist"], "Post-quantum, but not a NIST standard", "medium", "pairs", ["key-exchange"], [
+    "Whichever side chose the group, most often the server.",
     "The key exchange was post-quantum but not ML-KEM (FIPS 203): sntrup761, or a pre-standard Kyber draft.",
-    "Not a NIST standard, so not approved under FIPS 140-3; the Kyber drafts are obsolete and leaving clients.",
-    "Offer ML-KEM in its place: X25519MLKEM768 in TLS, mlkem768x25519-sha256 in SSH.",
+    "It is not a NIST standard, so it is not approved under FIPS 140-3. The Kyber drafts are obsolete and are being removed from clients.",
+    "Offer ML-KEM instead: X25519MLKEM768 in TLS, mlkem768x25519-sha256 in SSH.",
   ]),
-  spec("PQ-10", ["below-cnsa"], "Post-quantum, below CNSA 2.0", "medium", "pairs", ["cnsa"], [
-    "Whichever end chose the group; most often the server.",
-    "The key exchange used ML-KEM below ML-KEM-1024, which CNSA 2.0 requires.",
-    "Quantum-safe by NIST, but not by CNSA 2.0, which national security systems are held to.",
+  spec("PQ-10", ["below-cnsa"], "Post-quantum, but below CNSA 2.0", "medium", "pairs", ["cnsa"], [
+    "Whichever side chose the group, most often the server.",
+    "The key exchange used ML-KEM below ML-KEM-1024, the level CNSA 2.0 requires.",
+    "It is quantum-safe under NIST's guidance, but not under CNSA 2.0, which applies to national security systems.",
     "Offer an ML-KEM-1024 group: SecP384r1MLKEM1024 or MLKEM1024 in TLS, mlkem1024nistp384-sha384 in SSH.",
   ]),
-  spec("PQ-11", ["classical-signature"], "Classical signatures", "medium", "signatures", ["signatures"], [
-    "The issuer, for each certificate; the server, for each endpoint.",
-    "Certificates this guardian issued on classical keys (RSA or ECDSA), and endpoints that agree a post-quantum key exchange under a classical certificate's signature.",
-    "A quantum computer could forge these signatures and impersonate what they vouch for. A signature matters only while it is trusted, so this is the later, signatures phase.",
-    "Re-issue each certificate on an ML-DSA key from Manage, Certificates, and serve a chain signed with ML-DSA on each endpoint.",
-    "A re-issued certificate leaves this finding in the next report; an endpoint at its next probe.",
+  spec("PQ-11", ["classical-signature"], "Quantum-vulnerable signatures", "medium", "signatures", ["signatures"], [
+    "The issuer for each certificate; the server for each endpoint.",
+    "Certificates this guardian issued on classical keys (RSA or ECDSA), and endpoints that negotiate a post-quantum key exchange but present a certificate with a classical signature.",
+    "A quantum computer could forge these signatures and impersonate what they vouch for. A signature only has to resist forgery while it is trusted, so this belongs to the later signatures phase.",
+    "Re-issue each certificate on an ML-DSA key from Manage, Certificates, and serve a certificate chain signed with ML-DSA on each endpoint.",
+    "A re-issued certificate leaves this finding in the next report, and an endpoint at its next probe.",
   ]),
   spec("PQ-12", ["resumed", "not-observed"], "Key exchange not observed", "informational", "pairs", null, [
-    "Nobody yet: nothing was seen to change.",
-    "No full handshake was seen: the sessions resumed earlier ones, or the observer did not see the handshake whole.",
-    "Nothing can be said of these pairs' key exchange until a full handshake is seen.",
-    "Observe longer, or restart the client so it makes a full handshake.",
+    "No one yet: nothing was seen that needs to change.",
+    "No full handshake was seen: the sessions resumed earlier ones, or the observer did not see the whole handshake.",
+    "These pairs' key exchange cannot be assessed until a full handshake is seen.",
+    "Observe for longer, or restart the client so that it makes a full handshake.",
     "A later report rates them once a full handshake is seen.",
   ]),
   spec("PQ-13", ["unreadable"], "Encryption the observer cannot read", "informational", "pairs", null, [
-    "The server's operator: only its configuration says.",
-    "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request (or a TLS one whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model.",
-    "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later (SNMPv3's rests on keys set beforehand, outside any exchange).",
-    "Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.",
-    "These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.",
+    "The server's operator: only its configuration shows what it uses.",
+    "The service encrypts, or may encrypt, with its application's own protocol, which the observer cannot read: SQL Server's or Oracle's; OPC UA under a security policy; PostgreSQL after a GSSAPI request (or a TLS request whose handshake was not seen, which its opening cannot tell apart); RDP with its own security; SNMPv3 with its user-based security model.",
+    "Its key exchange cannot be assessed from the traffic, so it may be quantum-vulnerable and open to harvest now, decrypt later. (SNMPv3's keys are set in advance, outside any key exchange.)",
+    "Check on each server which encryption it uses and with what key exchange. Where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer can assess.",
+    "These pairs stay here while they use their own encryption. A pair moved to TLS is rated from its next flow.",
   ]),
 ]
 
