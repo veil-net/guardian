@@ -49,21 +49,23 @@ export interface LayoutRealm {
 }
 
 /**
- * A node's light on the map, worst first (`LIGHTS`): blocked, an expired
- * credential, not reporting (unlit), a credential within 7 days (it blinks),
- * and the rest online. A node not reporting outranks a credential about to
- * lapse, since it cannot renew it. Its tag says the same in words over its
- * block, with what its light leaves out: silent, or its days left.
+ * A node's light on the map, the worst that holds (`LIGHTS` lists them
+ * calmest first): blocked, an expired credential, not reporting (unlit), a
+ * credential within 7 days (it blinks), and the rest online. A node not
+ * reporting outranks a credential about to lapse, since it cannot renew it.
+ * Its tag says the same in words over its block, with what its light leaves
+ * out: silent, or its days left. A node commissioned with telemetry export
+ * off is unlit too, since its state is not known, but it is not missed: its
+ * tag never says silent.
  */
 export function nodeLight(n: Pick<NodeView, "block" | "days" | "credTone">, t: NodeTelemetry): { light: Light; tag: string; silent: boolean } {
-  // A node commissioned without telemetry export says nothing, and is not missed.
   const silent = t.silent && t.why !== "export off"
   const quiet = silent ? " · silent" : ""
-  const late = n.credTone === "warn" ? ` · ${n.days} d left` : ""
+  const days = `${n.days} d left`
   if (n.block) return { light: "blocked", tag: `blocked${quiet}`, silent }
   if (n.credTone === "bad") return { light: "expired", tag: `expired${quiet}`, silent }
-  if (silent) return { light: "silent", tag: `silent${late}`, silent }
-  if (n.credTone === "warn") return { light: "expiring", tag: `${n.days} d left`, silent }
+  if (t.silent) return { light: "silent", tag: [silent ? "silent" : "", n.credTone === "warn" ? days : ""].filter(Boolean).join(" · "), silent }
+  if (n.credTone === "warn") return { light: "expiring", tag: days, silent }
   return { light: "online", tag: "", silent }
 }
 
@@ -426,12 +428,21 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
     const [from, to] = [p ? zoneOf.get(p) : undefined, zoneOf.get(r.id)]
     if (!from || !to) continue
     const [a, b] = [centre(from), centre(to)]
-    // One turn if that crosses no other zone; else two, the middle leg anywhere between them.
-    const routes = [route(a, [b[0], a[1]], b), route(a, [a[0], b[1]], b)]
-    for (let m = Math.min(a[1], b[1]) + 1; m < Math.max(a[1], b[1]); m++) routes.push(route(a, [a[0], m], [b[0], m], b))
-    for (let m = Math.min(a[0], b[0]) + 1; m < Math.max(a[0], b[0]); m++) routes.push(route(a, [m, a[1]], [m, b[1]], b))
-    const clear = (path: Cell[]) => !zones.some((z) => z !== from && z !== to && path.some((c) => inside(c, z, true)))
-    const chosen = routes.find(clear) ?? routes[0]
+    // One turn if that crosses no other zone; else two, the middle leg anywhere between them. Each tried as it is made.
+    function* routes() {
+      yield route(a, [b[0], a[1]], b)
+      yield route(a, [a[0], b[1]], b)
+      for (let m = Math.min(a[1], b[1]) + 1; m < Math.max(a[1], b[1]); m++) yield route(a, [a[0], m], [b[0], m], b)
+      for (let m = Math.min(a[0], b[0]) + 1; m < Math.max(a[0], b[0]); m++) yield route(a, [m, a[1]], [m, b[1]], b)
+    }
+    const others = zones.filter((z) => z !== from && z !== to)
+    const clear = (path: Cell[]) => !path.some((c) => others.some((z) => inside(c, z, true)))
+    let chosen: Cell[] | undefined
+    for (const r of routes()) if (clear(r)) {
+      chosen = r
+      break
+    }
+    chosen ??= route(a, [b[0], a[1]], b)
     const start = chosen.findLastIndex((c) => inside(c, from))
     const end = chosen.findIndex((c) => inside(c, to))
     const path = corners(chosen.slice(start, end + 1))
@@ -463,7 +474,8 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
   const sorted = [...pairs.values()]
     .map((p) => {
       // The larger count, and the realm of the end that counted it, whose colour the trail runs in.
-      const [by, bytes] = [...p.by].reduce((t, e) => (e[1] > t[1] ? e : t))
+      // Both ends counting the same, the end first by id: the same whichever was read first.
+      const [by, bytes] = [...p.by].reduce((t, e) => (e[1] > t[1] || (e[1] === t[1] && e[0] < t[0]) ? e : t))
       return { ...p, bytes, realm: byId.get(by)!.realm }
     })
     .sort((x, y) => y.bytes - x.bytes || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0))

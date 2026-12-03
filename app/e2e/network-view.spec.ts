@@ -582,6 +582,14 @@ test("Reset view and Esc let the selection go, and a row of a folded realm shows
   await card.getByRole("group", { name: "View" }).getByRole("button", { name: "Reset view" }).click()
   await expect(card).not.toHaveAttribute("data-selected", /./)
   await expect(card.getByRole("region", { name: "rugged-02" })).toHaveCount(0)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const again = await onBlock(page, '[data-node="n-rugged-02"]')
+  await page.mouse.click(again.x, again.y)
+  await expect(card).toHaveAttribute("data-selected", "n-rugged-02")
+  await picture(page).focus()
+  await page.keyboard.press("Escape")
+  await expect(card).not.toHaveAttribute("data-selected", /./)
+  await expect(card).toHaveAttribute("data-camera", "all")
 
   await expect(card).toHaveAttribute("data-flight", "still")
   const field = card.locator('[data-realm-card="field"]')
@@ -641,19 +649,22 @@ test("the map stops drawing while the tab is hidden", async ({ page }) => {
 })
 
 test("control: no other page fetches three", async ({ page }) => {
-  const chunks: string[] = []
-  page.on("request", (r) => {
-    if (r.resourceType() === "script") chunks.push(r.url())
+  // three's chunk by what it holds, since a production build names chunks by hash: its renderer's own warnings.
+  let three = 0
+  page.on("response", async (r) => {
+    if (r.request().resourceType() !== "script") return
+    const body = await r.text().catch(() => "")
+    if (body.includes("THREE.WebGLRenderer")) three++
   })
   await page.goto("/protect/nodes")
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
   await page.goto("/discover")
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
-  const before = chunks.length
-  expect(chunks.filter((u) => /three/i.test(u)), "three's chunk").toEqual([])
+  await page.waitForLoadState("networkidle")
+  expect(three, "three's chunk").toBe(0)
   await page.goto("/protect")
   await expect(map(page)).toHaveAttribute("data-state", "ready")
-  expect(chunks.slice(before).filter((u) => /three/i.test(u)).length, "the overview fetches it").toBeGreaterThan(0)
+  await expect.poll(() => three, "the overview fetches it").toBeGreaterThan(0)
 })
 
 test("on a phone, a chip to another realm lets the selection go, and over the whole network its foot lists the realms", async ({ page }) => {

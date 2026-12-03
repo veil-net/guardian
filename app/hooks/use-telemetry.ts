@@ -194,12 +194,19 @@ function useRealmFlows(realmId: string, { window, top, enabled }: { window: stri
 }
 
 /**
- * Every realm's flows in one list, and which were read, in the order asked: a
- * realm still loading, or that the store could not answer for, adds none.
+ * Every realm's flows in one list, and how each realm's read stands, in the
+ * order asked: a realm still loading, or that the store could not answer for,
+ * adds none.
  */
 function combineFlows(results: UseQueryResult<ApiRealmFlows>[]) {
-  return { flows: results.flatMap((r) => r.data?.flows ?? []), read: results.map((r) => r.data !== undefined) }
+  return {
+    flows: results.flatMap((r) => r.data?.flows ?? []),
+    read: results.map((r): FlowsRead => (r.data !== undefined ? "read" : r.isError ? "failed" : "loading")),
+  }
 }
+
+/** How a realm's flows read stands: read, refused or failed, or still on its way. */
+type FlowsRead = "read" | "failed" | "loading"
 
 /**
  * Every realm's largest flows of the last hour, for Protect's network view:
@@ -225,5 +232,6 @@ export {
   useRealmSeries,
   useRealmTelemetry,
   useRefreshRealmFlows,
+  type FlowsRead,
   type SeriesRange,
 }

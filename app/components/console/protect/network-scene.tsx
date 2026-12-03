@@ -94,6 +94,7 @@ import { HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, typ
 import { cssRgb, mixRgb, realmCss, surfaceRgb, themeRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import { plural } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
+import type { FlowsRead } from "@/hooks/use-telemetry"
 import type { Tone } from "@/lib/guardian/tone"
 
 /** What the buttons over the view do: a zoom step, or the flight back out to the whole network. */
@@ -130,11 +131,12 @@ interface SceneProps {
   /** What the picture shows, for a screen reader. */
   summary: string
   /**
-   * The realms whose last hour of flows was read, or null where the operator
-   * may not read flows: an inspector says a node's traffic only where its
-   * realm's was read, and "Not read" where it was not.
+   * How each realm's last hour of flows read stands, or null where the
+   * operator may not read flows: an inspector says a node's traffic where its
+   * realm's was read, "Reading" while it is on its way, and "Not read" where
+   * it failed.
    */
-  read: ReadonlySet<string> | null
+  read: ReadonlyMap<string, FlowsRead> | null
   /** A phone's map: realm chips over it, the realm's nodes at its foot, and no cards beside the zones. */
   phone: boolean
   onOpen: (id: string) => void
@@ -547,7 +549,7 @@ function createEngine(
   let anchors = new Map<string, Vector3>()
   /** Each zone's outline on the screen, its blocks' height included, which a realm's card keeps off. */
   let tops = new Map<string, number>()
-  /** Each label's size, read once a model, and the place it last took, tried first so it holds still. */
+  /** Each label's size, read once a model, and the place it last took, kept while no nearer place is free so it holds still. */
   let sizes = new WeakMap<HTMLElement, { w: number; h: number }>()
   const chosen = new Map<string, number>()
   /** Labels are laid out again only when the view moved or what lies over it changed (`gen`). */
@@ -572,9 +574,10 @@ function createEngine(
    * The labels, laid so that none covers another: each realm's card beside
    * its zone, off every zone, joined to its nearest corner by a leader line;
    * each tag over its block on a stem, raised or moved aside past the tags
-   * placed before it; each delegation's days beside its line. A label tries
-   * the place it took last first, so it does not jump as the view moves, and
-   * one with no room left is not shown.
+   * placed before it; each delegation's days beside its line. A label keeps
+   * the place it took last while that is as near as the nearest place free,
+   * so it does not jump as the view moves, and one with no room left is not
+   * shown.
    */
   const placeLabels = () => {
     const host = overlay.parentElement
@@ -717,6 +720,7 @@ function createEngine(
    * out to under half the scale it flew in at.
    */
   const moved = () => {
+    aim()
     flight = null
     settled = false
     const z = flown ? zoneOf(flown) : undefined
@@ -789,11 +793,12 @@ function createEngine(
     if (flown && !zoneOf(flown)) flown = null
     const { to, realm } = target(flown)
     if (!settled) return
+    framed = to.scale
     if (flight) flight.to = to
     else {
       Object.assign(view, to)
       flown = realm
-      framed = to.scale
+      aim()
     }
     if (motion === "running") invalidate()
     else still()
@@ -859,7 +864,6 @@ function createEngine(
   document.addEventListener("visibilitychange", rerun)
 
   const resize = () => {
-    // A window moved to another screen may change the pixel ratio.
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
     renderer.setSize(w(), h(), false)
     sizes = new WeakMap()
@@ -869,7 +873,15 @@ function createEngine(
   }
   const sized = new ResizeObserver(resize)
   sized.observe(host)
-  resize()
+  // A window moved to a screen of another pixel ratio keeps its size: the ratio is watched on its own.
+  let ratio: MediaQueryList | null = null
+  const onRatio = () => {
+    ratio?.removeEventListener("change", onRatio)
+    ratio = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    ratio.addEventListener("change", onRatio)
+    resize()
+  }
+  onRatio()
 
   /** Every geometry and material under `o` let go, but the shared box. */
   const release = (o: Object3D) => {
@@ -1075,6 +1087,8 @@ function createEngine(
     gen++
     const sig = drawing(m)
     if (sig === drawn) {
+      // Its words may have changed, and with them a label's size.
+      sizes = new WeakMap()
       if (motion === "running") invalidate()
       else still()
       return report
@@ -1280,6 +1294,7 @@ function createEngine(
     // Before paint, so a label that came is never shown where it was not placed.
     relabel: () => {
       gen++
+      aim()
       place()
     },
     fly,
@@ -1291,6 +1306,9 @@ function createEngine(
       disposing = true
       cancelAnimationFrame(raf)
       sized.disconnect()
+      ratio?.removeEventListener("change", onRatio)
+      // The floor cell is the scene's to say: gone with it.
+      host.closest("[data-slot=card]")?.removeAttribute("data-floor")
       watch.disconnect()
       document.removeEventListener("visibilitychange", rerun)
       canvas.removeEventListener("pointerdown", onDown)
@@ -1626,7 +1644,7 @@ function RealmCard({
       >
         {z.folded ? <PlusIcon /> : <MinusIcon />}
       </Button>
-      <button type="button" tabIndex={-1} className="block w-full cursor-pointer py-2 pr-9 pl-3 text-left" onClick={onFly}>
+      <button type="button" tabIndex={-1} className={cn("block w-full cursor-pointer py-2 pl-3 text-left", phone ? "pr-11" : "pr-9")} onClick={onFly}>
         <span className="flex items-baseline gap-2">
           <span className="text-sm font-semibold">{z.name}</span>
           <span className="font-mono text-foreground/60">{z.cidr}</span>
@@ -1750,7 +1768,7 @@ function Inspector({
 }: {
   model: NetworkModel
   id: string
-  read: ReadonlySet<string> | null
+  read: ReadonlyMap<string, FlowsRead> | null
   phone?: boolean
   onOpen: (id: string) => void
   onClose: () => void
@@ -1761,7 +1779,8 @@ function Inspector({
   const names = new Map(model.members.map((x) => [x.id, x.name]))
   const peers = model.pairs.filter((f) => f.a === n.id || f.b === n.id).map((f) => ({ id: f.a === n.id ? f.b : f.a, bytes: f.bytes }))
   const total = peers.reduce((t, p) => t + p.bytes, 0)
-  const known = !!read?.has(n.realm)
+  const state = read?.get(n.realm) ?? "loading"
+  const known = state === "read"
   return (
     <section aria-label={n.name} data-inspector={n.id} className={cn("bg-card/95 text-xs", phone ? "w-full" : "w-68 border")}>
       <header className="flex items-center gap-2 border-b py-1 pr-1 pl-3">
@@ -1785,7 +1804,7 @@ function Inspector({
         {read && (
           <>
             <dt className="text-foreground/60">Last hour</dt>
-            <dd className="font-mono">{!known ? "Not read" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
+            <dd className="font-mono">{state === "failed" ? "Not read" : state === "loading" ? "Reading" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
           </>
         )}
       </dl>

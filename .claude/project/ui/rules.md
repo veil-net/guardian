@@ -59,8 +59,9 @@ spinner, table, tabs, textarea, toast, tooltip.
   figure (a figure tile's, a card's) is tabular sans (`tabular-nums`). No
   arbitrary font size.
 - The network map's canvas takes colours as numbers, read off the theme
-  (`lib/guardian/canvas-colour.ts`: `themeRgb`, `toneRgb`, `cssRgb`), never
-  written as literals. Its one computed colour is each realm's (`realmCss`:
+  (`lib/guardian/canvas-colour.ts`: `themeRgb`, `toneRgb`, `cssRgb`); the
+  only numbers written in are its transparent clear and the fallback for a
+  variable that cannot be read. Its one computed colour is each realm's (`realmCss`:
   the accent's lightness and chroma at the realm's hue, kept clear of the
   critical red and the online cyan), so realms are told apart without a
   token of their own. The map is dark in both themes (a `.dark` box), and its

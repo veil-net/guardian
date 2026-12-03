@@ -170,6 +170,14 @@ test("a node added moves no node named before it, and grows its zone only when i
   mid.nodes.push(node("office", "gateway-3"))
   const s2 = slots(networkLayout(mid), "office")
   for (const id of ["n-gateway-1", "n-gateway-2"]) expect(s2.get(id), id).toBe(s0.get(id))
+  // Nine fill its square; the tenth grows it.
+  const full = fleet()
+  full.nodes.push(...["zz-1", "zz-2", "zz-3"].map((n) => node("office", n)))
+  const z9 = networkLayout(full).zones.find((z) => z.id === "office")!
+  full.nodes.push(node("office", "zz-4"))
+  const z10 = networkLayout(full).zones.find((z) => z.id === "office")!
+  expect(z9.x1 - z9.x0).toBe(z0.x1 - z0.x0)
+  expect(z10.x1 - z10.x0).toBe(z0.x1 - z0.x0 + 2)
 })
 
 /** Every cell a path passes through. */
@@ -251,6 +259,22 @@ test("a pair both ends report is as large as the larger report, in the colour of
     ["n-gateway-1", "n-uplink-1", 100, "office"],
     ["n-rugged-01", "n-ws-ops-01", 90, "field"],
   ])
+  // Both ends counting the same, the realm is the same whichever was read first.
+  const even = [flow("gateway-1", "uplink-1", 500), flow("uplink-1", "gateway-1", 500)]
+  const realms = [even, [...even].reverse()].map((flows) => networkLayout({ ...fleet(), flows }).flows[0].realm)
+  expect(realms[0]).toBe(realms[1])
+})
+
+test("a hundred realms side by side are laid out in well under a second", () => {
+  const input: LayoutInput = {
+    realms: [realm("g", null, 0, "2026-06-01"), ...Array.from({ length: 100 }, (_, i) => realm(`r${String(i).padStart(3, "0")}`, "g", 1, `2026-06-02T${String(i).padStart(4, "0")}`))],
+    nodes: Array.from({ length: 100 }, (_, i) => Array.from({ length: 20 }, (_, k) => node(`r${String(i).padStart(3, "0")}`, `r${i}-n${k}`))).flat(),
+    flows: [],
+    folded: [],
+  }
+  const t0 = performance.now()
+  networkLayout(input)
+  expect(performance.now() - t0).toBeLessThan(500)
 })
 
 test("a folded realm's pairs are not drawn but are still its peers'", () => {
@@ -289,5 +313,7 @@ test("a node's light: not reporting outranks days left, which its tag still says
   expect(nodeLight(at(3, "warn"), on)).toEqual({ light: "expiring", tag: "3 d left", silent: false })
   expect(nodeLight(at(-2, "bad"), quiet)).toEqual({ light: "expired", tag: "expired · silent", silent: true })
   expect(nodeLight(at(20, "default", true), quiet)).toEqual({ light: "blocked", tag: "blocked · silent", silent: true })
-  expect(nodeLight(at(20, "default"), off)).toEqual({ light: "online", tag: "", silent: false })
+  // Telemetry off: unlit, since its state is not known, but not missed, so no "silent".
+  expect(nodeLight(at(20, "default"), off)).toEqual({ light: "silent", tag: "", silent: false })
+  expect(nodeLight(at(3, "warn"), off)).toEqual({ light: "silent", tag: "3 d left", silent: false })
 })
