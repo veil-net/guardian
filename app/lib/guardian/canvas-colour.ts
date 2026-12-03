@@ -73,3 +73,21 @@ export function toneRgb(el: Element, tone: Tone, under: Rgb, { text = false }: {
   probe.remove()
   return paint([value], under)
 }
+
+/**
+ * A realm's own colour on the network map, as CSS: the online accent's
+ * lightness and chroma turned to the realm's hue (`realmHue`), so it is as
+ * bright as the theme's accent in either theme and names no colour itself.
+ */
+export const realmCss = (hue: number) => `oklch(from var(--sidebar-primary) l c ${hue})`
+
+/** Any CSS colour, theme variables and all, as RGB over `under`: read back from an element in `el` wearing it. */
+export function cssRgb(el: Element, css: string, under: Rgb): Rgb {
+  const probe = document.createElement("span")
+  probe.style.color = css
+  probe.style.display = "none"
+  el.appendChild(probe)
+  const value = getComputedStyle(probe).color
+  probe.remove()
+  return paint([value], under)
+}

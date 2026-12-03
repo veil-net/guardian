@@ -264,7 +264,6 @@ export function NetworkMap({ className }: { className?: string }) {
       className={cn("@container min-w-0 gap-0 py-0", className)}
       data-state={view.state}
       data-nodes={drawn?.nodes}
-      data-edges={drawn?.edges}
       data-flows={drawn?.flows}
     >
       <PanelHeader
