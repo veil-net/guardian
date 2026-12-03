@@ -33,7 +33,6 @@ import { fday, plural } from "@/lib/guardian/format"
 import { meterTone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
-
 /** A node as the overview reads it: its view and its telemetry. */
 export type Reading = { n: NodeView; t: NodeTelemetry }
 

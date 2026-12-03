@@ -538,9 +538,10 @@ export type Point3 = [number, number, number]
  * A flow's arc from one block's top to the other's, as segment ends (x,
  * height, y for each end of each piece): a quadratic curve whose control
  * point stands over the higher top by most of a cell and two fifths of its
- * length, up to five cells, so the arc itself clears that top by half as much
- * (0.4 of a cell and a fifth of its length, up to 2.5 cells), never runs under
- * a block or along another line, and nearer pairs arc lower than farther ones.
+ * length, up to five cells, so between two tops of one height the arc clears
+ * them by half as much (0.4 of a cell and a fifth of its length, up to 2.5
+ * cells) and less over a higher end; it never runs under a block or along
+ * another line, and nearer pairs arc lower than farther ones.
  */
 export function arc(a: Point3, b: Point3, steps = 32): number[] {
   const length = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])

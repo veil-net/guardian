@@ -42,7 +42,7 @@
  * were revoked, which opens to list its nodes while the pointer is on it, its
  * zone or a block of it; each node a tag over its block, what needs someone
  * where something does and its name where nothing does; no label is laid
- * over another, or over another block, and they are laid again only when the view
+ * over another, and no tag over another block, and they are laid again only when the view
  * or what lies over it changes. A realm can be folded into one tower, a
  * storey a node in its light, the calmest at the foot (a run of one light one
  * box, with seams between its storeys), with what needs
@@ -418,8 +418,6 @@ function inView(o: Spot, W: number, H: number): Spot {
   return { box, lead: o.lead && lead(box, { x: o.lead[2], y: o.lead[3] }) }
 }
 
-/** Whether a point lies in a box. */
-const holds = (b: Box, p: Pt) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1
 
 /** A place a label may take, and its leader line: from the label to what it names. */
 interface Spot {
@@ -642,33 +640,44 @@ function createEngine(
     placeLabels()
   }
 
-  /**
-   * The labels, laid so that none covers another or a realm's name on the
-   * floor: an open node panel beside its block; each realm's card beside its
-   * zone, off every zone, joined to its nearest corner by a leader line; each
-   * tag over its block on a stem, raised or moved aside past the labels placed
-   * before it and off every other block, so each block can still be pointed
-   * at; each delegation's days beside its line. A label keeps the place it
-   * took last while that is as near as the nearest place free, so it does not
-   * jump as the view moves, and one with no room left is not shown, but for
-   * the panel: where nothing is free it lies over the realm names, and failing
-   * that it is moved into the view on the side with room, never over its own
-   * block.
-   */
-  /**
-   * An open panel's place where no place is free: one over a realm's name,
-   * else one moved into the view, on the side of its block with room first,
-   * that does not cover the block it names.
-   */
-  const shown = (el: HTMLElement, options: Spot[], free: (o: Spot) => boolean, W: number, H: number) => {
-    const p = anchors.get(el.dataset.at ?? "")
-    if (!p || !options.length) return undefined
-    const s = project(p)
-    const roomy = (o: Spot) => (s.x > W / 2 ? o.box.x1 <= s.x : o.box.x0 >= s.x)
-    const moved = [...options.filter(roomy), ...options.filter((o) => !roomy(o))].map((o) => inView(o, W, H))
-    return options.find(free) ?? moved.find((o) => !holds(o.box, s)) ?? moved[0]
+  /** A block's outline on the screen from its top's middle, `p`, and the box round it. */
+  const outlineAt = (p: Vector3) => {
+    const r = 0.5 - TOWER_INSET
+    const outline = hull(
+      [
+        [p.x - r, p.z - r],
+        [p.x + r, p.z - r],
+        [p.x + r, p.z + r],
+        [p.x - r, p.z + r],
+      ].flatMap((c) => [project(at(c as Cell)), project(at(c as Cell, p.y))])
+    )
+    const xs = outline.map((q) => q.x)
+    const ys = outline.map((q) => q.y)
+    return { outline, box: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } }
   }
 
+  /**
+   * An open panel's place where no place beside its block is free: moved into
+   * the view, the side of its block with room first, one clear of its block
+   * and of the realms' names, else one clear of its block, else the first.
+   */
+  const shown = (options: Spot[], clear: (o: Spot, offNames: boolean) => boolean, s: Pt, W: number) => {
+    const roomy = (o: Spot) => (s.x > W / 2 ? o.box.x1 <= s.x : o.box.x0 >= s.x)
+    const moved = [...options.filter(roomy), ...options.filter((o) => !roomy(o))].map((o) => inView(o, W, h()))
+    return moved.find((o) => clear(o, true)) ?? moved.find((o) => clear(o, false)) ?? moved[0]
+  }
+
+  /**
+   * The labels, laid so that none covers another or a realm's name on the
+   * floor: an open node panel beside its block, off it; each realm's card
+   * beside its zone, off every zone, joined to its nearest corner by a leader
+   * line; each tag over its block on a stem, raised or moved aside past the
+   * labels placed before it and off every other block, so each block can
+   * still be pointed at; each delegation's days beside its line. A label keeps
+   * the place it took last while that is as near as the nearest place free,
+   * so it does not jump as the view moves, and one with no room left is not
+   * shown, but for the panel, which is moved into the view (`shown`).
+   */
   const placeLabels = () => {
     const host = overlay.parentElement
     if (!host || !model) return
@@ -693,29 +702,21 @@ function createEngine(
       return [nameStrip(project(p), size.w, size.h)]
     })
     // Each block in view, as its outline on the screen and the box round that, which a tag keeps off but for its own.
-    const solids = model.blocks.flatMap((b) => {
-      const [x, y] = [b.cell[0] + 0.5, b.cell[1] + 0.5]
-      const r = 0.5 - TOWER_INSET
-      const outline = hull(
-        [
-          [x - r, y - r],
-          [x + r, y - r],
-          [x + r, y + r],
-          [x - r, y + r],
-        ].flatMap((c) => [project(at(c as Cell)), project(at(c as Cell, b.height))])
-      )
-      const xs = outline.map((q) => q.x)
-      const ys = outline.map((q) => q.y)
-      const box = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }
-      return box.x1 < 0 || box.y1 < 0 || box.x0 > W || box.y0 > H ? [] : [{ at: `block:${b.id}`, outline, box }]
-    })
+    const solids = new Map(
+      model.blocks.flatMap((b) => {
+        const { outline, box } = outlineAt(at([b.cell[0] + 0.5, b.cell[1] + 0.5], b.height))
+        return box.x1 < 0 || box.y1 < 0 || box.x0 > W || box.y0 > H ? [] : [[`block:${b.id}` as string, { outline, box }] as const]
+      })
+    )
+    const over = (o: Spot, b: { outline: Pt[]; box: Box }) => meets(b.box, o.box) && crosses(o.box, b.outline)
     const labels = [...overlay.querySelectorAll<HTMLElement>("[data-label]")].sort((a, b) => RANKS[a.dataset.kind ?? ""] - RANKS[b.dataset.kind ?? ""])
     const lines: string[] = []
     for (const el of labels) {
       const panel = el.dataset.kind === "panel"
       const tagLike = el.dataset.kind === "tag" || el.dataset.kind === "name"
       // A tag whose block is out of view has nowhere to go.
-      if (tagLike && !solids.some((b) => b.at === el.dataset.at)) {
+      const own = solids.get(el.dataset.at ?? "")
+      if (tagLike && !own) {
         el.style.visibility = "hidden"
         continue
       }
@@ -723,15 +724,17 @@ function createEngine(
       if (!size || (panel && size.gen !== gen)) sizes.set(el, (size = { w: el.offsetWidth, h: el.offsetHeight, gen }))
       const options = candidates(el, size)
       const id = el.dataset.label!
-      const others = tagLike ? solids.filter((b) => b.at !== el.dataset.at) : []
-      const fits = (o: Spot, offZones: boolean, offNames = true) =>
+      // A tag keeps off every block but its own; the panel off its own.
+      const clear = (o: Spot, offNames = true) =>
+        (!offNames || !names.some((n) => crosses(o.box, n))) &&
+        (tagLike ? ![...solids].some(([at, b]) => at !== el.dataset.at && over(o, b)) : !(panel && own && over(o, own)))
+      const fits = (o: Spot, offZones: boolean) =>
         o.box.x0 >= 2 &&
         o.box.y0 >= 2 &&
         o.box.x1 <= W - 2 &&
         o.box.y1 <= H - 2 &&
         !taken.some((t) => meets(t, o.box)) &&
-        (!offNames || !names.some((n) => crosses(o.box, n))) &&
-        !others.some((b) => meets(b.box, o.box) && crosses(o.box, b.outline)) &&
+        clear(o) &&
         (!offZones || !hulls.some((z) => crosses(o.box, z)))
       const card = el.dataset.kind === "card"
       // The place it took last, while that is as near as the nearest place free now, so it holds still but never strays.
@@ -741,7 +744,8 @@ function createEngine(
         const last = options[chosen.get(id) ?? -1]
         return last && best && fits(last, offZones) && ring(last) <= ring(best) ? last : best
       }
-      const spot = pick(card) ?? (card ? pick(false) : panel ? shown(el, options, (o) => fits(o, false, false), W, H) : undefined)
+      const point = anchors.get(el.dataset.at ?? "")
+      const spot = pick(card) ?? (card ? pick(false) : panel && point && options.length ? shown(options, clear, project(point), W) : undefined)
       el.style.visibility = spot ? "visible" : "hidden"
       if (!spot) continue
       chosen.set(id, options.indexOf(spot))
@@ -785,19 +789,22 @@ function createEngine(
     const p = anchors.get(el.dataset.at ?? "")
     if (!p) return []
     const s = project(p)
+    // Its own block's box on the screen, whatever the zoom.
+    const own = outlineAt(p).box
     if (el.dataset.kind === "panel") {
       const out: Spot[] = []
-      // Clear of its own block, which stands about a cell either side of its point.
-      for (const g of [48, 96])
+      // Beside its block, level with its top, then above or below it.
+      for (const g of [12, 60])
         for (const b of [
-          box(s.x + g, s.y - lh / 2),
-          box(s.x - g - lw, s.y - lh / 2),
-          box(s.x + g, s.y - lh + 24),
-          box(s.x - g - lw, s.y - lh + 24),
-          box(s.x + g, s.y - 24),
-          box(s.x - g - lw, s.y - 24),
+          box(own.x1 + g, s.y - lh / 2),
+          box(own.x0 - g - lw, s.y - lh / 2),
+          box(own.x1 + g, s.y - lh + 24),
+          box(own.x0 - g - lw, s.y - lh + 24),
+          box(own.x1 + g, s.y - 24),
+          box(own.x0 - g - lw, s.y - 24),
         ])
           out.push({ box: b, lead: lead(b, s) })
+      for (const g of [12, 60]) for (const b of [box(s.x - lw / 2, own.y0 - g - lh), box(s.x - lw / 2, own.y1 + g)]) out.push({ box: b, lead: lead(b, s) })
       return out
     }
     if (el.dataset.kind === "tag" || el.dataset.kind === "name") {
@@ -808,16 +815,9 @@ function createEngine(
           out.push({ box: b, lead: lead(b, s) })
         }
       // Where the blocks behind fill the room over it: beside it, then on the floor in front of it.
-      const r = 0.5 - TOWER_INSET
-      const sides = [
-        [r, -r],
-        [-r, r],
-        [r, r],
-      ].map(([dx, dy]) => project(new Vector3(p.x + dx, 0, p.z + dy)))
-      const [x0, x1, foot] = [sides[1].x, sides[0].x, sides[2].y]
-      const mid = (s.y + foot) / 2
+      const mid = (s.y + own.y1) / 2
       for (const g of [8, 26]) {
-        for (const b of [box(x1 + g, mid - lh / 2), box(x0 - g - lw, mid - lh / 2), box(s.x - lw / 2, foot + g)]) out.push({ box: b, lead: lead(b, s) })
+        for (const b of [box(own.x1 + g, mid - lh / 2), box(own.x0 - g - lw, mid - lh / 2), box(s.x - lw / 2, own.y1 + g)]) out.push({ box: b, lead: lead(b, s) })
       }
       return out
     }
@@ -1379,7 +1379,10 @@ function createEngine(
     const tag = tagOf(e)
     if (!tag) return
     onDown(e)
+    if (!pointers.has(e.pointerId)) return
     if (press) press.tag = tag
+    // A drag from it pans, and selects none of the words over the map.
+    if (e.pointerType === "mouse") e.preventDefault()
     canvas.setPointerCapture(e.pointerId)
   }
   const onTagOver = (e: PointerEvent) => {
@@ -1387,11 +1390,15 @@ function createEngine(
     if (tag && e.pointerType === "mouse" && !pointers.size) on.hover({ block: tag })
   }
   const onTagOut = (e: PointerEvent) => {
-    if (tagOf(e) && !pointers.size) on.hover(null)
+    // Onto the tag's own mark, or another part of it, is still on it.
+    const into = (e.relatedTarget as Element | null)?.closest?.<HTMLElement>("[data-select]")?.dataset.select
+    if (tagOf(e) && into !== tagOf(e) && !pointers.size) on.hover(null)
   }
-  // Over the labels the wheel is the map's too, but for a card's list, which scrolls.
+  // Over a label on the map (a tag, a card, a delegation's days, the open panel) the wheel zooms the map too;
+  // over a card's open list, the chips or the foot of a phone's map, it is the page's or theirs to scroll.
   const onLabelWheel = (e: WheelEvent) => {
-    if (!(e.target as Element | null)?.closest?.("[data-drop]")) onWheel(e)
+    const at = e.target as Element | null
+    if (at?.closest?.("[data-label]") && !at.closest("[data-drop],[data-head],[data-foot]")) onWheel(e)
   }
   const onLeave = () => on.hover(null)
   const onCancel = (e: PointerEvent) => {
@@ -1714,7 +1721,7 @@ export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen
             )
           const words = b.tag || b.node?.name
           if (!words) return null
-          const tag = cn(label, "flex items-center gap-1.5 border bg-card px-1.5 font-mono text-xs")
+          const tag = cn(label, "flex touch-pan-x touch-pan-y items-center gap-1.5 border bg-card px-1.5 font-mono text-xs select-none")
           const mark = <ToneMark tone={LIGHT_TONE[b.light]} />
           // The map is a picture to a screen reader, and its list the way to each node: a tag is for the pointer alone,
           // and the engine takes a press on it as one on its block (`data-select`).
@@ -2064,7 +2071,7 @@ function Tip({ model, id }: { model: NetworkModel; id: string }) {
   if (!b || !n) return null
   const zone = model.zones.find((z) => z.id === b.realm)
   return (
-    <div data-at={`block:${b.id}`} data-tip={n.id} className={cn(point, "z-10")}>
+    <div data-at={`block:${b.id}`} data-tip={n.id} className={cn(point, "z-30")}>
       <div role="tooltip" className="-mt-3.5 flex -translate-y-full flex-col gap-0.5 border bg-popover px-2.5 py-2 text-xs whitespace-nowrap text-popover-foreground">
         <span className="font-semibold">
           <span className="font-mono">{n.name}</span> · {zone?.name}

@@ -330,7 +330,7 @@ test("on a phone the map opens flown in to the realm that needs someone, chips f
   await expect(card.locator('[data-tower="field"]')).toHaveCount(1)
 })
 
-/** Everything laid over the canvas, or only the words of the realms' names. */
+/** Everything laid over the canvas. */
 const OVER = "[data-bare] *:not(canvas):not(:has(canvas)) { opacity: 0 !important; transition: none !important }"
 
 /**
@@ -438,13 +438,16 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) top.push({ x: b.x + dx, y: b.y + 3 + dy })
   const round: { x: number; y: number }[] = []
   for (let dx = -90; dx <= 90; dx += 2) for (let dy = -40; dy <= 110; dy += 2) round.push({ x: b.x + dx, y: b.y + dy })
-  // The floor round it, off the block itself and its glow: what a ring or a plate would light.
-  const off = round.filter((p) => Math.abs(p.x - b.x) > 40 || p.y < b.y - 20 || p.y > b.y + 80)
-  // The floor's least over three frames: the pulses from the nodes' bases move on, and what stays is what is laid there.
+  // The floor further out, off the block and its own glow.
+  const far = round.map((p, i) => [p, i] as const).filter(([p]) => Math.abs(p.x - b.x) > 40 || p.y < b.y - 20 || p.y > b.y + 80).map(([, i]) => i)
+  const white = (c: [number, number, number]) => Math.min(...c) > 200 && Math.max(...c) - Math.min(...c) < 40
+  // Three frames: the white in the first, turning or not; and each point's least over the three, since the pulses
+  // from the nodes' bases move on and what stays is what is drawn there.
   const read = async () => {
-    const frames = [await drawn(page, [...top, ...off]), await drawn(page, off), await drawn(page, off)]
-    const floor = off.map((_, i) => Math.min(luma(frames[0][top.length + i]), luma(frames[1][i]), luma(frames[2][i])))
-    return { top: frames[0].slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length, floor }
+    const frames = [await drawn(page, [...top, ...round]), await drawn(page, round), await drawn(page, round)]
+    const first = frames[0].slice(top.length)
+    const least = round.map((_, i) => Math.min(luma(first[i]), luma(frames[1][i]), luma(frames[2][i])))
+    return { top: frames[0].slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length, white: first.filter(white).length, least }
   }
   const before = await read()
 
@@ -456,9 +459,10 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   await page.waitForTimeout(400)
   const after = await read()
   expect(after.top, "its top is lit brighter").toBeGreaterThan(before.top * 1.25)
-  // No ring or plate laid round it, in any colour: the floor round it as it was.
-  const brighter = after.floor.filter((l, i) => l > before.floor[i] + 30).length
-  expect(brighter, "nothing lit round it").toBeLessThanOrEqual(off.length * 0.01)
+  // No ring or plate in the foreground's white round it, and further out nothing laid in any colour.
+  expect(after.white, "nothing white round it").toBeLessThanOrEqual(before.white + 4)
+  const lit = far.filter((i) => after.least[i] > before.least[i] + 30).length
+  expect(lit, "nothing lit further out").toBeLessThanOrEqual(far.length * 0.01)
 
   // Let go, it is drawn as it was.
   await picture(page).focus()
@@ -474,6 +478,9 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   await page.waitForTimeout(400)
   const again = await read()
   expect(again.top, "its top as before").toBeLessThan(before.top * 1.1)
+  // Its faces and its edges, and all round it, as before.
+  const changed = round.filter((_, i) => Math.abs(again.least[i] - before.least[i]) > 30).length
+  expect(changed, "drawn as it was").toBeLessThanOrEqual(round.length * 0.01)
 })
 
 const OFFICE = ["n-gateway-1", "n-gateway-2", "n-ws-ops-01", "n-ws-ops-02", "n-ws-ops-03", "n-ws-ops-04"]
@@ -493,6 +500,22 @@ async function overBlocks(page: Page) {
       })
     )
 }
+
+test("a node not reporting says in its panel why in its state, and a dash for when it last reported", async ({ page }) => {
+  test.skip(isMobile(page), "a phone lists the realm's nodes at its foot")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const z = await inZone(page, "office")
+  await page.mouse.click(z.x, z.y)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await card.locator('[data-tag="n-ws-ops-03"]').click()
+  const panel = card.getByRole("region", { name: "ws-ops-03" })
+  const value = (k: string) => panel.getByText(k, { exact: true }).locator("xpath=following-sibling::*[1]")
+  await expect(value("State")).toContainText("Not reporting")
+  await expect(value("Reported")).toHaveText("—")
+})
 
 test("a tag is part of the map: it covers no other node's block, the wheel over it zooms, and a drag from it pans", async ({ page }) => {
   test.skip(isMobile(page), "a phone pans and pinches with two fingers")
@@ -533,14 +556,30 @@ test("a tag is part of the map: it covers no other node's block, the wheel over 
   await expect(card).toHaveAttribute("data-flight", "still")
   const before = (await blocks(page)).get("n-ws-ops-01")!
   const from = (await tag.boundingBox())!
-  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  // From its first letter, where a press on words would start selecting them.
+  await page.mouse.move(from.x + 4, from.y + from.height / 2)
   await page.mouse.down()
-  await page.mouse.move(from.x + from.width / 2 + 120, from.y + from.height / 2 + 60, { steps: 8 })
+  await page.mouse.move(from.x + 4 + 120, from.y + from.height / 2 + 60, { steps: 8 })
   await page.mouse.up()
   const after = (await blocks(page)).get("n-ws-ops-01")!
   expect(after.x - before.x, "panned across").toBeCloseTo(120, -1)
   expect(after.y - before.y, "and down").toBeCloseTo(60, -1)
   await expect(card, "a drag selects nothing").not.toHaveAttribute("data-selected", /./)
+  expect(await page.evaluate(() => String(getSelection())), "nor any of the words over the map").toBe("")
+
+  // The tags are the map's, a phone layout's foot is not: the wheel over it scrolls it.
+  await page.setViewportSize({ width: 700, height: 900 })
+  await expect(card.locator("[data-foot]")).toBeVisible()
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const foot = card.locator("[data-foot]")
+  await foot.evaluate((el) => el.scrollIntoView({ block: "center" }))
+  const f = (await foot.boundingBox())!
+  const zone = async () => (await card.locator("[data-zone]").first().boundingBox())!.width
+  const wide = await zone()
+  await page.mouse.move(f.x + f.width / 2, f.y + 40)
+  await page.mouse.wheel(0, 120)
+  await expect.poll(() => foot.evaluate((el) => el.scrollTop), "the foot scrolled").toBeGreaterThan(0)
+  expect(await zone(), "the map did not zoom").toBeCloseTo(wide, 0)
 })
 
 test("a node's panel stays in the view and off its own block, even by the view's edge", async ({ page }) => {
@@ -580,6 +619,33 @@ test("a node's panel stays in the view and off its own block, even by the view's
     expect(p.x >= view.x && p.x + p.width <= view.x + view.width + 1 && p.y >= view.y && p.y + p.height <= view.y + view.height + 1, "in the view").toBe(true)
     expect(at.x >= p.x && at.x <= p.x + p.width && at.y >= p.y && at.y <= p.y + p.height, "off its own block").toBe(false)
   }
+
+  // Zoomed in, the block wider than the gap beside it; and in a map too narrow for the panel beside it.
+  // Points across the block's top, which is as wide as 0.8 of a cell's step across the screen:
+  // ws-ops-02 stands a cell from ws-ops-01.
+  const off = async (why: string) => {
+    await expect(card).toHaveAttribute("data-flight", "still")
+    const at = (await card.locator('[data-node="n-ws-ops-01"]').boundingBox())!
+    const next = (await card.locator('[data-node="n-ws-ops-02"]').boundingBox())!
+    const half = Math.abs(next.x - at.x) * 0.35
+    const p = (await panel.boundingBox())!
+    const points = [-1, -0.5, 0, 0.5, 1].flatMap((f) => [0, half / 3].map((dy) => ({ x: Math.round(at.x + f * half), y: Math.round(at.y + dy) })))
+    const inside = points.filter((q) => q.x >= p.x && q.x <= p.x + p.width && q.y >= p.y && q.y <= p.y + p.height)
+    expect(inside, why).toEqual([])
+  }
+  await card.getByRole("group", { name: "View" }).getByRole("button", { name: "Reset view" }).click()
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const z2 = await inZone(page, "office")
+  await page.mouse.click(z2.x, z2.y)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await card.locator('[data-name="n-ws-ops-01"]').click()
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+  const zoom = card.getByRole("group", { name: "View" }).getByRole("button", { name: "Zoom in" })
+  for (let i = 0; i < 5 && (await zoom.isEnabled()); i++) await zoom.click()
+  await off("zoomed in")
+  await page.setViewportSize({ width: 800, height: 700 })
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+  await off("in a narrow map")
 })
 
 test("folding the realm of a selected node lets it go: showing its nodes again does not bring it back", async ({ page }) => {

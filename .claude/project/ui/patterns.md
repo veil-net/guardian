@@ -435,12 +435,15 @@ a `.dark` box and reads its colours there.
   owner, path, when it last reported and its uptime, its connections and
   peers now, and, where its realm's flows were read, its last hour's peers
   ("Not read" where they were not), with Open node. The panel is always
-  shown: where no place beside the block is free it may lie over a realm's
-  name, and failing that it is moved into the view on the side with room,
-  never over its own block. A tag is part of the map under the pointer: a
-  click on it selects its node, hovering it is hovering its block, a drag
-  from it pans and the wheel over it zooms; the tags are for the pointer, the
-  list the way in by keyboard. Flying out or to another realm, or folding its
+  shown: beside its block level with its top, or above or below it, clear of
+  its block and the realms' names, the other labels keeping off it; where none is
+  free it may lie over a realm's name, and failing that it is moved into the
+  view on the side with room, over its own block only where the view holds
+  no place clear of it. A tag is part of the map under the pointer: a click
+  on it selects its node, hovering it is hovering its block, a drag from it
+  pans and the wheel over it zooms, as over any label on the map but a
+  card's open list and a phone's chips and foot, which scroll; the tags are
+  for the pointer, the list the way in by keyboard. Flying out or to another realm, or folding its
   realm, lets the node go, and showing its nodes again does not bring it back.
   Realms or Nodes in the header folds or shows every realm, and neither is
   chosen while some are folded and some not; − or + on a card that one; a
