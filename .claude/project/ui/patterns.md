@@ -399,8 +399,9 @@ a `.dark` box and reads its colours there.
   beside its zone (name, range, how many online, how many revoked), opening to
   list its nodes with their states and credentials while the pointer is on
   it, its zone or a block of it, and flying in to its realm when clicked; a
-  tag over each node that needs someone ("expired", "5 d left", "silent ·
-  3 d left"); each delegation's days on its line; a tooltip on hover. A
+  tag over every node, its words where it needs someone ("expired", "5 d
+  left", "silent · 3 d left") and its name where it does not, clear of the
+  other blocks' tops; each delegation's days on its line; a tooltip on hover. A
   level on the map is a `ToneMark` beside words in the page's colour, as
   everywhere else. Cards, tags and days are laid so that none covers another,
   cards off every zone where there is room (over one where there is not) and
@@ -420,10 +421,13 @@ a `.dark` box and reads its colours there.
 - A click on a block or its row selects its node: its own block is lit
   brighter, wider glowing edges and stronger faces, with nothing added round
   it on the floor; the
-  camera flies to its realm (showing its nodes first if it was folded) and an
-  inspector in the corner says its state, credential, path and, where its
-  realm's flows were read, its last hour's peers ("Not read" where they were
-  not), with Open node. Flying out or to another realm lets the node go.
+  camera flies to its realm (showing its nodes first if it was folded) and its
+  tag opens, there beside its block (at the map's foot on a phone), into its
+  panel: state, credential and its last day, renewed, address, AnchorID,
+  owner, path, when it last reported and its uptime, its connections and
+  peers now, and, where its realm's flows were read, its last hour's peers
+  ("Not read" where they were not), with Open node. A click on a tag selects
+  its node too; the tags are for the pointer, the list the way in by keyboard. Flying out or to another realm lets the node go.
   Realms or Nodes in the header folds or shows every realm, and neither is
   chosen while some are folded and some not; − or + on a card that one; a
   click on a tower shows its nodes.

@@ -124,6 +124,24 @@ export interface SceneView {
 /** What the scene says of itself: drawn, with what it drew, or gone to the list. */
 export type SceneReport = { state: "ready"; nodes: number; flows: number; online: number } | { state: "fallback" }
 
+/** What a node's panel says of it beyond its block, in words ready to show. */
+export interface NodeFacts {
+  /** The public address for a genesis node, the overlay address for a member. */
+  address: string | null
+  anchor: string
+  /** Its credential's last day. */
+  until: string
+  renewed: string
+  owner: string | null
+  desc: string
+  /** When it last reported, or why it does not. */
+  reported: string
+  uptime: string | null
+  /** Its connections and peers now, while it reports. */
+  conn: number | null
+  peers: number | null
+}
+
 interface SceneProps {
   model: NetworkModel
   /** The node the list has under the pointer or in focus. */
@@ -137,6 +155,8 @@ interface SceneProps {
    * it failed.
    */
   read: ReadonlyMap<string, FlowsRead> | null
+  /** What each node's panel says beyond the model, by id. */
+  facts: ReadonlyMap<string, NodeFacts>
   /** A phone's map: realm chips over it, the realm's nodes at its foot, and no cards beside the zones. */
   phone: boolean
   onOpen: (id: string) => void
@@ -381,15 +401,25 @@ interface Box {
   x1: number
   y1: number
 }
+/** A place moved inside a view `W` by `H`, its leader line kept to what it names. */
+function inView(o: Spot, W: number, H: number): Spot {
+  const dx = Math.min(Math.max(o.box.x0, 2), Math.max(2, W - 2 - (o.box.x1 - o.box.x0))) - o.box.x0
+  const dy = Math.min(Math.max(o.box.y0, 2), Math.max(2, H - 2 - (o.box.y1 - o.box.y0))) - o.box.y0
+  const box = { x0: o.box.x0 + dx, y0: o.box.y0 + dy, x1: o.box.x1 + dx, y1: o.box.y1 + dy }
+  if (!o.lead) return { box, lead: null }
+  const [, , px, py] = o.lead
+  return { box, lead: [Math.min(Math.max(px, box.x0), box.x1), Math.min(Math.max(py, box.y0), box.y1), px, py] }
+}
+
 /** A place a label may take, and its leader line: from the label to what it names. */
 interface Spot {
   box: Box
   lead: [number, number, number, number] | null
 }
 /** The order labels are laid in: a node's tag nearest its block, then the delegations' days, then the realms' cards around them. */
-const RANKS: Record<string, number> = { tag: 0, wire: 1, card: 2 }
+const RANKS: Record<string, number> = { panel: -1, tag: 0, wire: 1, card: 2, name: 3 }
 /** How many places a label of each kind has a ring: the places of one ring are as near as each other. */
-const RING: Record<string, number> = { tag: 3, wire: 4, card: 8 }
+const RING: Record<string, number> = { panel: 4, tag: 3, wire: 4, card: 8, name: 3 }
 
 /**
  * A realm's name lies on the floor outside its zone's front edge: its text
@@ -626,12 +656,23 @@ function createEngine(
       if (!size) sizes.set(text, (size = { w: text.offsetWidth, h: text.offsetHeight }))
       return [nameStrip(project(p), size.w, size.h)]
     })
+    // Each block's top, which a tag leaves clear so the block under it can still be pointed at.
+    const blockTops: Box[] = model.blocks.flatMap((b) => {
+      const p = anchors.get(`block:${b.id}`)
+      if (!p) return []
+      const s = project(p)
+      return [{ x0: s.x - 10, y0: s.y - 4, x1: s.x + 10, y1: s.y + 14 }]
+    })
     const labels = [...overlay.querySelectorAll<HTMLElement>("[data-label]")].sort((a, b) => RANKS[a.dataset.kind ?? ""] - RANKS[b.dataset.kind ?? ""])
     const lines: string[] = []
     for (const el of labels) {
-      let size = sizes.get(el)
-      if (!size) sizes.set(el, (size = { w: el.offsetWidth, h: el.offsetHeight }))
+      // An open panel's words change as its reads come in: measured each time.
+      const panel = el.dataset.kind === "panel"
+      let size = panel ? undefined : sizes.get(el)
+      if (!size) size = { w: el.offsetWidth, h: el.offsetHeight }
+      if (!panel) sizes.set(el, size)
       const options = candidates(el, size)
+      const tagLike = el.dataset.kind === "tag" || el.dataset.kind === "name"
       const id = el.dataset.label!
       const fits = (o: Spot, offZones: boolean) =>
         o.box.x0 >= 2 &&
@@ -640,6 +681,7 @@ function createEngine(
         o.box.y1 <= H - 2 &&
         !taken.some((t) => meets(t, o.box)) &&
         !names.some((n) => crosses(o.box, n)) &&
+        (!tagLike || !blockTops.some((t) => meets(t, o.box))) &&
         (!offZones || !hulls.some((z) => crosses(o.box, z)))
       const card = el.dataset.kind === "card"
       // The place it took last, while that is as near as the nearest place free now, so it holds still but never strays.
@@ -649,7 +691,8 @@ function createEngine(
         const last = options[chosen.get(id) ?? -1]
         return last && best && fits(last, offZones) && ring(last) <= ring(best) ? last : best
       }
-      const spot = pick(card) ?? (card ? pick(false) : undefined)
+      // An open panel is always shown: where none is free, at its first place, kept inside the view.
+      const spot = pick(card) ?? (card ? pick(false) : panel && options[0] ? inView(options[0], W, H) : undefined)
       el.style.visibility = spot ? "visible" : "hidden"
       if (!spot) continue
       chosen.set(id, options.indexOf(spot))
@@ -699,7 +742,22 @@ function createEngine(
     const p = anchors.get(el.dataset.at ?? "")
     if (!p) return []
     const s = project(p)
-    if (el.dataset.kind === "tag") {
+    if (el.dataset.kind === "panel") {
+      const out: Spot[] = []
+      // Clear of its own block, which stands about a cell either side of its point.
+      for (const g of [48, 96])
+        for (const b of [
+          box(s.x + g, s.y - lh / 2),
+          box(s.x - g - lw, s.y - lh / 2),
+          box(s.x + g, s.y - lh + 24),
+          box(s.x - g - lw, s.y - lh + 24),
+          box(s.x + g, s.y - 24),
+          box(s.x - g - lw, s.y - 24),
+        ])
+          out.push({ box: b, lead: lead(b, s) })
+      return out
+    }
+    if (el.dataset.kind === "tag" || el.dataset.kind === "name") {
       const out: Spot[] = []
       for (const lift of [8, 26, 44, 62])
         for (const dx of [0, -(lw / 2 + 6), lw / 2 + 6]) {
@@ -1365,7 +1423,7 @@ function createEngine(
 }
 
 /** The canvas and the labels laid over it. */
-export function NetworkScene({ model, focus, summary, read, phone, onOpen, onFold, onReport, onView, ref }: SceneProps) {
+export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen, onFold, onReport, onView, ref }: SceneProps) {
   const hostRef = React.useRef<HTMLDivElement>(null)
   const overlayRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
@@ -1552,23 +1610,43 @@ export function NetworkScene({ model, focus, summary, read, phone, onOpen, onFol
             className={point}
           />
         ))}
-        {model.blocks.map(
-          (b) =>
-            b.tag && (
-              <span
-                key={b.id}
-                aria-hidden
-                data-at={`block:${b.id}`}
-                data-label={`tag:${b.id}`}
-                data-kind="tag"
-                data-tag={b.id}
-                className={cn(label, "flex items-center gap-1.5 border bg-card px-1.5 font-mono text-xs")}
-              >
-                <ToneMark tone={LIGHT_TONE[b.light]} />
-                {b.tag}
-              </span>
+        {/* A tag over each block: what needs someone, or the node's name. A click on a node's opens it, there, into its panel. */}
+        {model.blocks.map((b) => {
+          if (!phone && b.node && b.id === selected)
+            return (
+              <div key={b.id} data-at={`block:${b.id}`} data-label={`panel:${b.id}`} data-kind="panel" className={cn(label, "pointer-events-auto z-10 whitespace-normal")}>
+                <Inspector model={model} id={b.id} read={read} facts={facts.get(b.id)} onOpen={onOpen} onClose={() => setPicked(null)} />
+              </div>
             )
-        )}
+          const words = b.tag || b.node?.name
+          if (!words) return null
+          const tag = cn(label, "flex items-center gap-1.5 border bg-card px-1.5 font-mono text-xs")
+          const mark = <ToneMark tone={LIGHT_TONE[b.light]} />
+          // The map is a picture to a screen reader, and its list the way to each node: a tag is for the pointer alone.
+          return b.node ? (
+            <button
+              key={b.id}
+              type="button"
+              aria-hidden
+              tabIndex={-1}
+              data-at={`block:${b.id}`}
+              data-label={`tag:${b.id}`}
+              data-kind={b.tag ? "tag" : "name"}
+              data-tag={b.tag ? b.id : undefined}
+              data-name={b.tag ? undefined : b.id}
+              onClick={() => select(b.id)}
+              className={cn(tag, "pointer-events-auto cursor-pointer hover:bg-muted", b.tag ? "" : "text-foreground/80")}
+            >
+              {mark}
+              {words}
+            </button>
+          ) : (
+            <span key={b.id} aria-hidden data-at={`block:${b.id}`} data-label={`tag:${b.id}`} data-kind="tag" data-tag={b.id} className={tag}>
+              {mark}
+              {words}
+            </span>
+          )
+        })}
         {phone ? (
           <>
             <div
@@ -1587,7 +1665,7 @@ export function NetworkScene({ model, focus, summary, read, phone, onOpen, onFol
             </div>
             <div data-foot data-obstacle className="pointer-events-auto absolute inset-x-0 bottom-0 z-10 h-2/5 overflow-y-auto border-t bg-card/95">
               {selected ? (
-                <Inspector model={model} id={selected} read={read} phone onOpen={onOpen} onClose={() => setPicked(null)} />
+                <Inspector model={model} id={selected} read={read} facts={facts.get(selected)} phone onOpen={onOpen} onClose={() => setPicked(null)} />
               ) : flown ? (
                 cardOf(flown, true)
               ) : (
@@ -1595,10 +1673,6 @@ export function NetworkScene({ model, focus, summary, read, phone, onOpen, onFol
               )}
             </div>
           </>
-        ) : selected ? (
-          <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
-            <Inspector model={model} id={selected} read={read} onOpen={onOpen} onClose={() => setPicked(null)} />
-          </div>
         ) : flown ? (
           <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
             {cardOf(flown, true)}
@@ -1786,15 +1860,18 @@ function Minimap({ model, camera, onFly }: { model: NetworkModel; camera: string
 }
 
 /**
- * The selected node's inspector, in the view's corner: its state, its
- * credential, how it is reached, and, where its realm's flows were read, its
- * last hour's traffic with its three largest peers (folded realms' included);
+ * The selected node's panel, opened from its tag beside its block (at the
+ * map's foot on a phone): its state, its credential and when it was renewed,
+ * its address, AnchorID and owner, how it is reached, when it last reported
+ * and what it holds now, and, where its realm's flows were read, its last
+ * hour's traffic with its three largest peers (folded realms' included);
  * Open node opens its sheet.
  */
 function Inspector({
   model,
   id,
   read,
+  facts: f,
   phone = false,
   onOpen,
   onClose,
@@ -1802,6 +1879,7 @@ function Inspector({
   model: NetworkModel
   id: string
   read: ReadonlyMap<string, FlowsRead> | null
+  facts: NodeFacts | undefined
   phone?: boolean
   onOpen: (id: string) => void
   onClose: () => void
@@ -1810,12 +1888,44 @@ function Inspector({
   if (!n) return null
   const zone = model.zones.find((z) => z.id === n.realm)
   const names = new Map(model.members.map((x) => [x.id, x.name]))
-  const peers = model.pairs.filter((f) => f.a === n.id || f.b === n.id).map((f) => ({ id: f.a === n.id ? f.b : f.a, bytes: f.bytes }))
+  const peers = model.pairs.filter((p) => p.a === n.id || p.b === n.id).map((p) => ({ id: p.a === n.id ? p.b : p.a, bytes: p.bytes }))
   const total = peers.reduce((t, p) => t + p.bytes, 0)
   const state = read?.get(n.realm) ?? "loading"
   const known = state === "read"
+  const rows: [string, React.ReactNode, boolean?][] = [
+    ["State", n.genesis ? `Genesis · ${n.word}` : n.word],
+    [
+      "Credential",
+      <>
+        <Cred n={n} long />
+        {f && <span className="text-foreground/60"> · until {f.until}</span>}
+      </>,
+    ],
+    ...(f
+      ? ([
+          ["Renewed", f.renewed],
+          ["Address", f.address ?? "—", true],
+          ["AnchorID", f.anchor, true],
+          ...(f.owner ? [["Owner", f.owner] as [string, string]] : []),
+        ] as [string, React.ReactNode, boolean?][])
+      : []),
+    ["Path", !n.live ? "Not known" : n.relayed ? "Relayed through the genesis nodes" : n.genesis && n.relay ? `Relays ${plural(n.relay, "circuit")}` : "Direct"],
+    ...(f
+      ? ([
+          ["Reported", f.uptime ? `${f.reported} · up ${f.uptime}` : f.reported],
+          ["Connections", f.conn === null ? "—" : `${f.conn} · ${plural(f.peers ?? 0, "peer")}`, true],
+        ] as [string, React.ReactNode, boolean?][])
+      : []),
+    ...(read
+      ? ([["Last hour", state === "failed" ? "Not read" : state === "loading" ? "Reading" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows", true]] as [
+          string,
+          React.ReactNode,
+          boolean?,
+        ][])
+      : []),
+  ]
   return (
-    <section aria-label={n.name} data-inspector={n.id} className={cn("bg-card/95 text-xs", phone ? "w-full" : "w-68 border")}>
+    <section aria-label={n.name} data-inspector={n.id} className={cn("bg-card/95 text-xs", phone ? "w-full" : "w-76 border shadow-lg")}>
       <header className="flex items-center gap-2 border-b py-1 pr-1 pl-3">
         <StatusDot tone={LIGHT_TONE[n.light]} className="size-2.5" />
         <span className="font-mono text-sm font-semibold">{n.name}</span>
@@ -1825,21 +1935,14 @@ function Inspector({
           <XIcon />
         </Button>
       </header>
-      <dl className="grid grid-cols-3 gap-x-2 gap-y-1 px-3 py-2">
-        <dt className="text-foreground/60">State</dt>
-        <dd className="col-span-2">{n.genesis ? `Genesis · ${n.word}` : n.word}</dd>
-        <dt className="text-foreground/60">Credential</dt>
-        <dd className="col-span-2">
-          <Cred n={n} long />
-        </dd>
-        <dt className="text-foreground/60">Path</dt>
-        <dd className="col-span-2">{!n.live ? "Not known" : n.relayed ? "Relayed through the genesis nodes" : n.genesis && n.relay ? `Relays ${plural(n.relay, "circuit")}` : "Direct"}</dd>
-        {read && (
-          <>
-            <dt className="text-foreground/60">Last hour</dt>
-            <dd className="col-span-2 font-mono">{state === "failed" ? "Not read" : state === "loading" ? "Reading" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
-          </>
-        )}
+      {f?.desc && <p className="border-b px-3 py-1.5 text-foreground/80">{f.desc}</p>}
+      <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 px-3 py-2">
+        {rows.map(([k, v, mono]) => (
+          <React.Fragment key={k}>
+            <dt className="text-foreground/60">{k}</dt>
+            <dd className={cn("min-w-0 wrap-anywhere", mono && "font-mono")}>{v}</dd>
+          </React.Fragment>
+        ))}
       </dl>
       {known && peers.length > 0 && (
         <ul aria-label="Top peers" className="px-3 pb-2">

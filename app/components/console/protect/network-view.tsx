@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { networkLayout, nodeLight, type LayoutInput } from "@/components/console/protect/network-layout"
-import type { SceneControls, SceneReport, SceneView } from "@/components/console/protect/network-scene"
+import type { NodeFacts, SceneControls, SceneReport, SceneView } from "@/components/console/protect/network-scene"
 import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -32,6 +32,14 @@ import { useAllRealmFlows, type FlowsRead } from "@/hooks/use-telemetry"
 import { fday, plural } from "@/lib/guardian/format"
 import { meterTone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
+
+/** Why a node does not report, as its panel says it. */
+const SILENT_WORDS: Record<Extract<NodeTelemetry, { silent: true }>["why"], string> = {
+  revoked: "Revoked",
+  "export off": "Telemetry off",
+  "never reported": "Never",
+  "not heard from": "Not heard from",
+}
 
 /** A node as the overview reads it: its view and its telemetry. */
 export type Reading = { n: NodeView; t: NodeTelemetry }
@@ -228,6 +236,28 @@ export function NetworkView({
   const key = JSON.stringify(input)
   const model = React.useMemo(() => networkLayout(JSON.parse(key) as LayoutInput), [key])
 
+  // What each node's panel says beyond the model, made again only when its words change.
+  const factsKey = JSON.stringify(
+    readings
+      .filter(({ n }) => !n.revoked)
+      .map(({ n, t }): [string, NodeFacts] => [
+        n.id,
+        {
+          address: n.addrShown,
+          anchor: n.anchorShort,
+          until: fday(n.notAfter),
+          renewed: n.renewedAgo,
+          owner: n.owner.username,
+          desc: n.desc,
+          reported: t.silent ? SILENT_WORDS[t.why] : t.last,
+          uptime: t.silent ? null : t.uptime,
+          conn: t.silent ? null : t.conn,
+          peers: t.silent ? null : t.peers,
+        },
+      ])
+  )
+  const facts = React.useMemo(() => new Map(JSON.parse(factsKey) as [string, NodeFacts][]), [factsKey])
+
   const genesis = model.members.filter((n) => n.genesis).length
   const subs = model.zones.filter((z) => !z.root).length
   const summary =
@@ -252,6 +282,7 @@ export function NetworkView({
           focus={focus}
           summary={summary}
           read={read}
+          facts={facts}
           phone={phone}
           onOpen={g.openNode}
           onFold={view.onFold}

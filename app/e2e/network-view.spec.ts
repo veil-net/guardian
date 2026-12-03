@@ -451,6 +451,39 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   expect(after.white, "nothing white round it").toBeLessThanOrEqual(before.white + 4)
 })
 
+test("every node carries a tag over its block, its name or what needs someone, and a click on it opens its panel there, with Open node", async ({ page }) => {
+  test.skip(isMobile(page), "a phone lists the realm's nodes at its foot")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const z = await inZone(page, "office")
+  await page.mouse.click(z.x, z.y)
+  await expect(card).toHaveAttribute("data-camera", "office")
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await page.mouse.move(0, 0)
+  // Flown in, each of the realm's nodes has its tag: its name, or what needs someone.
+  const tag = card.locator('[data-name="n-ws-ops-01"]')
+  await expect(tag).toBeVisible()
+  await expect(tag).toHaveText("ws-ops-01")
+  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent/)
+  const at = (await card.locator('[data-node="n-ws-ops-01"]').boundingBox())!
+  await tag.click()
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+  const panel = card.getByRole("region", { name: "ws-ops-01" })
+  await expect(panel).toBeVisible()
+  // The tag opened into the panel, there by its node rather than in a corner.
+  await expect(tag).toHaveCount(0)
+  const box = (await panel.boundingBox())!
+  const gap = Math.hypot(Math.max(box.x - at.x, 0, at.x - box.x - box.width), Math.max(box.y - at.y, 0, at.y - box.y - box.height))
+  expect(gap, "beside its node").toBeLessThan(80)
+  // What there is to know of it at a glance, and the way to the rest.
+  for (const k of ["State", "Credential", "Renewed", "Address", "AnchorID", "Path", "Reported", "Connections", "Last hour"])
+    await expect(panel.getByText(k, { exact: true })).toBeVisible()
+  await panel.getByRole("button", { name: "Open node" }).click()
+  await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
+})
+
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
   await page.goto("/protect")
   const card = map(page)
