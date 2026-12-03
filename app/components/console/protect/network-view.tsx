@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { networkLayout, type LayoutInput, type Light } from "@/components/console/protect/network-layout"
-import type { SceneControls, SceneReport } from "@/components/console/protect/network-scene"
+import type { SceneControls, SceneReport, SceneView } from "@/components/console/protect/network-scene"
 import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
 import { useTheme } from "@/components/theme"
 import { useConsole, type NodeView } from "@/hooks/use-console"
@@ -66,9 +66,10 @@ type MapState = "loading" | "ready" | "fallback"
 export function useNetworkView() {
   const webgl = React.useSyncExternalStore(never, canDraw, () => null)
   const [report, setReport] = React.useState<SceneReport | null>(null)
+  const [where, setWhere] = React.useState<SceneView>({ camera: null, floor: "" })
   const state: MapState =
     webgl === false || report?.state === "fallback" ? "fallback" : report?.state === "ready" ? "ready" : "loading"
-  return { webgl, state, report, onReport: setReport }
+  return { webgl, state, report, onReport: setReport, where, onView: setWhere }
 }
 
 export type NetworkViewState = ReturnType<typeof useNetworkView>
@@ -202,6 +203,7 @@ export function NetworkView({
           summary={summary}
           onOpen={g.openNode}
           onReport={view.onReport}
+          onView={view.onView}
         />
       )}
     </div>

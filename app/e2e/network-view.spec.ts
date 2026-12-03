@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test"
 
-import { asRole, commissionToReview, dialog, expect, nodeSheet, productPages, test } from "./fixtures"
+import { asRole, commissionToReview, dialog, expect, isMobile, nodeSheet, productPages, test } from "./fixtures"
 
 /**
  * Protect's network map on its grid floor: drawn only when something changes,
@@ -60,6 +60,94 @@ test("each realm is a zone in its own colour, and a delegation that needs attent
   await expect(lab).toHaveText("delegation 7 d · 1 Oct")
   await expect(lab).toHaveAttribute("data-tone", /^(warn|bad)$/)
   await expect(card.locator('[data-wire="office"]')).toHaveText(/^delegation \d+ d$/)
+})
+
+/** Where each node's block stands on the screen, by id. */
+async function blocks(page: Page) {
+  const out = new Map<string, { x: number; y: number }>()
+  for (const el of await map(page).locator("[data-node]").all()) {
+    const b = (await el.boundingBox())!
+    out.set((await el.getAttribute("data-node"))!, { x: b.x, y: b.y })
+  }
+  return out
+}
+
+/** A point just inside a realm's zone, by its name along its front edge. */
+async function inZone(page: Page, name: string) {
+  const b = (await map(page).locator(`[data-zone="${name}"]`).boundingBox())!
+  return { x: b.x + 24, y: b.y - 4 }
+}
+
+test("a click on a realm's zone flies the camera in to it, the minimap marks it, and Esc flies back out", async ({ page }) => {
+  test.skip(isMobile(page), "a phone opens flown in, with chips to fly between realms")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await expect(card).toHaveAttribute("data-camera", "all")
+  await picture(page).scrollIntoViewIfNeeded()
+  const p = await inZone(page, "field")
+  await page.mouse.click(p.x, p.y)
+  await expect(card).toHaveAttribute("data-camera", "field")
+  await expect(card.locator('[data-mini="field"]')).toHaveAttribute("data-current", "true")
+  await page.keyboard.press("Escape")
+  await expect(card).toHaveAttribute("data-camera", "all")
+  // The minimap flies there too.
+  const mini = (await card.locator('[data-mini="lab"]').boundingBox())!
+  await page.mouse.click(mini.x + mini.width / 2, mini.y + mini.height / 2)
+  await expect(card).toHaveAttribute("data-camera", "lab")
+  await card.getByRole("group", { name: "View" }).getByRole("button", { name: "Reset view" }).click()
+  await expect(card).toHaveAttribute("data-camera", "all")
+})
+
+test("a drag pans the view: every block moves by the same offset, and the floor follows the camera", async ({ page }) => {
+  test.skip(isMobile(page), "a phone pans with two fingers")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const before = await blocks(page)
+  const floor = await card.getAttribute("data-floor")
+  const box = (await picture(page).boundingBox())!
+  await page.mouse.move(box.x + 40, box.y + box.height - 40)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 240, box.y + box.height - 140, { steps: 8 })
+  await page.mouse.up()
+  const after = await blocks(page)
+  for (const [id, b] of before) {
+    expect(after.get(id)!.x - b.x, id).toBeCloseTo(200, -1)
+    expect(after.get(id)!.y - b.y, id).toBeCloseTo(-100, -1)
+  }
+  await expect(card).not.toHaveAttribute("data-floor", floor!)
+  await expect(card).toHaveAttribute("data-camera", "all")
+})
+
+test("the wheel zooms, a pinch by as much as it moved, and W A S D and the arrows pan", async ({ page }) => {
+  test.skip(isMobile(page), "a phone has no wheel or keys: two fingers pan and pinch")
+  await page.goto("/protect")
+  await expect(map(page)).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const start = await spread(page)
+  const box = (await picture(page).boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, -200)
+  await expect.poll(() => spread(page), "zoomed in").toBeGreaterThan(start * 1.1)
+  expect((await picture(page).boundingBox())!.y, "the page did not scroll").toBeCloseTo(box.y, 0)
+
+  await map(page).getByRole("group", { name: "View" }).getByRole("button", { name: "Reset view" }).click()
+  await expect.poll(() => spread(page)).toBeCloseTo(start, 0)
+  // A trackpad's pinch: a run of small wheel events, Ctrl set by the browser.
+  await picture(page).evaluate((canvas) => {
+    for (let i = 0; i < 20; i++) canvas.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -2, bubbles: true, cancelable: true }))
+  })
+  await expect.poll(() => spread(page), "zoomed in").toBeGreaterThan(start * 1.02)
+  expect(await spread(page), "not to the limit").toBeLessThan(start * 1.5)
+
+  const before = (await blocks(page)).get("n-genesis-1")!
+  await picture(page).focus()
+  await page.keyboard.press("d")
+  await page.keyboard.press("ArrowDown")
+  await expect.poll(async () => (await blocks(page)).get("n-genesis-1")!.x, "moved left").toBeLessThan(before.x - 10)
+  expect((await blocks(page)).get("n-genesis-1")!.y, "and up").toBeLessThan(before.y - 10)
 })
 
 test("a user sees the realms and nodes, and no flows are asked for", async ({ page }) => {

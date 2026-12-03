@@ -6,6 +6,12 @@
  * without perspective. Loaded on its own (`network-view.tsx` imports it with
  * `next/dynamic`), so three is a chunk only Protect's overview fetches.
  *
+ * The camera never turns. A drag pans it, the wheel or a pinch zooms it about
+ * the pointer, W A S D and the arrow keys pan it; a click on a realm's zone,
+ * or on it in the minimap, flies it in to the realm, eased, and Esc, a click
+ * on the open floor or Reset view flies it back out to the whole network. On
+ * a phone one finger scrolls the page, and two pan and pinch.
+ *
  * The floor is one plane that follows the camera, its grid drawn by a shader
  * and fading into the dark at the rim, so the view never reaches an edge.
  * Each realm is a lit zone in its own colour, its edges on grid lines; each
@@ -29,6 +35,8 @@ import {
   Object3D,
   OrthographicCamera,
   PlaneGeometry,
+  Raycaster,
+  Vector2,
   Scene,
   ShaderMaterial,
   SRGBColorSpace,
@@ -46,10 +54,18 @@ import { LIGHT_TONE, type Block, type Cell, type NetworkModel, type Zone } from 
 import { cssRgb, mixRgb, realmCss, surfaceRgb, themeRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import type { Tone } from "@/lib/guardian/tone"
 
-/** What the buttons over the view do: a step each. */
+/** What the buttons over the view do: a step each, or a flight. */
 export interface SceneControls {
   zoom: (dir: 1 | -1) => void
   reset: () => void
+  /** Fly in to a realm, by id, or out to the whole network. */
+  fly: (realm: string | null) => void
+}
+
+/** Where the camera is: flown in to a realm (its id) or out over them all, and the floor cell under its middle. */
+export interface SceneView {
+  camera: string | null
+  floor: string
 }
 
 /** What the scene says of itself: drawn, with what it drew, or gone to the list. */
@@ -65,6 +81,7 @@ interface SceneProps {
   summary: string
   onOpen: (id: string) => void
   onReport: (report: SceneReport) => void
+  onView: (view: SceneView) => void
   ref?: React.Ref<SceneControls>
 }
 
@@ -73,8 +90,14 @@ const VIEW = new Vector3(1, 1, 1).normalize()
 /** A step of the zoom buttons, and how near and far the zoom may go, in pixels per cell. */
 const ZOOM = 1.25
 const SCALE = { min: 6, max: 160 }
-/** How much of the view the whole network fills when the camera frames it. */
+/** How much of the view the whole network fills when the camera frames it, and a realm when it flies in. */
 const FILL = 0.86
+const FILL_REALM = 0.5
+/** A flight's length in ms, eased out. */
+const FLIGHT = 700
+/** How far a key pans, in pixels, and how far a press may move and still be a click. */
+const KEY_PAN = 60
+const SLOP = 4
 /** The floor: how large its plane is, in cells, and where its grid is lit most. */
 const FLOOR = 4000
 
@@ -111,6 +134,45 @@ const srgb = ([r, g, b]: Rgb, c = new Color()) => c.setRGB(r / 255, g / 255, b /
 
 /** A floor cell's point in the scene: x across, height up, y toward the front. */
 const at = ([x, y]: Cell, h = 0) => new Vector3(x, h, y)
+
+/** The minimap's size in CSS pixels, and its margin. */
+const MINI = { w: 156, h: 88, pad: 8 }
+/** A floor point seen from the camera's angle, flat: across and down. */
+const flat = ([x, y]: Cell): Cell => [(x - y) * 0.866, (x + y) * 0.5]
+
+/** The minimap's mapping of floor points into its box, and back, fitted to the zones. */
+export function miniMap(zones: Pick<Zone, "x0" | "y0" | "x1" | "y1">[]) {
+  const pts = zones.flatMap((z) => [flat([z.x0, z.y0]), flat([z.x1, z.y0]), flat([z.x1, z.y1]), flat([z.x0, z.y1])])
+  const [u0, u1] = [Math.min(...pts.map((p) => p[0]), 0), Math.max(...pts.map((p) => p[0]), 1)]
+  const [v0, v1] = [Math.min(...pts.map((p) => p[1]), 0), Math.max(...pts.map((p) => p[1]), 1)]
+  const k = Math.min((MINI.w - 2 * MINI.pad) / (u1 - u0), (MINI.h - 2 * MINI.pad) / (v1 - v0))
+  const [ou, ov] = [(MINI.w - (u1 - u0) * k) / 2 - u0 * k, (MINI.h - (v1 - v0) * k) / 2 - v0 * k]
+  return {
+    to: (c: Cell): Cell => {
+      const [u, v] = flat(c)
+      return [ou + u * k, ov + v * k]
+    },
+    from: ([mx, my]: Cell): Cell => {
+      const [u, v] = [(mx - ou) / k / 0.866, ((my - ov) / k) * 2]
+      return [(u + v) / 2, (v - u) / 2]
+    },
+    points: (cells: Cell[]) => cells.map((c) => miniPoint(c)).join(" "),
+  }
+  function miniPoint(c: Cell) {
+    const [u, v] = flat(c)
+    return `${(ou + u * k).toFixed(1)},${(ov + v * k).toFixed(1)}`
+  }
+}
+
+/** A zone's four corners, round from the back. */
+const corners4 = (z: Pick<Zone, "x0" | "y0" | "x1" | "y1">): Cell[] => [
+  [z.x0, z.y0],
+  [z.x1, z.y0],
+  [z.x1, z.y1],
+  [z.x0, z.y1],
+]
+
+const ease = (t: number) => 1 - (1 - t) ** 3
 
 /** The grid floor: fine lines a cell apart and brighter ones every four, fading out away from where the camera looks. */
 const floorShader = {
@@ -182,7 +244,7 @@ function createEngine(
   overlay: HTMLDivElement,
   canvas: HTMLCanvasElement,
   gl: WebGL2RenderingContext,
-  on: { lost: () => void }
+  on: { lost: () => void; view: (view: SceneView) => void }
 ): Engine {
   const renderer = new WebGLRenderer({ canvas, context: gl, antialias: true, alpha: true })
   renderer.setClearColor(0x000000, 0)
@@ -212,6 +274,10 @@ function createEngine(
   /** Where the camera looks on the floor, and how many pixels a cell is. */
   const view = { x: 0, y: 0, scale: 24 }
   let home = { ...view }
+  /** The realm it has flown in to, and a flight under way. */
+  let flown: string | null = null
+  let flight: { from: typeof view; to: typeof view; t0: number } | null = null
+  let told = ""
   const w = () => host.clientWidth || 1
   const h = () => host.clientHeight || 1
 
@@ -224,6 +290,12 @@ function createEngine(
     camera.updateMatrixWorld()
     // The floor follows the camera, a whole cell at a time, so its lines stay on the cells.
     floor.position.set(Math.round(view.x), 0, Math.round(view.y))
+    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}` }
+    const key = `${now.camera}|${now.floor}`
+    if (key !== told) {
+      told = key
+      on.view(now)
+    }
     const u = (floor.material as ShaderMaterial).uniforms
     u.uCentre.value = [view.x, view.y]
     u.uReach.value = Math.max(w(), h()) / view.scale
@@ -249,12 +321,91 @@ function createEngine(
     }
   }
 
+  /** The screen's axes over the floor: how many pixels a cell along x and along y moves, and the middle's place. */
+  const axes = () => {
+    const o = project(at([view.x, view.y]))
+    const ex = project(at([view.x + 1, view.y]))
+    const ey = project(at([view.x, view.y + 1]))
+    return { a: ex.x - o.x, b: ey.x - o.x, c: ex.y - o.y, d: ey.y - o.y, o }
+  }
+  /** The floor point under a point of the canvas. */
+  const toFloor = (sx: number, sy: number): Cell => {
+    const { a, b, c, d, o } = axes()
+    const det = a * d - b * c
+    const [dx, dy] = [sx - o.x, sy - o.y]
+    return [view.x + (d * dx - b * dy) / det, view.y + (-c * dx + a * dy) / det]
+  }
+  /** Drag the floor by a move of the pointer: what was under it stays under it. */
+  const panBy = (dx: number, dy: number) => {
+    const { a, b, c, d } = axes()
+    const det = a * d - b * c
+    view.x -= (d * dx - b * dy) / det
+    view.y -= (-c * dx + a * dy) / det
+    flight = null
+    invalidate()
+  }
+  /** Zoom by `k` about a point of the canvas, which stays where it is. */
+  const zoomAt = (k: number, sx = w() / 2, sy = h() / 2) => {
+    const [fx, fy] = toFloor(sx, sy)
+    const next = Math.min(SCALE.max, Math.max(SCALE.min, view.scale * k))
+    const r = view.scale / next
+    view.x = fx - (fx - view.x) * r
+    view.y = fy - (fy - view.y) * r
+    view.scale = next
+    flight = null
+    invalidate()
+  }
+
+  /** The view that frames a box of the floor, filling `fill` of the canvas. */
+  const framing = (b: { x0: number; y0: number; x1: number; y1: number }, fill: number, tall = 2) => {
+    const keep = { ...view }
+    Object.assign(view, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, scale: 1 })
+    aim()
+    const pts = [...corners4(b).map((c) => at(c)), at([b.x0, b.y0], tall), at([b.x1, b.y0], tall)].map(project)
+    const sw = Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x))
+    const sh = Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y))
+    const out = { x: view.x, y: view.y, scale: Math.min(SCALE.max, Math.max(SCALE.min, Math.min((w() * fill) / sw, (h() * fill) / sh))) }
+    Object.assign(view, keep)
+    return out
+  }
+
+  const flyTo = (to: typeof view, realm: string | null) => {
+    flight = { from: { ...view }, to, t0: performance.now() }
+    flown = realm
+    invalidate()
+  }
+  const fly = (realm: string | null) => {
+    const z = realm ? model?.zones.find((x) => x.id === realm) : undefined
+    if (z) flyTo(framing(z, FILL_REALM), z.id)
+    else flyTo(home, null)
+  }
+
+  /** The minimap's window: the floor the canvas shows, in the minimap's box. */
+  let mini: ReturnType<typeof miniMap> | null = null
+  const placeMini = () => {
+    const el = overlay.parentElement?.querySelector<SVGPolygonElement>("[data-mini-view]")
+    if (!el || !mini) return
+    const m = mini
+    el.setAttribute("points", m.points([toFloor(0, 0), toFloor(w(), 0), toFloor(w(), h()), toFloor(0, h())]))
+  }
+
   const draw = () => {
     raf = 0
     if (disposing) return
+    if (flight) {
+      const t = Math.min(1, (performance.now() - flight.t0) / FLIGHT)
+      const e = ease(t)
+      const { from, to } = flight
+      view.x = from.x + (to.x - from.x) * e
+      view.y = from.y + (to.y - from.y) * e
+      view.scale = from.scale * (to.scale / from.scale) ** e
+      if (t >= 1) flight = null
+    }
     aim()
     renderer.render(scene, camera)
     place()
+    placeMini()
+    if (flight) invalidate()
   }
   const invalidate = () => {
     if (!raf && !disposing) raf = requestAnimationFrame(draw)
@@ -268,17 +419,10 @@ function createEngine(
   sized.observe(host)
   resize()
 
-  /** The camera framing the whole network. */
+  /** The camera framing the whole network: where it starts, and where Reset view and Esc fly back to. */
   const frame = (m: NetworkModel) => {
-    const { x0, y0, x1, y1 } = m.bounds
-    view.x = (x0 + x1) / 2
-    view.y = (y0 + y1) / 2
-    view.scale = 1
-    aim()
-    const pts = [at([x0, y0]), at([x1, y0]), at([x1, y1]), at([x0, y1]), at([x0, y0], 2), at([x1, y0], 2)].map(project)
-    const [sw, sh] = [Math.max(...pts.map((p) => p.x)) - Math.min(...pts.map((p) => p.x)), Math.max(...pts.map((p) => p.y)) - Math.min(...pts.map((p) => p.y))]
-    view.scale = Math.min(SCALE.max, Math.max(SCALE.min, Math.min((w() * FILL) / sw, (h() * FILL) / sh)))
-    home = { ...view }
+    home = framing(m.bounds, FILL)
+    Object.assign(view, home)
   }
 
   /** Every geometry and material under `o` let go, but the shared box. */
@@ -299,6 +443,7 @@ function createEngine(
       new MeshBasicMaterial({ color: srgb(colour), transparent: true, opacity: 0.07, depthWrite: false })
     )
     fill.position.set(z.x0 + w / 2, 0.002, z.y0 + d / 2)
+    fill.userData = { zone: z.id }
     content.add(fill)
     const ring: Cell[] = [
       [z.x0, z.y0],
@@ -362,35 +507,129 @@ function createEngine(
     for (const b of m.blocks) next.set(`block:${b.id}`, at([b.cell[0] + 0.5, b.cell[1] + 0.5], b.height))
     anchors = next
 
+    mini = miniMap(m.zones)
     if (first) frame(m)
     invalidate()
     return { nodes: m.nodes, flows: m.flows.length, online: m.online }
   }
 
+  // What a click lands on: a block, else a zone, else the open floor.
+  const ray = new Raycaster()
+  const pick = (sx: number, sy: number) => {
+    ray.setFromCamera(new Vector2((sx / w()) * 2 - 1, 1 - (sy / h()) * 2), camera)
+    const hits = ray.intersectObjects(content.children, true).map((x) => x.object.userData as { zone?: string; block?: string })
+    return hits.find((u) => u.block) ?? hits.find((u) => u.zone) ?? null
+  }
+  const click = (sx: number, sy: number) => {
+    const hit = pick(sx, sy)
+    if (hit?.zone) fly(hit.zone)
+    else if (!hit) fly(null)
+  }
+
+  // A mouse or pen drags the floor; on a touch screen one finger is the
+  // page's, to scroll it, and two pan and pinch. A press that hardly moved is
+  // a click, a tap included.
+  const pointers = new Map<number, { x: number; y: number }>()
+  let press: { x: number; y: number; moved: boolean } | null = null
+  const local = (e: PointerEvent | WheelEvent) => {
+    const r = canvas.getBoundingClientRect()
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+  const onDown = (e: PointerEvent) => {
+    const p = local(e)
+    pointers.set(e.pointerId, p)
+    press = pointers.size === 1 ? { ...p, moved: false } : null
+    if (e.pointerType !== "touch") canvas.setPointerCapture(e.pointerId)
+  }
+  const onMove = (e: PointerEvent) => {
+    const prev = pointers.get(e.pointerId)
+    if (!prev) return
+    const p = local(e)
+    if (e.pointerType === "touch" && pointers.size === 2) {
+      const [a, b] = [...pointers.values()]
+      const mid0 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      const d0 = Math.hypot(a.x - b.x, a.y - b.y)
+      pointers.set(e.pointerId, p)
+      const [c, d] = [...pointers.values()]
+      const mid1 = { x: (c.x + d.x) / 2, y: (c.y + d.y) / 2 }
+      panBy(mid1.x - mid0.x, mid1.y - mid0.y)
+      if (d0 > 0) zoomAt(Math.hypot(c.x - d.x, c.y - d.y) / d0, mid1.x, mid1.y)
+      return
+    }
+    pointers.set(e.pointerId, p)
+    if (!press) return
+    if (!press.moved && Math.hypot(p.x - press.x, p.y - press.y) > SLOP) press.moved = true
+    if (press.moved && e.pointerType !== "touch") panBy(p.x - prev.x, p.y - prev.y)
+  }
+  const onUp = (e: PointerEvent) => {
+    const p = local(e)
+    pointers.delete(e.pointerId)
+    const was = press
+    press = null
+    if (was && !was.moved) click(p.x, p.y)
+  }
+  const onCancel = (e: PointerEvent) => {
+    pointers.delete(e.pointerId)
+    press = null
+  }
+  // The wheel zooms about the pointer by as much as it turned: a trackpad's pinch is a run of small ones.
+  const onWheel = (e: WheelEvent) => {
+    e.preventDefault()
+    const p = local(e)
+    zoomAt(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)), p.x, p.y)
+  }
+  const onKey = (e: KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return
+    const step: Record<string, [number, number]> = {
+      w: [0, KEY_PAN],
+      arrowup: [0, KEY_PAN],
+      s: [0, -KEY_PAN],
+      arrowdown: [0, -KEY_PAN],
+      a: [KEY_PAN, 0],
+      arrowleft: [KEY_PAN, 0],
+      d: [-KEY_PAN, 0],
+      arrowright: [-KEY_PAN, 0],
+    }
+    const k = e.key.toLowerCase()
+    if (step[k]) panBy(...step[k])
+    else if (k === "+" || k === "=") zoomAt(ZOOM)
+    else if (k === "-") zoomAt(1 / ZOOM)
+    else if (k === "escape") fly(null)
+    else return
+    e.preventDefault()
+  }
   const onLost = () => {
     if (!disposing) on.lost()
   }
+  canvas.tabIndex = 0
+  canvas.style.touchAction = "pan-x pan-y"
+  canvas.style.cursor = "grab"
+  canvas.addEventListener("pointerdown", onDown)
+  canvas.addEventListener("pointermove", onMove)
+  canvas.addEventListener("pointerup", onUp)
+  canvas.addEventListener("pointercancel", onCancel)
+  canvas.addEventListener("wheel", onWheel, { passive: false })
+  canvas.addEventListener("keydown", onKey)
   canvas.addEventListener("webglcontextlost", onLost)
-
-  const zoomBy = (k: number) => {
-    view.scale = Math.min(SCALE.max, Math.max(SCALE.min, view.scale * k))
-    invalidate()
-  }
 
   return {
     setModel,
     setFocus: () => invalidate(),
     controls: {
-      zoom: (dir) => zoomBy(dir > 0 ? ZOOM : 1 / ZOOM),
-      reset: () => {
-        Object.assign(view, home)
-        invalidate()
-      },
+      zoom: (dir) => zoomAt(dir > 0 ? ZOOM : 1 / ZOOM),
+      reset: () => fly(null),
+      fly,
     },
     dispose: () => {
       disposing = true
       cancelAnimationFrame(raf)
       sized.disconnect()
+      canvas.removeEventListener("pointerdown", onDown)
+      canvas.removeEventListener("pointermove", onMove)
+      canvas.removeEventListener("pointerup", onUp)
+      canvas.removeEventListener("pointercancel", onCancel)
+      canvas.removeEventListener("wheel", onWheel)
+      canvas.removeEventListener("keydown", onKey)
       canvas.removeEventListener("webglcontextlost", onLost)
       release(scene)
       box.dispose()
@@ -403,13 +642,18 @@ function createEngine(
 }
 
 /** The canvas and the labels laid over it. */
-export function NetworkScene({ model, focus, theme, summary, onReport, ref }: SceneProps) {
+export function NetworkScene({ model, focus, theme, summary, onReport, onView, ref }: SceneProps) {
   const hostRef = React.useRef<HTMLDivElement>(null)
   const overlayRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
   const engineRef = React.useRef<Engine | null>(null)
 
   const report = React.useEffectEvent((r: SceneReport) => onReport(r))
+  const [camera, setCamera] = React.useState<string | null>(null)
+  const viewed = React.useEffectEvent((v: SceneView) => {
+    setCamera(v.camera)
+    onView(v)
+  })
 
   // A canvas of its own each time, so a context released on unmount is never
   // asked for again. Made before paint, as each step below is, so the
@@ -428,7 +672,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, ref }: Sc
     }
     host.prepend(canvas)
     canvasRef.current = canvas
-    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }) })
+    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v) })
     engineRef.current = engine
     return () => {
       engineRef.current = null
@@ -456,6 +700,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, ref }: Sc
     () => ({
       zoom: (dir) => engineRef.current?.controls.zoom(dir),
       reset: () => engineRef.current?.controls.reset(),
+      fly: (realm) => engineRef.current?.controls.fly(realm),
     }),
     []
   )
@@ -497,7 +742,35 @@ export function NetworkScene({ model, focus, theme, summary, onReport, ref }: Sc
         ))}
         {focus && <Tip model={model} id={focus} />}
       </div>
+      <Minimap model={model} camera={camera} onFly={(realm) => engineRef.current?.controls.fly(realm)} />
     </div>
+  )
+}
+
+/** The whole network small in the corner, the camera's window over it; a click on a realm flies there. */
+function Minimap({ model, camera, onFly }: { model: NetworkModel; camera: string | null; onFly: (realm: string | null) => void }) {
+  const m = miniMap(model.zones)
+  return (
+    <svg
+      aria-hidden
+      width={MINI.w}
+      height={MINI.h}
+      viewBox={`0 0 ${MINI.w} ${MINI.h}`}
+      className="absolute right-3 bottom-3 border bg-card/85"
+    >
+      {model.zones.map((z) => (
+        <polygon
+          key={z.id}
+          data-mini={z.name}
+          data-current={camera === z.id}
+          points={m.points(corners4(z))}
+          className="cursor-pointer"
+          style={{ stroke: realmCss(z.hue), fill: camera === z.id ? realmCss(z.hue) : "transparent", fillOpacity: 0.35 }}
+          onClick={() => onFly(z.id)}
+        />
+      ))}
+      <polygon data-mini-view points="" className="pointer-events-none fill-none stroke-foreground" />
+    </svg>
   )
 }
 

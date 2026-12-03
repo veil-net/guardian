@@ -265,6 +265,8 @@ export function NetworkMap({ className }: { className?: string }) {
       data-state={view.state}
       data-nodes={drawn?.nodes}
       data-flows={drawn?.flows}
+      data-camera={drawn ? view.where.camera ?? "all" : undefined}
+      data-floor={drawn ? view.where.floor : undefined}
     >
       <PanelHeader
         title="Network map"
