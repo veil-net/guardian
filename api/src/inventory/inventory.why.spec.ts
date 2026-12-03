@@ -177,6 +177,9 @@ describe('why', () => {
     expect(say({ ...pq, standing: 'nist' })).toBe(
       'The key exchange used a post-quantum group.',
     );
+    expect(say({ ...pq, standing: 'nist' }, 'cnsa')).toBe(
+      'The group uses ML-KEM (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024.',
+    );
   });
 
   it('says whose encryption the observer cannot read, and to check it by hand', () => {

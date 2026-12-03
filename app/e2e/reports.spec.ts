@@ -219,6 +219,19 @@ test("the rating says what medium and clear mean, and clear never hides what cou
     "Overall rating: Medium. Realm lab has no quantum-vulnerable key exchange, but 2 certificates guardian issued and 1 of guardian's own TLS endpoints fall short of the standard the policy requires or rely on a quantum-vulnerable signature."
   )
   await page.unrouteAll()
+  // One of each reads as one.
+  await page.route("**/api/guardian/realms/lab/inventory/report*", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { posture: { open: object; cryptographic: number; safe: number }; summary: object }
+    await route.fulfill({
+      response,
+      json: { ...body, posture: { ...body.posture, level: "critical", open: { ...body.posture.open, critical: 1 }, cryptographic: 1, safe: 1 }, summary: { ...body.summary, pairs: 1, safe: 1 } },
+    })
+  })
+  await page.reload()
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toContainText(": 1 of its service pairs has weaknesses")
+  await expect(report(page).getByRole("region", { name: "1 · Executive summary" })).toContainText("Of the 1 service pair that uses a cryptographic protocol, 1 (100%) is already quantum-safe.")
+  await page.unrouteAll()
   await as("clear", { unassessed: 2 })
   await page.reload()
   await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
@@ -227,7 +240,16 @@ test("the rating says what medium and clear mean, and clear never hides what cou
 })
 
 test("the report says quantum-vulnerable wherever it means classical, and names the preparer's role one way", async ({ page }) => {
+  // An example whose group was not recorded is named by its class: quantum-vulnerable, not classical.
+  await page.route("**/api/guardian/realms/office/inventory/report*", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { findings: { id: string; examples: { group: string | null; keyExchange: string }[] }[] }
+    const pq07 = body.findings.find((f) => f.id === "PQ-07")!
+    pq07.examples[0] = { ...pq07.examples[0], group: null, keyExchange: "classical" }
+    await route.fulfill({ response, json: body })
+  })
   await page.goto("/discover/reports/readiness?realm=office")
+  await expect(report(page).getByRole("region", { name: /^PQ-07 · / })).toContainText("quantum-vulnerable")
   const doc = report(page)
   await expect(doc.getByRole("table", { name: "Rating criteria" })).toContainText("A quantum-vulnerable key exchange")
   expect(await doc.innerText()).not.toMatch(/\bclassical\b/i)

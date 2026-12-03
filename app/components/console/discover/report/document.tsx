@@ -612,7 +612,7 @@ function verdict(r: ApiReadinessReport, name: string, wide: Record<Level, Wide>)
   const many = (l: Level) => open[l] !== 1
   switch (r.posture.level) {
     case "critical":
-      return `${scope} is not ready for post-quantum cryptography: ${open.critical} of its service ${many("critical") ? "pairs have" : "pair has"} weaknesses an attacker can exploit today, without a quantum computer.`
+      return `${scope} is not ready for post-quantum cryptography: ${open.critical} of its service pairs ${many("critical") ? "have" : "has"} weaknesses an attacker can exploit today, without a quantum computer.`
     case "high":
       return `${scope} is not ready for post-quantum cryptography: nothing is weak today, but ${whose(r.summary.high, wide.high)} ${many("high") ? "use" : "uses"} a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists.`
     case "medium":
@@ -644,7 +644,7 @@ function pairWords(r: ApiReadinessReport, share: number) {
   })
   const unrated = s.unassessed ? `${s.unassessed} could not be assessed` : ""
   const rest = levels.length ? `${listWords(levels)}${unrated ? `, and ${unrated}` : ""}` : unrated
-  const safe = `Of the ${plural(r.posture.cryptographic, "service pair")} that use a cryptographic protocol, ${r.posture.safe} (${share}%) ${r.posture.safe === 1 ? "is" : "are"} already quantum-safe.`
+  const safe = `Of the ${plural(r.posture.cryptographic, "service pair")} that ${r.posture.cryptographic === 1 ? "uses" : "use"} a cryptographic protocol, ${r.posture.safe} (${share}%) ${r.posture.safe === 1 ? "is" : "are"} already quantum-safe.`
   const none = s.none ? `${plural(s.none, "pair")} ${s.none === 1 ? "carries" : "carry"} no cryptographic protocol.` : ""
   return [safe, rest && `${rest}.`, none].filter(Boolean).join(" ")
 }

@@ -615,5 +615,3 @@ function OwnershipCard({
     </Card>
   )
 }
-
-/** Names in running text: "A, B and C". */

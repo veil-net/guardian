@@ -516,8 +516,9 @@ first), the changes and the trend, and an appendix of node coverage, endpoints a
 certificates with the names of the CBOM and CSV that hold the full pair list.
 
 Its **findings** are numbered by the risk function's codes (`findings.ts`, which also holds
-each one's words, as the document names them: change needed on, description, risk,
-recommendation, how to verify; and, as `LEFT_OUT`, why the report leaves something out):
+each one's words, as the document names them: description, risk, recommendation, how to
+verify, and who must change, which "Change needed on" shows where no pair's side is known;
+and, as `LEFT_OUT`, why the report leaves something out):
 
 | Finding | Codes | Severity |
 |---|---|---|

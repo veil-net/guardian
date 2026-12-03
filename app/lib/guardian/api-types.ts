@@ -602,7 +602,7 @@ export interface ApiPlanStep {
   flows: number
   /** The most nodes any one of its pairs was observed on: at least this many. */
   machines: number
-  /** Only the client must change, and a server it reaches already agrees post-quantum. */
+  /** Only the client must change, and a server it reaches already negotiates post-quantum. */
   quickWin: boolean
   pairs: ApiPlanPair[]
 }

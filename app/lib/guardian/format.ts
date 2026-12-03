@@ -118,10 +118,10 @@ export const barPct = (value: number, of: number, floor = 0) =>
 /** A share as a whole percentage: 0 of nothing. */
 export const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)
 
-/** A count with its noun: "1 node", "3 nodes", or the plural given ("2 people"). */
-/** "a, b and c". */
+/** Names in running text: "a, b and c". */
 export const listWords = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`)
 
+/** A count with its noun: "1 node", "3 nodes", or the plural given ("2 people"). */
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
