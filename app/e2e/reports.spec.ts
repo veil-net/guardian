@@ -153,7 +153,7 @@ test("the report opens as a document: its marking, its designation, its findings
   await expect(client).toContainText("Update node on 2 nodes")
   await expect(client.locator(".font-mono").filter({ hasText: /^node$/ })).toHaveCount(1)
   // What was left out, and why, in plain words.
-  await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("ws-ops-03The observer is on, but no flow records have arrived yet.")
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("ws-ops-03Commissioned to observe, but no flow records have arrived yet.")
   await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("Outside the selected scope: this report covers one realm.")
   await expect(steps.getByRole("row").last()).toContainText("By 31 Dec 2031")
   if (isMobile(page)) await expect(doc.getByRole("list", { name: "Deadlines" })).toContainText("2 Jan 2030 · TLS 1.3 required")
@@ -171,9 +171,12 @@ test("the summary opens with the overall rating and what it means, and counts wh
   )
   // The pairs, then guardian's own endpoints and certificates, apart: together the figures.
   await expect(doc.getByRole("region", { name: "1 · Executive summary" })).toContainText(
-    "Of the 30 service pairs that use encryption, 12 (40%) are already quantum-safe. 4 are critical, 11 high and 1 medium, and 2 could not be assessed. " +
+    "Of the 30 service pairs that use a cryptographic protocol, 12 (40%) are already quantum-safe. 4 are critical, 11 high and 1 medium, and 2 could not be assessed. " +
+      "1 pair carries no cryptographic protocol. " +
       "Guardian's own TLS endpoints and certificates add 1 high and 3 medium. The overall rating is the severity of the worst open finding."
   )
+  // The bar under the figures counts the pairs alone, and says so.
+  await expect(doc.getByText("Service pairs by rating", { exact: true })).toBeVisible()
   const figures = doc.getByRole("group", { name: "Figures" })
   for (const [, value, of] of [
     ["Critical", "4", "4 pairs"],
@@ -183,11 +186,59 @@ test("the summary opens with the overall rating and what it means, and counts wh
     await expect(figures.getByRole("definition").filter({ has: page.getByText(of, { exact: true }) })).toHaveText(`${value}${of}`)
   await expect(figures).toContainText(/Critical4.*High12.*Medium4/)
 
-  // A realm with nothing weak today says what it is open to instead.
+  // A realm with nothing weak today says what it is open to instead, and whose.
   await page.goto("/discover/reports/readiness?realm=field")
   await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
-    "Overall rating: High. Realm field is not ready for post-quantum cryptography: nothing is weak today, but 4 items use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists."
+    "Overall rating: High. Realm field is not ready for post-quantum cryptography: nothing is weak today, but 2 service pairs and 2 of guardian's own TLS endpoints use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists."
   )
+
+  // A realm with no traffic: what is open is guardian's own, and no share of nothing.
+  await page.goto("/discover/reports/readiness?realm=lab")
+  const lab = report(page)
+  await expect(lab.getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: High. Realm lab is not ready for post-quantum cryptography: nothing is weak today, but 3 of guardian's own TLS endpoints use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists."
+  )
+  await expect(lab.getByRole("region", { name: "1 · Executive summary" })).toContainText("No service pair in scope used a cryptographic protocol.")
+  await expect(lab.getByRole("group", { name: "Figures" }).getByRole("definition").nth(1)).toHaveText("—")
+
+  // Every realm is the deployment, not each realm.
+  await page.goto("/discover/reports/readiness?realm=all")
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toContainText("Overall rating: Critical. The deployment is not ready for post-quantum cryptography: ")
+})
+
+test("the rating says what medium and clear mean, and clear never hides what could not be assessed", async ({ page }) => {
+  const as = (level: string, summary: object = {}) =>
+    page.route("**/api/guardian/realms/lab/inventory/report*", async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as { posture: object; summary: object }
+      await route.fulfill({ response, json: { ...body, posture: { ...body.posture, level }, summary: { ...body.summary, ...summary } } })
+    })
+  await as("medium")
+  await page.goto("/discover/reports/readiness?realm=lab")
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: Medium. Realm lab has no quantum-vulnerable key exchange, but 2 certificates guardian issued and 1 of guardian's own TLS endpoints fall short of the standard the policy requires or rely on a quantum-vulnerable signature."
+  )
+  await page.unrouteAll()
+  await as("clear", { unassessed: 2 })
+  await page.reload()
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: Clear. Nothing in scope is at risk, but 2 service pairs could not be assessed."
+  )
+})
+
+test("the report says quantum-vulnerable wherever it means classical, and names the preparer's role one way", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office")
+  const doc = report(page)
+  await expect(doc.getByRole("table", { name: "Rating criteria" })).toContainText("A quantum-vulnerable key exchange")
+  expect(await doc.innerText()).not.toMatch(/\bclassical\b/i)
+  await expect(doc.getByRole("table", { name: "Document control" }).getByRole("row", { name: /^Generated by/ })).toHaveText(/, Admin$/)
+  await expect(doc.getByRole("group", { name: "Designation" })).toContainText("Prepared byRhea Okafor (r.okafor), Admin")
+  // The cover's last field takes the whole row, with no empty half beside it.
+  if (!isMobile(page)) {
+    const grid = (await doc.getByRole("group", { name: "Designation" }).locator("dl").boundingBox())!
+    const last = (await doc.getByRole("group", { name: "Designation" }).locator("dl > div").last().boundingBox())!
+    expect(Math.abs(last.width - grid.width)).toBeLessThan(3)
+  }
 })
 
 test("its sections and a finding's fields carry the names security reports use", async ({ page }) => {
