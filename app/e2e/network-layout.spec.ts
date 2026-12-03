@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { networkLayout, realmHue, type LayoutInput, type LayoutNode, type LayoutRealm, type Zone } from "@/components/console/protect/network-layout"
+import { LIGHT_TONE, networkLayout, realmHue, type LayoutInput, type LayoutNode, type LayoutRealm, type Zone } from "@/components/console/protect/network-layout"
 
 /**
  * The network map's model, without a browser: where the grid puts each realm,
@@ -132,4 +132,8 @@ test("each realm has its own colour, clear of the critical red and the online cy
   for (const z of m.zones) expect(later.zones.find((x) => x.id === z.id)!.hue, z.id).toBe(z.hue)
   expect(hues).not.toContain(later.zones.find((z) => z.id === "depot")!.hue)
   expect(realmHue(0)).toBe(285)
+})
+
+test("each light shows in its tone: online the accent, expiring and expired and blocked the critical, silent unlit", () => {
+  expect(LIGHT_TONE).toEqual({ online: "ok", expiring: "warn", expired: "bad", blocked: "bad", silent: "muted" })
 })

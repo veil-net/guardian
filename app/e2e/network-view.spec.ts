@@ -150,6 +150,38 @@ test("the wheel zooms, a pinch by as much as it moved, and W A S D and the arrow
   expect((await blocks(page)).get("n-genesis-1")!.y, "and up").toBeLessThan(before.y - 10)
 })
 
+test("each node's block shows its light, and each genesis node is a lit beacon", async ({ page }) => {
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  const node = (name: string) => card.locator(`[data-node="n-${name}"]`)
+  await expect(node("gateway-1")).toHaveAttribute("data-light", "online")
+  await expect(node("rugged-03")).toHaveAttribute("data-light", "expiring")
+  await expect(node("rugged-04")).toHaveAttribute("data-light", "expired")
+  // Silent and within 3 days of expiring: the expiry is what needs someone.
+  await expect(node("ws-ops-03")).toHaveAttribute("data-light", "expiring")
+  await expect(card.locator("[data-beacon]")).toHaveCount(3)
+  for (const g of ["genesis-1", "genesis-2", "genesis-3"]) await expect(node(g)).toHaveAttribute("data-beacon", "lit")
+  // Relayed is said in words, not drawn.
+  await map(page).getByRole("button", { name: /^Open rugged-02/ }).focus()
+  await expect(card.locator("[data-tip]")).toContainText("relayed")
+})
+
+test("a genesis node not reporting is unlit, and its beacon goes dark", async ({ page }) => {
+  await page.route("**/api/guardian/realms/g/telemetry", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { nodes: { node: { name: string }; telemetry: { reporting: boolean } }[] }
+    for (const x of body.nodes) if (x.node.name === "genesis-1") x.telemetry.reporting = false
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await expect(card.locator('[data-node="n-genesis-1"]')).toHaveAttribute("data-light", "silent")
+  await expect(card.locator('[data-node="n-genesis-1"]')).toHaveAttribute("data-beacon", "dark")
+  await expect(card.locator('[data-beacon="lit"]')).toHaveCount(2)
+})
+
 test("a user sees the realms and nodes, and no flows are asked for", async ({ page }) => {
   await asRole(page, "user")
   const asked: string[] = []

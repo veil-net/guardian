@@ -15,8 +15,11 @@
  * The floor is one plane that follows the camera, its grid drawn by a shader
  * and fading into the dark at the rim, so the view never reaches an edge.
  * Each realm is a lit zone in its own colour, its edges on grid lines; each
- * node a block on its cell; each delegation a line along the grid with its
- * days in words. Labels are the page's own text laid over the canvas, so no
+ * node a block on its cell in its light (online glows in the accent, expiring
+ * and expired or blocked in the critical tone, a node not reporting unlit and
+ * grey); a genesis node a stepped tower with a lit crown, a beam rising into
+ * the sky and a halo over it, which go dark with it; each delegation a line
+ * along the grid with its days in words. Labels are the page's own text laid over the canvas, so no
  * font loads. The map is dark in both console themes: the view sits in a
  * `.dark` box and reads its colours there.
  *
@@ -29,6 +32,8 @@ import {
   AdditiveBlending,
   BoxGeometry,
   Color,
+  DoubleSide,
+  EdgesGeometry,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -50,7 +55,7 @@ import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js
 import { cn } from "cn"
 
 import { StatusDot } from "@/components/console/primitives"
-import { LIGHT_TONE, type Block, type Cell, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
+import { HEIGHT, LIGHT_TONE, type Block, type Cell, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
 import { cssRgb, mixRgb, realmCss, surfaceRgb, themeRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import type { Tone } from "@/lib/guardian/tone"
 
@@ -200,6 +205,32 @@ const floorShader = {
     }`,
 }
 
+/** A genesis node's beam: brightest where it leaves the crown, gone by the top. */
+const beamShader = {
+  vertexShader: /* glsl */ `
+    varying float vUp;
+    void main() {
+      vUp = uv.y;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform vec3 uColour;
+    uniform float uStrength;
+    varying float vUp;
+    void main() {
+      gl_FragColor = vec4(uColour, pow(1.0 - vUp, 1.6) * uStrength);
+    }`,
+}
+/** How tall a beam rises over its crown, and how wide its haze and core are, in cells. */
+const BEAM = { h: 5, haze: 0.5, core: 0.07 }
+/** A block's inset in its cell, and a genesis tower's tiers: inset and top of each. */
+const INSET = 0.15
+const TIERS: [number, number][] = [
+  [0.04, 0.35],
+  [0.18, 1.15],
+  [0.32, HEIGHT.genesis],
+]
+
 /** Lines that glow: a wide faint halo under a sharp core, both added to what is behind them. */
 function glowLines(points: number[], colour: Rgb, width: number, { halo = 4, opacity = 1 }: { halo?: number; opacity?: number } = {}) {
   const group = new Group()
@@ -220,13 +251,29 @@ function glowLines(points: number[], colour: Rgb, width: number, { halo = 4, opa
 const segments = (path: Cell[], h = 0.01) =>
   path.slice(1).flatMap((p, i) => [...at(path[i], h).toArray(), ...at(p, h).toArray()])
 
-/** A block's faces over the floor: its top lit most, the side facing right less, the one facing left least. */
-function faces(colour: Rgb, floor: Rgb) {
-  const m = (k: number) => new MeshBasicMaterial({ color: srgb(mixRgb(floor, colour, k)) })
-  const [right, top, left, hidden] = [m(0.22), m(0.4), m(0.12), m(0)]
+/** A block's faces over the floor: its top lit most, the side facing right less, the one facing left least; a crown's top all lit. */
+function faces(colour: Rgb, floor: Rgb, { dim = 1, crown = false } = {}) {
+  const m = (k: number) => new MeshBasicMaterial({ color: srgb(mixRgb(floor, colour, k * dim)) })
+  const [right, top, left, hidden] = [m(0.22), crown ? m(1) : m(0.4), m(0.12), m(0)]
   // BoxGeometry's groups: +x, -x, +y, -y, +z, -z.
   return [right, hidden, top, hidden, left, hidden]
 }
+
+/** The twelve edges of a unit box standing on the floor, as segment ends. */
+const BOX_EDGES = Array.from(new EdgesGeometry(new BoxGeometry(1, 1, 1).translate(0, 0.5, 0)).getAttribute("position").array)
+
+/** A square on the floor around a cell's middle, `r` from it each way, at height `h`, as segment ends. */
+const square = (x: number, y: number, r: number, h: number) =>
+  segments(
+    [
+      [x - r, y - r],
+      [x + r, y - r],
+      [x + r, y + r],
+      [x - r, y + r],
+      [x - r, y - r],
+    ],
+    h
+  )
 
 interface Engine {
   setModel: (model: NetworkModel) => { nodes: number; flows: number; online: number }
@@ -472,13 +519,56 @@ function createEngine(
     content.add(glowLines(tick, colour, 2.5))
   }
 
-  const drawBlock = (b: Block, p: Palette) => {
-    const colour = p.tone(LIGHT_TONE[b.light])
-    const group = new Group()
-    const inset = 0.15
-    const body = new Mesh(box, faces(colour, p.floor))
-    body.scale.set(1 - 2 * inset, b.height, 1 - 2 * inset)
+  /** A box of the block: its faces and its glowing edges, from `z0` up to `z1`, inset in its cell. */
+  const tier = (group: Group, light: Light, p: Palette, inset: number, z0: number, z1: number, crown = false) => {
+    const colour = p.tone(LIGHT_TONE[light])
+    const silent = light === "silent"
+    const body = new Mesh(box, faces(colour, p.floor, { dim: silent ? 0.6 : 1, crown: crown && !silent }))
+    body.scale.set(1 - 2 * inset, z1 - z0, 1 - 2 * inset)
+    body.position.y = z0
     group.add(body)
+    const edges = glowLines(BOX_EDGES, colour, 1.25, { halo: silent ? 1 : 4, opacity: silent ? 0.7 : 1 })
+    edges.scale.copy(body.scale)
+    edges.position.y = z0
+    group.add(edges)
+    return body
+  }
+
+  /** A genesis node's beam into the sky and the halo turning over its crown, lit only while it is online. */
+  const beacon = (group: Group, p: Palette) => {
+    const colour = srgb(p.tone("ok"))
+    for (const [width, strength] of [
+      [BEAM.haze, 0.35],
+      [BEAM.core, 1],
+    ]) {
+      for (const turn of [Math.PI / 4, -Math.PI / 4]) {
+        const plane = new Mesh(
+          new PlaneGeometry(width, BEAM.h).translate(0, HEIGHT.genesis + BEAM.h / 2, 0),
+          new ShaderMaterial({
+            ...beamShader,
+            uniforms: { uColour: { value: colour }, uStrength: { value: strength } },
+            transparent: true,
+            depthWrite: false,
+            blending: AdditiveBlending,
+            side: DoubleSide,
+          })
+        )
+        plane.rotation.y = turn
+        group.add(plane)
+      }
+    }
+    group.add(glowLines(square(0, 0, 0.55, HEIGHT.genesis + 0.55), p.tone("ok"), 1.4))
+    group.add(glowLines(square(0, 0, 0.62, HEIGHT.genesis + 0.55), p.tone("ok"), 1, { halo: 1, opacity: 0.35 }))
+  }
+
+  const drawBlock = (b: Block, p: Palette) => {
+    const group = new Group()
+    const bodies =
+      b.kind === "genesis"
+        ? TIERS.map(([inset, top], i) => tier(group, b.light, p, inset, i ? TIERS[i - 1][1] : 0, top, i === TIERS.length - 1))
+        : [tier(group, b.light, p, INSET, 0, b.height)]
+    for (const body of bodies) body.userData = { block: b.id }
+    if (b.kind === "genesis" && b.light === "online") beacon(group, p)
     group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
     content.add(group)
   }
@@ -738,7 +828,14 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
           </span>
         ))}
         {model.blocks.map((b) => (
-          <span key={b.id} data-at={`block:${b.id}`} data-node={b.node?.id} data-light={b.light} className={point} />
+          <span
+            key={b.id}
+            data-at={`block:${b.id}`}
+            data-node={b.node?.id}
+            data-light={b.light}
+            data-beacon={b.kind === "genesis" ? (b.light === "online" ? "lit" : "dark") : undefined}
+            className={point}
+          />
         ))}
         {focus && <Tip model={model} id={focus} />}
       </div>
