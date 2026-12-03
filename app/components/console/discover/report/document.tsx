@@ -6,7 +6,7 @@ import { cn } from "cn"
 import { DeadlineLine, safePct, TrendChart } from "@/components/console/inventory/charts"
 import { MACHINE_STATE, POLICY_LABEL, SOURCE_LABEL, WINDOW_WORDS } from "@/components/console/inventory/vocabulary"
 import { MixBar, MixLegend, ToneMark } from "@/components/console/primitives"
-import { cell, dueWords, FindingDetails, FindingsSummary, head, ScrollBox, SEVERITY_TONE, SEVERITY_WORD, stepAction } from "@/components/console/discover/report/findings"
+import { cell, dueWords, FindingDetails, FindingsSummary, head, ScrollBox, SEVERITY_TONE, SEVERITY_WORD, StepAction } from "@/components/console/discover/report/findings"
 import { OUTCOME_LABEL } from "@/components/console/certificates/vocabulary"
 import { PrintFrame } from "@/components/console/discover/report/print"
 import type { ApiReadinessReport } from "@/lib/guardian/api-types"
@@ -194,7 +194,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                   <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm">
                     {urgent.map((s) => (
                       <li key={s.id}>
-                        <strong className="font-medium">{dueWords(s.due)}:</strong> {stepAction(s)}{" "}
+                        <strong className="font-medium">{dueWords(s.due)}:</strong> <StepAction step={s} />{" "}
                         <span className="text-foreground/60">
                           {s.id}
                           {s.findings.length ? `, ${s.findings.join(", ")}` : ""}
@@ -380,7 +380,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                       <tr key={s.id} className="break-inside-avoid">
                         <td className={cn(cell, "font-mono whitespace-nowrap")}>{s.id}</td>
                         <td className={cn(cell, "wrap-anywhere")}>
-                          {stepAction(s)}
+                          <StepAction step={s} />
                           {s.quickWin ? " (quick win: its server already agrees post-quantum)" : ""}
                           {s.realm && r.scope.realms.length > 1 ? <span className="text-foreground/60"> · {s.realm}</span> : null}
                         </td>

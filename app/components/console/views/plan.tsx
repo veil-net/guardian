@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { ChangeRow, changesOf, shortDay } from "@/components/console/discover/overview-panels"
-import { PHASES, targetOf } from "@/components/console/discover/plan"
+import { PHASES } from "@/components/console/discover/plan"
+import { ChangeTitle } from "@/components/console/discover/change-title"
 import {
   ExportMenu,
   NeedsAuditor,
@@ -34,7 +35,6 @@ import {
   inventoryHref,
   keyExchangeLabel,
   POLICY_LABEL,
-  protocolFamily,
   protocolLabel,
   scopeFrom,
   serviceName,
@@ -376,36 +376,6 @@ function Steps({
       </Card>
     </section>
   )
-}
-
-const mono = (text: string) => <span className="font-mono">{text}</span>
-
-/** What a change asks for, in a few words, its subject in mono. */
-function ChangeTitle({ c }: { c: ScopedStep }) {
-  switch (c.kind) {
-    case "upgrade":
-      return (
-        <>
-          Upgrade {mono(c.subject)} to {targetOf(c)} with hybrid key exchange
-        </>
-      )
-    case "hybrid":
-      return <>Enable hybrid key exchange on {mono(c.subject)}</>
-    case "client":
-      return (
-        <>
-          Update {mono(c.subject)} on {plural(c.machines, "node")}
-        </>
-      )
-    case "replace":
-      return (
-        <>
-          Replace the {protocolFamily(c.pairs[0])} tunnel to {mono(c.subject)} with VeilNet
-        </>
-      )
-    default:
-      return <>Identify the side blocking post-quantum on {mono(c.subject)}</>
-  }
 }
 
 /** Under the title: what was seen, in a line. */

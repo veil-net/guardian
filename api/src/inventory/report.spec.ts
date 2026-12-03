@@ -551,11 +551,16 @@ describe('readinessReport', () => {
       'gone.example.gov:443, unreachable at its last probe',
     ]);
     expect(report.scope.exclusions[0].why).toBe(
-      'Commissioned without the observer, so it records no flows.',
+      'The observer is not enabled on this node, so it records no traffic.',
     );
     expect(report.scope.exclusions[1].why).toBe(
-      'Not reporting: asked to observe, and no flow record yet.',
+      'The observer is on, but no flow records have arrived yet.',
     );
+    expect(report.scope.exclusions.slice(2).map((e) => e.why)).toEqual([
+      'No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.',
+      'Outside the selected scope: this report covers one realm.',
+      'No handshake completed, so there was nothing to assess.',
+    ]);
   });
 
   it('reads several realms as one, each finding naming its realms, the files one per realm', () => {

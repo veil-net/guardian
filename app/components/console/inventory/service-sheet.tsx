@@ -221,7 +221,7 @@ function grade(s: ApiInventoryServiceDetail, facts: Map<string, string | number 
 
 /**
  * The API's sentence split where it says who must change: what the handshake
- * showed ("The client offered ML-KEM-768; the server chose x25519."), the
+ * showed ("The client offered ML-KEM-768, but the server chose x25519, …"), the
  * clause itself ("The server must change."), and anything it adds after it
  * ("The server already agrees ML-KEM with curl.").
  */

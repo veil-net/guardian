@@ -164,7 +164,7 @@ describe('inventoryView', () => {
 
     expect(detail).toMatchObject({ blocker: 'server', group: 'secp256r1' });
     expect(detail.why).toBe(
-      'The client offered ML-KEM-768; the server chose secp256r1. The server must change.',
+      'The client offered ML-KEM-768, but the server chose secp256r1, which is quantum-vulnerable. The server must change.',
     );
   });
 
@@ -552,7 +552,7 @@ describe('serviceDetail', () => {
     expect(detail).toMatchObject({
       risk: 'high',
       blocker: 'server',
-      why: 'The client offered ML-KEM-768; the server chose x25519. The server must change.',
+      why: 'The client offered ML-KEM-768, but the server chose x25519, which is quantum-vulnerable. The server must change.',
       evidence: { 'tls.key_share_groups': ['X25519MLKEM768', 'x25519'] },
       acceptsClassical: true,
       bytesToServer: 11,

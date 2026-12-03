@@ -708,13 +708,13 @@ function exclusions(
         out.push({
           what: `${m.name}${where}`,
           why: m.lastRecordAt
-            ? `Not reporting: no flow record in the window, its last on ${day(m.lastRecordAt)}.`
-            : 'Not reporting: asked to observe, and no flow record yet.',
+            ? `No flow records in the reporting period; the last arrived on ${day(m.lastRecordAt)}.`
+            : 'The observer is on, but no flow records have arrived yet.',
         });
       } else if (m.state === 'not-observing') {
         out.push({
           what: `${m.name}${where}`,
-          why: 'Commissioned without the observer, so it records no flows.',
+          why: 'The observer is not enabled on this node, so it records no traffic.',
         });
       }
     }
@@ -722,7 +722,7 @@ function exclusions(
   if (summary.none > 0) {
     out.push({
       what: plural(summary.none, 'pair') + ' with no cryptographic protocol',
-      why: 'No key exchange to rate; listed in the CBOM and the CSV.',
+      why: 'No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.',
     });
   }
   if (input.q.source !== 'all') {
@@ -731,25 +731,25 @@ function exclusions(
         input.q.source === 'interfaces'
           ? 'Traffic on the overlay'
           : "Traffic on the hosts' own networks",
-      why: 'Not asked for: the report reads one network.',
+      why: "Left out by the report's network filter, which reads one network.",
     });
   }
   if (input.others.length > 0) {
     out.push({
       what: `${input.others.length === 1 ? 'Realm' : 'Realms'} ${input.others.join(', ')}`,
-      why: 'Outside the scope asked for: one realm.',
+      why: 'Outside the selected scope: this report covers one realm.',
     });
   }
   for (const e of endpoints) {
     if (e.outcome === 'unreachable') {
       out.push({
         what: `${e.host}:${e.port}, unreachable at its last probe`,
-        why: 'Nothing was negotiated to rate.',
+        why: 'No handshake completed, so there was nothing to assess.',
       });
     } else if (e.outcome === null) {
       out.push({
         what: `${e.host}:${e.port}, not yet probed`,
-        why: 'Nothing was negotiated to rate.',
+        why: 'No handshake completed, so there was nothing to assess.',
       });
     }
   }

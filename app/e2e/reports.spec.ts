@@ -142,7 +142,14 @@ test("the report opens as a document: its marking, its designation, its findings
   // The roadmap: now, then the profile's deadlines; each step and when it is due.
   const steps = doc.getByRole("table", { name: "Steps" })
   await expect(steps.getByRole("row").nth(1)).toContainText(/S-01.*Now/)
-  await expect(steps).toContainText("Re-issue on ML-DSA keys: 2 certificates and 1 endpoint")
+  await expect(steps).toContainText("Re-issue 2 certificates and 1 endpoint on ML-DSA keys")
+  // An application is named in mono, apart from the nodes it runs on.
+  const client = steps.getByRole("row").filter({ hasText: /^S-08/ })
+  await expect(client).toContainText("Update node on 2 nodes")
+  await expect(client.locator(".font-mono").filter({ hasText: /^node$/ })).toHaveCount(1)
+  // What was left out, and why, in plain words.
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("ws-ops-03The observer is on, but no flow records have arrived yet.")
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("Outside the selected scope: this report covers one realm.")
   await expect(steps.getByRole("row").last()).toContainText("By 31 Dec 2031")
   if (isMobile(page)) await expect(doc.getByRole("list", { name: "Deadlines" })).toContainText("2 Jan 2030 · TLS 1.3 required")
   else await expect(doc.getByRole("img", { name: /^Now; then TLS 1\.3 required 2 Jan 2030, Post-quantum key establishment 31 Dec 2030/ })).toBeVisible()
@@ -206,7 +213,7 @@ test("the report names what the observer named: a tunnel to replace, and encrypt
   const unreadable = doc.getByRole("region", { name: "PQ-13 · Encryption the observer cannot read" })
   await expect(unreadable).toContainText("10.30.0.20:1433 · sqlcmd · SQL Server")
   await expect(unreadable).toContainText("not readable")
-  await expect(doc.getByRole("table", { name: "Steps" })).toContainText("Move this tunnel to VeilNet: vpn.partner.example.net:51820")
+  await expect(doc.getByRole("table", { name: "Steps" })).toContainText("Replace the WireGuard tunnel to vpn.partner.example.net:51820 with VeilNet")
 })
 
 test("each view is one read, recorded under an id of its own", async ({ page }) => {

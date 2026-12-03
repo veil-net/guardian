@@ -3,7 +3,7 @@
 import type * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
-import { changeWords } from "@/components/console/discover/plan"
+import { ChangeTitle } from "@/components/console/discover/change-title"
 import { appProtocolLabel, keyExchangeLabel, protocolFamily } from "@/components/console/inventory/vocabulary"
 import type { ApiReadinessReport, ApiReportFinding, ApiReportStep, ReportDue, ReportSeverity } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
@@ -52,12 +52,11 @@ export function whoWords(who: ApiReportFinding["who"]) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** A step as the roadmap says it: what changes, and where. */
-export function stepAction(step: ApiReportStep) {
+/** A step as the roadmap says it: what changes, and where, as the Plan says it. */
+export function StepAction({ step }: { step: ApiReportStep }) {
   const { kind } = step
-  if (kind === "reissue") return `Re-issue on ML-DSA keys: ${step.subject}`
-  const words = changeWords({ ...step, kind })
-  return kind === "client" ? words : `${words}: ${step.subject}`
+  if (kind === "reissue") return <>Re-issue {step.subject} on ML-DSA keys</>
+  return <ChangeTitle c={{ ...step, kind }} />
 }
 
 /**

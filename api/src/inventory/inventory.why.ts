@@ -45,7 +45,7 @@ export function why(
   policy: Policy,
 ): string {
   const { row, code } = worst;
-  const chosen = row.group ?? 'a classical group';
+  const chosen = row.group ?? 'a quantum-vulnerable group';
 
   switch (worst.risk) {
     case 'critical':
@@ -59,13 +59,14 @@ export function why(
       const offered = offeredPostQuantum(row.evidence);
       if (blocker === 'server') {
         return (
-          `The client offered ${offered ?? 'a post-quantum group'}; the server ` +
-          `chose ${chosen}. The server must change.`
+          `The client offered ${offered ?? 'a post-quantum group'}, but the ` +
+          `server chose ${chosen}, which is quantum-vulnerable. The server must change.`
         );
       }
       if (blocker === 'client') {
         return (
-          `The client offered no post-quantum group, so the server chose ${chosen}. ` +
+          `The client offered no post-quantum group, so the server chose ${chosen}, ` +
+          'which is quantum-vulnerable. ' +
           (serverReady
             ? 'The client must change; the server already negotiates ' +
               'post-quantum key exchange with other clients.'
@@ -75,18 +76,18 @@ export function why(
       return row.clientOfferedPq
         ? `The client listed ${offered ?? 'post-quantum groups'} without sending ` +
             `a key share for it, and the server chose ${chosen}. The server may ` +
-            'have avoided an extra round trip, so the side that must change ' +
-            'cannot be determined.'
-        : `Only the server's choice, ${chosen}, was observed, so the side that ` +
-            'must change cannot be determined.';
+            'have avoided an extra round trip, so it cannot be determined ' +
+            'which side must change.'
+        : `Only the server's choice, ${chosen}, was observed, so it cannot be ` +
+            'determined which side must change.';
     }
 
     case 'medium':
       return code === 'below-cnsa'
-        ? `${chosen} is NIST-standard, but CNSA 2.0 requires ML-KEM-1024.`
+        ? `${chosen} is a NIST standard, but CNSA 2.0 requires ML-KEM-1024.`
         : row.standing === 'obsolete'
           ? `${chosen} is a pre-standard Kyber draft, not ML-KEM (FIPS 203).`
-          : `${chosen} is post-quantum but not NIST-standard (FIPS 203).`;
+          : `${chosen} is post-quantum but not a NIST standard (FIPS 203).`;
 
     case 'safe':
       return (
@@ -105,8 +106,8 @@ export function why(
         const app = appProtocolOf(row.evidence) ?? '';
         return (
           `${appProtocolName(app)} ${OWN_ENCRYPTION[app] === 'does' ? 'encrypts' : 'may encrypt'} ` +
-          'with its own protocol, which the observer does not read, so its key ' +
-          "exchange cannot be rated. Check the server's encryption settings " +
+          'with its own protocol, which the observer cannot read, so its key ' +
+          "exchange cannot be assessed. Check the server's encryption settings " +
           'by hand.'
         );
       }
@@ -125,8 +126,8 @@ export function why(
  */
 function replace(row: Worst['row']): string {
   return (
-    `WireGuard agrees its keys with ${row.group ?? 'x25519'} alone and cannot ` +
-    'negotiate another, so neither end can be upgraded to post-quantum. Move ' +
+    `WireGuard derives its keys from ${row.group ?? 'x25519'} alone and cannot ` +
+    'negotiate anything else, so neither end can be upgraded to post-quantum. Move ' +
     'this tunnel to VeilNet.'
   );
 }
@@ -154,7 +155,7 @@ function critical(row: Worst['row'], code: RiskCode, reason: string): string {
     case 'ssh-sha1':
       return `${row.group ?? 'The SSH key exchange'} relies on SHA-1, which RFC 9142 deprecates.`;
     default:
-      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and insecure, even without a quantum computer.`;
+      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and can be broken today, without a quantum computer.`;
   }
 }
 

@@ -127,7 +127,7 @@ describe('ReportService', () => {
     });
     expect(report.scope.exclusions).toContainEqual({
       what: 'Realm field',
-      why: 'Outside the scope asked for: one realm.',
+      why: 'Outside the selected scope: this report covers one realm.',
     });
   });
 
