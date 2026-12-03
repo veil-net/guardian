@@ -159,8 +159,9 @@ test("each node's block shows its light, and each genesis node is a lit beacon",
   await expect(node("gateway-1")).toHaveAttribute("data-light", "online")
   await expect(node("rugged-03")).toHaveAttribute("data-light", "expiring")
   await expect(node("rugged-04")).toHaveAttribute("data-light", "expired")
-  // Silent and within 3 days of expiring: the expiry is what needs someone.
-  await expect(node("ws-ops-03")).toHaveAttribute("data-light", "expiring")
+  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag says both.
+  await expect(node("ws-ops-03")).toHaveAttribute("data-light", "silent")
+  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left$/)
   await expect(card.locator("[data-beacon]")).toHaveCount(3)
   for (const g of ["genesis-1", "genesis-2", "genesis-3"]) await expect(node(g)).toHaveAttribute("data-beacon", "lit")
   // Relayed is said in words, not drawn.

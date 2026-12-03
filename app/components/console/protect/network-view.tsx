@@ -23,7 +23,7 @@ import { Segmented } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { networkLayout, type LayoutInput, type Light } from "@/components/console/protect/network-layout"
+import { networkLayout, nodeLight, type LayoutInput } from "@/components/console/protect/network-layout"
 import type { SceneControls, SceneReport, SceneView } from "@/components/console/protect/network-scene"
 import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
 import { useTheme } from "@/components/theme"
@@ -121,21 +121,6 @@ export function ViewButtons({ controls }: { controls: React.RefObject<SceneContr
   )
 }
 
-/**
- * A node's light on the map: blocked or expired outrank all, a credential
- * within 7 days blinks, a node not reporting is unlit, and the rest are
- * online. Its tag says the same in words, over its block, and that it is
- * silent when its light says something else.
- */
-export function nodeLight(n: Pick<NodeView, "block" | "days">, t: Pick<NodeTelemetry, "silent">): { light: Light; tag: string } {
-  const quiet = t.silent ? " · silent" : ""
-  if (n.block) return { light: "blocked", tag: `blocked${quiet}` }
-  if (n.days < 0) return { light: "expired", tag: `expired${quiet}` }
-  if (n.days <= 7) return { light: "expiring", tag: `${n.days} d left${quiet}` }
-  if (t.silent) return { light: "silent", tag: "silent" }
-  return { light: "online", tag: "" }
-}
-
 /** "1 Oct": a date in the year shown, short. */
 const dayMonth = (iso: string) => fdate(iso).split(" ").slice(0, 2).join(" ")
 
@@ -197,6 +182,7 @@ export function NetworkView({
         ...nodeLight(n, t),
         live: !t.silent,
         cred: credShort(n),
+        credTone: n.credTone,
         word: machineState(n, t).word,
         meta: [t.silent ? "" : t.reach === "symmetric NAT" ? "relayed" : reachedText(t), credShort(n)].filter(Boolean).join(" · "),
         relayed: !t.silent && t.reach === "symmetric NAT",
@@ -214,7 +200,7 @@ export function NetworkView({
   const subs = model.zones.filter((z) => !z.root).length
   const summary =
     `The network in three dimensions: the guardian realm with ${plural(genesis, "genesis node")}, ` +
-    `and ${plural(subs, "sub-realm")} with ${plural(model.nodes - genesis, "member")}` +
+    `and ${plural(subs, "sub-realm")} with ${plural(model.members.length - genesis, "member")}` +
     (model.flows.length ? `, and the last hour's flows between ${plural(model.flows.length, "pair")} of nodes` : "") +
     ". List view names every node."
 

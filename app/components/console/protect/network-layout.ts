@@ -14,15 +14,24 @@
  * the front, so a larger `x + y` is nearer and a larger `x - y` is further
  * right on the screen. Heights are in cells too.
  */
+import type { NodeView } from "@/hooks/use-console"
 import type { Tone } from "@/lib/guardian/tone"
+import type { NodeTelemetry } from "@/lib/guardian/types"
 
 /** A node's light: what its block shows, in the colour of its tone (`LIGHT_TONE`). */
 export type Light = "online" | "expiring" | "expired" | "blocked" | "silent"
 
 export const LIGHT_TONE: Record<Light, Tone> = { online: "ok", expiring: "warn", expired: "bad", blocked: "bad", silent: "muted" }
 
-/** How much a light needs someone: a tower stacks the calmest at the bottom, and is tagged worst first. */
-const RANK: Record<Light, number> = { online: 0, silent: 1, expiring: 2, expired: 3, blocked: 4 }
+/**
+ * Lights from the calmest: a tower stacks the calmest at its foot and is
+ * tagged worst first, and a realm's light is its worst node's. A node not
+ * reporting outranks a credential about to lapse, since it cannot renew it.
+ */
+export const LIGHTS: Light[] = ["online", "expiring", "silent", "expired", "blocked"]
+const RANK = Object.fromEntries(LIGHTS.map((l, i) => [l, i])) as Record<Light, number>
+/** The light that most needs someone, of some lights; online when there are none. */
+export const worstLight = (lights: Light[]) => lights.reduce<Light>((t, l) => (RANK[l] > RANK[t] ? l : t), "online")
 
 /** A realm as the map draws it: its delegation's tone is the meter's (`meterTone`). */
 export interface LayoutRealm {
@@ -37,6 +46,25 @@ export interface LayoutRealm {
   /** "delegation 7 d · 1 Oct" on its wire; empty for the guardian realm. */
   delegation: string
   revoked: number
+}
+
+/**
+ * A node's light on the map, worst first (`LIGHTS`): blocked, an expired
+ * credential, not reporting (unlit), a credential within 7 days (it blinks),
+ * and the rest online. A node not reporting outranks a credential about to
+ * lapse, since it cannot renew it. Its tag says the same in words over its
+ * block, with what its light leaves out: silent, or its days left.
+ */
+export function nodeLight(n: Pick<NodeView, "block" | "days" | "credTone">, t: NodeTelemetry): { light: Light; tag: string; silent: boolean } {
+  // A node commissioned without telemetry export says nothing, and is not missed.
+  const silent = t.silent && t.why !== "export off"
+  const quiet = silent ? " · silent" : ""
+  const late = n.credTone === "warn" ? ` · ${n.days} d left` : ""
+  if (n.block) return { light: "blocked", tag: `blocked${quiet}`, silent }
+  if (n.credTone === "bad") return { light: "expired", tag: `expired${quiet}`, silent }
+  if (silent) return { light: "silent", tag: `silent${late}`, silent }
+  if (n.credTone === "warn") return { light: "expiring", tag: `${n.days} d left`, silent }
+  return { light: "online", tag: "", silent }
 }
 
 /** A node in service, with what its tooltip and tag say. */
@@ -54,6 +82,10 @@ export interface LayoutNode {
   tag: string
   /** Its credential's days left, "24 d", or "Expired", for its realm's card. */
   cred: string
+  /** Its credential's tone (`toneForDays`): its mark beside the days. */
+  credTone: Tone
+  /** Not reporting though it exports: its tag, and its tower's, say so. */
+  silent: boolean
   /** Reporting: its block pulses, and a genesis node's beacon is lit. */
   live: boolean
   /** Behind a symmetric NAT: its traffic is relayed through the genesis nodes. */
@@ -75,6 +107,8 @@ export interface LayoutInput {
   flows: LayoutFlow[]
   /** Realms shown as one tower rather than their nodes. */
   folded: string[]
+  /** Realms archived, with when they were made: their colours stay taken. */
+  gone?: { id: string; createdAt: string }[]
 }
 
 /** A point on the floor, in cells. */
@@ -95,6 +129,8 @@ export interface Zone {
   online: number
   total: number
   revoked: number
+  /** Its worst node's light (`worstLight`); online when it has none. */
+  light: Light
   /** Its nodes' ids, in the order they stand. */
   nodes: string[]
 }
@@ -129,7 +165,7 @@ export interface Wire {
 export interface Trail {
   a: string
   b: string
-  /** The reporting node's realm, whose colour it runs in. */
+  /** The realm of the end whose count it shows, whose colour it runs in. */
   realm: string
   path: Cell[]
   bytes: number
@@ -139,13 +175,22 @@ export interface Trail {
   moving: boolean
 }
 
+/** Two nodes' last hour together, whichever end reported it. */
+export interface Pair {
+  a: string
+  b: string
+  bytes: number
+}
+
 export interface NetworkModel {
   zones: Zone[]
   blocks: Block[]
   wires: Wire[]
+  /** The pairs drawn: neither end in a folded realm. */
   flows: Trail[]
-  /** Nodes in service, how many and each, folded or not. */
-  nodes: number
+  /** Every pair, largest first, folded or not: a node's peers. */
+  pairs: Pair[]
+  /** Nodes in service, folded or not, by name. */
   members: LayoutNode[]
   /** Blocks that pulse: nodes reporting, and folded realms with any node reporting. */
   online: number
@@ -165,7 +210,7 @@ const HEAVY = 10_000_000
 const SKIP: [number, number][] = [
   [330, 360],
   [0, 55],
-  [190, 240],
+  [180, 250],
 ]
 const GOLDEN = 137.508
 
@@ -183,23 +228,32 @@ export function realmHue(i: number): number {
   }
 }
 
-/** The zone a realm of `n` nodes needs: about half again as wide as deep, a cell around and between nodes. */
+/** The zone a realm of `n` nodes needs: a square of slots, a cell around and between nodes. */
 function size(n: number) {
-  const cols = Math.max(1, Math.ceil(Math.sqrt(n * 1.5)))
-  const rows = Math.max(1, Math.ceil(n / cols))
-  return { cols, w: 2 * cols + 1, h: 2 * rows + 1 }
+  const k = Math.max(1, Math.ceil(Math.sqrt(n)))
+  return { w: 2 * k + 1, h: 2 * k + 1 }
+}
+
+/**
+ * The `i`th slot of a zone, as its column and row: slots fill a square shell
+ * by shell (shell k adds column k from the top, then row k from the left), so
+ * a node added moves only the nodes named after it, each by one slot, and a
+ * zone grows only when its square is full.
+ */
+export function slot(i: number): Cell {
+  const k = Math.floor(Math.sqrt(i))
+  const j = i - k * k
+  return j < k ? [k, j] : [j - k, k]
 }
 
 const inside = ([x, y]: Cell, z: { x0: number; y0: number; x1: number; y1: number }, strict = false) =>
   strict ? x > z.x0 && x < z.x1 && y > z.y0 && y < z.y1 : x >= z.x0 && x <= z.x1 && y >= z.y0 && y <= z.y1
 
-/** A right-angled route from `a` to `b` through `via`, as unit steps along the grid. */
-function steps(a: Cell, via: Cell, b: Cell): Cell[] {
-  const out: Cell[] = [a]
-  for (const [from, to] of [
-    [a, via],
-    [via, b],
-  ] as const) {
+/** A right-angled route through some points, as unit steps along the grid. */
+function route(...points: Cell[]): Cell[] {
+  const out: Cell[] = [points[0]]
+  for (let i = 1; i < points.length; i++) {
+    const [from, to] = [points[i - 1], points[i]]
     let [x, y] = from
     while (x !== to[0] || y !== to[1]) {
       x += Math.sign(to[0] - x)
@@ -222,16 +276,22 @@ function corners(path: Cell[]): Cell[] {
 const centre = (z: { x0: number; y0: number; x1: number; y1: number }): Cell => [Math.floor((z.x0 + z.x1) / 2), Math.floor((z.y0 + z.y1) / 2)]
 
 /** The picture of the realms, their nodes and the flows between them. */
-export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): NetworkModel {
+export function networkLayout({ realms, nodes, flows, folded, gone = [] }: LayoutInput): NetworkModel {
   const fold = new Set(folded)
   const byName = (a: { name: string; id: string }, b: { name: string; id: string }) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1
   const members = new Map<string, LayoutNode[]>()
-  for (const n of [...nodes].sort(byName)) members.set(n.realm, [...(members.get(n.realm) ?? []), n])
+  for (const n of [...nodes].sort(byName)) {
+    const own = members.get(n.realm)
+    if (own) own.push(n)
+    else members.set(n.realm, [n])
+  }
 
-  // Colours in the order the realms were made.
+  // Colours in the order the realms were made, archived ones included, so archiving one moves no other's.
   const hue = new Map(
-    [...realms].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1)).map((r, i) => [r.id, realmHue(i)])
+    [...realms, ...gone]
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1))
+      .map((r, i) => [r.id, realmHue(i)])
   )
 
   // The tree: the guardian realm at its root, a realm whose parent is not here under the root.
@@ -239,7 +299,11 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
   const root = realms.find((r) => r.depth === 0) ?? null
   const parentOf = (r: LayoutRealm) => (r === root ? null : r.parent && ids.has(r.parent) ? r.parent : root?.id ?? null)
   const children = new Map<string | null, LayoutRealm[]>()
-  for (const r of [...realms].sort(byName)) children.set(parentOf(r), [...(children.get(parentOf(r)) ?? []), r])
+  for (const r of [...realms].sort(byName)) {
+    const kids = children.get(parentOf(r))
+    if (kids) kids.push(r)
+    else children.set(parentOf(r), [r])
+  }
   const level = new Map<string, number>()
   const walk = (r: LayoutRealm, d: number) => {
     level.set(r.id, d)
@@ -291,6 +355,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
       online: own.filter((n) => n.live).length,
       total: own.length,
       revoked: r.revoked,
+      light: worstLight(own.map((n) => n.light)),
       nodes: own.map((n) => n.id),
     })
     const kids = children.get(r.id) ?? []
@@ -312,15 +377,17 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
   const cellOf = new Map<string, Cell>()
   for (const z of zones) {
     const own = members.get(z.id) ?? []
-    const { cols } = dims.get(z.id)!
-    own.forEach((n, i) => cellOf.set(n.id, [z.x0 + 1 + 2 * (i % cols), z.y0 + 1 + 2 * Math.floor(i / cols)]))
+    own.forEach((n, i) => {
+      const [c, r] = slot(i)
+      cellOf.set(n.id, [z.x0 + 1 + 2 * c, z.y0 + 1 + 2 * r])
+    })
     if (z.folded) {
       if (!own.length) continue
       const storeys = own.map((n) => n.light).sort((a, b) => RANK[a] - RANK[b])
-      const worst = storeys.at(-1)!
+      const worst = worstLight(storeys)
       const said = [...new Set([...storeys].reverse().filter((l) => l !== "online"))]
       // A node not reporting says so whatever its light, as its own tag does.
-      if (own.some((n) => !n.live) && !said.includes("silent")) said.push("silent")
+      if (own.some((n) => n.silent) && !said.includes("silent")) said.push("silent")
       blocks.push({
         id: `realm:${z.id}`,
         realm: z.id,
@@ -357,12 +424,15 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
     const [from, to] = [p ? zoneOf.get(p) : undefined, zoneOf.get(r.id)]
     if (!from || !to) continue
     const [a, b] = [centre(from), centre(to)]
-    const routes = [steps(a, [b[0], a[1]], b), steps(a, [a[0], b[1]], b)]
+    // One turn if that crosses no other zone; else two, the middle leg anywhere between them.
+    const routes = [route(a, [b[0], a[1]], b), route(a, [a[0], b[1]], b)]
+    for (let m = Math.min(a[1], b[1]) + 1; m < Math.max(a[1], b[1]); m++) routes.push(route(a, [a[0], m], [b[0], m], b))
+    for (let m = Math.min(a[0], b[0]) + 1; m < Math.max(a[0], b[0]); m++) routes.push(route(a, [m, a[1]], [m, b[1]], b))
     const clear = (path: Cell[]) => !zones.some((z) => z !== from && z !== to && path.some((c) => inside(c, z, true)))
-    const route = routes.find(clear) ?? routes[0]
-    const start = route.findLastIndex((c) => inside(c, from))
-    const end = route.findIndex((c) => inside(c, to))
-    const path = corners(route.slice(start, end + 1))
+    const chosen = routes.find(clear) ?? routes[0]
+    const start = chosen.findLastIndex((c) => inside(c, from))
+    const end = chosen.findIndex((c) => inside(c, to))
+    const path = corners(chosen.slice(start, end + 1))
     let at: Cell = path[0]
     let longest = -1
     for (let i = 1; i < path.length; i++) {
@@ -372,30 +442,41 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
     wires.push({ realm: r.id, tone: r.tone, path, label: r.delegation, at })
   }
 
-  // A pair's flows as one trail, whichever end reported them, whatever port or protocol; none to or from a folded realm.
+  // A pair's flows as one, whichever end reported them, whatever port or protocol.
   const byAnchor = new Map(nodes.map((n) => [n.anchor, n]))
   const byId = new Map(nodes.map((n) => [n.id, n]))
-  const pairs = new Map<string, { a: LayoutNode; b: LayoutNode; bytes: number }>()
+  // Each end that reported a pair counts its bytes both ways, so a pair across two realms, which both
+  // realms' reads carry, is as large as the larger of its ends' counts, not their sum.
+  const pairs = new Map<string, { key: string; a: LayoutNode; b: LayoutNode; by: Map<string, number> }>()
   for (const f of flows) {
-    const a = byId.get(f.node)
-    const b = byAnchor.get(f.peer)
-    if (!a || !b || a === b || fold.has(a.realm) || fold.has(b.realm) || !cellOf.has(a.id) || !cellOf.has(b.id)) continue
-    const key = a.id < b.id ? `${a.id}\u0000${b.id}` : `${b.id}\u0000${a.id}`
-    const held = pairs.get(key)
-    if (held) held.bytes += f.bytes
-    else pairs.set(key, { a, b, bytes: f.bytes })
+    const from = byId.get(f.node)
+    const to = byAnchor.get(f.peer)
+    if (!from || !to || from === to || !cellOf.has(from.id) || !cellOf.has(to.id)) continue
+    const [a, b] = from.id < to.id ? [from, to] : [to, from]
+    const key = `${a.id}\u0000${b.id}`
+    const held = pairs.get(key) ?? { key, a, b, by: new Map<string, number>() }
+    held.by.set(from.id, (held.by.get(from.id) ?? 0) + f.bytes)
+    pairs.set(key, held)
   }
-  const sorted = [...pairs.values()].sort((x, y) => y.bytes - x.bytes || (x.a.id + x.b.id < y.a.id + y.b.id ? -1 : 1))
+  const sorted = [...pairs.values()]
+    .map((p) => {
+      // The larger count, and the realm of the end that counted it, whose colour the trail runs in.
+      const [by, bytes] = [...p.by].reduce((t, e) => (e[1] > t[1] ? e : t))
+      return { ...p, bytes, realm: byId.get(by)!.realm }
+    })
+    .sort((x, y) => y.bytes - x.bytes || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0))
   const moved = new Map<string, number>()
-  const trails: Trail[] = sorted.map(({ a, b, bytes }, i) => {
+  // None drawn to or from a folded realm.
+  const drawn = sorted.filter((p) => !fold.has(p.a.realm) && !fold.has(p.b.realm))
+  const trails: Trail[] = drawn.map(({ a, b, bytes, realm }, i) => {
     const [ca, cb] = [cellOf.get(a.id)!, cellOf.get(b.id)!]
     // From each block's front corner, turning once.
     const A: Cell = [ca[0] + 1, ca[1] + 1]
     const B: Cell = [cb[0] + 1, cb[1] + 1]
     const via: Cell = i % 2 ? [B[0], A[1]] : [A[0], B[1]]
-    const n = moved.get(a.realm) ?? 0
-    moved.set(a.realm, n + 1)
-    return { a: a.id, b: b.id, realm: a.realm, path: corners(steps(A, via, B)), bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
+    const n = moved.get(realm) ?? 0
+    moved.set(realm, n + 1)
+    return { a: a.id, b: b.id, realm, path: corners(route(A, via, B)), bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
   })
 
   const bounds = zones.length
@@ -412,7 +493,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
     blocks,
     wires,
     flows: trails,
-    nodes: nodes.filter((n) => cellOf.has(n.id)).length,
+    pairs: sorted.map(({ a, b, bytes }) => ({ a: a.id, b: b.id, bytes })),
     members: [...nodes].sort(byName).filter((n) => cellOf.has(n.id)),
     online: blocks.filter((b) => b.live).length,
     bounds,

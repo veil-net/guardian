@@ -1021,7 +1021,7 @@ function createEngine(
     if (first) frame(m)
     if (motion === "running") invalidate()
     else still()
-    return { nodes: m.nodes, flows: m.flows.length, online: m.online }
+    return { nodes: m.members.length, flows: m.flows.length, online: m.online }
   }
 
   // What a click lands on: a block, else a zone, else the open floor.

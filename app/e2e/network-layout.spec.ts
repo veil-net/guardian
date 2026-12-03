@@ -33,6 +33,8 @@ const node = (realmId: string, name: string, extra: Partial<LayoutNode> = {}): L
   meta: "",
   tag: "",
   cred: "27 d",
+  credTone: "default",
+  silent: false,
   live: true,
   relayed: false,
   relay: 0,
@@ -79,7 +81,7 @@ test("a node stands one to a cell inside its zone, ordered by name, with an empt
   expect(office.nodes).toEqual(["n-gateway-1", "n-gateway-2", "n-ws-ops-01", "n-ws-ops-02", "n-ws-ops-03", "n-ws-ops-04"])
   const cells = office.nodes.map((id) => m.blocks.find((b) => b.id === id)!.cell)
   for (const [x, y] of cells) {
-    expect(x > office.x0 && x < office.x1 - 0 && y > office.y0 && y < office.y1).toBe(true)
+    expect(x > office.x0 && x < office.x1 && y > office.y0 && y < office.y1).toBe(true)
     expect((x - office.x0) % 2, "an empty cell between").toBe(1)
   }
   expect(new Set(cells.map((c) => c.join())).size).toBe(cells.length)
@@ -126,8 +128,9 @@ test("each realm has its own colour, clear of the critical red and the online cy
   expect(new Set(hues).size).toBe(hues.length)
   for (const h of hues) {
     expect(h >= 330 || h < 55, `${h} is not red`).toBe(false)
-    expect(h >= 190 && h < 240, `${h} is not cyan`).toBe(false)
+    expect(h >= 180 && h < 250, `${h} is not cyan`).toBe(false)
   }
+  for (let i = 0; i < 24; i++) expect(realmHue(i) >= 180 && realmHue(i) < 250, `realm ${i}'s ${realmHue(i)} is not cyan`).toBe(false)
   const input = fleet()
   input.realms.push(realm("depot", "g", 1, "2026-09-30"))
   const later = networkLayout(input)
@@ -136,6 +139,155 @@ test("each realm has its own colour, clear of the critical red and the online cy
   expect(realmHue(0)).toBe(285)
 })
 
-test("each light shows in its tone: online the accent, expiring and expired and blocked the critical, silent unlit", () => {
+test("each light shows in its tone: online the accent, expiring the high, expired and blocked the critical, silent the muted", () => {
   expect(LIGHT_TONE).toEqual({ online: "ok", expiring: "warn", expired: "bad", blocked: "bad", silent: "muted" })
+})
+
+test("archiving a realm moves no other realm's colour", () => {
+  const input = fleet()
+  input.realms.push(realm("old", "g", 1, "2026-06-03"))
+  const before = networkLayout(input)
+  const after = networkLayout({ ...fleet(), gone: [{ id: "old", createdAt: "2026-06-03" }] })
+  for (const z of after.zones) expect(z.hue, z.id).toBe(before.zones.find((x) => x.id === z.id)!.hue)
+})
+
+/** Each node's cell from its zone's corner. */
+const slots = (m: ReturnType<typeof networkLayout>, realmId: string) => {
+  const z = m.zones.find((x) => x.id === realmId)!
+  return new Map(m.blocks.filter((b) => b.realm === realmId).map((b) => [b.id, `${b.cell[0] - z.x0},${b.cell[1] - z.y0}`]))
+}
+
+test("a node added moves no node named before it, and grows its zone only when its square is full", () => {
+  const before = networkLayout(fleet())
+  const input = fleet()
+  input.nodes.push(node("office", "zz-new"))
+  const after = networkLayout(input)
+  const [z0, z1] = [before, after].map((m) => m.zones.find((z) => z.id === "office")!)
+  expect([z1.x1 - z1.x0, z1.y1 - z1.y0]).toEqual([z0.x1 - z0.x0, z0.y1 - z0.y0])
+  const [s0, s1] = [slots(before, "office"), slots(after, "office")]
+  for (const [id, at] of s0) expect(s1.get(id), id).toBe(at)
+  const mid = fleet()
+  mid.nodes.push(node("office", "gateway-3"))
+  const s2 = slots(networkLayout(mid), "office")
+  for (const id of ["n-gateway-1", "n-gateway-2"]) expect(s2.get(id), id).toBe(s0.get(id))
+})
+
+/** Every cell a path passes through. */
+function walk(path: [number, number][]) {
+  const out: [number, number][] = [path[0]]
+  for (let i = 1; i < path.length; i++) {
+    let [x, y] = path[i - 1]
+    const [tx, ty] = path[i]
+    while (x !== tx || y !== ty) {
+      x += Math.sign(tx - x)
+      y += Math.sign(ty - y)
+      out.push([x, y])
+    }
+  }
+  return out
+}
+
+/** A fixed stream of numbers in [0, 1), the same on every run. */
+function seeded(seed: number) {
+  return () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32)
+}
+
+test("a delegation runs through no other realm's zone, over 300 trees of every shape", () => {
+  const rand = seeded(7)
+  const crossed: string[] = []
+  for (let t = 0; t < 300; t++) {
+    const realms = [realm("g", null, 0, "2026-06-01")]
+    const count = 1 + Math.floor(rand() * 24)
+    for (let i = 1; i <= count; i++) {
+      const parent = realms[Math.floor(rand() * realms.length)]
+      realms.push(realm(`r${i}`, parent.id, parent.depth + 1, `2026-06-01T00:${String(i).padStart(2, "0")}`))
+    }
+    const nodes = realms.flatMap((r) => Array.from({ length: Math.floor(rand() ** 3 * 120) }, (_, i) => node(r.id, `${r.id}-${String(i).padStart(3, "0")}`)))
+    const folded = realms.filter(() => rand() < 0.2).map((r) => r.id)
+    const m = networkLayout({ realms, nodes, flows: [], folded })
+    for (const w of m.wires) {
+      const r = realms.find((x) => x.id === w.realm)!
+      for (const z of m.zones) {
+        if (z.id === w.realm || z.id === r.parent) continue
+        if (walk(w.path).some(([x, y]) => x > z.x0 && x < z.x1 && y > z.y0 && y < z.y1)) crossed.push(`tree ${t}: ${w.realm}'s wire through ${z.id}`)
+      }
+    }
+  }
+  expect(crossed).toEqual([])
+})
+
+test("a tower stacks its nodes calmest first and is tagged worst first, and its realm takes its worst light", () => {
+  const input = fleet()
+  const lights: Record<string, Partial<LayoutNode>> = {
+    "gateway-1": { light: "blocked", tag: "blocked" },
+    "gateway-2": { light: "silent", tag: "silent · 3 d left", silent: true, live: false },
+    "ws-ops-01": { light: "expiring", tag: "3 d left" },
+    "ws-ops-02": { light: "expired", tag: "expired" },
+  }
+  input.nodes = input.nodes.map((n) => ({ ...n, ...lights[n.name] }))
+  const open = networkLayout(input)
+  expect(open.zones.find((z) => z.id === "office")!.light).toBe("blocked")
+  expect(open.zones.find((z) => z.id === "field")!.light).toBe("online")
+  const tower = networkLayout({ ...input, folded: ["office"] }).blocks.find((b) => b.id === "realm:office")!
+  expect(tower.storeys).toEqual(["online", "online", "expiring", "silent", "expired", "blocked"])
+  expect(tower.light).toBe("blocked")
+  expect(tower.tag).toBe("blocked · expired · silent · expiring")
+})
+
+test("a node with telemetry off puts no silent on its realm's tower", () => {
+  const input = fleet()
+  input.nodes = input.nodes.map((n) => (n.name === "ws-ops-01" ? { ...n, live: false } : n))
+  const tower = networkLayout({ ...input, folded: ["office"] }).blocks.find((b) => b.id === "realm:office")!
+  expect(tower.tag).toBe("")
+})
+
+const flow = (from: string, to: string, bytes: number) => ({ node: `n-${from}`, peer: `a-${to}`, bytes })
+
+test("a pair both ends report is as large as the larger report, in the colour of the realm that counted it", () => {
+  const input = fleet()
+  input.flows = [flow("gateway-1", "uplink-1", 100), flow("uplink-1", "gateway-1", 80), flow("ws-ops-01", "rugged-01", 40), flow("rugged-01", "ws-ops-01", 90)]
+  const m = networkLayout(input)
+  expect(m.flows.map((f) => [f.a, f.b, f.bytes, f.realm])).toEqual([
+    ["n-gateway-1", "n-uplink-1", 100, "office"],
+    ["n-rugged-01", "n-ws-ops-01", 90, "field"],
+  ])
+})
+
+test("a folded realm's pairs are not drawn but are still its peers'", () => {
+  const input = fleet()
+  input.flows = [flow("gateway-1", "uplink-1", 100), flow("gateway-1", "genesis-1", 50)]
+  const m = networkLayout({ ...input, folded: ["field"] })
+  expect(m.flows.map((f) => f.b)).toEqual(["n-genesis-1"])
+  expect(m.pairs).toEqual([
+    { a: "n-gateway-1", b: "n-uplink-1", bytes: 100 },
+    { a: "n-gateway-1", b: "n-genesis-1", bytes: 50 },
+  ])
+})
+
+test("control: a realm's six largest pairs move, 10 MB and more is heavy, and the order of the reads changes nothing", () => {
+  const input = fleet()
+  const peers = ["genesis-1", "genesis-2", "genesis-3", "uplink-1", "rugged-01", "rugged-02", "rugged-03", "bench-1"]
+  input.flows = peers.map((p, i) => flow("gateway-1", p, i === 0 ? 20_000_000 : 1000 * (i + 1)))
+  input.flows.push(flow("gateway-2", "bench-2", 5000), flow("gateway-2", "bench-3", 5000))
+  const m = networkLayout(input)
+  const office = m.flows.filter((f) => f.realm === "office")
+  expect(office.map((f) => f.bytes)).toEqual([...office.map((f) => f.bytes)].sort((a, b) => b - a))
+  expect(office.filter((f) => f.moving)).toHaveLength(6)
+  expect(office.slice(0, 6).every((f) => f.moving)).toBe(true)
+  expect(m.flows.filter((f) => f.heavy).map((f) => f.b)).toEqual(["n-genesis-1"])
+  const again = networkLayout({ ...input, flows: [...input.flows].reverse() })
+  expect(again).toEqual(m)
+})
+
+test("a node's light: not reporting outranks days left, which its tag still says, and telemetry off is not missed", async () => {
+  const { nodeLight } = await import("@/components/console/protect/network-layout")
+  const at = (days: number, credTone: "default" | "warn" | "bad", block = false) => ({ days, credTone, block: block ? { reason: "x" } : null }) as never
+  const quiet = { silent: true, why: "not heard from" } as never
+  const off = { silent: true, why: "export off" } as never
+  const on = { silent: false } as never
+  expect(nodeLight(at(3, "warn"), quiet)).toEqual({ light: "silent", tag: "silent · 3 d left", silent: true })
+  expect(nodeLight(at(3, "warn"), on)).toEqual({ light: "expiring", tag: "3 d left", silent: false })
+  expect(nodeLight(at(-2, "bad"), quiet)).toEqual({ light: "expired", tag: "expired · silent", silent: true })
+  expect(nodeLight(at(20, "default", true), quiet)).toEqual({ light: "blocked", tag: "blocked · silent", silent: true })
+  expect(nodeLight(at(20, "default"), off)).toEqual({ light: "online", tag: "", silent: false })
 })
