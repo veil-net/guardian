@@ -31,7 +31,11 @@
  * to it by a leader line, with how many of its nodes are online and how many
  * were revoked, which opens to list its nodes while the pointer is on it, its
  * zone or a block of it; each node that needs someone a tag over its block;
- * no label is laid over another. Labels are the page's own text laid over the
+ * no label is laid over another. A realm can be folded into one tower, a
+ * storey a node in its light, the calmest at the foot, with what needs
+ * someone in words over it and no flows: Realms or Nodes over the view sets
+ * every realm, the − or + on a card that one, and a click on a tower shows
+ * its nodes. Labels are the page's own text laid over the
  * canvas, so no font loads. The map is dark in both console themes: the view sits in a
  * `.dark` box and reads its colours there.
  *
@@ -73,7 +77,7 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js"
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js"
 import { cn } from "cn"
 
-import { XIcon } from "lucide-react"
+import { MinusIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { StatusDot } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
@@ -121,6 +125,8 @@ interface SceneProps {
   /** Whether the last hour's flows were read: an inspector says a node's traffic only then. */
   traffic: boolean
   onOpen: (id: string) => void
+  /** Show a realm folded into one tower, or its nodes. */
+  onFold: (realm: string, folded: boolean) => void
   onReport: (report: SceneReport) => void
   onView: (view: SceneView) => void
   ref?: React.Ref<SceneControls>
@@ -264,6 +270,7 @@ const beamShader = {
 const BEAM = { h: 5, haze: 0.5, core: 0.07 }
 /** A block's inset in its cell, and a genesis tower's tiers: inset and top of each. */
 const INSET = 0.15
+const TOWER_INSET = 0.1
 const TIERS: [number, number][] = [
   [0.04, 0.35],
   [0.18, 1.15],
@@ -420,7 +427,13 @@ function createEngine(
   overlay: HTMLDivElement,
   canvas: HTMLCanvasElement,
   gl: WebGL2RenderingContext,
-  on: { lost: () => void; view: (view: SceneView) => void; hover: (hit: Hit | null) => void; select: (id: string | null) => void }
+  on: {
+    lost: () => void
+    view: (view: SceneView) => void
+    hover: (hit: Hit | null) => void
+    select: (id: string | null) => void
+    unfold: (realm: string) => void
+  }
 ): Engine {
   const renderer = new WebGLRenderer({ canvas, context: gl, antialias: true, alpha: true })
   renderer.setClearColor(0x000000, 0)
@@ -874,10 +887,14 @@ function createEngine(
 
   const drawBlock = (b: Block, p: Palette) => {
     const group = new Group()
+    // A folded realm's tower: a storey a node, in its light, the calmest at the foot.
+    const per = b.storeys.length ? (b.height - HEIGHT.base) / b.storeys.length : 0
     const bodies =
       b.kind === "genesis"
         ? TIERS.map(([inset, top], i) => tier(group, b.light, p, inset, i ? TIERS[i - 1][1] : 0, top, i === TIERS.length - 1))
-        : [tier(group, b.light, p, INSET, 0, b.height)]
+        : b.kind === "tower"
+          ? b.storeys.map((l, i) => tier(group, l, p, TOWER_INSET, i ? HEIGHT.base + i * per : 0, HEIGHT.base + (i + 1) * per))
+          : [tier(group, b.light, p, INSET, 0, b.height)]
     for (const body of bodies) body.userData = { block: b.id }
     if (b.kind === "genesis" && b.live) beacon(group, p)
     if (b.live) pulse(group, p, b.light, order++)
@@ -991,7 +1008,9 @@ function createEngine(
   const click = (sx: number, sy: number) => {
     const hit = pick(sx, sy)
     if (hit?.block) {
-      if (model?.blocks.find((b) => b.id === hit.block)?.node) on.select(hit.block)
+      const b = model?.blocks.find((x) => x.id === hit.block)
+      if (b?.node) on.select(b.id)
+      else if (b) on.unfold(b.realm)
     } else if (hit?.zone) fly(hit.zone)
     else {
       on.select(null)
@@ -1139,7 +1158,7 @@ function createEngine(
 }
 
 /** The canvas and the labels laid over it. */
-export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, onReport, onView, ref }: SceneProps) {
+export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, onFold, onReport, onView, ref }: SceneProps) {
   const hostRef = React.useRef<HTMLDivElement>(null)
   const overlayRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
@@ -1164,6 +1183,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
     if (b) engineRef.current?.controls.fly(b.realm)
   }
   const selectEvent = React.useEffectEvent((id: string | null) => select(id))
+  const unfold = React.useEffectEvent((realm: string) => onFold(realm, false))
   const hovered = React.useEffectEvent((h: Hit | null) => setHit((was) => (was?.block === h?.block && was?.zone === h?.zone ? was : h)))
   const viewed = React.useEffectEvent((v: SceneView) => {
     setCamera(v.camera)
@@ -1187,7 +1207,9 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
     }
     host.prepend(canvas)
     canvasRef.current = canvas
-    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (h) => hovered(h), select: (id) => selectEvent(id) })
+    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (h) => hovered(h), select: (id) => selectEvent(id),
+      unfold: (realm) => unfold(realm),
+    })
     engineRef.current = engine
     return () => {
       engineRef.current = null
@@ -1239,6 +1261,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
       onHover={(on) => setCard(on ? z.id : null)}
       onRow={setRow}
       onPick={select}
+      onFold={(folded) => onFold(z.id, folded)}
       onFly={() => fly(pinned ? null : z.id)}
     />
   )
@@ -1291,6 +1314,8 @@ export function NetworkScene({ model, focus, theme, summary, traffic, onOpen, on
             data-light={b.light}
             data-beacon={b.kind === "genesis" ? (b.live ? "lit" : "dark") : undefined}
             data-pulse={b.live ? "on" : "still"}
+            data-tower={b.kind === "tower" ? model.zones.find((z) => z.id === b.realm)?.name : undefined}
+            data-storeys={b.kind === "tower" ? b.storeys.length : undefined}
             className={point}
           />
         ))}
@@ -1348,6 +1373,7 @@ function RealmCard({
   onHover,
   onRow,
   onPick,
+  onFold,
   onFly,
 }: {
   model: NetworkModel
@@ -1360,9 +1386,10 @@ function RealmCard({
   onHover: (on: boolean) => void
   onRow: (id: string | null) => void
   onPick: (id: string) => void
+  onFold: (folded: boolean) => void
   onFly: () => void
 }) {
-  const nodes = z.nodes.map((id) => model.blocks.find((b) => b.node?.id === id)?.node ?? null).filter((n) => n !== null)
+  const nodes = model.members.filter((n) => n.realm === z.id)
   const relays = z.root ? nodes.reduce((t, n) => t + n.relay, 0) : 0
   return (
     <div
@@ -1380,7 +1407,17 @@ function RealmCard({
         onRow(null)
       }}
     >
-      <button type="button" tabIndex={-1} className="block w-full cursor-pointer px-3 py-2 text-left" onClick={onFly}>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        tabIndex={-1}
+        aria-label={`${z.folded ? "Show" : "Hide"} ${z.name}'s nodes`}
+        className="absolute top-1.5 right-1.5"
+        onClick={() => onFold(!z.folded)}
+      >
+        {z.folded ? <PlusIcon /> : <MinusIcon />}
+      </Button>
+      <button type="button" tabIndex={-1} className="block w-full cursor-pointer py-2 pr-9 pl-3 text-left" onClick={onFly}>
         <span className="flex items-baseline gap-2">
           <span className="text-sm font-semibold">{z.name}</span>
           <span className="font-mono text-foreground/60">{z.cidr}</span>
@@ -1470,7 +1507,7 @@ function Inspector({
   const n = b?.node
   if (!b || !n) return null
   const zone = model.zones.find((z) => z.id === b.realm)
-  const names = new Map(model.blocks.flatMap((x) => (x.node ? [[x.node.id, x.node.name] as const] : [])))
+  const names = new Map(model.members.map((x) => [x.id, x.name]))
   const peers = model.flows
     .filter((f) => f.a === n.id || f.b === n.id)
     .map((f) => ({ id: f.a === n.id ? f.b : f.a, bytes: f.bytes }))

@@ -233,6 +233,32 @@ test("a click on a block selects its node: a ring marks it, and the inspector sa
   await expect(nodeSheet(page, "uplink-1")).toBeVisible()
 })
 
+test("Realms folds every realm into one tower, a card's + shows its nodes again, and a tower says what needs someone", async ({ page }) => {
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
+  await card.getByRole("tab", { name: "Realms" }).click()
+  await expect(card.locator("[data-tower]")).toHaveCount(4)
+  await expect(card.locator("[data-node]")).toHaveCount(0)
+  await expect(card).toHaveAttribute("data-flows", "0")
+  await expect(card.locator('[data-tower="office"]')).toHaveAttribute("data-storeys", "6")
+  await expect(card.locator('[data-tag="realm:office"]')).toContainText("silent")
+  // Folded, a realm's card still counts and lists its nodes, and the picture still names them.
+  await expect(card.locator('[data-realm-card="guardian"]')).toContainText(/\d+ relay circuits/)
+  await expect(picture(page)).toHaveAccessibleName(/^The network in three dimensions: the guardian realm with 3 genesis nodes, and 3 sub-realms with 14 members/)
+  if (!isMobile(page)) {
+    // A phone has no room for the cards beside the zones: its realm's card is in the corner (the phone's own test).
+    await card.locator('[data-realm-card="field"]').getByRole("button", { name: "Show field's nodes" }).click()
+    await expect(card.locator("[data-tower]")).toHaveCount(3)
+    await expect(card.locator("[data-node]")).toHaveCount(5)
+    await card.locator('[data-realm-card="field"]').getByRole("button", { name: "Hide field's nodes" }).click()
+    await expect(card.locator("[data-tower]")).toHaveCount(4)
+  }
+  await card.getByRole("tab", { name: "Nodes" }).click()
+  await expect(card.locator("[data-tower]")).toHaveCount(0)
+  await expect(card.locator("[data-node]")).toHaveCount(17)
+})
+
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
   await page.goto("/protect")
   const card = map(page)

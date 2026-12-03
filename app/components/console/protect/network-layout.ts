@@ -144,8 +144,9 @@ export interface NetworkModel {
   blocks: Block[]
   wires: Wire[]
   flows: Trail[]
-  /** Nodes in service. */
+  /** Nodes in service, how many and each, folded or not. */
   nodes: number
+  members: LayoutNode[]
   /** Blocks that pulse: nodes reporting, and folded realms with any node reporting. */
   online: number
   bounds: { x0: number; y0: number; x1: number; y1: number }
@@ -318,6 +319,8 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
       const storeys = own.map((n) => n.light).sort((a, b) => RANK[a] - RANK[b])
       const worst = storeys.at(-1)!
       const said = [...new Set([...storeys].reverse().filter((l) => l !== "online"))]
+      // A node not reporting says so whatever its light, as its own tag does.
+      if (own.some((n) => !n.live) && !said.includes("silent")) said.push("silent")
       blocks.push({
         id: `realm:${z.id}`,
         realm: z.id,
@@ -410,6 +413,7 @@ export function networkLayout({ realms, nodes, flows, folded }: LayoutInput): Ne
     wires,
     flows: trails,
     nodes: nodes.filter((n) => cellOf.has(n.id)).length,
+    members: [...nodes].sort(byName).filter((n) => cellOf.has(n.id)),
     online: blocks.filter((b) => b.live).length,
     bounds,
   }

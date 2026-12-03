@@ -21,7 +21,7 @@ import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { FactList, linkText, Loading, Meter, PanelHeader, StatusDot, ToneMark } from "@/components/console/primitives"
 import type { SceneControls } from "@/components/console/protect/network-scene"
-import { NetworkView, useNetworkView, ViewButtons, type Reading } from "@/components/console/protect/network-view"
+import { FoldSwitch, NetworkView, useNetworkView, ViewButtons, type Reading } from "@/components/console/protect/network-view"
 import {
   careOf,
   credShort,
@@ -276,7 +276,14 @@ export function NetworkMap({ className }: { className?: string }) {
       <PanelHeader
         title="Network map"
         meta={scene && g.can.audit ? "Realms, their nodes and the last hour's flows" : "Realms and their active nodes"}
-        action={view.state === "ready" && <ViewButtons controls={controls} />}
+        action={
+          view.state === "ready" && (
+            <div className="flex items-center gap-2">
+              <FoldSwitch view={view} />
+              <ViewButtons controls={controls} />
+            </div>
+          )
+        }
       />
       <div className={cn("grid", scene && "@4xl:grid-cols-[minmax(0,1fr)_20rem]")}>
         {scene && <NetworkView view={view} readings={all} controls={controls} focus={focus} className="border-b @4xl:border-r" />}

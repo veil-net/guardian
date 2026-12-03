@@ -19,6 +19,7 @@ import dynamic from "next/dynamic"
 import { LocateFixedIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
 import { cn } from "cn"
 
+import { Segmented } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -58,6 +59,8 @@ function canDraw() {
 const never = () => () => {}
 
 type MapState = "loading" | "ready" | "fallback"
+/** How the map shows its realms: each as its nodes, or each folded into one tower. */
+export type FoldMode = "nodes" | "realms"
 
 /**
  * The view's state for the map that holds it: WebGL2 or not (unknown until
@@ -67,12 +70,36 @@ export function useNetworkView() {
   const webgl = React.useSyncExternalStore(never, canDraw, () => null)
   const [report, setReport] = React.useState<SceneReport | null>(null)
   const [where, setWhere] = React.useState<SceneView>({ camera: null, floor: "", motion: "off-screen", focus: null, lit: 0, selected: null })
+  // Every realm shown as its nodes or folded into one tower, and the realms set apart from that.
+  const [mode, setMode] = React.useState<FoldMode>("nodes")
+  const [fold, setFold] = React.useState<Record<string, boolean>>({})
+  const folded = (realm: string) => fold[realm] ?? mode === "realms"
+  const show = (next: FoldMode) => {
+    setMode(next)
+    setFold({})
+  }
+  const onFold = (realm: string, f: boolean) => setFold((was) => ({ ...was, [realm]: f }))
   const state: MapState =
     webgl === false || report?.state === "fallback" ? "fallback" : report?.state === "ready" ? "ready" : "loading"
-  return { webgl, state, report, onReport: setReport, where, onView: setWhere }
+  return { webgl, state, report, onReport: setReport, where, onView: setWhere, mode, show, folded, onFold }
 }
 
 export type NetworkViewState = ReturnType<typeof useNetworkView>
+
+/** Realms or Nodes: every realm folded into one tower, or every realm's nodes. */
+export function FoldSwitch({ view }: { view: NetworkViewState }) {
+  return (
+    <Segmented
+      label="Show"
+      value={view.mode}
+      onValueChange={view.show}
+      items={[
+        { value: "realms", label: "Realms" },
+        { value: "nodes", label: "Nodes" },
+      ]}
+    />
+  )
+}
 
 /** Zoom and back to the start: ghost buttons that step the view. */
 export function ViewButtons({ controls }: { controls: React.RefObject<SceneControls | null> }) {
@@ -174,14 +201,14 @@ export function NetworkView({
         relay: t.silent ? 0 : t.relay,
       })),
     flows: flows.flows.map((f) => ({ node: f.node, peer: f.peer, bytes: f.bytes })),
-    folded: [],
+    folded: g.realms.filter((r) => view.folded(r.id)).map((r) => r.id),
   }
   // The model is made again only when what it is made of changes: a poll
   // that changes nothing, or the list's focus moving, draws nothing new.
   const key = JSON.stringify(input)
   const model = React.useMemo(() => networkLayout(JSON.parse(key) as LayoutInput), [key])
 
-  const genesis = model.blocks.filter((b) => b.kind === "genesis").length
+  const genesis = model.members.filter((n) => n.genesis).length
   const subs = model.zones.filter((z) => !z.root).length
   const summary =
     `The network in three dimensions: the guardian realm with ${plural(genesis, "genesis node")}, ` +
@@ -207,6 +234,7 @@ export function NetworkView({
           summary={summary}
           traffic={g.can.audit}
           onOpen={g.openNode}
+          onFold={view.onFold}
           onReport={view.onReport}
           onView={view.onView}
         />
