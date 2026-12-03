@@ -373,7 +373,8 @@ a `.dark` box and reads its colours there.
   nodes (there is no limit), its nodes a cell each with an empty cell between,
   ordered by name and filled shell by shell (`slot`), so commissioning or
   revoking a node moves only those named after it, each by one slot; a zone
-  grows only when its square is full, and the other zones may then shift. Each delegation runs along grid lines through no other realm's zone
+  grows only when its square is full, and the other zones may then shift.
+  Each delegation runs along grid lines through no other realm's zone
   (one turn, or two where one would cross), and each flow along grid lines.
   Revoked nodes are counted on their realm's card, not drawn. A realm may be
   folded into one tower in its middle cell, a storey a node; its zone keeps
@@ -385,8 +386,9 @@ a `.dark` box and reads its colours there.
   node is its light (`nodeLight`, the worst that holds of blocked, expired,
   not reporting, a credential within 7 days and online, which `LIGHTS` lists
   calmest first; `LIGHT_TONE` through `tone.ts`; a node with telemetry off is
-  unlit but not missed, its tag never "silent"), and a realm's light is its
-  worst node's (`Zone.light`); a genesis node
+  unlit but not missed, its tag and its tower's never "silent"), and a
+  realm's light is its worst node's (`Zone.light`, a node with telemetry off
+  counting only its credential); a genesis node
   is a stepped tower whose beacon (a beam and a turning halo) is lit while it
   reports; a delegation's line is its realm's colour, or its meter's when it
   needs someone; for an auditor and up, the last hour's flows are light trails

@@ -69,6 +69,12 @@ export function nodeLight(n: Pick<NodeView, "block" | "days" | "credTone">, t: N
   return { light: "online", tag: "", silent }
 }
 
+/**
+ * What a node says of its realm: its light, but for a node with telemetry off,
+ * unlit though not missed, which says only its credential.
+ */
+const concern = (n: LayoutNode): Light => (n.light === "silent" && !n.silent ? (n.credTone === "warn" ? "expiring" : "online") : n.light)
+
 /** A node in service, with what its tooltip and tag say. */
 export interface LayoutNode {
   id: string
@@ -131,7 +137,7 @@ export interface Zone {
   online: number
   total: number
   revoked: number
-  /** Its worst node's light (`worstLight`); online when it has none. */
+  /** Its worst node's light (`worstLight`), a node with telemetry off counting only its credential (`concern`); online when it has none. */
   light: Light
   /** Its nodes' ids, in the order they stand. */
   nodes: string[]
@@ -359,7 +365,7 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
       online: own.filter((n) => n.live).length,
       total: own.length,
       revoked: r.revoked,
-      light: worstLight(own.map((n) => n.light)),
+      light: worstLight(own.map(concern)),
       nodes: own.map((n) => n.id),
     })
     const kids = children.get(r.id) ?? []
@@ -389,7 +395,7 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
       if (!own.length) continue
       const storeys = own.map((n) => n.light).sort((a, b) => RANK[a] - RANK[b])
       const worst = worstLight(storeys)
-      const said = [...new Set([...storeys].reverse().filter((l) => l !== "online"))]
+      const said = [...new Set(own.map(concern).sort((a, b) => RANK[b] - RANK[a]).filter((l) => l !== "online"))]
       // A node not reporting says so whatever its light, as its own tag does.
       if (own.some((n) => n.silent) && !said.includes("silent")) said.push("silent")
       blocks.push({
