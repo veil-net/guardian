@@ -23,8 +23,12 @@
  * hour's flows between nodes as light trails in their realm's colour, along
  * the grid, each realm's six largest moving (thicker and faster from 10 MB)
  * and the rest faint. Hovering a block lifts it, shows its tooltip and lights
- * its flows, dimming the rest. Labels are the page's own text laid over the canvas, so no
- * font loads. The map is dark in both console themes: the view sits in a
+ * its flows, dimming the rest. Each realm has a card beside its zone, joined
+ * to it by a leader line, with how many of its nodes are online and how many
+ * were revoked, which opens to list its nodes while the pointer is on it, its
+ * zone or a block of it; each node that needs someone a tag over its block;
+ * no label is laid over another. Labels are the page's own text laid over the
+ * canvas, so no font loads. The map is dark in both console themes: the view sits in a
  * `.dark` box and reads its colours there.
  *
  * It moves all the time, whatever the system's reduced-motion setting, because
@@ -330,6 +334,62 @@ const square = (x: number, y: number, r: number, h: number) =>
     h
   )
 
+/** A box on the screen, in CSS pixels from the view's top left. */
+interface Box {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+/** A place a label may take, and its leader line: from the label to what it names. */
+interface Spot {
+  box: Box
+  lead: [number, number, number, number] | null
+}
+/** The order labels are laid in: a node's tag nearest its block, then the delegations' days, then the realms' cards around them. */
+const RANKS: Record<string, number> = { tag: 0, wire: 1, card: 2 }
+
+const meets = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+
+type Pt = { x: number; y: number }
+/** The convex outline round some points, anticlockwise on the screen. */
+function hull(points: Pt[]): Pt[] {
+  const ps = [...points].sort((a, b) => a.x - b.x || a.y - b.y)
+  const turn = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+  const half = (list: Pt[]) => {
+    const out: Pt[] = []
+    for (const p of list) {
+      while (out.length >= 2 && turn(out[out.length - 2], out[out.length - 1], p) <= 0) out.pop()
+      out.push(p)
+    }
+    return out.slice(0, -1)
+  }
+  return [...half(ps), ...half([...ps].reverse())]
+}
+
+/** Whether a box and a convex outline overlap: no axis of either separates them. */
+function crosses(b: Box, poly: Pt[]) {
+  const corners: Pt[] = [
+    { x: b.x0, y: b.y0 },
+    { x: b.x1, y: b.y0 },
+    { x: b.x1, y: b.y1 },
+    { x: b.x0, y: b.y1 },
+  ]
+  const apart = (nx: number, ny: number) => {
+    const a = poly.map((p) => nx * p.x + ny * p.y)
+    const c = corners.map((p) => nx * p.x + ny * p.y)
+    return Math.max(...a) <= Math.min(...c) || Math.max(...c) <= Math.min(...a)
+  }
+  if (apart(1, 0) || apart(0, 1)) return false
+  return !poly.some((p, i) => {
+    const q = poly[(i + 1) % poly.length]
+    return apart(q.y - p.y, p.x - q.x)
+  })
+}
+
+/** What is under the pointer: a block, or a realm's zone. */
+type Hit = { block?: string; zone?: string }
+
 interface Engine {
   setModel: (model: NetworkModel) => { nodes: number; flows: number; online: number }
   setFocus: (id: string | null) => void
@@ -346,7 +406,7 @@ function createEngine(
   overlay: HTMLDivElement,
   canvas: HTMLCanvasElement,
   gl: WebGL2RenderingContext,
-  on: { lost: () => void; view: (view: SceneView) => void; hover: (id: string | null) => void }
+  on: { lost: () => void; view: (view: SceneView) => void; hover: (hit: Hit | null) => void }
 ): Engine {
   const renderer = new WebGLRenderer({ canvas, context: gl, antialias: true, alpha: true })
   renderer.setClearColor(0x000000, 0)
@@ -419,8 +479,13 @@ function createEngine(
 
   /** Where each label's point is, by its `data-at` key. */
   let anchors = new Map<string, Vector3>()
+  /** Each zone's outline on the screen, its blocks' height included, which a realm's card keeps off. */
+  let tops = new Map<string, number>()
+  /** Each label's size, read once a model, and the place it last took, tried first so it holds still. */
+  let sizes = new WeakMap<HTMLElement, { w: number; h: number }>()
+  const chosen = new Map<string, number>()
   const place = () => {
-    for (const el of overlay.querySelectorAll<HTMLElement>("[data-at]")) {
+    for (const el of overlay.querySelectorAll<HTMLElement>("[data-at]:not([data-label])")) {
       const p = anchors.get(el.dataset.at ?? "")
       el.style.visibility = p ? "visible" : "hidden"
       if (p) {
@@ -428,6 +493,112 @@ function createEngine(
         el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px)`
       }
     }
+    placeLabels()
+  }
+
+  /**
+   * The labels, laid so that none covers another: each realm's card beside
+   * its zone, off every zone, joined to its nearest corner by a leader line;
+   * each tag over its block on a stem, raised or moved aside past the tags
+   * placed before it; each delegation's days beside its line. A label tries
+   * the place it took last first, so it does not jump as the view moves, and
+   * one with no room left is not shown.
+   */
+  const placeLabels = () => {
+    const host = overlay.parentElement
+    if (!host || !model) return
+    const [W, H] = [w(), h()]
+    const r0 = host.getBoundingClientRect()
+    const taken: Box[] = [...host.querySelectorAll<HTMLElement>("[data-obstacle]")].map((el) => {
+      const r = el.getBoundingClientRect()
+      return { x0: r.left - r0.left, y0: r.top - r0.top, x1: r.right - r0.left, y1: r.bottom - r0.top }
+    })
+    const hulls = model.zones.map((z) => {
+      const top = tops.get(z.id) ?? 0
+      return hull(corners4(z).flatMap((c) => [project(at(c)), project(at(c, top))]))
+    })
+    const labels = [...overlay.querySelectorAll<HTMLElement>("[data-label]")].sort((a, b) => RANKS[a.dataset.kind ?? ""] - RANKS[b.dataset.kind ?? ""])
+    const lines: string[] = []
+    for (const el of labels) {
+      let size = sizes.get(el)
+      if (!size) sizes.set(el, (size = { w: el.offsetWidth, h: el.offsetHeight }))
+      const options = candidates(el, size)
+      const id = el.dataset.label!
+      const fits = (o: Spot, offZones: boolean) =>
+        o.box.x0 >= 2 &&
+        o.box.y0 >= 2 &&
+        o.box.x1 <= W - 2 &&
+        o.box.y1 <= H - 2 &&
+        !taken.some((t) => meets(t, o.box)) &&
+        (!offZones || !hulls.some((z) => crosses(o.box, z)))
+      const card = el.dataset.kind === "card"
+      const last = chosen.get(id)
+      const order = last !== undefined && last < options.length ? [options[last], ...options] : options
+      const spot = order.find((o) => fits(o, card)) ?? (card ? order.find((o) => fits(o, false)) : undefined)
+      el.style.visibility = spot ? "visible" : "hidden"
+      if (!spot) continue
+      chosen.set(id, options.indexOf(spot))
+      taken.push(spot.box)
+      el.style.transform = `translate(${spot.box.x0.toFixed(1)}px, ${spot.box.y0.toFixed(1)}px)`
+      if (spot.lead) lines.push(`M${spot.lead.map((n) => n.toFixed(1)).join(" ")}`)
+      // A card low in the view opens its list upward.
+      const drop = el.querySelector<HTMLElement>("[data-drop]")
+      if (drop) {
+        const up = spot.box.y0 > H / 2
+        drop.style.top = up ? "auto" : "100%"
+        drop.style.bottom = up ? "100%" : "auto"
+      }
+    }
+    host.querySelector("[data-leaders]")?.setAttribute("d", lines.join(" "))
+  }
+
+  /** Where a label may go, best first, and the line that joins it to what it names. */
+  const candidates = (el: HTMLElement, { w: lw, h: lh }: { w: number; h: number }): Spot[] => {
+    const box = (x0: number, y0: number): Box => ({ x0, y0, x1: x0 + lw, y1: y0 + lh })
+    const lead = (b: Box, p: { x: number; y: number }): [number, number, number, number] => [
+      Math.min(Math.max(p.x, b.x0), b.x1),
+      Math.min(Math.max(p.y, b.y0), b.y1),
+      p.x,
+      p.y,
+    ]
+    if (el.dataset.kind === "card") {
+      const z = model?.zones.find((x) => x.id === el.dataset.card)
+      if (!z) return []
+      const [T, R, B, L] = corners4(z).map((c) => project(at(c)))
+      const out: Spot[] = []
+      for (const g of [14, 36, 72, 120]) {
+        for (const [b, p] of [
+          [box(L.x - g - lw, L.y - lh / 2), L],
+          [box(R.x + g, R.y - lh / 2), R],
+          [box(T.x - lw / 2, T.y - g - lh), T],
+          [box(B.x - lw / 2, B.y + g), B],
+          [box(L.x - g - lw, L.y - g - lh), L],
+          [box(R.x + g, R.y - g - lh), R],
+          [box(L.x - g - lw, L.y + g), L],
+          [box(R.x + g, R.y + g), R],
+        ] as const)
+          out.push({ box: b, lead: lead(b, p) })
+      }
+      return out
+    }
+    const p = anchors.get(el.dataset.at ?? "")
+    if (!p) return []
+    const s = project(p)
+    if (el.dataset.kind === "tag") {
+      const out: Spot[] = []
+      for (const lift of [8, 26, 44, 62])
+        for (const dx of [0, -(lw / 2 + 6), lw / 2 + 6]) {
+          const b = box(s.x - lw / 2 + dx, s.y - lift - lh)
+          out.push({ box: b, lead: lead(b, s) })
+        }
+      return out
+    }
+    const out: Spot[] = []
+    for (const g of [8, 28]) {
+      for (const b of [box(s.x + g, s.y - lh / 2), box(s.x - g - lw, s.y - lh / 2), box(s.x - lw / 2, s.y - g - lh), box(s.x - lw / 2, s.y + g)])
+        out.push({ box: b, lead: g > 8 ? lead(b, s) : null })
+    }
+    return out
   }
 
   /** The screen's axes over the floor: how many pixels a cell along x and along y moves, and the middle's place. */
@@ -521,6 +692,12 @@ function createEngine(
     placeMini()
     invalidate()
   }
+  /** Out of sight nothing is drawn, but the camera and labels are kept where they are, so the page reads true. */
+  const still = () => {
+    aim()
+    place()
+    placeMini()
+  }
   const invalidate = () => {
     if (!raf && !disposing && motion === "running") raf = requestAnimationFrame(draw)
   }
@@ -531,7 +708,7 @@ function createEngine(
     if (motion !== "running") {
       cancelAnimationFrame(raf)
       raf = 0
-      aim()
+      still()
     } else invalidate()
   }
   const watch = new IntersectionObserver(([entry]) => {
@@ -543,6 +720,7 @@ function createEngine(
 
   const resize = () => {
     renderer.setSize(w(), h(), false)
+    sizes = new WeakMap()
     invalidate()
   }
   const sized = new ResizeObserver(resize)
@@ -745,6 +923,9 @@ function createEngine(
     })
     light()
 
+    tops = new Map()
+    for (const b of m.blocks) tops.set(b.realm, Math.max(tops.get(b.realm) ?? 0, b.height))
+    sizes = new WeakMap()
     const next = new Map<string, Vector3>()
     for (const z of m.zones) next.set(`zone:${z.id}`, at([z.x0 + 0.3, z.y1 - 0.25]))
     for (const wire of m.wires) next.set(`wire:${wire.realm}`, at(wire.at))
@@ -753,7 +934,8 @@ function createEngine(
 
     mini = miniMap(m.zones)
     if (first) frame(m)
-    invalidate()
+    if (motion === "running") invalidate()
+    else still()
     return { nodes: m.nodes, flows: m.flows.length, online: m.online }
   }
 
@@ -761,7 +943,7 @@ function createEngine(
   const ray = new Raycaster()
   const pick = (sx: number, sy: number) => {
     ray.setFromCamera(new Vector2((sx / w()) * 2 - 1, 1 - (sy / h()) * 2), camera)
-    const hits = ray.intersectObjects(content.children, true).map((x) => x.object.userData as { zone?: string; block?: string })
+    const hits = ray.intersectObjects(content.children, true).map((x) => x.object.userData as Hit)
     return hits.find((u) => u.block) ?? hits.find((u) => u.zone) ?? null
   }
   const click = (sx: number, sy: number) => {
@@ -789,7 +971,7 @@ function createEngine(
     const prev = pointers.get(e.pointerId)
     if (!prev) {
       // A mouse over the map, no button down: the block under it, if any.
-      if (e.pointerType === "mouse") on.hover(pick(local(e).x, local(e).y)?.block ?? null)
+      if (e.pointerType === "mouse") on.hover(pick(local(e).x, local(e).y))
       return
     }
     const p = local(e)
@@ -909,9 +1091,15 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
 
   const report = React.useEffectEvent((r: SceneReport) => onReport(r))
   const [camera, setCamera] = React.useState<string | null>(null)
-  const [hover, setHover] = React.useState<string | null>(null)
+  /** The block or zone under the pointer on the canvas, and the realm card or row under it over the canvas. */
+  const [hit, setHit] = React.useState<Hit | null>(null)
+  const [row, setRow] = React.useState<string | null>(null)
+  const [card, setCard] = React.useState<string | null>(null)
+  const hover = row ?? hit?.block ?? null
   const shown = hover ?? focus
-  const hovered = React.useEffectEvent((id: string | null) => setHover(id))
+  // A realm's card opens while the pointer is on it, its zone or one of its blocks.
+  const open = card ?? (hit?.block ? model.blocks.find((b) => b.id === hit.block)?.realm : hit?.zone) ?? null
+  const hovered = React.useEffectEvent((h: Hit | null) => setHit((was) => (was?.block === h?.block && was?.zone === h?.zone ? was : h)))
   const viewed = React.useEffectEvent((v: SceneView) => {
     setCamera(v.camera)
     onView(v)
@@ -934,7 +1122,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
     }
     host.prepend(canvas)
     canvasRef.current = canvas
-    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (id) => hovered(id) })
+    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (h) => hovered(h) })
     engineRef.current = engine
     return () => {
       engineRef.current = null
@@ -968,11 +1156,30 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
   )
 
   const hueOf = new Map(model.zones.map((z) => [z.id, z.hue]))
+  const flown = camera ? model.zones.find((z) => z.id === camera) : undefined
+  const fly = (realm: string | null) => engineRef.current?.controls.fly(realm)
+  const cardOf = (z: Zone, pinned: boolean) => (
+    <RealmCard
+      key={z.id}
+      model={model}
+      zone={z}
+      open={pinned || open === z.id}
+      held={pinned || card === z.id}
+      pinned={pinned}
+      hot={hover}
+      onHover={(on) => setCard(on ? z.id : null)}
+      onRow={setRow}
+      onFly={() => fly(pinned ? null : z.id)}
+    />
+  )
   return (
     <div ref={hostRef} className="absolute inset-0 overflow-hidden">
-      <div ref={overlayRef} aria-hidden className="pointer-events-none absolute inset-0">
+      <div ref={overlayRef} className="pointer-events-none absolute inset-0">
+        <svg aria-hidden className="absolute inset-0 size-full">
+          <path data-leaders d="" className="fill-none stroke-foreground/30" />
+        </svg>
         {model.zones.map((z) => (
-          <span key={z.id} data-at={`zone:${z.id}`} data-zone={z.name} data-hue={z.hue} className={point}>
+          <span key={z.id} aria-hidden data-at={`zone:${z.id}`} data-zone={z.name} data-hue={z.hue} className={point}>
             {/* Its name along its front edge, lying on the floor. */}
             <span
               className="origin-top-left font-mono text-xs tracking-widest whitespace-nowrap text-foreground/60 uppercase"
@@ -982,26 +1189,33 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
             </span>
           </span>
         ))}
-        {model.wires.map((wire) => (
-          <span key={wire.realm} data-at={`wire:${wire.realm}`} className={point}>
-            {wire.label && (
-              <span
-                data-wire={model.zones.find((z) => z.id === wire.realm)?.name}
-                data-tone={wire.tone}
-                className={cn(
-                  "ml-2 -translate-y-1/2 border bg-card px-1.5 font-mono text-xs whitespace-nowrap",
-                  wire.tone === "ok" || wire.tone === "default" ? "text-foreground" : "border-destructive text-destructive"
-                )}
-                style={wire.tone === "ok" || wire.tone === "default" ? { borderColor: realmCss(hueOf.get(wire.realm) ?? 0) } : undefined}
-              >
-                {wire.label}
-              </span>
-            )}
-          </span>
-        ))}
+        {!flown &&
+          model.wires.map(
+            (wire) =>
+              wire.label && (
+                <span
+                  key={wire.realm}
+                  aria-hidden
+                  data-at={`wire:${wire.realm}`}
+                  data-label={`wire:${wire.realm}`}
+                  data-kind="wire"
+                  data-wire={model.zones.find((z) => z.id === wire.realm)?.name}
+                  data-tone={wire.tone}
+                  className={cn(
+                    label,
+                    "border bg-card px-1.5 font-mono text-xs",
+                    wire.tone === "ok" || wire.tone === "default" ? "text-foreground" : "border-destructive text-destructive"
+                  )}
+                  style={wire.tone === "ok" || wire.tone === "default" ? { borderColor: realmCss(hueOf.get(wire.realm) ?? 0) } : undefined}
+                >
+                  {wire.label}
+                </span>
+              )
+          )}
         {model.blocks.map((b) => (
           <span
             key={b.id}
+            aria-hidden
             data-at={`block:${b.id}`}
             data-node={b.node?.id}
             data-light={b.light}
@@ -1010,9 +1224,121 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
             className={point}
           />
         ))}
+        {model.blocks.map(
+          (b) =>
+            b.tag && (
+              <span
+                key={b.id}
+                aria-hidden
+                data-at={`block:${b.id}`}
+                data-label={`tag:${b.id}`}
+                data-kind="tag"
+                data-tag={b.id}
+                className={cn(
+                  label,
+                  "border bg-card px-1.5 font-mono text-xs",
+                  LIGHT_TONE[b.light] === "muted" ? "text-foreground/60" : "border-destructive text-destructive"
+                )}
+              >
+                {b.tag}
+              </span>
+            )
+        )}
+        {flown ? (
+          <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
+            {cardOf(flown, true)}
+          </div>
+        ) : (
+          model.zones.map((z) => cardOf(z, false))
+        )}
         {shown && <Tip model={model} id={shown} />}
       </div>
-      <Minimap model={model} camera={camera} onFly={(realm) => engineRef.current?.controls.fly(realm)} />
+      <Minimap model={model} camera={camera} onFly={fly} />
+    </div>
+  )
+}
+
+/**
+ * A realm's card: its name, range and how many of its nodes are online, and
+ * how many were revoked; open, it lists every node with its state and
+ * credential. Beside its zone over the whole network, placed by the scene, or
+ * pinned in the corner when the camera has flown in to it.
+ */
+function RealmCard({
+  model,
+  zone: z,
+  open,
+  held,
+  pinned,
+  hot,
+  onHover,
+  onRow,
+  onFly,
+}: {
+  model: NetworkModel
+  zone: Zone
+  open: boolean
+  /** The pointer is on the card: its list takes the pointer, which it otherwise lets through to the map under it. */
+  held: boolean
+  pinned: boolean
+  hot: string | null
+  onHover: (on: boolean) => void
+  onRow: (id: string | null) => void
+  onFly: () => void
+}) {
+  const nodes = z.nodes.map((id) => model.blocks.find((b) => b.node?.id === id)?.node ?? null).filter((n) => n !== null)
+  const relays = z.root ? nodes.reduce((t, n) => t + n.relay, 0) : 0
+  return (
+    <div
+      data-realm-card={z.name}
+      {...(pinned ? {} : { "data-label": `card:${z.id}`, "data-kind": "card", "data-card": z.id })}
+      className={cn(
+        pinned ? "relative w-60" : cn(label, "w-60 whitespace-normal"),
+        "pointer-events-auto border border-l-4 bg-card/90 text-xs",
+        open && "z-20"
+      )}
+      style={{ borderLeftColor: realmCss(z.hue) }}
+      onPointerEnter={() => onHover(true)}
+      onPointerLeave={() => {
+        onHover(false)
+        onRow(null)
+      }}
+    >
+      <button type="button" tabIndex={-1} className="block w-full cursor-pointer px-3 py-2 text-left" onClick={onFly}>
+        <span className="flex items-baseline gap-2">
+          <span className="text-sm font-semibold">{z.name}</span>
+          <span className="font-mono text-foreground/60">{z.cidr}</span>
+        </span>
+        <span className="block text-foreground/60">
+          <span className="font-mono text-foreground">
+            {z.online} of {z.total}
+          </span>{" "}
+          online
+          {relays > 0 && ` · ${relays} relay circuits`}
+          {z.revoked > 0 && ` · ${z.revoked} revoked`}
+        </span>
+      </button>
+      {open && (
+        <ul
+          data-drop={pinned ? undefined : ""}
+          className={cn("border-t bg-card py-1", !pinned && "absolute top-full -right-px -left-1 border border-l-4", !held && "pointer-events-none")}
+          style={pinned ? undefined : { borderLeftColor: realmCss(z.hue) }}
+        >
+          {nodes.map((n) => (
+            <li
+              key={n.id}
+              className={cn("flex h-6 items-center gap-2 px-3", hot === n.id && "bg-muted")}
+              onPointerEnter={() => onRow(n.id)}
+            >
+              <StatusDot tone={LIGHT_TONE[n.light]} className="size-2" />
+              <span className="font-mono">{n.name}</span>
+              <span className="text-foreground/60">{!n.live ? "Not reporting" : n.relayed ? "relayed" : n.genesis && n.relay ? `relays ${n.relay}` : ""}</span>
+              <span className="flex-1" />
+              <span className={cn("font-mono", n.light === "expiring" || n.light === "expired" ? "text-destructive" : "text-foreground/60")}>{n.cred}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
@@ -1026,6 +1352,7 @@ function Minimap({ model, camera, onFly }: { model: NetworkModel; camera: string
       width={MINI.w}
       height={MINI.h}
       viewBox={`0 0 ${MINI.w} ${MINI.h}`}
+      data-obstacle
       className="absolute right-3 bottom-3 border bg-card/85"
     >
       {model.zones.map((z) => (
@@ -1068,3 +1395,5 @@ function Tip({ model, id }: { model: NetworkModel; id: string }) {
 
 /** A point on the canvas: placed by the scene, its content hanging from it. */
 const point = "invisible absolute top-0 left-0 flex w-0 flex-col items-start"
+/** A label the scene places clear of the others: its box's top left at the place it chose. */
+const label = "invisible absolute top-0 left-0 whitespace-nowrap"

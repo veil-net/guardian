@@ -32,6 +32,7 @@ const node = (realmId: string, name: string, extra: Partial<LayoutNode> = {}): L
   word: "Connected",
   meta: "",
   tag: "",
+  cred: "27 d",
   live: true,
   relayed: false,
   relay: 0,

@@ -52,6 +52,8 @@ export interface LayoutNode {
   meta: string
   /** Over its block when it needs someone: "expired", "5 d left", "silent"; empty when it does not. */
   tag: string
+  /** Its credential's days left, "24 d", or "Expired", for its realm's card. */
+  cred: string
   /** Reporting: its block pulses, and a genesis node's beacon is lit. */
   live: boolean
   /** Behind a symmetric NAT: its traffic is relayed through the genesis nodes. */

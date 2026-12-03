@@ -209,6 +209,40 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
+test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const field = card.locator('[data-realm-card="field"]')
+  await expect(field).toContainText("4 of 5 online")
+  await expect(field).toContainText("1 revoked")
+  await expect(card.locator('[data-tag="n-rugged-04"]')).toHaveText(/^expired/)
+  await expect(card.locator('[data-tag="n-rugged-03"]')).toHaveText(/^\d+ d left$/)
+  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveCount(0)
+
+  if (!isMobile(page)) {
+    // No label's box over another's.
+    await page.waitForTimeout(300)
+    const boxes = await card.locator("[data-label]").evaluateAll((els) =>
+      els.filter((el) => getComputedStyle(el).visibility !== "hidden").map((el) => {
+        const r = el.getBoundingClientRect()
+        return { id: (el as HTMLElement).dataset.label!, x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }
+      })
+    )
+    expect(boxes.length).toBeGreaterThan(8)
+    for (const a of boxes)
+      for (const b of boxes)
+        if (a.id < b.id) expect(a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1, `${a.id} over ${b.id}`).toBe(false)
+
+    // Hovering a realm's zone opens its card to list its nodes.
+    const p = (await card.locator('[data-zone="field"]').boundingBox())!
+    await page.mouse.move(p.x + 24, p.y - 4)
+    await expect(field.getByRole("listitem")).toHaveCount(5)
+    await expect(field.getByRole("listitem").filter({ hasText: "rugged-04" })).toContainText("Expired")
+  }
+})
+
 test("a user sees the realms and nodes, and no flows are asked for", async ({ page }) => {
   await asRole(page, "user")
   const asked: string[] = []
