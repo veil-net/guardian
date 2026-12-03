@@ -68,14 +68,14 @@ export const FINDINGS: Spec[] = [
   ]),
   spec("PQ-02", ["legacy-tls"], "Deprecated TLS or SSL version (TLS 1.1 or older)", "critical", "pairs", "now", [
     "The server: it chose the version.",
-    "The handshake negotiated TLS 1.1 or older, DTLS 1.0, or SSL, all deprecated by RFC 8996.",
-    "These versions rely on cryptography that can be broken today, without a quantum computer, and none of them can carry a post-quantum key exchange.",
+    "The handshake negotiated TLS 1.1 or older, DTLS 1.0, or SSL. RFC 8996 deprecates TLS 1.0, TLS 1.1 and DTLS 1.0, and RFC 6176 and RFC 7568 prohibit SSL 2.0 and SSL 3.0.",
+    "These versions have known weaknesses that need no quantum computer to exploit, and none of them can carry a post-quantum key exchange.",
     "Disable SSL, TLS 1.0 and TLS 1.1 on the server. Require TLS 1.2 at minimum, and offer TLS 1.3 with a hybrid ML-KEM group such as X25519MLKEM768.",
   ]),
   spec("PQ-03", ["rsa-key-transport"], "RSA key transport", "critical", "pairs", "now", [
     "The server: it chose the cipher suite.",
     "The client encrypted the session keys with the server's RSA key instead of agreeing them in an ephemeral key exchange.",
-    "Anyone who obtains the server's private key, now or in the future, can decrypt every recorded session. No quantum computer is needed. This is the weakest transport protection the observers saw.",
+    "Anyone who obtains the server's private key, now or in the future, can decrypt every recorded session. No quantum computer is needed.",
     "Allow only ephemeral (ECDHE) cipher suites with TLS 1.2, or move to TLS 1.3 and offer X25519MLKEM768. Then remove the RSA key-transport cipher suites.",
   ]),
   spec("PQ-04", ["no-forward-secrecy"], "No forward secrecy", "critical", "pairs", "now", [
@@ -91,14 +91,14 @@ export const FINDINGS: Spec[] = [
     "Remove the anonymous cipher suites, authenticate the server with a certificate, and move to TLS 1.3.",
   ]),
   spec("PQ-06", ["ssh-sha1"], "SHA-1 SSH key exchange", "critical", "pairs", "now", [
-    "The server: it chose the key exchange method.",
+    "The server: SSH takes the client's first choice among the methods the server allows, so the server must stop allowing these.",
     "The SSH key exchange used a SHA-1 method, such as diffie-hellman-group14-sha1, deprecated by RFC 9142.",
     "SHA-1 is broken for collision resistance, and these methods use fixed or small groups, so they are weak today, without a quantum computer.",
     "Remove the SHA-1 methods from the server's KexAlgorithms, and offer mlkem768x25519-sha256 alongside curve25519-sha256.",
   ]),
   spec("PQ-07", ["classical"], "Quantum-vulnerable key exchange (harvest now, decrypt later)", "high", "pairs", ["key-exchange"], [
     "The side the observers saw holding it back, step by step; for a tunnel that is replaced, neither.",
-    "The key exchange used classical cryptography alone, which NIST calls quantum-vulnerable: ECDHE, DHE, an SSH or IKE group with no post-quantum component, or a WireGuard tunnel's x25519.",
+    "The key exchange used only quantum-vulnerable cryptography: ECDHE, DHE, an SSH or IKE group with no post-quantum component, or a WireGuard tunnel's x25519.",
     "An attacker can record this traffic now and decrypt it once a cryptographically relevant quantum computer exists. Data that must stay confidential for years is already exposed.",
     "Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH). Where the client must change, update it to a version that offers one. Where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.",
   ]),
@@ -123,13 +123,13 @@ export const FINDINGS: Spec[] = [
   ]),
   spec("PQ-11", ["classical-signature"], "Quantum-vulnerable signatures", "medium", "signatures", ["signatures"], [
     "The issuer for each certificate; the server for each endpoint.",
-    "Certificates this guardian issued on classical keys (RSA or ECDSA), and endpoints that negotiate a post-quantum key exchange but present a certificate with a classical signature.",
+    "Certificates this guardian issued on quantum-vulnerable keys (RSA or ECDSA), and endpoints that negotiate a post-quantum key exchange but present a certificate with a quantum-vulnerable signature.",
     "A quantum computer could forge these signatures and impersonate what they vouch for. A signature only has to resist forgery while it is trusted, so this belongs to the later signatures phase.",
     "Re-issue each certificate on an ML-DSA key from Manage, Certificates, and serve a certificate chain signed with ML-DSA on each endpoint.",
     "A re-issued certificate leaves this finding in the next report, and an endpoint at its next probe.",
   ]),
   spec("PQ-12", ["resumed", "not-observed"], "Key exchange not observed", "informational", "pairs", null, [
-    "No one yet: nothing was seen that needs to change.",
+    "Not yet known: a full handshake shows what, if anything, must change.",
     "No full handshake was seen: the sessions resumed earlier ones, or the observer did not see the whole handshake.",
     "These pairs' key exchange cannot be assessed until a full handshake is seen.",
     "Observe for longer, or restart the client so that it makes a full handshake.",
@@ -160,6 +160,17 @@ function endpointCode(e: ApiEndpoint): RiskCode | null {
   if (e.report?.groupClass === "classical") return "endpoint-classical"
   if (e.report?.signatureClass === "classical") return "classical-signature"
   return e.report?.groupClass === "pqc" ? "pqc" : "hybrid"
+}
+
+/** Why the report leaves something out, in the API's words (`LEFT_OUT` in its findings.ts). */
+export const LEFT_OUT = {
+  silentSince: (lastOn: string) => `No flow records in the reporting period; the last arrived on ${lastOn}.`,
+  silentNever: "Commissioned to observe, but no flow records have arrived yet.",
+  notObserving: "Commissioned without the observer, and no flow records arrived from it in the reporting period.",
+  noCryptography: "No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.",
+  networkFilter: "Left out by the report's network filter, which reads one network.",
+  otherRealms: "Outside the selected scope: this report covers one realm.",
+  noHandshake: "No handshake completed, so there was nothing to assess.",
 }
 
 export interface FixtureReportInput {
@@ -376,21 +387,19 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
       if (m.state === "silent")
         exclusions.push({
           what: `${m.name}${where}`,
-          why: m.lastRecordAt
-            ? `No flow records in the reporting period; the last arrived on ${new Date(m.lastRecordAt).toUTCString().slice(5, 16).replace(/^0/, "")}.`
-            : "The observer is on, but no flow records have arrived yet.",
+          why: m.lastRecordAt ? LEFT_OUT.silentSince(new Date(m.lastRecordAt).toUTCString().slice(5, 16).replace(/^0/, "")) : LEFT_OUT.silentNever,
         })
-      else if (m.state === "not-observing") exclusions.push({ what: `${m.name}${where}`, why: "The observer is not enabled on this node, so it records no traffic." })
+      else if (m.state === "not-observing") exclusions.push({ what: `${m.name}${where}`, why: LEFT_OUT.notObserving })
     }
   }
-  if (summary.none) exclusions.push({ what: `${plural(summary.none, "pair")} with no cryptographic protocol`, why: "No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV." })
+  if (summary.none) exclusions.push({ what: `${plural(summary.none, "pair")} with no cryptographic protocol`, why: LEFT_OUT.noCryptography })
   if (q.source !== "all")
-    exclusions.push({ what: q.source === "interfaces" ? "Traffic on the overlay" : "Traffic on the hosts' own networks", why: "Left out by the report's network filter, which reads one network." })
+    exclusions.push({ what: q.source === "interfaces" ? "Traffic on the overlay" : "Traffic on the hosts' own networks", why: LEFT_OUT.networkFilter })
   if (input.others.length)
-    exclusions.push({ what: `${input.others.length === 1 ? "Realm" : "Realms"} ${input.others.join(", ")}`, why: "Outside the selected scope: this report covers one realm." })
+    exclusions.push({ what: `${input.others.length === 1 ? "Realm" : "Realms"} ${input.others.join(", ")}`, why: LEFT_OUT.otherRealms })
   for (const e of endpoints) {
-    if (e.outcome === "unreachable") exclusions.push({ what: `${e.host}:${e.port}, unreachable at its last probe`, why: "No handshake completed, so there was nothing to assess." })
-    else if (e.outcome === null) exclusions.push({ what: `${e.host}:${e.port}, not yet probed`, why: "No handshake completed, so there was nothing to assess." })
+    if (e.outcome === "unreachable") exclusions.push({ what: `${e.host}:${e.port}, unreachable at its last probe`, why: LEFT_OUT.noHandshake })
+    else if (e.outcome === null) exclusions.push({ what: `${e.host}:${e.port}, not yet probed`, why: LEFT_OUT.noHandshake })
   }
 
   const window = { "24h": 1, "7d": 7, "30d": 30, "90d": 90 }[q.window]

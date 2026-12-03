@@ -30,7 +30,14 @@ describe('FINDINGS', () => {
       ]) {
         expect(text).toMatch(/^[A-Z].*[.)]$/s);
       }
-      for (const text of [f.title, f.significance, f.owner]) {
+      for (const text of [
+        f.title,
+        f.owner,
+        f.description,
+        f.significance,
+        f.remediation,
+        f.fixCheck,
+      ]) {
         expect(text).not.toMatch(/\bclassical\b/i);
       }
     }

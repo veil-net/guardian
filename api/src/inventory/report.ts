@@ -39,7 +39,12 @@ import {
   serviceRows,
   type CoverageScope,
 } from './inventory.view';
-import { FINDINGS, type FindingSpec, type Severity } from './findings';
+import {
+  FINDINGS,
+  LEFT_OUT,
+  type FindingSpec,
+  type Severity,
+} from './findings';
 
 /**
  * The readiness report: everything Discover knows of one realm, or of every
@@ -708,13 +713,13 @@ function exclusions(
         out.push({
           what: `${m.name}${where}`,
           why: m.lastRecordAt
-            ? `No flow records in the reporting period; the last arrived on ${day(m.lastRecordAt)}.`
-            : 'The observer is on, but no flow records have arrived yet.',
+            ? LEFT_OUT.silentSince(day(m.lastRecordAt))
+            : LEFT_OUT.silentNever,
         });
       } else if (m.state === 'not-observing') {
         out.push({
           what: `${m.name}${where}`,
-          why: 'The observer is not enabled on this node, so it records no traffic.',
+          why: LEFT_OUT.notObserving,
         });
       }
     }
@@ -722,7 +727,7 @@ function exclusions(
   if (summary.none > 0) {
     out.push({
       what: plural(summary.none, 'pair') + ' with no cryptographic protocol',
-      why: 'No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.',
+      why: LEFT_OUT.noCryptography,
     });
   }
   if (input.q.source !== 'all') {
@@ -731,25 +736,25 @@ function exclusions(
         input.q.source === 'interfaces'
           ? 'Traffic on the overlay'
           : "Traffic on the hosts' own networks",
-      why: "Left out by the report's network filter, which reads one network.",
+      why: LEFT_OUT.networkFilter,
     });
   }
   if (input.others.length > 0) {
     out.push({
       what: `${input.others.length === 1 ? 'Realm' : 'Realms'} ${input.others.join(', ')}`,
-      why: 'Outside the selected scope: this report covers one realm.',
+      why: LEFT_OUT.otherRealms,
     });
   }
   for (const e of endpoints) {
     if (e.outcome === 'unreachable') {
       out.push({
         what: `${e.host}:${e.port}, unreachable at its last probe`,
-        why: 'No handshake completed, so there was nothing to assess.',
+        why: LEFT_OUT.noHandshake,
       });
     } else if (e.outcome === null) {
       out.push({
         what: `${e.host}:${e.port}, not yet probed`,
-        why: 'No handshake completed, so there was nothing to assess.',
+        why: LEFT_OUT.noHandshake,
       });
     }
   }

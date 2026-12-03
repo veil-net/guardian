@@ -6,7 +6,10 @@ import type { RiskCode } from './inventory.risk';
  * (`inventory.risk.ts`), each code in exactly one, and the API's words for
  * each, as the report names them: who must change, its description, its
  * risk, its recommendation, and how to verify the fix. Classical cryptography
- * is "quantum-vulnerable", NIST's word (IR 8547), in the report alone.
+ * is "quantum-vulnerable", NIST's word (IR 8547), in everything the report
+ * prints, these words and the evidence lines (`inventory.why.ts`) included,
+ * which the Inventory sheet and the Plan show too; the Discover pages' own
+ * filter and badges keep "classical".
  * The order is the report's: worst first, then as numbered.
  */
 
@@ -58,9 +61,9 @@ export const FINDINGS: FindingSpec[] = [
     due: 'now',
     owner: 'The server: it chose the version.',
     description:
-      'The handshake negotiated TLS 1.1 or older, DTLS 1.0, or SSL, all deprecated by RFC 8996.',
+      'The handshake negotiated TLS 1.1 or older, DTLS 1.0, or SSL. RFC 8996 deprecates TLS 1.0, TLS 1.1 and DTLS 1.0, and RFC 6176 and RFC 7568 prohibit SSL 2.0 and SSL 3.0.',
     significance:
-      'These versions rely on cryptography that can be broken today, without a quantum computer, and none of them can carry a post-quantum key exchange.',
+      'These versions have known weaknesses that need no quantum computer to exploit, and none of them can carry a post-quantum key exchange.',
     remediation:
       'Disable SSL, TLS 1.0 and TLS 1.1 on the server. Require TLS 1.2 at minimum, and offer TLS 1.3 with a hybrid ML-KEM group such as X25519MLKEM768.',
     fixCheck: NEW_REPORT,
@@ -76,7 +79,7 @@ export const FINDINGS: FindingSpec[] = [
     description:
       "The client encrypted the session keys with the server's RSA key instead of agreeing them in an ephemeral key exchange.",
     significance:
-      "Anyone who obtains the server's private key, now or in the future, can decrypt every recorded session. No quantum computer is needed. This is the weakest transport protection the observers saw.",
+      "Anyone who obtains the server's private key, now or in the future, can decrypt every recorded session. No quantum computer is needed.",
     remediation:
       'Allow only ephemeral (ECDHE) cipher suites with TLS 1.2, or move to TLS 1.3 and offer X25519MLKEM768. Then remove the RSA key-transport cipher suites.',
     fixCheck: NEW_REPORT,
@@ -120,7 +123,8 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'critical',
     on: 'pairs',
     due: 'now',
-    owner: 'The server: it chose the key exchange method.',
+    owner:
+      "The server: SSH takes the client's first choice among the methods the server allows, so the server must stop allowing these.",
     description:
       'The SSH key exchange used a SHA-1 method, such as diffie-hellman-group14-sha1, deprecated by RFC 9142.',
     significance:
@@ -139,7 +143,7 @@ export const FINDINGS: FindingSpec[] = [
     owner:
       'The side the observers saw holding it back, step by step; for a tunnel that is replaced, neither.',
     description:
-      "The key exchange used classical cryptography alone, which NIST calls quantum-vulnerable: ECDHE, DHE, an SSH or IKE group with no post-quantum component, or a WireGuard tunnel's x25519.",
+      "The key exchange used only quantum-vulnerable cryptography: ECDHE, DHE, an SSH or IKE group with no post-quantum component, or a WireGuard tunnel's x25519.",
     significance:
       'An attacker can record this traffic now and decrypt it once a cryptographically relevant quantum computer exists. Data that must stay confidential for years is already exposed.',
     remediation:
@@ -205,7 +209,7 @@ export const FINDINGS: FindingSpec[] = [
     due: ['signatures'],
     owner: 'The issuer for each certificate; the server for each endpoint.',
     description:
-      'Certificates this guardian issued on classical keys (RSA or ECDSA), and endpoints that negotiate a post-quantum key exchange but present a certificate with a classical signature.',
+      'Certificates this guardian issued on quantum-vulnerable keys (RSA or ECDSA), and endpoints that negotiate a post-quantum key exchange but present a certificate with a quantum-vulnerable signature.',
     significance:
       'A quantum computer could forge these signatures and impersonate what they vouch for. A signature only has to resist forgery while it is trusted, so this belongs to the later signatures phase.',
     remediation:
@@ -220,7 +224,8 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'informational',
     on: 'pairs',
     due: null,
-    owner: 'No one yet: nothing was seen that needs to change.',
+    owner:
+      'Not yet known: a full handshake shows what, if anything, must change.',
     description:
       'No full handshake was seen: the sessions resumed earlier ones, or the observer did not see the whole handshake.',
     significance:
@@ -247,3 +252,21 @@ export const FINDINGS: FindingSpec[] = [
       'These pairs stay here while they use their own encryption. A pair moved to TLS is rated from its next flow.',
   },
 ];
+
+/**
+ * Why the report leaves something out (`exclusions` in `report.ts`), in its
+ * words; `lastOn` takes the day the last flow record arrived.
+ */
+export const LEFT_OUT = {
+  silentSince: (lastOn: string) =>
+    `No flow records in the reporting period; the last arrived on ${lastOn}.`,
+  silentNever: 'Commissioned to observe, but no flow records have arrived yet.',
+  notObserving:
+    'Commissioned without the observer, and no flow records arrived from it in the reporting period.',
+  noCryptography:
+    'No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.',
+  networkFilter:
+    "Left out by the report's network filter, which reads one network.",
+  otherRealms: 'Outside the selected scope: this report covers one realm.',
+  noHandshake: 'No handshake completed, so there was nothing to assess.',
+};

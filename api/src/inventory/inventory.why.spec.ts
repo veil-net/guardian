@@ -99,9 +99,9 @@ describe('why', () => {
     );
   });
 
-  it('says what is broken today', () => {
+  it('says what is weak today, without a quantum computer', () => {
     expect(say({ tlsVersion: 'TLS 1.1' })).toBe(
-      'TLS 1.1 is deprecated and can be broken today, without a quantum computer.',
+      'TLS 1.1 is deprecated and has known weaknesses that need no quantum computer to exploit.',
     );
     expect(
       say({
@@ -147,7 +147,7 @@ describe('why', () => {
     expect(
       say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' }, 'cnsa'),
     ).toBe(
-      'X25519MLKEM768 is a NIST standard, but CNSA 2.0 requires ML-KEM-1024.',
+      'X25519MLKEM768 uses ML-KEM-768 (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024.',
     );
     expect(say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' })).toBe(
       'The key exchange used X25519MLKEM768 (ML-KEM-768, FIPS 203).',
@@ -157,6 +157,25 @@ describe('why', () => {
     ).toBe(
       'The key exchange used SecP384r1MLKEM1024 (ML-KEM-1024, FIPS 203), ' +
         'which meets CNSA 2.0.',
+    );
+  });
+
+  it('names no group where none was recorded, and calls it quantum-vulnerable once', () => {
+    expect(say({ group: null, lagging: 'server', clientOfferedPq: true })).toBe(
+      'The client offered a post-quantum group, but the server chose a quantum-vulnerable group. The server must change.',
+    );
+    expect(say({ group: null, lagging: 'client' })).toBe(
+      'The client offered no post-quantum group, so the server chose a quantum-vulnerable group. The client must change.',
+    );
+    const pq = { keyExchange: 'hybrid', group: null, lagging: null } as const;
+    expect(say({ ...pq, standing: 'non-nist' })).toBe(
+      'The group is post-quantum but not a NIST standard (FIPS 203).',
+    );
+    expect(say({ ...pq, standing: 'obsolete' })).toBe(
+      'The group is a pre-standard Kyber draft, not ML-KEM (FIPS 203).',
+    );
+    expect(say({ ...pq, standing: 'nist' })).toBe(
+      'The key exchange used a post-quantum group.',
     );
   });
 

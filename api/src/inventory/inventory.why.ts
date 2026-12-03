@@ -34,9 +34,10 @@ export interface Worst {
 
 /**
  * The detail sheet's one sentence: why this risk, from the handshake's own
- * evidence, and who must change ("The client offered ML-KEM-768; the server
- * chose x25519. The server must change."), or that the protocol cannot be
- * upgraded and is replaced.
+ * evidence, and who must change ("The client offered ML-KEM-768, but the
+ * server chose x25519, which is quantum-vulnerable. The server must
+ * change."), or that the protocol cannot be upgraded and is replaced. Where
+ * no group was recorded, the sentence names none.
  */
 export function why(
   worst: Worst,
@@ -45,7 +46,6 @@ export function why(
   policy: Policy,
 ): string {
   const { row, code } = worst;
-  const chosen = row.group ?? 'a quantum-vulnerable group';
 
   switch (worst.risk) {
     case 'critical':
@@ -57,16 +57,20 @@ export function why(
     case 'high': {
       if (blocker === 'replace') return replace(row);
       const offered = offeredPostQuantum(row.evidence);
+      const chosen = row.group ?? 'a quantum-vulnerable group';
+      // What the server chose, said to be quantum-vulnerable once.
+      const vulnerable = row.group
+        ? `${chosen}, which is quantum-vulnerable`
+        : chosen;
       if (blocker === 'server') {
         return (
           `The client offered ${offered ?? 'a post-quantum group'}, but the ` +
-          `server chose ${chosen}, which is quantum-vulnerable. The server must change.`
+          `server chose ${vulnerable}. The server must change.`
         );
       }
       if (blocker === 'client') {
         return (
-          `The client offered no post-quantum group, so the server chose ${chosen}, ` +
-          'which is quantum-vulnerable. ' +
+          `The client offered no post-quantum group, so the server chose ${vulnerable}. ` +
           (serverReady
             ? 'The client must change; the server already negotiates ' +
               'post-quantum key exchange with other clients.'
@@ -82,21 +86,26 @@ export function why(
             'determined which side must change.';
     }
 
-    case 'medium':
+    case 'medium': {
+      const group = row.group ?? 'The group';
       return code === 'below-cnsa'
-        ? `${chosen} is a NIST standard, but CNSA 2.0 requires ML-KEM-1024.`
+        ? `${group} uses ${(row.group && mlkem(row.group)) ?? 'ML-KEM'} (FIPS 203), ` +
+            'a NIST standard, but CNSA 2.0 requires ML-KEM-1024.'
         : row.standing === 'obsolete'
-          ? `${chosen} is a pre-standard Kyber draft, not ML-KEM (FIPS 203).`
-          : `${chosen} is post-quantum but not a NIST standard (FIPS 203).`;
+          ? `${group} is a pre-standard Kyber draft, not ML-KEM (FIPS 203).`
+          : `${group} is post-quantum but not a NIST standard (FIPS 203).`;
+    }
 
-    case 'safe':
+    case 'safe': {
+      const ml = row.group && mlkem(row.group);
       return (
-        `The key exchange used ${chosen}` +
-        (mlkem(chosen) ? ` (${mlkem(chosen)}, FIPS 203)` : '') +
+        `The key exchange used ${row.group ?? 'a post-quantum group'}` +
+        (ml ? ` (${ml}, FIPS 203)` : '') +
         (policy === 'cnsa' && mlkem1024(row.group)
           ? ', which meets CNSA 2.0.'
           : '.')
       );
+    }
 
     default:
       if (code === 'unreadable') {
@@ -155,7 +164,7 @@ function critical(row: Worst['row'], code: RiskCode, reason: string): string {
     case 'ssh-sha1':
       return `${row.group ?? 'The SSH key exchange'} relies on SHA-1, which RFC 9142 deprecates.`;
     default:
-      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and can be broken today, without a quantum computer.`;
+      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and has known weaknesses that need no quantum computer to exploit.`;
   }
 }
 
