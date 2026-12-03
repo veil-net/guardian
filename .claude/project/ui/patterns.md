@@ -46,7 +46,7 @@ the code is the reference, and this page says when to reach for which.
 | Views of one page, or of a sheet | `UnderlineTabs` (each with its count; `end` holds the page's scope-like choices; `panels` and `activeRef` make it the sheet's tabs with their panels; `frame` wraps its row where the panels follow, as Settings' pinned header does) | `primitives.tsx` |
 | A level beside a figure or a value | `ToneMark` (what `tone` draws in `FigureStrip`, `KeyFigure`, `FigureList`, `BarList`'s `figureTone` and a `Fact`) | `primitives.tsx` |
 | The overlay's last hour, a realm's or every realm's | `HourCard` (`href` to Telemetry) with `useRealmHour` or `useRealmHours`; a figure's line, `Sparkline` | `protect/overview-panels.tsx`, `hooks/use-telemetry.ts` |
-| Realms and their nodes, in three dimensions beside their list | `NetworkMap` (the view beside the realm list, how its nodes are reached and its legend in the footer), `RealmBox` (the name leads to the realm, a row per node opens it and lifts it in the view, a sub-realm's delegation as a meter); the view, `NetworkView` with `useNetworkView` and its header's `ViewButtons`, drawn by `NetworkScene` from `networkLayout`'s model (Network view) | `protect/overview-panels.tsx`, `protect/network-view.tsx`, `protect/network-scene.tsx`, `protect/network-layout.ts` |
+| Realms and their nodes, in three dimensions, with their list behind List view | `NetworkMap` (the view across the content, its header's Realms or Nodes, List view and `ViewButtons`; the list over the view's side, headed by how its nodes are reached), `RealmBox` (the name leads to the realm, a row per node opens it and lifts it in the view, a sub-realm's delegation as a meter); the view, `NetworkView` with `useNetworkView` and `FoldSwitch`, drawn by `NetworkScene` from `networkLayout`'s model (Network view) | `protect/overview-panels.tsx`, `protect/network-view.tsx`, `protect/network-scene.tsx`, `protect/network-layout.ts` |
 | A summary's figures inside a card: its headline, its small figures, a mix | `KeyFigure` (`size="lg"` a card's headline; no `label` when its note says what it is), `FigureList`, `MixBar` (parts in tones, words in `label`) and `MixLegend` (each part's dot, name and count) | `primitives.tsx` |
 | How a whole splits by one thing: who must change, each protocol, each key | `BarList` (a name, a meter named for it, a figure; the name may be a link) | `primitives.tsx` |
 | A record read line by line: a handshake's facts | `FactList ruled` | `primitives.tsx` |
@@ -334,11 +334,11 @@ line names (a person, a certificate) is the link or button in it. A table inside
   state when it has not answered, then history), Flows and Access (an
   auditor's and up: block and the record of what was done to it), Renewals
   (with the node's CSV). Revoke node and the manifest are in its footer.
-- Protect's overview opens with a `TileStrip` (fleet, node credentials,
-  renewals for an auditor and up, traffic now), then the nodes needing
-  attention beside the realm credential, the network map (the realms in three
-  dimensions beside their list; Network view) with how nodes are reached in
-  its footer, the last hour beside the latest control activity.
+- Protect's overview opens with the network map, the content's width and
+  720 px tall from the card's `@4xl` (Network view), then a `TileStrip`
+  (fleet, node credentials, renewals for an auditor and up, traffic now), the
+  nodes needing attention beside the realm credential, and the last hour
+  beside the latest control activity.
   What runs the fleet (conflux, in-band telemetry, the store, health) is on
   Stack & compliance, one link away.
 - Realms is a tree table (`TreeCell`) beside the delegation chain; a realm's
@@ -361,44 +361,94 @@ line names (a person, a certificate) is the link or button in it. A table inside
 
 ## Network view
 
-Protect's network map draws the realm tree in three dimensions with plain
-three.js (`protect/network-scene.tsx`), loaded with `next/dynamic` once a
+Protect's network map draws the realm tree on an endless grid floor with
+plain three.js (`protect/network-scene.tsx`), loaded with `next/dynamic` once a
 WebGL2 probe has answered (its context let go at once), so three is a chunk
-only the overview fetches.
+only the overview fetches. It is dark in both console themes: the view sits in
+a `.dark` box and reads its colours there.
 
-- The model (`network-layout.ts`) is pure, and places everything by a hash of
-  its id, never its index in a list: commissioning or revoking a node moves no
-  other, and a poll that changes nothing draws nothing new. The genesis tree
-  sits above the guardian realm's hub (labelled cut when the tree is), the
-  genesis nodes ring the hub with a halo by the relay circuits they carry,
-  each sub-realm's hub sits on an outer ring (a deeper realm out beyond its
-  parent), its members a disc around it. Revoked nodes are counted on their
-  realm's label, not drawn.
-- A node is its state's colour (`machineState`, the dot of its row); a
-  delegation's line is its meter's (`meterTone`); membership is faint; a
-  relayed member is dashed to the guardian hub; for an auditor and up, the last
-  hour's flows join their nodes, thicker by the log of their bytes
-  (`useAllRealmFlows`, never polled). Colours are read off the page
-  (`canvas-colour.ts`; a tone through its `tone.ts` class), and the legend has
-  a word for each.
-- It draws only on a change: an input, the data, the focus, the theme, the
-  size. No damping, no turning on its own and no tween (rules.md, rule 4); the
-  ghost buttons in the panel header (Rotate left and right, Zoom in and out,
-  Reset view, each with its tooltip) step at once.
-- Drag turns it; Ctrl or ⌘ with the wheel zooms by as much as the wheel
-  turned (a trackpad's pinch is one), and a plain wheel scrolls the page. On a
-  phone one finger scrolls the page and two turn and pinch.
-- The realm list is the keyboard and screen-reader path, beside the picture
-  from the card's `@4xl` (scrolling in its column) and under it below that: a
-  row under the pointer or in focus lifts its node with its tooltip, and a
-  node clicked opens its sheet as its row does. The canvas is `role="img"`
-  with a summary; its labels and tooltip are the page's own text over it.
+- The model (`network-layout.ts`) is pure, and puts everything on whole grid
+  cells: each realm a square zone, laid as a tidy tree with the guardian realm
+  at the back and each level in front of the one before, sized to hold all its
+  nodes (there is no limit), its nodes a cell each with an empty cell between,
+  ordered by name and filled shell by shell (`slot`), so commissioning or
+  revoking a node moves only those named after it, each by one slot; a zone
+  grows only when its square is full, and the other zones may then shift.
+  Each delegation runs along grid lines through no other realm's zone
+  (one turn, or two where one would cross), and each flow along grid lines.
+  Revoked nodes are counted on their realm's card, not drawn. A realm may be
+  folded into one tower in its middle cell, a storey a node; its zone keeps
+  its cells.
+- Each realm has its own colour, `realmHue` (golden-angle steps in the order
+  realms were made, archived ones included, so a new or archived realm moves
+  no other's colour, and never the critical red or the online cyan), as
+  `realmCss` over `--sidebar-primary`, read into the canvas with `cssRgb`. A
+  node is its light (`nodeLight`, the worst that holds of blocked, expired,
+  not reporting, a credential within 7 days and online, which `LIGHTS` lists
+  calmest first; `LIGHT_TONE` through `tone.ts`; a node with telemetry off is
+  unlit but not missed, its tag and its tower's never "silent"), and a
+  realm's light is its worst node's (`Zone.light`, a node with telemetry off
+  counting only its credential); a genesis node
+  is a stepped tower whose beacon (a beam and a turning halo) is lit while it
+  reports; a delegation's line is its realm's colour, or its meter's when it
+  needs someone; for an auditor and up, the last hour's flows are light trails
+  in the colour of the realm that counted them (`useAllRealmFlows`, never
+  polled; a pair both ends report is as large as the larger report), each
+  realm's six largest moving, thicker from 10 MB, and the rest faint.
+- Everything is said in words on the map, with no legend: each realm's card
+  beside its zone (name, range, how many online, how many revoked), opening to
+  list its nodes with their states and credentials while the pointer is on
+  it, its zone or a block of it, and flying in to its realm when clicked; a
+  tag over each node that needs someone ("expired", "5 d left", "silent ·
+  3 d left"); each delegation's days on its line; a tooltip on hover. A
+  level on the map is a `ToneMark` beside words in the page's colour, as
+  everywhere else. Cards, tags and days are laid so that none covers another,
+  cards off every zone where there is room (over one where there is not) and
+  joined to their zone by a leader line; a label with no room at all is not
+  shown. They are laid again only when the view moves or what lies over it
+  changes.
+- The camera never turns: a fixed isometric look-down. Drag pans, the wheel or
+  a pinch zooms about the pointer, W A S D and the arrows pan, + and − zoom;
+  a click on a zone (or on it in the minimap) flies in to the realm, eased,
+  and Esc, the open floor or Reset view flies back out; the keys need the
+  canvas focused, which shows a ring. Panning the realm out of view, or
+  zooming out to under half its framing, leaves it; a resize or a new model
+  frames the camera anew while it is where it last flew. Only the main button
+  clicks. On a phone one finger scrolls the page and two pan and pinch.
+- A click on a block or its row selects its node: a ring turns round it, the
+  camera flies to its realm (showing its nodes first if it was folded) and an
+  inspector in the corner says its state, credential, path and, where its
+  realm's flows were read, its last hour's peers ("Not read" where they were
+  not), with Open node. Flying out or to another realm lets the node go.
+  Realms or Nodes in the header folds or shows every realm, and neither is
+  chosen while some are folded and some not; − or + on a card that one; a
+  click on a tower shows its nodes.
+- On a phone (`useIsMobile`) the map opens flown in to the realm that most
+  needs someone, a row of realm chips over its top flies between realms, and
+  the realm's card with a row a finger can tap per node, or the selected
+  node's inspector, fills its foot, which over the whole network lists the
+  realms to fly to; no card stands beside a zone and there is no minimap. A
+  tap on a block inspects its node. Its buttons are a finger's size.
+- It moves all the time, reduced motion or not, because its motion is what it
+  says (rules.md, rule 4): pulses from the nodes that report, trails along the
+  delegations and flows, an expiring node's edges blinking, the beacons. It
+  stops drawing only while nobody can see it (scrolled away, the tab hidden),
+  and keeps its labels placed even then.
+- The realm list is the keyboard and screen-reader path, behind List view over
+  the view's side (there while the scene loads), headed by how the nodes are
+  reached: a row under the
+  pointer or in focus lifts its node with its tooltip, and opens its sheet.
+  The canvas is `role="img"` with a summary; its labels, cards, inspector and
+  tooltip are the page's own text over it.
 - Without WebGL2, or once the browser takes the context away, the map is the
-  list alone, its realms in a grid, with no console error. Leaving
-  the page disposes everything and releases the context. The card carries
-  `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-edges`
-  and `data-flows`: the e2e suite checks the picture through them, and masks
-  the canvas in screenshots.
+  list alone, its realms in a grid, with no console error. Leaving the page
+  disposes everything and releases the context. The card carries
+  `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-flows`,
+  `data-online`, `data-camera`, `data-flight` (`flying` or `still`),
+  `data-floor` (written by the scene itself, since it changes with every frame
+  of a pan), `data-motion`, `data-focus`, `data-lit` and `data-selected`: the
+  e2e suite checks the picture through them and the labels' own attributes,
+  and masks the canvas in screenshots.
 
 ## Manage
 

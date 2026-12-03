@@ -58,6 +58,15 @@ spinner, table, tabs, textarea, toast, tooltip.
   numbers in a table or a fact, and anything a person copies; a headline
   figure (a figure tile's, a card's) is tabular sans (`tabular-nums`). No
   arbitrary font size.
+- The network map's canvas takes colours as numbers, read off the theme
+  (`lib/guardian/canvas-colour.ts`: `themeRgb`, `toneRgb`, `cssRgb`); the
+  only numbers written in are its transparent clear and the fallback for a
+  variable that cannot be read. Its one computed colour is each realm's (`realmCss`:
+  the accent's lightness and chroma at the realm's hue, kept clear of the
+  critical red and the online cyan), so realms are told apart without a
+  token of their own. The map is dark in both themes (a `.dark` box), and its
+  labels follow the rules above: a level is a `ToneMark` beside words in the
+  page's colour, never red text or a red outline.
 - Radius is 0 everywhere. Spacing comes from Tailwind's scale.
 
 ## 4. Animation is `motion`
@@ -77,6 +86,11 @@ spinner, table, tabs, textarea, toast, tooltip.
 - 150–250 ms, ease-out, no bounce, no stagger longer than 150 ms in total.
 - Under reduced motion nothing animates (`MotionGlobalConfig.skipAnimations`,
   set in `motion.tsx`), and nothing depends on an animation finishing.
+- One exception: Protect's network view (patterns.md, Network view) is a live
+  picture whose motion is what it says, a node reporting, a flow running, a
+  credential about to lapse. It moves all the time, reduced motion or not,
+  with its camera's flights eased over 700 ms, and stops drawing only while
+  nobody can see it. Nothing else on the page moves because of it.
 
 ## 5. Consistent, and backed by the API
 

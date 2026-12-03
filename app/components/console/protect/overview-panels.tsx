@@ -21,7 +21,7 @@ import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { FactList, linkText, Loading, Meter, PanelHeader, StatusDot, ToneMark } from "@/components/console/primitives"
 import type { SceneControls } from "@/components/console/protect/network-scene"
-import { NetworkView, useNetworkView, ViewButtons, type Reading } from "@/components/console/protect/network-view"
+import { FoldSwitch, NetworkView, useNetworkView, ViewButtons, type Reading } from "@/components/console/protect/network-view"
 import {
   careOf,
   credShort,
@@ -36,8 +36,9 @@ import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-con
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
-import { ago, fdate, ftime, plural, tierLabel } from "@/lib/guardian/format"
+import { ago, fday, ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
@@ -46,8 +47,6 @@ import { NoMatch } from "@/components/console/data-toolbar"
 /** How many nodes a realm's box names before it says how many more. */
 const LISTED = 18
 
-/** "18 Dec": a date in the year shown, short. */
-const dayMonth = (iso: string) => fdate(iso).split(" ").slice(0, 2).join(" ")
 
 /** What a node's row on the map says after its name: how it is reached, or why it says nothing. */
 function mapMeta({ n, t }: Reading) {
@@ -166,7 +165,7 @@ function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Readin
           <span className="flex items-center gap-1.5">
             <ToneMark tone={r.tone} />
             <b className="font-mono font-medium tabular-nums">{r.days < 0 ? "Expired" : `${r.days} d`}</b>
-            <span className="text-muted-foreground">{dayMonth(r.notAfter)}</span>
+            <span className="text-muted-foreground">{fday(r.notAfter)}</span>
           </span>
         </div>
       )}
@@ -175,117 +174,92 @@ function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Readin
   )
 }
 
-/** A line's mark in the legend, as the view draws it. */
-const legendLine = "w-4 shrink-0 border-t"
-
 /**
- * How the reporting nodes are reached, in a line, and what each mark on the
- * map says: a word for every colour and line the view draws, once it draws.
+ * How the reporting nodes are reached, in a line: it heads the map's list.
  */
-function MapFooter({ readings, drawn }: { readings: Reading[]; drawn: { flows: boolean } | null }) {
+function Reached({ readings }: { readings: Reading[] }) {
   const live = readings.flatMap(({ n, t }) => (t.silent || n.revoked ? [] : [t]))
   const count = (reach: string) => live.filter((t) => t.reach === reach).length
   const parts = REACH_ORDER.filter((reach) => count(reach) > 0).map((reach) => `${count(reach)} ${REACH_SAID[reach]}`)
-  // In the view a delegation's line is its meter's colour too: Expiring and expired join the states.
-  const marks: [Tone, string][] = drawn
-    ? [
-        ["ok", "Connected"],
-        ["warn", "Expiring"],
-        ["bad", "Blocked or expired"],
-        ["muted", "Not reporting"],
-      ]
-    : [
-        ["ok", "Connected"],
-        ["muted", "Not reporting"],
-        ["bad", "Blocked"],
-      ]
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t px-4 py-3 text-xs">
-      <span className="text-foreground/60">
-        <b className="font-semibold text-foreground">Reached:</b> {parts.length ? parts.join(" · ") : "no node reporting"}
-        {count("symmetric NAT") > 0 && ", relayed through genesis nodes"}
-        <InfoTip label="About reachability" className="ml-1 align-middle">
-          Reachability as each node reports it. A node behind a symmetric NAT is reached through a genesis relay, which
-          forwards its traffic without being able to decrypt it.
-        </InfoTip>
-      </span>
-      <ul aria-label="Map legend" className="ml-auto flex flex-wrap gap-x-3.5 gap-y-1 text-foreground/60">
-        {marks.map(([tone, word]) => (
-          <li key={tone} className="flex items-center gap-1.5">
-            <StatusDot tone={tone} className="size-2" />
-            {word}
-          </li>
-        ))}
-        <li className="flex items-center gap-1.5">
-          <span className="font-mono">27 d</span>credential left
-        </li>
-        {drawn && (
-          <>
-            <li className="flex items-center gap-1.5">
-              <span aria-hidden className="size-2.5 shrink-0 border-2 border-sidebar-primary" />
-              Realm
-            </li>
-            <li className="flex items-center gap-1.5">
-              <span aria-hidden className={cn(legendLine, "border-dashed border-foreground/45")} />
-              Relayed through the genesis nodes
-            </li>
-          </>
-        )}
-        {drawn?.flows && (
-          <li className="flex items-center gap-1.5">
-            <span aria-hidden className={cn(legendLine, "border-t-3 border-primary dark:border-sidebar-primary")} />
-            Observed flow, thicker for more bytes
-          </li>
-        )}
-      </ul>
-    </div>
+    <p className="border-b px-3.5 py-2.5 text-xs text-foreground/60">
+      <b className="font-semibold text-foreground">Reached:</b> {parts.length ? parts.join(" · ") : "no node reporting"}
+      {count("symmetric NAT") > 0 && ", relayed through genesis nodes"}
+      <InfoTip label="About reachability" className="ml-1 align-middle">
+        Reachability as each node reports it. A node behind a symmetric NAT is reached through a genesis relay, which
+        forwards its traffic without being able to decrypt it.
+      </InfoTip>
+    </p>
   )
 }
 
 /**
- * The network map: the realms and their nodes in three dimensions (for an
- * auditor and up, with the last hour's flows) beside the list of them, which
- * is the map itself without WebGL; how the nodes are reached and what each
- * mark says under both.
+ * The network map, the overview's lead: the realms and their nodes in three
+ * dimensions (for an auditor and up, with the last hour's flows) across the
+ * content's width, headed by Realms or Nodes, List view and the view's
+ * buttons. Its list of realms and nodes, headed by how the nodes are reached,
+ * is the way in by keyboard: behind List view, over the picture's side (there
+ * while the scene loads too), and the map itself without WebGL. The card
+ * carries what the scene drew and where its camera is as `data-*`.
  */
 export function NetworkMap({ className }: { className?: string }) {
   const g = useConsole()
   const view = useNetworkView()
   const controls = React.useRef<SceneControls>(null)
   const [focus, setFocus] = React.useState<string | null>(null)
-  // Every node read once, for the list, the picture and the footer.
+  const [list, setList] = React.useState(false)
+  const phone = useIsMobile()
+  // Every node read once, for the list and the picture.
   const all = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const readings = (realmId: string) => all.filter(({ n }) => n.realm === realmId)
   const realms = [...g.realms.filter((r) => r.depth === 0), ...g.realms.filter((r) => r.depth > 0)]
   const drawn = view.report?.state === "ready" ? view.report : null
   const scene = view.state !== "fallback"
+  const boxes = realms.map((r) => (
+    <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} onFocusNode={scene ? setFocus : undefined} />
+  ))
   return (
     <Card
       className={cn("@container min-w-0 gap-0 py-0", className)}
       data-state={view.state}
       data-nodes={drawn?.nodes}
-      data-edges={drawn?.edges}
       data-flows={drawn?.flows}
+      data-online={drawn?.online}
+      data-camera={drawn ? view.where.camera ?? "all" : undefined}
+      data-flight={drawn ? (view.where.flight ? "flying" : "still") : undefined}
+      data-motion={drawn ? view.where.motion : undefined}
+      data-focus={drawn ? view.where.focus ?? undefined : undefined}
+      data-lit={drawn && view.where.focus ? view.where.lit : undefined}
+      data-selected={drawn ? view.where.selected ?? undefined : undefined}
     >
       <PanelHeader
         title="Network map"
         meta={scene && g.can.audit ? "Realms, their nodes and the last hour's flows" : "Realms and their active nodes"}
-        action={view.state === "ready" && <ViewButtons controls={controls} />}
+        action={
+          scene && (
+            <div className="flex items-center gap-2">
+              {drawn && <FoldSwitch view={view} phone={phone} />}
+              <ViewButtons controls={controls} list={list} onList={() => setList(!list)} drawn={!!drawn} phone={phone} />
+            </div>
+          )
+        }
       />
-      <div className={cn("grid", scene && "@4xl:grid-cols-[minmax(0,1fr)_20rem]")}>
-        {scene && <NetworkView view={view} readings={all} controls={controls} focus={focus} className="border-b @4xl:border-r" />}
-        <div
-          className={cn(
-            "min-w-0",
-            scene ? "@4xl:h-112 @4xl:overflow-y-auto" : "grid grid-cols-[repeat(auto-fill,minmax(17.5rem,1fr))]"
+      {scene ? (
+        <div className="relative">
+          <NetworkView view={view} readings={all} controls={controls} focus={focus} className="h-144 @4xl:h-180" />
+          {list && (
+            <div data-obstacle className="absolute inset-y-0 right-0 z-30 w-80 max-w-full overflow-y-auto border-l bg-card">
+              <Reached readings={all} />
+              {boxes}
+            </div>
           )}
-        >
-          {realms.map((r) => (
-            <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} onFocusNode={scene ? setFocus : undefined} />
-          ))}
         </div>
-      </div>
-      <MapFooter readings={all} drawn={drawn && { flows: drawn.flows > 0 }} />
+      ) : (
+        <>
+          <Reached readings={all} />
+          <div className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(17.5rem,1fr))]">{boxes}</div>
+        </>
+      )}
     </Card>
   )
 }

@@ -42,8 +42,9 @@ test("the figures at a glance lead to the list behind each", async ({ page }) =>
   await expect(page.getByRole("heading", { level: 1, name: "Telemetry" })).toBeVisible()
 })
 
-test("the map shows each realm with its machines, and a machine opens from it", async ({ page }) => {
+test("the map's list shows each realm with its machines, and a machine opens from it", async ({ page }) => {
   const map = card(page, "Network map")
+  await map.getByRole("button", { name: "List view" }).click()
   for (const realm of ["guardian", "office", "field", "lab"])
     await expect(map.getByRole("link", { name: realm, exact: true })).toBeVisible()
   // Only the machines in service: rugged-05 is revoked, and counted.
@@ -53,9 +54,8 @@ test("the map shows each realm with its machines, and a machine opens from it", 
   // A sub-realm's delegation is a meter, with its days; one that runs out soon has its mark.
   await expect(map.getByRole("progressbar", { name: "lab delegation remaining" })).toBeVisible()
   await expect(map).toContainText("7 d1 Oct")
-  // Each node's state and its credential are in its name, and the key says what the dots mean.
+  // Each node's state and its credential are in its name.
   await expect(field.getByRole("button", { name: /^Open rugged-04 · Not reporting\s*Expired credential left$/ })).toBeVisible()
-  await expect(map.getByRole("list", { name: "Map legend" })).toContainText("Not reporting")
 
   await field.getByRole("button", { name: /^Open uplink-1/ }).click()
   await expect(nodeSheet(page, "uplink-1")).toBeVisible()
@@ -64,8 +64,9 @@ test("the map shows each realm with its machines, and a machine opens from it", 
   await expect(page).toHaveURL(/\/protect\/realms\/lab$/)
 })
 
-test("how machines are reached is the map's footer, the relayed through genesis nodes", async ({ page }) => {
+test("how machines are reached heads the map's list, the relayed through genesis nodes", async ({ page }) => {
   const map = card(page, "Network map")
+  await map.getByRole("button", { name: "List view" }).click()
   await expect(map).toContainText("Reached: 3 public address · 8 cone NAT · 4 symmetric NAT, relayed through genesis nodes")
   await expect(map.getByRole("list", { name: "Nodes in guardian" }).getByRole("button", { name: /^Open genesis-1 · public · relays \d+/ })).toBeVisible()
   await expect(tile(page, "Overlay · Traffic now")).toContainText("1380–1420overlay MTU")

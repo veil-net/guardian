@@ -159,14 +159,14 @@ function ProtectOverview() {
 
       <ProductPages product="protect" />
 
+      <NetworkMap />
+
       <TileStrip label="Fleet at a glance" tiles={tiles} />
 
       <div className="flex flex-wrap items-start gap-4">
         <NodesNeedingAttention className="min-w-0 grow-999 basis-140" />
         <CredentialCard className="min-w-0 grow basis-80" />
       </div>
-
-      <NetworkMap />
 
       <div className="flex flex-wrap items-stretch gap-4">
         <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/protect/telemetry" />
