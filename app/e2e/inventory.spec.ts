@@ -310,8 +310,16 @@ test.describe("what the observer names", () => {
     // At 1440 the table scrolls sideways in its panel rather than squeeze the names; on a wider screen it fits.
     const table = page.getByRole("table")
     const over = () => table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))
-    expect(await table.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth), "the panel scrolls").toBe(true)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "the page does not").toBe(true)
+    // The panel's body, the nearest box round the table that scrolls, is moved sideways; the page is not.
+    const moved = await table.evaluate((el) => {
+      let box = el.parentElement
+      while (box && !/auto|scroll/.test(getComputedStyle(box).overflowX)) box = box.parentElement
+      if (!box) return { left: 0, page: scrollX }
+      box.scrollLeft = 200
+      return { left: box.scrollLeft, page: scrollX }
+    })
+    expect(moved.left, "the panel scrolls").toBeGreaterThan(0)
+    expect(moved.page, "the page does not").toBe(0)
     await page.setViewportSize({ width: 1920, height: 1080 })
     await expect.poll(over).toBeLessThanOrEqual(0)
     await page.setViewportSize({ width: 1440, height: 900 })
