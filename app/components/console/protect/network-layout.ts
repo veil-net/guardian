@@ -154,6 +154,10 @@ export interface Block {
   /** The cell it stands on: its corner nearest the back. */
   cell: Cell
   height: number
+  /**
+   * A node's own light; a tower's is its realm's (`Zone.light`), so a node
+   * with telemetry off counts only its credential, as its storey does not.
+   */
   light: Light
   tag: string
   /** A tower's storeys, bottom first, one per node; a node's block has none. */

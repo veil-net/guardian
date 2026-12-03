@@ -247,6 +247,7 @@ test("a node with telemetry off puts no silent on its realm's tower", () => {
   input.nodes = input.nodes.map((n) => (n.name === "ws-ops-01" ? { ...n, live: false } : n))
   const tower = networkLayout({ ...input, folded: ["office"] }).blocks.find((b) => b.id === "realm:office")!
   expect(tower.tag).toBe("")
+  expect(tower.light).toBe("online")
 })
 
 const flow = (from: string, to: string, bytes: number) => ({ node: `n-${from}`, peer: `a-${to}`, bytes })
