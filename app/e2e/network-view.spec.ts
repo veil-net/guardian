@@ -247,8 +247,8 @@ test("a context the browser takes away leaves the list, with no warning or error
   expect(warned).toEqual([])
 })
 
-test("nothing is drawn while nothing changes", async ({ page }) => {
-  // Every frame the scene draws clears its canvas first.
+test("the map moves all the time, reduced motion or not, with no Pause button, and stops drawing off screen", async ({ page }) => {
+  // Every frame the scene draws clears its canvas first. The suite runs with reduced motion.
   await page.addInitScript(() => {
     const w = window as unknown as { __frames: number }
     w.__frames = 0
@@ -259,20 +259,28 @@ test("nothing is drawn while nothing changes", async ({ page }) => {
     }
   })
   await page.goto("/protect")
-  // Drawn, flows and all: the last read in.
-  await expect(map(page)).toHaveAttribute("data-flows", /^[1-9]\d*$/)
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  await expect(card).toHaveAttribute("data-motion", "running")
+  await expect(card.getByRole("button", { name: /pause/i })).toHaveCount(0)
   const frames = () => page.evaluate(() => (window as unknown as { __frames: number }).__frames)
-  await page.waitForTimeout(300)
   const rest = await frames()
-  expect(rest).toBeGreaterThan(0)
-  await page.waitForTimeout(1000)
-  expect(await frames(), "frames at rest").toBe(rest)
-  // A row lifting its node is a change, and draws once more.
-  await map(page).getByRole("button", { name: /^Open gateway-1/ }).focus()
-  await expect.poll(frames).toBeGreaterThan(rest)
-  const lifted = await frames()
-  await page.waitForTimeout(1000)
-  expect(await frames(), "frames at rest").toBe(lifted)
+  await expect.poll(frames, "frames at rest").toBeGreaterThan(rest + 10)
+
+  // Scrolled away, it draws nothing.
+  await card.evaluate((el) => {
+    const room = document.createElement("div")
+    room.style.height = "3000px"
+    el.after(room)
+    window.scrollBy(0, el.getBoundingClientRect().bottom + 10)
+  })
+  await expect(card).toHaveAttribute("data-motion", "off-screen")
+  const away = await frames()
+  await page.waitForTimeout(500)
+  expect(await frames(), "frames off screen").toBe(away)
+  await picture(page).scrollIntoViewIfNeeded()
+  await expect(card).toHaveAttribute("data-motion", "running")
 })
 
 test("commissioning a node moves neither the camera nor the nodes named before it", async ({ page }) => {

@@ -23,6 +23,12 @@
  * font loads. The map is dark in both console themes: the view sits in a
  * `.dark` box and reads its colours there.
  *
+ * It moves all the time, whatever the system's reduced-motion setting, because
+ * its motion is what it says: a light trail runs along each delegation, an
+ * expiring node's edges blink to the critical tone, light rises up each
+ * genesis beam and its halo turns. It stops drawing only while nobody can see
+ * it: scrolled out of view, or the tab hidden.
+ *
  * On unmount everything it made is disposed and its context released; a
  * context the browser takes away instead is the view's cue to show the list
  * alone.
@@ -67,10 +73,15 @@ export interface SceneControls {
   fly: (realm: string | null) => void
 }
 
-/** Where the camera is: flown in to a realm (its id) or out over them all, and the floor cell under its middle. */
+/**
+ * Where the camera is: flown in to a realm (its id) or out over them all, and
+ * the floor cell under its middle; and whether it is moving, or stopped
+ * because it is off screen or the tab is hidden.
+ */
 export interface SceneView {
   camera: string | null
   floor: string
+  motion: "running" | "off-screen" | "hidden"
 }
 
 /** What the scene says of itself: drawn, with what it drew, or gone to the list. */
@@ -100,6 +111,8 @@ const FILL = 0.86
 const FILL_REALM = 0.5
 /** A flight's length in ms, eased out. */
 const FLIGHT = 700
+/** How long an expiring node's edges hold each colour, in seconds. */
+const BLINK = 0.55
 /** How far a key pans, in pixels, and how far a press may move and still be a click. */
 const KEY_PAN = 60
 const SLOP = 4
@@ -232,19 +245,52 @@ const TIERS: [number, number][] = [
 ]
 
 /** Lines that glow: a wide faint halo under a sharp core, both added to what is behind them. */
-function glowLines(points: number[], colour: Rgb, width: number, { halo = 4, opacity = 1 }: { halo?: number; opacity?: number } = {}) {
+function glowLines(
+  points: number[],
+  colour: Rgb,
+  width: number,
+  { halo = 4, opacity = 1, dash }: { halo?: number; opacity?: number; dash?: [number, number] } = {}
+) {
   const group = new Group()
   const geometry = new LineSegmentsGeometry()
   geometry.setPositions(points)
+  const materials: LineMaterial[] = []
   for (const [w, o] of [
     [width * halo, 0.16 * opacity],
     [width, opacity],
   ]) {
-    const material = new LineMaterial({ linewidth: w, transparent: true, opacity: o, blending: AdditiveBlending, depthWrite: false })
+    const material = new LineMaterial({
+      linewidth: w,
+      transparent: true,
+      opacity: o,
+      blending: AdditiveBlending,
+      depthWrite: false,
+      dashed: !!dash,
+      dashSize: dash?.[0] ?? 1,
+      gapSize: dash?.[1] ?? 0,
+    })
     srgb(colour, material.color)
-    group.add(new LineSegments2(geometry, material))
+    materials.push(material)
+    const line = new LineSegments2(geometry, material)
+    if (dash) line.computeLineDistances()
+    group.add(line)
   }
-  return group
+  return { group, materials }
+}
+
+/** A light trail running along a route: a fading streak with a bright head, moving `speed` cells a second. */
+function lightTrail(points: number[], colour: Rgb, width: number, speed: number, lag: number) {
+  const trail = glowLines(points, colour, width, { opacity: 0.45, dash: [1.2, 2.8] })
+  const head = glowLines(points, colour, width, { dash: [0.25, 3.75] })
+  const group = new Group().add(trail.group, head.group)
+  const all = [...trail.materials, ...head.materials]
+  // The head rides the front of its streak.
+  for (const m of head.materials) m.dashOffset = -0.95
+  const tick = (t: number) => {
+    for (const m of trail.materials) m.dashOffset = -((t + lag) * speed) % 4
+    for (const m of head.materials) m.dashOffset = (-((t + lag) * speed) % 4) - 0.95
+  }
+  return { group, materials: all, tick }
 }
 
 /** A route along the grid, as the segment ends `glowLines` takes, a little over the floor. */
@@ -314,6 +360,8 @@ function createEngine(
   scene.add(floor)
   const content = new Group()
   scene.add(content)
+  /** What moves, frame by frame: each given the time in seconds. */
+  let tickers: ((t: number) => void)[] = []
 
   let model: NetworkModel | null = null
   let raf = 0
@@ -337,8 +385,8 @@ function createEngine(
     camera.updateMatrixWorld()
     // The floor follows the camera, a whole cell at a time, so its lines stay on the cells.
     floor.position.set(Math.round(view.x), 0, Math.round(view.y))
-    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}` }
-    const key = `${now.camera}|${now.floor}`
+    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}`, motion }
+    const key = `${now.camera}|${now.floor}|${now.motion}`
     if (key !== told) {
       told = key
       on.view(now)
@@ -436,9 +484,14 @@ function createEngine(
     el.setAttribute("points", m.points([toFloor(0, 0), toFloor(w(), 0), toFloor(w(), h()), toFloor(0, h())]))
   }
 
+  // Always moving while it can be seen; nothing drawn while it cannot.
+  let seen = false
+  let motion: SceneView["motion"] = "off-screen"
   const draw = () => {
     raf = 0
-    if (disposing) return
+    if (disposing || motion !== "running") return
+    const t = performance.now() / 1000
+    for (const tick of tickers) tick(t)
     if (flight) {
       const t = Math.min(1, (performance.now() - flight.t0) / FLIGHT)
       const e = ease(t)
@@ -452,11 +505,27 @@ function createEngine(
     renderer.render(scene, camera)
     place()
     placeMini()
-    if (flight) invalidate()
+    invalidate()
   }
   const invalidate = () => {
-    if (!raf && !disposing) raf = requestAnimationFrame(draw)
+    if (!raf && !disposing && motion === "running") raf = requestAnimationFrame(draw)
   }
+  const rerun = () => {
+    const next = !seen ? "off-screen" : document.visibilityState === "hidden" ? "hidden" : "running"
+    if (next === motion) return
+    motion = next
+    if (motion !== "running") {
+      cancelAnimationFrame(raf)
+      raf = 0
+      aim()
+    } else invalidate()
+  }
+  const watch = new IntersectionObserver(([entry]) => {
+    seen = entry.isIntersecting
+    rerun()
+  })
+  watch.observe(host)
+  document.addEventListener("visibilitychange", rerun)
 
   const resize = () => {
     renderer.setSize(w(), h(), false)
@@ -499,7 +568,7 @@ function createEngine(
       [z.x0, z.y1],
       [z.x0, z.y0],
     ]
-    content.add(glowLines(segments(ring), colour, 1.25))
+    content.add(glowLines(segments(ring), colour, 1.25).group)
     // A brighter tick along each corner, a cell each way.
     const ticks = ([cx, cy, sx, sy]: number[]): Cell[] => [
       [cx + sx, cy],
@@ -516,21 +585,28 @@ function createEngine(
       const t = ticks(c)
       return [...at(t[0], 0.01).toArray(), ...at(t[1], 0.01).toArray(), ...at(t[2], 0.01).toArray(), ...at(t[3], 0.01).toArray()]
     })
-    content.add(glowLines(tick, colour, 2.5))
+    content.add(glowLines(tick, colour, 2.5).group)
   }
 
   /** A box of the block: its faces and its glowing edges, from `z0` up to `z1`, inset in its cell. */
   const tier = (group: Group, light: Light, p: Palette, inset: number, z0: number, z1: number, crown = false) => {
-    const colour = p.tone(LIGHT_TONE[light])
+    // An expiring node is still online: lit in the accent, its edges blinking to the critical tone.
+    const colour = p.tone(light === "expiring" ? "ok" : LIGHT_TONE[light])
     const silent = light === "silent"
     const body = new Mesh(box, faces(colour, p.floor, { dim: silent ? 0.6 : 1, crown: crown && !silent }))
     body.scale.set(1 - 2 * inset, z1 - z0, 1 - 2 * inset)
     body.position.y = z0
     group.add(body)
     const edges = glowLines(BOX_EDGES, colour, 1.25, { halo: silent ? 1 : 4, opacity: silent ? 0.7 : 1 })
-    edges.scale.copy(body.scale)
-    edges.position.y = z0
-    group.add(edges)
+    edges.group.scale.copy(body.scale)
+    edges.group.position.y = z0
+    group.add(edges.group)
+    if (light === "expiring") {
+      const [on, off] = [srgb(colour), srgb(p.tone("bad"))]
+      tickers.push((t) => {
+        for (const m of edges.materials) m.color.copy(Math.floor(t / BLINK) % 2 ? off : on)
+      })
+    }
     return body
   }
 
@@ -557,8 +633,16 @@ function createEngine(
         group.add(plane)
       }
     }
-    group.add(glowLines(square(0, 0, 0.55, HEIGHT.genesis + 0.55), p.tone("ok"), 1.4))
-    group.add(glowLines(square(0, 0, 0.62, HEIGHT.genesis + 0.55), p.tone("ok"), 1, { halo: 1, opacity: 0.35 }))
+    // Light rising up the beam, and the halo's dashes turning.
+    const rise = glowLines([0, HEIGHT.genesis, 0, 0, HEIGHT.genesis + BEAM.h, 0], p.tone("ok"), 2, { dash: [0.3, 1.2] })
+    const halo = glowLines(square(0, 0, 0.55, HEIGHT.genesis + 0.55), p.tone("ok"), 1.4, { dash: [0.5, 0.2] })
+    group.add(rise.group, halo.group)
+    group.add(glowLines(square(0, 0, 0.62, HEIGHT.genesis + 0.55), p.tone("ok"), 1, { halo: 1, opacity: 0.35 }).group)
+    const lag = Math.random()
+    tickers.push((t) => {
+      for (const m of rise.materials) m.dashOffset = -((t + lag) * 1.2) % 1.5
+      for (const m of halo.materials) m.dashOffset = -((t + lag) * 0.6) % 0.7
+    })
   }
 
   const drawBlock = (b: Block, p: Palette) => {
@@ -580,15 +664,19 @@ function createEngine(
       release(child)
       content.remove(child)
     }
+    tickers = []
     const p = palette(host)
     srgb(p.tone("ok"), (floor.material as ShaderMaterial).uniforms.uColour.value)
 
     for (const z of m.zones) drawZone(z, p)
-    for (const wire of m.wires) {
+    m.wires.forEach((wire, i) => {
       const zone = m.zones.find((z) => z.id === wire.realm)
       const colour = wire.tone === "ok" || wire.tone === "default" ? p.realm(zone?.hue ?? 0) : p.tone(wire.tone)
-      content.add(glowLines(segments(wire.path), colour, 1.5))
-    }
+      content.add(glowLines(segments(wire.path), colour, 1.5, { opacity: 0.6 }).group)
+      const trail = lightTrail(segments(wire.path, 0.012), colour, 2, 2.2, i * 0.7)
+      content.add(trail.group)
+      tickers.push(trail.tick)
+    })
     for (const b of m.blocks) drawBlock(b, p)
 
     const next = new Map<string, Vector3>()
@@ -714,6 +802,8 @@ function createEngine(
       disposing = true
       cancelAnimationFrame(raf)
       sized.disconnect()
+      watch.disconnect()
+      document.removeEventListener("visibilitychange", rerun)
       canvas.removeEventListener("pointerdown", onDown)
       canvas.removeEventListener("pointermove", onMove)
       canvas.removeEventListener("pointerup", onUp)
