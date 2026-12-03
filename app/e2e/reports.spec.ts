@@ -241,15 +241,20 @@ test("the rating says what medium and clear mean, and clear never hides what cou
 
 test("the report says quantum-vulnerable wherever it means classical, and names the preparer's role one way", async ({ page }) => {
   // An example whose group was not recorded is named by its class: quantum-vulnerable, not classical.
+  let service = ""
   await page.route("**/api/guardian/realms/office/inventory/report*", async (route) => {
     const response = await route.fetch()
-    const body = (await response.json()) as { findings: { id: string; examples: { group: string | null; keyExchange: string }[] }[] }
+    const body = (await response.json()) as { findings: { id: string; examples: { service: string; group: string | null; keyExchange: string }[] }[] }
     const pq07 = body.findings.find((f) => f.id === "PQ-07")!
     pq07.examples[0] = { ...pq07.examples[0], group: null, keyExchange: "classical" }
+    service = pq07.examples[0].service
     await route.fulfill({ response, json: body })
   })
   await page.goto("/discover/reports/readiness?realm=office")
-  await expect(report(page).getByRole("region", { name: /^PQ-07 · / })).toContainText("quantum-vulnerable")
+  await expect.poll(() => service).not.toBe("")
+  const example = report(page).getByRole("region", { name: /^PQ-07 · / }).getByRole("row").filter({ hasText: service })
+  await expect(example).toHaveCount(1)
+  await expect(example).toContainText("· quantum-vulnerable")
   const doc = report(page)
   await expect(doc.getByRole("table", { name: "Rating criteria" })).toContainText("A quantum-vulnerable key exchange")
   expect(await doc.innerText()).not.toMatch(/\bclassical\b/i)

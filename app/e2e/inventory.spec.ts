@@ -319,7 +319,8 @@ test.describe("what the observer names", () => {
       return { left: box.scrollLeft, page: scrollX }
     })
     expect(moved.left, "the panel scrolls").toBeGreaterThan(0)
-    expect(moved.page, "the page does not").toBe(0)
+    expect(moved.page, "the page does not move").toBe(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "nor is it wider than the window").toBe(true)
     await page.setViewportSize({ width: 1920, height: 1080 })
     await expect.poll(over).toBeLessThanOrEqual(0)
     await page.setViewportSize({ width: 1440, height: 900 })

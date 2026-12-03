@@ -22,10 +22,10 @@ export const SEVERITY_WORD: Record<ReportSeverity, string> = {
   informational: "Informational",
 }
 
-/** A severity's tone, a risk tier's: informational is the unassessed tier, a key exchange not seen. */
 /** An example's key exchange as the report names it: a classical one with no group recorded is quantum-vulnerable, NIST's word. */
 const exampleKex = (e: Parameters<typeof keyExchangeLabel>[0]) => (!e.group && e.keyExchange === "classical" ? "quantum-vulnerable" : keyExchangeLabel(e))
 
+/** A severity's tone, a risk tier's: informational is the unassessed tier, a key exchange not seen. */
 export const SEVERITY_TONE: Record<ReportSeverity, Tone> = {
   critical: riskTone.critical,
   high: riskTone.high,
