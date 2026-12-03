@@ -405,7 +405,9 @@ a `.dark` box and reads its colours there.
   everywhere else. Cards, tags and days are laid so that none covers another,
   cards off every zone where there is room (over one where there is not) and
   joined to their zone by a leader line; a label with no room at all is not
-  shown. They are laid again only when the view moves or what lies over it
+  shown. A realm's name and range also lie on the floor just outside its
+  zone's front edge, on a strip of the floor's colour so no line runs through
+  them, and no label covers them. They are laid again only when the view moves or what lies over it
   changes.
 - The camera never turns: a fixed isometric look-down. Drag pans, the wheel or
   a pinch zooms about the pointer, W A S D and the arrows pan, + and − zoom;
@@ -415,7 +417,9 @@ a `.dark` box and reads its colours there.
   zooming out to under half its framing, leaves it; a resize or a new model
   frames the camera anew while it is where it last flew. Only the main button
   clicks. On a phone one finger scrolls the page and two pan and pinch.
-- A click on a block or its row selects its node: a ring turns round it, the
+- A click on a block or its row selects its node: its own block is lit
+  brighter, wider glowing edges and stronger faces, with nothing added round
+  it on the floor; the
   camera flies to its realm (showing its nodes first if it was folded) and an
   inspector in the corner says its state, credential, path and, where its
   realm's flows were read, its last hour's peers ("Not read" where they were

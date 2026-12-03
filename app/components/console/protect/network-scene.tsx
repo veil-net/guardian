@@ -14,7 +14,7 @@
  * back out to the whole network. Panned or zoomed well away, it is no longer
  * in the realm; while it is where it flew, a resize or a new model frames it
  * there again. A click on a block, or on its row in its realm's card, selects
- * its node: a ring turns on the floor round it, the camera flies in to its
+ * its node: its block is lit brighter, edges and faces, the camera flies in to its
  * realm (showing its nodes if it was folded), and an inspector in the corner
  * says its state, credential, path and, where its realm's flows were read,
  * last hour's peers, with Open node for its sheet; flying away lets it go. On
@@ -91,7 +91,7 @@ import { MinusIcon, PlusIcon, XIcon } from "lucide-react"
 import { StatusDot, ToneMark } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
 import { HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
-import { cssRgb, mixRgb, realmCss, surfaceRgb, themeRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
+import { cssRgb, mixRgb, realmCss, surfaceRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import { plural } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import type { FlowsRead } from "@/hooks/use-telemetry"
@@ -169,7 +169,6 @@ const FLOOR = 4000
 /** The colours of the view, each over its dark floor. */
 interface Palette {
   floor: Rgb
-  fg: Rgb
   tone: (t: Tone) => Rgb
   /** A light's colour: an expiring node is still online, lit in the accent (its edges blink to the critical). */
   light: (l: Light) => Rgb
@@ -187,7 +186,6 @@ function palette(host: HTMLElement): Palette {
   }
   return {
     floor,
-    fg: themeRgb(host, "--foreground", [250, 250, 250]),
     tone,
     light: (l) => tone(l === "expiring" ? "ok" : LIGHT_TONE[l]),
     realm: (hue) => {
@@ -341,13 +339,23 @@ function lightTrail(points: number[], colour: Rgb, width: number, speed: number,
 const segments = (path: Cell[], h = 0.01) =>
   path.slice(1).flatMap((p, i) => [...at(path[i], h).toArray(), ...at(p, h).toArray()])
 
-/** A block's faces over the floor: its top lit most, the side facing right less, the one facing left least; a crown's top all lit. */
+/** How a selected node's block is lit: its faces' colour this much stronger, its edges this much wider with a brighter glow. */
+const SHINE = { fill: 1.9, edge: 1.8, halo: 0.45 }
+
+/**
+ * A block's faces over the floor: its top lit most, the side facing right
+ * less, the one facing left least; a crown's top all lit. `shine` lights
+ * them as a selected block's, stronger and never dimmed, or puts them back.
+ */
 function faces(colour: Rgb, floor: Rgb, { dim = 1, crown = false } = {}) {
-  const m = (k: number) => new MeshBasicMaterial({ color: srgb(mixRgb(floor, colour, k * dim)) })
+  const mix = [0.22, crown ? 1 : 0.4, 0.12]
+  const tint = (k: number, on: boolean, c = new Color()) => srgb(mixRgb(floor, colour, on ? Math.min(1, k * SHINE.fill) : k * dim), c)
   // The faces the camera never sees are not drawn.
-  const [right, top, left, hidden] = [m(0.22), crown ? m(1) : m(0.4), m(0.12), new MeshBasicMaterial({ visible: false })]
+  const [right, top, left] = mix.map((k) => new MeshBasicMaterial({ color: tint(k, false) }))
+  const hidden = new MeshBasicMaterial({ visible: false })
+  const shine = (on: boolean) => [right, top, left].forEach((m, i) => tint(mix[i], on, m.color))
   // BoxGeometry's groups: +x, -x, +y, -y, +z, -z.
-  return [right, hidden, top, hidden, left, hidden]
+  return { materials: [right, hidden, top, hidden, left, hidden], shine }
 }
 
 /** The twelve edges of a unit box standing on the floor, as segment ends. */
@@ -382,6 +390,23 @@ interface Spot {
 const RANKS: Record<string, number> = { tag: 0, wire: 1, card: 2 }
 /** How many places a label of each kind has a ring: the places of one ring are as near as each other. */
 const RING: Record<string, number> = { tag: 3, wire: 4, card: 8 }
+
+/**
+ * A realm's name lies on the floor outside its zone's front edge: its text
+ * runs along the edge (the screen's direction of the floor's x) and down from
+ * it (the floor's y), `NAME_GAP` pixels clear of the edge's glow, on a strip
+ * of the floor's colour that hides a delegation or flow passing under it.
+ */
+const NAME_SKEW = "matrix(0.866, 0.5, -0.866, 0.5, 0, 0)"
+const NAME_GAP = 8
+/** The strip a realm's name covers on the screen, from its point on the edge and its text's size. */
+const nameStrip = (s: Pt, w: number, h: number): Pt[] =>
+  [
+    [0, NAME_GAP],
+    [w, NAME_GAP],
+    [w, NAME_GAP + h],
+    [0, NAME_GAP + h],
+  ].map(([u, v]) => ({ x: s.x + 0.866 * u - 0.866 * v, y: s.y + 0.5 * u + 0.5 * v }))
 
 const meets = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 
@@ -484,14 +509,13 @@ function createEngine(
 
   /** What a click can land on: zones' floors and blocks' bodies. */
   let pickables: Object3D[] = []
-  /** The colours read for the model drawn, and what it drew, to skip a model that draws the same. */
-  let pal: Palette | null = null
+  /** What the model drawn drew, to skip a model that draws the same. */
   let drawn = ""
-  /** The node selected, and the ring turning on the floor round its block. */
+  /** The node selected, and how each block is lit as the one selected or put back, by id. */
   let selected: string | null = null
-  const marks = new Group()
-  scene.add(marks)
-  let turn: ((t: number) => void) | null = null
+  let shines = new Map<string, (on: boolean) => void>()
+  /** The block being drawn: each box of it adds how it is lit when selected. */
+  let lighting: ((on: boolean) => void)[] = []
 
   let model: NetworkModel | null = null
   let raf = 0
@@ -593,6 +617,15 @@ function createEngine(
       const top = tops.get(z.id) ?? 0
       return hull(corners4(z).flatMap((c) => [project(at(c)), project(at(c, top))]))
     })
+    // Each realm's name on the floor, which no label covers.
+    const names = [...overlay.querySelectorAll<HTMLElement>("[data-zone]")].flatMap((el) => {
+      const p = anchors.get(el.dataset.at ?? "")
+      const text = el.firstElementChild as HTMLElement | null
+      if (!p || !text) return []
+      let size = sizes.get(text)
+      if (!size) sizes.set(text, (size = { w: text.offsetWidth, h: text.offsetHeight }))
+      return [nameStrip(project(p), size.w, size.h)]
+    })
     const labels = [...overlay.querySelectorAll<HTMLElement>("[data-label]")].sort((a, b) => RANKS[a.dataset.kind ?? ""] - RANKS[b.dataset.kind ?? ""])
     const lines: string[] = []
     for (const el of labels) {
@@ -606,6 +639,7 @@ function createEngine(
         o.box.x1 <= W - 2 &&
         o.box.y1 <= H - 2 &&
         !taken.some((t) => meets(t, o.box)) &&
+        !names.some((n) => crosses(o.box, n)) &&
         (!offZones || !hulls.some((z) => crosses(o.box, z)))
       const card = el.dataset.kind === "card"
       // The place it took last, while that is as near as the nearest place free now, so it holds still but never strays.
@@ -821,7 +855,6 @@ function createEngine(
     if (disposing || motion !== "running") return
     const t = performance.now() / 1000
     for (const tick of tickers) tick(t)
-    turn?.(t)
     if (flight) {
       const t = Math.min(1, (performance.now() - flight.t0) / FLIGHT)
       const e = ease(t)
@@ -929,14 +962,25 @@ function createEngine(
   const tier = (group: Group, light: Light, p: Palette, inset: number, z0: number, z1: number, crown = false) => {
     const colour = p.light(light)
     const silent = light === "silent"
-    const body = new Mesh(box, faces(colour, p.floor, { dim: silent ? 0.6 : 1, crown: crown && !silent }))
+    const look = faces(colour, p.floor, { dim: silent ? 0.6 : 1, crown: crown && !silent })
+    const body = new Mesh(box, look.materials)
     body.scale.set(1 - 2 * inset, z1 - z0, 1 - 2 * inset)
     body.position.y = z0
     group.add(body)
-    const edges = glowLines(BOX_EDGES, colour, 1.25, { halo: silent ? 1 : 4, opacity: silent ? 0.7 : 1 })
+    const [width, halo, opacity] = [1.25, silent ? 1 : 4, silent ? 0.7 : 1]
+    const edges = glowLines(BOX_EDGES, colour, width, { halo, opacity })
     edges.group.scale.copy(body.scale)
     edges.group.position.y = z0
     group.add(edges.group)
+    // Selected, its faces stronger and its edges wider, lit full, in a wider, brighter glow.
+    lighting.push((on) => {
+      look.shine(on)
+      const [glow, core] = edges.materials
+      glow.linewidth = on ? width * 4 * SHINE.edge : width * halo
+      glow.opacity = on ? SHINE.halo : 0.16 * opacity
+      core.linewidth = on ? width * SHINE.edge : width
+      core.opacity = on ? 1 : opacity
+    })
     if (light === "expiring") {
       const [on, off] = [srgb(colour), srgb(p.tone("bad"))]
       tickers.push((t) => {
@@ -1026,6 +1070,7 @@ function createEngine(
 
   const drawBlock = (b: Block, p: Palette) => {
     const group = new Group()
+    lighting = []
     const bodies =
       b.kind === "genesis"
         ? TIERS.map(([inset, top], i) => tier(group, b.light, p, inset, i ? TIERS[i - 1][1] : 0, top, i === TIERS.length - 1))
@@ -1041,6 +1086,8 @@ function createEngine(
     group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
     content.add(group)
     lifts.set(b.id, group)
+    const all = lighting
+    shines.set(b.id, (on) => all.forEach((f) => f(on)))
   }
 
   /** Light the focused node's flows and dim the rest; with no focus, all as drawn. */
@@ -1056,24 +1103,9 @@ function createEngine(
     }
   }
 
-  /** A dashed ring round the selected node's block, turning, and a fainter square outside it. */
+  /** The selected node's block lit as selected, every other as drawn. */
   const mark = () => {
-    for (const child of [...marks.children]) {
-      release(child)
-      marks.remove(child)
-    }
-    turn = null
-    const b = selected ? model?.blocks.find((x) => x.id === selected) : undefined
-    if (!b) return
-    const fg = pal?.fg ?? [250, 250, 250]
-    const ring = glowLines(square(0, 0, 0.72, 0.006), fg, 1.5, { halo: 2, dash: [0.4, 0.2] })
-    const frame = glowLines(square(0, 0, 0.9, 0.006), fg, 1, { halo: 1, opacity: 0.35 })
-    const group = new Group().add(ring.group, frame.group)
-    group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
-    marks.add(group)
-    turn = (t) => {
-      ring.group.rotation.y = (t * 0.6) % (Math.PI * 2)
-    }
+    for (const [id, shine] of shines) shine(id === selected)
   }
 
   /** What a model draws, without the words its labels and tooltips say: a model that draws the same is not drawn again. */
@@ -1101,9 +1133,10 @@ function createEngine(
     tickers = []
     order = 0
     lifts = new Map()
+    shines = new Map()
     trails = []
     pickables = []
-    const p = (pal = palette(host))
+    const p = palette(host)
     srgb(p.tone("ok"), (floor.material as ShaderMaterial).uniforms.uColour.value)
 
     for (const z of m.zones) drawZone(z, p)
@@ -1139,7 +1172,7 @@ function createEngine(
     for (const b of m.blocks) tops.set(b.realm, Math.max(tops.get(b.realm) ?? 0, b.height))
     sizes = new WeakMap()
     const next = new Map<string, Vector3>()
-    for (const z of m.zones) next.set(`zone:${z.id}`, at([z.x0 + 0.3, z.y1 - 0.25]))
+    for (const z of m.zones) next.set(`zone:${z.id}`, at([z.x0 + 0.5, z.y1]))
     for (const wire of m.wires) next.set(`wire:${wire.realm}`, at(wire.at))
     for (const b of m.blocks) next.set(`block:${b.id}`, at([b.cell[0] + 0.5, b.cell[1] + 0.5], b.height))
     anchors = next
@@ -1475,10 +1508,10 @@ export function NetworkScene({ model, focus, summary, read, phone, onOpen, onFol
         </svg>
         {model.zones.map((z) => (
           <span key={z.id} aria-hidden data-at={`zone:${z.id}`} data-zone={z.name} data-hue={z.hue} className={point}>
-            {/* Its name along its front edge, lying on the floor. */}
+            {/* Its name on the floor outside its front edge, clear of the edge and its blocks, over the floor's own colour so no line crosses it. */}
             <span
-              className="origin-top-left font-mono text-xs tracking-widest whitespace-nowrap text-foreground/60 uppercase"
-              style={{ transform: "matrix(0.866, 0.5, -0.866, 0.5, 0, 0)" }}
+              className="origin-top-left bg-background/90 px-1 py-0.5 font-mono text-xs tracking-widest whitespace-nowrap text-foreground/60 uppercase"
+              style={{ transform: `${NAME_SKEW} translateY(${NAME_GAP}px)` }}
             >
               {z.name} · {z.cidr}
             </span>

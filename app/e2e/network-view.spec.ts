@@ -219,7 +219,7 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
-test("a click on a block selects its node: a ring marks it, and the inspector says its path and peers and opens it", async ({ page }) => {
+test("a click on a block selects its node: its block is lit, and the inspector says its path and peers and opens it", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
   await page.goto("/protect")
   const card = map(page)
@@ -325,6 +325,130 @@ test("on a phone the map opens flown in to the realm that needs someone, chips f
   await card.getByRole("region", { name: "rugged-02" }).getByRole("button", { name: "Close" }).click()
   await roster.getByRole("button", { name: "Hide field's nodes" }).click()
   await expect(card.locator('[data-tower="field"]')).toHaveCount(1)
+})
+
+/** Everything laid over the canvas, or only the words of the realms' names. */
+const OVER = "[data-bare] *:not(canvas):not(:has(canvas)) { opacity: 0 !important; transition: none !important }"
+const NAMES = "[data-bare] [data-zone] * { color: transparent !important }"
+
+/**
+ * What the map showed at each point of the page, with what `hide` names
+ * hidden. The picture is read in a blank page of its own, which no policy of
+ * the console's governs. Pixels are compared within one run, never with a
+ * host's numbers, since software renderers differ.
+ */
+async function drawn(page: Page, points: { x: number; y: number }[], hide = OVER) {
+  const card = map(page)
+  await card.evaluate((el) => el.setAttribute("data-bare", ""))
+  const style = await page.addStyleTag({ content: hide })
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  const shot = await page.screenshot({ scale: "css" })
+  await style.evaluate((el) => (el as HTMLElement).remove())
+  await card.evaluate((el) => el.removeAttribute("data-bare"))
+  const blank = await page.context().newPage()
+  try {
+    return await blank.evaluate(
+      async ({ png, points }) => {
+        const img = new Image()
+        img.src = `data:image/png;base64,${png}`
+        await img.decode()
+        const c = new OffscreenCanvas(img.width, img.height).getContext("2d")!
+        c.drawImage(img, 0, 0)
+        const px = c.getImageData(0, 0, img.width, img.height).data
+        return points.map(({ x, y }) => {
+          const i = (Math.round(y) * img.width + Math.round(x)) * 4
+          return [px[i], px[i + 1], px[i + 2]] as [number, number, number]
+        })
+      },
+      { png: shot.toString("base64"), points }
+    )
+  } finally {
+    await blank.close()
+  }
+}
+const luma = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+test("a realm's name and subnet lie on open floor beside its zone, with no edge, block or label over them", async ({ page }) => {
+  test.skip(isMobile(page), "a phone shows one realm, its nodes in a panel over the map's foot")
+  // A user is shown no flows: what is drawn is the zones, their blocks and the delegations.
+  await asRole(page, "user")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  await page.mouse.move(0, 0)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const view = (await picture(page).boundingBox())!
+  // Points over each name's own strip, as its transform lays it on the floor.
+  const names = await card.locator("[data-zone]").evaluateAll((els) =>
+    els.map((el) => {
+      const o = el.getBoundingClientRect()
+      const text = el.firstElementChild as HTMLElement
+      const m = new DOMMatrix(getComputedStyle(text).transform)
+      const points: { x: number; y: number }[] = []
+      for (let u = 0; u <= 40; u++)
+        for (let v = 0; v <= 4; v++) {
+          const p = m.transformPoint(new DOMPoint((u / 40) * text.offsetWidth, (v / 4) * text.offsetHeight))
+          points.push({ x: o.x + p.x, y: o.y + p.y })
+        }
+      return { name: (el as HTMLElement).dataset.zone!, points }
+    })
+  )
+  expect(names.map((n) => n.name).sort()).toEqual(["field", "guardian", "lab", "office"])
+  const labels = await card.locator("[data-label]:visible").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))
+  const inside = (p: { x: number; y: number }) => p.x >= view.x && p.y >= view.y && p.x <= view.x + view.width && p.y <= view.y + view.height
+  for (const { name, points } of names) {
+    const shown = points.filter(inside)
+    expect(shown.length, `${name} is in view`).toBe(points.length)
+    const under = shown.filter((p) => labels.some((l) => p.x >= l.left && p.x <= l.right && p.y >= l.top && p.y <= l.bottom))
+    expect.soft(under.length, `${name} under a label`).toBe(0)
+  }
+  // Under each name, its words hidden, nothing shows brighter than the floor's grid.
+  const all = names.flatMap((n) => n.points)
+  const colours = await drawn(page, all, NAMES)
+  let i = 0
+  for (const { name, points } of names) {
+    const lit = colours.slice(i, (i += points.length)).map(luma)
+    expect.soft(Math.max(...lit), `${name}'s strip`).toBeLessThan(60)
+  }
+})
+
+test("a selected node's block is lit brighter, edges and fill, with nothing laid round it on the floor", async ({ page }) => {
+  test.skip(isMobile(page), "a phone taps: its own test")
+  await asRole(page, "user")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const z = await inZone(page, "office")
+  await page.mouse.click(z.x, z.y)
+  await expect(card).toHaveAttribute("data-camera", "office")
+  await page.mouse.move(0, 0)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await expect(card).not.toHaveAttribute("data-focus", /./)
+  const b = (await card.locator('[data-node="n-ws-ops-01"]').boundingBox())!
+  // The block's top, and the floor about it, a few cells each way.
+  const top: { x: number; y: number }[] = []
+  for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) top.push({ x: b.x + dx, y: b.y + 3 + dy })
+  const round: { x: number; y: number }[] = []
+  for (let dx = -90; dx <= 90; dx += 2) for (let dy = -40; dy <= 110; dy += 2) round.push({ x: b.x + dx, y: b.y + dy })
+  const white = (c: [number, number, number]) => Math.min(...c) > 200 && Math.max(...c) - Math.min(...c) < 40
+  const read = async () => {
+    const c = await drawn(page, [...top, ...round])
+    return { top: c.slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length, white: c.slice(top.length).filter(white).length }
+  }
+  const before = await read()
+
+  await page.mouse.click(b.x, b.y + 8)
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+  await page.mouse.move(0, 0)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await expect(card).not.toHaveAttribute("data-focus", /./)
+  await page.waitForTimeout(400)
+  const after = await read()
+  expect(after.top, "its top is lit brighter").toBeGreaterThan(before.top * 1.25)
+  // No ring or plate in the foreground's white round it.
+  expect(after.white, "nothing white round it").toBeLessThanOrEqual(before.white + 4)
 })
 
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
