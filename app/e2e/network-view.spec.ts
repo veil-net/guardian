@@ -16,8 +16,12 @@ const map = (page: Page) =>
   page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Network map" }) })
 const picture = (page: Page) => map(page).getByRole("img", { name: /^The network in three dimensions/ })
 
-/** Where the scene put a node, from its tooltip as the list's row lifts it, against the picture's corner. */
+/**
+ * Where the scene put a node, from its tooltip as the list's row lifts it, against the picture's corner.
+ * The pointer goes off the map first: a row the page's scroll slides under it lifts its own node.
+ */
 async function nodeAt(page: Page, row: Locator, id: string) {
+  await page.mouse.move(0, 0)
   await row.focus()
   const tip = map(page).locator("[data-tip]")
   await expect(tip).toHaveAttribute("data-tip", id)
@@ -65,14 +69,15 @@ test("each realm is a zone in its own colour, and a delegation that needs attent
   await expect(card.locator('[data-wire="office"]')).toHaveText(/^delegation \d+ d$/)
 })
 
-/** Where each node's block stands on the screen, by id. */
+/**
+ * Where each node's block stands on the screen, by id: read in one call, since
+ * a software renderer drawing every frame slows each call to the page.
+ */
 async function blocks(page: Page) {
-  const out = new Map<string, { x: number; y: number }>()
-  for (const el of await map(page).locator("[data-node]").all()) {
-    const b = (await el.boundingBox())!
-    out.set((await el.getAttribute("data-node"))!, { x: b.x, y: b.y })
-  }
-  return out
+  const at = await map(page)
+    .locator("[data-node]")
+    .evaluateAll((els) => els.map((el) => [el.getAttribute("data-node")!, el.getBoundingClientRect()] as const).map(([id, r]) => [id, { x: r.x, y: r.y }] as const))
+  return new Map(at)
 }
 
 /** A point just inside a realm's zone, by its name along its front edge. */
