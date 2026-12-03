@@ -392,7 +392,8 @@ a `.dark` box and reads its colours there.
   is a stepped tower whose beacon (a beam and a turning halo) is lit while it
   reports; a delegation's line is its realm's colour, or its meter's when it
   needs someone; for an auditor and up, the last hour's flows are light trails
-  in the colour of the realm that counted them (`useAllRealmFlows`, never
+  arcing from one block's top to the other's, never along the floor, in the
+  colour of the realm that counted them (`useAllRealmFlows`, never
   polled; a pair both ends report is as large as the larger report), each
   realm's six largest moving, thicker from 10 MB, and the rest faint.
 - Everything is said in words on the map, with no legend: each realm's card

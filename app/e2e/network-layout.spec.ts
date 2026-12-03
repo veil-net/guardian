@@ -252,6 +252,20 @@ test("a node with telemetry off puts no silent on its realm's tower", () => {
 
 const flow = (from: string, to: string, bytes: number) => ({ node: `n-${from}`, peer: `a-${to}`, bytes })
 
+test("a flow runs straight from one block's middle to the other's, to be drawn as an arc over them, not along the grid", () => {
+  const input = fleet()
+  input.flows = [flow("gateway-1", "uplink-1", 100), flow("ws-ops-01", "ws-ops-02", 40)]
+  const m = networkLayout(input)
+  expect(m.flows).toHaveLength(2)
+  for (const f of m.flows) {
+    const [a, b] = [m.blocks.find((x) => x.id === f.a)!, m.blocks.find((x) => x.id === f.b)!]
+    expect(f.path, `${f.a} to ${f.b}`).toEqual([
+      [a.cell[0] + 0.5, a.cell[1] + 0.5],
+      [b.cell[0] + 0.5, b.cell[1] + 0.5],
+    ])
+  }
+})
+
 test("a pair both ends report is as large as the larger report, in the colour of the realm that counted it", () => {
   const input = fleet()
   input.flows = [flow("gateway-1", "uplink-1", 100), flow("uplink-1", "gateway-1", 80), flow("ws-ops-01", "rugged-01", 40), flow("rugged-01", "ws-ops-01", 90)]

@@ -31,8 +31,8 @@
  * expiring one in the accent with its edges blinking); a genesis node a stepped tower with a lit crown, a beam rising into
  * the sky and a halo over it, which go dark with it; each delegation a line
  * along the grid with its days in words; for an auditor and up, the last
- * hour's flows between nodes as light trails in their realm's colour, along
- * the grid, each realm's six largest moving (thicker and faster from 10 MB)
+ * hour's flows between nodes as light trails in their realm's colour, each an
+ * arc from one block's top to the other's, each realm's six largest moving (thicker and faster from 10 MB)
  * and the rest faint. Hovering a block lifts it, shows its tooltip and lights
  * its flows, dimming the rest. Each realm has a card beside its zone, joined
  * to it by a leader line, with how many of its nodes are online and how many
@@ -353,6 +353,24 @@ function lightTrail(points: number[], colour: Rgb, width: number, speed: number,
     for (const m of head.materials) m.dashOffset = (-((t + lag) * speed) % 4) - 0.95
   }
   return { group, materials: all, tick }
+}
+
+/**
+ * A flow's arc from one block's top to the other's, as the segment ends
+ * `glowLines` takes: it rises over the higher top by most of a cell and two
+ * fifths of its length, up to five cells, so it never runs under a block or
+ * along another line, and nearer pairs arc lower than farther ones.
+ */
+function arc(a: Vector3, b: Vector3, steps = 32) {
+  const lift = Math.max(a.y, b.y) + Math.min(5, 0.8 + a.distanceTo(b) * 0.4)
+  const c = new Vector3((a.x + b.x) / 2, lift, (a.z + b.z) / 2)
+  const point = (t: number) => {
+    const u = 1 - t
+    return [u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y, u * u * a.z + 2 * u * t * c.z + t * t * b.z]
+  }
+  const out: number[] = []
+  for (let i = 0; i < steps; i++) out.push(...point(i / steps), ...point((i + 1) / steps))
+  return out
 }
 
 /** A route along the grid, as the segment ends `glowLines` takes, a little over the floor. */
@@ -1156,7 +1174,7 @@ function createEngine(
       if (mine) lit++
       const k = !focus ? 1 : mine ? 3 : 0.25
       t.route[0].opacity = 0.05 * k
-      t.route[1].opacity = Math.min(1, 0.22 * k)
+      t.route[1].opacity = Math.min(1, 0.35 * k)
       if (t.moving) t.moving.visible = !focus || mine
     }
   }
@@ -1206,9 +1224,10 @@ function createEngine(
       tickers.push(trail.tick)
     })
     for (const b of m.blocks) drawBlock(b, p)
+    const heightOf = new Map(m.blocks.map((b) => [b.id, b.height]))
     m.flows.forEach((f, i) => {
       const colour = p.realm(f.hue)
-      const points = segments(f.path, 0.008)
+      const points = arc(at(f.path[0], heightOf.get(f.a) ?? 0), at(f.path[1], heightOf.get(f.b) ?? 0))
       const route = glowLines(points, colour, f.heavy ? 2 : 1.25, { halo: 2 })
       content.add(route.group)
       let moving: Group | null = null

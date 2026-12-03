@@ -184,7 +184,8 @@ export interface Trail {
   /** The realm of the end whose count it shows, and that realm's hue, which it runs in. */
   realm: string
   hue: number
-  path: Cell[]
+  /** From one block's middle to the other's: the scene draws it as an arc over the floor, block top to block top. */
+  path: [Cell, Cell]
   bytes: number
   /** 10 MB and more: thicker and faster. */
   heavy: boolean
@@ -496,15 +497,15 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
   const moved = new Map<string, number>()
   // None drawn to or from a folded realm.
   const drawn = sorted.filter((p) => !fold.has(p.a.realm) && !fold.has(p.b.realm))
-  const trails: Trail[] = drawn.map(({ a, b, bytes, realm }, i) => {
+  const trails: Trail[] = drawn.map(({ a, b, bytes, realm }) => {
     const [ca, cb] = [cellOf.get(a.id)!, cellOf.get(b.id)!]
-    // From each block's front corner, turning once.
-    const A: Cell = [ca[0] + 1, ca[1] + 1]
-    const B: Cell = [cb[0] + 1, cb[1] + 1]
-    const via: Cell = i % 2 ? [B[0], A[1]] : [A[0], B[1]]
     const n = moved.get(realm) ?? 0
     moved.set(realm, n + 1)
-    return { a: a.id, b: b.id, realm, hue: hue.get(realm)!, path: corners(route(A, via, B)), bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
+    const path: [Cell, Cell] = [
+      [ca[0] + 0.5, ca[1] + 0.5],
+      [cb[0] + 0.5, cb[1] + 0.5],
+    ]
+    return { a: a.id, b: b.id, realm, hue: hue.get(realm)!, path, bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
   })
 
   const bounds = zones.length
