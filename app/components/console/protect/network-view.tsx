@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { networkLayout, nodeLight, type LayoutInput } from "@/components/console/protect/network-layout"
 import type { NodeFacts, SceneControls, SceneReport, SceneView } from "@/components/console/protect/network-scene"
-import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
+import { credShort, heard, machineState, reachedText } from "@/components/console/protect/vocabulary"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useAllRealmFlows, type FlowsRead } from "@/hooks/use-telemetry"
@@ -33,13 +33,6 @@ import { fday, plural } from "@/lib/guardian/format"
 import { meterTone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
-/** Why a node does not report, as its panel says it. */
-const SILENT_WORDS: Record<Extract<NodeTelemetry, { silent: true }>["why"], string> = {
-  revoked: "Revoked",
-  "export off": "Telemetry off",
-  "never reported": "Never",
-  "not heard from": "Not heard from",
-}
 
 /** A node as the overview reads it: its view and its telemetry. */
 export type Reading = { n: NodeView; t: NodeTelemetry }
@@ -249,7 +242,7 @@ export function NetworkView({
           renewed: n.renewedAgo,
           owner: n.owner.username,
           desc: n.desc,
-          reported: t.silent ? SILENT_WORDS[t.why] : t.last,
+          reported: heard(t),
           uptime: t.silent ? null : t.uptime,
           conn: t.silent ? null : t.conn,
           peers: t.silent ? null : t.peers,

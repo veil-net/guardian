@@ -34,7 +34,7 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { Sparkline } from "@/components/console/protect/overview-panels"
-import { machineState, REACH_ORDER, REACH_SAID, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
+import { heard, machineState, REACH_ORDER, REACH_SAID, REACH_WORD, StateMark } from "@/components/console/protect/vocabulary"
 import { useConsole, useRefreshTelemetry, type NodeView } from "@/hooks/use-console"
 import { useRealmFlows, useRealmHour, useRealmSeries, useRefreshRealmFlows, type SeriesRange } from "@/hooks/use-telemetry"
 import type { ApiRealmFlow } from "@/lib/guardian/api-types"
@@ -386,12 +386,8 @@ function EachMachine({
   )
 }
 
-/** When it was last seen; for one not reporting, "Never" when it never has, else a dash beside its state. */
-function heardText(t: NodeTelemetry, dark: boolean) {
-  if (!t.silent) return t.last
-  if (dark) return "Store unavailable"
-  return t.why === "never reported" ? "Never" : "—"
-}
+/** When it was last seen (`heard`), or, for one not reporting while the store cannot be read, that it cannot. */
+const heardText = (t: NodeTelemetry, dark: boolean) => (t.silent && dark ? "Store unavailable" : heard(t))
 
 /** A node's connections over the window, from its realm's one read: its points, and whether that read is still coming. */
 interface Line {

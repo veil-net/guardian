@@ -13,15 +13,18 @@
  * the realm, eased, and Esc, a click on the open floor or Reset view flies it
  * back out to the whole network. Panned or zoomed well away, it is no longer
  * in the realm; while it is where it flew, a resize or a new model frames it
- * there again. A click on a block, or on its row in its realm's card, selects
- * its node: its block is lit brighter, edges and faces, the camera flies in to its
- * realm (showing its nodes if it was folded), and an inspector in the corner
- * says its state, credential, path and, where its realm's flows were read,
- * last hour's peers, with Open node for its sheet; flying away lets it go. On
- * a phone the map opens flown in to the realm that most needs someone, chips
- * over it fly between realms, and the realm's nodes, the selected node's
- * inspector, or over the whole network the realms, fill its foot; one finger
- * scrolls the page, and two pan and pinch.
+ * there again. A click on a block or its tag, or on its row in its realm's
+ * card, selects its node: its block is lit brighter, edges and faces, the
+ * camera flies in to its realm (showing its nodes if it was folded), and its
+ * tag opens there into a panel beside the block that says its state,
+ * credential, address, AnchorID, owner, path, last report and uptime,
+ * connections and, where its realm's flows were read, last hour's peers,
+ * with Open node for its sheet; flying away, or folding its realm, lets it
+ * go. A tag is part of the map under the pointer: a drag from it pans, the
+ * wheel over it zooms. On a phone the map opens flown in to the realm that
+ * most needs someone, chips over it fly between realms, and the realm's
+ * nodes, the selected node's panel, or over the whole network the realms,
+ * fill its foot; one finger scrolls the page, and two pan and pinch.
  *
  * The floor is one plane that follows the camera, its grid drawn by a shader
  * and fading into the dark at the rim, so the view never reaches an edge.
@@ -37,8 +40,9 @@
  * its flows, dimming the rest. Each realm has a card beside its zone, joined
  * to it by a leader line, with how many of its nodes are online and how many
  * were revoked, which opens to list its nodes while the pointer is on it, its
- * zone or a block of it; each node that needs someone a tag over its block;
- * no label is laid over another, and they are laid again only when the view
+ * zone or a block of it; each node a tag over its block, what needs someone
+ * where something does and its name where nothing does; no label is laid
+ * over another, or over another block, and they are laid again only when the view
  * or what lies over it changes. A realm can be folded into one tower, a
  * storey a node in its light, the calmest at the foot (a run of one light one
  * box, with seams between its storeys), with what needs
@@ -90,7 +94,7 @@ import { MinusIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { StatusDot, ToneMark } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
-import { HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
+import { arc, HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
 import { cssRgb, mixRgb, realmCss, surfaceRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import { plural } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
@@ -224,8 +228,10 @@ const at = ([x, y]: Cell, h = 0) => new Vector3(x, h, y)
 
 /** The minimap's size in CSS pixels, and its margin. */
 const MINI = { w: 156, h: 88, pad: 8 }
+/** How a floor cell's axes lie on the screen from the camera's angle: across by cos 30°, down by sin 30°. */
+const ISO = { across: 0.866, down: 0.5 }
 /** A floor point seen from the camera's angle, flat: across and down. */
-const flat = ([x, y]: Cell): Cell => [(x - y) * 0.866, (x + y) * 0.5]
+const flat = ([x, y]: Cell): Cell => [(x - y) * ISO.across, (x + y) * ISO.down]
 
 /** The minimap's mapping of floor points into its box, and back, fitted to the zones. */
 export function miniMap(zones: Pick<Zone, "x0" | "y0" | "x1" | "y1">[]) {
@@ -355,24 +361,6 @@ function lightTrail(points: number[], colour: Rgb, width: number, speed: number,
   return { group, materials: all, tick }
 }
 
-/**
- * A flow's arc from one block's top to the other's, as the segment ends
- * `glowLines` takes: it rises over the higher top by most of a cell and two
- * fifths of its length, up to five cells, so it never runs under a block or
- * along another line, and nearer pairs arc lower than farther ones.
- */
-function arc(a: Vector3, b: Vector3, steps = 32) {
-  const lift = Math.max(a.y, b.y) + Math.min(5, 0.8 + a.distanceTo(b) * 0.4)
-  const c = new Vector3((a.x + b.x) / 2, lift, (a.z + b.z) / 2)
-  const point = (t: number) => {
-    const u = 1 - t
-    return [u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y, u * u * a.z + 2 * u * t * c.z + t * t * b.z]
-  }
-  const out: number[] = []
-  for (let i = 0; i < steps; i++) out.push(...point(i / steps), ...point((i + 1) / steps))
-  return out
-}
-
 /** A route along the grid, as the segment ends `glowLines` takes, a little over the floor. */
 const segments = (path: Cell[], h = 0.01) =>
   path.slice(1).flatMap((p, i) => [...at(path[i], h).toArray(), ...at(p, h).toArray()])
@@ -419,22 +407,31 @@ interface Box {
   x1: number
   y1: number
 }
+/** A leader line from a label's box to the point it names: from the box's nearest point. */
+const lead = (b: Box, p: Pt): [number, number, number, number] => [Math.min(Math.max(p.x, b.x0), b.x1), Math.min(Math.max(p.y, b.y0), b.y1), p.x, p.y]
+
 /** A place moved inside a view `W` by `H`, its leader line kept to what it names. */
 function inView(o: Spot, W: number, H: number): Spot {
   const dx = Math.min(Math.max(o.box.x0, 2), Math.max(2, W - 2 - (o.box.x1 - o.box.x0))) - o.box.x0
   const dy = Math.min(Math.max(o.box.y0, 2), Math.max(2, H - 2 - (o.box.y1 - o.box.y0))) - o.box.y0
   const box = { x0: o.box.x0 + dx, y0: o.box.y0 + dy, x1: o.box.x1 + dx, y1: o.box.y1 + dy }
-  if (!o.lead) return { box, lead: null }
-  const [, , px, py] = o.lead
-  return { box, lead: [Math.min(Math.max(px, box.x0), box.x1), Math.min(Math.max(py, box.y0), box.y1), px, py] }
+  return { box, lead: o.lead && lead(box, { x: o.lead[2], y: o.lead[3] }) }
 }
+
+/** Whether a point lies in a box. */
+const holds = (b: Box, p: Pt) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1
 
 /** A place a label may take, and its leader line: from the label to what it names. */
 interface Spot {
   box: Box
   lead: [number, number, number, number] | null
 }
-/** The order labels are laid in: a node's tag nearest its block, then the delegations' days, then the realms' cards around them. */
+/**
+ * The order labels are laid in: an open node panel first, so it is always
+ * shown; then each tag that says what needs someone, nearest its block; the
+ * delegations' days; the realms' cards around them; and last the tags that
+ * only name a node, where room is left.
+ */
 const RANKS: Record<string, number> = { panel: -1, tag: 0, wire: 1, card: 2, name: 3 }
 /** How many places a label of each kind has a ring: the places of one ring are as near as each other. */
 const RING: Record<string, number> = { panel: 4, tag: 3, wire: 4, card: 8, name: 3 }
@@ -445,7 +442,7 @@ const RING: Record<string, number> = { panel: 4, tag: 3, wire: 4, card: 8, name:
  * it (the floor's y), `NAME_GAP` pixels clear of the edge's glow, on a strip
  * of the floor's colour that hides a delegation or flow passing under it.
  */
-const NAME_SKEW = "matrix(0.866, 0.5, -0.866, 0.5, 0, 0)"
+const NAME_SKEW = `matrix(${ISO.across}, ${ISO.down}, ${-ISO.across}, ${ISO.down}, 0, 0)`
 const NAME_GAP = 8
 /** The strip a realm's name covers on the screen, from its point on the edge and its text's size. */
 const nameStrip = (s: Pt, w: number, h: number): Pt[] =>
@@ -454,7 +451,7 @@ const nameStrip = (s: Pt, w: number, h: number): Pt[] =>
     [w, NAME_GAP],
     [w, NAME_GAP + h],
     [0, NAME_GAP + h],
-  ].map(([u, v]) => ({ x: s.x + 0.866 * u - 0.866 * v, y: s.y + 0.5 * u + 0.5 * v }))
+  ].map(([u, v]) => ({ x: s.x + ISO.across * (u - v), y: s.y + ISO.down * (u + v) }))
 
 const meets = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 
@@ -562,8 +559,6 @@ function createEngine(
   /** The node selected, and how each block is lit as the one selected or put back, by id. */
   let selected: string | null = null
   let shines = new Map<string, (on: boolean) => void>()
-  /** The block being drawn: each box of it adds how it is lit when selected. */
-  let lighting: ((on: boolean) => void)[] = []
 
   let model: NetworkModel | null = null
   let raf = 0
@@ -621,8 +616,13 @@ function createEngine(
   let anchors = new Map<string, Vector3>()
   /** Each zone's outline on the screen, its blocks' height included, which a realm's card keeps off. */
   let tops = new Map<string, number>()
-  /** Each label's size, read once a model, and the place it last took, kept while no nearer place is free so it holds still. */
-  let sizes = new WeakMap<HTMLElement, { w: number; h: number }>()
+  /**
+   * Each label's size, and each realm name's, read once a model (an open
+   * panel's once each time what lies over the canvas changes, `gen`, since its
+   * words come in as its reads do), and the place each label last took, kept
+   * while no nearer place is free so it holds still.
+   */
+  let sizes = new WeakMap<HTMLElement, { w: number; h: number; gen?: number }>()
   const chosen = new Map<string, number>()
   /** Labels are laid out again only when the view moved or what lies over it changed (`gen`). */
   let gen = 0
@@ -643,14 +643,32 @@ function createEngine(
   }
 
   /**
-   * The labels, laid so that none covers another: each realm's card beside
-   * its zone, off every zone, joined to its nearest corner by a leader line;
-   * each tag over its block on a stem, raised or moved aside past the tags
-   * placed before it; each delegation's days beside its line. A label keeps
-   * the place it took last while that is as near as the nearest place free,
-   * so it does not jump as the view moves, and one with no room left is not
-   * shown.
+   * The labels, laid so that none covers another or a realm's name on the
+   * floor: an open node panel beside its block; each realm's card beside its
+   * zone, off every zone, joined to its nearest corner by a leader line; each
+   * tag over its block on a stem, raised or moved aside past the labels placed
+   * before it and off every other block, so each block can still be pointed
+   * at; each delegation's days beside its line. A label keeps the place it
+   * took last while that is as near as the nearest place free, so it does not
+   * jump as the view moves, and one with no room left is not shown, but for
+   * the panel: where nothing is free it lies over the realm names, and failing
+   * that it is moved into the view on the side with room, never over its own
+   * block.
    */
+  /**
+   * An open panel's place where no place is free: one over a realm's name,
+   * else one moved into the view, on the side of its block with room first,
+   * that does not cover the block it names.
+   */
+  const shown = (el: HTMLElement, options: Spot[], free: (o: Spot) => boolean, W: number, H: number) => {
+    const p = anchors.get(el.dataset.at ?? "")
+    if (!p || !options.length) return undefined
+    const s = project(p)
+    const roomy = (o: Spot) => (s.x > W / 2 ? o.box.x1 <= s.x : o.box.x0 >= s.x)
+    const moved = [...options.filter(roomy), ...options.filter((o) => !roomy(o))].map((o) => inView(o, W, H))
+    return options.find(free) ?? moved.find((o) => !holds(o.box, s)) ?? moved[0]
+  }
+
   const placeLabels = () => {
     const host = overlay.parentElement
     if (!host || !model) return
@@ -674,32 +692,46 @@ function createEngine(
       if (!size) sizes.set(text, (size = { w: text.offsetWidth, h: text.offsetHeight }))
       return [nameStrip(project(p), size.w, size.h)]
     })
-    // Each block's top, which a tag leaves clear so the block under it can still be pointed at.
-    const blockTops: Box[] = model.blocks.flatMap((b) => {
-      const p = anchors.get(`block:${b.id}`)
-      if (!p) return []
-      const s = project(p)
-      return [{ x0: s.x - 10, y0: s.y - 4, x1: s.x + 10, y1: s.y + 14 }]
+    // Each block in view, as its outline on the screen and the box round that, which a tag keeps off but for its own.
+    const solids = model.blocks.flatMap((b) => {
+      const [x, y] = [b.cell[0] + 0.5, b.cell[1] + 0.5]
+      const r = 0.5 - TOWER_INSET
+      const outline = hull(
+        [
+          [x - r, y - r],
+          [x + r, y - r],
+          [x + r, y + r],
+          [x - r, y + r],
+        ].flatMap((c) => [project(at(c as Cell)), project(at(c as Cell, b.height))])
+      )
+      const xs = outline.map((q) => q.x)
+      const ys = outline.map((q) => q.y)
+      const box = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }
+      return box.x1 < 0 || box.y1 < 0 || box.x0 > W || box.y0 > H ? [] : [{ at: `block:${b.id}`, outline, box }]
     })
     const labels = [...overlay.querySelectorAll<HTMLElement>("[data-label]")].sort((a, b) => RANKS[a.dataset.kind ?? ""] - RANKS[b.dataset.kind ?? ""])
     const lines: string[] = []
     for (const el of labels) {
-      // An open panel's words change as its reads come in: measured each time.
       const panel = el.dataset.kind === "panel"
-      let size = panel ? undefined : sizes.get(el)
-      if (!size) size = { w: el.offsetWidth, h: el.offsetHeight }
-      if (!panel) sizes.set(el, size)
-      const options = candidates(el, size)
       const tagLike = el.dataset.kind === "tag" || el.dataset.kind === "name"
+      // A tag whose block is out of view has nowhere to go.
+      if (tagLike && !solids.some((b) => b.at === el.dataset.at)) {
+        el.style.visibility = "hidden"
+        continue
+      }
+      let size = sizes.get(el)
+      if (!size || (panel && size.gen !== gen)) sizes.set(el, (size = { w: el.offsetWidth, h: el.offsetHeight, gen }))
+      const options = candidates(el, size)
       const id = el.dataset.label!
-      const fits = (o: Spot, offZones: boolean) =>
+      const others = tagLike ? solids.filter((b) => b.at !== el.dataset.at) : []
+      const fits = (o: Spot, offZones: boolean, offNames = true) =>
         o.box.x0 >= 2 &&
         o.box.y0 >= 2 &&
         o.box.x1 <= W - 2 &&
         o.box.y1 <= H - 2 &&
         !taken.some((t) => meets(t, o.box)) &&
-        !names.some((n) => crosses(o.box, n)) &&
-        (!tagLike || !blockTops.some((t) => meets(t, o.box))) &&
+        (!offNames || !names.some((n) => crosses(o.box, n))) &&
+        !others.some((b) => meets(b.box, o.box) && crosses(o.box, b.outline)) &&
         (!offZones || !hulls.some((z) => crosses(o.box, z)))
       const card = el.dataset.kind === "card"
       // The place it took last, while that is as near as the nearest place free now, so it holds still but never strays.
@@ -709,8 +741,7 @@ function createEngine(
         const last = options[chosen.get(id) ?? -1]
         return last && best && fits(last, offZones) && ring(last) <= ring(best) ? last : best
       }
-      // An open panel is always shown: where none is free, at its first place, kept inside the view.
-      const spot = pick(card) ?? (card ? pick(false) : panel && options[0] ? inView(options[0], W, H) : undefined)
+      const spot = pick(card) ?? (card ? pick(false) : panel ? shown(el, options, (o) => fits(o, false, false), W, H) : undefined)
       el.style.visibility = spot ? "visible" : "hidden"
       if (!spot) continue
       chosen.set(id, options.indexOf(spot))
@@ -731,12 +762,6 @@ function createEngine(
   /** Where a label may go, best first, and the line that joins it to what it names. */
   const candidates = (el: HTMLElement, { w: lw, h: lh }: { w: number; h: number }): Spot[] => {
     const box = (x0: number, y0: number): Box => ({ x0, y0, x1: x0 + lw, y1: y0 + lh })
-    const lead = (b: Box, p: { x: number; y: number }): [number, number, number, number] => [
-      Math.min(Math.max(p.x, b.x0), b.x1),
-      Math.min(Math.max(p.y, b.y0), b.y1),
-      p.x,
-      p.y,
-    ]
     if (el.dataset.kind === "card") {
       const z = model?.zones.find((x) => x.id === el.dataset.card)
       if (!z) return []
@@ -782,6 +807,18 @@ function createEngine(
           const b = box(s.x - lw / 2 + dx, s.y - lift - lh)
           out.push({ box: b, lead: lead(b, s) })
         }
+      // Where the blocks behind fill the room over it: beside it, then on the floor in front of it.
+      const r = 0.5 - TOWER_INSET
+      const sides = [
+        [r, -r],
+        [-r, r],
+        [r, r],
+      ].map(([dx, dy]) => project(new Vector3(p.x + dx, 0, p.z + dy)))
+      const [x0, x1, foot] = [sides[1].x, sides[0].x, sides[2].y]
+      const mid = (s.y + foot) / 2
+      for (const g of [8, 26]) {
+        for (const b of [box(x1 + g, mid - lh / 2), box(x0 - g - lw, mid - lh / 2), box(s.x - lw / 2, foot + g)]) out.push({ box: b, lead: lead(b, s) })
+      }
       return out
     }
     const out: Spot[] = []
@@ -1048,22 +1085,21 @@ function createEngine(
     edges.group.scale.copy(body.scale)
     edges.group.position.y = z0
     group.add(edges.group)
-    // Selected, its faces stronger and its edges wider, lit full, in a wider, brighter glow.
-    lighting.push((on) => {
+    // Selected, its faces stronger and its edges wider, lit full, in a wider, brighter glow; or as drawn.
+    const [glow, core] = edges.materials
+    const drawnAs = { glow: [glow.linewidth, glow.opacity], core: [core.linewidth, core.opacity] }
+    const shine = (on: boolean) => {
       look.shine(on)
-      const [glow, core] = edges.materials
-      glow.linewidth = on ? width * 4 * SHINE.edge : width * halo
-      glow.opacity = on ? SHINE.halo : 0.16 * opacity
-      core.linewidth = on ? width * SHINE.edge : width
-      core.opacity = on ? 1 : opacity
-    })
+      ;[glow.linewidth, glow.opacity] = on ? [width * 4 * SHINE.edge, SHINE.halo] : drawnAs.glow
+      ;[core.linewidth, core.opacity] = on ? [width * SHINE.edge, 1] : drawnAs.core
+    }
     if (light === "expiring") {
       const [on, off] = [srgb(colour), srgb(p.tone("bad"))]
       tickers.push((t) => {
         for (const m of edges.materials) m.color.copy(Math.floor(t / BLINK) % 2 ? off : on)
       })
     }
-    return body
+    return { body, shine }
   }
 
   /** A genesis node's beam into the sky and the halo turning over its crown, lit only while it is online. */
@@ -1124,7 +1160,7 @@ function createEngine(
     const n = b.storeys.length
     const per = (b.height - HEIGHT.base) / n
     const top = (i: number) => HEIGHT.base + i * per
-    const bodies: Mesh[] = []
+    const bodies: ReturnType<typeof tier>[] = []
     for (let i = 0; i < n; ) {
       let j = i + 1
       while (j < n && b.storeys[j] === b.storeys[i]) j++
@@ -1146,14 +1182,13 @@ function createEngine(
 
   const drawBlock = (b: Block, p: Palette) => {
     const group = new Group()
-    lighting = []
     const bodies =
       b.kind === "genesis"
         ? TIERS.map(([inset, top], i) => tier(group, b.light, p, inset, i ? TIERS[i - 1][1] : 0, top, i === TIERS.length - 1))
         : b.kind === "tower"
           ? storeys(group, b, p)
           : [tier(group, b.light, p, INSET, 0, b.height)]
-    for (const body of bodies) {
+    for (const { body } of bodies) {
       body.userData = { block: b.id }
       pickables.push(body)
     }
@@ -1162,8 +1197,7 @@ function createEngine(
     group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
     content.add(group)
     lifts.set(b.id, group)
-    const all = lighting
-    shines.set(b.id, (on) => all.forEach((f) => f(on)))
+    shines.set(b.id, (on) => bodies.forEach((x) => x.shine(on)))
   }
 
   /** Light the focused node's flows and dim the rest; with no focus, all as drawn. */
@@ -1227,7 +1261,7 @@ function createEngine(
     const heightOf = new Map(m.blocks.map((b) => [b.id, b.height]))
     m.flows.forEach((f, i) => {
       const colour = p.realm(f.hue)
-      const points = arc(at(f.path[0], heightOf.get(f.a) ?? 0), at(f.path[1], heightOf.get(f.b) ?? 0))
+      const points = arc(at(f.path[0], heightOf.get(f.a) ?? 0).toArray(), at(f.path[1], heightOf.get(f.b) ?? 0).toArray())
       const route = glowLines(points, colour, f.heavy ? 2 : 1.25, { halo: 2 })
       content.add(route.group)
       let moving: Group | null = null
@@ -1288,7 +1322,7 @@ function createEngine(
   // page's, to scroll it, and two pan and pinch. A press that hardly moved is
   // a click, a tap included.
   const pointers = new Map<number, { x: number; y: number }>()
-  let press: { x: number; y: number; moved: boolean } | null = null
+  let press: { x: number; y: number; moved: boolean; tag?: string } | null = null
   const local = (e: PointerEvent | WheelEvent) => {
     const r = canvas.getBoundingClientRect()
     return { x: e.clientX - r.left, y: e.clientY - r.top }
@@ -1330,7 +1364,34 @@ function createEngine(
     pointers.delete(e.pointerId)
     const was = press
     press = null
-    if (was && !was.moved) click(p.x, p.y)
+    if (was && !was.moved) {
+      if (was.tag) on.select(was.tag)
+      else click(p.x, p.y)
+    }
+  }
+  /**
+   * A node's tag is part of the map under the pointer: a press on it is the
+   * canvas's, so a drag from it pans and a click selects its node; the wheel
+   * over it zooms; and the pointer on it is on its block.
+   */
+  const tagOf = (e: Event) => (e.target as Element | null)?.closest?.<HTMLElement>("[data-select]")?.dataset.select
+  const onTagDown = (e: PointerEvent) => {
+    const tag = tagOf(e)
+    if (!tag) return
+    onDown(e)
+    if (press) press.tag = tag
+    canvas.setPointerCapture(e.pointerId)
+  }
+  const onTagOver = (e: PointerEvent) => {
+    const tag = tagOf(e)
+    if (tag && e.pointerType === "mouse" && !pointers.size) on.hover({ block: tag })
+  }
+  const onTagOut = (e: PointerEvent) => {
+    if (tagOf(e) && !pointers.size) on.hover(null)
+  }
+  // Over the labels the wheel is the map's too, but for a card's list, which scrolls.
+  const onLabelWheel = (e: WheelEvent) => {
+    if (!(e.target as Element | null)?.closest?.("[data-drop]")) onWheel(e)
   }
   const onLeave = () => on.hover(null)
   const onCancel = (e: PointerEvent) => {
@@ -1383,6 +1444,10 @@ function createEngine(
   canvas.addEventListener("wheel", onWheel, { passive: false })
   canvas.addEventListener("keydown", onKey)
   canvas.addEventListener("webglcontextlost", onLost)
+  overlay.addEventListener("pointerdown", onTagDown)
+  overlay.addEventListener("pointerover", onTagOver)
+  overlay.addEventListener("pointerout", onTagOut)
+  overlay.addEventListener("wheel", onLabelWheel, { passive: false })
 
   return {
     setModel,
@@ -1431,6 +1496,10 @@ function createEngine(
       canvas.removeEventListener("wheel", onWheel)
       canvas.removeEventListener("keydown", onKey)
       canvas.removeEventListener("webglcontextlost", onLost)
+      overlay.removeEventListener("pointerdown", onTagDown)
+      overlay.removeEventListener("pointerover", onTagOver)
+      overlay.removeEventListener("pointerout", onTagOut)
+      overlay.removeEventListener("wheel", onLabelWheel)
       release(scene)
       box.dispose()
       renderer.dispose()
@@ -1462,6 +1531,12 @@ export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen
   const zoneOf = new Map(model.zones.map((z) => [z.id, z]))
   const blockOf = new Map(model.blocks.map((b) => [b.id, b]))
   const selected = picked && blockOf.get(picked)?.node ? picked : null
+  // A node whose block a fold took away is let go of, as flying away lets it go: showing its realm's nodes again does not bring it back.
+  const [drawnModel, setDrawnModel] = React.useState(model)
+  if (drawnModel !== model) {
+    setDrawnModel(model)
+    if (picked && !selected) setPicked(null)
+  }
   /**
    * Select a node, flying in to its realm, which shows its nodes first if it
    * was folded; or let it go. The flight lets go of a node selected in
@@ -1633,7 +1708,7 @@ export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen
         {model.blocks.map((b) => {
           if (!phone && b.node && b.id === selected)
             return (
-              <div key={b.id} data-at={`block:${b.id}`} data-label={`panel:${b.id}`} data-kind="panel" className={cn(label, "pointer-events-auto z-10 whitespace-normal")}>
+              <div key={b.id} data-at={`block:${b.id}`} data-label={`panel:${b.id}`} data-kind="panel" className={cn(label, "pointer-events-auto z-20 whitespace-normal")}>
                 <Inspector model={model} id={b.id} read={read} facts={facts.get(b.id)} onOpen={onOpen} onClose={() => setPicked(null)} />
               </div>
             )
@@ -1641,24 +1716,23 @@ export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen
           if (!words) return null
           const tag = cn(label, "flex items-center gap-1.5 border bg-card px-1.5 font-mono text-xs")
           const mark = <ToneMark tone={LIGHT_TONE[b.light]} />
-          // The map is a picture to a screen reader, and its list the way to each node: a tag is for the pointer alone.
+          // The map is a picture to a screen reader, and its list the way to each node: a tag is for the pointer alone,
+          // and the engine takes a press on it as one on its block (`data-select`).
           return b.node ? (
-            <button
+            <span
               key={b.id}
-              type="button"
               aria-hidden
-              tabIndex={-1}
               data-at={`block:${b.id}`}
               data-label={`tag:${b.id}`}
               data-kind={b.tag ? "tag" : "name"}
               data-tag={b.tag ? b.id : undefined}
               data-name={b.tag ? undefined : b.id}
-              onClick={() => select(b.id)}
+              data-select={b.id}
               className={cn(tag, "pointer-events-auto cursor-pointer hover:bg-muted", b.tag ? "" : "text-foreground/80")}
             >
               {mark}
               {words}
-            </button>
+            </span>
           ) : (
             <span key={b.id} aria-hidden data-at={`block:${b.id}`} data-label={`tag:${b.id}`} data-kind="tag" data-tag={b.id} className={tag}>
               {mark}

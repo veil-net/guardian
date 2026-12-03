@@ -318,6 +318,9 @@ test("on a phone the map opens flown in to the realm that needs someone, chips f
   await expect(card).toHaveAttribute("data-selected", "n-uplink-1")
   const inspector = card.getByRole("region", { name: "uplink-1" })
   await expect(inspector).toBeVisible()
+  // At the map's foot, not beside the block.
+  await expect(card.locator("[data-foot]").getByRole("region", { name: "uplink-1" })).toBeVisible()
+  await expect(card.locator('[data-kind="panel"]')).toHaveCount(0)
   await inspector.getByRole("button", { name: "Close" }).click()
   // A row taps to its inspector too, and the realm folds from its panel.
   await roster.getByRole("listitem").filter({ hasText: "rugged-02" }).click()
@@ -329,7 +332,6 @@ test("on a phone the map opens flown in to the realm that needs someone, chips f
 
 /** Everything laid over the canvas, or only the words of the realms' names. */
 const OVER = "[data-bare] *:not(canvas):not(:has(canvas)) { opacity: 0 !important; transition: none !important }"
-const NAMES = "[data-bare] [data-zone] * { color: transparent !important }"
 
 /**
  * What the map showed at each point of the page, with what `hide` names
@@ -405,11 +407,15 @@ test("a realm's name and subnet lie on open floor beside its zone, with no edge,
   }
   // Under each name, its words hidden, nothing shows brighter than the floor's grid.
   const all = names.flatMap((n) => n.points)
-  const colours = await drawn(page, all, NAMES)
+  const shown = await drawn(page, all, "[data-bare] [data-zone] * { color: transparent !important }")
+  // And under its strip too, the canvas itself: no edge, glow or block, only, at most, a delegation's thin line passing under it.
+  const bare = await drawn(page, all)
   let i = 0
   for (const { name, points } of names) {
-    const lit = colours.slice(i, (i += points.length)).map(luma)
-    expect.soft(Math.max(...lit), `${name}'s strip`).toBeLessThan(60)
+    const [seen, under] = [shown, bare].map((c) => c.slice(i, i + points.length).map(luma))
+    i += points.length
+    expect.soft(Math.max(...seen), `${name}'s strip`).toBeLessThan(60)
+    expect.soft(under.filter((l) => l >= 60).length, `${name}'s floor`).toBeLessThanOrEqual(points.length * 0.04)
   }
 })
 
@@ -432,10 +438,13 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   for (let dx = -3; dx <= 3; dx++) for (let dy = -3; dy <= 3; dy++) top.push({ x: b.x + dx, y: b.y + 3 + dy })
   const round: { x: number; y: number }[] = []
   for (let dx = -90; dx <= 90; dx += 2) for (let dy = -40; dy <= 110; dy += 2) round.push({ x: b.x + dx, y: b.y + dy })
-  const white = (c: [number, number, number]) => Math.min(...c) > 200 && Math.max(...c) - Math.min(...c) < 40
+  // The floor round it, off the block itself and its glow: what a ring or a plate would light.
+  const off = round.filter((p) => Math.abs(p.x - b.x) > 40 || p.y < b.y - 20 || p.y > b.y + 80)
+  // The floor's least over three frames: the pulses from the nodes' bases move on, and what stays is what is laid there.
   const read = async () => {
-    const c = await drawn(page, [...top, ...round])
-    return { top: c.slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length, white: c.slice(top.length).filter(white).length }
+    const frames = [await drawn(page, [...top, ...off]), await drawn(page, off), await drawn(page, off)]
+    const floor = off.map((_, i) => Math.min(luma(frames[0][top.length + i]), luma(frames[1][i]), luma(frames[2][i])))
+    return { top: frames[0].slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length, floor }
   }
   const before = await read()
 
@@ -447,8 +456,151 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   await page.waitForTimeout(400)
   const after = await read()
   expect(after.top, "its top is lit brighter").toBeGreaterThan(before.top * 1.25)
-  // No ring or plate in the foreground's white round it.
-  expect(after.white, "nothing white round it").toBeLessThanOrEqual(before.white + 4)
+  // No ring or plate laid round it, in any colour: the floor round it as it was.
+  const brighter = after.floor.filter((l, i) => l > before.floor[i] + 30).length
+  expect(brighter, "nothing lit round it").toBeLessThanOrEqual(off.length * 0.01)
+
+  // Let go, it is drawn as it was.
+  await picture(page).focus()
+  await page.keyboard.press("Escape")
+  await expect(card).not.toHaveAttribute("data-selected", /./)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const z2 = await inZone(page, "office")
+  await page.mouse.click(z2.x, z2.y)
+  await expect(card).toHaveAttribute("data-camera", "office")
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await page.mouse.move(0, 0)
+  await expect(card).not.toHaveAttribute("data-focus", /./)
+  await page.waitForTimeout(400)
+  const again = await read()
+  expect(again.top, "its top as before").toBeLessThan(before.top * 1.1)
+})
+
+const OFFICE = ["n-gateway-1", "n-gateway-2", "n-ws-ops-01", "n-ws-ops-02", "n-ws-ops-03", "n-ws-ops-04"]
+
+/** Where the pointer lands at each of a node's points down its block's face: a tag's label, by id, where one covers it. */
+async function overBlocks(page: Page) {
+  return map(page)
+    .locator("[data-node]")
+    .evaluateAll((els) =>
+      els.flatMap((el) => {
+        const r = el.getBoundingClientRect()
+        const id = (el as HTMLElement).dataset.node!
+        return [6, 12, 18, 24].flatMap((dy) => {
+          const hit = document.elementFromPoint(r.x, r.y + dy)?.closest<HTMLElement>("[data-label]")
+          return hit && hit.dataset.label !== `tag:${id}` ? [`${id} at +${dy} under ${hit.dataset.label}`] : []
+        })
+      })
+    )
+}
+
+test("a tag is part of the map: it covers no other node's block, the wheel over it zooms, and a drag from it pans", async ({ page }) => {
+  test.skip(isMobile(page), "a phone pans and pinches with two fingers")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  for (const realm of ["field", "office"]) {
+    const z = await inZone(page, realm)
+    await page.mouse.click(z.x, z.y)
+    await expect(card).toHaveAttribute("data-camera", realm)
+    await expect(card).toHaveAttribute("data-flight", "still")
+    await page.mouse.move(0, 0)
+    expect(await overBlocks(page), `flown into ${realm}`).toEqual([])
+    await picture(page).focus()
+    await page.keyboard.press("Escape")
+    await expect(card).toHaveAttribute("data-camera", "all")
+    await expect(card).toHaveAttribute("data-flight", "still")
+  }
+  const z = await inZone(page, "office")
+  await page.mouse.click(z.x, z.y)
+  await expect(card).toHaveAttribute("data-camera", "office")
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await page.mouse.move(0, 0)
+
+  const gap = async () => {
+    const at = await blocks(page)
+    return Math.hypot(at.get("n-ws-ops-01")!.x - at.get("n-gateway-1")!.x, at.get("n-ws-ops-01")!.y - at.get("n-gateway-1")!.y)
+  }
+  const tag = card.locator('[data-label="tag:n-ws-ops-02"]')
+  const t = (await tag.boundingBox())!
+  const [start, top] = [await gap(), await page.evaluate(() => scrollY)]
+  await page.mouse.move(t.x + t.width / 2, t.y + t.height / 2)
+  await page.mouse.wheel(0, -200)
+  await expect.poll(gap, "zoomed in").toBeGreaterThan(start * 1.1)
+  expect(await page.evaluate(() => scrollY), "the page did not scroll").toBe(top)
+
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const before = (await blocks(page)).get("n-ws-ops-01")!
+  const from = (await tag.boundingBox())!
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2 + 120, from.y + from.height / 2 + 60, { steps: 8 })
+  await page.mouse.up()
+  const after = (await blocks(page)).get("n-ws-ops-01")!
+  expect(after.x - before.x, "panned across").toBeCloseTo(120, -1)
+  expect(after.y - before.y, "and down").toBeCloseTo(60, -1)
+  await expect(card, "a drag selects nothing").not.toHaveAttribute("data-selected", /./)
+})
+
+test("a node's panel stays in the view and off its own block, even by the view's edge", async ({ page }) => {
+  test.skip(isMobile(page), "a phone's panel fills the map's foot")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const z = await inZone(page, "office")
+  await page.mouse.click(z.x, z.y)
+  await expect(card).toHaveAttribute("data-flight", "still")
+  await card.locator('[data-name="n-ws-ops-01"]').click()
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+  await expect(card).toHaveAttribute("data-flight", "still")
+  const view = (await picture(page).boundingBox())!
+  const panel = card.getByRole("region", { name: "ws-ops-01" })
+  // Its block dragged to each edge of the view in turn, from open floor.
+  for (const edge of [view.x + view.width - 40, view.x + 40]) {
+    const b = (await card.locator('[data-node="n-ws-ops-01"]').boundingBox())!
+    const from = await page.evaluate(
+      ({ x0, y0, w, h }) => {
+        for (let y = y0 + h - 30; y > y0 + 30; y -= 20)
+          for (let x = x0 + w / 2; x < x0 + w - 20; x += 20) if (document.elementFromPoint(x, y)?.tagName === "CANVAS") return { x, y }
+        return null
+      },
+      { x0: view.x, y0: view.y, w: view.width, h: view.height }
+    )
+    expect(from, "open floor to drag").not.toBeNull()
+    await page.mouse.move(from!.x, from!.y)
+    await page.mouse.down()
+    await page.mouse.move(from!.x + edge - b.x, from!.y, { steps: 8 })
+    await page.mouse.up()
+    await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+    const at = (await card.locator('[data-node="n-ws-ops-01"]').boundingBox())!
+    expect(Math.abs(at.x - edge), "dragged to the edge").toBeLessThan(12)
+    const p = (await panel.boundingBox())!
+    expect(p.x >= view.x && p.x + p.width <= view.x + view.width + 1 && p.y >= view.y && p.y + p.height <= view.y + view.height + 1, "in the view").toBe(true)
+    expect(at.x >= p.x && at.x <= p.x + p.width && at.y >= p.y && at.y <= p.y + p.height, "off its own block").toBe(false)
+  }
+})
+
+test("folding the realm of a selected node lets it go: showing its nodes again does not bring it back", async ({ page }) => {
+  test.skip(isMobile(page), "a phone taps: its own test")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-state", "ready")
+  await picture(page).scrollIntoViewIfNeeded()
+  const b = await onBlock(page, '[data-node="n-ws-ops-01"]')
+  await page.mouse.click(b.x, b.y)
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-01")
+  await card.getByRole("tab", { name: "Realms" }).click()
+  await expect(card.locator("[data-tower]")).toHaveCount(4)
+  await expect(card).not.toHaveAttribute("data-selected", /./)
+  await picture(page).focus()
+  await page.keyboard.press("Escape")
+  await expect(card).toHaveAttribute("data-camera", "all")
+  await card.getByRole("tab", { name: "Nodes" }).click()
+  await expect(card.locator("[data-tower]")).toHaveCount(0)
+  await expect(card).not.toHaveAttribute("data-selected", /./)
+  await expect(card.getByRole("region", { name: "ws-ops-01" })).toHaveCount(0)
 })
 
 test("every node carries a tag over its block, its name or what needs someone, and a click on it opens its panel there, with Open node", async ({ page }) => {
@@ -463,6 +615,7 @@ test("every node carries a tag over its block, its name or what needs someone, a
   await expect(card).toHaveAttribute("data-flight", "still")
   await page.mouse.move(0, 0)
   // Flown in, each of the realm's nodes has its tag: its name, or what needs someone.
+  for (const id of OFFICE) await expect(card.locator(`[data-label="tag:${id}"]`), id).toBeVisible()
   const tag = card.locator('[data-name="n-ws-ops-01"]')
   await expect(tag).toBeVisible()
   await expect(tag).toHaveText("ws-ops-01")
@@ -478,8 +631,10 @@ test("every node carries a tag over its block, its name or what needs someone, a
   const gap = Math.hypot(Math.max(box.x - at.x, 0, at.x - box.x - box.width), Math.max(box.y - at.y, 0, at.y - box.y - box.height))
   expect(gap, "beside its node").toBeLessThan(80)
   // What there is to know of it at a glance, and the way to the rest.
-  for (const k of ["State", "Credential", "Renewed", "Address", "AnchorID", "Path", "Reported", "Connections", "Last hour"])
+  for (const k of ["State", "Credential", "Renewed", "Address", "AnchorID", "Owner", "Path", "Reported", "Connections", "Last hour"])
     await expect(panel.getByText(k, { exact: true })).toBeVisible()
+  // When it last reported, and for how long it has been up.
+  await expect(panel.getByText("Reported", { exact: true }).locator("xpath=following-sibling::*[1]")).toContainText(" · up ")
   await panel.getByRole("button", { name: "Open node" }).click()
   await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
 })

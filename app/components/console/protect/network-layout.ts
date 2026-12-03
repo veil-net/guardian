@@ -8,7 +8,9 @@
  * name, with an empty cell between them. The guardian realm is at the back and
  * each level of sub-realms in front of the one before (a deeper realm in front
  * of its parent), laid out as a tree across the screen so no two zones meet.
- * Delegations and flows run along grid lines, turning at right angles.
+ * Delegations run along grid lines, turning at right angles; a flow runs
+ * straight from one block's middle to the other's, drawn as an arc over the
+ * floor from one block's top to the other's (`arc`).
  *
  * Coordinates: `x` and `y` are cells on the floor and the camera looks in from
  * the front, so a larger `x + y` is nearer and a larger `x - y` is further
@@ -527,4 +529,27 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
     online: blocks.filter((b) => b.live).length,
     bounds,
   }
+}
+
+/** A point in the scene: x across, height up, y toward the front. */
+export type Point3 = [number, number, number]
+
+/**
+ * A flow's arc from one block's top to the other's, as segment ends (x,
+ * height, y for each end of each piece): a quadratic curve whose control
+ * point stands over the higher top by most of a cell and two fifths of its
+ * length, up to five cells, so the arc itself clears that top by half as much
+ * (0.4 of a cell and a fifth of its length, up to 2.5 cells), never runs under
+ * a block or along another line, and nearer pairs arc lower than farther ones.
+ */
+export function arc(a: Point3, b: Point3, steps = 32): number[] {
+  const length = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  const c: Point3 = [(a[0] + b[0]) / 2, Math.max(a[1], b[1]) + Math.min(5, 0.8 + length * 0.4), (a[2] + b[2]) / 2]
+  const point = (t: number) => {
+    const u = 1 - t
+    return [0, 1, 2].map((k) => u * u * a[k] + 2 * u * t * c[k] + t * t * b[k])
+  }
+  const out: number[] = []
+  for (let i = 0; i < steps; i++) out.push(...point(i / steps), ...point((i + 1) / steps))
+  return out
 }
