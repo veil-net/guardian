@@ -192,6 +192,23 @@ test("every node reporting pulses from its base, and one not reporting stays sti
   await expect(card.locator('[data-node="n-rugged-03"]')).toHaveAttribute("data-pulse", "on")
 })
 
+test("hovering a block lifts it, says what it is and lights its flows", async ({ page }) => {
+  test.skip(isMobile(page), "a phone has no pointer to hover with: a tap selects")
+  await page.goto("/protect")
+  const card = map(page)
+  await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
+  await picture(page).scrollIntoViewIfNeeded()
+  const top = (await card.locator('[data-node="n-ws-ops-01"]').boundingBox())!
+  await page.mouse.move(top.x, top.y + 8)
+  await expect(card).toHaveAttribute("data-focus", "n-ws-ops-01")
+  const tip = card.locator("[data-tip]")
+  await expect(tip).toHaveAttribute("data-tip", "n-ws-ops-01")
+  await expect(tip).toContainText("ws-ops-01 · office")
+  await expect(card).toHaveAttribute("data-lit", /^[1-9]\d*$/)
+  await page.mouse.move(5, 5)
+  await expect(card).not.toHaveAttribute("data-focus", /./)
+})
+
 test("a user sees the realms and nodes, and no flows are asked for", async ({ page }) => {
   await asRole(page, "user")
   const asked: string[] = []

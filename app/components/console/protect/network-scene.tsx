@@ -19,7 +19,11 @@
  * and expired or blocked in the critical tone, a node not reporting unlit and
  * grey); a genesis node a stepped tower with a lit crown, a beam rising into
  * the sky and a halo over it, which go dark with it; each delegation a line
- * along the grid with its days in words. Labels are the page's own text laid over the canvas, so no
+ * along the grid with its days in words; for an auditor and up, the last
+ * hour's flows between nodes as light trails in their realm's colour, along
+ * the grid, each realm's six largest moving (thicker and faster from 10 MB)
+ * and the rest faint. Hovering a block lifts it, shows its tooltip and lights
+ * its flows, dimming the rest. Labels are the page's own text laid over the canvas, so no
  * font loads. The map is dark in both console themes: the view sits in a
  * `.dark` box and reads its colours there.
  *
@@ -83,6 +87,9 @@ export interface SceneView {
   camera: string | null
   floor: string
   motion: "running" | "off-screen" | "hidden"
+  /** The node under the pointer or in the list's focus, and how many of its flows are lit. */
+  focus: string | null
+  lit: number
 }
 
 /** What the scene says of itself: drawn, with what it drew, or gone to the list. */
@@ -339,7 +346,7 @@ function createEngine(
   overlay: HTMLDivElement,
   canvas: HTMLCanvasElement,
   gl: WebGL2RenderingContext,
-  on: { lost: () => void; view: (view: SceneView) => void }
+  on: { lost: () => void; view: (view: SceneView) => void; hover: (id: string | null) => void }
 ): Engine {
   const renderer = new WebGLRenderer({ canvas, context: gl, antialias: true, alpha: true })
   renderer.setClearColor(0x000000, 0)
@@ -364,6 +371,11 @@ function createEngine(
   scene.add(content)
   /** What moves, frame by frame: each given the time in seconds. */
   let tickers: ((t: number) => void)[] = []
+  /** The node in focus, the blocks that lift, and each flow's ends with what to light or dim. */
+  let focus: string | null = null
+  let lit = 0
+  let lifts = new Map<string, Group>()
+  let trails: { a: string; b: string; route: LineMaterial[]; moving: Group | null }[] = []
 
   let model: NetworkModel | null = null
   let raf = 0
@@ -387,8 +399,8 @@ function createEngine(
     camera.updateMatrixWorld()
     // The floor follows the camera, a whole cell at a time, so its lines stay on the cells.
     floor.position.set(Math.round(view.x), 0, Math.round(view.y))
-    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}`, motion }
-    const key = `${now.camera}|${now.floor}|${now.motion}`
+    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}`, motion, focus, lit }
+    const key = `${now.camera}|${now.floor}|${now.motion}|${now.focus}|${now.lit}`
     if (key !== told) {
       told = key
       on.view(now)
@@ -672,6 +684,20 @@ function createEngine(
     if (b.live) pulse(group, p, b.light, order++)
     group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
     content.add(group)
+    lifts.set(b.id, group)
+  }
+
+  /** Light the focused node's flows and dim the rest; with no focus, all as drawn. */
+  const light = () => {
+    lit = 0
+    for (const t of trails) {
+      const mine = !!focus && (t.a === focus || t.b === focus)
+      if (mine) lit++
+      const k = !focus ? 1 : mine ? 3 : 0.25
+      t.route[0].opacity = 0.05 * k
+      t.route[1].opacity = Math.min(1, 0.22 * k)
+      if (t.moving) t.moving.visible = !focus || mine
+    }
   }
 
   const setModel = (m: NetworkModel) => {
@@ -683,6 +709,8 @@ function createEngine(
     }
     tickers = []
     order = 0
+    lifts = new Map()
+    trails = []
     const p = palette(host)
     srgb(p.tone("ok"), (floor.material as ShaderMaterial).uniforms.uColour.value)
 
@@ -696,6 +724,26 @@ function createEngine(
       tickers.push(trail.tick)
     })
     for (const b of m.blocks) drawBlock(b, p)
+    m.flows.forEach((f, i) => {
+      const zone = m.zones.find((z) => z.id === f.realm)
+      const colour = p.realm(zone?.hue ?? 0)
+      const points = segments(f.path, 0.008)
+      const route = glowLines(points, colour, f.heavy ? 2 : 1.25, { halo: 2 })
+      content.add(route.group)
+      let moving: Group | null = null
+      if (f.moving) {
+        const trail = lightTrail(points, colour, f.heavy ? 2.5 : 1.5, f.heavy ? 3.4 : 1.9, i * 0.53)
+        content.add(trail.group)
+        tickers.push(trail.tick)
+        moving = trail.group
+      }
+      trails.push({ a: f.a, b: f.b, route: route.materials, moving })
+    })
+    // A lifted block rises a little, eased.
+    tickers.push(() => {
+      for (const [id, g] of lifts) g.position.y += ((id === focus ? 0.25 : 0) - g.position.y) * 0.25
+    })
+    light()
 
     const next = new Map<string, Vector3>()
     for (const z of m.zones) next.set(`zone:${z.id}`, at([z.x0 + 0.3, z.y1 - 0.25]))
@@ -739,7 +787,11 @@ function createEngine(
   }
   const onMove = (e: PointerEvent) => {
     const prev = pointers.get(e.pointerId)
-    if (!prev) return
+    if (!prev) {
+      // A mouse over the map, no button down: the block under it, if any.
+      if (e.pointerType === "mouse") on.hover(pick(local(e).x, local(e).y)?.block ?? null)
+      return
+    }
     const p = local(e)
     if (e.pointerType === "touch" && pointers.size === 2) {
       const [a, b] = [...pointers.values()]
@@ -764,6 +816,7 @@ function createEngine(
     press = null
     if (was && !was.moved) click(p.x, p.y)
   }
+  const onLeave = () => on.hover(null)
   const onCancel = (e: PointerEvent) => {
     pointers.delete(e.pointerId)
     press = null
@@ -804,13 +857,20 @@ function createEngine(
   canvas.addEventListener("pointermove", onMove)
   canvas.addEventListener("pointerup", onUp)
   canvas.addEventListener("pointercancel", onCancel)
+  canvas.addEventListener("pointerleave", onLeave)
   canvas.addEventListener("wheel", onWheel, { passive: false })
   canvas.addEventListener("keydown", onKey)
   canvas.addEventListener("webglcontextlost", onLost)
 
   return {
     setModel,
-    setFocus: () => invalidate(),
+    setFocus: (id) => {
+      focus = id
+      light()
+      canvas.style.cursor = id ? "pointer" : "grab"
+      aim()
+      invalidate()
+    },
     controls: {
       zoom: (dir) => zoomAt(dir > 0 ? ZOOM : 1 / ZOOM),
       reset: () => fly(null),
@@ -826,6 +886,7 @@ function createEngine(
       canvas.removeEventListener("pointermove", onMove)
       canvas.removeEventListener("pointerup", onUp)
       canvas.removeEventListener("pointercancel", onCancel)
+      canvas.removeEventListener("pointerleave", onLeave)
       canvas.removeEventListener("wheel", onWheel)
       canvas.removeEventListener("keydown", onKey)
       canvas.removeEventListener("webglcontextlost", onLost)
@@ -848,6 +909,9 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
 
   const report = React.useEffectEvent((r: SceneReport) => onReport(r))
   const [camera, setCamera] = React.useState<string | null>(null)
+  const [hover, setHover] = React.useState<string | null>(null)
+  const shown = hover ?? focus
+  const hovered = React.useEffectEvent((id: string | null) => setHover(id))
   const viewed = React.useEffectEvent((v: SceneView) => {
     setCamera(v.camera)
     onView(v)
@@ -870,7 +934,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
     }
     host.prepend(canvas)
     canvasRef.current = canvas
-    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v) })
+    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (id) => hovered(id) })
     engineRef.current = engine
     return () => {
       engineRef.current = null
@@ -885,8 +949,8 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
   }, [summary])
 
   React.useLayoutEffect(() => {
-    engineRef.current?.setFocus(focus)
-  }, [focus])
+    engineRef.current?.setFocus(shown)
+  }, [shown, model])
 
   React.useLayoutEffect(() => {
     const engine = engineRef.current
@@ -946,7 +1010,7 @@ export function NetworkScene({ model, focus, theme, summary, onReport, onView, r
             className={point}
           />
         ))}
-        {focus && <Tip model={model} id={focus} />}
+        {shown && <Tip model={model} id={shown} />}
       </div>
       <Minimap model={model} camera={camera} onFly={(realm) => engineRef.current?.controls.fly(realm)} />
     </div>
