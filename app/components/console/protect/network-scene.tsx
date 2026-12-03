@@ -2,28 +2,33 @@
 
 /**
  * Protect's network map in three.js: the model `network-layout.ts` made, drawn
- * in WebGL on an endless grid floor, seen from a fixed 45° look-down camera
- * without perspective. Loaded on its own (`network-view.tsx` imports it with
- * `next/dynamic`), so three is a chunk only Protect's overview fetches.
+ * in WebGL on an endless grid floor, seen from a fixed isometric camera
+ * (45° around, about 35° down) without perspective. Loaded on its own
+ * (`network-view.tsx` imports it with `next/dynamic`), so three is a chunk
+ * only Protect's overview fetches.
  *
  * The camera never turns. A drag pans it, the wheel or a pinch zooms it about
- * the pointer, W A S D and the arrow keys pan it; a click on a realm's zone,
- * or on it in the minimap, flies it in to the realm, eased, and Esc, a click
- * on the open floor or Reset view flies it back out to the whole network. A
- * click on a block, or on its row in its realm's card, selects its node: a
- * ring turns on the floor round it, the camera flies in to its realm, and an
- * inspector in the corner says its state, credential, path and last hour's
- * peers, with Open node for its sheet. On a phone the map opens flown in to
- * the realm that most needs someone, chips over it fly between realms, and
- * the realm's nodes, or the selected node's inspector, fill its foot; one
- * finger scrolls the page, and two pan and pinch.
+ * the pointer, W A S D and the arrow keys pan it while it has the focus; a
+ * click on a realm's zone or card, or on it in the minimap, flies it in to
+ * the realm, eased, and Esc, a click on the open floor or Reset view flies it
+ * back out to the whole network. Panned or zoomed well away, it is no longer
+ * in the realm; while it is where it flew, a resize or a new model frames it
+ * there again. A click on a block, or on its row in its realm's card, selects
+ * its node: a ring turns on the floor round it, the camera flies in to its
+ * realm (showing its nodes if it was folded), and an inspector in the corner
+ * says its state, credential, path and, where its realm's flows were read,
+ * last hour's peers, with Open node for its sheet; flying away lets it go. On
+ * a phone the map opens flown in to the realm that most needs someone, chips
+ * over it fly between realms, and the realm's nodes, the selected node's
+ * inspector, or over the whole network the realms, fill its foot; one finger
+ * scrolls the page, and two pan and pinch.
  *
  * The floor is one plane that follows the camera, its grid drawn by a shader
  * and fading into the dark at the rim, so the view never reaches an edge.
  * Each realm is a lit zone in its own colour, its edges on grid lines; each
- * node a block on its cell in its light (online glows in the accent, expiring
- * and expired or blocked in the critical tone, a node not reporting unlit and
- * grey); a genesis node a stepped tower with a lit crown, a beam rising into
+ * node a block on its cell in its light (online glows in the accent, expired
+ * or blocked in the critical tone, a node not reporting unlit and grey, and an
+ * expiring one in the accent with its edges blinking); a genesis node a stepped tower with a lit crown, a beam rising into
  * the sky and a halo over it, which go dark with it; each delegation a line
  * along the grid with its days in words; for an auditor and up, the last
  * hour's flows between nodes as light trails in their realm's colour, along
@@ -33,8 +38,10 @@
  * to it by a leader line, with how many of its nodes are online and how many
  * were revoked, which opens to list its nodes while the pointer is on it, its
  * zone or a block of it; each node that needs someone a tag over its block;
- * no label is laid over another. A realm can be folded into one tower, a
- * storey a node in its light, the calmest at the foot, with what needs
+ * no label is laid over another, and they are laid again only when the view
+ * or what lies over it changes. A realm can be folded into one tower, a
+ * storey a node in its light, the calmest at the foot (a run of one light one
+ * box, with seams between its storeys), with what needs
  * someone in words over it and no flows: Realms or Nodes over the view sets
  * every realm, the − or + on a card that one, and a click on a tower shows
  * its nodes. Labels are the page's own text laid over the
@@ -81,30 +88,30 @@ import { cn } from "cn"
 
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react"
 
-import { StatusDot } from "@/components/console/primitives"
+import { StatusDot, ToneMark } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
-import { HEIGHT, LIGHT_TONE, type Block, type Cell, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
+import { HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
 import { cssRgb, mixRgb, realmCss, surfaceRgb, themeRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import { plural } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import type { Tone } from "@/lib/guardian/tone"
 
-/** What the buttons over the view do: a step each, or a flight. */
+/** What the buttons over the view do: a zoom step, or the flight back out to the whole network. */
 export interface SceneControls {
   zoom: (dir: 1 | -1) => void
   reset: () => void
-  /** Fly in to a realm, by id, or out to the whole network. */
-  fly: (realm: string | null) => void
 }
 
 /**
  * Where the camera is: flown in to a realm (its id) or out over them all, and
- * the floor cell under its middle; and whether it is moving, or stopped
- * because it is off screen or the tab is hidden.
+ * whether a flight is under way; and whether the scene is moving, or stopped
+ * because it is off screen or the tab is hidden. The floor cell under the
+ * camera's middle changes with every frame of a pan, so it is written straight
+ * onto the map's card as `data-floor` instead.
  */
 export interface SceneView {
   camera: string | null
-  floor: string
+  flight: boolean
   motion: "running" | "off-screen" | "hidden"
   /** The node under the pointer or in the list's focus, and how many of its flows are lit. */
   focus: string | null
@@ -120,12 +127,14 @@ interface SceneProps {
   model: NetworkModel
   /** The node the list has under the pointer or in focus. */
   focus: string | null
-  /** Light or dark: the colours are read again when it changes. */
-  theme: string
   /** What the picture shows, for a screen reader. */
   summary: string
-  /** Whether the last hour's flows were read: an inspector says a node's traffic only then. */
-  traffic: boolean
+  /**
+   * The realms whose last hour of flows was read, or null where the operator
+   * may not read flows: an inspector says a node's traffic only where its
+   * realm's was read, and "Not read" where it was not.
+   */
+  read: ReadonlySet<string> | null
   /** A phone's map: realm chips over it, the realm's nodes at its foot, and no cards beside the zones. */
   phone: boolean
   onOpen: (id: string) => void
@@ -136,7 +145,7 @@ interface SceneProps {
   ref?: React.Ref<SceneControls>
 }
 
-/** The camera looks down at 45° around and about 35° down, the isometric angle, from the front. */
+/** The camera looks down isometrically: 45° around and about 35° down, from the front. */
 const VIEW = new Vector3(1, 1, 1).normalize()
 /** A step of the zoom buttons, and how near and far the zoom may go, in pixels per cell. */
 const ZOOM = 1.25
@@ -160,6 +169,8 @@ interface Palette {
   floor: Rgb
   fg: Rgb
   tone: (t: Tone) => Rgb
+  /** A light's colour: an expiring node is still online, lit in the accent (its edges blink to the critical). */
+  light: (l: Light) => Rgb
   realm: (hue: number) => Rgb
 }
 
@@ -167,14 +178,16 @@ function palette(host: HTMLElement): Palette {
   const floor = surfaceRgb(host)
   const tones = new Map<Tone, Rgb>()
   const realms = new Map<number, Rgb>()
+  const tone = (t: Tone) => {
+    let c = tones.get(t)
+    if (!c) tones.set(t, (c = toneRgb(host, t, floor)))
+    return c
+  }
   return {
     floor,
     fg: themeRgb(host, "--foreground", [250, 250, 250]),
-    tone: (t) => {
-      let c = tones.get(t)
-      if (!c) tones.set(t, (c = toneRgb(host, t, floor)))
-      return c
-    },
+    tone,
+    light: (l) => tone(l === "expiring" ? "ok" : LIGHT_TONE[l]),
     realm: (hue) => {
       let c = realms.get(hue)
       if (!c) realms.set(hue, (c = cssRgb(host, realmCss(hue), floor)))
@@ -202,14 +215,6 @@ export function miniMap(zones: Pick<Zone, "x0" | "y0" | "x1" | "y1">[]) {
   const k = Math.min((MINI.w - 2 * MINI.pad) / (u1 - u0), (MINI.h - 2 * MINI.pad) / (v1 - v0))
   const [ou, ov] = [(MINI.w - (u1 - u0) * k) / 2 - u0 * k, (MINI.h - (v1 - v0) * k) / 2 - v0 * k]
   return {
-    to: (c: Cell): Cell => {
-      const [u, v] = flat(c)
-      return [ou + u * k, ov + v * k]
-    },
-    from: ([mx, my]: Cell): Cell => {
-      const [u, v] = [(mx - ou) / k / 0.866, ((my - ov) / k) * 2]
-      return [(u + v) / 2, (v - u) / 2]
-    },
     points: (cells: Cell[]) => cells.map((c) => miniPoint(c)).join(" "),
   }
   function miniPoint(c: Cell) {
@@ -275,8 +280,6 @@ const BEAM = { h: 5, haze: 0.5, core: 0.07 }
 /** A block's inset in its cell, and a genesis tower's tiers: inset and top of each. */
 const INSET = 0.15
 const TOWER_INSET = 0.1
-/** Lights from the calmest: a chip's mark is its realm's last, and a phone opens on the realm with the latest. */
-const CALM: Light[] = ["online", "silent", "expiring", "expired", "blocked"]
 const TIERS: [number, number][] = [
   [0.04, 0.35],
   [0.18, 1.15],
@@ -339,7 +342,8 @@ const segments = (path: Cell[], h = 0.01) =>
 /** A block's faces over the floor: its top lit most, the side facing right less, the one facing left least; a crown's top all lit. */
 function faces(colour: Rgb, floor: Rgb, { dim = 1, crown = false } = {}) {
   const m = (k: number) => new MeshBasicMaterial({ color: srgb(mixRgb(floor, colour, k * dim)) })
-  const [right, top, left, hidden] = [m(0.22), crown ? m(1) : m(0.4), m(0.12), m(0)]
+  // The faces the camera never sees are not drawn.
+  const [right, top, left, hidden] = [m(0.22), crown ? m(1) : m(0.4), m(0.12), new MeshBasicMaterial({ visible: false })]
   // BoxGeometry's groups: +x, -x, +y, -y, +z, -z.
   return [right, hidden, top, hidden, left, hidden]
 }
@@ -374,6 +378,8 @@ interface Spot {
 }
 /** The order labels are laid in: a node's tag nearest its block, then the delegations' days, then the realms' cards around them. */
 const RANKS: Record<string, number> = { tag: 0, wire: 1, card: 2 }
+/** How many places a label of each kind has a ring: the places of one ring are as near as each other. */
+const RING: Record<string, number> = { tag: 3, wire: 4, card: 8 }
 
 const meets = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 
@@ -420,6 +426,10 @@ interface Engine {
   setModel: (model: NetworkModel) => { nodes: number; flows: number; online: number }
   setFocus: (id: string | null) => void
   setSelected: (id: string | null) => void
+  /** Lay the labels out again: what is over the canvas changed. */
+  relabel: () => void
+  /** Fly in to a realm, by id, or out to the whole network, letting go of a node selected elsewhere. */
+  fly: (realm: string | null) => void
   controls: SceneControls
   dispose: () => void
 }
@@ -470,6 +480,11 @@ function createEngine(
   let lifts = new Map<string, Group>()
   let trails: { a: string; b: string; route: LineMaterial[]; moving: Group | null }[] = []
 
+  /** What a click can land on: zones' floors and blocks' bodies. */
+  let pickables: Object3D[] = []
+  /** The colours read for the model drawn, and what it drew, to skip a model that draws the same. */
+  let pal: Palette | null = null
+  let drawn = ""
   /** The node selected, and the ring turning on the floor round its block. */
   let selected: string | null = null
   const marks = new Group()
@@ -482,10 +497,17 @@ function createEngine(
   /** Where the camera looks on the floor, and how many pixels a cell is. */
   const view = { x: 0, y: 0, scale: 24 }
   let home = { ...view }
-  /** The realm it has flown in to, and a flight under way. */
+  /**
+   * The realm it has flown in to, and a flight under way; whether the camera
+   * is still where it last flew (no pan or zoom since), so a resize or a new
+   * model frames it again, and the scale it flew to.
+   */
   let flown: string | null = null
   let flight: { from: typeof view; to: typeof view; t0: number } | null = null
+  let settled = true
+  let framed = view.scale
   let told = ""
+  let floorTold = ""
   const w = () => host.clientWidth || 1
   const h = () => host.clientHeight || 1
 
@@ -498,8 +520,13 @@ function createEngine(
     camera.updateMatrixWorld()
     // The floor follows the camera, a whole cell at a time, so its lines stay on the cells.
     floor.position.set(Math.round(view.x), 0, Math.round(view.y))
-    const now = { camera: flown, floor: `${Math.round(view.x)},${Math.round(view.y)}`, motion, focus, lit, selected }
-    const key = `${now.camera}|${now.floor}|${now.motion}|${now.focus}|${now.lit}|${now.selected}`
+    const cell = `${Math.round(view.x)},${Math.round(view.y)}`
+    if (cell !== floorTold) {
+      floorTold = cell
+      host.closest("[data-slot=card]")?.setAttribute("data-floor", cell)
+    }
+    const now = { camera: flown, flight: !!flight, motion, focus, lit, selected }
+    const key = `${now.camera}|${now.flight}|${now.motion}|${now.focus}|${now.lit}|${now.selected}`
     if (key !== told) {
       told = key
       on.view(now)
@@ -523,7 +550,13 @@ function createEngine(
   /** Each label's size, read once a model, and the place it last took, tried first so it holds still. */
   let sizes = new WeakMap<HTMLElement, { w: number; h: number }>()
   const chosen = new Map<string, number>()
+  /** Labels are laid out again only when the view moved or what lies over it changed (`gen`). */
+  let gen = 0
+  let placed = ""
   const place = () => {
+    const key = `${view.x}|${view.y}|${view.scale}|${w()}|${h()}|${gen}`
+    if (key === placed) return
+    placed = key
     for (const el of overlay.querySelectorAll<HTMLElement>("[data-at]:not([data-label])")) {
       const p = anchors.get(el.dataset.at ?? "")
       el.style.visibility = p ? "visible" : "hidden"
@@ -572,9 +605,14 @@ function createEngine(
         !taken.some((t) => meets(t, o.box)) &&
         (!offZones || !hulls.some((z) => crosses(o.box, z)))
       const card = el.dataset.kind === "card"
-      const last = chosen.get(id)
-      const order = last !== undefined && last < options.length ? [options[last], ...options] : options
-      const spot = order.find((o) => fits(o, card)) ?? (card ? order.find((o) => fits(o, false)) : undefined)
+      // The place it took last, while that is as near as the nearest place free now, so it holds still but never strays.
+      const ring = (o: Spot) => Math.floor(options.indexOf(o) / (RING[el.dataset.kind ?? ""] ?? 1))
+      const pick = (offZones: boolean) => {
+        const best = options.find((o) => fits(o, offZones))
+        const last = options[chosen.get(id) ?? -1]
+        return last && best && fits(last, offZones) && ring(last) <= ring(best) ? last : best
+      }
+      const spot = pick(card) ?? (card ? pick(false) : undefined)
       el.style.visibility = spot ? "visible" : "hidden"
       if (!spot) continue
       chosen.set(id, options.indexOf(spot))
@@ -661,8 +699,7 @@ function createEngine(
     const det = a * d - b * c
     view.x -= (d * dx - b * dy) / det
     view.y -= (-c * dx + a * dy) / det
-    flight = null
-    invalidate()
+    moved()
   }
   /** Zoom by `k` about a point of the canvas, which stays where it is. */
   const zoomAt = (k: number, sx = w() / 2, sy = h() / 2) => {
@@ -672,11 +709,26 @@ function createEngine(
     view.x = fx - (fx - view.x) * r
     view.y = fy - (fy - view.y) * r
     view.scale = next
-    flight = null
-    invalidate()
+    moved()
   }
+  /**
+   * The camera moved by hand: no longer where it flew, and no longer in the
+   * realm it flew to once that realm's middle leaves the view or it is zoomed
+   * out to under half the scale it flew in at.
+   */
+  const moved = () => {
+    flight = null
+    settled = false
+    const z = flown ? zoneOf(flown) : undefined
+    if (z) {
+      const c = project(at([(z.x0 + z.x1) / 2, (z.y0 + z.y1) / 2]))
+      if (c.x < 0 || c.y < 0 || c.x > w() || c.y > h() || view.scale < framed / 2) flown = null
+    }
+    if (motion === "running") invalidate()
+    else still()
+  }
+  const zoneOf = (id: string) => model?.zones.find((x) => x.id === id)
 
-  /** The view that frames a box of the floor, filling `fill` of the canvas. */
   /**
    * The view that frames a box of the floor, filling `fill` of the canvas
    * between what lies over its top and its foot (a phone's realm chips and
@@ -703,6 +755,8 @@ function createEngine(
 
   const flyTo = (to: typeof view, realm: string | null) => {
     flown = realm
+    settled = true
+    framed = to.scale
     // Out of sight there is nothing to see it fly: it is there.
     if (motion !== "running") {
       flight = null
@@ -713,10 +767,36 @@ function createEngine(
     flight = { from: { ...view }, to, t0: performance.now() }
     invalidate()
   }
+  /** Where a flight to a realm, or out to the whole network, ends. */
+  const target = (realm: string | null) => {
+    const z = realm ? zoneOf(realm) : undefined
+    return z ? { to: framing(z, FILL_REALM), realm: z.id } : { to: (home = model ? framing(model.bounds, FILL) : home), realm: null }
+  }
   const fly = (realm: string | null) => {
-    const z = realm ? model?.zones.find((x) => x.id === realm) : undefined
-    if (z) flyTo(framing(z, FILL_REALM), z.id)
-    else flyTo(home, null)
+    // A node selected is let go of when the camera leaves its realm.
+    const b = selected ? model?.blocks.find((x) => x.id === selected) : undefined
+    if (b && b.realm !== realm) on.select(null)
+    const { to, realm: r } = target(realm)
+    flyTo(to, r)
+  }
+  /**
+   * The size of the view or of the network changed: while the camera is
+   * where it last flew, it is there again, framed anew; a realm no longer
+   * drawn sends it back out to the whole network.
+   */
+  const reframe = () => {
+    if (!model) return
+    if (flown && !zoneOf(flown)) flown = null
+    const { to, realm } = target(flown)
+    if (!settled) return
+    if (flight) flight.to = to
+    else {
+      Object.assign(view, to)
+      flown = realm
+      framed = to.scale
+    }
+    if (motion === "running") invalidate()
+    else still()
   }
 
   /** The minimap's window: the floor the canvas shows, in the minimap's box. */
@@ -771,27 +851,25 @@ function createEngine(
       still()
     } else invalidate()
   }
-  const watch = new IntersectionObserver(([entry]) => {
-    seen = entry.isIntersecting
+  const watch = new IntersectionObserver((entries) => {
+    seen = entries[entries.length - 1].isIntersecting
     rerun()
   })
   watch.observe(host)
   document.addEventListener("visibilitychange", rerun)
 
   const resize = () => {
+    // A window moved to another screen may change the pixel ratio.
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
     renderer.setSize(w(), h(), false)
     sizes = new WeakMap()
+    gen++
+    reframe()
     invalidate()
   }
   const sized = new ResizeObserver(resize)
   sized.observe(host)
   resize()
-
-  /** The camera framing the whole network: where it starts, and where Reset view and Esc fly back to. */
-  const frame = (m: NetworkModel) => {
-    home = framing(m.bounds, FILL)
-    Object.assign(view, home)
-  }
 
   /** Every geometry and material under `o` let go, but the shared box. */
   const release = (o: Object3D) => {
@@ -813,14 +891,9 @@ function createEngine(
     fill.position.set(z.x0 + w / 2, 0.002, z.y0 + d / 2)
     fill.userData = { zone: z.id }
     content.add(fill)
-    const ring: Cell[] = [
-      [z.x0, z.y0],
-      [z.x1, z.y0],
-      [z.x1, z.y1],
-      [z.x0, z.y1],
-      [z.x0, z.y0],
-    ]
-    content.add(glowLines(segments(ring), colour, 1.25).group)
+    pickables.push(fill)
+    const ring = corners4(z)
+    content.add(glowLines(segments([...ring, ring[0]]), colour, 1.25).group)
     // A brighter tick along each corner, a cell each way.
     const ticks = ([cx, cy, sx, sy]: number[]): Cell[] => [
       [cx + sx, cy],
@@ -842,8 +915,7 @@ function createEngine(
 
   /** A box of the block: its faces and its glowing edges, from `z0` up to `z1`, inset in its cell. */
   const tier = (group: Group, light: Light, p: Palette, inset: number, z0: number, z1: number, crown = false) => {
-    // An expiring node is still online: lit in the accent, its edges blinking to the critical tone.
-    const colour = p.tone(light === "expiring" ? "ok" : LIGHT_TONE[light])
+    const colour = p.light(light)
     const silent = light === "silent"
     const body = new Mesh(box, faces(colour, p.floor, { dim: silent ? 0.6 : 1, crown: crown && !silent }))
     body.scale.set(1 - 2 * inset, z1 - z0, 1 - 2 * inset)
@@ -900,7 +972,7 @@ function createEngine(
   /** A ring on the floor growing out from a block's base and fading, the next block's a beat later. */
   let order = 0
   const pulse = (group: Group, p: Palette, light: Light, i: number) => {
-    const ring = glowLines(square(0, 0, 0.5, 0.004), p.tone(light === "expiring" ? "ok" : LIGHT_TONE[light]), 1.25, { halo: 2 })
+    const ring = glowLines(square(0, 0, 0.5, 0.004), p.light(light), 1.25, { halo: 2 })
     group.add(ring.group)
     const lag = (i * 0.37) % PULSE
     tickers.push((t) => {
@@ -911,17 +983,47 @@ function createEngine(
     })
   }
 
+  /**
+   * A folded realm's tower: a storey a node, in its light, the calmest at the
+   * foot. Each run of one light is one box, a seam round it between storeys,
+   * so a tower of a hundred nodes is a few boxes.
+   */
+  const storeys = (group: Group, b: Block, p: Palette) => {
+    const n = b.storeys.length
+    const per = (b.height - HEIGHT.base) / n
+    const top = (i: number) => HEIGHT.base + i * per
+    const bodies: Mesh[] = []
+    for (let i = 0; i < n; ) {
+      let j = i + 1
+      while (j < n && b.storeys[j] === b.storeys[i]) j++
+      bodies.push(tier(group, b.storeys[i], p, TOWER_INSET, i ? top(i) : 0, top(j)))
+      const r = 0.5 - TOWER_INSET + 0.002
+      const seams = Array.from({ length: j - i - 1 }, (_, k) => square(0, 0, r, top(i + k + 1))).flat()
+      if (seams.length) {
+        // Dark lines in the floor's colour, drawn over the box rather than added to it.
+        const geometry = new LineSegmentsGeometry()
+        geometry.setPositions(seams)
+        const material = new LineMaterial({ linewidth: 1.5 })
+        srgb(p.floor, material.color)
+        group.add(new LineSegments2(geometry, material))
+      }
+      i = j
+    }
+    return bodies
+  }
+
   const drawBlock = (b: Block, p: Palette) => {
     const group = new Group()
-    // A folded realm's tower: a storey a node, in its light, the calmest at the foot.
-    const per = b.storeys.length ? (b.height - HEIGHT.base) / b.storeys.length : 0
     const bodies =
       b.kind === "genesis"
         ? TIERS.map(([inset, top], i) => tier(group, b.light, p, inset, i ? TIERS[i - 1][1] : 0, top, i === TIERS.length - 1))
         : b.kind === "tower"
-          ? b.storeys.map((l, i) => tier(group, l, p, TOWER_INSET, i ? HEIGHT.base + i * per : 0, HEIGHT.base + (i + 1) * per))
+          ? storeys(group, b, p)
           : [tier(group, b.light, p, INSET, 0, b.height)]
-    for (const body of bodies) body.userData = { block: b.id }
+    for (const body of bodies) {
+      body.userData = { block: b.id }
+      pickables.push(body)
+    }
     if (b.kind === "genesis" && b.live) beacon(group, p)
     if (b.live) pulse(group, p, b.light, order++)
     group.position.set(b.cell[0] + 0.5, 0, b.cell[1] + 0.5)
@@ -951,7 +1053,7 @@ function createEngine(
     turn = null
     const b = selected ? model?.blocks.find((x) => x.id === selected) : undefined
     if (!b) return
-    const fg = themeRgb(host, "--foreground", [250, 250, 250])
+    const fg = pal?.fg ?? [250, 250, 250]
     const ring = glowLines(square(0, 0, 0.72, 0.006), fg, 1.5, { halo: 2, dash: [0.4, 0.2] })
     const frame = glowLines(square(0, 0, 0.9, 0.006), fg, 1, { halo: 1, opacity: 0.35 })
     const group = new Group().add(ring.group, frame.group)
@@ -962,9 +1064,22 @@ function createEngine(
     }
   }
 
+  /** What a model draws, without the words its labels and tooltips say: a model that draws the same is not drawn again. */
+  const drawing = (m: NetworkModel) =>
+    JSON.stringify([m.zones, m.wires, m.flows, m.blocks.map((b) => ({ ...b, node: b.node && b.node.id }))])
+
   const setModel = (m: NetworkModel) => {
     const first = !model
     model = m
+    const report = { nodes: m.members.length, flows: m.flows.length, online: m.online }
+    gen++
+    const sig = drawing(m)
+    if (sig === drawn) {
+      if (motion === "running") invalidate()
+      else still()
+      return report
+    }
+    drawn = sig
     for (const child of [...content.children]) {
       release(child)
       content.remove(child)
@@ -973,13 +1088,13 @@ function createEngine(
     order = 0
     lifts = new Map()
     trails = []
-    const p = palette(host)
+    pickables = []
+    const p = (pal = palette(host))
     srgb(p.tone("ok"), (floor.material as ShaderMaterial).uniforms.uColour.value)
 
     for (const z of m.zones) drawZone(z, p)
     m.wires.forEach((wire, i) => {
-      const zone = m.zones.find((z) => z.id === wire.realm)
-      const colour = wire.tone === "ok" || wire.tone === "default" ? p.realm(zone?.hue ?? 0) : p.tone(wire.tone)
+      const colour = wire.tone === "ok" ? p.realm(wire.hue) : p.tone(wire.tone)
       content.add(glowLines(segments(wire.path), colour, 1.5, { opacity: 0.6 }).group)
       const trail = lightTrail(segments(wire.path, 0.012), colour, 2, 2.2, i * 0.7)
       content.add(trail.group)
@@ -987,8 +1102,7 @@ function createEngine(
     })
     for (const b of m.blocks) drawBlock(b, p)
     m.flows.forEach((f, i) => {
-      const zone = m.zones.find((z) => z.id === f.realm)
-      const colour = p.realm(zone?.hue ?? 0)
+      const colour = p.realm(f.hue)
       const points = segments(f.path, 0.008)
       const route = glowLines(points, colour, f.heavy ? 2 : 1.25, { halo: 2 })
       content.add(route.group)
@@ -1018,17 +1132,22 @@ function createEngine(
 
     mini = miniMap(m.zones)
     mark()
-    if (first) frame(m)
+    // The first model is framed whole; a later one frames the camera's realm, or the whole network, anew.
+    if (first) {
+      Object.assign(view, (home = framing(m.bounds, FILL)))
+      framed = view.scale
+    }
+    reframe()
     if (motion === "running") invalidate()
     else still()
-    return { nodes: m.members.length, flows: m.flows.length, online: m.online }
+    return report
   }
 
   // What a click lands on: a block, else a zone, else the open floor.
   const ray = new Raycaster()
   const pick = (sx: number, sy: number) => {
     ray.setFromCamera(new Vector2((sx / w()) * 2 - 1, 1 - (sy / h()) * 2), camera)
-    const hits = ray.intersectObjects(content.children, true).map((x) => x.object.userData as Hit)
+    const hits = ray.intersectObjects(pickables, false).map((x) => x.object.userData as Hit)
     return hits.find((u) => u.block) ?? hits.find((u) => u.zone) ?? null
   }
   const click = (sx: number, sy: number) => {
@@ -1038,10 +1157,7 @@ function createEngine(
       if (b?.node) on.select(b.id)
       else if (b) on.unfold(b.realm)
     } else if (hit?.zone) fly(hit.zone)
-    else {
-      on.select(null)
-      fly(null)
-    }
+    else fly(null)
   }
 
   // A mouse or pen drags the floor; on a touch screen one finger is the
@@ -1054,6 +1170,8 @@ function createEngine(
     return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
   const onDown = (e: PointerEvent) => {
+    // Only the main button: a right click opens the browser's menu and leaves the map be.
+    if (e.pointerType === "mouse" && e.button !== 0) return
     const p = local(e)
     pointers.set(e.pointerId, p)
     press = pointers.size === 1 ? { ...p, moved: false } : null
@@ -1095,6 +1213,10 @@ function createEngine(
     pointers.delete(e.pointerId)
     press = null
   }
+  // Two fingers are the map's: the page neither scrolls nor zooms under them.
+  const onTouch = (e: TouchEvent) => {
+    if (e.touches.length > 1) e.preventDefault()
+  }
   // The wheel zooms about the pointer by as much as it turned: a trackpad's pinch is a run of small ones.
   const onWheel = (e: WheelEvent) => {
     e.preventDefault()
@@ -1117,10 +1239,7 @@ function createEngine(
     if (step[k]) panBy(...step[k])
     else if (k === "+" || k === "=") zoomAt(ZOOM)
     else if (k === "-") zoomAt(1 / ZOOM)
-    else if (k === "escape") {
-      on.select(null)
-      fly(null)
-    }
+    else if (k === "escape") fly(null)
     else return
     e.preventDefault()
   }
@@ -1134,7 +1253,9 @@ function createEngine(
   canvas.addEventListener("pointermove", onMove)
   canvas.addEventListener("pointerup", onUp)
   canvas.addEventListener("pointercancel", onCancel)
+  canvas.addEventListener("lostpointercapture", onCancel)
   canvas.addEventListener("pointerleave", onLeave)
+  canvas.addEventListener("touchmove", onTouch, { passive: false })
   canvas.addEventListener("wheel", onWheel, { passive: false })
   canvas.addEventListener("keydown", onKey)
   canvas.addEventListener("webglcontextlost", onLost)
@@ -1145,19 +1266,26 @@ function createEngine(
       focus = id
       light()
       canvas.style.cursor = id ? "pointer" : "grab"
+      gen++
       aim()
       invalidate()
     },
     setSelected: (id) => {
       selected = id
       mark()
+      gen++
       aim()
       invalidate()
     },
+    // Before paint, so a label that came is never shown where it was not placed.
+    relabel: () => {
+      gen++
+      place()
+    },
+    fly,
     controls: {
       zoom: (dir) => zoomAt(dir > 0 ? ZOOM : 1 / ZOOM),
       reset: () => fly(null),
-      fly,
     },
     dispose: () => {
       disposing = true
@@ -1169,7 +1297,9 @@ function createEngine(
       canvas.removeEventListener("pointermove", onMove)
       canvas.removeEventListener("pointerup", onUp)
       canvas.removeEventListener("pointercancel", onCancel)
+      canvas.removeEventListener("lostpointercapture", onCancel)
       canvas.removeEventListener("pointerleave", onLeave)
+      canvas.removeEventListener("touchmove", onTouch)
       canvas.removeEventListener("wheel", onWheel)
       canvas.removeEventListener("keydown", onKey)
       canvas.removeEventListener("webglcontextlost", onLost)
@@ -1184,7 +1314,7 @@ function createEngine(
 }
 
 /** The canvas and the labels laid over it. */
-export function NetworkScene({ model, focus, theme, summary, traffic, phone, onOpen, onFold, onReport, onView, ref }: SceneProps) {
+export function NetworkScene({ model, focus, summary, read, phone, onOpen, onFold, onReport, onView, ref }: SceneProps) {
   const hostRef = React.useRef<HTMLDivElement>(null)
   const overlayRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
@@ -1201,12 +1331,23 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
   // A realm's card opens while the pointer is on it, its zone or one of its blocks.
   const open = card ?? (hit?.block ? model.blocks.find((b) => b.id === hit.block)?.realm : hit?.zone) ?? null
   const [picked, setPicked] = React.useState<string | null>(null)
-  const selected = picked && model.blocks.some((b) => b.id === picked && b.node) ? picked : null
-  /** Select a node, flying in to its realm; or let it go. */
+  const zoneOf = new Map(model.zones.map((z) => [z.id, z]))
+  const blockOf = new Map(model.blocks.map((b) => [b.id, b]))
+  const selected = picked && blockOf.get(picked)?.node ? picked : null
+  /**
+   * Select a node, flying in to its realm, which shows its nodes first if it
+   * was folded; or let it go. The flight lets go of a node selected in
+   * another realm, so it comes first.
+   */
   const select = (id: string | null) => {
+    setRow(null)
+    setCard(null)
+    const n = id ? model.members.find((x) => x.id === id) : undefined
+    if (n) {
+      if (zoneOf.get(n.realm)?.folded) onFold(n.realm, false)
+      engineRef.current?.fly(n.realm)
+    }
     setPicked(id)
-    const b = id ? model.blocks.find((x) => x.id === id) : undefined
-    if (b) engineRef.current?.controls.fly(b.realm)
   }
   const selectEvent = React.useEffectEvent((id: string | null) => select(id))
   const unfold = React.useEffectEvent((realm: string) => onFold(realm, false))
@@ -1224,7 +1365,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
     const overlay = overlayRef.current
     if (!host || !overlay) return
     const canvas = document.createElement("canvas")
-    canvas.className = "absolute inset-0 block size-full"
+    canvas.className = "absolute inset-0 block size-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
     canvas.setAttribute("role", "img")
     const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, powerPreference: "low-power" })
     if (!gl) {
@@ -1233,7 +1374,11 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
     }
     host.prepend(canvas)
     canvasRef.current = canvas
-    const engine = createEngine(host, overlay, canvas, gl, { lost: () => report({ state: "fallback" }), view: (v) => viewed(v), hover: (h) => hovered(h), select: (id) => selectEvent(id),
+    const engine = createEngine(host, overlay, canvas, gl, {
+      lost: () => report({ state: "fallback" }),
+      view: (v) => viewed(v),
+      hover: (h) => hovered(h),
+      select: (id) => selectEvent(id),
       unfold: (realm) => unfold(realm),
     })
     engineRef.current = engine
@@ -1250,26 +1395,30 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
   }, [summary])
 
   React.useLayoutEffect(() => {
+    const engine = engineRef.current
+    if (engine) report({ state: "ready", ...engine.setModel(model) })
+  }, [model])
+
+  React.useLayoutEffect(() => {
     engineRef.current?.setFocus(shown)
-  }, [shown, model])
+  }, [shown])
 
   React.useLayoutEffect(() => {
     engineRef.current?.setSelected(selected)
-  }, [selected, model])
+  }, [selected])
 
+  // Whatever this commit changed over the canvas (a card opened, a tag or tooltip came) is laid out again.
   React.useLayoutEffect(() => {
-    const engine = engineRef.current
-    if (engine) report({ state: "ready", ...engine.setModel(model) })
-  }, [model, theme])
+    engineRef.current?.relabel()
+  })
 
   // A phone opens flown in to the realm that most needs someone, once a scene.
   const opened = React.useRef<Engine | null>(null)
   React.useLayoutEffect(() => {
     if (!phone || !engineRef.current || opened.current === engineRef.current) return
     opened.current = engineRef.current
-    const worst = (z: Zone) => Math.max(...model.blocks.filter((b) => b.realm === z.id).map((b) => CALM.indexOf(b.light)), 0)
-    const first = [...model.zones].sort((a, b) => worst(b) - worst(a))[0]
-    if (first) engineRef.current.controls.fly(first.id)
+    const first = [...model.zones].sort((a, b) => LIGHTS.indexOf(b.light) - LIGHTS.indexOf(a.light))[0]
+    if (first) engineRef.current.fly(first.id)
   }, [phone, model])
 
   React.useImperativeHandle(
@@ -1277,14 +1426,12 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
     () => ({
       zoom: (dir) => engineRef.current?.controls.zoom(dir),
       reset: () => engineRef.current?.controls.reset(),
-      fly: (realm) => engineRef.current?.controls.fly(realm),
     }),
     []
   )
 
-  const hueOf = new Map(model.zones.map((z) => [z.id, z.hue]))
-  const flown = camera ? model.zones.find((z) => z.id === camera) : undefined
-  const fly = React.useCallback((realm: string | null) => engineRef.current?.controls.fly(realm), [])
+  const flown = camera ? zoneOf.get(camera) : undefined
+  const fly = React.useCallback((realm: string | null) => engineRef.current?.fly(realm), [])
   const cardOf = (z: Zone, pinned: boolean) => (
     <RealmCard
       key={z.id}
@@ -1329,15 +1476,13 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
                   data-at={`wire:${wire.realm}`}
                   data-label={`wire:${wire.realm}`}
                   data-kind="wire"
-                  data-wire={model.zones.find((z) => z.id === wire.realm)?.name}
+                  data-wire={zoneOf.get(wire.realm)?.name}
                   data-tone={wire.tone}
-                  className={cn(
-                    label,
-                    "border bg-card px-1.5 font-mono text-xs",
-                    wire.tone === "ok" || wire.tone === "default" ? "text-foreground" : "border-destructive text-destructive"
-                  )}
-                  style={wire.tone === "ok" || wire.tone === "default" ? { borderColor: realmCss(hueOf.get(wire.realm) ?? 0) } : undefined}
+                  className={cn(label, "flex items-center gap-1.5 border bg-card px-1.5 font-mono text-xs")}
+                  style={wire.tone === "ok" ? { borderColor: realmCss(wire.hue) } : undefined}
                 >
+                  {/* A delegation that needs someone: its tone's mark, its words in the page's colour. */}
+                  {wire.tone !== "ok" && <ToneMark tone={wire.tone} />}
                   {wire.label}
                 </span>
               )
@@ -1351,7 +1496,7 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
             data-light={b.light}
             data-beacon={b.kind === "genesis" ? (b.live ? "lit" : "dark") : undefined}
             data-pulse={b.live ? "on" : "still"}
-            data-tower={b.kind === "tower" ? model.zones.find((z) => z.id === b.realm)?.name : undefined}
+            data-tower={b.kind === "tower" ? zoneOf.get(b.realm)?.name : undefined}
             data-storeys={b.kind === "tower" ? b.storeys.length : undefined}
             className={point}
           />
@@ -1366,12 +1511,9 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
                 data-label={`tag:${b.id}`}
                 data-kind="tag"
                 data-tag={b.id}
-                className={cn(
-                  label,
-                  "border bg-card px-1.5 font-mono text-xs",
-                  LIGHT_TONE[b.light] === "muted" ? "text-foreground/60" : "border-destructive text-destructive"
-                )}
+                className={cn(label, "flex items-center gap-1.5 border bg-card px-1.5 font-mono text-xs")}
               >
+                <ToneMark tone={LIGHT_TONE[b.light]} />
                 {b.tag}
               </span>
             )
@@ -1385,29 +1527,26 @@ export function NetworkScene({ model, focus, theme, summary, traffic, phone, onO
               aria-label="Realms"
               className="pointer-events-auto absolute inset-x-0 top-0 z-10 flex gap-1.5 overflow-x-auto border-b bg-card/90 px-3 py-2"
             >
-              {model.zones.map((z) => {
-                const light = model.blocks.filter((b) => b.realm === z.id).reduce<Light>((t, b) => (CALM.indexOf(b.light) > CALM.indexOf(t) ? b.light : t), "online")
-                return (
-                  <Button key={z.id} variant={camera === z.id ? "secondary" : "outline"} size="sm" aria-pressed={camera === z.id} onClick={() => fly(z.id)}>
-                    <StatusDot tone={LIGHT_TONE[light]} className="size-2" />
-                    {z.name}
-                  </Button>
-                )
-              })}
+              {model.zones.map((z) => (
+                <Button key={z.id} variant={camera === z.id ? "secondary" : "outline"} size="lg" aria-pressed={camera === z.id} onClick={() => fly(z.id)}>
+                  <StatusDot tone={LIGHT_TONE[z.light]} className="size-2" />
+                  {z.name}
+                </Button>
+              ))}
             </div>
             <div data-foot data-obstacle className="pointer-events-auto absolute inset-x-0 bottom-0 z-10 h-2/5 overflow-y-auto border-t bg-card/95">
               {selected ? (
-                <Inspector model={model} id={selected} traffic={traffic} phone onOpen={onOpen} onClose={() => setPicked(null)} />
+                <Inspector model={model} id={selected} read={read} phone onOpen={onOpen} onClose={() => setPicked(null)} />
               ) : flown ? (
                 cardOf(flown, true)
               ) : (
-                <p className="px-3 py-2.5 text-sm text-foreground/60">Choose a realm above to list its nodes.</p>
+                <RealmList model={model} onFly={fly} />
               )}
             </div>
           </>
         ) : selected ? (
           <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
-            <Inspector model={model} id={selected} traffic={traffic} onOpen={onOpen} onClose={() => setPicked(null)} />
+            <Inspector model={model} id={selected} read={read} onOpen={onOpen} onClose={() => setPicked(null)} />
           </div>
         ) : flown ? (
           <div data-obstacle className="pointer-events-auto absolute top-3 left-3 z-10">
@@ -1460,6 +1599,7 @@ function RealmCard({
 }) {
   const nodes = model.members.filter((n) => n.realm === z.id)
   const relays = z.root ? nodes.reduce((t, n) => t + n.relay, 0) : 0
+  const tap = phone ? "icon-lg" : "icon-xs"
   return (
     <div
       data-realm-card={z.name}
@@ -1478,7 +1618,7 @@ function RealmCard({
     >
       <Button
         variant="ghost"
-        size="icon-xs"
+        size={tap}
         tabIndex={-1}
         aria-label={`${z.folded ? "Show" : "Hide"} ${z.name}'s nodes`}
         className="absolute top-1.5 right-1.5"
@@ -1496,7 +1636,7 @@ function RealmCard({
             {z.online} of {z.total}
           </span>{" "}
           online
-          {relays > 0 && ` · ${relays} relay circuits`}
+          {relays > 0 && ` · ${plural(relays, "relay circuit")}`}
           {z.revoked > 0 && ` · ${z.revoked} revoked`}
         </span>
       </button>
@@ -1515,14 +1655,54 @@ function RealmCard({
             >
               <StatusDot tone={LIGHT_TONE[n.light]} className="size-2" />
               <span className="font-mono">{n.name}</span>
-              <span className="text-foreground/60">{!n.live ? "Not reporting" : n.relayed ? "relayed" : n.genesis && n.relay ? `relays ${n.relay}` : ""}</span>
+              <span className="text-foreground/60">{note(n)}</span>
               <span className="flex-1" />
-              <span className={cn("font-mono", n.light === "expiring" || n.light === "expired" ? "text-destructive" : "text-foreground/60")}>{n.cred}</span>
+              <Cred n={n} />
             </li>
           ))}
         </ul>
       )}
     </div>
+  )
+}
+
+/** How a node is reached, in a word or two: not reporting (and why), relayed, or the circuits a genesis node relays. */
+function note(n: LayoutNode) {
+  if (!n.live) return n.word
+  if (n.relayed) return "relayed"
+  return n.genesis && n.relay ? `relays ${plural(n.relay, "circuit")}` : ""
+}
+
+/** A credential's days, in the page's colour, with its tone's mark when it needs someone. */
+function Cred({ n, long = false }: { n: LayoutNode; long?: boolean }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1.5 font-mono", n.credTone === "default" && !long && "text-foreground/60")}>
+      <ToneMark tone={n.credTone} />
+      {long && n.cred !== "Expired" ? `${n.cred} left` : n.cred}
+    </span>
+  )
+}
+
+/** A phone's map over the whole network: each realm, its light and how many are online; a tap flies there. */
+function RealmList({ model, onFly }: { model: NetworkModel; onFly: (realm: string) => void }) {
+  return (
+    <ul aria-label="Realms on the map" className="py-1">
+      {model.zones.map((z) => (
+        <li key={z.id}>
+          <button type="button" className="flex h-11 w-full items-center gap-2 border-l-4 px-3 text-left text-sm" style={{ borderLeftColor: realmCss(z.hue) }} onClick={() => onFly(z.id)}>
+            <StatusDot tone={LIGHT_TONE[z.light]} className="size-2" />
+            <span className="font-semibold">{z.name}</span>
+            <span className="flex-1" />
+            <span className="text-foreground/60">
+              <span className="font-mono text-foreground">
+                {z.online} of {z.total}
+              </span>{" "}
+              online
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -1556,35 +1736,32 @@ function Minimap({ model, camera, onFly }: { model: NetworkModel; camera: string
 
 /**
  * The selected node's inspector, in the view's corner: its state, its
- * credential, how it is reached, and, when the flows were read, its last
- * hour's traffic with its three largest peers; Open node opens its sheet.
+ * credential, how it is reached, and, where its realm's flows were read, its
+ * last hour's traffic with its three largest peers (folded realms' included);
+ * Open node opens its sheet.
  */
 function Inspector({
   model,
   id,
-  traffic,
+  read,
   phone = false,
   onOpen,
   onClose,
 }: {
   model: NetworkModel
   id: string
-  traffic: boolean
+  read: ReadonlySet<string> | null
   phone?: boolean
   onOpen: (id: string) => void
   onClose: () => void
 }) {
-  const b = model.blocks.find((x) => x.id === id)
-  const n = b?.node
-  if (!b || !n) return null
-  const zone = model.zones.find((z) => z.id === b.realm)
+  const n = model.members.find((x) => x.id === id)
+  if (!n) return null
+  const zone = model.zones.find((z) => z.id === n.realm)
   const names = new Map(model.members.map((x) => [x.id, x.name]))
-  const peers = model.flows
-    .filter((f) => f.a === n.id || f.b === n.id)
-    .map((f) => ({ id: f.a === n.id ? f.b : f.a, bytes: f.bytes }))
-    .sort((p, q) => q.bytes - p.bytes)
+  const peers = model.pairs.filter((f) => f.a === n.id || f.b === n.id).map((f) => ({ id: f.a === n.id ? f.b : f.a, bytes: f.bytes }))
   const total = peers.reduce((t, p) => t + p.bytes, 0)
-  const late = n.light === "expiring" || n.light === "expired"
+  const known = !!read?.has(n.realm)
   return (
     <section aria-label={n.name} data-inspector={n.id} className={cn("bg-card/95 text-xs", phone ? "w-full" : "w-68 border")}>
       <header className="flex items-center gap-2 border-b py-1 pr-1 pl-3">
@@ -1592,7 +1769,7 @@ function Inspector({
         <span className="font-mono text-sm font-semibold">{n.name}</span>
         <span className="text-foreground/60">{zone?.name}</span>
         <span className="flex-1" />
-        <Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
+        <Button variant="ghost" size={phone ? "icon-lg" : "icon-sm"} aria-label="Close" onClick={onClose}>
           <XIcon />
         </Button>
       </header>
@@ -1600,17 +1777,19 @@ function Inspector({
         <dt className="text-foreground/60">State</dt>
         <dd>{n.genesis ? `Genesis · ${n.word}` : n.word}</dd>
         <dt className="text-foreground/60">Credential</dt>
-        <dd className={cn("font-mono", late && "text-destructive")}>{n.cred === "Expired" ? "Expired" : `${n.cred} left`}</dd>
+        <dd>
+          <Cred n={n} long />
+        </dd>
         <dt className="text-foreground/60">Path</dt>
-        <dd>{!n.live ? "Not reporting" : n.genesis ? `Relays ${plural(n.relay, "circuit")}` : n.relayed ? "Relayed through the genesis nodes" : "Direct"}</dd>
-        {traffic && (
+        <dd>{!n.live ? "Not known" : n.relayed ? "Relayed through the genesis nodes" : n.genesis && n.relay ? `Relays ${plural(n.relay, "circuit")}` : "Direct"}</dd>
+        {read && (
           <>
             <dt className="text-foreground/60">Last hour</dt>
-            <dd className="font-mono">{peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
+            <dd className="font-mono">{!known ? "Not read" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
           </>
         )}
       </dl>
-      {traffic && peers.length > 0 && (
+      {known && peers.length > 0 && (
         <ul aria-label="Top peers" className="px-3 pb-2">
           {peers.slice(0, 3).map((p) => (
             <li key={p.id} className="flex h-5 items-center gap-2">
@@ -1622,7 +1801,7 @@ function Inspector({
         </ul>
       )}
       <div className="border-t px-1 py-1">
-        <Button variant="link" size="sm" onClick={() => onOpen(n.id)}>
+        <Button variant="link" size={phone ? "lg" : "sm"} onClick={() => onOpen(n.id)}>
           Open node
         </Button>
       </div>

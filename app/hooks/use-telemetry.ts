@@ -193,9 +193,12 @@ function useRealmFlows(realmId: string, { window, top, enabled }: { window: stri
   return useQuery({ ...flowsQuery(realmId, window, top), enabled })
 }
 
-/** Every realm's flows in one list; a realm the store could not answer for adds none. */
+/**
+ * Every realm's flows in one list, and which were read, in the order asked: a
+ * realm still loading, or that the store could not answer for, adds none.
+ */
 function combineFlows(results: UseQueryResult<ApiRealmFlows>[]) {
-  return { flows: results.flatMap((r) => r.data?.flows ?? []) }
+  return { flows: results.flatMap((r) => r.data?.flows ?? []), read: results.map((r) => r.data !== undefined) }
 }
 
 /**

@@ -10,13 +10,13 @@
  * The scene (`network-scene.tsx`, and three with it) loads only once a probe
  * has found WebGL2, and the probe's context is let go at once. Without WebGL,
  * or once the browser takes the scene's context away, the map is the list
- * alone. The view's state and what it drew are on the map's card as
- * `data-state` (`loading`, `ready`, `fallback`), `data-nodes` and
- * `data-flows`.
+ * alone. The view's state, what it drew and where its camera is are on the
+ * map's card (`overview-panels.tsx`, `NetworkMap`): `data-state` (`loading`,
+ * `ready`, `fallback`), `data-nodes`, `data-flows` and the rest.
  */
 import * as React from "react"
 import dynamic from "next/dynamic"
-import { LocateFixedIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
+import { ListIcon, LocateFixedIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Segmented } from "@/components/console/primitives"
@@ -26,11 +26,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { networkLayout, nodeLight, type LayoutInput } from "@/components/console/protect/network-layout"
 import type { SceneControls, SceneReport, SceneView } from "@/components/console/protect/network-scene"
 import { credShort, machineState, reachedText } from "@/components/console/protect/vocabulary"
-import { useTheme } from "@/components/theme"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useAllRealmFlows } from "@/hooks/use-telemetry"
-import { fdate, plural } from "@/lib/guardian/format"
+import { fday, plural } from "@/lib/guardian/format"
 import { meterTone } from "@/lib/guardian/tone"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
@@ -70,7 +69,7 @@ export type FoldMode = "nodes" | "realms"
 export function useNetworkView() {
   const webgl = React.useSyncExternalStore(never, canDraw, () => null)
   const [report, setReport] = React.useState<SceneReport | null>(null)
-  const [where, setWhere] = React.useState<SceneView>({ camera: null, floor: "", motion: "off-screen", focus: null, lit: 0, selected: null })
+  const [where, setWhere] = React.useState<SceneView>({ camera: null, flight: false, motion: "off-screen", focus: null, lit: 0, selected: null })
   // Every realm shown as its nodes or folded into one tower, and the realms set apart from that.
   const [mode, setMode] = React.useState<FoldMode>("nodes")
   const [fold, setFold] = React.useState<Record<string, boolean>>({})
@@ -87,13 +86,20 @@ export function useNetworkView() {
 
 export type NetworkViewState = ReturnType<typeof useNetworkView>
 
-/** Realms or Nodes: every realm folded into one tower, or every realm's nodes. */
-export function FoldSwitch({ view }: { view: NetworkViewState }) {
+/**
+ * Realms or Nodes: every realm folded into one tower, or every realm's nodes.
+ * With some realms folded and some not, neither is chosen.
+ */
+export function FoldSwitch({ view, phone = false }: { view: NetworkViewState; phone?: boolean }) {
+  const g = useConsole()
+  const folded = g.realms.filter((r) => view.folded(r.id)).length
+  const value: FoldMode | "" = folded === g.realms.length ? "realms" : folded === 0 ? "nodes" : ""
   return (
-    <Segmented
+    <Segmented<FoldMode | "">
       label="Show"
-      value={view.mode}
-      onValueChange={view.show}
+      value={value}
+      onValueChange={(v) => v && view.show(v)}
+      listClassName={phone ? "h-9" : undefined}
       items={[
         { value: "realms", label: "Realms" },
         { value: "nodes", label: "Nodes" },
@@ -102,27 +108,51 @@ export function FoldSwitch({ view }: { view: NetworkViewState }) {
   )
 }
 
-/** Zoom and back to the start: ghost buttons that step the view. */
-export function ViewButtons({ controls }: { controls: React.RefObject<SceneControls | null> }) {
+/**
+ * List view, which lays the realm list over the map (the way in by keyboard
+ * and screen reader, there while the scene loads), then zoom and back to the
+ * start once the scene is drawn: ghost buttons, a finger's size on a phone.
+ */
+export function ViewButtons({
+  controls,
+  list,
+  onList,
+  drawn,
+  phone = false,
+}: {
+  controls: React.RefObject<SceneControls | null>
+  list: boolean
+  onList: () => void
+  drawn: boolean
+  phone?: boolean
+}) {
+  const size = phone ? "icon-lg" : "icon-sm"
   const steps: [string, React.ReactNode, () => void][] = [
     ["Zoom in", <ZoomInIcon key="i" />, () => controls.current?.zoom(1)],
     ["Zoom out", <ZoomOutIcon key="o" />, () => controls.current?.zoom(-1)],
     ["Reset view", <LocateFixedIcon key="x" />, () => controls.current?.reset()],
   ]
   return (
-    <div role="group" aria-label="View" className="flex items-center gap-0.5">
-      {steps.map(([label, icon, act]) => (
-        <Tooltip key={label}>
-          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={act} />}>{icon}</TooltipTrigger>
-          <TooltipContent>{label}</TooltipContent>
-        </Tooltip>
-      ))}
+    <div className="flex items-center gap-0.5">
+      <Tooltip>
+        <TooltipTrigger render={<Button variant={list ? "secondary" : "ghost"} size={size} aria-label="List view" aria-pressed={list} onClick={onList} />}>
+          <ListIcon />
+        </TooltipTrigger>
+        <TooltipContent>List view</TooltipContent>
+      </Tooltip>
+      {drawn && (
+        <div role="group" aria-label="View" className="flex items-center gap-0.5">
+          {steps.map(([label, icon, act]) => (
+            <Tooltip key={label}>
+              <TooltipTrigger render={<Button variant="ghost" size={size} aria-label={label} onClick={act} />}>{icon}</TooltipTrigger>
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
-
-/** "1 Oct": a date in the year shown, short. */
-const dayMonth = (iso: string) => fdate(iso).split(" ").slice(0, 2).join(" ")
 
 /**
  * The scene's panel: its picture, or placeholders while three loads, with
@@ -145,12 +175,13 @@ export function NetworkView({
   className?: string
 }) {
   const g = useConsole()
-  const { theme } = useTheme()
   const phone = useIsMobile()
   const flows = useAllRealmFlows(
     g.realms.map((r) => r.id),
     { enabled: g.can.audit && view.webgl === true }
   )
+  const readKey = g.can.audit ? g.realms.filter((_, i) => flows.read[i]).map((r) => r.id).join(" ") : null
+  const read = React.useMemo(() => (readKey === null ? null : new Set(readKey ? readKey.split(" ") : [])), [readKey])
 
   const revoked = new Map<string, number>()
   for (const { n } of readings) if (n.revoked) revoked.set(n.realm, (revoked.get(n.realm) ?? 0) + 1)
@@ -167,7 +198,7 @@ export function NetworkView({
         tone,
         delegation: r.isRoot
           ? ""
-          : `delegation ${r.days < 0 ? "expired" : `${r.days} d`}${tone === "ok" ? "" : ` · ${dayMonth(r.notAfter)}`}`,
+          : `delegation ${r.days < 0 ? "expired" : `${r.days} d`}${tone === "ok" ? "" : ` · ${fday(r.notAfter)}`}`,
         revoked: revoked.get(r.id) ?? 0,
       }
     }),
@@ -190,6 +221,7 @@ export function NetworkView({
       })),
     flows: flows.flows.map((f) => ({ node: f.node, peer: f.peer, bytes: f.bytes })),
     folded: g.realms.filter((r) => view.folded(r.id)).map((r) => r.id),
+    gone: g.archived.map((r) => ({ id: r.id, createdAt: r.createdAt })),
   }
   // The model is made again only when what it is made of changes: a poll
   // that changes nothing, or the list's focus moving, draws nothing new.
@@ -218,9 +250,8 @@ export function NetworkView({
           ref={controls}
           model={model}
           focus={focus}
-          theme={theme}
           summary={summary}
-          traffic={g.can.audit}
+          read={read}
           phone={phone}
           onOpen={g.openNode}
           onFold={view.onFold}

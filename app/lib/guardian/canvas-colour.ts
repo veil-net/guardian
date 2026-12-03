@@ -64,12 +64,16 @@ export function surfaceRgb(el: Element): Rgb {
  * does, High's translucent destructive included.
  */
 export function toneRgb(el: Element, tone: Tone, under: Rgb, { text = false }: { text?: boolean } = {}): Rgb {
+  return worn(el, under, (probe) => (probe.className = text ? toneText[tone] : toneFill[tone]), text ? "color" : "backgroundColor")
+}
+
+/** The colour an element in `el` dressed by `dress` shows as `read`, over `under`. */
+function worn(el: Element, under: Rgb, dress: (probe: HTMLElement) => void, read: "color" | "backgroundColor"): Rgb {
   const probe = document.createElement("span")
-  probe.className = text ? toneText[tone] : toneFill[tone]
+  dress(probe)
   probe.style.display = "none"
   el.appendChild(probe)
-  const style = getComputedStyle(probe)
-  const value = text ? style.color : style.backgroundColor
+  const value = getComputedStyle(probe)[read]
   probe.remove()
   return paint([value], under)
 }
@@ -83,11 +87,5 @@ export const realmCss = (hue: number) => `oklch(from var(--sidebar-primary) l c 
 
 /** Any CSS colour, theme variables and all, as RGB over `under`: read back from an element in `el` wearing it. */
 export function cssRgb(el: Element, css: string, under: Rgb): Rgb {
-  const probe = document.createElement("span")
-  probe.style.color = css
-  probe.style.display = "none"
-  el.appendChild(probe)
-  const value = getComputedStyle(probe).color
-  probe.remove()
-  return paint([value], under)
+  return worn(el, under, (probe) => (probe.style.color = css), "color")
 }

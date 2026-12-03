@@ -368,52 +368,73 @@ only the overview fetches. It is dark in both console themes: the view sits in
 a `.dark` box and reads its colours there.
 
 - The model (`network-layout.ts`) is pure, and puts everything on whole grid
-  cells: each realm a zone, laid as a tidy tree with the guardian realm at the
-  back and each level in front of the one before, sized to hold all its nodes
-  (there is no limit), its nodes a cell each with an empty cell between,
-  ordered by name, so commissioning or revoking a node moves only those named
-  after it; each delegation and each flow runs along grid lines. Revoked nodes
-  are counted on their realm's card, not drawn. A realm may be folded into one
-  tower in its middle cell, a storey a node; its zone keeps its cells.
+  cells: each realm a square zone, laid as a tidy tree with the guardian realm
+  at the back and each level in front of the one before, sized to hold all its
+  nodes (there is no limit), its nodes a cell each with an empty cell between,
+  ordered by name and filled shell by shell (`slot`), so commissioning or
+  revoking a node moves only those named after it, each by one slot; a zone
+  grows only when its square is full, and the zones in front of it may then
+  shift. Each delegation runs along grid lines through no other realm's zone
+  (one turn, or two where one would cross), and each flow along grid lines.
+  Revoked nodes are counted on their realm's card, not drawn. A realm may be
+  folded into one tower in its middle cell, a storey a node; its zone keeps
+  its cells.
 - Each realm has its own colour, `realmHue` (golden-angle steps in the order
-  realms were made, so a new realm moves no other's colour, and never the
-  critical red or the online cyan), as `realmCss` over `--sidebar-primary`. A
-  node is its light (`nodeLight`: blocked or expired, a credential within 7
-  days, not reporting, online; `LIGHT_TONE` through `tone.ts`); a genesis node
+  realms were made, archived ones included, so a new or archived realm moves
+  no other's colour, and never the critical red or the online cyan), as
+  `realmCss` over `--sidebar-primary`, read into the canvas with `cssRgb`. A
+  node is its light (`nodeLight`, worst first as `LIGHTS`: blocked, expired,
+  not reporting, a credential within 7 days, online; `LIGHT_TONE` through
+  `tone.ts`; a node with telemetry off is not missed), and a realm's light is
+  its worst node's (`Zone.light`); a genesis node
   is a stepped tower whose beacon (a beam and a turning halo) is lit while it
   reports; a delegation's line is its realm's colour, or its meter's when it
   needs someone; for an auditor and up, the last hour's flows are light trails
-  in their realm's colour (`useAllRealmFlows`, never polled), each realm's six
-  largest moving, thicker from 10 MB, and the rest faint.
+  in the colour of the realm that counted them (`useAllRealmFlows`, never
+  polled; a pair both ends report is as large as the larger report), each
+  realm's six largest moving, thicker from 10 MB, and the rest faint.
 - Everything is said in words on the map, with no legend: each realm's card
   beside its zone (name, range, how many online, how many revoked), opening to
   list its nodes with their states and credentials while the pointer is on
-  it, its zone or a block of it; a tag over each node that needs someone
-  ("expired", "5 d left", "silent"); each delegation's days on its line; a
-  tooltip on hover. Cards, tags and days are laid so that none covers
-  another, cards off every zone and joined to their zone by a leader line.
+  it, its zone or a block of it, and flying in to its realm when clicked; a
+  tag over each node that needs someone ("expired", "5 d left", "silent ·
+  3 d left"); each delegation's days on its line; a tooltip on hover. A
+  level on the map is a `ToneMark` beside words in the page's colour, as
+  everywhere else. Cards, tags and days are laid so that none covers another,
+  cards off every zone where there is room (over one where there is not) and
+  joined to their zone by a leader line; a label with no room at all is not
+  shown. They are laid again only when the view moves or what lies over it
+  changes.
 - The camera never turns: a fixed isometric look-down. Drag pans, the wheel or
   a pinch zooms about the pointer, W A S D and the arrows pan, + and − zoom;
   a click on a zone (or on it in the minimap) flies in to the realm, eased,
-  and Esc, the open floor or Reset view flies back out. On a phone one finger
-  scrolls the page and two pan and pinch.
+  and Esc, the open floor or Reset view flies back out; the keys need the
+  canvas focused, which shows a ring. Panning the realm out of view, or
+  zooming out to under half its framing, leaves it; a resize or a new model
+  frames the camera anew while it is where it last flew. Only the main button
+  clicks. On a phone one finger scrolls the page and two pan and pinch.
 - A click on a block or its row selects its node: a ring turns round it, the
-  camera flies to its realm and an inspector in the corner says its state,
-  credential, path and last hour's peers, with Open node. Realms or Nodes in
-  the header folds or shows every realm; − or + on a card that one; a click on
-  a tower shows its nodes.
+  camera flies to its realm (showing its nodes first if it was folded) and an
+  inspector in the corner says its state, credential, path and, where its
+  realm's flows were read, its last hour's peers ("Not read" where they were
+  not), with Open node. Flying out or to another realm lets the node go.
+  Realms or Nodes in the header folds or shows every realm, and neither is
+  chosen while some are folded and some not; − or + on a card that one; a
+  click on a tower shows its nodes.
 - On a phone (`useIsMobile`) the map opens flown in to the realm that most
   needs someone, a row of realm chips over its top flies between realms, and
   the realm's card with a row a finger can tap per node, or the selected
-  node's inspector, fills its foot; no card stands beside a zone and there is
-  no minimap. A tap on a block inspects its node.
+  node's inspector, fills its foot, which over the whole network lists the
+  realms to fly to; no card stands beside a zone and there is no minimap. A
+  tap on a block inspects its node. Its buttons are a finger's size.
 - It moves all the time, reduced motion or not, because its motion is what it
   says (rules.md, rule 4): pulses from the nodes that report, trails along the
   delegations and flows, an expiring node's edges blinking, the beacons. It
   stops drawing only while nobody can see it (scrolled away, the tab hidden),
   and keeps its labels placed even then.
 - The realm list is the keyboard and screen-reader path, behind List view over
-  the view's side, headed by how the nodes are reached: a row under the
+  the view's side (there while the scene loads), headed by how the nodes are
+  reached: a row under the
   pointer or in focus lifts its node with its tooltip, and opens its sheet.
   The canvas is `role="img"` with a summary; its labels, cards, inspector and
   tooltip are the page's own text over it.
@@ -421,9 +442,11 @@ a `.dark` box and reads its colours there.
   list alone, its realms in a grid, with no console error. Leaving the page
   disposes everything and releases the context. The card carries
   `data-state` (`loading`, `ready`, `fallback`), `data-nodes`, `data-flows`,
-  `data-online`, `data-camera`, `data-floor`, `data-motion`, `data-focus`,
-  `data-lit` and `data-selected`: the e2e suite checks the picture through
-  them and the labels' own attributes, and masks the canvas in screenshots.
+  `data-online`, `data-camera`, `data-flight` (`flying` or `still`),
+  `data-floor` (written by the scene itself, since it changes with every frame
+  of a pan), `data-motion`, `data-focus`, `data-lit` and `data-selected`: the
+  e2e suite checks the picture through them and the labels' own attributes,
+  and masks the canvas in screenshots.
 
 ## Manage
 

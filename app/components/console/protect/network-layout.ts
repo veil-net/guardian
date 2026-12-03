@@ -153,8 +153,9 @@ export interface Block {
 }
 
 export interface Wire {
-  /** The realm the delegation is to. */
+  /** The realm the delegation is to, and its hue, which the line runs in unless its tone needs someone. */
   realm: string
+  hue: number
   tone: Tone
   path: Cell[]
   label: string
@@ -165,8 +166,9 @@ export interface Wire {
 export interface Trail {
   a: string
   b: string
-  /** The realm of the end whose count it shows, whose colour it runs in. */
+  /** The realm of the end whose count it shows, and that realm's hue, which it runs in. */
   realm: string
+  hue: number
   path: Cell[]
   bytes: number
   /** 10 MB and more: thicker and faster. */
@@ -439,7 +441,7 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
       const run = Math.abs(path[i][0] - path[i - 1][0]) + Math.abs(path[i][1] - path[i - 1][1])
       if (run > longest) [longest, at] = [run, [(path[i][0] + path[i - 1][0]) / 2, (path[i][1] + path[i - 1][1]) / 2]]
     }
-    wires.push({ realm: r.id, tone: r.tone, path, label: r.delegation, at })
+    wires.push({ realm: r.id, hue: hue.get(r.id)!, tone: r.tone, path, label: r.delegation, at })
   }
 
   // A pair's flows as one, whichever end reported them, whatever port or protocol.
@@ -476,7 +478,7 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
     const via: Cell = i % 2 ? [B[0], A[1]] : [A[0], B[1]]
     const n = moved.get(realm) ?? 0
     moved.set(realm, n + 1)
-    return { a: a.id, b: b.id, realm, path: corners(route(A, via, B)), bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
+    return { a: a.id, b: b.id, realm, hue: hue.get(realm)!, path: corners(route(A, via, B)), bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
   })
 
   const bounds = zones.length

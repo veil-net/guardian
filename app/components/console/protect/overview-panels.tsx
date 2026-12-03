@@ -13,13 +13,9 @@ import Link from "next/link"
 import { Line, LineChart } from "recharts"
 import { cn } from "cn"
 
-import { ListIcon } from "lucide-react"
-
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { ChartContainer } from "@/components/ui/chart"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
 import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
@@ -40,8 +36,9 @@ import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-con
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
-import { ago, fdate, ftime, plural, tierLabel } from "@/lib/guardian/format"
+import { ago, fday, ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
@@ -50,8 +47,6 @@ import { NoMatch } from "@/components/console/data-toolbar"
 /** How many nodes a realm's box names before it says how many more. */
 const LISTED = 18
 
-/** "18 Dec": a date in the year shown, short. */
-const dayMonth = (iso: string) => fdate(iso).split(" ").slice(0, 2).join(" ")
 
 /** What a node's row on the map says after its name: how it is reached, or why it says nothing. */
 function mapMeta({ n, t }: Reading) {
@@ -170,7 +165,7 @@ function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Readin
           <span className="flex items-center gap-1.5">
             <ToneMark tone={r.tone} />
             <b className="font-mono font-medium tabular-nums">{r.days < 0 ? "Expired" : `${r.days} d`}</b>
-            <span className="text-muted-foreground">{dayMonth(r.notAfter)}</span>
+            <span className="text-muted-foreground">{fday(r.notAfter)}</span>
           </span>
         </div>
       )}
@@ -201,9 +196,11 @@ function Reached({ readings }: { readings: Reading[] }) {
 /**
  * The network map, the overview's lead: the realms and their nodes in three
  * dimensions (for an auditor and up, with the last hour's flows) across the
- * content's width. Its list of realms and nodes, headed by how the nodes are
- * reached, is the way in by keyboard: behind List view, over the picture's
- * side, and the map itself without WebGL.
+ * content's width, headed by Realms or Nodes, List view and the view's
+ * buttons. Its list of realms and nodes, headed by how the nodes are reached,
+ * is the way in by keyboard: behind List view, over the picture's side (there
+ * while the scene loads too), and the map itself without WebGL. The card
+ * carries what the scene drew and where its camera is as `data-*`.
  */
 export function NetworkMap({ className }: { className?: string }) {
   const g = useConsole()
@@ -211,6 +208,7 @@ export function NetworkMap({ className }: { className?: string }) {
   const controls = React.useRef<SceneControls>(null)
   const [focus, setFocus] = React.useState<string | null>(null)
   const [list, setList] = React.useState(false)
+  const phone = useIsMobile()
   // Every node read once, for the list and the picture.
   const all = g.nodes.map(g.nodeView).map((n) => ({ n, t: g.telemetryOf(n) }))
   const readings = (realmId: string) => all.filter(({ n }) => n.realm === realmId)
@@ -228,7 +226,7 @@ export function NetworkMap({ className }: { className?: string }) {
       data-flows={drawn?.flows}
       data-online={drawn?.online}
       data-camera={drawn ? view.where.camera ?? "all" : undefined}
-      data-floor={drawn ? view.where.floor : undefined}
+      data-flight={drawn ? (view.where.flight ? "flying" : "still") : undefined}
       data-motion={drawn ? view.where.motion : undefined}
       data-focus={drawn ? view.where.focus ?? undefined : undefined}
       data-lit={drawn && view.where.focus ? view.where.lit : undefined}
@@ -238,11 +236,10 @@ export function NetworkMap({ className }: { className?: string }) {
         title="Network map"
         meta={scene && g.can.audit ? "Realms, their nodes and the last hour's flows" : "Realms and their active nodes"}
         action={
-          view.state === "ready" && (
+          scene && (
             <div className="flex items-center gap-2">
-              <FoldSwitch view={view} />
-              <ListButton pressed={list} onPressedChange={setList} />
-              <ViewButtons controls={controls} />
+              {drawn && <FoldSwitch view={view} phone={phone} />}
+              <ViewButtons controls={controls} list={list} onList={() => setList(!list)} drawn={!!drawn} phone={phone} />
             </div>
           )
         }
@@ -264,20 +261,6 @@ export function NetworkMap({ className }: { className?: string }) {
         </>
       )}
     </Card>
-  )
-}
-
-/** List view: the map's list of realms and nodes over the picture's side, or not. */
-function ListButton({ pressed, onPressedChange }: { pressed: boolean; onPressedChange: (pressed: boolean) => void }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<Button variant={pressed ? "secondary" : "ghost"} size="icon-sm" aria-label="List view" aria-pressed={pressed} onClick={() => onPressedChange(!pressed)} />}
-      >
-        <ListIcon />
-      </TooltipTrigger>
-      <TooltipContent>List view</TooltipContent>
-    </Tooltip>
   )
 }
 
