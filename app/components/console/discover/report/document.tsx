@@ -189,7 +189,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
             </div>
             <div className="grid gap-6 sm:grid-cols-2">
               <div>
-                <h3 className="mb-2 text-sm font-semibold">What needs doing first</h3>
+                <h3 className="mb-2 text-sm font-semibold">Top priorities</h3>
                 {urgent.length ? (
                   <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm">
                     {urgent.map((s) => (
@@ -208,7 +208,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                 )}
               </div>
               <div>
-                <h3 className="mb-2 text-sm font-semibold">What already holds</h3>
+                <h3 className="mb-2 text-sm font-semibold">Already in good shape</h3>
                 <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm">
                   <li>
                     {plural(r.posture.safe, "pair")} {r.posture.safe === 1 ? "negotiates" : "negotiate"} ML-KEM
@@ -255,10 +255,10 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                 {plural(r.scope.certificates, "live certificate")} guardian&apos;s authorities issued.
               </li>
             </ul>
-            <h3 className="text-sm font-semibold">Not in scope, and why</h3>
+            <h3 className="text-sm font-semibold">Out of scope</h3>
             {r.scope.exclusions.length ? (
               <ScrollBox>
-                <table className="w-full border-collapse text-sm" aria-label="Not in scope">
+                <table className="w-full border-collapse text-sm" aria-label="Out of scope">
                   <thead>
                     <tr>
                       <th scope="col" className={head}>Excluded</th>
@@ -278,7 +278,7 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
             ) : (
               <p className="text-sm">Nothing was left out.</p>
             )}
-            <h3 className="text-sm font-semibold">How it was assessed</h3>
+            <h3 className="text-sm font-semibold">Method</h3>
             <p className="text-sm">
               Passive observation: each node&apos;s conflux observer reads the handshakes its host carries (TLS, DTLS, QUIC, SSH, IKEv2,
               OpenVPN and others) and sends one record per flow to this guardian, which keeps 90 days. No traffic is decrypted or replayed and
@@ -291,8 +291,8 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                 <thead>
                   <tr>
                     <th scope="col" className={head}>Severity</th>
-                    <th scope="col" className={head}>Rated so when</th>
-                    <th scope="col" className={head}>Act</th>
+                    <th scope="col" className={head}>Criteria</th>
+                    <th scope="col" className={head}>Fix by</th>
                   </tr>
                 </thead>
                 <tbody>

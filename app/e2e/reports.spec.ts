@@ -178,6 +178,24 @@ test("the summary opens with the overall rating and what it means, and counts wh
   )
 })
 
+test("its sections and a finding's fields carry the names security reports use", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office")
+  const doc = report(page)
+  for (const name of ["Top priorities", "Already in good shape", "Out of scope", "Method", "Rating criteria (NIST / OMB policy)", "Limitations"])
+    await expect(doc.getByRole("heading", { level: 3, name, exact: true })).toBeVisible()
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toBeVisible()
+  await expect(doc.getByRole("table", { name: "Rating criteria" }).getByRole("columnheader")).toHaveText(["Severity", "Criteria", "Fix by"])
+
+  if (!isMobile(page))
+    await expect(doc.getByRole("table", { name: "Findings" }).getByRole("columnheader")).toHaveText(["ID", "Finding", "Severity", "Count", "Change needed on", "Steps"])
+  const finding = doc.getByRole("region", { name: /^PQ-03 · / })
+  await expect(finding.getByRole("term")).toHaveText(["Affected", "Description", "Risk", "Recommendation", "Change needed on", "Fix by", "How to verify"])
+  await expect(finding.getByRole("columnheader")).toHaveText(["Service", "Seen by", "Negotiated", "Assessment"])
+  // Each name holds what it held before.
+  await expect(finding.getByRole("definition").nth(1)).toContainText("session keys")
+  await expect(finding.getByRole("definition").nth(4)).toHaveText("Server")
+})
+
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
   await page.goto("/discover/reports/readiness?realm=field")
   const doc = report(page)

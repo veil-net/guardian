@@ -1036,15 +1036,20 @@ document control, then 1 the executive summary (the overall rating and one
 sentence on what it means, then the pairs and guardian's own endpoints and
 certificates counted apart, so that the figures, each level its pairs plus
 guardian's own, add up to what the sentences say; a `MixBar` of the tiers,
-what needs doing first, what holds, the deadlines), 2
-scope and method (what was in scope, what was not and why, how it was
-assessed, the rating criteria, limitations), 3 the findings summary, 4 each
-finding in full, 5 the roadmap (`DeadlineLine` and the steps), 6 the controls,
+top priorities, already in good shape, the deadlines), 2 scope and method (in
+scope, out of scope, method, rating criteria, limitations), 3 the findings
+summary, 4 each finding in full, 5 the roadmap (`DeadlineLine` and the steps),
+6 the controls,
 7 the changes (`TrendChart` at a fixed width), and appendices of coverage, the
 files holding the full pair list, and terms.
 
 - **It is the exception to rule 6's short helper text**: a document is read
   whole, and printed, so its words are on the page.
+- **Its names are the ones security reports use**, so an assessor finds each
+  where they expect it: a finding's fields are Affected, Description, Risk,
+  Recommendation, Change needed on, Fix by and How to verify, its example
+  pairs' last column Assessment, and the rating criteria's columns Severity,
+  Criteria and Fix by.
 - **Each view is a new report.** The API records every read under the id the
   report carries, so the document reads once (`useReadinessReport`), takes its
   scope from the address once, and offers only "Print or save as PDF" and a

@@ -90,7 +90,7 @@ export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
               <th scope="col" className={head}>Finding</th>
               <th scope="col" className={head}>Severity</th>
               <th scope="col" className={cn(head, "text-right")}>Count</th>
-              <th scope="col" className={head}>Who changes</th>
+              <th scope="col" className={head}>Change needed on</th>
               <th scope="col" className={head}>Steps</th>
             </tr>
           </thead>
@@ -163,12 +163,12 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
           <dl className="grid text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
             {[
               ["Affected", affected(f)],
-              ["What was seen", f.description],
-              ["Why it matters", f.significance],
-              ["Remediation", `${f.steps.length ? `${f.steps.join(", ")}: ` : ""}${f.remediation}`],
-              ["Who must change", whoWords(f.who) === "—" ? f.owner : whoWords(f.who)],
-              ["Due", dueWords(f.due) === "—" ? "Nothing to change yet" : `${dueWords(f.due)}${f.due && f.due !== "now" ? ` (${f.due.source}: ${f.due.label})` : ""}`],
-              ["Confirm the fix", f.fixCheck],
+              ["Description", f.description],
+              ["Risk", f.significance],
+              ["Recommendation", `${f.steps.length ? `${f.steps.join(", ")}: ` : ""}${f.remediation}`],
+              ["Change needed on", whoWords(f.who) === "—" ? f.owner : whoWords(f.who)],
+              ["Fix by", dueWords(f.due) === "—" ? "Nothing to change yet" : `${dueWords(f.due)}${f.due && f.due !== "now" ? ` (${f.due.source}: ${f.due.label})` : ""}`],
+              ["How to verify", f.fixCheck],
               ...(f.seeAlso.length ? [["See also", `${f.seeAlso.join(", ")}, which counts the servers the flows found too`]] : []),
             ].map(([k, v]) => (
               <div key={k} className="contents">
@@ -186,7 +186,7 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
                     <th scope="col" className="border-t px-3 py-1 font-medium">Service</th>
                     <th scope="col" className="border-t px-2 py-1 font-medium">Seen by</th>
                     <th scope="col" className="border-t px-2 py-1 font-medium">Negotiated</th>
-                    <th scope="col" className="border-t px-2 py-1 font-medium">Why</th>
+                    <th scope="col" className="border-t px-2 py-1 font-medium">Assessment</th>
                   </tr>
                 </thead>
                 <tbody>
