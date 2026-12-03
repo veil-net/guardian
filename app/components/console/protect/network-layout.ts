@@ -137,7 +137,10 @@ export interface Zone {
   online: number
   total: number
   revoked: number
-  /** Its worst node's light (`worstLight`), a node with telemetry off counting only its credential (`concern`); online when it has none. */
+  /**
+   * Its worst node's light (`worstLight`), a node with telemetry off counting
+   * only its credential (`concern`); online when it has none.
+   */
   light: Light
   /** Its nodes' ids, in the order they stand. */
   nodes: string[]
@@ -394,7 +397,8 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
     if (z.folded) {
       if (!own.length) continue
       const storeys = own.map((n) => n.light).sort((a, b) => RANK[a] - RANK[b])
-      const worst = worstLight(storeys)
+      // Its light, which marks its words and its pulse, is what they say; each storey keeps its node's own.
+      const worst = worstLight(own.map(concern))
       const said = [...new Set(own.map(concern).sort((a, b) => RANK[b] - RANK[a]).filter((l) => l !== "online"))]
       // A node not reporting says so whatever its light, as its own tag does.
       if (own.some((n) => n.silent) && !said.includes("silent")) said.push("silent")

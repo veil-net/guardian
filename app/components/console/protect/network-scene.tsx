@@ -1792,19 +1792,19 @@ function Inspector({
           <XIcon />
         </Button>
       </header>
-      <dl className="grid grid-cols-[6rem_1fr] gap-x-2 gap-y-1 px-3 py-2">
+      <dl className="grid grid-cols-3 gap-x-2 gap-y-1 px-3 py-2">
         <dt className="text-foreground/60">State</dt>
-        <dd>{n.genesis ? `Genesis · ${n.word}` : n.word}</dd>
+        <dd className="col-span-2">{n.genesis ? `Genesis · ${n.word}` : n.word}</dd>
         <dt className="text-foreground/60">Credential</dt>
-        <dd>
+        <dd className="col-span-2">
           <Cred n={n} long />
         </dd>
         <dt className="text-foreground/60">Path</dt>
-        <dd>{!n.live ? "Not known" : n.relayed ? "Relayed through the genesis nodes" : n.genesis && n.relay ? `Relays ${plural(n.relay, "circuit")}` : "Direct"}</dd>
+        <dd className="col-span-2">{!n.live ? "Not known" : n.relayed ? "Relayed through the genesis nodes" : n.genesis && n.relay ? `Relays ${plural(n.relay, "circuit")}` : "Direct"}</dd>
         {read && (
           <>
             <dt className="text-foreground/60">Last hour</dt>
-            <dd className="font-mono">{state === "failed" ? "Not read" : state === "loading" ? "Reading" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
+            <dd className="col-span-2 font-mono">{state === "failed" ? "Not read" : state === "loading" ? "Reading" : peers.length ? `${bytes(total)} with ${plural(peers.length, "peer")}` : "No flows"}</dd>
           </>
         )}
       </dl>

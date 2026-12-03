@@ -327,6 +327,8 @@ test("a node with telemetry off is unlit in its tower, but its realm's words and
   const tower = networkLayout({ ...input, folded: ["lab"] }).blocks.find((b) => b.id === "realm:lab")!
   expect(tower.storeys).toEqual(["online", "online", "silent"])
   expect(tower.tag).toBe("expiring")
+  // Its light, which marks its words, is what they say.
+  expect(tower.light).toBe("expiring")
   input.nodes = input.nodes.map((n) => (n.name === "bench-3" ? { ...n, tag: "", credTone: "default" } : n))
   expect(networkLayout(input).zones.find((z) => z.id === "lab")!.light).toBe("online")
   expect(networkLayout({ ...input, folded: ["lab"] }).blocks.find((b) => b.id === "realm:lab")!.tag).toBe("")
