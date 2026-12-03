@@ -640,9 +640,9 @@ function createEngine(
     placeLabels()
   }
 
-  /** A block's outline on the screen from its top's middle, `p`, and the box round it. */
-  const outlineAt = (p: Vector3) => {
-    const r = 0.5 - TOWER_INSET
+  /** A block's outline on the screen from its top's middle, `p`, and the box round it: a genesis tower's at its widest tier. */
+  const outlineAt = (p: Vector3, kind?: Block["kind"]) => {
+    const r = 0.5 - (kind === "genesis" ? TIERS[0][0] : TOWER_INSET)
     const outline = hull(
       [
         [p.x - r, p.z - r],
@@ -657,14 +657,31 @@ function createEngine(
   }
 
   /**
-   * An open panel's place where no place beside its block is free: moved into
-   * the view, the side of its block with room first, one clear of its block
-   * and of the realms' names, else one clear of its block, else the first.
+   * An open panel's place where no place beside its block is free of the
+   * realms' names: one beside it over a name, else one moved into the view,
+   * the side of its block with room first, off what lies over the view and
+   * clear of its block and the names, then over a name; failing those, clear
+   * of its block and the names, then of its block, else the first.
    */
-  const shown = (options: Spot[], clear: (o: Spot, offNames: boolean) => boolean, s: Pt, W: number) => {
+  const shown = (
+    options: Spot[],
+    fits: (o: Spot, offNames: boolean) => boolean,
+    free: (o: Spot) => boolean,
+    clear: (o: Spot, offNames: boolean) => boolean,
+    s: Pt,
+    W: number
+  ) => {
+    const over = options.find((o) => fits(o, false))
+    if (over) return over
     const roomy = (o: Spot) => (s.x > W / 2 ? o.box.x1 <= s.x : o.box.x0 >= s.x)
     const moved = [...options.filter(roomy), ...options.filter((o) => !roomy(o))].map((o) => inView(o, W, h()))
-    return moved.find((o) => clear(o, true)) ?? moved.find((o) => clear(o, false)) ?? moved[0]
+    return (
+      moved.find((o) => free(o) && clear(o, true)) ??
+      moved.find((o) => free(o) && clear(o, false)) ??
+      moved.find((o) => clear(o, true)) ??
+      moved.find((o) => clear(o, false)) ??
+      moved[0]
+    )
   }
 
   /**
@@ -704,7 +721,7 @@ function createEngine(
     // Each block in view, as its outline on the screen and the box round that, which a tag keeps off but for its own.
     const solids = new Map(
       model.blocks.flatMap((b) => {
-        const { outline, box } = outlineAt(at([b.cell[0] + 0.5, b.cell[1] + 0.5], b.height))
+        const { outline, box } = outlineAt(at([b.cell[0] + 0.5, b.cell[1] + 0.5], b.height), b.kind)
         return box.x1 < 0 || box.y1 < 0 || box.x0 > W || box.y0 > H ? [] : [[`block:${b.id}` as string, { outline, box }] as const]
       })
     )
@@ -722,20 +739,15 @@ function createEngine(
       }
       let size = sizes.get(el)
       if (!size || (panel && size.gen !== gen)) sizes.set(el, (size = { w: el.offsetWidth, h: el.offsetHeight, gen }))
-      const options = candidates(el, size)
+      const options = candidates(el, size, own?.box)
       const id = el.dataset.label!
       // A tag keeps off every block but its own; the panel off its own.
       const clear = (o: Spot, offNames = true) =>
         (!offNames || !names.some((n) => crosses(o.box, n))) &&
         (tagLike ? ![...solids].some(([at, b]) => at !== el.dataset.at && over(o, b)) : !(panel && own && over(o, own)))
-      const fits = (o: Spot, offZones: boolean) =>
-        o.box.x0 >= 2 &&
-        o.box.y0 >= 2 &&
-        o.box.x1 <= W - 2 &&
-        o.box.y1 <= H - 2 &&
-        !taken.some((t) => meets(t, o.box)) &&
-        clear(o) &&
-        (!offZones || !hulls.some((z) => crosses(o.box, z)))
+      const free = (o: Spot) => !taken.some((t) => meets(t, o.box))
+      const fits = (o: Spot, offZones: boolean, offNames = true) =>
+        o.box.x0 >= 2 && o.box.y0 >= 2 && o.box.x1 <= W - 2 && o.box.y1 <= H - 2 && free(o) && clear(o, offNames) && (!offZones || !hulls.some((z) => crosses(o.box, z)))
       const card = el.dataset.kind === "card"
       // The place it took last, while that is as near as the nearest place free now, so it holds still but never strays.
       const ring = (o: Spot) => Math.floor(options.indexOf(o) / (RING[el.dataset.kind ?? ""] ?? 1))
@@ -745,7 +757,7 @@ function createEngine(
         return last && best && fits(last, offZones) && ring(last) <= ring(best) ? last : best
       }
       const point = anchors.get(el.dataset.at ?? "")
-      const spot = pick(card) ?? (card ? pick(false) : panel && point && options.length ? shown(options, clear, project(point), W) : undefined)
+      const spot = pick(card) ?? (card ? pick(false) : panel && point && options.length ? shown(options, (o, offNames) => fits(o, false, offNames), free, clear, project(point), W) : undefined)
       el.style.visibility = spot ? "visible" : "hidden"
       if (!spot) continue
       chosen.set(id, options.indexOf(spot))
@@ -764,7 +776,7 @@ function createEngine(
   }
 
   /** Where a label may go, best first, and the line that joins it to what it names. */
-  const candidates = (el: HTMLElement, { w: lw, h: lh }: { w: number; h: number }): Spot[] => {
+  const candidates = (el: HTMLElement, { w: lw, h: lh }: { w: number; h: number }, ownBox?: Box): Spot[] => {
     const box = (x0: number, y0: number): Box => ({ x0, y0, x1: x0 + lw, y1: y0 + lh })
     if (el.dataset.kind === "card") {
       const z = model?.zones.find((x) => x.id === el.dataset.card)
@@ -789,8 +801,8 @@ function createEngine(
     const p = anchors.get(el.dataset.at ?? "")
     if (!p) return []
     const s = project(p)
-    // Its own block's box on the screen, whatever the zoom.
-    const own = outlineAt(p).box
+    // Its own block's box on the screen, whatever the zoom: as the layout measured it where it is in view.
+    const own = ownBox ?? outlineAt(p).box
     if (el.dataset.kind === "panel") {
       const out: Spot[] = []
       // Beside its block, level with its top, then above or below it.

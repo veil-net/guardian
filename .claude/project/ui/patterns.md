@@ -438,8 +438,9 @@ a `.dark` box and reads its colours there.
   shown: beside its block level with its top, or above or below it, clear of
   its block and the realms' names, the other labels keeping off it; where none is
   free it may lie over a realm's name, and failing that it is moved into the
-  view on the side with room, over its own block only where the view holds
-  no place clear of it. A tag is part of the map under the pointer: a click
+  view on the side with room, out from under the list, the minimap and a
+  pinned card, and over its own block only where the view holds no place
+  clear of it. A tag is part of the map under the pointer: a click
   on it selects its node, hovering it is hovering its block, a drag from it
   pans and the wheel over it zooms, as over any label on the map but a
   card's open list and a phone's chips and foot, which scroll; the tags are
