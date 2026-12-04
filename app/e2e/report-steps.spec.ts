@@ -14,6 +14,16 @@ test("a finding's steps: three or more in a row are one range, and where any is,
   expect(stepList(["S-02", "S-10", "S-13"])).toEqual({ count: 3, ranges: "S-02, S-10, S-13" })
   expect(stepList(ids(29, 454))).toEqual({ count: 426, ranges: "S-29 to S-454", shortened: true })
   expect(stepList([...ids(1, 3), ...ids(29, 454)])).toEqual({ count: 429, ranges: "S-01 to S-03, S-29 to S-454", shortened: true })
+  // Steps that alternate with another finding's: five ranges or ids, then how many more, which the roadmap names.
+  const odd = Array.from({ length: 40 }, (_, i) => `S-${String(2 * i + 1).padStart(2, "0")}`)
+  expect(stepList(odd)).toEqual({ count: 40, ranges: "S-01, S-03, S-05, S-07, S-09 and 35 more in section 5", shortened: true })
+  expect(stepList([...ids(1, 3), "S-07", "S-09", ...ids(11, 40), "S-44", ...ids(50, 230)])).toEqual({
+    count: 217,
+    ranges: "S-01 to S-03, S-07, S-09, S-11 to S-40, S-44 and 181 more in section 5",
+    shortened: true,
+  })
+  // Five exactly is the whole list.
+  expect(stepList(["S-01", "S-03", "S-05", "S-07", "S-09"])).toEqual({ count: 5, ranges: "S-01, S-03, S-05, S-07, S-09" })
   // A run across the width of the number is still a run; one left over beside a range stays itself.
   expect(stepList([...ids(98, 101), "S-103"])).toEqual({ count: 5, ranges: "S-98 to S-101, S-103", shortened: true })
 })
