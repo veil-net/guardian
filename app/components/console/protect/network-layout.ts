@@ -541,10 +541,13 @@ export type Point3 = [number, number, number]
  * length, up to five cells, so between two tops of one height the arc clears
  * them by half as much (0.4 of a cell and a fifth of its length, up to 2.5
  * cells) and less over a higher end; it never runs under a block or along
- * another line, and nearer pairs arc lower than farther ones.
+ * another line, and nearer pairs arc lower than farther ones. It is drawn in
+ * a piece for each half cell of its length, 4 to 12: each piece of a fat line
+ * is a quad of its own, so a finer curve costs a software renderer frames.
  */
-export function arc(a: Point3, b: Point3, steps = 32): number[] {
+export function arc(a: Point3, b: Point3): number[] {
   const length = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  const steps = Math.min(12, Math.max(4, 2 * Math.ceil(length)))
   const c: Point3 = [(a[0] + b[0]) / 2, Math.max(a[1], b[1]) + Math.min(5, 0.8 + length * 0.4), (a[2] + b[2]) / 2]
   const point = (t: number) => {
     const u = 1 - t
