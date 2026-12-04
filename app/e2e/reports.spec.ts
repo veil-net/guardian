@@ -312,6 +312,15 @@ test("the report names what the observer named: a tunnel to replace, and encrypt
   await expect(doc.getByRole("table", { name: "Steps" })).toContainText("Replace the WireGuard tunnel to vpn.partner.example.net:51820 with VeilNet")
 })
 
+test("under CNSA 2.0 an example's assessment says why ML-KEM-768 falls short, as the API says it", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office&policy=cnsa")
+  const pq10 = report(page).getByRole("region", { name: /^PQ-10 · / })
+  await expect(pq10.getByRole("row").filter({ hasText: "ML-KEM-768" }).first()).toContainText(
+    "X25519MLKEM768 uses ML-KEM-768 (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024."
+  )
+  await expect(pq10).not.toContainText("The key exchange used X25519MLKEM768")
+})
+
 test("each view is one read, recorded under an id of its own", async ({ page }) => {
   const reads: string[] = []
   page.on("request", (r) => {
