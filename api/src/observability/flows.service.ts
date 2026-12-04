@@ -145,9 +145,10 @@ export interface RealmFlowRow {
   port: string | null;
   bytes: number;
   /**
-   * The AnchorID of the end that opened it: the member where it was the
-   * flow's client, its peer where it served it; null where no report says
-   * (a flow a member routed, or a role not read).
+   * The AnchorID of the node at the end that opened it: the member where it
+   * was the flow's client, its peer where it served it (the peer may carry it
+   * for a host behind it); null where no report says (a flow a member routed,
+   * or a role not read).
    */
   client: string | null;
 }
@@ -179,10 +180,14 @@ export async function realmFlows(
   const matcher = nodesMatcher(members.map((m) => m.id));
   if (!matcher) return { flows: [] };
   // Twice the rows asked for: a flow between two members comes twice, and
-  // is kept once.
+  // is kept once. Ranked whole, whatever its role, then read by role: a flow
+  // counted before the collector kept the role and after is two series, which
+  // `joinRealmFlows` sums, never two halves ranked apart.
+  const bytes = `last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ${matcher}}[${WINDOWS[window]}])`;
   const samples = await prometheus.instant(
-    `topk(${Math.min(top, MAX_REALM_FLOWS) * 2}, sum by (guardian_node, ${FLOW_KEY}, anchor_flow_role) ` +
-      `(last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ${matcher}}[${WINDOWS[window]}])))`,
+    `sum by (guardian_node, ${FLOW_KEY}, anchor_flow_role) (${bytes}) ` +
+      `and on (guardian_node, ${FLOW_KEY}) ` +
+      `topk(${Math.min(top, MAX_REALM_FLOWS) * 2}, sum by (guardian_node, ${FLOW_KEY}) (${bytes}))`,
   );
   return {
     flows: joinRealmFlows(samples, members).slice(

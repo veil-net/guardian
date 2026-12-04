@@ -325,9 +325,11 @@ the counters leave out (below).
   auditors and above): `topk` in PromQL over every active member's series, by bytes both
   ways, so the answer is bounded however large the realm — `top` from 1 to 500, 100 by
   default — and says nothing of the flows past them, which `topk` does not count. Each row
-  names the member that reported it, and `client`, the AnchorID of the end that opened it:
-  the member where it was the client, its peer where it served it, null where no report says
-  (a flow a member routed, or one counted before the role was kept). A flow between two
+  names the member that reported it, and `client`, the AnchorID of the node at the end that
+  opened it: the member where it was the client, its peer where it served it (a peer may carry
+  it for a host behind it), null where no report says (a flow a member routed, or one counted
+  only before the role was kept). The flows are ranked whole and then read by role, so a
+  flow counted both before and after the role was kept is one row, its bytes summed. A flow between two
   members is reported by both and counted once, under the member with the lower AnchorID,
   at the larger of the two counts, its opener from whichever report says. The map's trail
   for a pair moves from the node that opened it.

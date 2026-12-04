@@ -69,7 +69,7 @@ describe("a node's flows", () => {
     await quiet.service.flows('n-a', '1h');
     expect(quiet.namesByAnchorId).not.toHaveBeenCalled();
   });
-  it('sums a flow over its roles: one row however its series are labelled (a control)', async () => {
+  it("never splits a node's read by role (a control)", async () => {
     const queries: string[] = [];
     const service = new FlowsService(
       {
@@ -224,12 +224,17 @@ describe("a realm's largest flows, asked of Prometheus", () => {
     await realmFlows(prometheus, members, '1h', 10);
 
     expect(instant).toHaveBeenCalledTimes(1);
+    const key =
+      'guardian_node, anchor_peer, network_transport, source_address, ' +
+      'destination_address, destination_port, anchor_flow_source_ipv4, anchor_flow_destination_ipv4';
+    const bytes =
+      'last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ' +
+      `guardian_node=~"${members[0].id}|${members[1].id}"}[1h])`;
+    // Ranked whole, then read by role: a flow's series before and after the
+    // role was kept are never ranked apart.
     expect(instant.mock.calls[0][0]).toBe(
-      'topk(20, sum by (guardian_node, anchor_peer, network_transport, source_address, ' +
-        'destination_address, destination_port, anchor_flow_source_ipv4, anchor_flow_destination_ipv4, ' +
-        'anchor_flow_role) ' +
-        '(last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ' +
-        `guardian_node=~"${members[0].id}|${members[1].id}"}[1h])))`,
+      `sum by (${key}, anchor_flow_role) (${bytes}) and on (${key}) ` +
+        `topk(20, sum by (${key}) (${bytes}))`,
     );
     expect(instant.mock.calls[0][0]).not.toContain('guardian_realm');
   });
@@ -240,7 +245,9 @@ describe("a realm's largest flows, asked of Prometheus", () => {
     await realmFlows(prometheus, members, '24h', 10_000);
 
     expect(instant.mock.calls[0][0]).toMatch(
-      new RegExp(`^topk\\(${MAX_REALM_FLOWS * 2}, .*\\[24h\\]\\)\\)\\)$`),
+      new RegExp(
+        `topk\\(${MAX_REALM_FLOWS * 2}, sum by \\([^)]*\\) \\(last_over_time\\(.*\\[24h\\]\\)\\)\\)$`,
+      ),
     );
   });
 
