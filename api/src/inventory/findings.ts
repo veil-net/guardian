@@ -4,7 +4,12 @@ import type { RiskCode } from './inventory.risk';
 /**
  * A readiness report's findings, numbered by what the risk function decided
  * (`inventory.risk.ts`), each code in exactly one, and the API's words for
- * each: what was seen, why it matters, what to do, and how to see it done.
+ * each, as the report names them: who must change, its description, its
+ * risk, its recommendation, and how to verify the fix. Classical cryptography
+ * is "quantum-vulnerable", NIST's word (IR 8547), in everything the report
+ * prints, these words and the evidence lines (`inventory.why.ts`) included,
+ * which the Inventory sheet and the Plan show too; the Discover pages' own
+ * filter and badges keep "classical".
  * The order is the report's: worst first, then as numbered.
  */
 
@@ -28,39 +33,39 @@ export interface FindingSpec {
 }
 
 const NEW_REPORT =
-  'Open a new report after the change: the services leave this finding from their next flow, and the Inventory shows what they agree now.';
+  'After the change, open a new report: each service leaves this finding from its next flow, and the Inventory shows what it negotiates now.';
 
 export const FINDINGS: FindingSpec[] = [
   {
     id: 'PQ-01',
     codes: ['null-cipher'],
-    title: 'NULL cipher suite: traffic not encrypted',
+    title: 'NULL cipher suite: traffic is not encrypted',
     severity: 'critical',
     on: 'pairs',
     due: 'now',
-    owner: 'The server and the client: either may allow it.',
+    owner: 'The server and the client: either can allow it.',
     description:
-      'The connection agreed a NULL cipher suite: the traffic is at most authenticated, never encrypted.',
+      'The connection negotiated a NULL cipher suite, so the traffic is at most authenticated and is never encrypted.',
     significance:
-      'Anyone on the network path reads the traffic as it passes. No key, and no quantum computer, is needed.',
+      'Anyone on the network path can read the traffic as it passes. No key and no quantum computer are needed.',
     remediation:
-      'Remove every NULL cipher suite from the server and the client, so no handshake can agree one, and move to TLS 1.3, whose suites all encrypt.',
+      'Remove every NULL cipher suite from the server and the client so that no handshake can negotiate one, and move to TLS 1.3, whose cipher suites all encrypt.',
     fixCheck: NEW_REPORT,
   },
   {
     id: 'PQ-02',
     codes: ['legacy-tls'],
-    title: 'Deprecated TLS or SSL (TLS 1.1 or older)',
+    title: 'Deprecated TLS or SSL version (TLS 1.1 or older)',
     severity: 'critical',
     on: 'pairs',
     due: 'now',
     owner: 'The server: it chose the version.',
     description:
-      'The handshake agreed TLS 1.1 or older, DTLS 1.0, or SSL, which RFC 8996 deprecates.',
+      'The handshake negotiated TLS 1.1 or older, DTLS 1.0, or SSL. RFC 8996 deprecates TLS 1.0, TLS 1.1 and DTLS 1.0, and RFC 6176 and RFC 7568 prohibit SSL 2.0 and SSL 3.0.',
     significance:
-      'These versions rest on cryptography that is weak today, without a quantum computer, and none of them can carry a post-quantum key exchange.',
+      'These versions have known weaknesses that need no quantum computer to exploit, and none of them can carry a post-quantum key exchange.',
     remediation:
-      'Disable SSL, TLS 1.0 and TLS 1.1 on the server; allow TLS 1.2 at least, and offer TLS 1.3 with a hybrid ML-KEM group such as X25519MLKEM768.',
+      'Disable SSL, TLS 1.0 and TLS 1.1 on the server. Require TLS 1.2 at minimum, and offer TLS 1.3 with a hybrid ML-KEM group such as X25519MLKEM768.',
     fixCheck: NEW_REPORT,
   },
   {
@@ -72,11 +77,11 @@ export const FINDINGS: FindingSpec[] = [
     due: 'now',
     owner: 'The server: it chose the cipher suite.',
     description:
-      "The client encrypted the session keys with the server's RSA key. There is no ephemeral key exchange.",
+      "The client encrypted the session keys with the server's RSA key instead of agreeing them in an ephemeral key exchange.",
     significance:
-      "Anyone who ever obtains the server's private key can decrypt every recorded session, with no quantum computer needed. This is the weakest transport protection the observers saw.",
+      "Anyone who obtains the server's private key, now or in the future, can decrypt every recorded session. No quantum computer is needed.",
     remediation:
-      'Allow only ephemeral (ECDHE) cipher suites with TLS 1.2, or move to TLS 1.3 and offer X25519MLKEM768; then retire the RSA key-transport suites.',
+      'Allow only ephemeral (ECDHE) cipher suites with TLS 1.2, or move to TLS 1.3 and offer X25519MLKEM768. Then remove the RSA key-transport cipher suites.',
     fixCheck: NEW_REPORT,
   },
   {
@@ -88,9 +93,9 @@ export const FINDINGS: FindingSpec[] = [
     due: 'now',
     owner: 'The server: it chose the cipher suite.',
     description:
-      "The cipher suite agrees its keys without an ephemeral key: static (EC)DH, a pre-shared key, Kerberos, or GOST's.",
+      'The cipher suite derives its keys without an ephemeral key: static (EC)DH, a pre-shared key, Kerberos, or GOST.',
     significance:
-      'Whoever later holds the long-term key decrypts every recorded session, with no quantum computer needed.',
+      'Anyone who later obtains the long-term key can decrypt every recorded session. No quantum computer is needed.',
     remediation:
       'Allow only ephemeral (ECDHE or DHE) cipher suites, or move to TLS 1.3 with a hybrid ML-KEM group.',
     fixCheck: NEW_REPORT,
@@ -104,9 +109,9 @@ export const FINDINGS: FindingSpec[] = [
     due: 'now',
     owner: 'The server: it chose the cipher suite.',
     description:
-      'The key exchange was anonymous (DH_anon or ECDH_anon): neither end proved who it was.',
+      'The key exchange was anonymous (DH_anon or ECDH_anon), so neither end proved its identity.',
     significance:
-      'Anyone on the network path can stand between the two ends and read or change the traffic.',
+      'An attacker on the network path can sit between the two ends and read or change the traffic.',
     remediation:
       'Remove the anonymous cipher suites, authenticate the server with a certificate, and move to TLS 1.3.',
     fixCheck: NEW_REPORT,
@@ -118,78 +123,79 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'critical',
     on: 'pairs',
     due: 'now',
-    owner: 'The server: it chose the method.',
+    owner:
+      "The server: SSH takes the client's first choice among the methods the server allows, so the server must stop allowing these.",
     description:
-      'The SSH key exchange was a SHA-1 method, such as diffie-hellman-group14-sha1, which RFC 9142 deprecates.',
+      'The SSH key exchange used a SHA-1 method, such as diffie-hellman-group14-sha1, deprecated by RFC 9142.',
     significance:
-      'SHA-1 is broken for collision resistance, and these methods use fixed or small groups.',
+      'SHA-1 is broken for collision resistance, and these methods use fixed or small groups, so they are weak today, without a quantum computer.',
     remediation:
-      "Remove the SHA-1 methods from the server's KexAlgorithms and offer mlkem768x25519-sha256 beside curve25519-sha256.",
+      "Remove the SHA-1 methods from the server's KexAlgorithms, and offer mlkem768x25519-sha256 alongside curve25519-sha256.",
     fixCheck: NEW_REPORT,
   },
   {
     id: 'PQ-07',
     codes: ['classical'],
-    title: 'Classical key exchange: harvest now, decrypt later',
+    title: 'Quantum-vulnerable key exchange (harvest now, decrypt later)',
     severity: 'high',
     on: 'pairs',
     due: ['key-exchange'],
     owner:
-      'The side the observers saw hold it back, step by step, or nobody, for a tunnel that is replaced.',
+      'The side the observers saw holding it back, step by step; for a tunnel that is replaced, neither.',
     description:
-      "The key exchange was classical alone: ECDHE, DHE, an SSH or IKE group with no post-quantum part, or a WireGuard tunnel's x25519.",
+      "The key exchange used only quantum-vulnerable cryptography: ECDHE, DHE, an SSH or IKE group with no post-quantum component, or a WireGuard tunnel's x25519.",
     significance:
-      'Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists, so data that must stay confidential for years is exposed now.',
+      'An attacker can record this traffic now and decrypt it once a cryptographically relevant quantum computer exists. Data that must stay confidential for years is already exposed.',
     remediation:
-      'Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH); where the client must, update it to one that offers one; where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.',
+      'Where the server must change, offer a hybrid ML-KEM group (X25519MLKEM768 in TLS 1.3, mlkem768x25519-sha256 in SSH). Where the client must change, update it to a version that offers one. Where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet. The roadmap names the side for each server and application.',
     fixCheck: NEW_REPORT,
   },
   {
     id: 'PQ-08',
     codes: ['endpoint-classical'],
-    title: 'TLS endpoint agrees a classical key exchange',
+    title: 'TLS endpoint negotiates a quantum-vulnerable key exchange',
     severity: 'high',
     on: 'endpoints',
     due: ['key-exchange'],
     owner:
-      'The server: guardian offered a post-quantum group, and it chose a classical one.',
+      'The server: guardian offered a post-quantum group, and the server chose a quantum-vulnerable one.',
     description:
-      "Guardian's probe completed a handshake with the endpoint, offering a post-quantum group, and the endpoint agreed a classical one.",
+      "Guardian's probe completed a TLS handshake with the endpoint and offered a post-quantum group, but the endpoint chose a quantum-vulnerable one.",
     significance:
-      'Traffic recorded today can be decrypted once a cryptographically relevant quantum computer exists.',
+      'An attacker can record this traffic now and decrypt it once a cryptographically relevant quantum computer exists.',
     remediation:
-      "Enable a hybrid ML-KEM group (X25519MLKEM768 or SecP256r1MLKEM768) on the endpoint's TLS server, which takes TLS 1.3.",
+      "Enable a hybrid ML-KEM group (X25519MLKEM768 or SecP256r1MLKEM768) on the endpoint's TLS server. Both require TLS 1.3.",
     fixCheck:
-      'Probe the endpoint again from Discover, TLS endpoints: it passes once it agrees ML-KEM.',
+      'Probe the endpoint again from Discover, TLS endpoints. It passes once it negotiates ML-KEM.',
   },
   {
     id: 'PQ-09',
     codes: ['not-nist'],
-    title: 'Post-quantum, not NIST-standard',
+    title: 'Post-quantum, but not a NIST standard',
     severity: 'medium',
     on: 'pairs',
     due: ['key-exchange'],
-    owner: 'Whichever end chose the group; most often the server.',
+    owner: 'Whichever side chose the group, most often the server.',
     description:
       'The key exchange was post-quantum but not ML-KEM (FIPS 203): sntrup761, or a pre-standard Kyber draft.',
     significance:
-      'Not a NIST standard, so not approved under FIPS 140-3; the Kyber drafts are obsolete and leaving clients.',
+      'It is not a NIST standard, so it is not approved under FIPS 140-3. The Kyber drafts are obsolete and are being removed from clients.',
     remediation:
-      'Offer ML-KEM in its place: X25519MLKEM768 in TLS, mlkem768x25519-sha256 in SSH.',
+      'Offer ML-KEM instead: X25519MLKEM768 in TLS, mlkem768x25519-sha256 in SSH.',
     fixCheck: NEW_REPORT,
   },
   {
     id: 'PQ-10',
     codes: ['below-cnsa'],
-    title: 'Post-quantum, below CNSA 2.0',
+    title: 'Post-quantum, but below CNSA 2.0',
     severity: 'medium',
     on: 'pairs',
     due: ['cnsa'],
-    owner: 'Whichever end chose the group; most often the server.',
+    owner: 'Whichever side chose the group, most often the server.',
     description:
-      'The key exchange used ML-KEM below ML-KEM-1024, which CNSA 2.0 requires.',
+      'The key exchange used ML-KEM below ML-KEM-1024, the level CNSA 2.0 requires.',
     significance:
-      'Quantum-safe by NIST, but not by CNSA 2.0, which national security systems are held to.',
+      "It is quantum-safe under NIST's guidance, but not under CNSA 2.0, which applies to national security systems.",
     remediation:
       'Offer an ML-KEM-1024 group: SecP384r1MLKEM1024 or MLKEM1024 in TLS, mlkem1024nistp384-sha384 in SSH.',
     fixCheck: NEW_REPORT,
@@ -197,19 +203,19 @@ export const FINDINGS: FindingSpec[] = [
   {
     id: 'PQ-11',
     codes: ['classical-signature'],
-    title: 'Classical signatures',
+    title: 'Quantum-vulnerable signatures',
     severity: 'medium',
     on: 'signatures',
     due: ['signatures'],
-    owner: 'The issuer, for each certificate; the server, for each endpoint.',
+    owner: 'The issuer for each certificate; the server for each endpoint.',
     description:
-      "Certificates this guardian issued on classical keys (RSA or ECDSA), and endpoints that agree a post-quantum key exchange under a classical certificate's signature.",
+      'Certificates this guardian issued on quantum-vulnerable keys (RSA or ECDSA), and endpoints that negotiate a post-quantum key exchange but present a certificate with a quantum-vulnerable signature.',
     significance:
-      'A quantum computer could forge these signatures and impersonate what they vouch for. A signature matters only while it is trusted, so this is the later, signatures phase.',
+      'A quantum computer could forge these signatures and impersonate what they vouch for. A signature only has to resist forgery while it is trusted, so this belongs to the later signatures phase.',
     remediation:
-      'Re-issue each certificate on an ML-DSA key from Manage, Certificates, and serve a chain signed with ML-DSA on each endpoint.',
+      'Re-issue each certificate on an ML-DSA key from Manage, Certificates, and serve a certificate chain signed with ML-DSA on each endpoint.',
     fixCheck:
-      'A re-issued certificate leaves this finding in the next report; an endpoint at its next probe.',
+      'A re-issued certificate leaves this finding in the next report, and an endpoint at its next probe.',
   },
   {
     id: 'PQ-12',
@@ -218,13 +224,14 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'informational',
     on: 'pairs',
     due: null,
-    owner: 'Nobody yet: nothing was seen to change.',
+    owner:
+      'Not yet known: a full handshake shows what, if anything, must change.',
     description:
-      'No full handshake was seen: the sessions resumed earlier ones, or the observer did not see the handshake whole.',
+      'No full handshake was seen: the sessions resumed earlier ones, or the observer did not see the whole handshake.',
     significance:
-      "Nothing can be said of these pairs' key exchange until a full handshake is seen.",
+      "These pairs' key exchange cannot be assessed until a full handshake is seen.",
     remediation:
-      'Observe longer, or restart the client so it makes a full handshake.',
+      'Observe for longer, or restart the client so that it makes a full handshake.',
     fixCheck: 'A later report rates them once a full handshake is seen.',
   },
   {
@@ -234,14 +241,32 @@ export const FINDINGS: FindingSpec[] = [
     severity: 'informational',
     on: 'pairs',
     due: null,
-    owner: "The server's operator: only its configuration says.",
+    owner: "The server's operator: only its configuration shows what it uses.",
     description:
-      "The service encrypts, or may, with its application's own protocol, which the observer does not read: SQL Server's or Oracle's; OPC UA under a security policy, PostgreSQL after a GSSAPI request (or a TLS one whose handshake went unseen, which its opening cannot tell apart), RDP under its own security, SNMPv3 under its user model.",
+      "The service encrypts, or may encrypt, with its application's own protocol, which the observer cannot read: SQL Server's or Oracle's; OPC UA under a security policy; PostgreSQL after a GSSAPI request (or a TLS request whose handshake was not seen, which its opening cannot tell apart); RDP with its own security; SNMPv3 with its user-based security model.",
     significance:
-      "Its key exchange cannot be rated from the traffic, so it may be classical and open to harvest now, decrypt later (SNMPv3's rests on keys set beforehand, outside any exchange).",
+      "Its key exchange cannot be assessed from the traffic, so it may be quantum-vulnerable and open to harvest now, decrypt later. (SNMPv3's keys are set in advance, outside any key exchange.)",
     remediation:
-      'Check on each server which encryption it uses, and with what key exchange; where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer rates.',
+      'Check on each server which encryption it uses and with what key exchange. Where it offers TLS, move to TLS 1.3 with a hybrid ML-KEM group, which the observer can assess.',
     fixCheck:
-      'These pairs stay here while they use their own encryption; one moved to TLS is rated from its next flow.',
+      'These pairs stay here while they use their own encryption. A pair moved to TLS is rated from its next flow.',
   },
 ];
+
+/**
+ * Why the report leaves something out (`exclusions` in `report.ts`), in its
+ * words; `lastOn` takes the day the last flow record arrived.
+ */
+export const LEFT_OUT = {
+  silentSince: (lastOn: string) =>
+    `No flow records in the reporting period; the last arrived on ${lastOn}.`,
+  silentNever: 'Commissioned to observe, but no flow records have arrived yet.',
+  notObserving:
+    'Commissioned without the observer, and no flow records arrived from it in the reporting period.',
+  noCryptography:
+    'No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.',
+  networkFilter:
+    "Left out by the report's network filter, which reads one network.",
+  otherRealms: 'Outside the selected scope: this report covers one realm.',
+  noHandshake: 'No handshake completed, so there was nothing to assess.',
+};

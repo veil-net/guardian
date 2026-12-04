@@ -602,7 +602,7 @@ export interface ApiPlanStep {
   flows: number
   /** The most nodes any one of its pairs was observed on: at least this many. */
   machines: number
-  /** Only the client must change, and a server it reaches already agrees post-quantum. */
+  /** Only the client must change, and a server it reaches already negotiates post-quantum. */
   quickWin: boolean
   pairs: ApiPlanPair[]
 }
@@ -803,7 +803,7 @@ export interface ApiInventoryObserver {
  * evidence. `machines` is the machines themselves here, where the list counts them.
  */
 export interface ApiInventoryServiceDetail extends Omit<ApiInventoryService, "machines"> {
-  /** The one sentence on who must change: "The client offered ML-KEM-768; the server chose x25519. …" */
+  /** The one sentence on who must change: "The client offered ML-KEM-768, but the server chose x25519, … The server must change." */
   why: string
   /** The latest handshake's facts, by the observer's own names. */
   evidence: Record<string, string | number | boolean | string[]>

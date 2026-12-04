@@ -4,7 +4,7 @@ import type { CertificateView, EndpointView } from '../pki/pki.dto';
 import type { InventoryQuery } from './inventory.dto';
 import { planView } from './inventory.plan';
 import { inventoryView } from './inventory.view';
-import { FINDINGS } from './findings';
+import { FINDINGS, type Severity } from './findings';
 import { REASONS } from './inventory.risk';
 import { readinessReport, type RealmScope, type ReportInput } from './report';
 
@@ -264,7 +264,7 @@ describe('readinessReport', () => {
   it('says, for the classical finding, that a tunnel which cannot be upgraded moves to VeilNet', () => {
     const pq07 = FINDINGS.find((f) => f.id === 'PQ-07')!;
     expect(pq07.remediation).toContain(
-      'where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet',
+      'Where the protocol cannot be upgraded (WireGuard), move the tunnel to VeilNet.',
     );
   });
 
@@ -451,6 +451,32 @@ describe('readinessReport', () => {
     expect(pairsAt('informational')).toBe(view.summary.unassessed);
   });
 
+  it('control: rates each severity as its pairs, which the summary counts, plus guardian’s own endpoints and certificates', () => {
+    const report = readinessReport(input());
+    const at = (severity: Severity, wide: boolean) =>
+      report.findings
+        .filter((f) => f.severity === severity && f.guardianWide === wide)
+        .reduce((n, f) => n + f.count, 0);
+    const tier = {
+      critical: report.summary.critical,
+      high: report.summary.high,
+      medium: report.summary.medium,
+      informational: report.summary.unassessed,
+    };
+    for (const s of ['critical', 'high', 'medium', 'informational'] as const) {
+      expect(at(s, false)).toBe(tier[s]);
+      expect(report.posture.open[s]).toBe(tier[s] + at(s, true));
+    }
+    // A guardian-wide finding counts its endpoints and certificates, not its pairs.
+    for (const f of report.findings.filter((f) => f.guardianWide)) {
+      expect(f.pairs).toBe(0);
+      expect(f.count).toBe(
+        f.certificates + f.affected.endpoints.filter((e) => !e.alsoIn).length,
+      );
+    }
+    expect(at('high', true) + at('medium', true)).toBeGreaterThan(0);
+  });
+
   it('takes the plan’s steps as they are, then guardian’s own, each dated', () => {
     const report = readinessReport(input());
     const plan = planView(office(ROWS).scope, Q, 'us-dod');
@@ -525,11 +551,16 @@ describe('readinessReport', () => {
       'gone.example.gov:443, unreachable at its last probe',
     ]);
     expect(report.scope.exclusions[0].why).toBe(
-      'Commissioned without the observer, so it records no flows.',
+      'Commissioned without the observer, and no flow records arrived from it in the reporting period.',
     );
     expect(report.scope.exclusions[1].why).toBe(
-      'Not reporting: asked to observe, and no flow record yet.',
+      'Commissioned to observe, but no flow records have arrived yet.',
     );
+    expect(report.scope.exclusions.slice(2).map((e) => e.why)).toEqual([
+      'No cryptographic protocol, so there is no key exchange to assess. Each is listed in the CBOM and the CSV.',
+      'Outside the selected scope: this report covers one realm.',
+      'No handshake completed, so there was nothing to assess.',
+    ]);
   });
 
   it('reads several realms as one, each finding naming its realms, the files one per realm', () => {

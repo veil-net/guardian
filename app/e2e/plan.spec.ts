@@ -50,7 +50,7 @@ test("the steps: exposed now first, then by impact; the remediation, and what ea
   await expect(psql).toContainText("Server")
   await expect(psql).toContainText("psql · TLS 1.3 · PostgreSQL with x25519")
 
-  // Only the client must change, and the registry already agrees post-quantum with curl.
+  // Only the client must change, and the registry already negotiates post-quantum with curl.
   const node = step(page, /Update node on 2 nodes/)
   await expect(node).toContainText("Client")
   await expect(node.getByText("Server ready", { exact: true })).toBeVisible()

@@ -295,6 +295,10 @@ const refresh = useRefreshFleet()          // or useRefreshAccounts(), or a new 
   no budget counts). So what sits over the panel is in the header that is
   measured wherever it can be: a page's tabs are `PageHeader`'s `below`,
   never a row under it.
+  A table too wide for its panel scrolls sideways inside it, never the page:
+  the inventory's connections table is at least 1024 px (`min-w-256`), so a
+  service's name breaks only at its dots, and it fits its panel from a
+  1920 px window.
   Nothing between
   the body and the table scrolls on its own (no `overflow-x-auto` wrapper), or
   the header row sticks to that instead. On a phone the page scrolls as a
@@ -375,7 +379,8 @@ a `.dark` box and reads its colours there.
   revoking a node moves only those named after it, each by one slot; a zone
   grows only when its square is full, and the other zones may then shift.
   Each delegation runs along grid lines through no other realm's zone
-  (one turn, or two where one would cross), and each flow along grid lines.
+  (one turn, or two where one would cross); a flow runs from one block's
+  middle to the other's, drawn as an arc (`arc`).
   Revoked nodes are counted on their realm's card, not drawn. A realm may be
   folded into one tower in its middle cell, a storey a node; its zone keeps
   its cells.
@@ -392,20 +397,26 @@ a `.dark` box and reads its colours there.
   is a stepped tower whose beacon (a beam and a turning halo) is lit while it
   reports; a delegation's line is its realm's colour, or its meter's when it
   needs someone; for an auditor and up, the last hour's flows are light trails
-  in the colour of the realm that counted them (`useAllRealmFlows`, never
+  arcing from one block's top to the other's, never along the floor, in the
+  colour of the realm that counted them (`useAllRealmFlows`, never
   polled; a pair both ends report is as large as the larger report), each
   realm's six largest moving, thicker from 10 MB, and the rest faint.
 - Everything is said in words on the map, with no legend: each realm's card
   beside its zone (name, range, how many online, how many revoked), opening to
   list its nodes with their states and credentials while the pointer is on
   it, its zone or a block of it, and flying in to its realm when clicked; a
-  tag over each node that needs someone ("expired", "5 d left", "silent ·
-  3 d left"); each delegation's days on its line; a tooltip on hover. A
+  tag over every node, its words where it needs someone ("expired", "5 d
+  left", "silent · 3 d left") and its name where it does not, over its
+  block, or beside it or on the floor in front of it where the blocks behind
+  fill the room, and never over another block, so each block can still be
+  pointed at; each delegation's days on its line; a tooltip on hover. A
   level on the map is a `ToneMark` beside words in the page's colour, as
   everywhere else. Cards, tags and days are laid so that none covers another,
   cards off every zone where there is room (over one where there is not) and
   joined to their zone by a leader line; a label with no room at all is not
-  shown. They are laid again only when the view moves or what lies over it
+  shown. A realm's name and range also lie on the floor just outside its
+  zone's front edge, on a strip of the floor's colour so no line runs through
+  them, and no label covers them. They are laid again only when the view moves or what lies over it
   changes.
 - The camera never turns: a fixed isometric look-down. Drag pans, the wheel or
   a pinch zooms about the pointer, W A S D and the arrows pan, + and − zoom;
@@ -415,11 +426,26 @@ a `.dark` box and reads its colours there.
   zooming out to under half its framing, leaves it; a resize or a new model
   frames the camera anew while it is where it last flew. Only the main button
   clicks. On a phone one finger scrolls the page and two pan and pinch.
-- A click on a block or its row selects its node: a ring turns round it, the
-  camera flies to its realm (showing its nodes first if it was folded) and an
-  inspector in the corner says its state, credential, path and, where its
-  realm's flows were read, its last hour's peers ("Not read" where they were
-  not), with Open node. Flying out or to another realm lets the node go.
+- A click on a block or its row selects its node: its own block is lit
+  brighter, wider glowing edges and stronger faces, with nothing added round
+  it on the floor; the
+  camera flies to its realm (showing its nodes first if it was folded) and its
+  tag opens, there beside its block (at the map's foot on a phone), into its
+  panel: state, credential and its last day, renewed, address, AnchorID,
+  owner, path, when it last reported and its uptime, its connections and
+  peers now, and, where its realm's flows were read, its last hour's peers
+  ("Not read" where they were not), with Open node. The panel is always
+  shown: beside its block level with its top, or above or below it, clear of
+  its block and the realms' names, the other labels keeping off it; where none is
+  free it may lie over a realm's name, and failing that it is moved into the
+  view on the side with room, out from under the list, the minimap and a
+  pinned card where one of its places allows, and over its own block only
+  where the view holds no place clear of it. A tag is part of the map under the pointer: a click
+  on it selects its node, hovering it is hovering its block, a drag from it
+  pans and the wheel over it zooms, as over any label on the map but a
+  card's open list and a phone's chips and foot, which scroll; the tags are
+  for the pointer, the list the way in by keyboard. Flying out or to another realm, or folding its
+  realm, lets the node go, and showing its nodes again does not bring it back.
   Realms or Nodes in the header folds or shows every realm, and neither is
   chosen while some are folded and some not; − or + on a card that one; a
   click on a tower shows its nodes.
@@ -1030,18 +1056,31 @@ print styles are its own `<style>`, theme variables only:
 
 Discover's readiness report is the API's document (`GET
 /realms/:id/inventory/report`, `GET /inventory/report`), laid out, never worked
-out: its marking, a cover with the designation block (marking, controlled by,
-point of contact, generated, report ID, scope, policy and profile, record),
-document control, then 1 the executive summary (the posture, the figures, a
-`MixBar` of the tiers, what needs doing first, what holds, the deadlines), 2
-scope and method (what was in scope, what was not and why, how it was
-assessed, the rating criteria, limitations), 3 the findings summary, 4 each
-finding in full, 5 the roadmap (`DeadlineLine` and the steps), 6 the controls,
+out: its marking, a cover with the designation block (marking, prepared for,
+prepared by with their role (`roleWord`), generated, report ID, scope,
+policy and profile, the last field across the row where the count is odd),
+document control (with the distribution and the access record), then 1 the
+executive summary (the overall rating and one sentence on what it means,
+whose items it counts, guardian's own named as such, and for a clear rating
+what could not be assessed; then the pairs and guardian's own endpoints and
+certificates counted apart, so that the figures, each level its pairs plus
+guardian's own, add up to what the sentences say, a scope with no
+cryptographic pair saying so rather than a share of nothing; a `MixBar` of
+the pairs' tiers, captioned as service pairs,
+top priorities, already in good shape, the deadlines), 2 scope and method (in
+scope, out of scope, method, rating criteria, limitations), 3 the findings
+summary, 4 each finding in full, 5 the roadmap (`DeadlineLine` and the steps),
+6 the controls,
 7 the changes (`TrendChart` at a fixed width), and appendices of coverage, the
 files holding the full pair list, and terms.
 
 - **It is the exception to rule 6's short helper text**: a document is read
   whole, and printed, so its words are on the page.
+- **Its names are the ones security reports use**, so an assessor finds each
+  where they expect it: a finding's fields are Affected, Description, Risk,
+  Recommendation, Change needed on, Fix by and How to verify, its example
+  pairs' last column Assessment, and the rating criteria's columns Severity,
+  Criteria and Fix by.
 - **Each view is a new report.** The API records every read under the id the
   report carries, so the document reads once (`useReadinessReport`), takes its
   scope from the address once, and offers only "Print or save as PDF" and a
@@ -1052,7 +1091,7 @@ files holding the full pair list, and terms.
   page sideways.
 - **Its levels** are the finding's soft badge (`SeverityBadge`: Critical, High,
   Medium, Informational on the calm scale) and `ToneMark`s on the figures; the
-  posture is a tint on the level's colour.
+  overall rating (the API's `posture`) is a tint on the level's colour.
 
 ## Motion
 

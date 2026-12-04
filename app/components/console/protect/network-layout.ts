@@ -8,7 +8,9 @@
  * name, with an empty cell between them. The guardian realm is at the back and
  * each level of sub-realms in front of the one before (a deeper realm in front
  * of its parent), laid out as a tree across the screen so no two zones meet.
- * Delegations and flows run along grid lines, turning at right angles.
+ * Delegations run along grid lines, turning at right angles; a flow runs
+ * straight from one block's middle to the other's, drawn as an arc over the
+ * floor from one block's top to the other's (`arc`).
  *
  * Coordinates: `x` and `y` are cells on the floor and the camera looks in from
  * the front, so a larger `x + y` is nearer and a larger `x - y` is further
@@ -184,7 +186,8 @@ export interface Trail {
   /** The realm of the end whose count it shows, and that realm's hue, which it runs in. */
   realm: string
   hue: number
-  path: Cell[]
+  /** From one block's middle to the other's: the scene draws it as an arc over the floor, block top to block top. */
+  path: [Cell, Cell]
   bytes: number
   /** 10 MB and more: thicker and faster. */
   heavy: boolean
@@ -496,15 +499,15 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
   const moved = new Map<string, number>()
   // None drawn to or from a folded realm.
   const drawn = sorted.filter((p) => !fold.has(p.a.realm) && !fold.has(p.b.realm))
-  const trails: Trail[] = drawn.map(({ a, b, bytes, realm }, i) => {
+  const trails: Trail[] = drawn.map(({ a, b, bytes, realm }) => {
     const [ca, cb] = [cellOf.get(a.id)!, cellOf.get(b.id)!]
-    // From each block's front corner, turning once.
-    const A: Cell = [ca[0] + 1, ca[1] + 1]
-    const B: Cell = [cb[0] + 1, cb[1] + 1]
-    const via: Cell = i % 2 ? [B[0], A[1]] : [A[0], B[1]]
     const n = moved.get(realm) ?? 0
     moved.set(realm, n + 1)
-    return { a: a.id, b: b.id, realm, hue: hue.get(realm)!, path: corners(route(A, via, B)), bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
+    const path: [Cell, Cell] = [
+      [ca[0] + 0.5, ca[1] + 0.5],
+      [cb[0] + 0.5, cb[1] + 0.5],
+    ]
+    return { a: a.id, b: b.id, realm, hue: hue.get(realm)!, path, bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
   })
 
   const bounds = zones.length
@@ -526,4 +529,31 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
     online: blocks.filter((b) => b.live).length,
     bounds,
   }
+}
+
+/** A point in the scene: x across, height up, y toward the front. */
+export type Point3 = [number, number, number]
+
+/**
+ * A flow's arc from one block's top to the other's, as segment ends (x,
+ * height, y for each end of each piece): a quadratic curve whose control
+ * point stands over the higher top by most of a cell and two fifths of its
+ * length, up to five cells, so between two tops of one height the arc clears
+ * them by half as much (0.4 of a cell and a fifth of its length, up to 2.5
+ * cells) and less over a higher end; it never runs under a block or along
+ * another line, and nearer pairs arc lower than farther ones. It is drawn in
+ * a piece for each half cell of its length, 4 to 12: each piece of a fat line
+ * is a quad of its own, so a finer curve costs a software renderer frames.
+ */
+export function arc(a: Point3, b: Point3): number[] {
+  const length = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  const steps = Math.min(12, Math.max(4, 2 * Math.ceil(length)))
+  const c: Point3 = [(a[0] + b[0]) / 2, Math.max(a[1], b[1]) + Math.min(5, 0.8 + length * 0.4), (a[2] + b[2]) / 2]
+  const point = (t: number) => {
+    const u = 1 - t
+    return [0, 1, 2].map((k) => u * u * a[k] + 2 * u * t * c[k] + t * t * b[k])
+  }
+  const out: number[] = []
+  for (let i = 0; i < steps; i++) out.push(...point(i / steps), ...point((i + 1) / steps))
+  return out
 }

@@ -37,7 +37,7 @@ import { useAccounts, useUnlockAccount } from "@/hooks/use-accounts"
 import { useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiAuthority, ApiCertificate } from "@/lib/guardian/api-types"
-import { fday, plural } from "@/lib/guardian/format"
+import { fday, listWords, plural } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
 /**
@@ -615,6 +615,3 @@ function OwnershipCard({
     </Card>
   )
 }
-
-/** Names in running text: "A, B and C". */
-const listWords = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`)

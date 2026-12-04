@@ -63,6 +63,18 @@ function judged(risk: InventoryRisk, reason: string, group: string | null, polic
 }
 
 /**
+ * A pair's evidence line under the policy, as the API's `why` words it
+ * (`api/src/inventory/inventory.why.ts`): under CNSA 2.0 a NIST group below
+ * ML-KEM-1024 falls short, and ML-KEM-1024 meets it.
+ */
+function whyUnder(pair: Pick<ObservedPair, "risk" | "group" | "why">, policy: InventoryPolicy) {
+  if (policy !== "cnsa" || pair.risk !== "safe") return pair.why
+  if (pair.group?.includes("1024")) return pair.why.replace(/\.$/, ", which meets CNSA 2.0.")
+  const ml = pair.group && /ml-?kem-?(512|768)/i.exec(pair.group)
+  return `${pair.group ?? "The group"} uses ${ml ? `ML-KEM-${ml[1]}` : "ML-KEM"} (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024.`
+}
+
+/**
  * The API's code for a pair's verdict (`api/src/inventory/inventory.risk.ts`),
  * read off the tier and the words the fixture writes beside each pair.
  */
@@ -324,7 +336,7 @@ export function fixtureInventoryService(
   if (!s) return null
   return {
     ...row(s, seen),
-    why: s.pair.why,
+    why: whyUnder(s.pair, q.policy),
     evidence: s.pair.evidence,
     acceptsClassical: s.pair.acceptsClassical,
     bytesToServer: Math.round(s.pair.bytes[0]),

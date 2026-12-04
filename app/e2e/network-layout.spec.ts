@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { LIGHT_TONE, networkLayout, realmHue, type LayoutInput, type LayoutNode, type LayoutRealm, type Zone } from "@/components/console/protect/network-layout"
+import { arc, HEIGHT, LIGHT_TONE, networkLayout, realmHue, type LayoutInput, type LayoutNode, type LayoutRealm, type Zone } from "@/components/console/protect/network-layout"
 
 /**
  * The network map's model, without a browser: where the grid puts each realm,
@@ -251,6 +251,38 @@ test("a node with telemetry off puts no silent on its realm's tower", () => {
 })
 
 const flow = (from: string, to: string, bytes: number) => ({ node: `n-${from}`, peer: `a-${to}`, bytes })
+
+test("a flow runs straight from one block's middle to the other's, to be drawn as an arc over them, not along the grid", () => {
+  const input = fleet()
+  input.flows = [flow("gateway-1", "uplink-1", 100), flow("ws-ops-01", "ws-ops-02", 40)]
+  const m = networkLayout(input)
+  expect(m.flows).toHaveLength(2)
+  for (const f of m.flows) {
+    const [a, b] = [m.blocks.find((x) => x.id === f.a)!, m.blocks.find((x) => x.id === f.b)!]
+    expect(f.path, `${f.a} to ${f.b}`).toEqual([
+      [a.cell[0] + 0.5, a.cell[1] + 0.5],
+      [b.cell[0] + 0.5, b.cell[1] + 0.5],
+    ])
+  }
+})
+
+test("a flow's arc runs from one block's top to the other's, over both, and over a genesis tower between them", () => {
+  const points = (segments: number[]) => Array.from({ length: segments.length / 3 }, (_, i) => segments.slice(i * 3, i * 3 + 3))
+  // Two members four cells apart, with a genesis tower half way.
+  const [a, b] = [[0.5, HEIGHT.node, 0.5], [4.5, HEIGHT.node, 0.5]] as [number, number, number][]
+  const line = points(arc(a, b))
+  expect(line[0]).toEqual(a)
+  expect(line.at(-1)).toEqual(b)
+  const peak = Math.max(...line.map((p) => p[1]))
+  expect(peak, "clears both tops").toBeGreaterThan(HEIGHT.node + 0.4)
+  const over = line.filter((p) => Math.abs(p[0] - 2.5) <= 0.2).map((p) => p[1])
+  expect(Math.min(...over), "clears the genesis tower half way").toBeGreaterThan(HEIGHT.genesis)
+  // Not along the floor: every point but its ends stands over the lower top.
+  for (const p of line.slice(1, -1)) expect(p[1]).toBeGreaterThan(HEIGHT.node)
+  // A nearer pair arcs lower than a farther one.
+  const near = Math.max(...points(arc(a, [2.5, HEIGHT.node, 0.5])).map((p) => p[1]))
+  expect(near).toBeLessThan(peak)
+})
 
 test("a pair both ends report is as large as the larger report, in the colour of the realm that counted it", () => {
   const input = fleet()

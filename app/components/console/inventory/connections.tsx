@@ -285,16 +285,17 @@ export function InventoryConnections({
             ))}
           </ul>
           <div className="max-md:hidden">
-            <Table className="min-w-216">
+            {/* Wide enough that a service's name breaks only at its dots: a panel narrower than this scrolls sideways. */}
+            <Table className="min-w-256">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <SortHead label="Service" by="service" sort={sort} onSort={sortBy} />
+                  <TableHead className={cn(tableHead, "w-28")}>Application</TableHead>
                   <TableHead className={cn(tableHead, "w-18")}>Protocol</TableHead>
-                  {/* Its name on two lines, so the column is as wide as what it holds and the service keeps the room. */}
-                  <TableHead className={cn(tableHead, "w-24 whitespace-normal")}>Application protocol</TableHead>
+                  <TableHead className={tableHead}>Application protocol</TableHead>
                   <TableHead className={cn(tableHead, "w-36")}>Key exchange</TableHead>
-                  <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-24" />
-                  <TableHead className={cn(tableHead, "w-28")}>Remediation</TableHead>
+                  <SortHead label="Risk" by="risk" sort={sort} onSort={sortBy} className="w-20" />
+                  <TableHead className={cn(tableHead, "w-24")}>Remediation</TableHead>
                   <SortHead label="Nodes" by="machines" sort={sort} onSort={sortBy} className="w-16" end />
                   <SortHead label="Last seen" by="seen" sort={sort} onSort={sortBy} className="w-20" />
                 </TableRow>
@@ -346,9 +347,8 @@ const realmName = (g: ReturnType<typeof useConsole>, realmId: string) => {
   return realm ? g.realmLabel(realm) : realmId
 }
 
-/** Under a service: its application, its realm when the page reads every realm, and the network it was observed on. */
-const seenOn = (s: ScopedService, realm: string | null) =>
-  [s.application ?? "Unidentified application", realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
+/** Under a service: its realm when the page reads every realm, and the network it was observed on. */
+const seenOn = (s: ScopedService, realm: string | null) => [realm, SOURCE_LABEL[s.source]].filter(Boolean).join(" · ")
 
 /** The key exchange, in mono, and its class mark beside it, or under it (`stack`) in a table's cell. */
 export function KeyExchange({ s, stack = false }: { s: Pick<ScopedService, "group" | "keyExchange"> & { riskCode?: ScopedService["riskCode"] }; stack?: boolean }) {
@@ -376,7 +376,7 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
   return (
     <TableRow {...open} className={cn(open.className, "hover:bg-muted")}>
       {/* The one column that gives: it takes the room the others leave. A name longer than that goes on to further
-          lines, whole; what it was seen from, under it, is cut short and whole in its title. */}
+          lines, whole; where it was seen, under it, is cut short and whole in its title. */}
       <TableCell className={cn(tableCell, "w-full max-w-0")}>
         <RowOpenButton
           name={`${serviceName(s)} from ${s.application ?? "an unidentified application"}`}
@@ -388,6 +388,10 @@ function ConnectionRow({ s, realm, onOpen }: { s: ScopedService; realm: string |
         <span className="block truncate text-xs text-muted-foreground" title={seenOn(s, realm)}>
           {seenOn(s, realm)}
         </span>
+      </TableCell>
+      {/* What ran it, as the observer named it: cut short here, whole in its title. */}
+      <TableCell className={cn(tableCell, "max-w-28 truncate font-mono")} title={s.application ?? undefined}>
+        {s.application ?? <span className="text-muted-foreground">unidentified</span>}
       </TableCell>
       <TableCell className={tableCell}>{protocolLabel(s)}</TableCell>
       {/* A name this console has not got is anchor's word, however long: cut short here, whole in its title. */}

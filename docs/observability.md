@@ -427,7 +427,8 @@ A pair carries the **application protocol** anchor named (`network.protocol.name
 PostgreSQL inside TLS, Modbus/TCP or SQL Server on bare TCP), read from its worst row's
 evidence, which every row has kept, so the rows already stored name it too; it is the CSV's
 last column and is in the report's examples, and the console shows it in a column of its own
-beside the protocol, lists it in the Protocol filter (a pair is under its protocol and under
+beside the protocol (the application that ran the pair has its own column too, after the
+service, and the table scrolls sideways in a panel too narrow for them all), lists it in the Protocol filter (a pair is under its protocol and under
 its application protocol), and finds a pair by it in a search.
 
 Flows, bytes and the rest are each row's since it was made, not the window's: the
@@ -505,15 +506,19 @@ assessor (`api/src/inventory/report.ts`, built from what the routes above alread
 over the same query): who it is for (the deployment, its profile, the handling marking,
 who opened it), its scope and what it left out and why (a node not reporting or not
 observing, the pairs with no cryptography, the network not asked for, the realms outside
-it, an endpoint unreachable or not yet probed), the posture (the worst open finding and
-the quantum-safe share, nothing weighed or scored), the findings, the plan's steps
+it, an endpoint unreachable or not yet probed), the overall rating (`posture`: the worst
+open finding and the quantum-safe share, nothing weighed or scored; each level's count is
+its pairs, as the summary counts them, plus guardian's own endpoints and certificates),
+the findings, the plan's steps
 against the profile's deadlines, what already holds, the catalogue's controls that call on
 the inventory, the probes, the certificates or the coverage (the profile's framework
 first), the changes and the trend, and an appendix of node coverage, endpoints and
 certificates with the names of the CBOM and CSV that hold the full pair list.
 
 Its **findings** are numbered by the risk function's codes (`findings.ts`, which also holds
-each one's words: what was seen, why it matters, what to do, how to see it done):
+each one's words, as the document names them: description, risk, recommendation, how to
+verify, and who must change, which "Change needed on" shows where no pair's side is known;
+and, as `LEFT_OUT`, why the report leaves something out):
 
 | Finding | Codes | Severity |
 |---|---|---|

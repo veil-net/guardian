@@ -141,7 +141,7 @@ test.describe("connections", () => {
     const remediation = sheet.getByRole("region", { name: "Remediation" })
     await expect(remediation.getByText("Server", { exact: true })).toBeVisible()
     await expect(remediation.getByText("Certain", { exact: true })).toBeVisible()
-    await expect(remediation).toContainText("The client offered ML-KEM-768; the server chose x25519.")
+    await expect(remediation).toContainText("The client offered ML-KEM-768, but the server chose x25519, which is quantum-vulnerable.")
     await expect(remediation).toContainText("Enable hybrid key exchange on the server")
     await expect(remediation).toContainText("Step 9 of 15")
     await expect(remediation).toContainText("Harvest now, decrypt later")
@@ -172,7 +172,7 @@ test.describe("connections", () => {
     await openPair(page, "registry.npmjs.org:443")
     const sheet = dialog(page, "registry.npmjs.org:443")
     const remediation = sheet.getByRole("region", { name: "Remediation" })
-    await expect(remediation).toContainText("The client offered no post-quantum group, so the server chose x25519.")
+    await expect(remediation).toContainText("The client offered no post-quantum group, so the server chose x25519, which is quantum-vulnerable.")
     await expect(remediation.getByText("Client", { exact: true })).toBeVisible()
     await expect(remediation).toContainText("Yes · it already negotiates post-quantum with other clients")
   })
@@ -223,7 +223,7 @@ test.describe("what the observer names", () => {
     const remediation = sheet.getByRole("region", { name: "Remediation" })
     await expect(remediation.getByText("Replace", { exact: true })).toBeVisible()
     await expect(remediation.getByText("Certain", { exact: true })).toBeVisible()
-    await expect(remediation).toContainText("WireGuard agrees its keys with x25519 alone and cannot negotiate another")
+    await expect(remediation).toContainText("WireGuard derives its keys from x25519 alone and cannot negotiate anything else")
     // The change on its own line, never the same sentence twice.
     await expect(remediation.getByText("Move this tunnel to VeilNet", { exact: true })).toBeVisible()
     await expect(remediation).not.toContainText("post-quantum. Move")
@@ -239,7 +239,7 @@ test.describe("what the observer names", () => {
     await expect(sheet.getByText("TCP · SQL Server · host network", { exact: true })).toBeVisible()
     const finding = sheet.getByRole("region", { name: "Finding" })
     await expect(finding).toContainText("Encryption the observer cannot read.")
-    await expect(finding).toContainText("SQL Server encrypts with its own protocol, which the observer does not read")
+    await expect(finding).toContainText("SQL Server encrypts with its own protocol, which the observer cannot read")
     await expect(finding).not.toContainText("by hand")
     await expect(sheet.getByRole("region", { name: "Remediation" })).toContainText("Check the server's encryption settings by hand")
     await expect(sheet).toContainText("Application protocol")
@@ -252,16 +252,41 @@ test.describe("what the observer names", () => {
     await expect(shown(page).getByText("Modbus/TCP")).toHaveCount(1)
   })
 
-  test("the application protocol has its own column, and the protocol cell names the protocol alone @desktop", async ({ page }) => {
+  test("the application and the application protocol each have their own column, and the protocol cell names the protocol alone @desktop", async ({ page }) => {
+    await expect(page.getByRole("columnheader", { name: "Application", exact: true })).toBeVisible()
     await expect(page.getByRole("columnheader", { name: "Application protocol" })).toBeVisible()
     const modbus = tableRows(page).filter({ hasText: "10.30.0.60:502" })
-    await expect(modbus.getByRole("cell").nth(1)).toHaveText("TCP")
-    await expect(modbus.getByRole("cell").nth(2)).toHaveText("Modbus/TCP")
+    await expect(modbus.getByRole("cell").nth(1)).toHaveText("scada-hmi")
+    await expect(modbus.getByRole("cell").nth(2)).toHaveText("TCP")
+    await expect(modbus.getByRole("cell").nth(3)).toHaveText("Modbus/TCP")
+    // Under the service, where it was seen, not what ran it.
+    await expect(modbus.getByRole("cell").nth(0)).toContainText("host network")
+    await expect(modbus.getByRole("cell").nth(0)).not.toContainText("scada-hmi")
     // Where anchor named none, a dash.
-    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(2)).toHaveText("—")
+    await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" }).getByRole("cell").nth(3)).toHaveText("—")
   })
 
-  test("with the new column a service's name is still whole, and at 1440 the table still fits its panel @desktop", async ({ page }) => {
+  test("an application the observer could not name says so, and a long one is cut short in its column, whole on hover @desktop", async ({ page }) => {
+    const long = "com.example.historian-collector-service-with-a-long-name"
+    await page.route(/\/api\/guardian\/realms\/field\/inventory\?/, async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      const services: { server: string; port: number; application: string | null }[] = body.services
+      body.services = services.map((s) =>
+        s.server === "10.30.0.60" && s.port === 502 ? { ...s, application: null } : s.application ? { ...s, application: s.application === "scada-hmi" ? s.application : long } : s
+      )
+      await route.fulfill({ response, json: body })
+    })
+    await page.reload()
+    const modbus = tableRows(page).filter({ hasText: "10.30.0.60:502" }).getByRole("cell").nth(1)
+    await expect(modbus).toHaveText("unidentified")
+    const named = tableRows(page).getByRole("cell").filter({ hasText: long }).first()
+    await expect(named).toHaveAttribute("title", long)
+    expect(await named.evaluate((el) => el.scrollWidth > el.clientWidth), "cut short").toBe(true)
+    expect(await named.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/mono/i)
+  })
+
+  test("with the new columns a service's name is still whole, every heading is on one line, and the table fits its panel from 1920 @desktop", async ({ page }) => {
     await page.getByRole("combobox", { name: "Rows" }).selectOption("50")
     await expect(tableRows(page).filter({ hasText: "vpn.partner.example.net:51820" })).toBeVisible()
     // A name too long for the column goes on to the next line: none is cut short.
@@ -282,10 +307,32 @@ test.describe("what the observer names", () => {
     expect(names.filter((n) => n.cut || n.broken)).toEqual([])
     // Some do need the second line here, or nothing above was put to the test.
     expect(names.some((n) => n.lines > 1)).toBe(true)
+    // At 1440 the table scrolls sideways in its panel rather than squeeze the names; on a wider screen it fits.
     const table = page.getByRole("table")
-    expect(await table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))).toBeLessThanOrEqual(0)
-    // The new column is as wide as what it holds, its heading on two lines, so the service keeps the room.
-    expect((await page.getByRole("columnheader", { name: "Application protocol" }).boundingBox())?.width).toBeLessThan(112)
+    const over = () => table.evaluate((el) => el.getBoundingClientRect().width - (el.closest("[data-slot=card]")?.getBoundingClientRect().width ?? 0))
+    // The panel's body, the nearest box round the table that scrolls, is moved sideways; the page is not.
+    const moved = await table.evaluate((el) => {
+      let box = el.parentElement
+      while (box && !/auto|scroll/.test(getComputedStyle(box).overflowX)) box = box.parentElement
+      if (!box) return { left: 0, page: scrollX }
+      box.scrollLeft = 200
+      return { left: box.scrollLeft, page: scrollX }
+    })
+    expect(moved.left, "the panel scrolls").toBeGreaterThan(0)
+    expect(moved.page, "the page does not move").toBe(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), "nor is it wider than the window").toBe(true)
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await expect.poll(over).toBeLessThanOrEqual(0)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    // Every heading on one line.
+    const lines = await page.getByRole("columnheader").evaluateAll((heads) =>
+      heads.map((el) => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        return [el.textContent, new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size] as const
+      })
+    )
+    expect(lines.filter(([, n]) => n > 1)).toEqual([])
   })
 
   test("the protocol filter lists the application protocols anchor names, as it lists WireGuard", async ({ page }) => {
@@ -338,10 +385,12 @@ test("an application protocol the console has no name for is listed by anchor's"
   await expect(await choice(page, "Other TCP")).toHaveCount(1)
   await expect(page.getByRole("checkbox", { name: /^tcp \d+$/ })).toHaveCount(0)
   if (!isMobile(page)) {
-    // However long anchor's word, its column stays narrow: cut short there, whole in its title.
+    // However long anchor's word, its column is only as wide as its one-line heading: cut short there, whole in its title.
     const cell = tableRows(page).locator(`td[title="${word}"]`)
     await expect(cell).toHaveCount(1)
-    expect((await cell.boundingBox())?.width).toBeLessThanOrEqual(128)
+    const heading = (await page.getByRole("columnheader", { name: "Application protocol" }).boundingBox())!
+    expect((await cell.boundingBox())!.width).toBeLessThanOrEqual(Math.max(128, heading.width) + 1)
+    expect(await cell.evaluate((el) => el.scrollWidth > el.clientWidth), "cut short").toBe(true)
   }
 })
 

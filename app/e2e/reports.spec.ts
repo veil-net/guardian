@@ -109,23 +109,28 @@ test("the report opens as a document: its marking, its designation, its findings
 
   // The profile's marking, at its top and foot.
   await expect(doc.getByRole("note", { name: "Marking" })).toHaveText(["CUI", "CUI"])
-  // The cover's designation: the record's id, who controls it and who made it.
+  // The cover's designation, in a report's usual words: its id, who it is for and who prepared it.
   const designation = doc.getByRole("definition").filter({ hasText: /^[0-9a-f]{8}-[0-9a-f]{4}-4/ })
   await expect(designation).toHaveCount(1)
   const id = await designation.innerText()
   for (const [term, value] of [
     ["Marking", "CUI"],
-    ["Controlled by", "Northern Command"],
-    ["Point of contact", "Rhea Okafor (r.okafor), who generated it"],
+    ["Prepared for", "Northern Command"],
+    ["Prepared by", "Rhea Okafor (r.okafor), Admin"],
     ["Generated", "23 Sep 2026, 05:48 UTC"],
     ["Scope", "Realm office · all traffic"],
     ["Policy and profile", "NIST / OMB · US DoD"],
   ])
     await expect(doc.getByRole("group", { name: "Designation" })).toContainText(`${term}${value}`)
-  await expect(doc.getByRole("table", { name: "Document control" })).toContainText(`${id} (guardian-readiness-report/1)`)
+  await expect(doc.getByRole("group", { name: "Designation" })).not.toContainText("Record")
+  const control = doc.getByRole("table", { name: "Document control" })
+  await expect(control).toContainText(`${id} (guardian-readiness-report/1)`)
+  // Who may read it, and that each copy opened is logged, where a document says so.
+  await expect(control).toContainText("DistributionAs the marking allows.")
+  await expect(control).toContainText("Access recordEach copy opened is logged under its own ID in guardian's evidence downloads.")
 
-  // The posture: the worst open finding, and the share; nothing scored.
-  await expect(doc).toContainText("Posture: critical.")
+  // The overall rating: the worst open finding, and the share; nothing scored.
+  await expect(doc).toContainText("Overall rating: Critical.")
   await expect(doc.getByRole("group", { name: "Figures" })).toContainText("Quantum-safe40%")
 
   // The findings, worst first, each numbered by its code.
@@ -134,20 +139,164 @@ test("the report opens as a document: its marking, its designation, its findings
   )
   await expect(ids.filter({ hasText: /PQ-\d\d/ })).toHaveText([/PQ-02/, /PQ-03/, /PQ-07/, /PQ-08/, /PQ-09/, /PQ-11/, /PQ-12/])
   await expect(doc.getByRole("region", { name: "PQ-03 · RSA key transport" })).toContainText(
-    "The client encrypted the session keys with the server's RSA key."
+    "The client encrypted the session keys with the server's RSA key instead of agreeing them in an ephemeral key exchange."
   )
   // A guardian-wide finding says so.
-  await expect(doc.getByRole("region", { name: "PQ-11 · Classical signatures" })).toContainText("guardian-wide, whatever the realm")
+  await expect(doc.getByRole("region", { name: "PQ-11 · Quantum-vulnerable signatures" })).toContainText("guardian-wide, whatever the realm")
 
   // The roadmap: now, then the profile's deadlines; each step and when it is due.
   const steps = doc.getByRole("table", { name: "Steps" })
   await expect(steps.getByRole("row").nth(1)).toContainText(/S-01.*Now/)
-  await expect(steps).toContainText("Re-issue on ML-DSA keys: 2 certificates and 1 endpoint")
+  await expect(steps).toContainText("Re-issue 2 certificates and 1 endpoint on ML-DSA keys")
+  // An application is named in mono, apart from the nodes it runs on.
+  const client = steps.getByRole("row").filter({ hasText: /^S-08/ })
+  await expect(client).toContainText("Update node on 2 nodes")
+  await expect(client.locator(".font-mono").filter({ hasText: /^node$/ })).toHaveCount(1)
+  // What was left out, and why, in plain words.
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("ws-ops-03Commissioned to observe, but no flow records have arrived yet.")
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toContainText("Outside the selected scope: this report covers one realm.")
   await expect(steps.getByRole("row").last()).toContainText("By 31 Dec 2031")
   if (isMobile(page)) await expect(doc.getByRole("list", { name: "Deadlines" })).toContainText("2 Jan 2030 · TLS 1.3 required")
   else await expect(doc.getByRole("img", { name: /^Now; then TLS 1\.3 required 2 Jan 2030, Post-quantum key establishment 31 Dec 2030/ })).toBeVisible()
   // The full pair list is the files, named.
   await expect(doc).toContainText("pqc-office-2026-09-23-cbom.json (CycloneDX 1.6)")
+})
+
+test("the summary opens with the overall rating and what it means, and counts what the figures count", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office")
+  const doc = report(page)
+  const verdict = doc.getByRole("note", { name: "Overall rating" })
+  await expect(verdict).toHaveText(
+    "Overall rating: Critical. Realm office is not ready for post-quantum cryptography: 4 of its service pairs have weaknesses an attacker can exploit today, without a quantum computer."
+  )
+  // The pairs, then guardian's own endpoints and certificates, apart: together the figures.
+  await expect(doc.getByRole("region", { name: "1 · Executive summary" })).toContainText(
+    "Of the 30 service pairs that use a cryptographic protocol, 12 (40%) are already quantum-safe. 4 are critical, 11 high and 1 medium, and 2 could not be assessed. " +
+      "1 pair carries no cryptographic protocol. " +
+      "Guardian's own TLS endpoints and certificates add 1 high and 3 medium. The overall rating is the severity of the worst open finding."
+  )
+  // The bar under the figures counts the pairs alone, and says so.
+  await expect(doc.getByText("Service pairs by rating", { exact: true })).toBeVisible()
+  const figures = doc.getByRole("group", { name: "Figures" })
+  for (const [, value, of] of [
+    ["Critical", "4", "4 pairs"],
+    ["High", "12", "11 pairs · 1 endpoint"],
+    ["Medium", "4", "1 pair · 2 certificates · 1 endpoint"],
+  ])
+    await expect(figures.getByRole("definition").filter({ has: page.getByText(of, { exact: true }) })).toHaveText(`${value}${of}`)
+  await expect(figures).toContainText(/Critical4.*High12.*Medium4/)
+
+  // A realm with nothing weak today says what it is open to instead, and whose.
+  await page.goto("/discover/reports/readiness?realm=field")
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: High. Realm field is not ready for post-quantum cryptography: nothing assessed is weak today, but 2 service pairs and 2 of guardian's own TLS endpoints use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists. 1 service pair could not be assessed."
+  )
+
+  // A realm with no traffic: what is open is guardian's own, and no share of nothing.
+  await page.goto("/discover/reports/readiness?realm=lab")
+  const lab = report(page)
+  await expect(lab.getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: High. Realm lab is not ready for post-quantum cryptography: nothing is weak today, but 3 of guardian's own TLS endpoints use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists."
+  )
+  await expect(lab.getByRole("region", { name: "1 · Executive summary" })).toContainText("No service pair in scope used a cryptographic protocol.")
+  await expect(lab.getByRole("group", { name: "Figures" }).getByRole("definition").nth(1)).toHaveText("—")
+
+  // Every realm is the deployment, not each realm.
+  await page.goto("/discover/reports/readiness?realm=all")
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toContainText("Overall rating: Critical. The deployment is not ready for post-quantum cryptography: ")
+})
+
+test("the rating says what medium and clear mean, and clear never hides what could not be assessed", async ({ page }) => {
+  const as = (level: string, summary: object = {}) =>
+    page.route("**/api/guardian/realms/lab/inventory/report*", async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as { posture: object; summary: object }
+      await route.fulfill({ response, json: { ...body, posture: { ...body.posture, level }, summary: { ...body.summary, ...summary } } })
+    })
+  await as("medium")
+  await page.goto("/discover/reports/readiness?realm=lab")
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: Medium. Realm lab has no quantum-vulnerable key exchange, but 2 certificates guardian issued and 1 of guardian's own TLS endpoints fall short of the standard the policy requires or rely on a quantum-vulnerable signature."
+  )
+  await page.unrouteAll()
+  // One of each reads as one.
+  await page.route("**/api/guardian/realms/lab/inventory/report*", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { posture: { open: object; cryptographic: number; safe: number }; summary: object }
+    await route.fulfill({
+      response,
+      json: { ...body, posture: { ...body.posture, level: "critical", open: { ...body.posture.open, critical: 1 }, cryptographic: 1, safe: 1 }, summary: { ...body.summary, pairs: 1, safe: 1 } },
+    })
+  })
+  await page.reload()
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toContainText(": 1 of its service pairs has weaknesses")
+  await expect(report(page).getByRole("region", { name: "1 · Executive summary" })).toContainText("Of the 1 service pair that uses a cryptographic protocol, 1 (100%) is already quantum-safe.")
+  await page.unrouteAll()
+  await as("clear", { unassessed: 2 })
+  await page.reload()
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: Clear. Nothing in scope is at risk, but 2 service pairs could not be assessed."
+  )
+  // Nor do medium and high: what they say is of the pairs assessed.
+  await page.unrouteAll()
+  await as("medium", { unassessed: 1 })
+  await page.reload()
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: Medium. Realm lab has no quantum-vulnerable key exchange among the pairs assessed, but 2 certificates guardian issued and 1 of guardian's own TLS endpoints fall short of the standard the policy requires or rely on a quantum-vulnerable signature. 1 service pair could not be assessed."
+  )
+  await page.unrouteAll()
+  await as("high", { unassessed: 2, high: 1 })
+  await page.reload()
+  const high = report(page).getByRole("note", { name: "Overall rating" })
+  await expect(high).toContainText("is not ready for post-quantum cryptography: nothing assessed is weak today, but 1 service pair")
+  await expect(high).toContainText(/ once a quantum computer exists\. 2 service pairs could not be assessed\.$/)
+})
+
+test("the report says quantum-vulnerable wherever it means classical, and names the preparer's role one way", async ({ page }) => {
+  // An example whose group was not recorded is named by its class: quantum-vulnerable, not classical.
+  let service = ""
+  await page.route("**/api/guardian/realms/office/inventory/report*", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { findings: { id: string; examples: { service: string; group: string | null; keyExchange: string }[] }[] }
+    const pq07 = body.findings.find((f) => f.id === "PQ-07")!
+    pq07.examples[0] = { ...pq07.examples[0], group: null, keyExchange: "classical" }
+    service = pq07.examples[0].service
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto("/discover/reports/readiness?realm=office")
+  await expect.poll(() => service).not.toBe("")
+  const example = report(page).getByRole("region", { name: /^PQ-07 · / }).getByRole("row").filter({ hasText: service })
+  await expect(example).toHaveCount(1)
+  await expect(example).toContainText("· quantum-vulnerable")
+  const doc = report(page)
+  await expect(doc.getByRole("table", { name: "Rating criteria" })).toContainText("A quantum-vulnerable key exchange")
+  expect(await doc.innerText()).not.toMatch(/\bclassical\b/i)
+  await expect(doc.getByRole("table", { name: "Document control" }).getByRole("row", { name: /^Generated by/ })).toHaveText(/, Admin$/)
+  await expect(doc.getByRole("group", { name: "Designation" })).toContainText("Prepared byRhea Okafor (r.okafor), Admin")
+  // The cover's last field takes the whole row, with no empty half beside it.
+  if (!isMobile(page)) {
+    const grid = (await doc.getByRole("group", { name: "Designation" }).locator("dl").boundingBox())!
+    const last = (await doc.getByRole("group", { name: "Designation" }).locator("dl > div").last().boundingBox())!
+    expect(Math.abs(last.width - grid.width)).toBeLessThan(3)
+  }
+})
+
+test("its sections and a finding's fields carry the names security reports use", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office")
+  const doc = report(page)
+  for (const name of ["Top priorities", "Already in good shape", "Out of scope", "Method", "Rating criteria (NIST / OMB policy)", "Limitations"])
+    await expect(doc.getByRole("heading", { level: 3, name, exact: true })).toBeVisible()
+  await expect(doc.getByRole("table", { name: "Out of scope" })).toBeVisible()
+  await expect(doc.getByRole("table", { name: "Rating criteria" }).getByRole("columnheader")).toHaveText(["Severity", "Criteria", "Fix by"])
+
+  if (!isMobile(page))
+    await expect(doc.getByRole("table", { name: "Findings" }).getByRole("columnheader")).toHaveText(["ID", "Finding", "Severity", "Count", "Change needed on", "Steps"])
+  const finding = doc.getByRole("region", { name: /^PQ-03 · / })
+  await expect(finding.getByRole("term")).toHaveText(["Affected", "Description", "Risk", "Recommendation", "Change needed on", "Fix by", "How to verify"])
+  await expect(finding.getByRole("columnheader")).toHaveText(["Service", "Seen by", "Negotiated", "Assessment"])
+  // Each name holds what it held before.
+  await expect(finding.getByRole("definition").nth(1)).toContainText("session keys")
+  await expect(finding.getByRole("definition").nth(4)).toHaveText("Server")
 })
 
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
@@ -160,7 +309,16 @@ test("the report names what the observer named: a tunnel to replace, and encrypt
   const unreadable = doc.getByRole("region", { name: "PQ-13 · Encryption the observer cannot read" })
   await expect(unreadable).toContainText("10.30.0.20:1433 · sqlcmd · SQL Server")
   await expect(unreadable).toContainText("not readable")
-  await expect(doc.getByRole("table", { name: "Steps" })).toContainText("Move this tunnel to VeilNet: vpn.partner.example.net:51820")
+  await expect(doc.getByRole("table", { name: "Steps" })).toContainText("Replace the WireGuard tunnel to vpn.partner.example.net:51820 with VeilNet")
+})
+
+test("under CNSA 2.0 an example's assessment says why ML-KEM-768 falls short, as the API says it", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=office&policy=cnsa")
+  const pq10 = report(page).getByRole("region", { name: /^PQ-10 · / })
+  await expect(pq10.getByRole("row").filter({ hasText: "ML-KEM-768" }).first()).toContainText(
+    "X25519MLKEM768 uses ML-KEM-768 (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024."
+  )
+  await expect(pq10).not.toContainText("The key exchange used X25519MLKEM768")
 })
 
 test("each view is one read, recorded under an id of its own", async ({ page }) => {
@@ -173,7 +331,7 @@ test("each view is one read, recorded under an id of its own", async ({ page }) 
   const id = report(page).getByRole("definition").filter({ hasText: /^[0-9a-f]{8}-[0-9a-f]{4}-4/ })
   await expect(id).toBeVisible()
   const first = await id.innerText()
-  await expect(report(page)).toContainText("Post-quantum, below CNSA 2.0")
+  await expect(report(page)).toContainText("Post-quantum, but below CNSA 2.0")
   // Past the console's staleTime and back to the window, the page's other
   // reads are asked again, and the report's is not.
   await page.clock.fastForward("02:00")

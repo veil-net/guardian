@@ -3,7 +3,7 @@
 import type * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
-import { changeWords } from "@/components/console/discover/plan"
+import { ChangeTitle } from "@/components/console/discover/change-title"
 import { appProtocolLabel, keyExchangeLabel, protocolFamily } from "@/components/console/inventory/vocabulary"
 import type { ApiReadinessReport, ApiReportFinding, ApiReportStep, ReportDue, ReportSeverity } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
@@ -21,6 +21,9 @@ export const SEVERITY_WORD: Record<ReportSeverity, string> = {
   medium: "Medium",
   informational: "Informational",
 }
+
+/** An example's key exchange as the report names it: a classical one with no group recorded is quantum-vulnerable, NIST's word. */
+const exampleKex = (e: Parameters<typeof keyExchangeLabel>[0]) => (!e.group && e.keyExchange === "classical" ? "quantum-vulnerable" : keyExchangeLabel(e))
 
 /** A severity's tone, a risk tier's: informational is the unassessed tier, a key exchange not seen. */
 export const SEVERITY_TONE: Record<ReportSeverity, Tone> = {
@@ -52,12 +55,11 @@ export function whoWords(who: ApiReportFinding["who"]) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** A step as the roadmap says it: what changes, and where. */
-export function stepAction(step: ApiReportStep) {
+/** A step as the roadmap says it: what changes, and where, as the Plan says it. */
+export function StepAction({ step }: { step: ApiReportStep }) {
   const { kind } = step
-  if (kind === "reissue") return `Re-issue on ML-DSA keys: ${step.subject}`
-  const words = changeWords({ ...step, kind })
-  return kind === "client" ? words : `${words}: ${step.subject}`
+  if (kind === "reissue") return <>Re-issue {step.subject} on ML-DSA keys</>
+  return <ChangeTitle c={{ ...step, kind }} />
 }
 
 /**
@@ -90,7 +92,7 @@ export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
               <th scope="col" className={head}>Finding</th>
               <th scope="col" className={head}>Severity</th>
               <th scope="col" className={cn(head, "text-right")}>Count</th>
-              <th scope="col" className={head}>Who changes</th>
+              <th scope="col" className={head}>Change needed on</th>
               <th scope="col" className={head}>Steps</th>
             </tr>
           </thead>
@@ -163,12 +165,12 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
           <dl className="grid text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
             {[
               ["Affected", affected(f)],
-              ["What was seen", f.description],
-              ["Why it matters", f.significance],
-              ["Remediation", `${f.steps.length ? `${f.steps.join(", ")}: ` : ""}${f.remediation}`],
-              ["Who must change", whoWords(f.who) === "—" ? f.owner : whoWords(f.who)],
-              ["Due", dueWords(f.due) === "—" ? "Nothing to change yet" : `${dueWords(f.due)}${f.due && f.due !== "now" ? ` (${f.due.source}: ${f.due.label})` : ""}`],
-              ["Confirm the fix", f.fixCheck],
+              ["Description", f.description],
+              ["Risk", f.significance],
+              ["Recommendation", `${f.steps.length ? `${f.steps.join(", ")}: ` : ""}${f.remediation}`],
+              ["Change needed on", whoWords(f.who) === "—" ? f.owner : whoWords(f.who)],
+              ["Fix by", dueWords(f.due) === "—" ? "Nothing to change yet" : `${dueWords(f.due)}${f.due && f.due !== "now" ? ` (${f.due.source}: ${f.due.label})` : ""}`],
+              ["How to verify", f.fixCheck],
               ...(f.seeAlso.length ? [["See also", `${f.seeAlso.join(", ")}, which counts the servers the flows found too`]] : []),
             ].map(([k, v]) => (
               <div key={k} className="contents">
@@ -186,7 +188,7 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
                     <th scope="col" className="border-t px-3 py-1 font-medium">Service</th>
                     <th scope="col" className="border-t px-2 py-1 font-medium">Seen by</th>
                     <th scope="col" className="border-t px-2 py-1 font-medium">Negotiated</th>
-                    <th scope="col" className="border-t px-2 py-1 font-medium">Why</th>
+                    <th scope="col" className="border-t px-2 py-1 font-medium">Assessment</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -199,7 +201,7 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
                       </td>
                       <td className="border-t px-2 py-1">{e.seenBy.length > 2 ? `${e.seenBy.length} nodes` : e.seenBy.join(", ")}</td>
                       <td className="border-t px-2 py-1 font-mono wrap-anywhere">
-                        {[e.tlsVersion ?? (e.protocol && protocolFamily({ protocol: e.protocol, transport: "" })), keyExchangeLabel(e)].filter(Boolean).join(" · ")}
+                        {[e.tlsVersion ?? (e.protocol && protocolFamily({ protocol: e.protocol, transport: "" })), exampleKex(e)].filter(Boolean).join(" · ")}
                       </td>
                       <td className="border-t px-2 py-1">{e.why}</td>
                     </tr>

@@ -42,6 +42,9 @@ const SILENT: Record<Extract<NodeTelemetry, { silent: true }>["why"], string> = 
   "not heard from": "Not reporting",
 }
 
+/** When a node last reported: for one not reporting, "Never" when it never has, else a dash beside its state, which says why. */
+export const heard = (t: NodeTelemetry) => (!t.silent ? t.last : t.why === "never reported" ? "Never" : "—")
+
 /**
  * A node's state now: revoked, blocked, not reporting (and why), or connected.
  * Its credential is the meter's to say, beside it.

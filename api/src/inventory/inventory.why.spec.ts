@@ -37,7 +37,7 @@ describe('why', () => {
         evidence: { 'tls.key_share_groups': ['X25519MLKEM768', 'x25519'] },
       }),
     ).toBe(
-      'The client offered ML-KEM-768; the server chose x25519. The server must change.',
+      'The client offered ML-KEM-768, but the server chose x25519, which is quantum-vulnerable. The server must change.',
     );
     expect(
       say({
@@ -50,8 +50,7 @@ describe('why', () => {
         },
       }),
     ).toBe(
-      'The client offered sntrup761x25519-sha512; the server chose ' +
-        'curve25519-sha256. The server must change.',
+      'The client offered sntrup761x25519-sha512, but the server chose curve25519-sha256, which is quantum-vulnerable. The server must change.',
     );
   });
 
@@ -63,22 +62,17 @@ describe('why', () => {
       authentication: 'unobservable',
     };
     const expected =
-      'WireGuard agrees its keys with x25519 alone and cannot negotiate ' +
-      'another, so neither end can be upgraded to post-quantum. Move this ' +
-      'tunnel to VeilNet.';
+      'WireGuard derives its keys from x25519 alone and cannot negotiate anything else, so neither end can be upgraded to post-quantum. Move this tunnel to VeilNet.';
     expect(say({ ...wireguard, lagging: 'client' })).toBe(expected);
     expect(say({ ...wireguard, lagging: 'unknown' })).toBe(expected);
   });
 
   it('puts it on the client that offered nothing, and says when the server is ready', () => {
     expect(say({ lagging: 'client' })).toBe(
-      'The client offered no post-quantum group, so the server chose x25519. ' +
-        'The client must change.',
+      'The client offered no post-quantum group, so the server chose x25519, which is quantum-vulnerable. The client must change.',
     );
     expect(say({ lagging: 'client' }, 'nist', true)).toBe(
-      'The client offered no post-quantum group, so the server chose x25519. ' +
-        'The client must change; the server already negotiates post-quantum ' +
-        'key exchange with other clients.',
+      'The client offered no post-quantum group, so the server chose x25519, which is quantum-vulnerable. The client must change; the server already negotiates post-quantum key exchange with other clients.',
     );
   });
 
@@ -92,10 +86,10 @@ describe('why', () => {
     ).toBe(
       'The client listed ML-KEM-768 without sending a key share for it, and the ' +
         'server chose x25519. The server may have avoided an extra round trip, ' +
-        'so the side that must change cannot be determined.',
+        'so it cannot be determined which side must change.',
     );
     expect(say({ lagging: 'unknown' })).toBe(
-      "Only the server's choice, x25519, was observed, so the side that must change cannot be determined.",
+      "Only the server's choice, x25519, was observed, so it cannot be determined which side must change.",
     );
   });
 
@@ -105,9 +99,9 @@ describe('why', () => {
     );
   });
 
-  it('says what is broken today', () => {
+  it('says what is weak today, without a quantum computer', () => {
     expect(say({ tlsVersion: 'TLS 1.1' })).toBe(
-      'TLS 1.1 is deprecated and insecure, even without a quantum computer.',
+      'TLS 1.1 is deprecated and has known weaknesses that need no quantum computer to exploit.',
     );
     expect(
       say({
@@ -143,7 +137,7 @@ describe('why', () => {
     expect(
       say({ ...pq, group: 'sntrup761x25519-sha512', standing: 'non-nist' }),
     ).toBe(
-      'sntrup761x25519-sha512 is post-quantum but not NIST-standard (FIPS 203).',
+      'sntrup761x25519-sha512 is post-quantum but not a NIST standard (FIPS 203).',
     );
     expect(
       say({ ...pq, group: 'X25519Kyber768Draft00', standing: 'obsolete' }),
@@ -153,7 +147,7 @@ describe('why', () => {
     expect(
       say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' }, 'cnsa'),
     ).toBe(
-      'X25519MLKEM768 is NIST-standard, but CNSA 2.0 requires ML-KEM-1024.',
+      'X25519MLKEM768 uses ML-KEM-768 (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024.',
     );
     expect(say({ ...pq, group: 'X25519MLKEM768', standing: 'nist' })).toBe(
       'The key exchange used X25519MLKEM768 (ML-KEM-768, FIPS 203).',
@@ -163,6 +157,28 @@ describe('why', () => {
     ).toBe(
       'The key exchange used SecP384r1MLKEM1024 (ML-KEM-1024, FIPS 203), ' +
         'which meets CNSA 2.0.',
+    );
+  });
+
+  it('names no group where none was recorded, and calls it quantum-vulnerable once', () => {
+    expect(say({ group: null, lagging: 'server', clientOfferedPq: true })).toBe(
+      'The client offered a post-quantum group, but the server chose a quantum-vulnerable group. The server must change.',
+    );
+    expect(say({ group: null, lagging: 'client' })).toBe(
+      'The client offered no post-quantum group, so the server chose a quantum-vulnerable group. The client must change.',
+    );
+    const pq = { keyExchange: 'hybrid', group: null, lagging: null } as const;
+    expect(say({ ...pq, standing: 'non-nist' })).toBe(
+      'The group is post-quantum but not a NIST standard (FIPS 203).',
+    );
+    expect(say({ ...pq, standing: 'obsolete' })).toBe(
+      'The group is a pre-standard Kyber draft, not ML-KEM (FIPS 203).',
+    );
+    expect(say({ ...pq, standing: 'nist' })).toBe(
+      'The key exchange used a post-quantum group.',
+    );
+    expect(say({ ...pq, standing: 'nist' }, 'cnsa')).toBe(
+      'The group uses ML-KEM (FIPS 203), a NIST standard, but CNSA 2.0 requires ML-KEM-1024.',
     );
   });
 
@@ -177,9 +193,7 @@ describe('why', () => {
         evidence: { 'network.protocol.name': 'mssql' },
       }),
     ).toBe(
-      'SQL Server encrypts with its own protocol, which the observer does not ' +
-        "read, so its key exchange cannot be rated. Check the server's " +
-        'encryption settings by hand.',
+      "SQL Server encrypts with its own protocol, which the observer cannot read, so its key exchange cannot be assessed. Check the server's encryption settings by hand.",
     );
   });
 
@@ -196,9 +210,7 @@ describe('why', () => {
         evidence: { 'network.protocol.name': 'postgres' },
       }),
     ).toBe(
-      'PostgreSQL may encrypt with its own protocol, which the observer does ' +
-        "not read, so its key exchange cannot be rated. Check the server's " +
-        'encryption settings by hand.',
+      "PostgreSQL may encrypt with its own protocol, which the observer cannot read, so its key exchange cannot be assessed. Check the server's encryption settings by hand.",
     );
   });
 
