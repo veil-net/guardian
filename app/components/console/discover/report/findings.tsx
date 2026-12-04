@@ -79,6 +79,19 @@ export function ScrollBox({ className, children }: { className?: string; childre
 export const cell = "border px-2 py-1.5 align-top"
 export const head = cn(cell, "bg-muted text-left text-xs font-medium")
 
+/** Step ids kept whole on a line: a narrow column wraps between them, never at an id's hyphen. */
+function Unbroken({ text }: { text: string }) {
+  return text.split(/(S-\d+)/).map((part, i) =>
+    i % 2 ? (
+      <span key={i} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    )
+  )
+}
+
 /** Section 3: every finding in a row, worst first. */
 export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
   if (!report.findings.length)
@@ -114,7 +127,7 @@ export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
                 </td>
                 <td className={cn(cell, "text-right font-mono tabular-nums")}>{f.count}</td>
                 <td className={cell}>{whoWords(f.who)}</td>
-                <td className={cn(cell, "font-mono")}>{stepWords(f.steps) || "—"}</td>
+                <td className={cn(cell, "font-mono")}>{f.steps.length ? <Unbroken text={stepWords(f.steps)} /> : "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -131,7 +144,7 @@ export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
             </div>
             <span className="text-sm">{f.title}</span>
             <span className="text-xs text-foreground/60">
-              {f.count} · {whoWords(f.who)} · {stepWords(f.steps) || "no step"}
+              {f.count} · {whoWords(f.who)} · {f.steps.length ? <Unbroken text={stepWords(f.steps)} /> : "no step"}
               {f.guardianWide ? " · guardian-wide" : ""}
             </span>
           </li>

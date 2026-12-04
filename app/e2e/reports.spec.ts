@@ -324,6 +324,29 @@ test("a finding's steps read as a count and ranges, never a wall of ids, in the 
   await expect(roadmap.locator("tbody tr").filter({ hasText: /^S-02/ }).getByRole("cell").nth(3)).toHaveText("PQ-03, PQ-08")
 })
 
+test("a step id is never split across two lines in the findings summary", async ({ page }) => {
+  // A narrow table, so the Steps column wraps.
+  if (!isMobile(page)) await page.setViewportSize({ width: 800, height: 900 })
+  await page.goto("/discover/reports/readiness?realm=all")
+  const doc = report(page)
+  const where = isMobile(page) ? doc.getByRole("list", { name: "Findings" }) : doc.getByRole("table", { name: "Findings" })
+  await expect(where).toContainText("S-02, S-10, S-13")
+  const split = await where.evaluate((root) => {
+    const out: string[] = []
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode(); n; n = walk.nextNode())
+      for (const m of n.textContent!.matchAll(/S-\d+/g)) {
+        const r = document.createRange()
+        r.setStart(n, m.index!)
+        r.setEnd(n, m.index! + m[0].length)
+        const lines = new Set([...r.getClientRects()].map((b) => Math.round(b.top)))
+        if (lines.size > 1) out.push(m[0])
+      }
+    return out
+  })
+  expect(split).toEqual([])
+})
+
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
   await page.goto("/discover/reports/readiness?realm=field")
   const doc = report(page)
