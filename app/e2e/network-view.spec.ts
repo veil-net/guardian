@@ -781,6 +781,8 @@ test("every node carries a tag over its block, its name or what needs someone, a
     await expect(panel.getByText(k, { exact: true })).toBeVisible()
   // When it last reported, and for how long it has been up.
   await expect(panel.getByText("Reported", { exact: true }).locator("xpath=following-sibling::*[1]")).toContainText(" · up ")
+  // Its connections now, and how many peers they reach.
+  await expect(panel.getByText("Connections", { exact: true }).locator("xpath=following-sibling::*[1]")).toHaveText(/^\d+ · \d+ peers?$/)
   await panel.getByRole("button", { name: "Open node" }).click()
   await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
 })
