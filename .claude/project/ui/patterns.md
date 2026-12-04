@@ -400,7 +400,10 @@ a `.dark` box and reads its colours there.
   arcing from one block's top to the other's, never along the floor, in the
   colour of the realm that counted them (`useAllRealmFlows`, never
   polled; a pair both ends report is as large as the larger report), each
-  realm's six largest moving, thicker from 10 MB, and the rest faint.
+  realm's six largest moving, thicker from 10 MB, and the rest faint. A trail
+  moves from the node that opened its flows to the one serving them (the realm
+  read's `client`), both ways where each opened one; one whose opener no report
+  names is drawn faint and still, claiming no direction.
 - Everything is said in words on the map, with no legend: each realm's card
   beside its zone (name, range, how many online, how many revoked), opening to
   list its nodes with their states and credentials while the pointer is on

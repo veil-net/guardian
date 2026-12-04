@@ -414,6 +414,11 @@ export interface ApiRealmFlow {
   destination: string
   port: string | null
   bytes: number
+  /**
+   * The AnchorID of the end that opened it: the member where it was the
+   * client, its peer where it served it; null where no report says.
+   */
+  client: string | null
 }
 
 /**

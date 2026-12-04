@@ -250,7 +250,44 @@ test("a node with telemetry off puts no silent on its realm's tower", () => {
   expect(tower.light).toBe("online")
 })
 
-const flow = (from: string, to: string, bytes: number) => ({ node: `n-${from}`, peer: `a-${to}`, bytes })
+/** A flow `from` reported with `to`, opened by `from` unless said: `opener` names the end that opened it, or null for neither known. */
+const flow = (from: string, to: string, bytes: number, opener: string | null = from) => ({
+  node: `n-${from}`,
+  peer: `a-${to}`,
+  bytes,
+  client: opener === null ? null : `a-${opener}`,
+})
+
+test("a flow's trail runs from the node that opened it to the one serving it, both ways where each opened one, and still where neither is known", () => {
+  const input = fleet()
+  input.flows = [
+    // Reported by the server: uplink-1 opened it.
+    flow("gateway-1", "uplink-1", 100, "uplink-1"),
+    // Each opened one, reported by either.
+    flow("ws-ops-01", "ws-ops-02", 60),
+    flow("ws-ops-02", "ws-ops-01", 40),
+    // Neither end known to have opened it.
+    flow("rugged-01", "rugged-02", 30, null),
+  ]
+  const m = networkLayout(input)
+  const cell = (id: string) => m.blocks.find((x) => x.id === id)!.cell
+  const mid = (id: string) => [cell(id)[0] + 0.5, cell(id)[1] + 0.5]
+  const trail = (x: string, y: string) => m.flows.find((f) => [f.a, f.b].sort().join() === [`n-${x}`, `n-${y}`].sort().join())!
+
+  const opened = trail("gateway-1", "uplink-1")
+  expect([opened.from, opened.to, opened.both, opened.moving]).toEqual(["n-uplink-1", "n-gateway-1", false, true])
+  expect(opened.path).toEqual([mid("n-uplink-1"), mid("n-gateway-1")])
+
+  const each = trail("ws-ops-01", "ws-ops-02")
+  expect([each.both, each.moving]).toEqual([true, true])
+  expect(each.path).toEqual([mid(each.from), mid(each.to)])
+
+  const unknown = trail("rugged-01", "rugged-02")
+  expect([unknown.both, unknown.moving]).toEqual([false, false])
+
+  // Whichever end's report is read first.
+  expect(networkLayout({ ...input, flows: [...input.flows].reverse() }).flows).toEqual(m.flows)
+})
 
 test("a flow runs straight from one block's middle to the other's, to be drawn as an arc over them, not along the grid", () => {
   const input = fleet()
@@ -258,8 +295,8 @@ test("a flow runs straight from one block's middle to the other's, to be drawn a
   const m = networkLayout(input)
   expect(m.flows).toHaveLength(2)
   for (const f of m.flows) {
-    const [a, b] = [m.blocks.find((x) => x.id === f.a)!, m.blocks.find((x) => x.id === f.b)!]
-    expect(f.path, `${f.a} to ${f.b}`).toEqual([
+    const [a, b] = [m.blocks.find((x) => x.id === f.from)!, m.blocks.find((x) => x.id === f.to)!]
+    expect(f.path, `${f.from} to ${f.to}`).toEqual([
       [a.cell[0] + 0.5, a.cell[1] + 0.5],
       [b.cell[0] + 0.5, b.cell[1] + 0.5],
     ])

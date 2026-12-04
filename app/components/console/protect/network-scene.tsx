@@ -36,7 +36,8 @@
  * along the grid with its days in words; for an auditor and up, the last
  * hour's flows between nodes as light trails in their realm's colour, each an
  * arc from one block's top to the other's, each realm's six largest moving (thicker and faster from 10 MB)
- * and the rest faint. Hovering a block lifts it, shows its tooltip and lights
+ * from the node that opened it to the one serving it, both ways where each opened one,
+ * and the rest, and any whose opener is not known, faint and still. Hovering a block lifts it, shows its tooltip and lights
  * its flows, dimming the rest. Each realm has a card beside its zone, joined
  * to it by a leader line, with how many of its nodes are online and how many
  * were revoked, which opens to list its nodes while the pointer is on it, its
@@ -359,6 +360,13 @@ function lightTrail(points: number[], colour: Rgb, width: number, speed: number,
     for (const m of head.materials) m.dashOffset = (-((t + lag) * speed) % 4) - 0.95
   }
   return { group, materials: all, tick }
+}
+
+/** Segment ends the other way round: the same line, from its far end. */
+const back = (points: number[]) => {
+  const out: number[] = []
+  for (let i = points.length - 6; i >= 0; i -= 6) out.push(...points.slice(i + 3, i + 6), ...points.slice(i, i + 3))
+  return out
 }
 
 /** A route along the grid, as the segment ends `glowLines` takes, a little over the floor. */
@@ -1273,15 +1281,21 @@ function createEngine(
     const heightOf = new Map(m.blocks.map((b) => [b.id, b.height]))
     m.flows.forEach((f, i) => {
       const colour = p.realm(f.hue)
-      const points = arc(at(f.path[0], heightOf.get(f.a) ?? 0).toArray(), at(f.path[1], heightOf.get(f.b) ?? 0).toArray())
+      // From the block of the node that opened it to the one serving it.
+      const points = arc(at(f.path[0], heightOf.get(f.from) ?? 0).toArray(), at(f.path[1], heightOf.get(f.to) ?? 0).toArray())
       const route = glowLines(points, colour, f.heavy ? 2 : 1.25, { halo: 2 })
       content.add(route.group)
       let moving: Group | null = null
       if (f.moving) {
-        const trail = lightTrail(points, colour, f.heavy ? 2.5 : 1.5, f.heavy ? 3.4 : 1.9, i * 0.53)
-        content.add(trail.group)
-        tickers.push(trail.tick)
-        moving = trail.group
+        moving = new Group()
+        // Each opened one: a second trail the other way, half a lap behind.
+        const ways = f.both ? [points, back(points)] : [points]
+        ways.forEach((line, k) => {
+          const trail = lightTrail(line, colour, f.heavy ? 2.5 : 1.5, f.heavy ? 3.4 : 1.9, i * 0.53 + k * 0.9)
+          moving!.add(trail.group)
+          tickers.push(trail.tick)
+        })
+        content.add(moving)
       }
       trails.push({ a: f.a, b: f.b, route: route.materials, moving })
     })

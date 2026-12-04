@@ -732,6 +732,8 @@ function createFixtureBackend(): FixtureBackend {
               destination: f.destination,
               port: f.port,
               bytes: f.outBytes + f.inBytes,
+              // Every flow a fixture node reports is one it opened: its source is its own address.
+              client: n.anchorId,
             },
           ]
         })
