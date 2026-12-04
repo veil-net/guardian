@@ -219,7 +219,7 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
-test("a click on a block selects its node: its block is lit, and the inspector says its path and peers and opens it", async ({ page }) => {
+test("a click on a block selects its node, and the inspector says its path and peers and opens it", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
   await page.goto("/protect")
   const card = map(page)
@@ -500,6 +500,25 @@ async function overBlocks(page: Page) {
       })
     )
 }
+
+test("zoomed out, a tag for a node that needs someone always shows, and a plain name gives way rather than cover another block", async ({ page }) => {
+  test.skip(isMobile(page), "a phone opens flown in")
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto("/protect")
+    const card = map(page)
+    await expect(card).toHaveAttribute("data-state", "ready")
+    await expect(card).toHaveAttribute("data-camera", "all")
+    await picture(page).scrollIntoViewIfNeeded()
+    await page.mouse.move(0, 0)
+    const tags = card.locator('[data-label^="tag:"]')
+    await expect(tags.first()).toBeVisible()
+    const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
+    expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `at ${width}: every tag that needs someone`).toEqual([])
+    expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `at ${width}: a name gave way`).toBe(true)
+    expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `at ${width}: no tag over another block`).toEqual([])
+  }
+})
 
 test("a node not reporting says in its panel why in its state, and a dash for when it last reported", async ({ page }) => {
   test.skip(isMobile(page), "a phone lists the realm's nodes at its foot")
