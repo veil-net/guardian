@@ -10,7 +10,8 @@
  * of its parent), laid out as a tree across the screen so no two zones meet.
  * Delegations run along grid lines, turning at right angles; a flow runs
  * straight from one block's middle to the other's, drawn as an arc over the
- * floor from one block's top to the other's (`arc`).
+ * floor from one block's top to the other's (`arc`), and moves from the node
+ * that opened its flows to the one serving them.
  *
  * Coordinates: `x` and `y` are cells on the floor and the camera looks in from
  * the front, so a larger `x + y` is nearer and a larger `x - y` is further
@@ -104,11 +105,12 @@ export interface LayoutNode {
   relay: number
 }
 
-/** One of a realm's largest flows: the member that reported it, the peer's AnchorID, bytes both ways. */
+/** One of a realm's largest flows: the member that reported it, the peer's AnchorID, bytes both ways, and the AnchorID of the end that opened it, if known. */
 export interface LayoutFlow {
   node: string
   peer: string
   bytes: number
+  client: string | null
 }
 
 export interface LayoutInput {
@@ -186,12 +188,23 @@ export interface Trail {
   /** The realm of the end whose count it shows, and that realm's hue, which it runs in. */
   realm: string
   hue: number
-  /** From one block's middle to the other's: the scene draws it as an arc over the floor, block top to block top. */
+  /**
+   * The node that opened its flows, and the one serving them: it moves from
+   * `from` to `to`. Where neither is known to have opened one, `a` and `b`.
+   */
+  from: string
+  to: string
+  /** Each end opened one: it moves both ways. */
+  both: boolean
+  /** From `from`'s middle to `to`'s: the scene draws it as an arc over the floor, block top to block top. */
   path: [Cell, Cell]
   bytes: number
   /** 10 MB and more: thicker and faster. */
   heavy: boolean
-  /** One of its realm's six largest: it moves; the rest are faint lines. */
+  /**
+   * One of its realm's six largest, and which end opened it is known: it
+   * moves; the rest are faint lines, claiming no direction.
+   */
   moving: boolean
 }
 
@@ -477,15 +490,17 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
   const byId = new Map(nodes.map((n) => [n.id, n]))
   // Each end that reported a pair counts its bytes both ways, so a pair across two realms, which both
   // realms' reads carry, is as large as the larger of its ends' counts, not their sum.
-  const pairs = new Map<string, { key: string; a: LayoutNode; b: LayoutNode; by: Map<string, number> }>()
+  // Which of the two opened flows: the end a flow's client names, if either.
+  const pairs = new Map<string, { key: string; a: LayoutNode; b: LayoutNode; by: Map<string, number>; opened: Set<string> }>()
   for (const f of flows) {
     const from = byId.get(f.node)
     const to = byAnchor.get(f.peer)
     if (!from || !to || from === to || !cellOf.has(from.id) || !cellOf.has(to.id)) continue
     const [a, b] = from.id < to.id ? [from, to] : [to, from]
     const key = `${a.id}\u0000${b.id}`
-    const held = pairs.get(key) ?? { key, a, b, by: new Map<string, number>() }
+    const held = pairs.get(key) ?? { key, a, b, by: new Map<string, number>(), opened: new Set<string>() }
     held.by.set(from.id, (held.by.get(from.id) ?? 0) + f.bytes)
+    for (const end of [a, b]) if (f.client === end.anchor) held.opened.add(end.id)
     pairs.set(key, held)
   }
   const sorted = [...pairs.values()]
@@ -499,15 +514,29 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
   const moved = new Map<string, number>()
   // None drawn to or from a folded realm.
   const drawn = sorted.filter((p) => !fold.has(p.a.realm) && !fold.has(p.b.realm))
-  const trails: Trail[] = drawn.map(({ a, b, bytes, realm }) => {
-    const [ca, cb] = [cellOf.get(a.id)!, cellOf.get(b.id)!]
+  const trails: Trail[] = drawn.map(({ a, b, bytes, realm, opened }) => {
+    // From the end that opened it: b only where b alone did.
+    const [from, to] = opened.size === 1 && opened.has(b.id) ? [b, a] : [a, b]
+    const [cf, ct] = [cellOf.get(from.id)!, cellOf.get(to.id)!]
     const n = moved.get(realm) ?? 0
     moved.set(realm, n + 1)
     const path: [Cell, Cell] = [
-      [ca[0] + 0.5, ca[1] + 0.5],
-      [cb[0] + 0.5, cb[1] + 0.5],
+      [cf[0] + 0.5, cf[1] + 0.5],
+      [ct[0] + 0.5, ct[1] + 0.5],
     ]
-    return { a: a.id, b: b.id, realm, hue: hue.get(realm)!, path, bytes, heavy: bytes >= HEAVY, moving: n < MOVING }
+    return {
+      a: a.id,
+      b: b.id,
+      realm,
+      hue: hue.get(realm)!,
+      from: from.id,
+      to: to.id,
+      both: opened.size === 2,
+      path,
+      bytes,
+      heavy: bytes >= HEAVY,
+      moving: n < MOVING && opened.size > 0,
+    }
   })
 
   const bounds = zones.length
@@ -533,6 +562,24 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
 
 /** A point in the scene: x across, height up, y toward the front. */
 export type Point3 = [number, number, number]
+
+/**
+ * A trail's lines, as segment ends: its arc from the top of `from`'s block to
+ * the top of `to`'s, and the lines a light runs along, from the first point to
+ * the last -- that arc where it moves, and the same arc from its far end too
+ * where each end opened a flow; none where it is still.
+ */
+export function trailLines(f: Trail, heightOf: (id: string) => number): { route: number[]; moving: number[][] } {
+  const route = arc([f.path[0][0], heightOf(f.from), f.path[0][1]], [f.path[1][0], heightOf(f.to), f.path[1][1]])
+  return { route, moving: !f.moving ? [] : f.both ? [route, back(route)] : [route] }
+}
+
+/** Segment ends the other way round: the same line, from its far end. */
+export function back(points: number[]): number[] {
+  const out: number[] = []
+  for (let i = points.length - 6; i >= 0; i -= 6) out.push(...points.slice(i + 3, i + 6), ...points.slice(i, i + 3))
+  return out
+}
 
 /**
  * A flow's arc from one block's top to the other's, as segment ends (x,

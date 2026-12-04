@@ -434,8 +434,9 @@ describe('guardian and conflux', () => {
   /**
    * Flows: the two members ping each other, anchor records the flow, the
    * collector turns the record into counters, and the panel's table lists it —
-   * named by the peer's node name. A record is sent when a flow goes idle
-   * (15 s) or every minute while it lasts, so this waits for one.
+   * named by the peer's node name, and the realm's read names the node that
+   * opened it. A record is sent when a flow goes idle (15 s) or every minute
+   * while it lasts, so this waits for one.
    */
   it('lists a member\u2019s flows to auditors, and to nobody below', async () => {
     const route = `/realms/${officeId}/nodes/${commissioned.node.id}`;
@@ -465,6 +466,23 @@ describe('guardian and conflux', () => {
     const toPeer = flows.flows!.find((f) => f.peerName === 'gateway-2');
     expect(toPeer).toBeDefined();
     expect(toPeer!.outBytes + toPeer!.inBytes).toBeGreaterThan(0);
+
+    // The realm's read names the end that opened it: this node pinged its peer.
+    const realm = body<{ flows?: { peer: string; client: string | null }[] }>(
+      await as('auditor')
+        .get(`/realms/${officeId}/flows?window=15m`)
+        .expect(200),
+    );
+    const between = (realm.flows ?? []).filter((f) =>
+      [commissioned.node.anchorId, peerCommissioned.node.anchorId].includes(
+        f.peer,
+      ),
+    );
+    expect(between.length).toBeGreaterThan(0);
+    expect(between.map((f) => f.client)).toContain(commissioned.node.anchorId);
+    expect(between.map((f) => f.client)).not.toContain(
+      peerCommissioned.node.anchorId,
+    );
 
     // Who talks to whom is auditor-tier, like a renewal's source address.
     await as('user').get(`${route}/flows`).expect(403);

@@ -299,6 +299,59 @@ test("its sections and a finding's fields carry the names security reports use",
   await expect(finding.getByRole("definition").nth(4)).toHaveText("Server")
 })
 
+test("a finding's steps read as a count and ranges, never a wall of ids, in the summary and its recommendation", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=all")
+  const doc = report(page)
+  // PQ-07 has fourteen steps in a row, PQ-08 three apart, PQ-02 two in a row.
+  const said = { "PQ-07": "14 steps: S-05 to S-18", "PQ-08": "S-02, S-10, S-13", "PQ-02": "S-03, S-04" }
+  if (isMobile(page)) {
+    const list = doc.getByRole("list", { name: "Findings" })
+    for (const [id, steps] of Object.entries(said))
+      await expect(list.getByRole("listitem").filter({ hasText: id })).toContainText(` · ${steps}`)
+  } else {
+    const rows = doc.getByRole("table", { name: "Findings" }).getByRole("row")
+    for (const [id, steps] of Object.entries(said))
+      await expect(rows.filter({ hasText: id }).getByRole("cell").last()).toHaveText(steps)
+  }
+  const recommendation = (id: string) => doc.getByRole("region", { name: new RegExp(`^${id} · `) }).getByRole("definition").nth(3)
+  await expect(recommendation("PQ-07")).toContainText(/^14 steps \(S-05 to S-18\): \S/)
+  await expect(recommendation("PQ-08")).toContainText(/^S-02, S-10, S-13: \S/)
+  // The roadmap still names every step in full.
+  const ids = Array.from({ length: 19 }, (_, i) => `S-${String(i + 1).padStart(2, "0")}`)
+  const roadmap = doc.getByRole("table", { name: "Steps" })
+  await expect(roadmap.getByRole("row")).toHaveCount(20)
+  await expect(roadmap.locator("tbody tr td:first-child")).toHaveText(ids)
+  await expect(roadmap.locator("tbody tr").filter({ hasText: /^S-02/ }).getByRole("cell").nth(3)).toHaveText("PQ-03, PQ-08")
+})
+
+test("a step id is never split across two lines in the findings summary", async ({ page }) => {
+  // The table's narrow Steps column is where ids wrap; a phone's list line is too short on the fixture to wrap.
+  test.skip(isMobile(page), "the phone's list line does not wrap on the fixture")
+  await page.setViewportSize({ width: 800, height: 900 })
+  await page.goto("/discover/reports/readiness?realm=all")
+  const table = report(page).getByRole("table", { name: "Findings" })
+  await expect(table).toContainText("S-02, S-10, S-13")
+  const { split, wrapped } = await table.evaluate((root) => {
+    const count = (r: Range) => new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size
+    const out: string[] = []
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode(); n; n = walk.nextNode())
+      for (const m of n.textContent!.matchAll(/S-\d+/g)) {
+        const r = document.createRange()
+        r.setStart(n, m.index!)
+        r.setEnd(n, m.index! + m[0].length)
+        if (count(r) > 1) out.push(m[0])
+      }
+    // The column did wrap: PQ-07's steps take more than one line, so there were ids to split.
+    const cell = [...root.querySelectorAll("tr")].find((tr) => tr.textContent!.includes("PQ-07"))!.querySelector("td:last-child")!
+    const all = document.createRange()
+    all.selectNodeContents(cell)
+    return { split: out, wrapped: count(all) }
+  })
+  expect(split).toEqual([])
+  expect(wrapped).toBeGreaterThan(1)
+})
+
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
   await page.goto("/discover/reports/readiness?realm=field")
   const doc = report(page)

@@ -219,7 +219,7 @@ export function NetworkView({
         relayed: !t.silent && t.reach === "symmetric NAT",
         relay: t.silent ? 0 : t.relay,
       })),
-    flows: flows.flows.map((f) => ({ node: f.node, peer: f.peer, bytes: f.bytes })),
+    flows: flows.flows.map((f) => ({ node: f.node, peer: f.peer, bytes: f.bytes, client: f.client })),
     folded: g.realms.filter((r) => view.folded(r.id)).map((r) => r.id),
     gone: g.archived.map((r) => ({ id: r.id, createdAt: r.createdAt })),
   }

@@ -95,6 +95,10 @@ connectors:
             optional: true
           - key: anchor.flow.destination.ipv4
             optional: true
+          # Which end this node was: the realm's read says by it which node
+          # opened the flow. Fixed for a node's flow, so no series more.
+          - key: anchor.flow.role
+            optional: true
         sum:
           value: 'log.attributes["anchor.flow.out.bytes"]'
           monotonic: true
@@ -174,7 +178,8 @@ processors:
   # server, and which of the two this node was (`role`); guardian's counters are
   # by what this node sent and received, so the two byte and packet counts are
   # put the other way round where the node was the server. The ends keep anchor's
-  # meaning: source is the client, destination the server and its port. The
+  # meaning: source is the client, destination the server and its port; and
+  # `anchor.flow.role` keeps which of the two the node was. The
   # `anchor.flow.*` names are guardian's own from here on -- they were anchor's
   # until its observer replaced its flow table -- kept so that the counters and
   # their history carry over. A record from the host's interfaces is left alone,
@@ -192,6 +197,7 @@ processors:
           - set(attributes["destination.port"], attributes["server.port"])
           - set(attributes["anchor.flow.source.ipv4"], attributes["anchor.observed_flow.client.ipv4"]) where attributes["anchor.observed_flow.client.ipv4"] != nil
           - set(attributes["anchor.flow.destination.ipv4"], attributes["anchor.observed_flow.server.ipv4"]) where attributes["anchor.observed_flow.server.ipv4"] != nil
+          - set(attributes["anchor.flow.role"], attributes["anchor.observed_flow.role"]) where attributes["anchor.observed_flow.role"] != nil
           - set(attributes["anchor.flow.out.bytes"], attributes["anchor.observed_flow.to_server.bytes"]) where attributes["anchor.observed_flow.role"] != "server"
           - set(attributes["anchor.flow.in.bytes"], attributes["anchor.observed_flow.to_client.bytes"]) where attributes["anchor.observed_flow.role"] != "server"
           - set(attributes["anchor.flow.out.packets"], attributes["anchor.observed_flow.to_server.packets"]) where attributes["anchor.observed_flow.role"] != "server"

@@ -311,7 +311,9 @@ the counters leave out (below).
   packets into `anchor_flow_{out,in}_{bytes,packets}_total` and
   `anchor_circuit_bytes_total` (`signal_to_metrics`, then `delta_to_cumulative`), keyed by
   the peer, both addresses, the transport and the **destination** port — never the source
-  port, the flow id or the relay path, each of which would make a series per connection.
+  port, the flow id or the relay path, each of which would make a series per connection —
+  and labelled with the node's role in the flow (`anchor_flow_role`: `client`, `server`,
+  `forwarded` or `unknown`), which is fixed for a node's flow and so adds no series.
   Nothing else in a log record is kept, and no daemon log line is accepted.
 - **Read by auditors and above**, in the node's panel: the flows seen in a window, each
   with its total since the collector first saw it — a short flow is a series that appears
@@ -323,8 +325,14 @@ the counters leave out (below).
   auditors and above): `topk` in PromQL over every active member's series, by bytes both
   ways, so the answer is bounded however large the realm — `top` from 1 to 500, 100 by
   default — and says nothing of the flows past them, which `topk` does not count. Each row
-  names the member that reported it. A flow between two members is reported by both and
-  counted once, under the member with the lower AnchorID, at the larger of the two counts.
+  names the member that reported it, and `client`, the AnchorID of the node at the end that
+  opened it: the member where it was the client, its peer where it served it (a peer may carry
+  it for a host behind it), null where no report says (a flow a member routed, or one counted
+  only before the role was kept). The flows are ranked whole and then read by role, so a
+  flow counted both before and after the role was kept is one row, its bytes summed. A flow between two
+  members is reported by both and counted once, under the member with the lower AnchorID,
+  at the larger of the two counts, its opener from whichever report says. The map's trail
+  for a pair moves from the node that opened it.
 
 Prometheus cardinality grows with each node's distinct peers, address pairs and
 destination ports. `delta_to_cumulative` drops a flow's series after fifteen minutes with
