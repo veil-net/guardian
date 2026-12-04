@@ -316,7 +316,7 @@ test("a finding's steps read as a count and ranges, never a wall of ids, in the 
   const recommendation = (id: string) => doc.getByRole("region", { name: new RegExp(`^${id} · `) }).getByRole("definition").nth(3)
   await expect(recommendation("PQ-07")).toContainText(/^14 steps \(S-05 to S-18\): \S/)
   await expect(recommendation("PQ-08")).toContainText(/^S-02, S-10, S-13: \S/)
-  // The roadmap and the top priorities still name every step in full.
+  // The roadmap still names every step in full.
   const ids = Array.from({ length: 19 }, (_, i) => `S-${String(i + 1).padStart(2, "0")}`)
   const roadmap = doc.getByRole("table", { name: "Steps" })
   await expect(roadmap.getByRole("row")).toHaveCount(20)

@@ -14,8 +14,8 @@ export function stepList(ids: readonly string[]): { count: number; ranges: strin
     else runs.push([id])
   }
   const parts = runs.flatMap((r) => (r.length >= 3 ? [{ said: `${r[0]} to ${r.at(-1)}`, ids: r.length }] : r.map((id) => ({ said: id, ids: 1 }))))
-  // At most PARTS said; the rest counted, and named in the roadmap.
-  const said = parts.slice(0, PARTS)
+  // At most PARTS said, and the rest counted, named in the roadmap; but one part over is said, being no longer than its count.
+  const said = parts.length > PARTS + 1 ? parts.slice(0, PARTS) : parts
   const rest = ids.length - said.reduce((n, p) => n + p.ids, 0)
   const ranges = said.map((p) => p.said).join(", ") + (rest ? ` and ${rest} more in section 5` : "")
   const shortened = rest > 0 || runs.some((r) => r.length >= 3)
