@@ -299,6 +299,27 @@ test("its sections and a finding's fields carry the names security reports use",
   await expect(finding.getByRole("definition").nth(4)).toHaveText("Server")
 })
 
+test("a finding's steps read as a count and ranges, never a wall of ids, in the summary and its recommendation", async ({ page }) => {
+  await page.goto("/discover/reports/readiness?realm=all")
+  const doc = report(page)
+  // PQ-07 has fourteen steps in a row, PQ-08 three apart, PQ-02 two in a row.
+  const said = { "PQ-07": "14 steps: S-05 to S-18", "PQ-08": "S-02, S-10, S-13", "PQ-02": "S-03, S-04" }
+  if (isMobile(page)) {
+    const list = doc.getByRole("list", { name: "Findings" })
+    for (const [id, steps] of Object.entries(said))
+      await expect(list.getByRole("listitem").filter({ hasText: id })).toContainText(` · ${steps}`)
+  } else {
+    const rows = doc.getByRole("table", { name: "Findings" }).getByRole("row")
+    for (const [id, steps] of Object.entries(said))
+      await expect(rows.filter({ hasText: id }).getByRole("cell").last()).toHaveText(steps)
+  }
+  const recommendation = (id: string) => doc.getByRole("region", { name: new RegExp(`^${id} · `) }).getByRole("definition").nth(3)
+  await expect(recommendation("PQ-07")).toContainText(/^S-05 to S-18 \(14 steps\): \S/)
+  await expect(recommendation("PQ-08")).toContainText(/^S-02, S-10, S-13: \S/)
+  // The roadmap still names every step.
+  await expect(doc.getByRole("table", { name: "Steps" }).getByRole("row")).toHaveCount(20)
+})
+
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
   await page.goto("/discover/reports/readiness?realm=field")
   const doc = report(page)

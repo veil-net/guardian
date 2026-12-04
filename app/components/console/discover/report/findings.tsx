@@ -4,6 +4,7 @@ import type * as React from "react"
 
 import { Badge } from "@/components/ui/badge"
 import { ChangeTitle } from "@/components/console/discover/change-title"
+import { stepsFirst, stepWords } from "@/components/console/discover/report/steps"
 import { appProtocolLabel, keyExchangeLabel, protocolFamily } from "@/components/console/inventory/vocabulary"
 import type { ApiReadinessReport, ApiReportFinding, ApiReportStep, ReportDue, ReportSeverity } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
@@ -113,7 +114,7 @@ export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
                 </td>
                 <td className={cn(cell, "text-right font-mono tabular-nums")}>{f.count}</td>
                 <td className={cell}>{whoWords(f.who)}</td>
-                <td className={cn(cell, "font-mono")}>{f.steps.join(" ") || "—"}</td>
+                <td className={cn(cell, "font-mono")}>{stepWords(f.steps) || "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -130,7 +131,7 @@ export function FindingsSummary({ report }: { report: ApiReadinessReport }) {
             </div>
             <span className="text-sm">{f.title}</span>
             <span className="text-xs text-foreground/60">
-              {f.count} · {whoWords(f.who)} · {f.steps.join(", ") || "no step"}
+              {f.count} · {whoWords(f.who)} · {stepWords(f.steps) || "no step"}
               {f.guardianWide ? " · guardian-wide" : ""}
             </span>
           </li>
@@ -167,7 +168,7 @@ export function FindingDetails({ report }: { report: ApiReadinessReport }) {
               ["Affected", affected(f)],
               ["Description", f.description],
               ["Risk", f.significance],
-              ["Recommendation", `${f.steps.length ? `${f.steps.join(", ")}: ` : ""}${f.remediation}`],
+              ["Recommendation", `${stepsFirst(f.steps)}${f.remediation}`],
               ["Change needed on", whoWords(f.who) === "—" ? f.owner : whoWords(f.who)],
               ["Fix by", dueWords(f.due) === "—" ? "Nothing to change yet" : `${dueWords(f.due)}${f.due && f.due !== "now" ? ` (${f.due.source}: ${f.due.label})` : ""}`],
               ["How to verify", f.fixCheck],

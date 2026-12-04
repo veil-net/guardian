@@ -1,0 +1,19 @@
+import { expect, test } from "@playwright/test"
+
+import { stepList } from "@/components/console/discover/report/steps"
+
+// Words, not a screen: one project reads them.
+test.skip(({ isMobile }) => isMobile, "the same words on every screen")
+
+const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `S-${String(from + i).padStart(2, "0")}`)
+
+test("a finding's steps: three or more in a row are one range, and where any is, the count comes first", () => {
+  expect(stepList([])).toEqual({ count: 0, ranges: "" })
+  expect(stepList(["S-04"])).toEqual({ count: 1, ranges: "S-04" })
+  expect(stepList(["S-03", "S-04"])).toEqual({ count: 2, ranges: "S-03, S-04" })
+  expect(stepList(["S-02", "S-10", "S-13"])).toEqual({ count: 3, ranges: "S-02, S-10, S-13" })
+  expect(stepList(ids(29, 454))).toEqual({ count: 426, ranges: "S-29 to S-454", shortened: true })
+  expect(stepList([...ids(1, 3), ...ids(29, 454)])).toEqual({ count: 429, ranges: "S-01 to S-03, S-29 to S-454", shortened: true })
+  // A run across the width of the number is still a run; one left over beside a range stays itself.
+  expect(stepList([...ids(98, 101), "S-103"])).toEqual({ count: 5, ranges: "S-98 to S-101, S-103", shortened: true })
+})
