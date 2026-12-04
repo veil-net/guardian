@@ -564,6 +564,24 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
 export type Point3 = [number, number, number]
 
 /**
+ * A trail's lines, as segment ends: its arc from the top of `from`'s block to
+ * the top of `to`'s, and the lines a light runs along, from the first point to
+ * the last -- that arc where it moves, and the same arc from its far end too
+ * where each end opened a flow; none where it is still.
+ */
+export function trailLines(f: Trail, heightOf: (id: string) => number): { route: number[]; moving: number[][] } {
+  const route = arc([f.path[0][0], heightOf(f.from), f.path[0][1]], [f.path[1][0], heightOf(f.to), f.path[1][1]])
+  return { route, moving: !f.moving ? [] : f.both ? [route, back(route)] : [route] }
+}
+
+/** Segment ends the other way round: the same line, from its far end. */
+export function back(points: number[]): number[] {
+  const out: number[] = []
+  for (let i = points.length - 6; i >= 0; i -= 6) out.push(...points.slice(i + 3, i + 6), ...points.slice(i, i + 3))
+  return out
+}
+
+/**
  * A flow's arc from one block's top to the other's, as segment ends (x,
  * height, y for each end of each piece): a quadratic curve whose control
  * point stands over the higher top by most of a cell and two fifths of its

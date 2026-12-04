@@ -95,7 +95,7 @@ import { MinusIcon, PlusIcon, XIcon } from "lucide-react"
 
 import { StatusDot, ToneMark } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
-import { arc, HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, type Light, type NetworkModel, type Zone } from "@/components/console/protect/network-layout"
+import { HEIGHT, LIGHT_TONE, LIGHTS, type Block, type Cell, type LayoutNode, type Light, type NetworkModel, type Zone, trailLines } from "@/components/console/protect/network-layout"
 import { cssRgb, mixRgb, realmCss, surfaceRgb, toneRgb, type Rgb } from "@/lib/guardian/canvas-colour"
 import { plural } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
@@ -347,7 +347,11 @@ function glowLines(
   return { group, materials }
 }
 
-/** A light trail running along a route: a fading streak with a bright head, moving `speed` cells a second. */
+/**
+ * A light trail running along a route: a fading streak with a bright head,
+ * moving `speed` cells a second from the route's first point to its last (a
+ * dash offset falling with time moves the dashes toward the line's far end).
+ */
 function lightTrail(points: number[], colour: Rgb, width: number, speed: number, lag: number) {
   const trail = glowLines(points, colour, width, { opacity: 0.45, dash: [1.2, 2.8] })
   const head = glowLines(points, colour, width, { dash: [0.25, 3.75] })
@@ -360,13 +364,6 @@ function lightTrail(points: number[], colour: Rgb, width: number, speed: number,
     for (const m of head.materials) m.dashOffset = (-((t + lag) * speed) % 4) - 0.95
   }
   return { group, materials: all, tick }
-}
-
-/** Segment ends the other way round: the same line, from its far end. */
-const back = (points: number[]) => {
-  const out: number[] = []
-  for (let i = points.length - 6; i >= 0; i -= 6) out.push(...points.slice(i + 3, i + 6), ...points.slice(i, i + 3))
-  return out
 }
 
 /** A route along the grid, as the segment ends `glowLines` takes, a little over the floor. */
@@ -1282,15 +1279,14 @@ function createEngine(
     m.flows.forEach((f, i) => {
       const colour = p.realm(f.hue)
       // From the block of the node that opened it to the one serving it.
-      const points = arc(at(f.path[0], heightOf.get(f.from) ?? 0).toArray(), at(f.path[1], heightOf.get(f.to) ?? 0).toArray())
-      const route = glowLines(points, colour, f.heavy ? 2 : 1.25, { halo: 2 })
+      const lines = trailLines(f, (id) => heightOf.get(id) ?? 0)
+      const route = glowLines(lines.route, colour, f.heavy ? 2 : 1.25, { halo: 2 })
       content.add(route.group)
       let moving: Group | null = null
-      if (f.moving) {
+      if (lines.moving.length) {
         moving = new Group()
-        // Each opened one: a second trail the other way, half a lap behind.
-        const ways = f.both ? [points, back(points)] : [points]
-        ways.forEach((line, k) => {
+        // Where each opened one, the second runs the other way, offset from the first.
+        lines.moving.forEach((line, k) => {
           const trail = lightTrail(line, colour, f.heavy ? 2.5 : 1.5, f.heavy ? 3.4 : 1.9, i * 0.53 + k * 0.9)
           moving!.add(trail.group)
           tickers.push(trail.tick)

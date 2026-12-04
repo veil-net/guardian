@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { arc, HEIGHT, LIGHT_TONE, networkLayout, realmHue, type LayoutInput, type LayoutNode, type LayoutRealm, type Zone } from "@/components/console/protect/network-layout"
+import { arc, back, HEIGHT, LIGHT_TONE, networkLayout, trailLines, realmHue, type LayoutInput, type LayoutNode, type LayoutRealm, type Zone } from "@/components/console/protect/network-layout"
 
 /**
  * The network map's model, without a browser: where the grid puts each realm,
@@ -287,6 +287,39 @@ test("a flow's trail runs from the node that opened it to the one serving it, bo
 
   // Whichever end's report is read first.
   expect(networkLayout({ ...input, flows: [...input.flows].reverse() }).flows).toEqual(m.flows)
+
+  // What the scene draws: a light from the opener's block top to the server's, and back as well where each opened one.
+  const top = (id: string) => (id === "n-uplink-1" ? 0.9 : 0.5)
+  const ends = (line: number[]) => [line.slice(0, 3), line.slice(-3)]
+  const one = trailLines(opened, top)
+  expect(one.moving).toHaveLength(1)
+  expect(ends(one.moving[0])).toEqual([
+    [...mid("n-uplink-1").slice(0, 1), 0.9, mid("n-uplink-1")[1]],
+    [...mid("n-gateway-1").slice(0, 1), 0.5, mid("n-gateway-1")[1]],
+  ])
+  const two = trailLines(each, () => 0.5)
+  expect(two.moving).toHaveLength(2)
+  expect(ends(two.moving[1])).toEqual([...ends(two.moving[0])].reverse())
+  expect(trailLines(unknown, () => 0.5).moving).toEqual([])
+})
+
+test("a line from its far end is the same segments, each the other way round, last first", () => {
+  const line = arc([0.5, 0.9, 0.5], [4.5, 0.5, 2.5])
+  const reversed = back(line)
+  expect(reversed).toHaveLength(line.length)
+  const segs = (l: number[]) => Array.from({ length: l.length / 6 }, (_, i) => l.slice(i * 6, i * 6 + 6))
+  expect(segs(reversed)).toEqual(segs(line).reverse().map((s) => [...s.slice(3), ...s.slice(0, 3)]))
+  // One joined line: each segment starts where the one before it ended.
+  for (const [a, b] of segs(reversed).slice(1).map((s, i) => [segs(reversed)[i], s])) expect(b.slice(0, 3)).toEqual(a.slice(3))
+})
+
+test("a pair among its realm's six largest whose opener no report names stays still, and does not give its place to the seventh", () => {
+  const input = fleet()
+  const peers = ["genesis-1", "genesis-2", "genesis-3", "uplink-1", "rugged-01", "rugged-02", "rugged-03"]
+  input.flows = peers.map((p, i) => flow("gateway-1", p, 10_000 - i * 1000, i === 2 ? null : "gateway-1"))
+  const m = networkLayout(input)
+  const office = m.flows.filter((f) => f.realm === "office")
+  expect(office.map((f) => [f.to, f.moving])).toEqual(peers.map((p, i) => [`n-${p}`, i < 6 && i !== 2]))
 })
 
 test("a flow runs straight from one block's middle to the other's, to be drawn as an arc over them, not along the grid", () => {

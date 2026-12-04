@@ -23,9 +23,9 @@ export function stepWords(ids: readonly string[]): string {
   return shortened ? `${count} steps: ${ranges}` : ranges
 }
 
-/** As a finding's Recommendation opens: "S-05 to S-18 (14 steps): ", "S-02, S-10: ", or nothing for none. */
+/** As a finding's Recommendation opens: "14 steps (S-05 to S-18): ", "S-02, S-10: ", or nothing for none. */
 export function stepsFirst(ids: readonly string[]): string {
   const { count, ranges, shortened } = stepList(ids)
   if (!count) return ""
-  return shortened ? `${ranges} (${count} steps): ` : `${ranges}: `
+  return shortened ? `${count} steps (${ranges}): ` : `${ranges}: `
 }

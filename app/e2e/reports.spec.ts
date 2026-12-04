@@ -314,10 +314,14 @@ test("a finding's steps read as a count and ranges, never a wall of ids, in the 
       await expect(rows.filter({ hasText: id }).getByRole("cell").last()).toHaveText(steps)
   }
   const recommendation = (id: string) => doc.getByRole("region", { name: new RegExp(`^${id} · `) }).getByRole("definition").nth(3)
-  await expect(recommendation("PQ-07")).toContainText(/^S-05 to S-18 \(14 steps\): \S/)
+  await expect(recommendation("PQ-07")).toContainText(/^14 steps \(S-05 to S-18\): \S/)
   await expect(recommendation("PQ-08")).toContainText(/^S-02, S-10, S-13: \S/)
-  // The roadmap still names every step.
-  await expect(doc.getByRole("table", { name: "Steps" }).getByRole("row")).toHaveCount(20)
+  // The roadmap and the top priorities still name every step in full.
+  const ids = Array.from({ length: 19 }, (_, i) => `S-${String(i + 1).padStart(2, "0")}`)
+  const roadmap = doc.getByRole("table", { name: "Steps" })
+  await expect(roadmap.getByRole("row")).toHaveCount(20)
+  await expect(roadmap.locator("tbody tr td:first-child")).toHaveText(ids)
+  await expect(roadmap.locator("tbody tr").filter({ hasText: /^S-02/ }).getByRole("cell").nth(3)).toHaveText("PQ-03, PQ-08")
 })
 
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
