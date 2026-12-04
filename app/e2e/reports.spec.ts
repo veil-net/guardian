@@ -189,7 +189,7 @@ test("the summary opens with the overall rating and what it means, and counts wh
   // A realm with nothing weak today says what it is open to instead, and whose.
   await page.goto("/discover/reports/readiness?realm=field")
   await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
-    "Overall rating: High. Realm field is not ready for post-quantum cryptography: nothing is weak today, but 2 service pairs and 2 of guardian's own TLS endpoints use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists."
+    "Overall rating: High. Realm field is not ready for post-quantum cryptography: nothing assessed is weak today, but 2 service pairs and 2 of guardian's own TLS endpoints use a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists. 1 service pair could not be assessed."
   )
 
   // A realm with no traffic: what is open is guardian's own, and no share of nothing.
@@ -237,6 +237,19 @@ test("the rating says what medium and clear mean, and clear never hides what cou
   await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
     "Overall rating: Clear. Nothing in scope is at risk, but 2 service pairs could not be assessed."
   )
+  // Nor do medium and high: what they say is of the pairs assessed.
+  await page.unrouteAll()
+  await as("medium", { unassessed: 1 })
+  await page.reload()
+  await expect(report(page).getByRole("note", { name: "Overall rating" })).toHaveText(
+    "Overall rating: Medium. Realm lab has no quantum-vulnerable key exchange among the pairs assessed, but 2 certificates guardian issued and 1 of guardian's own TLS endpoints fall short of the standard the policy requires or rely on a quantum-vulnerable signature. 1 service pair could not be assessed."
+  )
+  await page.unrouteAll()
+  await as("high", { unassessed: 2, high: 1 })
+  await page.reload()
+  const high = report(page).getByRole("note", { name: "Overall rating" })
+  await expect(high).toContainText("is not ready for post-quantum cryptography: nothing assessed is weak today, but 1 service pair")
+  await expect(high).toContainText(/ once a quantum computer exists\. 2 service pairs could not be assessed\.$/)
 })
 
 test("the report says quantum-vulnerable wherever it means classical, and names the preparer's role one way", async ({ page }) => {

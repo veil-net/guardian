@@ -610,13 +610,15 @@ function verdict(r: ApiReadinessReport, name: string, wide: Record<Level, Wide>)
   const scope = r.scope.all ? "The deployment" : `Realm ${name}`
   const { open } = r.posture
   const many = (l: Level) => open[l] !== 1
+  // What could not be assessed is said, and what is said of the rest is of the pairs assessed.
+  const unread = r.summary.unassessed ? ` ${plural(r.summary.unassessed, "service pair")} could not be assessed.` : ""
   switch (r.posture.level) {
     case "critical":
       return `${scope} is not ready for post-quantum cryptography: ${open.critical} of its service pairs ${many("critical") ? "have" : "has"} weaknesses an attacker can exploit today, without a quantum computer.`
     case "high":
-      return `${scope} is not ready for post-quantum cryptography: nothing is weak today, but ${whose(r.summary.high, wide.high)} ${many("high") ? "use" : "uses"} a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists.`
+      return `${scope} is not ready for post-quantum cryptography: nothing ${unread ? "assessed " : ""}is weak today, but ${whose(r.summary.high, wide.high)} ${many("high") ? "use" : "uses"} a quantum-vulnerable key exchange, so traffic recorded now could be decrypted once a quantum computer exists.${unread}`
     case "medium":
-      return `${scope} has no quantum-vulnerable key exchange, but ${whose(r.summary.medium, wide.medium)} ${many("medium") ? "fall" : "falls"} short of the standard the policy requires or ${many("medium") ? "rely" : "relies"} on a quantum-vulnerable signature.`
+      return `${scope} has no quantum-vulnerable key exchange${unread ? " among the pairs assessed" : ""}, but ${whose(r.summary.medium, wide.medium)} ${many("medium") ? "fall" : "falls"} short of the standard the policy requires or ${many("medium") ? "rely" : "relies"} on a quantum-vulnerable signature.${unread}`
     default:
       if (r.summary.unassessed) return `Nothing in scope is at risk, but ${plural(r.summary.unassessed, "service pair")} could not be assessed.`
       if (!r.posture.cryptographic) return "Nothing in scope is at risk: no service pair used a cryptographic protocol."
