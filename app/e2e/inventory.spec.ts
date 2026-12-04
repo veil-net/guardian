@@ -385,10 +385,12 @@ test("an application protocol the console has no name for is listed by anchor's"
   await expect(await choice(page, "Other TCP")).toHaveCount(1)
   await expect(page.getByRole("checkbox", { name: /^tcp \d+$/ })).toHaveCount(0)
   if (!isMobile(page)) {
-    // However long anchor's word, its column stays narrow: cut short there, whole in its title.
+    // However long anchor's word, its column is only as wide as its one-line heading: cut short there, whole in its title.
     const cell = tableRows(page).locator(`td[title="${word}"]`)
     await expect(cell).toHaveCount(1)
-    expect((await cell.boundingBox())?.width).toBeLessThanOrEqual(128)
+    const heading = (await page.getByRole("columnheader", { name: "Application protocol" }).boundingBox())!
+    expect((await cell.boundingBox())!.width).toBeLessThanOrEqual(Math.max(128, heading.width) + 1)
+    expect(await cell.evaluate((el) => el.scrollWidth > el.clientWidth), "cut short").toBe(true)
   }
 })
 
