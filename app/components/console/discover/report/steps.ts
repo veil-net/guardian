@@ -1,9 +1,9 @@
 /**
  * A finding's step ids as the report prints them: three or more in a row are
- * one range ("S-29 to S-454"), and past five ranges or ids the rest are
- * counted ("and 35 more in section 5"), so a finding with hundreds of steps is
- * a line or two, not a wall of ids; `shortened` where any is, for the count to
- * be said beside them. The ids keep the report's order, which is the plan's.
+ * one range ("S-29 to S-454"), and five ranges or ids are said and the rest
+ * counted ("and 35 more in section 5") where more than one is left, so a
+ * finding with hundreds of steps is a line or two, not a wall of ids;
+ * `shortened` where any is, for the count to be said beside them. The ids keep the report's order, which is the plan's.
  */
 export function stepList(ids: readonly string[]): { count: number; ranges: string; shortened?: true } {
   const n = (id: string) => Number(/^S-(\d+)$/.exec(id)?.[1] ?? NaN)

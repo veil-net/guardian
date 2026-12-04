@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { stepList } from "@/components/console/discover/report/steps"
+import { stepList, stepsFirst, stepWords } from "@/components/console/discover/report/steps"
 
 // Words, not a screen: one project reads them.
 test.skip(({ isMobile }) => isMobile, "the same words on every screen")
@@ -22,6 +22,12 @@ test("a finding's steps: three or more in a row are one range, and where any is,
     ranges: "S-01 to S-03, S-07, S-09, S-11 to S-40, S-44 and 182 more in section 5",
     shortened: true,
   })
+  // Shortened by the cap alone, the count still comes first, in the summary and the recommendation.
+  expect(stepWords(odd)).toBe("40 steps: S-01, S-03, S-05, S-07, S-09 and 35 more in section 5")
+  expect(stepsFirst(odd)).toBe("40 steps (S-01, S-03, S-05, S-07, S-09 and 35 more in section 5): ")
+  expect(stepWords(["S-02", "S-10"])).toBe("S-02, S-10")
+  expect(stepsFirst(["S-02", "S-10"])).toBe("S-02, S-10: ")
+  expect(stepsFirst([])).toBe("")
   // One part over five is said, not counted: it is no longer than its count.
   expect(stepList(["S-01", "S-03", "S-05", "S-07", "S-09", "S-11"])).toEqual({ count: 6, ranges: "S-01, S-03, S-05, S-07, S-09, S-11" })
   expect(stepList(["S-01", "S-03", "S-05", "S-07", "S-09", ...ids(100, 399)])).toEqual({
