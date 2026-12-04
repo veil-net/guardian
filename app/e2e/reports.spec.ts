@@ -325,13 +325,14 @@ test("a finding's steps read as a count and ranges, never a wall of ids, in the 
 })
 
 test("a step id is never split across two lines in the findings summary", async ({ page }) => {
-  // A narrow table, so the Steps column wraps.
-  if (!isMobile(page)) await page.setViewportSize({ width: 800, height: 900 })
+  // The table's narrow Steps column is where ids wrap; a phone's list line is too short on the fixture to wrap.
+  test.skip(isMobile(page), "the phone's list line does not wrap on the fixture")
+  await page.setViewportSize({ width: 800, height: 900 })
   await page.goto("/discover/reports/readiness?realm=all")
-  const doc = report(page)
-  const where = isMobile(page) ? doc.getByRole("list", { name: "Findings" }) : doc.getByRole("table", { name: "Findings" })
-  await expect(where).toContainText("S-02, S-10, S-13")
-  const split = await where.evaluate((root) => {
+  const table = report(page).getByRole("table", { name: "Findings" })
+  await expect(table).toContainText("S-02, S-10, S-13")
+  const { split, wrapped } = await table.evaluate((root) => {
+    const count = (r: Range) => new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size
     const out: string[] = []
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
     for (let n = walk.nextNode(); n; n = walk.nextNode())
@@ -339,12 +340,16 @@ test("a step id is never split across two lines in the findings summary", async 
         const r = document.createRange()
         r.setStart(n, m.index!)
         r.setEnd(n, m.index! + m[0].length)
-        const lines = new Set([...r.getClientRects()].map((b) => Math.round(b.top)))
-        if (lines.size > 1) out.push(m[0])
+        if (count(r) > 1) out.push(m[0])
       }
-    return out
+    // The column did wrap: PQ-07's steps take more than one line, so there were ids to split.
+    const cell = [...root.querySelectorAll("tr")].find((tr) => tr.textContent!.includes("PQ-07"))!.querySelector("td:last-child")!
+    const all = document.createRange()
+    all.selectNodeContents(cell)
+    return { split: out, wrapped: count(all) }
   })
   expect(split).toEqual([])
+  expect(wrapped).toBeGreaterThan(1)
 })
 
 test("the report names what the observer named: a tunnel to replace, and encryption it cannot read", async ({ page }) => {
