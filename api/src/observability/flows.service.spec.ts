@@ -69,6 +69,25 @@ describe("a node's flows", () => {
     await quiet.service.flows('n-a', '1h');
     expect(quiet.namesByAnchorId).not.toHaveBeenCalled();
   });
+  it('sums a flow over its roles: one row however its series are labelled (a control)', async () => {
+    const queries: string[] = [];
+    const service = new FlowsService(
+      {
+        instant: (query: string) => {
+          queries.push(query);
+          return Promise.resolve([]);
+        },
+      } as unknown as PrometheusClient,
+      {
+        namesByAnchorId: () => Promise.resolve(new Map()),
+      } as unknown as ConfluxNodeService,
+    );
+
+    await service.flows('n-a', '1h');
+
+    expect(queries.length).toBe(5);
+    for (const q of queries) expect(q).not.toContain('anchor_flow_role');
+  });
 });
 
 describe("a realm's flows", () => {
@@ -118,6 +137,56 @@ describe("a realm's flows", () => {
     ]);
   });
 
+  it('says which end opened a flow: the member that was its client, or the peer where the member served it', () => {
+    const opened = (
+      role: string | undefined,
+      node = 'n-a',
+      peer = 'anchor1bbb',
+    ) => {
+      const s = sample(node, peer, 100);
+      if (role) s.labels.anchor_flow_role = role;
+      return s;
+    };
+    const client = (samples: Sample[]) =>
+      joinRealmFlows(samples, members).map((r) => r.client);
+
+    expect(client([opened('client')])).toEqual(['anchor1aaa']);
+    expect(client([opened('server')])).toEqual(['anchor1bbb']);
+    // Its other end's report says the same, whichever of the two is kept.
+    expect(client([opened('server', 'n-b', 'anchor1aaa')])).toEqual([
+      'anchor1aaa',
+    ]);
+    expect(
+      client([opened(undefined), opened('server', 'n-b', 'anchor1aaa')]),
+    ).toEqual(['anchor1aaa']);
+    expect(
+      client([opened('client', 'n-b', 'anchor1aaa'), opened(undefined)]),
+    ).toEqual(['anchor1bbb']);
+    // An outsider that opened a flow to a member.
+    expect(client([opened('server', 'n-a', 'anchor1zzz')])).toEqual([
+      'anchor1zzz',
+    ]);
+    // Neither end of it: a flow the member routed, a role not read, or a
+    // counter from before the role was kept.
+    expect(client([opened('forwarded')])).toEqual([null]);
+    expect(client([opened('unknown')])).toEqual([null]);
+    expect(client([opened(undefined)])).toEqual([null]);
+  });
+
+  it("is one row for a member's series of one flow under two roles, their bytes summed", () => {
+    const before = sample('n-a', 'anchor1bbb', 700);
+    const after = sample('n-a', 'anchor1bbb', 200);
+    after.labels.anchor_flow_role = 'client';
+
+    expect(joinRealmFlows([before, after], members)).toEqual([
+      expect.objectContaining({
+        node: 'n-a',
+        bytes: 900,
+        client: 'anchor1aaa',
+      }),
+    ]);
+  });
+
   it("takes no series from a node that is not the realm's", () => {
     expect(joinRealmFlows([sample('n-x', 'anchor1aaa', 1)], members)).toEqual(
       [],
@@ -157,7 +226,8 @@ describe("a realm's largest flows, asked of Prometheus", () => {
     expect(instant).toHaveBeenCalledTimes(1);
     expect(instant.mock.calls[0][0]).toBe(
       'topk(20, sum by (guardian_node, anchor_peer, network_transport, source_address, ' +
-        'destination_address, destination_port, anchor_flow_source_ipv4, anchor_flow_destination_ipv4) ' +
+        'destination_address, destination_port, anchor_flow_source_ipv4, anchor_flow_destination_ipv4, ' +
+        'anchor_flow_role) ' +
         '(last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ' +
         `guardian_node=~"${members[0].id}|${members[1].id}"}[1h])))`,
     );

@@ -144,6 +144,12 @@ export interface RealmFlowRow {
   destination: string;
   port: string | null;
   bytes: number;
+  /**
+   * The AnchorID of the end that opened it: the member where it was the
+   * flow's client, its peer where it served it; null where no report says
+   * (a flow a member routed, or a role not read).
+   */
+  client: string | null;
 }
 
 /** The most flows a realm's answer carries. */
@@ -175,7 +181,7 @@ export async function realmFlows(
   // Twice the rows asked for: a flow between two members comes twice, and
   // is kept once.
   const samples = await prometheus.instant(
-    `topk(${Math.min(top, MAX_REALM_FLOWS) * 2}, sum by (guardian_node, ${FLOW_KEY}) ` +
+    `topk(${Math.min(top, MAX_REALM_FLOWS) * 2}, sum by (guardian_node, ${FLOW_KEY}, anchor_flow_role) ` +
       `(last_over_time({__name__=~"anchor_flow_(out|in)_bytes_total", ${matcher}}[${WINDOWS[window]}])))`,
   );
   return {
@@ -189,7 +195,10 @@ export async function realmFlows(
 /**
  * Samples keyed by member and flow into rows, largest first. Two members see
  * the same flow -- one sending, one receiving, each naming the other as its
- * peer -- and it is kept once, under the member with the lower AnchorID.
+ * peer -- and it is kept once, under the member with the lower AnchorID, its
+ * opener from whichever report says. A member's series of one flow under two
+ * roles (one counted before the collector kept the role) are one report, their
+ * bytes summed.
  */
 export function joinRealmFlows(
   samples: Sample[],
@@ -197,7 +206,9 @@ export function joinRealmFlows(
 ): RealmFlowRow[] {
   const byNode = new Map(members.map((m) => [m.id, m]));
   const byAnchor = new Map(members.map((m) => [m.anchorId, m]));
-  const kept = new Map<string, RealmFlowRow>();
+
+  // Each member's report of each flow.
+  const reports = new Map<string, { key: string; row: RealmFlowRow }>();
   for (const s of samples) {
     const l = s.labels;
     const member = byNode.get(l.guardian_node ?? '');
@@ -217,22 +228,50 @@ export function joinRealmFlows(
       ? [member.anchorId, peer].sort().join('\u0000')
       : `${member.anchorId}\u0000${peer}`;
     const key = `${ends}\u0000${flowKey}`;
-    const row: RealmFlowRow = {
-      node: member.id,
-      nodeName: member.name,
-      peer,
-      peerName: byAnchor.get(peer)?.name ?? null,
-      transport: l.network_transport ?? '',
-      source: l.source_address ?? '',
-      destination: l.destination_address ?? '',
-      port: l.destination_port ?? null,
-      bytes: s.value,
-    };
+    const role = l.anchor_flow_role;
+    const client =
+      role === 'client' ? member.anchorId : role === 'server' ? peer : null;
+    const report = `${member.id}\u0000${key}`;
+    const held = reports.get(report);
+    if (held) {
+      held.row.bytes += s.value;
+      held.row.client ??= client;
+      continue;
+    }
+    reports.set(report, {
+      key,
+      row: {
+        node: member.id,
+        nodeName: member.name,
+        peer,
+        peerName: byAnchor.get(peer)?.name ?? null,
+        transport: l.network_transport ?? '',
+        source: l.source_address ?? '',
+        destination: l.destination_address ?? '',
+        port: l.destination_port ?? null,
+        bytes: s.value,
+        client,
+      },
+    });
+  }
+
+  const kept = new Map<string, RealmFlowRow>();
+  for (const { key, row } of reports.values()) {
     const held = kept.get(key);
     if (!held) kept.set(key, row);
-    else if (byAnchor.has(peer) && member.anchorId < peer)
-      kept.set(key, { ...row, bytes: Math.max(row.bytes, held.bytes) });
-    else held.bytes = Math.max(held.bytes, row.bytes);
+    else if (
+      byAnchor.has(row.peer) &&
+      byNode.get(row.node)!.anchorId < row.peer
+    )
+      kept.set(key, {
+        ...row,
+        bytes: Math.max(row.bytes, held.bytes),
+        client: row.client ?? held.client,
+      });
+    else {
+      held.bytes = Math.max(held.bytes, row.bytes);
+      held.client ??= row.client;
+    }
   }
   return [...kept.values()].sort((a, b) => b.bytes - a.bytes);
 }
