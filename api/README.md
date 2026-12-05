@@ -79,11 +79,11 @@ pnpm proto:check   # fail if the copy, the lock or the generated client drifted
 
 ## Schema
 
-One migration, `drizzle/0000_initial_schema.sql`, applied at start. Guardian is
-in development and keeps no upgrade path: a change to `src/database/schema.ts`
-regenerates it, and a database built by an earlier schema is started over
+Incremental Drizzle SQL migrations under `drizzle/` (`0000_initial_schema.sql`,
+`0001_fallback_gateway.sql`, …), applied automatically at API start so existing
+deployments upgrade in place without resetting Guardian's database
 ([deployment.md](../docs/deployment.md#upgrades)).
 
 ```bash
-rm -rf drizzle && pnpm db:generate initial_schema
+pnpm db:generate <migration_name>
 ```

@@ -84,7 +84,7 @@ function Now({ n }: { n: NodeView }) {
         />
       )
     if (t.silent && t.why === "never reported")
-      return <Silent title="No telemetry received yet" line="The node reports once conflux up is running." />
+      return <Silent title="No telemetry received yet" line={`The node reports once ${n.genesis ? "conflux seed" : "conflux up"} is running.`} />
     return <Silent title="Not queried yet" line="The realm's admin node queries every node at a short interval." />
   }
 

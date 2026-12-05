@@ -4,7 +4,7 @@
  * Keycloak realm.
  */
 
-import type { CredentialRefusal, Powers, RoleId } from "./types"
+import type { CredentialRefusal, NodeFallback, Powers, RoleId } from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
@@ -182,7 +182,15 @@ export interface ApiControlCredential {
   manifest: string
 }
 
-export type ApiControlAction = "blocked" | "unblocked" | "taints-moved" | "subnets-set" | "credential-issued" | "owner-changed"
+export type ApiControlAction =
+  | "blocked"
+  | "unblocked"
+  | "taints-moved"
+  | "subnets-set"
+  | "credential-issued"
+  | "owner-changed"
+  | "fallback-changed"
+  | "node-deleted"
 
 /** `GET /realms/:id/control-events`: one action an operator took, refusals included. */
 export interface ApiControlEvent {
@@ -241,6 +249,9 @@ export interface ApiNode {
   role: string
   publicAddr: string | null
   address: string | null
+  gateway: boolean
+  exit: boolean
+  fallback: NodeFallback | null
   notAfter: string
   exports: boolean
   /** Whether its export block turned flow records on. */
@@ -255,9 +266,10 @@ export interface ApiNode {
   owner: { subject: string; username: string | null }
 }
 
-/** `PATCH /realms/:id/nodes/:id`: the account that answers for the machine from now on. Manager. */
+/** `PATCH /realms/:id/nodes/:id`: transfer ownership and/or update genesis stream fallback. Manager. */
 export interface UpdateNodeBody {
-  owner: string
+  owner?: string
+  fallback?: NodeFallback
 }
 
 /**
@@ -327,6 +339,12 @@ export interface CommissionBody {
   taints?: string[]
   /** Flow records in the export block; on unless false. */
   flows?: boolean
+  /** Forward-only gateway mode (member nodes only). */
+  gateway?: boolean
+  /** Internet exit hint (member gateway nodes only; requires `gateway`). */
+  exit?: boolean
+  /** Stream-fallback listener settings (genesis nodes only). */
+  fallback?: NodeFallback
 }
 
 /** One of a member's own samples, from its last in-band answer. */

@@ -14,6 +14,7 @@ import { dataPanel, dataPanelBody, Loading, LoadOlder, PanelHeader, StatusDot, t
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiControlAction, ApiControlEvent } from "@/lib/guardian/api-types"
+import { describeFallback } from "@/lib/guardian/fallback"
 import { ftime, short } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
@@ -79,6 +80,8 @@ export const ACTION: Record<ApiControlEvent["action"], string> = {
   "subnets-set": "set the networks served by",
   "credential-issued": "issued a control credential",
   "owner-changed": "transferred ownership of",
+  "fallback-changed": "updated stream fallback on",
+  "node-deleted": "deleted revoked node",
 }
 
 export const OUTCOME: Record<ApiControlEvent["outcome"], Tone> = {
@@ -118,6 +121,13 @@ export function detailOf(e: ApiControlEvent) {
     const to = d.to as { subject?: string; username?: string | null } | undefined
     return `to ${to?.username ?? to?.subject ?? "another account"}`
   }
+  if (e.action === "fallback-changed") {
+    const to = d.to as Parameters<typeof describeFallback>[0]
+    return describeFallback(to)
+  }
+  if (e.action === "node-deleted") {
+    return `${String(d.name ?? "")}${d.anchorId ? ` · ${short(String(d.anchorId))}` : ""}`
+  }
   if (e.action === "subnets-set") {
     const offered = (d.offered as string[] | undefined) ?? []
     const withheld = (d.withheld as string[] | undefined) ?? []
@@ -133,6 +143,8 @@ const ACTION_FILTERS: { value: string; label: string; actions: ApiControlAction[
   { value: "moves", label: "Compartment moves", actions: ["taints-moved"] },
   { value: "networks", label: "Networks", actions: ["subnets-set"] },
   { value: "owners", label: "Ownership", actions: ["owner-changed"] },
+  { value: "fallback", label: "Stream fallback", actions: ["fallback-changed"] },
+  { value: "deletions", label: "Deletions", actions: ["node-deleted"] },
   { value: "credentials", label: "Control credentials", actions: ["credential-issued"] },
 ]
 

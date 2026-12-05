@@ -12,7 +12,9 @@ import { AnimatePresence, motion } from "motion/react"
 import { BanIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
 import { InfoTip } from "@/components/console/info-tip"
 import { ProblemText } from "@/components/console/form-field"
@@ -22,9 +24,20 @@ import { OwnerEdit } from "@/components/console/protect/owner"
 import { StateMark } from "@/components/console/protect/vocabulary"
 import { useMoveTaints, useNodeCompartments, useNodeSubnets, useSetSubnets } from "@/hooks/use-control"
 import { useConsole, type NodeView } from "@/hooks/use-console"
+import { useSetNodeFallback } from "@/hooks/use-nodes"
 import type { ApiCompartments, ApiSubnets } from "@/lib/guardian/api-types"
+import {
+  CARRIER_LABEL,
+  DEFAULT_GENESIS_FALLBACK,
+  describeFallback,
+  fallbackProblem,
+  previewFallbackEndpoints,
+  TLS_LABEL,
+  toFallbackPayload,
+} from "@/lib/guardian/fallback"
 import { ftime, short } from "@/lib/guardian/format"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
+import type { FallbackCarriers, FallbackTls, NodeFallback } from "@/lib/guardian/types"
 
 /** A set of compartments as a person reads it. */
 export function describeTaints(taints: string[]) {
@@ -114,6 +127,7 @@ export function PlacementRows({ n }: { n: NodeView }) {
         >
           <OwnerEdit n={n} />
         </ControlRow>
+        {n.genesis && <FallbackRow n={n} />}
         <CompartmentsRow n={n} />
         {g.can.commission && !n.revoked && !g.cliControl && <NetworksRow n={n} />}
       </dl>
@@ -378,6 +392,201 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
           as lan0@finance.
         </InfoTip>
       </span>
+    </EditForm>
+  )
+}
+
+/**
+ * A genesis node's stream-fallback listener settings, edited in place by a
+ * manager (`PATCH /realms/:id/nodes/:id { fallback }`). Changing them updates
+ * the fleet's advertised `fallbackPeers` at each member's next renewal and
+ * restarts guardian's admin nodes; the genesis machine itself picks up a new
+ * listener setting when its manifest is re-installed or restarted with the
+ * matching flags.
+ */
+function FallbackRow({ n }: { n: NodeView }) {
+  const g = useConsole()
+  const canEdit = g.can.commission && !n.revoked
+  const { editing, pencil, open, close } = useEditing()
+  const current = n.fallback ?? DEFAULT_GENESIS_FALLBACK
+  const endpoints = previewFallbackEndpoints(n.publicAddr, current)
+
+  return (
+    <ControlRow
+      label="Stream fallback"
+      info="TCP TLS and/or HTTPS carriers this genesis node advertises when UDP is blocked. Managers can change these in place."
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        {editing && canEdit ? (
+          <FallbackForm key={`edit:${JSON.stringify(current)}`} n={n} initial={current} onDone={close} />
+        ) : (
+          <AtRest key="view" editLabel={canEdit ? "stream fallback" : undefined} onEdit={open} pencil={pencil}>
+            <span className="block">{describeFallback(current)}</span>
+            {endpoints.length > 0 && (
+              <span className="mt-0.5 block font-mono text-muted-foreground">{endpoints.join(" · ")}</span>
+            )}
+          </AtRest>
+        )}
+      </AnimatePresence>
+    </ControlRow>
+  )
+}
+
+function FallbackForm({ n, initial, onDone }: { n: NodeView; initial: NodeFallback; onDone: () => void }) {
+  const g = useConsole()
+  const [carriers, setCarriers] = React.useState<FallbackCarriers>(initial.carriers)
+  const [tls, setTls] = React.useState<FallbackTls>(initial.tls)
+  const [listenPort, setListenPort] = React.useState(String(initial.listenPort))
+  const [domain, setDomain] = React.useState(initial.domain ?? "")
+  const [path, setPath] = React.useState(initial.path)
+  const [error, setError] = React.useState("")
+  const [problemField, setProblemField] = React.useState<string | null>(null)
+  const update = useSetNodeFallback()
+
+  const clearError = () => {
+    setError("")
+    setProblemField(null)
+  }
+
+  async function save() {
+    const problem = fallbackProblem({ carriers, listenPort, tls, domain, path })
+    if (problem) {
+      setProblemField(problem.field)
+      return setError(problem.message)
+    }
+    const next = toFallbackPayload({ carriers, listenPort, tls, domain, path })
+    try {
+      await update.mutateAsync({ node: n, fallback: next })
+      g.flash(`Stream fallback on ${n.name} updated (${describeFallback(next)}).`)
+      onDone()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const baseId = `fb-${n.id}`
+
+  return (
+    <EditForm
+      label="stream fallback"
+      onSubmit={save}
+      onCancel={onDone}
+      pending={update.isPending}
+      error={error}
+      saveLabel="Save"
+      pendingLabel="Saving…"
+    >
+      <div className="flex flex-col gap-2.5">
+        <Field>
+          <FieldLabel htmlFor={`${baseId}-carriers`} className="text-xs">
+            Stream-fallback carriers
+          </FieldLabel>
+          <NativeSelect
+            id={`${baseId}-carriers`}
+            className="w-full"
+            value={carriers}
+            autoFocus
+            onChange={(e) => {
+              setCarriers(e.target.value as FallbackCarriers)
+              clearError()
+            }}
+          >
+            {(["both", "tls", "https", "none"] as const).map((c) => (
+              <NativeSelectOption key={c} value={c}>
+                {CARRIER_LABEL[c]}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </Field>
+        {carriers !== "none" && (
+          <>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor={`${baseId}-tls`} className="text-xs">
+                  Outer TLS
+                </FieldLabel>
+                <NativeSelect
+                  id={`${baseId}-tls`}
+                  className="w-full"
+                  value={tls}
+                  onChange={(e) => {
+                    const nextTls = e.target.value as FallbackTls
+                    setTls(nextTls)
+                    if (nextTls === "acme") setListenPort("443")
+                    else setDomain("")
+                    clearError()
+                  }}
+                >
+                  {(["self-signed", "acme"] as const).map((t) => (
+                    <NativeSelectOption key={t} value={t}>
+                      {TLS_LABEL[t]}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${baseId}-port`} className="text-xs">
+                  TCP port
+                </FieldLabel>
+                <Input
+                  id={`${baseId}-port`}
+                  aria-invalid={problemField === "c-fb-port" ? true : undefined}
+                  className="font-mono"
+                  inputMode="numeric"
+                  value={listenPort}
+                  disabled={tls === "acme"}
+                  onChange={(e) => {
+                    setListenPort(e.target.value)
+                    clearError()
+                  }}
+                  placeholder="443"
+                />
+                {tls === "acme" && (
+                  <span className="text-xs text-muted-foreground">Locked to 443 for ACME TLS-ALPN-01.</span>
+                )}
+              </Field>
+            </div>
+            {tls === "acme" && (
+              <Field>
+                <FieldLabel htmlFor={`${baseId}-domain`} className="text-xs">
+                  ACME domain
+                </FieldLabel>
+                <Input
+                  id={`${baseId}-domain`}
+                  aria-invalid={problemField === "c-fb-domain" ? true : undefined}
+                  className="font-mono"
+                  value={domain}
+                  onChange={(e) => {
+                    setDomain(e.target.value)
+                    clearError()
+                  }}
+                  placeholder="genesis-1.example.gov"
+                  autoComplete="off"
+                />
+              </Field>
+            )}
+            {(carriers === "https" || carriers === "both") && (
+              <Field>
+                <FieldLabel htmlFor={`${baseId}-path`} className="text-xs">
+                  HTTPS path
+                </FieldLabel>
+                <Input
+                  id={`${baseId}-path`}
+                  aria-invalid={problemField === "c-fb-path" ? true : undefined}
+                  className="font-mono"
+                  value={path}
+                  onChange={(e) => {
+                    setPath(e.target.value)
+                    clearError()
+                  }}
+                  placeholder="/anchor"
+                  autoComplete="off"
+                />
+              </Field>
+            )}
+          </>
+        )}
+      </div>
     </EditForm>
   )
 }

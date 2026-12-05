@@ -114,7 +114,7 @@ export function FlowsTab({ n }: { n: NodeView }) {
             This node does not export flow records.
             <InfoTip label="How to enable flow records">
               It was commissioned with Observe traffic off. To enable it, run{" "}
-              <span className="font-mono">{observeCommand(g.deployment.otlpEndpoint)}</span> on the node.
+              <span className="font-mono">{observeCommand(g.deployment.otlpEndpoint, n.genesis)}</span> on the node.
             </InfoTip>
           </span>
         </Note>

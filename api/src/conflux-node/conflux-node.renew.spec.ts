@@ -144,6 +144,9 @@ const setup = (
     { getOrThrow: () => 90 } as unknown as ConfigService,
   );
   jest.spyOn(service, 'bootstrap').mockResolvedValue(['genesis-1:4700']);
+  jest
+    .spyOn(service, 'fallbackPeers')
+    .mockResolvedValue([`${ANCHOR}@tls://genesis-1:443`]);
 
   return {
     service,
@@ -325,15 +328,18 @@ describe('POST /nodes/:id/credential', () => {
       chain: string;
       notAfter: string;
       bootstrap: string[];
+      fallbackPeers: string[];
     };
     expect(Object.keys(answer).sort()).toEqual([
       'bootstrap',
       'chain',
+      'fallbackPeers',
       'notAfter',
     ]);
     expect(answer.chain).toBe(Buffer.from('chain').toString('base64'));
     expect(answer.notAfter).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/);
     expect(answer.bootstrap).toEqual(['genesis-1:4700']);
+    expect(answer.fallbackPeers).toEqual([`${ANCHOR}@tls://genesis-1:443`]);
     expect(Date.parse(answer.notAfter)).toBeGreaterThan(Date.now());
     const written = sets[0];
     expect(written.chain).toBe(Buffer.from('chain').toString('base64'));

@@ -42,6 +42,7 @@ import {
   nodes,
   realms,
   type GuardianRow,
+  type NodeFallback,
   type NodeRow,
   type RealmRow,
 } from '../database/schema';
@@ -51,10 +52,19 @@ import {
   nodeViewColumns,
   RENEWAL_COUNT_CAP,
   toRealmRenewalView,
+  type CommissionNodeFallbackDto,
   type NodeViewRow,
   type RealmRenewalSummary,
   type RealmRenewalView,
+  type UpdateNodeFallbackDto,
 } from './conflux-node.dto';
+import {
+  DEFAULT_GENESIS_FALLBACK,
+  deriveFallbackPeers,
+  isFallbackPeer,
+  normalizeNodeFallback,
+  sameNodeFallback,
+} from './conflux-node.fallback';
 import {
   buildManifest,
   collectorToken,
@@ -248,6 +258,43 @@ export class ConfluxNodeService {
   }
 
   /**
+   * This guardian's own genesis nodes' derived stream-fallback peers, oldest
+   * first, and nobody else's: what an admin node dials when UDP is blocked.
+   */
+  async genesisFallbackPeers(): Promise<string[]> {
+    const rows = await this.db
+      .select({
+        anchorId: nodes.anchorId,
+        publicAddr: nodes.publicAddr,
+        fallback: nodes.fallback,
+      })
+      .from(nodes)
+      .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
+      .orderBy(nodes.issuedAt);
+
+    return [...new Set(rows.flatMap((r) => deriveFallbackPeers(r)))];
+  }
+
+  /**
+   * The fleet's stream-fallback peer list: every active genesis node's derived
+   * endpoints first, then the issuer's valid `fallbackPeers` from the last
+   * credential or renewal, deduplicated.
+   */
+  async fallbackPeers(upstream?: string[]): Promise<string[]> {
+    const [own, issuer] = await Promise.all([
+      this.genesisFallbackPeers(),
+      upstream ??
+        this.db
+          .select({ fallbackPeers: guardian.fallbackPeers })
+          .from(guardian)
+          .limit(1)
+          .then(([row]) => row?.fallbackPeers ?? []),
+    ]);
+
+    return [...new Set([...own, ...issuer.filter(isFallbackPeer)])];
+  }
+
+  /**
    * This guardian's own genesis nodes as `host:port`, oldest first, and nobody
    * else's: what an admin node bootstraps from. It is there to reach this
    * guardian's members, which its own genesis tier reaches, so it opens no
@@ -295,6 +342,12 @@ export class ConfluxNodeService {
     taints?: string[];
     /** Flow records in the export block; on unless turned off. */
     flows?: boolean;
+    /** Forward-only gateway mode (member nodes only). */
+    gateway?: boolean;
+    /** Internet exit hint (member gateway nodes only; requires `gateway`). */
+    exit?: boolean;
+    /** Stream-fallback listener settings (genesis nodes only). */
+    fallback?: CommissionNodeFallbackDto;
     /** The commissioner, who owns the machine until a manager hands it on. */
     issuedBy: NodeOwner;
   }): Promise<CommissionedNode> {
@@ -321,6 +374,47 @@ export class ConfluxNodeService {
         `${options.publicAddr} is not a valid host:port. The host must not ` +
           'contain ":", "," or "@", and the port must be from 1 to 65535.',
       );
+    }
+
+    let gateway = false;
+    let exit = false;
+    let fallback: NodeFallback | null = null;
+
+    if (role === 'genesis') {
+      if (options.gateway || options.exit) {
+        throw new BadRequestException(
+          'Genesis nodes run in seed/relay mode and do not take gateway or exit.',
+        );
+      }
+      if (options.address) {
+        throw new BadRequestException(
+          'Genesis nodes run in seed mode with no overlay IPv4 address.',
+        );
+      }
+      const checked = normalizeNodeFallback(
+        options.fallback ?? DEFAULT_GENESIS_FALLBACK,
+      );
+      if ('error' in checked) {
+        throw new BadRequestException(checked.error);
+      }
+      fallback = checked.value;
+    } else {
+      if (options.fallback) {
+        throw new BadRequestException(
+          `Nodes in sub-realm "${options.realm.name}" are member nodes and do not ` +
+            'host a stream-fallback listener; they dial fallbackPeers only.',
+        );
+      }
+      gateway = options.gateway === true;
+      exit = options.exit === true;
+      if (exit && !gateway) {
+        throw new BadRequestException('exit requires gateway mode.');
+      }
+      if (gateway && options.address) {
+        throw new BadRequestException(
+          'Gateway member nodes run in forward-only mode and take no overlay IPv4 address.',
+        );
+      }
     }
 
     // Before an identity is drawn, so a deployment with no realm credential
@@ -365,13 +459,16 @@ export class ConfluxNodeService {
       // The commissioner owns it: not an account being deleted meanwhile.
       await holdOwner(tx, options.issuedBy);
       const locked = await this.realms.lockForAllocation(tx, options.realm.id);
-      const address = options.address
-        ? await this.claimAddress(
-            tx,
-            { ...locked, name: options.realm.name },
-            options.address,
-          )
-        : await this.allocateAddress(tx, locked);
+      const address =
+        role === 'genesis' || gateway
+          ? null
+          : options.address
+            ? await this.claimAddress(
+                tx,
+                { ...locked, name: options.realm.name },
+                options.address,
+              )
+            : await this.allocateAddress(tx, locked);
 
       try {
         const [inserted] = await tx
@@ -388,6 +485,9 @@ export class ConfluxNodeService {
             role,
             publicAddr: options.publicAddr ?? null,
             address,
+            gateway,
+            exit,
+            fallback,
             chain: credential.chain,
             notAfter: new Date(credential.notAfter),
             renewalSecret: this.sealer.seal(
@@ -466,7 +566,10 @@ export class ConfluxNodeService {
     // First: a node whose compartments will not unseal is issued nothing.
     const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
-    const bootstrap = await this.bootstrap(guardianRow.bootstrap);
+    const [bootstrap, fallbackPeers] = await Promise.all([
+      this.bootstrap(guardianRow.bootstrap),
+      this.fallbackPeers(guardianRow.fallbackPeers),
+    ]);
     const collector = this.exportSettings();
 
     return encodeManifest(
@@ -486,6 +589,7 @@ export class ConfluxNodeService {
           )
           .toString('utf8')}`,
         bootstrap,
+        fallbackPeers,
         apiUrl: this.apiUrl(),
         collector: collector && {
           settings: collector,
@@ -598,7 +702,12 @@ export class ConfluxNodeService {
     secret: string,
     anchorId: string,
     sourceAddr: string | null = null,
-  ): Promise<{ chain: string; notAfter: string; bootstrap: string[] }> {
+  ): Promise<{
+    chain: string;
+    notAfter: string;
+    bootstrap: string[];
+    fallbackPeers: string[];
+  }> {
     // The node and its realm in one read.
     const [joined] = await this.db
       .select({ node: nodes, realm: realms })
@@ -685,7 +794,7 @@ export class ConfluxNodeService {
     // What the signer could not do at all (5xx) stays a failure, and is not
     // recorded as a refusal.
     const resignable = await this.realms.resignable(realm);
-    const [credential, bootstrap] = await Promise.all([
+    const [credential, bootstrap, fallbackPeers] = await Promise.all([
       issueNodeCredential({
         client: this.anchor,
         realm,
@@ -701,6 +810,7 @@ export class ConfluxNodeService {
         throw error;
       }),
       this.bootstrap(),
+      this.fallbackPeers(),
     ]);
 
     const notAfter = new Date(credential.notAfter);
@@ -734,6 +844,7 @@ export class ConfluxNodeService {
       chain: credential.chain,
       notAfter: credential.notAfter,
       bootstrap,
+      fallbackPeers,
     };
   }
 
@@ -1004,6 +1115,56 @@ export class ConfluxNodeService {
     return row;
   }
 
+  /**
+   * Permanently deletes a revoked (retired) node record.
+   *
+   * Active nodes must be revoked first (409). Deleting cascades the node's
+   * `node_renewals` and `inventory_flows` rows, leaves prior `control_events`
+   * on the realm with `node_id = NULL`, and writes a `node-deleted` control
+   * event naming the deleted node in the same transaction.
+   */
+  async remove(realmId: string, id: string, actor: Actor): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
+        .limit(1)
+        .for('update');
+
+      if (!row) throw new NotFoundException('Node not found');
+      if (row.status !== 'revoked') {
+        throw new ConflictException(
+          'Node is active; revoke it before deleting.',
+        );
+      }
+
+      await tx.insert(controlEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        realmId,
+        nodeId: null,
+        action: 'node-deleted',
+        outcome: 'done',
+        details: {
+          name: row.name,
+          anchorId: row.anchorId,
+          role: row.role,
+          revokedAt: row.revokedAt?.toISOString() ?? null,
+          revokedBy: row.revokedBy,
+        },
+        sourceAddr: actor.sourceAddr,
+      });
+
+      await tx.delete(nodes).where(eq(nodes.id, row.id));
+
+      this.logger.log(
+        `Deleted revoked ${row.role} node ${row.name} (${row.anchorId}) by ` +
+          `${actor.username ?? actor.subject}`,
+      );
+    });
+  }
+
   // --- ownership -----------------------------------------------------------
 
   /**
@@ -1068,6 +1229,172 @@ export class ConfluxNodeService {
           `${owner.username ?? owner.subject} by ` +
           `${actor.username ?? actor.subject}`,
       );
+
+      return updated;
+    });
+  }
+
+  /**
+   * Updates an active genesis node's stream-fallback listener settings, and
+   * records who changed it (`fallback-changed`) in the same transaction.
+   *
+   * Writing the same settings already held changes nothing and records nothing.
+   */
+  async setFallback(
+    realmId: string,
+    id: string,
+    input: UpdateNodeFallbackDto,
+    actor: Actor,
+  ): Promise<NodeRow> {
+    const checked = normalizeNodeFallback(input);
+    if ('error' in checked) {
+      throw new BadRequestException(checked.error);
+    }
+    const next = checked.value;
+
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
+        .limit(1)
+        .for('update');
+
+      if (!row) throw new NotFoundException('Node not found');
+      if (row.role !== 'genesis') {
+        throw new BadRequestException(
+          'Only genesis nodes host a stream-fallback listener.',
+        );
+      }
+      if (row.status !== 'active') {
+        throw new ConflictException(
+          'Node is revoked; its stream-fallback settings cannot be changed.',
+        );
+      }
+      if (sameNodeFallback(row.fallback, next)) return row;
+
+      const [updated] = await tx
+        .update(nodes)
+        .set({ fallback: next })
+        .where(eq(nodes.id, row.id))
+        .returning();
+
+      await tx.insert(controlEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        realmId,
+        nodeId: row.id,
+        action: 'fallback-changed',
+        outcome: 'done',
+        details: { from: row.fallback, to: next },
+        sourceAddr: actor.sourceAddr,
+      });
+
+      this.logger.log(
+        `Genesis node ${row.name} (${row.anchorId}) stream fallback set to ` +
+          `${next.carriers}:${next.listenPort} (${next.tls}) by ` +
+          `${actor.username ?? actor.subject}`,
+      );
+
+      return updated;
+    });
+  }
+
+  /**
+   * Atomically applies owner and/or stream-fallback updates to an active node
+   * in one transaction with the row locked.
+   */
+  async updateNode(
+    realmId: string,
+    id: string,
+    changes: { owner?: NodeOwner; fallback?: UpdateNodeFallbackDto },
+    actor: Actor,
+  ): Promise<NodeRow> {
+    if (changes.owner && !changes.fallback) {
+      return this.setOwner(realmId, id, changes.owner, actor);
+    }
+    if (changes.fallback && !changes.owner) {
+      return this.setFallback(realmId, id, changes.fallback, actor);
+    }
+    if (!changes.owner && !changes.fallback) {
+      throw new BadRequestException(
+        'At least one of owner or fallback must be provided.',
+      );
+    }
+
+    const checked = normalizeNodeFallback(changes.fallback!);
+    if ('error' in checked) {
+      throw new BadRequestException(checked.error);
+    }
+    const nextFallback = checked.value;
+    const nextOwner = changes.owner!;
+
+    return this.db.transaction(async (tx) => {
+      await holdOwner(tx, nextOwner);
+      const [row] = await tx
+        .select()
+        .from(nodes)
+        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
+        .limit(1)
+        .for('update');
+
+      if (!row) throw new NotFoundException('Node not found');
+      if (row.role !== 'genesis') {
+        throw new BadRequestException(
+          'Only genesis nodes host a stream-fallback listener.',
+        );
+      }
+      if (row.status !== 'active') {
+        throw new ConflictException(
+          'Node is revoked; its settings cannot be changed.',
+        );
+      }
+
+      const ownerChanged = row.ownerSubject !== nextOwner.subject;
+      const fallbackChanged = !sameNodeFallback(row.fallback, nextFallback);
+      if (!ownerChanged && !fallbackChanged) return row;
+
+      const [updated] = await tx
+        .update(nodes)
+        .set({
+          ...(ownerChanged
+            ? {
+                ownerSubject: nextOwner.subject,
+                ownerUsername: nextOwner.username,
+              }
+            : {}),
+          ...(fallbackChanged ? { fallback: nextFallback } : {}),
+        })
+        .where(eq(nodes.id, row.id))
+        .returning();
+
+      if (ownerChanged) {
+        await tx.insert(controlEvents).values({
+          actorSubject: actor.subject,
+          actorUsername: actor.username,
+          realmId,
+          nodeId: row.id,
+          action: 'owner-changed',
+          outcome: 'done',
+          details: {
+            from: { subject: row.ownerSubject, username: row.ownerUsername },
+            to: { subject: nextOwner.subject, username: nextOwner.username },
+          },
+          sourceAddr: actor.sourceAddr,
+        });
+      }
+      if (fallbackChanged) {
+        await tx.insert(controlEvents).values({
+          actorSubject: actor.subject,
+          actorUsername: actor.username,
+          realmId,
+          nodeId: row.id,
+          action: 'fallback-changed',
+          outcome: 'done',
+          details: { from: row.fallback, to: nextFallback },
+          sourceAddr: actor.sourceAddr,
+        });
+      }
 
       return updated;
     });

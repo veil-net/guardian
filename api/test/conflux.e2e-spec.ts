@@ -71,7 +71,12 @@ describe('guardian and conflux', () => {
    * the observer, as the console says for a node that exports flows (every node
    * here), since anchor records a flow only through it.
    */
-  const enrolAndUp = (machine: ConfluxNode, name: string, manifest: string) => {
+  const enrolAndUp = (
+    machine: ConfluxNode,
+    name: string,
+    manifest: string,
+    verb: 'up' | 'seed' = 'up',
+  ) => {
     const path = installManifest(machine, name, manifest);
     machine.must(
       'conflux',
@@ -81,7 +86,7 @@ describe('guardian and conflux', () => {
       '--api',
       'http://api:3001',
     );
-    machine.must('conflux', 'up', '--observe');
+    machine.must('conflux', verb, '--observe');
   };
 
   /** Waits for `probe` to succeed inside a machine, as an overlay converges. */
@@ -147,8 +152,8 @@ describe('guardian and conflux', () => {
     peer = startConfluxNode(deployment.network, PEER, LABELS);
     genesis = startConfluxNode(deployment.network, GENESIS, LABELS);
 
-    // The genesis node first, so the members have an address to dial.
-    enrolAndUp(genesis, GENESIS, genesisNode.manifest);
+    // The genesis node first, in seed mode, so the members have an address to dial.
+    enrolAndUp(genesis, GENESIS, genesisNode.manifest, 'seed');
 
     genesisCommissioned = genesisNode;
     rootId = root.id;

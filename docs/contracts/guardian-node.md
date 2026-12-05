@@ -36,8 +36,9 @@ negotiated, and neither ever will be:
 Everything else conflux does not recognise is **round-tripped untouched**. That is
 structural rather than polite: `enrol.Manifest` holds the document as
 `map[string]json.RawMessage`, and the only mutation is `WithRenewal`, which rewrites
-`chain`, `notAfter` and `issuedAt`, and `bootstrap` when the renewal carries a usable
-one, and drops `severedAt`, which a renewal answers with none of (guardian writes no
+`chain`, `notAfter` and `issuedAt`, `bootstrap` when the renewal carries a usable
+one, and `fallbackPeers` when the renewal carries a valid list (including `[]` to clear
+stale entries), and drops `severedAt`, which a renewal answers with none of (guardian writes no
 `severedAt` into a node's manifest, so this changes nothing here). So guardian may add
 fields, and a renewal will not delete them.
 
@@ -57,14 +58,15 @@ ignores is fine; a field conflux must read to function is a coordinated release.
 | `renewalAuth` | yes | `"node-secret"`; see §3 |
 | `renewalSecret` | yes | the bearer; see §3 |
 | `bootstrap` | yes | the guardian realm's genesis nodes, as `host:port`, then the issuer's above it as the issuer gave them (traveller's may be `anchorId@host:port`, which conflux and anchor also take) |
+| `fallbackPeers` | when non-empty | stream-fallback endpoints (`<AnchorID>@(tls\|https)://...`) derived from this guardian's active genesis nodes, then valid entries from the issuer above |
 | `taints` | yes | may be empty, which is the realm's default compartment; the chain commits to it, see §4 |
-| `ipv4` | no | see §4 |
+| `ipv4` | standard members only | see §4; omitted on genesis nodes (`conflux seed`) and forward-only gateway members (`gateway: true`) |
 | `export` | no | see §5 |
 | `useExit` | yes | always `false`. conflux passes its exit flags itself and obeys no document's |
-| `listenPort` | genesis nodes only | the port of the node's `publicAddr`, which it is dialled at; anchor's field, and `conflux up --port` overrides it |
-
-Guardian never writes `exit`. conflux reads it only to tell whoever runs `conflux enrol`
-that `up` needs `--serve-exit`, and never obeys it.
+| `relay` | genesis nodes (`true`) / control manifests (`false`) | `true` on genesis nodes (`conflux seed`), `false` on CLI control manifests |
+| `listenPort` | genesis nodes only | the port of the node's `publicAddr`, which it is dialled at; anchor's field, and `conflux seed --port` / `conflux up --port` overrides it |
+| `fallbackListen`, `fallbackDomain`, `fallbackPath` | genesis nodes with fallback enabled | TCP stream-fallback listener address (`:<listenPort>`), optional ACME domain (when `tls: "acme"`), and HTTPS subpath (when HTTPS carrier is enabled); seeded once at `conflux enrol` |
+| `gateway`, `exit` | gateway members only | `gateway: true` on forward-only gateway members (and `exit: true` when offering internet exit). conflux never obeys these automatically; it reads them only to print the exact `Next:` command hint (`conflux up --serve-exit --gateway` or `conflux up --gateway --subnet SUBNET`) after `conflux enrol` |
 
 ---
 
@@ -182,7 +184,12 @@ Content-Type: application/json
 ```
 
 ```json
-{ "chain": "<base64>", "notAfter": "2026-11-13T04:12:00.000Z", "bootstrap": ["genesis-1.example.gov:4700"] }
+{
+  "chain": "<base64>",
+  "notAfter": "2026-11-13T04:12:00.000Z",
+  "bootstrap": ["genesis-1.example.gov:4700"],
+  "fallbackPeers": ["anchor...@tls://genesis-1.example.gov:443", "anchor...@https://genesis-1.example.gov/anchor"]
+}
 ```
 
 conflux always sends `taints`, the set its current credential grants, `[]` when it
@@ -194,10 +201,12 @@ to the set the node was commissioned with.
 as anchor signs it; conflux refuses an answer whose `notAfter` has already passed by the
 issuer's clock, as no renewal. `bootstrap` is optional, and conflux writes it into the manifest only
 when **every** entry is one anchor dials (`ValidatePeers`: `[anchorId@]host:port`, no
-comma, a decimal port) — one bad entry and it keeps the list it had. So a change to the
-genesis tier reaches the fleet at its next renewal, and guardian refuses a genesis
-`publicAddr` that would spoil the list for everyone and leaves out any entry from the
-issuer above that would.
+comma, a decimal port) — one bad entry and it keeps the list it had. `fallbackPeers`
+works the same way (`ValidateFallbackPeers`: `<AnchorID>@(tls|https)://...`), except
+an explicit empty array `[]` clears stale fallback peers from the manifest when all
+fallback listeners are disabled. So any change to the genesis tier — including inline
+stream-fallback edits — reaches the fleet at its next renewal, and guardian leaves out
+any upstream entry that would spoil either list for everyone.
 
 conflux's client: https only (`CONFLUX_ALLOW_INSECURE_API=1` excepted, for tests), the
 same host as its configured API base, at most two same-host redirects, 30 seconds and
@@ -419,7 +428,7 @@ the kind conflux already installs and runs to its expiry.
 |---|---|
 | `formatVersion`, `kind` | `1`, `"anchor"` |
 | `identity` | a seed guardian minted for this one issue, hex. Stored nowhere: the response is the only copy |
-| `genesis`, `realm`, `bootstrap` | as a machine's |
+| `genesis`, `realm`, `bootstrap`, `fallbackPeers` | as a machine's (`fallbackPeers` omitted when empty) |
 | `chain` | base64: a credential under the realm's own root carrying the powers asked for — `CAPABILITY_BLOCK`, `_TAINT`, `_SUBNETS` — for an hour, or up to a day |
 | `notAfter`, `issuedAt` | the credential's window |
 | `taints` | `["guardian-cli-<32 hex>"]`, a compartment nobody else's contains: it exchanges data with nothing, and orders pass regardless |

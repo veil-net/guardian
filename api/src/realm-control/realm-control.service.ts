@@ -367,7 +367,7 @@ export class RealmControlService {
         }
 
         const taint = `guardian-cli-${randomBytes(16).toString('hex')}`;
-        const [minted, genesis, bootstrap] = await Promise.all([
+        const [minted, genesis, bootstrap, fallbackPeers] = await Promise.all([
           this.realms.mintControlAnchor(realm, {
             taint,
             powers,
@@ -375,6 +375,7 @@ export class RealmControlService {
           }),
           this.realms.genesis(),
           this.nodes.bootstrap(),
+          this.nodes.fallbackPeers(),
         ]);
 
         return {
@@ -382,7 +383,14 @@ export class RealmControlService {
           taint,
           notAfter: minted.notAfter.toISOString(),
           manifest: encodeManifest(
-            controlManifest({ ...minted, realm, genesis, bootstrap, taint }),
+            controlManifest({
+              ...minted,
+              realm,
+              genesis,
+              bootstrap,
+              fallbackPeers,
+              taint,
+            }),
           ),
         };
       },

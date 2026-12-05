@@ -26,14 +26,15 @@ only when the user says so.
    coordinated release across the repositories involved. Accepting an absent
    renewal pair (offline credentials) and an expired delegation are the only
    relaxations guardian applies on its own.
-4. **No backward compatibility, unless the user asks for it.** Guardian is in
-   development:
-   - Nothing exists to carry something from an earlier version: no legacy
-     support code for old rows, files, settings, routes or behaviour, no
-     shim, no deprecation path, no upgrade note. Remove any that is found.
-   - The schema is one migration, `api/drizzle/0000_initial_schema.sql`,
-     regenerated whenever `schema.ts` changes. A database built by an earlier
-     schema is started over, not migrated (`docs/deployment.md#upgrades`).
+4. **Database upgrades in place; no other backward-compatibility shims unless asked.**
+   - Keep `api/drizzle/0000_initial_schema.sql` intact and add incremental Drizzle
+     migrations (`pnpm db:generate <name>`) whenever `schema.ts` changes so
+     existing deployments upgrade without resetting Guardian's database
+     (`docs/deployment.md#upgrades`). Backfill existing rows before adding `NOT NULL`
+     columns or stricter `CHECK` constraints.
+   - Outside the database migration path, avoid keeping dead legacy support code,
+     shims, or deprecation paths for old routes, files, settings, or UI behaviour
+     unless the user asks for them.
    - Say in the summary, and in `docs/deployment.md`, what a change costs an
      existing deployment.
    - `setup.sh` still never overwrites `secrets/` without `--force`: it holds a

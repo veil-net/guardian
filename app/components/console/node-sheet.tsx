@@ -23,6 +23,7 @@ import {
   LoadOlder,
   Meter,
   SheetSection,
+  softBadge,
   StatusDot,
   tableCell,
   tableHead,
@@ -151,6 +152,16 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         <SheetTitle className="font-mono text-xl font-semibold">{n.name}</SheetTitle>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <StateMark state={state} className="font-medium" />
+          {n.genesis && (
+            <Badge variant="secondary" className={softBadge}>
+              Seed · Relay
+            </Badge>
+          )}
+          {n.gateway && (
+            <Badge variant="secondary" className={softBadge}>
+              {n.exit ? "Gateway · Internet exit" : "Gateway"}
+            </Badge>
+          )}
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
           {n.revoked && n.block && (
             <Badge variant="outline" className={toneBadge.bad}>
@@ -199,15 +210,23 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         ))}
       />
 
-      {g.can.commission && !n.revoked && (
+      {g.can.commission && (
         <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3 sm:px-5">
-          <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
-            Revoke node
-          </Button>
-          <Button variant="outline" className="ml-auto" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
-            <DownloadIcon data-icon="inline-start" />
-            Download manifest again
-          </Button>
+          {n.revoked ? (
+            <Button variant="destructive" onClick={() => g.openModal({ kind: "delete-node", nodeId: n.id })}>
+              Delete node
+            </Button>
+          ) : (
+            <>
+              <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
+                Revoke node
+              </Button>
+              <Button variant="outline" className="ml-auto" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
+                <DownloadIcon data-icon="inline-start" />
+                Download manifest again
+              </Button>
+            </>
+          )}
         </SheetFooter>
       )}
     </>
@@ -290,6 +309,10 @@ function OverviewTab({ n }: { n: NodeView }) {
                   {n.address}
                   <CopyButton value={n.address} label="Copy overlay address" />
                 </span>
+              ) : n.genesis ? (
+                <span className="font-sans text-muted-foreground">None · seed mode</span>
+              ) : n.gateway ? (
+                <span className="font-sans text-muted-foreground">None · gateway mode</span>
               ) : (
                 "Allocated on first renewal"
               ),
@@ -436,7 +459,11 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
   if (record.isPending) return <Loading label="Loading renewals…" lines={4} />
   if (record.error) return <ReadError title="Renewals could not be loaded" error={record.error} retry={record} className="p-0" />
   if (!renewals.length) {
-    return <p className="text-xs text-muted-foreground">No renewals yet. The node renews automatically once conflux up is running.</p>
+    return (
+      <p className="text-xs text-muted-foreground">
+        No renewals yet. The node renews automatically once {n.genesis ? "conflux seed" : "conflux up"} is running.
+      </p>
+    )
   }
 
   const [last] = renewals

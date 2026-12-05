@@ -23,6 +23,8 @@ import type {
   CommissionBody,
   CreateAccountBody,
 } from "@/lib/guardian/api-types"
+import { DEFAULT_GENESIS_FALLBACK, strictFallbackProblem } from "@/lib/guardian/fallback"
+import type { NodeFallback } from "@/lib/guardian/types"
 import {
   ACCOUNT_EVENTS,
   ACCOUNTS,
@@ -93,6 +95,9 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     role: realms.find((r) => r.id === n.realm)?.depth === 0 ? "genesis" : "member",
     publicAddr: n.publicAddr,
     address: n.address,
+    gateway: n.gateway,
+    exit: n.exit,
+    fallback: n.fallback,
     notAfter: n.notAfter,
     exports: n.exports,
     flows: n.flows,
@@ -128,6 +133,9 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   id: n.id,
   anchor: n.anchorId,
   publicAddr: n.publicAddr,
+  gateway: n.gateway,
+  exit: n.exit,
+  fallback: n.fallback,
   notAfter: n.notAfter,
   lastRenewed: n.lastRenewedAt,
   status: n.status === "revoked" ? "revoked" : "active",
@@ -197,6 +205,7 @@ const LEAST: [method: string, path: RegExp, least: Role | null][] = [
   ["POST", pathOf("realms/:id/nodes"), "manager"],
   ["PATCH", pathOf("realms/:id/nodes/:id"), "manager"],
   ["DELETE", pathOf("realms/:id/nodes/:id"), "manager"],
+  ["DELETE", pathOf("realms/:id/nodes/:id/permanent"), "manager"],
   ["GET", pathOf("realms/:id/nodes/:id/manifest"), "manager"],
   ["GET", pathOf("realms/:id/renewals(/history|/history\\.csv)?"), "auditor"],
   ["GET", pathOf("realms/:id/(telemetry|telemetry/hour|telemetry/series)"), "user"],
@@ -796,15 +805,22 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "POST") {
         const input = body as CommissionBody
         const at = getNow()
-        // As the API allocates: with no address asked for, the lowest one in the
-        // range no active node holds.
-        const free = lowestFree(
-          realm.cidr,
-          nodes.filter((n) => n.realmId === id && n.status === "active" && n.address).map((n) => n.address!)
-        )
-        if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full: every address is assigned to an active node.`)
+        const genesis = realm.depth === 0
+        const gateway = !genesis && input.gateway === true
+        const exit = gateway && input.exit === true
+        let address: string | null = null
+        if (!genesis && !gateway) {
+          // As the API allocates: with no address asked for, the lowest one in the
+          // range no active node holds.
+          const free = lowestFree(
+            realm.cidr,
+            nodes.filter((n) => n.realmId === id && n.status === "active" && n.address).map((n) => n.address!)
+          )
+          if (!input.address && !free) throw new Refusal(409, `Realm range ${realm.cidr} is full: every address is assigned to an active node.`)
+          address = input.address ?? free!
+        }
         const made = {
-          ...makeNode(id, input.name, input.address ?? free!, {
+          ...makeNode(id, input.name, address, {
             pub: input.publicAddr ?? null,
             taints: input.taints ?? [],
             na: new Date(at + DEPLOYMENT.nodeCredentialDays * DAY).toISOString(),
@@ -813,6 +829,9 @@ function createFixtureBackend(): FixtureBackend {
             by: "r.okafor",
             ex: true,
             desc: input.description ?? "",
+            gw: gateway,
+            exit,
+            fb: genesis ? (input.fallback ?? DEFAULT_GENESIS_FALLBACK) : undefined,
           }),
           flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
@@ -833,6 +852,24 @@ function createFixtureBackend(): FixtureBackend {
         nodes = nodes.map((n) => (n.id === nodeId ? revoked : n))
         return revoked
       }
+      if (c === "permanent" && method === "DELETE") {
+        if (node.realmId !== id) throw new Refusal(404, "Node not found")
+        if (node.status !== "revoked") throw new Refusal(409, "Node is active; revoke it before deleting.")
+        controlEvents.unshift({
+          id: `c${controlEvents.length + 1}`,
+          realm: id,
+          at: stamp(),
+          actor: SESSION.username,
+          nodeId: null,
+          action: "node-deleted",
+          outcome: "done",
+          details: { name: node.name, anchorId: node.anchorId, role: node.role, revokedAt: node.revokedAt, revokedBy: node.revokedBy },
+          message: null,
+          sourceAddr: "10.4.0.12",
+        })
+        nodes = nodes.filter((n) => n.id !== nodeId)
+        return null
+      }
       if (c === "manifest" && method === "GET") return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
       const record = (action: ApiControlEvent["action"], details: Record<string, unknown>) =>
         controlEvents.unshift({
@@ -847,21 +884,39 @@ function createFixtureBackend(): FixtureBackend {
           message: null,
           sourceAddr: "10.4.0.12",
         })
-      // Held to the API's rules: an enabled person, an active node, and the
-      // owner it already has changes nothing.
+      // Held to the API's rules: an enabled person for owner, active genesis
+      // node for fallback, and no-op writes record nothing.
       if (!c && method === "PATCH") {
         if (node.realmId !== id) throw new Refusal(404, "Node not found")
-        const owner = (body as { owner?: unknown }).owner
-        if (typeof owner !== "string" || !owner.trim()) throw new Refusal(400, "owner must be a string")
-        const account = accounts.find((x) => x.id === owner.trim())
-        if (!account) throw new Refusal(404, "Account not found.")
-        if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or choose another.`)
-        if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its owner remains as recorded at revocation.")
-        if (node.owner.subject === account.id) return node
-        const handed = { ...node, owner: { subject: account.id, username: account.username } }
-        nodes = nodes.map((n) => (n.id === nodeId ? handed : n))
-        record("owner-changed", { from: node.owner, to: handed.owner })
-        return handed
+        const patch = body as { owner?: unknown; fallback?: NodeFallback }
+        if (patch.owner === undefined && patch.fallback === undefined) {
+          throw new Refusal(400, "At least one of owner or fallback must be provided.")
+        }
+        let next = node
+        if (patch.owner !== undefined) {
+          if (typeof patch.owner !== "string" || !patch.owner.trim()) throw new Refusal(400, "owner must be a string")
+          const account = accounts.find((x) => x.id === (patch.owner as string).trim())
+          if (!account) throw new Refusal(404, "Account not found.")
+          if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or choose another.`)
+          if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its owner remains as recorded at revocation.")
+          if (node.owner.subject !== account.id) {
+            next = { ...next, owner: { subject: account.id, username: account.username } }
+            record("owner-changed", { from: node.owner, to: next.owner })
+          }
+        }
+        if (patch.fallback !== undefined) {
+          if (node.role !== "genesis") throw new Refusal(400, "Only genesis nodes host a stream-fallback listener.")
+          if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its stream-fallback settings cannot be changed.")
+          const fb = patch.fallback
+          const problem = strictFallbackProblem(fb)
+          if (problem) throw new Refusal(400, problem)
+          if (JSON.stringify(node.fallback) !== JSON.stringify(fb)) {
+            next = { ...next, fallback: fb }
+            record("fallback-changed", { from: node.fallback, to: fb })
+          }
+        }
+        if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))
+        return next
       }
       if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
       // Moving and serving are for a machine in service: a revoked one is blocked.

@@ -10,7 +10,7 @@ import { load, save } from "./support/state"
 /**
  * The fleet, commissioned by a manager in the console and enrolled the way an
  * operator does it -- the manifest downloaded from the dialog, copied onto the
- * machine, `conflux enrol`, `conflux up`:
+ * machine, `conflux enrol`, `conflux seed` (genesis) or `conflux up` (members):
  *
  *   guardian realm   genesis-1, genesis-2     public addresses on the `outside` network
  *   office           web (HTTP)  db (TCP echo; a router, for 55-control)  client (sends traffic)
@@ -50,6 +50,10 @@ function publicFieldsOf(manifest: string) {
     kind: string
     renewalUrl: string
     bootstrap: string[]
+    fallbackPeers?: string[]
+    relay?: boolean
+    fallbackListen?: string
+    fallbackPath?: string
     taints?: string[]
     export?: { endpoint: string; flows: boolean; metricIntervalNanos?: number }
   }
@@ -57,6 +61,10 @@ function publicFieldsOf(manifest: string) {
     kind: doc.kind,
     renewalUrl: doc.renewalUrl,
     bootstrap: doc.bootstrap,
+    fallbackPeers: doc.fallbackPeers ?? [],
+    relay: doc.relay,
+    fallbackListen: doc.fallbackListen,
+    fallbackPath: doc.fallbackPath,
     endpoint: doc.export?.endpoint,
     flows: doc.export?.flows,
     interval: doc.export?.metricIntervalNanos,
@@ -73,21 +81,27 @@ test("a manager commissions every machine in the console, and each one comes up"
     await mgr.getByRole("button", { name: "Commission node" }).click()
     const form = mgr.getByRole("dialog", { name: "Commission node" })
     const next = form.getByRole("button", { name: "Next" })
-    // Realm, identity, options, then the review that signs it.
+    // Realm, identity, (stream fallback for genesis), options, then the review that signs it.
     await form.getByRole("radio", { name: new RegExp(`^${m.realm === "root" ? "guardian realm" : m.realm}`) }).check()
     await next.click()
     await form.getByLabel("Name", { exact: true }).fill(m.name)
     if (m.publicAddr) await form.getByLabel("Public address", { exact: true }).fill(m.publicAddr)
     if (m.taints) await form.getByLabel("Compartments", { exact: true }).fill(m.taints)
     await next.click()
+    if (m.realm === "root") {
+      await expect(form.getByLabel("Stream-fallback carriers")).toBeVisible()
+      await next.click()
+    }
     // Observe traffic: still the API's `flows`, which feeds flows and the PQC inventory.
     const flows = form.getByRole("checkbox", { name: "Observe traffic" })
     await expect(flows).toBeChecked()
     if (m.flows === false) await flows.uncheck()
     await next.click()
+    const sign = form.getByRole("button", { name: "Commission and sign" })
+    await expect(sign).toBeVisible()
     if (m.name === "genesis-1") await evidence(mgr, "13-commission-genesis")
     if (m.name === "lab-2") await evidence(mgr, "14-commission-without-flows")
-    await form.getByRole("button", { name: "Commission and sign" }).click()
+    await sign.click()
 
     const shown = mgr.getByRole("dialog", { name: `${m.name} commissioned` })
     if (m.name === "web") {
@@ -105,16 +119,23 @@ test("a manager commissions every machine in the console, and each one comes up"
     expect(seen.kind).toBe("anchor")
     expect(seen.renewalUrl).toMatch(new RegExp(`^https://${HOST.replace(".", "\\.")}/nodes/[0-9a-f-]{36}/credential$`))
     expect(seen.bootstrap).toContain("genesis-1:4700")
+    expect(seen.fallbackPeers.some((p) => p.endsWith("@tls://genesis-1:443"))).toBe(true)
+    if (m.realm === "root") {
+      expect(seen.relay).toBe(true)
+      expect(seen.fallbackListen).toBe(":443")
+      expect(seen.fallbackPath).toBe("/anchor")
+    }
     expect(seen.endpoint).toBe(`${HOST}:443`)
     expect(seen.interval, "the suite's 5 s export interval").toBe(5_000_000_000)
     expect(seen.flows).toBe(m.flows !== false)
 
-    // `up` as the dialog says: with the observer where the node exports flows,
-    // since anchor records a flow only through it.
+    // `seed` for genesis nodes, `up` for members: with the observer where the node
+    // exports flows, since anchor records a flow only through it.
+    const verb = m.realm === "root" ? "seed" : "up"
     if (m.flows === false) await expect(shown).not.toContainText("--observe")
-    else await expect(shown).toContainText("sudo conflux up --observe")
+    else await expect(shown).toContainText(`sudo conflux ${verb} --observe`)
     const machine = await new Machine(m.name).start({ forwarding: m.router })
-    machine.enrol(manifest, { up: m.flows === false ? [] : ["--observe"] })
+    machine.enrol(manifest, { verb, up: m.flows === false ? [] : ["--observe"] })
     await shown.getByRole("button", { name: "Done" }).click()
     await expect(shown).toBeHidden()
   }

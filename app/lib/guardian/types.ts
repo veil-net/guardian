@@ -160,6 +160,21 @@ export interface OverlayRealm {
   archivedAt?: string
 }
 
+/** Stream-fallback carriers a genesis node listens on over TCP. */
+export type FallbackCarriers = "none" | "tls" | "https" | "both"
+
+/** How a genesis node's stream-fallback listener obtains its outer TLS certificate. */
+export type FallbackTls = "self-signed" | "acme"
+
+/** Stream-fallback listener settings for a genesis node. */
+export interface NodeFallback {
+  carriers: FallbackCarriers
+  listenPort: number
+  tls: FallbackTls
+  domain?: string
+  path: string
+}
+
 /** A commissioned machine. Its role follows from the overlay realm it sits in. */
 export interface ConfluxNode {
   id: string
@@ -167,6 +182,12 @@ export interface ConfluxNode {
   name: string
   address: string | null
   publicAddr: string | null
+  /** Forward-only gateway member node (no overlay IPv4). */
+  gateway: boolean
+  /** Internet exit hint for gateway member nodes. */
+  exit: boolean
+  /** Stream-fallback listener settings (genesis nodes only; null on members). */
+  fallback: NodeFallback | null
   /** Null when sealed: the API never returns a node's taints. */
   taints: string[] | null
   anchor: string

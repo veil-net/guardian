@@ -410,6 +410,8 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
   "subnets-set": "muted",
   "credential-issued": "muted",
   "owner-changed": "muted",
+  "fallback-changed": "muted",
+  "node-deleted": "bad",
 }
 
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */

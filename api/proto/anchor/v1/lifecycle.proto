@@ -35,7 +35,7 @@ service Lifecycle {
   // GetConfig reports the config the running anchor was started from.
   //
   // Never the key material. The identity, its passphrase, the realm root, the
-  // credential are all cleared, and secrets_required names the
+  // credential, and any fallback TLS cert/key are all cleared, and secrets_required names the
   // ones that were set. That is enough for a supervisor to keep this config, hold the
   // key material wherever it already holds it, and put the two back together at Start —
   // and it keeps a property of this socket: material goes in, and never comes back out.
@@ -274,6 +274,50 @@ message Config {
   // tree. A probe is a broadcast rather than an answer, so it reaches hosts that would never
   // have dialled.
   Tristate lan_discovery = 31;
+
+  // FallbackPeers are stream-fallback endpoints dialled when UDP cannot reach any member for
+  // fallback_after_nanos: "anchorID@tls://host:port" or "anchorID@https://host[:443][/path]".
+  // Empty disables fallback dialling. Refused alongside an uplink.
+  repeated string fallback_peers = 32;
+
+  // FallbackListen is the TCP address on which this anchor serves the stream fallback listener
+  // (for example ":443"), multiplexing Carrier A (ALPN "anchor"), Carrier B1 (HTTP/2 full-duplex
+  // POST) and Carrier B2 (HTTP/1.1 split streaming) on one TLS port. Empty disables the listener.
+  // Refused alongside an uplink.
+  string fallback_listen = 33;
+
+  // FallbackCert and FallbackKey are optional PEM certificate and private key for the fallback
+  // listener's outer TLS. When omitted (and fallback_domain is empty), the listener generates a
+  // self-signed certificate in memory. Refused without fallback_listen or beside fallback_domain.
+  Secret fallback_cert = 34;
+  Secret fallback_key = 35;
+
+  // FallbackDomain enables automatic publicly trusted TLS certificates for the fallback listener
+  // via ACME TLS-ALPN-01 on the same fallback_listen port (:443), caching the account key and
+  // certificate under dir. Refused without fallback_listen or dir, or beside fallback_cert/key.
+  string fallback_domain = 36;
+
+  // FallbackPath is the HTTP path Carrier B answers on (default "/anchor"). Every other path
+  // returns 404. Refused without fallback_listen.
+  string fallback_path = 37;
+
+  // FallbackAfterNanos is how long UDP must remain without any primary connection before
+  // fallback dialling begins. Zero uses the default (10 seconds). Negative is refused.
+  int64 fallback_after_nanos = 38;
+
+  // Gateway runs this anchor in forward-only gateway mode: it forwards traffic for peers as
+  // an exit (serve_exit) or subnet router (serve_subnets) while refusing all overlay, L2,
+  // host-IP, reverse-proxy and application-protocol traffic addressed to this anchor itself.
+  // Requires serve_exit or serve_subnets; refused beside serve_proxies, use_exit or static_ipv4.
+  bool gateway = 39;
+
+  // FallbackAdvertise controls the stream-fallback URLs this anchor gossips to peers via
+  // StreamFallbackGossip when fallback_listen is set. Empty auto-derives URLs from
+  // fallback_domain or the listener's observed public/non-local addresses; ["none"] opts
+  // out of gossiping; explicit "tls://host:port" or "https://host[:port][/path]" entries
+  // advertise those exact URLs (e.g. behind a reverse proxy or CDN). Refused without
+  // fallback_listen or alongside an uplink.
+  repeated string fallback_advertise = 40;
 }
 
 // RelayLimits bound what carrying traffic for others costs.
@@ -332,7 +376,7 @@ message GetConfigResponse {
 
   // SecretsRequired names the Secret fields that were set and have been stripped, by
   // their proto field name: "identity", "identity_passphrase",
-  // "realm_root", "realm_cred".
+  // "realm_root", "realm_cred", "fallback_cert", "fallback_key".
   //
   // A list rather than a set of booleans, so that a field added later appears here
   // without changing the shape a caller already parses. Absent from the list means the
@@ -443,6 +487,10 @@ message StatusResponse {
   // start of its identifier, on Linux and Windows — and utunN or tunN where it names its own.
   // Empty in userspace, and for an adopted device that declines to be named.
   string tun_name = 21;
+
+  // FallbackListenAddr is the bound TCP address of the stream fallback listener when
+  // fallback_listen is configured, or empty otherwise.
+  string fallback_listen_addr = 22;
 }
 
 

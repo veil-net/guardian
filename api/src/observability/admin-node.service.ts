@@ -66,6 +66,8 @@ interface Running {
   reason: string | null;
   /** The genesis addresses its anchor was started with. */
   bootstrap: string[];
+  /** The genesis stream-fallback peers its anchor was started with. */
+  fallbackPeers: string[];
   /** Whether its daemon ever listened: a failed node that never did needs a fresh one. */
   connected: boolean;
   /**
@@ -401,9 +403,10 @@ export class AdminNodeService
         }
       }
 
-      const [active, genesis] = await Promise.all([
+      const [active, genesis, fallbackPeers] = await Promise.all([
         this.realms.findAll('active'),
         this.nodes.genesisAddresses(),
+        this.nodes.genesisFallbackPeers(),
       ]);
       const wanted = new Map(active.map((realm) => [realm.id, realm]));
 
@@ -416,7 +419,7 @@ export class AdminNodeService
           this.locks.run(realmId, () => this.retire(running)),
         );
       const rounds = active.map((realm) =>
-        this.reconcileOne(realm, genesis, refresh),
+        this.reconcileOne(realm, genesis, fallbackPeers, refresh),
       );
       const settled = await Promise.allSettled([...retiring, ...rounds]);
       for (const result of settled) {
@@ -435,6 +438,7 @@ export class AdminNodeService
   private async reconcileOne(
     realm: RealmRow,
     genesis: string[],
+    fallbackPeers: string[],
     refresh: (running: Running) => boolean,
   ): Promise<void> {
     // Shutdown waits for the round in hand: one stopping starts nothing more.
@@ -463,7 +467,8 @@ export class AdminNodeService
       await this.locks.run(realm.id, () => this.startAnchor(running));
     } else if (
       running.state === 'running' &&
-      !sameMembers(running.bootstrap, genesis)
+      (!sameMembers(running.bootstrap, genesis) ||
+        !sameMembers(running.fallbackPeers, fallbackPeers))
     ) {
       // anchor reads its bootstrap list at start and nowhere else, so an
       // admin node started before the first genesis node was
@@ -508,6 +513,7 @@ export class AdminNodeService
       state: 'starting',
       reason: null,
       bootstrap: [],
+      fallbackPeers: [],
       connected: false,
     };
     this.running.set(realm.id, running);
@@ -541,8 +547,12 @@ export class AdminNodeService
     if (this.stopping) return;
     try {
       const guardianRow = await this.guardian.row();
-      const bootstrap = await this.nodes.genesisAddresses();
+      const [bootstrap, fallbackPeers] = await Promise.all([
+        this.nodes.genesisAddresses(),
+        this.nodes.genesisFallbackPeers(),
+      ]);
       running.bootstrap = bootstrap;
+      running.fallbackPeers = fallbackPeers;
 
       const started = await running.client.start(
         Config.fromPartial({
@@ -556,6 +566,7 @@ export class AdminNodeService
           realmCred: inline(Buffer.from(running.row.chain, 'base64')),
           listenPort: 0,
           bootstrap,
+          fallbackPeers,
           taints: [running.row.taint],
           // Its own files, inside the daemon's credentials directory on the
           // anchor volume: the realm's knowledge — the blocks in force — and

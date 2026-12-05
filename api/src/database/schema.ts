@@ -26,10 +26,10 @@ import type { Sealed } from '../crypto/seal';
  * than trusting a generator, and a diff between the two is a review finding
  * rather than a mystery.
  *
- * **One migration, the initial schema.** Guardian is in development and keeps
- * no upgrade path: a change here regenerates `0000_initial_schema.sql`
- * (`rm -rf drizzle && pnpm db:generate initial_schema`), and a database built
- * by an earlier schema is started over, not migrated. See docs/deployment.md.
+ * **Incremental migrations.** A change here generates the next SQL file under
+ * `api/drizzle/` (`pnpm db:generate <name>`), leaving earlier migrations
+ * untouched so existing deployments upgrade in place at API boot without
+ * resetting Guardian's database. See docs/deployment.md.
  *
  * The Postgres work this schema leans on is `cidr`/`inet` columns and partial
  * indexes over active rows, all of which Drizzle emits; nothing in the SQL is
@@ -145,6 +145,16 @@ export const guardian = pgTable(
      * been cut from the tree above still bootstraps from its own.
      */
     bootstrap: jsonb('bootstrap').$type<string[]>().notNull().default([]),
+
+    /**
+     * The issuer's stream-fallback peers (`[<AnchorID>@](tls|https)://...`),
+     * refreshed by every renewal. Listed in manifests after this guardian's
+     * own active genesis nodes' derived fallback endpoints.
+     */
+    fallbackPeers: jsonb('fallback_peers')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
 
     /**
      * The tree's telemetry secret, hex, sealed. Written into no manifest any
@@ -372,6 +382,27 @@ export const realms = pgTable(
   ],
 );
 
+/** Stream-fallback carriers a genesis node listens on over TCP. */
+export type FallbackCarriers = 'none' | 'tls' | 'https' | 'both';
+
+/** How a genesis node's stream-fallback listener gets its outer TLS certificate. */
+export type FallbackTls = 'self-signed' | 'acme';
+
+/**
+ * Stream-fallback listener settings for a genesis node.
+ *
+ * Member nodes dial `fallbackPeers` only and carry null here. Genesis nodes
+ * listen on `listenPort` when `carriers !== 'none'` and advertise derived
+ * `<anchorId>@tls://...` and/or `<anchorId>@https://...` entries to the fleet.
+ */
+export interface NodeFallback {
+  carriers: FallbackCarriers;
+  listenPort: number;
+  tls: FallbackTls;
+  domain?: string;
+  path: string;
+}
+
 /**
  * A node — one machine, one identity, one credential.
  *
@@ -446,6 +477,24 @@ export const nodes = pgTable(
      * one without an address is a bootstrap entry that answers nothing.
      */
     publicAddr: text('public_addr'),
+
+    /**
+     * Whether this member node runs in forward-only gateway mode (`gateway: true`
+     * in its manifest, no overlay IPv4 allocated). Member nodes only.
+     */
+    gateway: boolean('gateway').notNull().default(false),
+
+    /**
+     * Whether this gateway member is intended to serve internet exit traffic
+     * (`exit: true` hint in its manifest for `conflux enrol`). Requires `gateway`.
+     */
+    exit: boolean('exit').notNull().default(false),
+
+    /**
+     * Stream-fallback listener settings. Genesis nodes only (non-null on genesis,
+     * null on member). Editable in place via `PATCH /realms/:realmId/nodes/:id`.
+     */
+    fallback: jsonb('fallback').$type<NodeFallback>(),
 
     /**
      * The operator-assigned overlay IPv4, out of the realm's range.
@@ -630,6 +679,28 @@ export const nodes = pgTable(
       sql`(${table.role} = 'genesis') = (${table.publicAddr} IS NOT NULL)`,
     ),
 
+    // Gateway and exit are member-only commissioning shapes; a gateway skips
+    // overlay IPv4 allocation, and exit requires gateway mode.
+    check(
+      'nodes_gateway_member_only',
+      sql`NOT ${table.gateway} OR ${table.role} = 'member'`,
+    ),
+    check(
+      'nodes_exit_requires_gateway',
+      sql`NOT ${table.exit} OR ${table.gateway}`,
+    ),
+    check(
+      'nodes_gateway_no_address',
+      sql`NOT ${table.gateway} OR ${table.address} IS NULL`,
+    ),
+
+    // Only genesis nodes host a stream-fallback listener; member nodes dial
+    // fallbackPeers only.
+    check(
+      'nodes_fallback_genesis_only',
+      sql`(${table.role} = 'genesis') = (${table.fallback} IS NOT NULL)`,
+    ),
+
     // Unique among a realm's *active* nodes only, so a revoked name is free for
     // the machine that replaces it.
     uniqueIndex('nodes_active_name')
@@ -690,13 +761,12 @@ export const nodeRenewals = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
 
     /**
-     * RESTRICT, like every other relation here. A node is revoked rather than
-     * deleted, and a delete that took its renewal history with it would remove
-     * the record of a machine at exactly the moment somebody is asking about it.
+     * Cascades when a revoked node is permanently deleted; an active node is
+     * never deleted directly.
      */
     nodeId: uuid('node_id')
       .notNull()
-      .references(() => nodes.id, { onDelete: 'restrict' }),
+      .references(() => nodes.id, { onDelete: 'cascade' }),
 
     /**
      * The node's realm, written with the row, so a realm's renewals over a
@@ -907,7 +977,8 @@ export const accountEvents = pgTable(
 
 /**
  * What an operator did to a node: through its realm's admin node, or, for
- * `owner-changed`, to guardian's own record of whose machine it is.
+ * `owner-changed`, `fallback-changed`, and `node-deleted`, to guardian's own
+ * record of it.
  */
 export type ControlAction =
   | 'blocked'
@@ -915,7 +986,9 @@ export type ControlAction =
   | 'taints-moved'
   | 'subnets-set'
   | 'credential-issued'
-  | 'owner-changed';
+  | 'owner-changed'
+  | 'fallback-changed'
+  | 'node-deleted';
 
 /** How it went: done, refused by a rule, or failed on the way. */
 export type ControlOutcome = 'done' | 'refused' | 'failed';
@@ -959,9 +1032,9 @@ export const controlEvents = pgTable(
       .notNull()
       .references(() => realms.id, { onDelete: 'restrict' }),
 
-    /** The node acted on. Null for a control credential, which names none. */
+    /** The node acted on. Null for a control credential or a deleted revoked node. */
     nodeId: uuid('node_id').references(() => nodes.id, {
-      onDelete: 'restrict',
+      onDelete: 'set null',
     }),
 
     action: text('action').$type<ControlAction>().notNull(),
@@ -982,7 +1055,7 @@ export const controlEvents = pgTable(
   (table) => [
     check(
       'control_events_action_valid',
-      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed')`,
+      sql`${table.action} IN ('blocked', 'unblocked', 'taints-moved', 'subnets-set', 'credential-issued', 'owner-changed', 'fallback-changed', 'node-deleted')`,
     ),
     check(
       'control_events_outcome_valid',
@@ -1039,11 +1112,12 @@ export const inventoryFlows = pgTable(
 
     /**
      * The machine that saw it: the `guardian_node` its export block names,
-     * checked against an active node here before anything is written.
+     * checked against an active node here before anything is written. Cascades
+     * when a revoked node is permanently deleted.
      */
     nodeId: uuid('node_id')
       .notNull()
-      .references(() => nodes.id, { onDelete: 'restrict' }),
+      .references(() => nodes.id, { onDelete: 'cascade' }),
 
     /** `interfaces`, the host's own traffic, or `overlay`, its anchor's. */
     source: text('source').notNull(),

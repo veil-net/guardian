@@ -1,19 +1,34 @@
+import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsIP,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
   Length,
   Matches,
+  Max,
+  Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 
 import { NAME, trim } from '../common/dto';
-import { nodes, type NodeRenewalRow, type NodeRow } from '../database/schema';
+import {
+  nodes,
+  type FallbackCarriers,
+  type FallbackTls,
+  type NodeFallback,
+  type NodeRenewalRow,
+  type NodeRow,
+} from '../database/schema';
+import { FALLBACK_CARRIERS, FALLBACK_TLS } from './conflux-node.fallback';
 import { ANCHOR_ID } from './conflux-node.manifest';
 
 /**
@@ -35,6 +50,65 @@ import { ANCHOR_ID } from './conflux-node.manifest';
  * commissioning.
  */
 export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
+
+/**
+ * Stream-fallback listener settings when commissioning a genesis node.
+ * Omitted sub-fields take their defaults (`443`, `self-signed`, `/anchor`).
+ */
+export class CommissionNodeFallbackDto {
+  @IsIn(FALLBACK_CARRIERS)
+  carriers!: FallbackCarriers;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(65_535)
+  listenPort?: number;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsIn(FALLBACK_TLS)
+  tls?: FallbackTls;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsString()
+  @Length(0, 253)
+  @trim()
+  domain?: string;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsString()
+  @Length(1, 255)
+  @trim()
+  path?: string;
+}
+
+/**
+ * Full stream-fallback settings on PATCH: all four core fields are required so
+ * a partial edit never silently resets another field to a default.
+ */
+export class UpdateNodeFallbackDto {
+  @IsIn(FALLBACK_CARRIERS)
+  carriers!: FallbackCarriers;
+
+  @IsInt()
+  @Min(1)
+  @Max(65_535)
+  listenPort!: number;
+
+  @IsIn(FALLBACK_TLS)
+  tls!: FallbackTls;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsString()
+  @Length(0, 253)
+  @trim()
+  domain?: string;
+
+  @IsString()
+  @Length(1, 255)
+  @trim()
+  path!: string;
+}
 
 /**
  * Commissioning one machine.
@@ -134,6 +208,34 @@ export class CommissionNodeDto {
   @IsOptional()
   @IsBoolean()
   flows?: boolean;
+
+  /**
+   * Forward-only gateway mode (member nodes only). Skips overlay IPv4
+   * allocation and writes `gateway: true` into the manifest.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsBoolean()
+  gateway?: boolean;
+
+  /**
+   * Internet exit hint (member gateway nodes only; requires `gateway: true`).
+   * Writes `exit: true` into the manifest so `conflux enrol` prints the
+   * `--serve-exit --gateway` command.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsBoolean()
+  exit?: boolean;
+
+  /**
+   * Stream-fallback listener settings (genesis nodes only). Defaults to
+   * `{ carriers: 'both', listenPort: 443, tls: 'self-signed', path: '/anchor' }`
+   * when omitted on a genesis node; refused on member nodes.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CommissionNodeFallbackDto)
+  fallback?: CommissionNodeFallbackDto;
 }
 
 export class ListNodesDto {
@@ -148,9 +250,9 @@ export class ListNodesDto {
 }
 
 /**
- * Changing a node. Only its owner, for now: everything else a node is was
- * decided at commissioning and is signed into its credential, or is an order
- * to the machine through realm control.
+ * Changing a node: its owner (any active node) and/or its stream-fallback
+ * listener settings (active genesis nodes only). At least one field must be
+ * provided.
  */
 export class UpdateNodeDto {
   /**
@@ -158,9 +260,19 @@ export class UpdateNodeDto {
    * a UUID, as `GET /accounts` lists it. An enabled person, never a service
    * account. Checked as a UUID before it reaches a Keycloak path.
    */
+  @ValidateIf((_, v) => v !== undefined)
   @IsUUID()
   @trim()
-  owner!: string;
+  owner?: string;
+
+  /**
+   * Updated stream-fallback listener settings (active genesis nodes only).
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => UpdateNodeFallbackDto)
+  fallback?: UpdateNodeFallbackDto;
 }
 
 /**
@@ -205,6 +317,9 @@ export interface NodeView {
   role: string;
   publicAddr: string | null;
   address: string | null;
+  gateway: boolean;
+  exit: boolean;
+  fallback: NodeFallback | null;
   notAfter: string;
   exports: boolean;
   /** Whether its export block turned flow records on. */
@@ -232,6 +347,9 @@ export const nodeViewColumns = {
   role: nodes.role,
   publicAddr: nodes.publicAddr,
   address: nodes.address,
+  gateway: nodes.gateway,
+  exit: nodes.exit,
+  fallback: nodes.fallback,
   notAfter: nodes.notAfter,
   exports: nodes.exports,
   flows: nodes.flows,
@@ -258,6 +376,9 @@ export function toNodeView(row: NodeViewRow): NodeView {
     role: row.role,
     publicAddr: row.publicAddr,
     address: row.address,
+    gateway: row.gateway ?? false,
+    exit: row.exit ?? false,
+    fallback: row.fallback ?? null,
     notAfter: row.notAfter.toISOString(),
     exports: row.exports,
     flows: row.flows,

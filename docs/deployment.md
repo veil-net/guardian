@@ -782,84 +782,89 @@ recreates the roles and databases the first start already made, so psql's
 > to set by hand, and on a run that draws `guardian-audit`'s secret it names
 > that client and the role too, since it cannot see whether Keycloak has them.
 
-> ### A schema change starts guardian's database over
->
-> Guardian is in development and keeps no upgrade path. Its schema is one
-> migration, `api/drizzle/0000_initial_schema.sql`, regenerated whenever the
-> schema changes; an API whose image carries a different one than the database
-> was built from fails at start. Nothing is migrated: start the guardian
-> database over, keeping Keycloak's, and the API ingests
-> `secrets/guardian_credential` again at its next start.
->
-> ```bash
-> docker compose stop api
-> docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
-> DROP DATABASE guardian WITH (FORCE);
-> CREATE DATABASE guardian OWNER guardian ENCODING 'UTF8';
-> REVOKE ALL ON DATABASE guardian FROM PUBLIC;
-> GRANT CONNECT ON DATABASE guardian TO guardian;
-> ALTER DATABASE guardian SET pgaudit.log = 'write, ddl, role, function';
-> \c guardian
-> CREATE EXTENSION IF NOT EXISTS pgcrypto;
-> CREATE EXTENSION IF NOT EXISTS pgaudit;
-> REVOKE ALL ON SCHEMA public FROM PUBLIC;
-> GRANT ALL ON SCHEMA public TO guardian;
-> SQL
-> ./setup.sh
-> ```
->
->
-> **Keep the records first.** The logs -- account, control and certificate events,
-> every renewal attempt, and Keycloak's records past its own 90 days -- and the
-> audit area's -- evidence packs and their signing keys, access reviews, audit
-> tests' history, audits with their members, requests and comments -- go with the
-> database, so take them out before it goes. Signed in to the console, open each
-> under `https://<GUARDIAN_HOST>/api/guardian/`. The logs, each one's whole period
-> as CSV, its `.csv` route with no range -- `accounts/events.csv`,
-> `pki/events.csv`, `control-events.csv` (every realm's, archived realms'
-> included), for each realm `realms/<id>/renewals/history.csv`, and Keycloak's
-> records as guardian keeps them, `audit/sign-ins.csv?type=` for each kind and
-> `audit/keycloak-changes.csv`
-> ([architecture](architecture.md#records-any-period-a-page-at-a-time)). The audit
-> area's as it answers them -- `audit/signing-keys`, every key's public half,
-> retired ones included; `audit/packs`, and for each pack
-> `audit/packs/<id>/manifest.json`; for each access review
-> `audit/reviews/<id>/review.csv`; and for each audit `audit/audits/<id>`
-> ([audit](audit.md)). Then dump the tables as they stand:
->
-> ```bash
-> docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
->   -t account_events -t control_events -t pki_events -t node_renewals \
->   -t keycloak_events -t audit_state \
->   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
->   -t audit_test_transitions -t audit_test_settings \
->   -t audits -t audit_members -t audit_requests -t audit_request_comments \
->   | gzip > guardian-records-$(date -u +%F).sql.gz
-> ```
->
-> The dump is a copy to keep, under the custody of your other audit records; it is
-> not loaded back, since the new schema may differ. `signing_keys` is left out of
-> it: beside each public half it holds the private one, sealed, which belongs with
-> nothing but the deployment; the public halves are what `audit/signing-keys`
-> answered. The CSVs and those answers are what an auditor reads.
->
-> **Signed packs outlive their keys.** The keys are made again at the API's next
-> start, so a pack handed out before the reset no longer matches any key
-> `GET /audit/signing-keys` lists, and its signature can be checked only against
-> the keys saved above. An auditor holding packs should keep each with the keys
-> that signed it before the upgrade.
->
-> **What it costs:** the realm root comes back from the credential, and people's
-> accounts are Keycloak's, so both stay. Everything else guardian held is gone —
-> every sub-realm, node, renewal record, account and control event, the
-> post-quantum inventory's ninety days, every certificate authority with what it
-> issued (relying parties then trust new roots), the audit area's records and its
-> signing keys, and the telemetry secret — so every node
-> in the fleet is commissioned again, and the inventory starts empty and fills as
-> their observers report. The guardian row's `release` column, the credential's
-> anchor release block that nothing read, is no longer kept, and every sealed
-> value is now sealed for its own row and column, so one sealed before does not
-> open: a database built before either starts over.
+### Schema upgrades run automatically at API start
+
+Guardian applies incremental Drizzle SQL migrations under `api/drizzle/`
+automatically at API startup (`0000_initial_schema.sql`, `0001_fallback_gateway.sql`,
+and later files in order). Existing deployments upgrade in place without resetting
+Guardian's database: all realms, nodes, renewal records, PKI authorities, issued
+certificates, and audit history stay intact.
+
+> **Upgrading to `0001_fallback_gateway.sql`:** pre-existing genesis rows are
+> backfilled with stream fallback disabled (`carriers: "none"`) so Guardian does
+> not advertise a fallback TCP port that running genesis nodes are not listening
+> on yet. Enable stream fallback per genesis node from the console when you
+> restart those genesis nodes in `conflux seed` mode.
+
+If you ever need to start Guardian's database over from scratch while keeping
+Keycloak's database and `secrets/guardian_credential`, export the audit records
+first, then drop and recreate the `guardian` database:
+
+```bash
+docker compose stop api
+docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+DROP DATABASE guardian WITH (FORCE);
+CREATE DATABASE guardian OWNER guardian ENCODING 'UTF8';
+REVOKE ALL ON DATABASE guardian FROM PUBLIC;
+GRANT CONNECT ON DATABASE guardian TO guardian;
+ALTER DATABASE guardian SET pgaudit.log = 'write, ddl, role, function';
+\c guardian
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pgaudit;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT ALL ON SCHEMA public TO guardian;
+SQL
+./setup.sh
+```
+
+**Keep the records first.** The logs -- account, control and certificate events,
+every renewal attempt, and Keycloak's records past its own 90 days -- and the
+audit area's -- evidence packs and their signing keys, access reviews, audit
+tests' history, audits with their members, requests and comments -- go with the
+database, so take them out before it goes. Signed in to the console, open each
+under `https://<GUARDIAN_HOST>/api/guardian/`. The logs, each one's whole period
+as CSV, its `.csv` route with no range -- `accounts/events.csv`,
+`pki/events.csv`, `control-events.csv` (every realm's, archived realms'
+included), for each realm `realms/<id>/renewals/history.csv`, and Keycloak's
+records as guardian keeps them, `audit/sign-ins.csv?type=` for each kind and
+`audit/keycloak-changes.csv`
+([architecture](architecture.md#records-any-period-a-page-at-a-time)). The audit
+area's as it answers them -- `audit/signing-keys`, every key's public half,
+retired ones included; `audit/packs`, and for each pack
+`audit/packs/<id>/manifest.json`; for each access review
+`audit/reviews/<id>/review.csv`; and for each audit `audit/audits/<id>`
+([audit](audit.md)). Then dump the tables as they stand:
+
+```bash
+docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
+  -t account_events -t control_events -t pki_events -t node_renewals \
+  -t keycloak_events -t audit_state \
+  -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
+  -t audit_test_transitions -t audit_test_settings \
+  -t audits -t audit_members -t audit_requests -t audit_request_comments \
+  | gzip > guardian-records-$(date -u +%F).sql.gz
+```
+
+The dump is a copy to keep, under the custody of your other audit records; it is
+not loaded back, since the new schema may differ. `signing_keys` is left out of
+it: beside each public half it holds the private one, sealed, which belongs with
+nothing but the deployment; the public halves are what `audit/signing-keys`
+answered. The CSVs and those answers are what an auditor reads.
+
+**Signed packs outlive their keys.** The keys are made again at the API's next
+start, so a pack handed out before the reset no longer matches any key
+`GET /audit/signing-keys` lists, and its signature can be checked only against
+the keys saved above. An auditor holding packs should keep each with the keys
+that signed it before the upgrade.
+
+**What a full reset costs:** the realm root comes back from the credential, and
+people's accounts are Keycloak's, so both stay. Everything else guardian held is
+gone — every sub-realm, node, renewal record, account and control event, the
+post-quantum inventory's ninety days, every certificate authority with what it
+issued (relying parties then trust new roots), the audit area's records and its
+signing keys, and the telemetry secret — so every node in the fleet is
+commissioned again, and the inventory starts empty and fills as their observers
+report.
 
 > ### Changing the Keycloak realm needs its database dropped
 >

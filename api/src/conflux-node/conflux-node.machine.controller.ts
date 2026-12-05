@@ -84,7 +84,12 @@ export class ConfluxNodeMachineController {
     @Req() request: Request,
     @Param('id') id: string,
     @Body() body: RenewNodeDto,
-  ): Promise<{ chain: string; notAfter: string; bootstrap: string[] }> {
+  ): Promise<{
+    chain: string;
+    notAfter: string;
+    bootstrap: string[];
+    fallbackPeers: string[];
+  }> {
     const { id: nodeId, secret } = parseMachineToken(
       request.headers.authorization,
       id,
