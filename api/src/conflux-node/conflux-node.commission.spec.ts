@@ -83,11 +83,14 @@ describe('commissioning a node', () => {
       guardianRow: () => Promise<unknown>;
       allocateAddress: () => Promise<string>;
     };
-    jest
-      .spyOn(hidden, 'guardianRow')
-      .mockResolvedValue({ genesis: 'ab'.repeat(32), bootstrap: [] });
+    jest.spyOn(hidden, 'guardianRow').mockResolvedValue({
+      genesis: 'ab'.repeat(32),
+      bootstrap: [],
+      fallbackPeers: [],
+    });
     jest.spyOn(hidden, 'allocateAddress').mockResolvedValue('10.20.0.9');
     jest.spyOn(service, 'bootstrap').mockResolvedValue(['genesis-1:4700']);
+    jest.spyOn(service, 'fallbackPeers').mockResolvedValue([]);
 
     const commission = async (
       options: Partial<Parameters<ConfluxNodeService['commission']>[0]> = {},
@@ -136,5 +139,96 @@ describe('commissioning a node', () => {
     // No collector: the row says so, and the manifest carries no block.
     expect(row).toMatchObject({ exports: false, flows: false });
     expect(manifest).not.toHaveProperty('export');
+  });
+
+  it('commissions a genesis node with relay, default fallback, and no overlay IPv4', async () => {
+    const ROOT_REALM = {
+      ...OFFICE,
+      id: 'realm-root',
+      name: 'guardian',
+      parentRealmId: null,
+    } as unknown as RealmRow;
+
+    const { row, manifest } = await setup().commission({
+      realm: ROOT_REALM,
+      name: 'genesis-1',
+      publicAddr: 'gen1.example.gov:4700',
+    });
+
+    expect(row).toMatchObject({
+      role: 'genesis',
+      address: null,
+      gateway: false,
+      exit: false,
+      fallback: {
+        carriers: 'both',
+        listenPort: 443,
+        tls: 'self-signed',
+        path: '/anchor',
+      },
+    });
+    expect(manifest.relay).toBe(true);
+    expect(manifest.listenPort).toBe(4700);
+    expect(manifest.fallbackListen).toBe(':443');
+    expect(manifest.fallbackPath).toBe('/anchor');
+    expect(manifest).not.toHaveProperty('ipv4');
+
+    // Disabled fallback omits fallbackListen/fallbackDomain/fallbackPath.
+    const disabled = await setup().commission({
+      realm: ROOT_REALM,
+      name: 'genesis-2',
+      publicAddr: 'gen2.example.gov:4700',
+      fallback: { carriers: 'none' },
+    });
+    expect(disabled.manifest).not.toHaveProperty('fallbackListen');
+    expect(disabled.manifest).not.toHaveProperty('fallbackDomain');
+    expect(disabled.manifest).not.toHaveProperty('fallbackPath');
+
+    // Genesis refuses gateway, exit, and overlay IPv4 address.
+    await expect(
+      setup().commission({
+        realm: ROOT_REALM,
+        name: 'genesis-3',
+        publicAddr: 'gen3.example.gov:4700',
+        gateway: true,
+      }),
+    ).rejects.toThrow(/seed\/relay/);
+    await expect(
+      setup().commission({
+        realm: ROOT_REALM,
+        name: 'genesis-3',
+        publicAddr: 'gen3.example.gov:4700',
+        address: '10.0.0.5',
+      }),
+    ).rejects.toThrow(/no overlay IPv4/);
+  });
+
+  it('commissions a gateway/exit member without overlay IPv4 and refuses invalid shapes', async () => {
+    const { row, manifest } = await setup().commission({
+      name: 'gw-1',
+      gateway: true,
+      exit: true,
+    });
+
+    expect(row).toMatchObject({
+      role: 'member',
+      address: null,
+      gateway: true,
+      exit: true,
+      fallback: null,
+    });
+    expect(manifest.gateway).toBe(true);
+    expect(manifest.exit).toBe(true);
+    expect(manifest).not.toHaveProperty('ipv4');
+
+    await expect(setup().commission({ exit: true })).rejects.toThrow(
+      /exit requires gateway/,
+    );
+    await expect(
+      setup().commission({ gateway: true, address: '10.20.0.5' }),
+    ).rejects.toThrow(/no overlay IPv4/);
+    await expect(
+      setup().commission({ fallback: { carriers: 'both' } }),
+    ).rejects.toThrow(/member nodes/);
   });
 });

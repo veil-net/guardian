@@ -62,19 +62,54 @@ describe('manifests', () => {
     });
   });
 
-  it('dates a renewed chain from its renewal, and binds a genesis node to its port', () => {
+  it('dates a renewed chain from its renewal, and binds a genesis node to its port, relay, and fallback', () => {
+    const peer = `anchor${'a'.repeat(51)}q@tls://gen1.example.gov:443`;
     const renewed = buildManifest({
       ...inputs,
+      fallbackPeers: [peer],
       node: {
         ...node,
         role: 'genesis',
+        address: '10.0.0.1',
         publicAddr: 'gen1.example.gov:4700',
+        fallback: {
+          carriers: 'both',
+          listenPort: 443,
+          tls: 'acme',
+          domain: 'gen1.example.gov',
+          path: '/stream',
+        },
         lastRenewedAt: new Date('2030-02-01T00:00:00Z'),
       },
     });
 
     expect(renewed.issuedAt).toBe('2030-02-01T00:00:00.000Z');
     expect(renewed.listenPort).toBe(4700);
+    expect(renewed.relay).toBe(true);
+    expect(renewed.fallbackListen).toBe(':443');
+    expect(renewed.fallbackDomain).toBe('gen1.example.gov');
+    expect(renewed.fallbackPath).toBe('/stream');
+    expect(renewed.fallbackPeers).toEqual([peer]);
+    // Genesis nodes run seed mode and carry no overlay IPv4 even if an upgraded row had one.
+    expect(renewed).not.toHaveProperty('ipv4');
+  });
+
+  it('writes gateway and exit hints for forward-only gateway members without ipv4', () => {
+    const gw = buildManifest({
+      ...inputs,
+      node: {
+        ...node,
+        role: 'member',
+        address: null,
+        gateway: true,
+        exit: true,
+      },
+    });
+
+    expect(gw.gateway).toBe(true);
+    expect(gw.exit).toBe(true);
+    expect(gw).not.toHaveProperty('ipv4');
+    expect(gw).not.toHaveProperty('relay');
   });
 
   describe('the export block', () => {

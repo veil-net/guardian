@@ -8,6 +8,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ChoiceList } from "@/components/console/choice-list"
 import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
@@ -17,10 +18,19 @@ import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
 import { useConsole } from "@/hooks/use-console"
 import { lowestFree } from "@/lib/guardian/address"
+import {
+  CARRIER_LABEL,
+  DEFAULT_GENESIS_FALLBACK,
+  describeFallback,
+  fallbackProblem,
+  previewFallbackEndpoints,
+  TLS_LABEL,
+  toFallbackPayload,
+} from "@/lib/guardian/fallback"
 import { daysLeft, fdate, plural } from "@/lib/guardian/format"
 import { splitList, taintsProblem } from "@/lib/guardian/taints"
 import { timeLeftTone, toneBadge } from "@/lib/guardian/tone"
-import type { OverlayRealm } from "@/lib/guardian/types"
+import type { FallbackCarriers, FallbackTls, NodeFallback, OverlayRealm } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
@@ -38,9 +48,17 @@ function inRange(ip: string, cidr: string) {
   return ((toInt(ip) & mask) >>> 0) === ((toInt(base) & mask) >>> 0)
 }
 
-const STEPS: Step[] = [
+const MEMBER_STEPS: Step[] = [
   { id: "realm", label: "Realm" },
   { id: "identity", label: "Identity" },
+  { id: "options", label: "Options" },
+  { id: "review", label: "Review" },
+]
+
+const GENESIS_STEPS: Step[] = [
+  { id: "realm", label: "Realm" },
+  { id: "identity", label: "Identity" },
+  { id: "fallback", label: "Stream fallback" },
   { id: "options", label: "Options" },
   { id: "review", label: "Review" },
 ]
@@ -66,7 +84,6 @@ export function CommissionDialog() {
  */
 function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
   const g = useConsole()
-  const steps = useSteps(STEPS.length)
   // The compartment offered is the realm's own, named for it — none in the
   // guardian realm, whose nodes carry no data — and it follows the realm picked
   // until the operator writes their own.
@@ -82,6 +99,21 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     taints: offered(overlay.realmId),
     addr: "",
     desc: "",
+  })
+  const [gateway, setGateway] = React.useState(false)
+  const [exit, setExit] = React.useState(false)
+  const [fb, setFb] = React.useState<{
+    carriers: FallbackCarriers
+    listenPort: string
+    tls: FallbackTls
+    domain: string
+    path: string
+  }>({
+    carriers: DEFAULT_GENESIS_FALLBACK.carriers,
+    listenPort: String(DEFAULT_GENESIS_FALLBACK.listenPort),
+    tls: DEFAULT_GENESIS_FALLBACK.tls,
+    domain: "",
+    path: DEFAULT_GENESIS_FALLBACK.path,
   })
   // On by default: every node guardian commissions observes its traffic — its
   // flow records and the PQC inventory, the API's `flows` — unless the operator
@@ -104,6 +136,9 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
 
   const cr = g.realms.find((r) => r.id === f.realm) ?? g.realms[0]
   const genesis = cr.depth === 0
+  const stepList = genesis ? GENESIS_STEPS : MEMBER_STEPS
+  const steps = useSteps(stepList.length)
+  const stepId = stepList[steps.at]?.id ?? "realm"
   // As the API will allocate it: active nodes only, within the realm's range.
   const nextAddr =
     lowestFree(
@@ -112,6 +147,8 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     ) ?? "none free"
   const addr = f.addr.trim() || nextAddr
   const delegation = daysLeft(cr.notAfter)
+
+  const normalizedFallback = (): NodeFallback => toFallbackPayload(fb)
 
   /** What is wrong with the identity step, and in which field, or null: the API's rules, before anything is asked. */
   function identityProblem(): FieldProblem | null {
@@ -125,32 +162,53 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     if (!genesis) {
       const bad = taintsProblem(splitList(f.taints))
       if (bad) return at("c-taints", bad)
-      if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return at("c-addr", `${f.addr.trim()} is outside the ${cr.name} range ${cr.cidr}.`)
-      if (sameRealm.some((n) => n.address === addr)) return at("c-addr", `${addr} is already in use in ${cr.name}. It can be reused in another sub-realm.`)
+      if (!gateway) {
+        if (f.addr.trim() && !inRange(f.addr.trim(), cr.cidr)) return at("c-addr", `${f.addr.trim()} is outside the ${cr.name} range ${cr.cidr}.`)
+        if (sameRealm.some((n) => n.address === addr)) return at("c-addr", `${addr} is already in use in ${cr.name}. It can be reused in another sub-realm.`)
+      }
     }
+    return null
+  }
+
+  function stepProblem(atIndex: number): FieldProblem | null {
+    const id = stepList[atIndex]?.id
+    if (id === "identity") return identityProblem()
+    if (id === "fallback") return fallbackProblem(fb)
     return null
   }
 
   async function submit() {
     if (g.signerDown) return setError(SIGNER_DOWN)
-    const problem = identityProblem()
-    if (problem) {
+    const idProblem = identityProblem()
+    if (idProblem) {
       steps.go(1)
-      return setProblem(problem)
+      return setProblem(idProblem)
+    }
+    if (genesis) {
+      const fbProblem = fallbackProblem(fb)
+      if (fbProblem) {
+        steps.go(2)
+        return setProblem(fbProblem)
+      }
     }
     const taints = splitList(f.taints)
     const asked = g.state.modal
     try {
-      // The API allocates the lowest free address when none is given.
+      // The API allocates the lowest free address when none is given for standard members.
       const res = await commission.mutateAsync({
         realmId: cr.id,
         body: {
           name: f.name.trim(),
           description: f.desc.trim() || undefined,
           publicAddr: genesis ? f.pub.trim() : undefined,
-          address: f.addr.trim() || undefined,
+          address: !genesis && !gateway ? f.addr.trim() || undefined : undefined,
           taints: genesis || !taints.length ? undefined : taints,
           flows,
+          ...(genesis
+            ? { fallback: normalizedFallback() }
+            : gateway
+              ? { gateway: true, ...(exit ? { exit: true } : {}) }
+              : {}),
         },
       })
       // The manifest goes to the dialog that asked for it, if it is still open.
@@ -163,13 +221,17 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
     }
   }
 
+  const fbPreview = previewFallbackEndpoints(f.pub, normalizedFallback())
+  const optionsStepIndex = stepList.findIndex((s) => s.id === "options")
+  const fallbackStepIndex = stepList.findIndex((s) => s.id === "fallback")
+
   return (
     <StepsForm
       title="Commission node"
       description="Generates and signs the node’s identity, delivered as one manifest file."
-      steps={STEPS}
+      steps={stepList}
       flow={steps}
-      check={(at) => (at === 1 ? identityProblem() : null)}
+      check={stepProblem}
       onSubmit={() => void submit()}
       submitLabel="Commission and sign"
       pendingLabel="Signing…"
@@ -179,9 +241,9 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       setError={setError}
       setProblem={setProblem}
     >
-      {steps.at === 0 && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
+      {stepId === "realm" && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
 
-      {steps.at === 1 && (
+      {stepId === "identity" && (
         <FieldGroup>
           <FormField id="c-name" label="Name" hint="Letters, numbers, spaces, - and _. Up to 64." problem={problemOf(problem, "c-name")}>
             {(aria) => <Input {...aria} {...field("name")} placeholder={genesis ? "genesis-4" : "gateway-3"} autoComplete="off" autoFocus />}
@@ -201,6 +263,50 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             </FormField>
           ) : (
             <>
+              <ChoiceList
+                name="c-shape"
+                legend="Member shape"
+                info={{
+                  label: "About member shapes",
+                  text: "Standard members receive an overlay IPv4 address and join the realm directly. Forward-only gateways skip IPv4 allocation and forward traffic for subnets or internet exit (conflux up --gateway).",
+                }}
+                value={gateway ? "gateway" : "standard"}
+                onChange={(v) => {
+                  const gw = v === "gateway"
+                  setGateway(gw)
+                  if (!gw) setExit(false)
+                  else setF((s) => ({ ...s, addr: "" }))
+                  setError("")
+                  setProblem(null)
+                }}
+                choices={[
+                  {
+                    value: "standard",
+                    title: "Standard member",
+                    detail: `Gets an overlay IPv4 from ${cr.cidr} and joins the realm directly.`,
+                  },
+                  {
+                    value: "gateway",
+                    title: "Forward-only gateway",
+                    detail: "No overlay IPv4; forwards subnet or internet exit traffic.",
+                  },
+                ]}
+              />
+              {gateway && (
+                <Field orientation="horizontal">
+                  <Checkbox id="c-exit" checked={exit} onCheckedChange={(v) => setExit(v === true)} />
+                  <FieldContent>
+                    <LabelWithInfo
+                      htmlFor="c-exit"
+                      infoLabel="About internet exit"
+                      info="Marks this gateway as an internet exit in its manifest so conflux enrol prints the --serve-exit --gateway command. conflux still requires the explicit flag when starting."
+                    >
+                      Offer internet exit
+                    </LabelWithInfo>
+                    <FieldDescription>Prints the --serve-exit --gateway start command after enrolment.</FieldDescription>
+                  </FieldContent>
+                </Field>
+              )}
               <FormField
                 id="c-taints"
                 label="Compartments"
@@ -213,22 +319,161 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               >
                 {(aria) => <Input {...aria} className="font-mono" {...field("taints")} placeholder={cr.name} />}
               </FormField>
-              <FormField
-                id="c-addr"
-                label="Overlay address"
-                optional
-                info={{ label: "About the overlay address", text: "Set one for a node already referenced in firewall rules." }}
-                hint={`Leave empty for the lowest free address in ${cr.cidr}.`}
-                problem={problemOf(problem, "c-addr")}
-              >
-                {(aria) => <Input {...aria} className="font-mono" {...field("addr")} placeholder={`Lowest free: ${nextAddr}`} />}
-              </FormField>
+              {!gateway && (
+                <FormField
+                  id="c-addr"
+                  label="Overlay address"
+                  optional
+                  info={{ label: "About the overlay address", text: "Set one for a node already referenced in firewall rules." }}
+                  hint={`Leave empty for the lowest free address in ${cr.cidr}.`}
+                  problem={problemOf(problem, "c-addr")}
+                >
+                  {(aria) => <Input {...aria} className="font-mono" {...field("addr")} placeholder={`Lowest free: ${nextAddr}`} />}
+                </FormField>
+              )}
             </>
           )}
         </FieldGroup>
       )}
 
-      {steps.at === 2 && (
+      {stepId === "fallback" && (
+        <FieldGroup>
+          <FormField
+            id="c-fb-carriers"
+            label="Stream-fallback carriers"
+            info={{
+              label: "About stream fallback",
+              text: "Lets members reach this genesis node over TCP (TLS and/or HTTPS) when UDP is blocked. Editable later from the node details.",
+            }}
+          >
+            {() => (
+              <NativeSelect
+                id="c-fb-carriers"
+                className="w-full"
+                value={fb.carriers}
+                onChange={(e) => {
+                  setFb((s) => ({ ...s, carriers: e.target.value as FallbackCarriers }))
+                  setError("")
+                  setProblem(null)
+                }}
+              >
+                {(["both", "tls", "https", "none"] as const).map((c) => (
+                  <NativeSelectOption key={c} value={c}>
+                    {CARRIER_LABEL[c]}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </FormField>
+          {fb.carriers !== "none" && (
+            <>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField id="c-fb-tls" label="Outer TLS">
+                  {() => (
+                    <NativeSelect
+                      id="c-fb-tls"
+                      className="w-full"
+                      value={fb.tls}
+                      onChange={(e) => {
+                        const tls = e.target.value as FallbackTls
+                        setFb((s) => ({
+                          ...s,
+                          tls,
+                          listenPort: tls === "acme" ? "443" : s.listenPort,
+                          domain: tls === "self-signed" ? "" : s.domain,
+                        }))
+                        setError("")
+                        setProblem(null)
+                      }}
+                    >
+                      {(["self-signed", "acme"] as const).map((t) => (
+                        <NativeSelectOption key={t} value={t}>
+                          {TLS_LABEL[t]}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
+                </FormField>
+                <FormField
+                  id="c-fb-port"
+                  label="TCP port"
+                  hint={fb.tls === "acme" ? "Locked to 443 for ACME TLS-ALPN-01." : "1–65535, default 443."}
+                  problem={problemOf(problem, "c-fb-port")}
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      className="font-mono"
+                      inputMode="numeric"
+                      value={fb.listenPort}
+                      disabled={fb.tls === "acme"}
+                      onChange={(e) => {
+                        setFb((s) => ({ ...s, listenPort: e.target.value }))
+                        setError("")
+                        setProblem(null)
+                      }}
+                    />
+                  )}
+                </FormField>
+              </div>
+              {fb.tls === "acme" && (
+                <FormField
+                  id="c-fb-domain"
+                  label="ACME domain"
+                  hint="Fully qualified DNS name pointing at this node."
+                  problem={problemOf(problem, "c-fb-domain")}
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      className="font-mono"
+                      value={fb.domain}
+                      placeholder="genesis-4.example.gov"
+                      onChange={(e) => {
+                        setFb((s) => ({ ...s, domain: e.target.value }))
+                        setError("")
+                        setProblem(null)
+                      }}
+                    />
+                  )}
+                </FormField>
+              )}
+              {(fb.carriers === "https" || fb.carriers === "both") && (
+                <FormField
+                  id="c-fb-path"
+                  label="HTTPS path"
+                  hint="Subpath starting with /, default /anchor."
+                  problem={problemOf(problem, "c-fb-path")}
+                >
+                  {(aria) => (
+                    <Input
+                      {...aria}
+                      className="font-mono"
+                      value={fb.path}
+                      placeholder="/anchor"
+                      onChange={(e) => {
+                        setFb((s) => ({ ...s, path: e.target.value }))
+                        setError("")
+                        setProblem(null)
+                      }}
+                    />
+                  )}
+                </FormField>
+              )}
+              <div className="flex flex-col gap-1 bg-muted px-3 py-2.5 text-xs">
+                <span className="text-foreground/60">Advertised to the fleet</span>
+                {fbPreview.map((url) => (
+                  <span key={url} className="font-mono wrap-anywhere">
+                    {url}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+        </FieldGroup>
+      )}
+
+      {stepId === "options" && (
         <FieldGroup>
           <Field>
             <FieldLabel htmlFor="c-desc">
@@ -242,7 +487,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
               <LabelWithInfo
                 htmlFor="c-flows"
                 infoLabel="About observing traffic"
-                info="The node starts with conflux up --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux up --no-observe on the node; to turn it on later, use the command the PQC inventory shows."
+                info={`The node starts with conflux ${genesis ? "seed" : "up"} --observe. It records which services and applications the node reaches, on the host network and the overlay, never their content: flow records and the PQC inventory. To turn it off later, run conflux ${genesis ? "seed" : "up"} --no-observe on the node; to turn it on later, use the command the PQC inventory shows.`}
               >
                 Observe traffic
               </LabelWithInfo>
@@ -252,7 +497,7 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
         </FieldGroup>
       )}
 
-      {steps.at === 3 && (
+      {stepId === "review" && (
         <StepsReview
           label="What will be signed"
           onEdit={(i) => {
@@ -263,13 +508,26 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
             ["Realm", `${g.realmLabel(cr)} · ${genesis ? "Genesis" : "Member"}`, 0],
             ["Name", f.name.trim(), 1],
             ...(genesis
-              ? ([["Public address", f.pub.trim(), 1]] as [string, string, number][])
+              ? ([
+                  ["Mode", "Seed · Relay", 0],
+                  ["Public address", f.pub.trim(), 1],
+                  ["Stream fallback", describeFallback(normalizedFallback()), fallbackStepIndex],
+                ] as [string, string, number][])
               : ([
+                  [
+                    "Mode",
+                    gateway ? (exit ? "Forward-only gateway · Internet exit" : "Forward-only gateway") : "Standard member",
+                    1,
+                  ],
                   ["Compartments", splitList(f.taints).join(", ") || "Generated by conflux", 1],
-                  ["Overlay address", f.addr.trim() || `${nextAddr} · lowest free`, 1],
+                  [
+                    "Overlay address",
+                    gateway ? "None · gateway mode" : f.addr.trim() || `${nextAddr} · lowest free`,
+                    1,
+                  ],
                 ] as [string, string, number][])),
-            ["Description", f.desc.trim() || "—", 2],
-            ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", 2],
+            ["Description", f.desc.trim() || "—", optionsStepIndex],
+            ["Observe traffic", flows ? "On · flow records and PQC inventory" : "Off", optionsStepIndex],
           ]}
         >
           {!genesis && delegation <= 30 && (

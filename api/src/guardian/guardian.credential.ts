@@ -121,6 +121,13 @@ export interface GuardianCredential {
   /** The issuer's bootstrap addresses, listed after this guardian's own. */
   bootstrap: string[];
 
+  /**
+   * The issuer's stream-fallback peers (`<AnchorID>@(tls|https)://...`),
+   * listed after this guardian's own genesis nodes. Optional on older or
+   * offline realm manifests.
+   */
+  fallbackPeers: string[];
+
   /** Null for a credential issued for a deployment with no egress. */
   renewal: CredentialRenewal | null;
 
@@ -224,6 +231,9 @@ export function parseGuardianCredential(
     severedAt: optional('severedAt'),
     bootstrap: Array.isArray(doc.bootstrap)
       ? doc.bootstrap.filter((v): v is string => typeof v === 'string')
+      : [],
+    fallbackPeers: Array.isArray(doc.fallbackPeers)
+      ? doc.fallbackPeers.filter((v): v is string => typeof v === 'string')
       : [],
     renewal: null,
     issuedAt: required('issuedAt'),

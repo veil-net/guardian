@@ -180,9 +180,10 @@ enum Reason {
   // FAILED_PRECONDITION.
   REASON_TUN_UNAVAILABLE = 26;
 
-  // Start or Restart asked for a listen port something on this host already holds — often
-  // another anchord. Where the daemon runs decides it, not the request's shape: the same
-  // config binds on a host where the port is free, and listen_port 0 lets the anchor pick one.
+  // Start or Restart asked for a listen port (UDP listen_port or TCP fallback_listen)
+  // something on this host already holds — often another anchord or web server. Where
+  // the daemon runs decides it, not the request's shape: the same config binds on a host
+  // where the port is free, and listen_port 0 lets the anchor pick one.
   // FAILED_PRECONDITION.
   REASON_LISTEN_PORT_IN_USE = 27;
 
@@ -345,6 +346,8 @@ message Peer {
 // Connection is one of the connections an anchor holds to a peer.
 message Connection {
   // Local and Remote are the two ends as this anchor sees them, host:port.
+  // Both are empty for stream fallback connections, whose internal placeholder
+  // addresses are never exposed.
   string local = 1;
   string remote = 2;
 
@@ -354,6 +357,10 @@ message Connection {
   // Sending says this is the connection this anchor sends to the peer on: the one it dialled
   // once that is introduced and not suspect, and otherwise the peer's.
   bool sending = 4;
+
+  // Carrier names the underlay carrying this connection: "udp", "uplink",
+  // "fallback-tls", "fallback-h2" or "fallback-https".
+  string carrier = 5;
 }
 
 // Route is how this anchor would reach another.

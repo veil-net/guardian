@@ -263,9 +263,10 @@ export enum Reason {
    */
   REASON_TUN_UNAVAILABLE = 26,
   /**
-   * REASON_LISTEN_PORT_IN_USE - Start or Restart asked for a listen port something on this host already holds — often
-   * another anchord. Where the daemon runs decides it, not the request's shape: the same
-   * config binds on a host where the port is free, and listen_port 0 lets the anchor pick one.
+   * REASON_LISTEN_PORT_IN_USE - Start or Restart asked for a listen port (UDP listen_port or TCP fallback_listen)
+   * something on this host already holds — often another anchord or web server. Where
+   * the daemon runs decides it, not the request's shape: the same config binds on a host
+   * where the port is free, and listen_port 0 lets the anchor pick one.
    * FAILED_PRECONDITION.
    */
   REASON_LISTEN_PORT_IN_USE = 27,
@@ -668,7 +669,11 @@ export interface Peer {
 
 /** Connection is one of the connections an anchor holds to a peer. */
 export interface Connection {
-  /** Local and Remote are the two ends as this anchor sees them, host:port. */
+  /**
+   * Local and Remote are the two ends as this anchor sees them, host:port.
+   * Both are empty for stream fallback connections, whose internal placeholder
+   * addresses are never exposed.
+   */
   local: string;
   remote: string;
   /** SinceUnixNanos is when this anchor took the connection up. */
@@ -678,6 +683,11 @@ export interface Connection {
    * once that is introduced and not suspect, and otherwise the peer's.
    */
   sending: boolean;
+  /**
+   * Carrier names the underlay carrying this connection: "udp", "uplink",
+   * "fallback-tls", "fallback-h2" or "fallback-https".
+   */
+  carrier: string;
 }
 
 /** Route is how this anchor would reach another. */
@@ -1245,7 +1255,7 @@ export const Peer: MessageFns<Peer> = {
 };
 
 function createBaseConnection(): Connection {
-  return { local: "", remote: "", sinceUnixNanos: 0n, sending: false };
+  return { local: "", remote: "", sinceUnixNanos: 0n, sending: false, carrier: "" };
 }
 
 export const Connection: MessageFns<Connection> = {
@@ -1264,6 +1274,9 @@ export const Connection: MessageFns<Connection> = {
     }
     if (message.sending !== false) {
       writer.uint32(32).bool(message.sending);
+    }
+    if (message.carrier !== "") {
+      writer.uint32(42).string(message.carrier);
     }
     return writer;
   },
@@ -1313,6 +1326,14 @@ export const Connection: MessageFns<Connection> = {
             message.sending = reader.bool();
             continue;
           }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.carrier = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -1335,6 +1356,7 @@ export const Connection: MessageFns<Connection> = {
         ? BigInt(object.since_unix_nanos)
         : 0n,
       sending: isSet(object.sending) ? globalThis.Boolean(object.sending) : false,
+      carrier: isSet(object.carrier) ? globalThis.String(object.carrier) : "",
     };
   },
 
@@ -1352,6 +1374,9 @@ export const Connection: MessageFns<Connection> = {
     if (message.sending !== false) {
       obj.sending = message.sending;
     }
+    if (message.carrier !== "") {
+      obj.carrier = message.carrier;
+    }
     return obj;
   },
 
@@ -1366,6 +1391,7 @@ export const Connection: MessageFns<Connection> = {
       ? BigInt(object.sinceUnixNanos)
       : 0n;
     message.sending = object.sending ?? false;
+    message.carrier = object.carrier ?? "";
     return message;
   },
 };

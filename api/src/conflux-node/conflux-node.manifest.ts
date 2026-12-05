@@ -80,6 +80,12 @@ export interface AnchorManifest {
   bootstrap: string[];
 
   /**
+   * Stream-fallback peers (`<AnchorID>@(tls|https)://...`) to dial when UDP is
+   * blocked. Omitted when no genesis or upstream fallback peer is available.
+   */
+  fallbackPeers?: string[];
+
+  /**
    * Compartment labels. Empty is the realm's default compartment. The chain
    * commits to exactly these, so the node starts under them and no others.
    */
@@ -90,9 +96,9 @@ export interface AnchorManifest {
    * through an exit. **Always false here, and conflux obeys neither exit field
    * in a document anyway** — it passes both exit flags explicitly, because an
    * anchor whose routing changed because a document said so is the worst kind
-   * of surprise; `exit` it reads only to tell whoever runs `conflux enrol` that
-   * `up` needs `--serve-exit`, and guardian never writes it. Written because
-   * the field is part of anchor's shape.
+   * of surprise; `exit` and `gateway` it reads only to print the exact `Next:`
+   * command hint after `conflux enrol`. Written because the field is part of
+   * anchor's shape.
    */
   useExit: false;
 }
@@ -138,6 +144,24 @@ export interface NodeManifest extends AnchorManifest {
    * node is dialled by nobody and has none.
    */
   listenPort?: number;
+
+  /** `true` on genesis nodes: relay circuits for sub-realms (`conflux seed`). */
+  relay?: true;
+
+  /** `true` on forward-only gateway members (hint for `conflux enrol`). */
+  gateway?: true;
+
+  /** `true` on internet-exit gateway members (hint for `conflux enrol`). */
+  exit?: true;
+
+  /** TCP listen address for a genesis node's stream-fallback listener (e.g. `:443`). */
+  fallbackListen?: string;
+
+  /** ACME domain for a genesis node's stream-fallback TLS certificate. */
+  fallbackDomain?: string;
+
+  /** HTTPS path for a genesis node's stream-fallback listener (e.g. `/anchor`). */
+  fallbackPath?: string;
 }
 
 /**
@@ -173,6 +197,8 @@ export interface ManifestInputs {
   taints: string[];
   /** This guardian's genesis nodes as `host:port`, then the issuer's. */
   bootstrap: string[];
+  /** This guardian's genesis fallback peers, then the issuer's. */
+  fallbackPeers?: string[];
   apiUrl: string;
   /**
    * This deployment's collector and the node's own secret for it, or null
@@ -191,6 +217,7 @@ interface AnchorFields {
   /** When the chain was signed. */
   issuedAt: Date;
   bootstrap: string[];
+  fallbackPeers?: string[];
   taints: string[];
 }
 
@@ -205,6 +232,9 @@ function anchorManifest(fields: AnchorFields): Omit<AnchorManifest, 'useExit'> {
     notAfter: fields.notAfter.toISOString(),
     issuedAt: fields.issuedAt.toISOString(),
     bootstrap: fields.bootstrap,
+    ...(fields.fallbackPeers?.length
+      ? { fallbackPeers: fields.fallbackPeers }
+      : {}),
     taints: fields.taints,
   };
 }
@@ -229,15 +259,38 @@ export function buildManifest(inputs: ManifestInputs): NodeManifest {
     useExit: false,
   };
 
-  // IPv4 only: conflux refuses anything else in this field, and an anchor
-  // derives its IPv6 address from its identity anyway.
-  if (inputs.node.address && !inputs.node.address.includes(':')) {
+  // IPv4 only for standard member nodes: genesis nodes run headless `conflux seed`
+  // and forward-only gateway members skip overlay IPv4 allocation.
+  if (
+    inputs.node.role !== 'genesis' &&
+    !inputs.node.gateway &&
+    inputs.node.address &&
+    !inputs.node.address.includes(':')
+  ) {
     manifest.ipv4 = `${inputs.node.address}/${prefixLength(inputs.realm.cidr)}`;
   }
 
-  const port = inputs.node.publicAddr ? dialPort(inputs.node.publicAddr) : null;
-  if (inputs.node.role === 'genesis' && port) {
-    manifest.listenPort = port;
+  if (inputs.node.role === 'genesis') {
+    manifest.relay = true;
+    const port = inputs.node.publicAddr
+      ? dialPort(inputs.node.publicAddr)
+      : null;
+    if (port) {
+      manifest.listenPort = port;
+    }
+    const fb = inputs.node.fallback;
+    if (fb && fb.carriers !== 'none') {
+      manifest.fallbackListen = `:${fb.listenPort}`;
+      if (fb.tls === 'acme' && fb.domain) {
+        manifest.fallbackDomain = fb.domain;
+      }
+      if (fb.carriers === 'https' || fb.carriers === 'both') {
+        manifest.fallbackPath = fb.path;
+      }
+    }
+  } else {
+    if (inputs.node.gateway) manifest.gateway = true;
+    if (inputs.node.exit) manifest.exit = true;
   }
 
   if (inputs.collector) {

@@ -11,6 +11,7 @@ type Overlay =
   | { kind: "new-realm" }
   | { kind: "archive-realm"; realmId: string }
   | { kind: "revoke"; nodeId: string }
+  | { kind: "delete-node"; nodeId: string }
   | { kind: "block" | "unblock"; nodeId: string }
   | { kind: "control-credential"; realmId: string }
   | { kind: "new-account" }

@@ -4,7 +4,7 @@ import { queryOptions, useMutation, useQueries, useQuery, useQueryClient, type U
 
 import type { ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
 import { nodeFromApi } from "@/lib/guardian/map"
-import type { ConfluxNode } from "@/lib/guardian/types"
+import type { ConfluxNode, NodeFallback } from "@/lib/guardian/types"
 import { byId, type ById, jsonBody, putEntry, read, readOnce, retryUnlessAnswered } from "@/lib/query"
 import { realmKeys } from "@/hooks/use-realms"
 import { telemetryKeys } from "@/hooks/use-telemetry"
@@ -141,4 +141,64 @@ function useSetNodeOwner() {
   })
 }
 
-export { nodeKeys, nodesQuery, useCommissionNode, useNode, useNodeManifest, useRealmNodes, useRevokeNode, useSetNodeOwner }
+/**
+ * Updates a genesis node's stream-fallback listener settings:
+ * `PATCH /realms/:id/nodes/:id { fallback }`. Requires manager; recorded as a
+ * `fallback-changed` control event.
+ */
+function useSetNodeFallback() {
+  return useMutation({
+    mutationFn: async ({ node, fallback }: { node: Pick<ConfluxNode, "id" | "realm">; fallback: NodeFallback }) =>
+      nodeFromApi(
+        await read<ApiNode>(
+          await fetch(`${nodesPath(node.realm)}/${enc(node.id)}`, { method: "PATCH", ...jsonBody({ fallback } satisfies UpdateNodeBody) })
+        )
+      ),
+    onSuccess: (node, _vars, _result, { client }) =>
+      putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
+    onSettled: (_res, _error, { node }, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
+        client.invalidateQueries({ queryKey: ["control-events"] }),
+      ]),
+  })
+}
+
+/**
+ * Permanently deletes a revoked (retired) node:
+ * `DELETE /realms/:id/nodes/:id/permanent`. Requires manager.
+ */
+function useDeleteNode() {
+  return useMutation({
+    mutationFn: async (node: Pick<ConfluxNode, "id" | "realm">) =>
+      read<void>(await fetch(`${nodesPath(node.realm)}/${enc(node.id)}/permanent`, { method: "DELETE" })),
+    onSuccess: (_res, node, _result, { client }) => {
+      client.setQueryData<ById<ConfluxNode>>(nodeKeys.nodes(node.realm), (map) => {
+        if (!map) return map
+        const rest = { ...map }
+        delete rest[node.id]
+        return rest
+      })
+      client.removeQueries({ queryKey: nodeKeys.node(node.realm, node.id), exact: true })
+    },
+    onSettled: (_res, _error, node, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
+        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
+        client.invalidateQueries({ queryKey: ["control-events"] }),
+      ]),
+  })
+}
+
+export {
+  nodeKeys,
+  nodesQuery,
+  useCommissionNode,
+  useDeleteNode,
+  useNode,
+  useNodeManifest,
+  useRealmNodes,
+  useRevokeNode,
+  useSetNodeFallback,
+  useSetNodeOwner,
+}

@@ -174,6 +174,24 @@ describe('GuardianService.renewDelegation', () => {
       renewed: true,
     });
     expect(updates.at(-1)).not.toHaveProperty('bootstrap');
+    expect(updates.at(-1)).not.toHaveProperty('fallbackPeers');
+  });
+
+  it('adopts fallbackPeers from renewal and clears them on an explicit empty array', async () => {
+    const peer = `anchor${'a'.repeat(51)}q@tls://alpha.example.com:443`;
+    answer = json(200, { ...contract, fallbackPeers: [peer] });
+    const first = service(online());
+    await expect(first.guardian.renewDelegation()).resolves.toEqual({
+      renewed: true,
+    });
+    expect(first.updates.at(-1)).toMatchObject({ fallbackPeers: [peer] });
+
+    answer = json(200, { ...contract, fallbackPeers: [] });
+    const second = service(online());
+    await expect(second.guardian.renewDelegation()).resolves.toEqual({
+      renewed: true,
+    });
+    expect(second.updates.at(-1)).toMatchObject({ fallbackPeers: [] });
   });
 
   it('records a refusal as not worth retrying soon', async () => {

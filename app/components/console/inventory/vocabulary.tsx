@@ -40,8 +40,10 @@ export const MACHINE_STATE: Record<ApiInventoryMachine["state"], { label: string
  * block's headers and TLS settings. On a node that already sends flows it
  * changes nothing, so it is the one command for every node.
  */
-export const observeCommand = (otlpEndpoint: string) =>
-  otlpEndpoint ? `sudo conflux up --observe --export ${otlpEndpoint}` : "sudo conflux up --observe"
+export const observeCommand = (otlpEndpoint: string, genesis = false) => {
+  const verb = genesis ? "seed" : "up"
+  return otlpEndpoint ? `sudo conflux ${verb} --observe --export ${otlpEndpoint}` : `sudo conflux ${verb} --observe`
+}
 
 /** Worst first: the order every filter reads in. */
 export const RISKS: InventoryRisk[] = ["critical", "high", "medium", "safe", "unassessed", "none"]

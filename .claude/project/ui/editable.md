@@ -20,11 +20,13 @@ serve are done from conflux, and those edits disappear from the console.
 | Realm page, its last section | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin; no active node (disabled with the reason until then, as the API refuses it) | `EndSection`, destructive, confirm dialog |
 | Realms page | new sub-realm (Create sub-realm) | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `StepsForm` dialog |
 | Node sheet (Overview), Nodes and realm tables, a person's Nodes, Owner | who answers for the node | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked node keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
+| Node sheet (Overview), Stream fallback | genesis stream-fallback listener settings | `PATCH /realms/:r/nodes/:id { fallback }` | `useSetNodeFallback` | manager; active genesis nodes only | inline form (carriers, TLS, port, ACME domain, HTTPS path), one Save |
 | Node sheet (Overview), Compartments; Access, each node's row of the reach grid | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
 | Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the node |
 | Node sheet (Access tab), Access; Access and realm page, Blocks | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
-| Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager | destructive, confirm |
-| Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager | outline button |
+| Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager, active nodes | destructive, confirm |
+| Node sheet, footer (revoked) | delete permanently | `DELETE /realms/:r/nodes/:id/permanent` | `useDeleteNode` | manager, revoked nodes | destructive, confirm typing the node's name |
+| Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager, active nodes | outline button |
 | Nodes, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
 | Access header and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
 | People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save (on the person's page with what the role may do, and Remove role after its consequences) |

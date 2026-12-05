@@ -185,4 +185,17 @@ describe('parseGuardianCredential', () => {
     expect(parsed.severedAt).toBe('2026-11-01T00:00:00.000Z');
     expect(parsed.notAfter).toBe(credential.notAfter);
   });
+
+  it('parses optional fallbackPeers and defaults to an empty list when absent', () => {
+    const peer = `anchor${'a'.repeat(51)}q@tls://alpha.example.com:443`;
+    expect(
+      parseGuardianCredential(encoded(credential), 'test').fallbackPeers,
+    ).toEqual([]);
+    expect(
+      parseGuardianCredential(
+        encoded({ ...credential, fallbackPeers: [peer] }),
+        'test',
+      ).fallbackPeers,
+    ).toEqual([peer]);
+  });
 });

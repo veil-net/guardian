@@ -1,8 +1,11 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -68,6 +71,9 @@ export class ConfluxNodeController {
       address: body.address,
       taints: body.taints,
       flows: body.flows,
+      gateway: body.gateway,
+      exit: body.exit,
+      fallback: body.fallback,
       issuedBy: actor,
     });
 
@@ -126,11 +132,25 @@ export class ConfluxNodeController {
     @Body() body: UpdateNodeDto,
     @CurrentActor() actor: Actor,
   ): Promise<NodeView> {
+    if (body.owner === undefined && body.fallback === undefined) {
+      throw new BadRequestException(
+        'At least one of owner or fallback must be provided.',
+      );
+    }
     // The node's 404 before Keycloak is asked anything about the account.
     await this.nodes.findOne(realmId, id);
-    const owner = await this.accounts.ownerFor(body.owner);
+    const owner = body.owner
+      ? await this.accounts.ownerFor(body.owner)
+      : undefined;
 
-    return toNodeView(await this.nodes.setOwner(realmId, id, owner, actor));
+    return toNodeView(
+      await this.nodes.updateNode(
+        realmId,
+        id,
+        { owner, fallback: body.fallback },
+        actor,
+      ),
+    );
   }
 
   /**
@@ -176,5 +196,20 @@ export class ConfluxNodeController {
     await this.collector.rewrite();
 
     return toNodeView(node);
+  }
+
+  /**
+   * Permanently deletes a revoked (retired) node. Active nodes return 409 and
+   * must be revoked first.
+   */
+  @Delete(':id/permanent')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Roles(GuardianRole.Manager)
+  async remove(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentActor() actor: Actor,
+  ): Promise<void> {
+    await this.nodes.remove(realmId, id, actor);
   }
 }

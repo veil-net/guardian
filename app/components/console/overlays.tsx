@@ -21,6 +21,7 @@ import {
 } from "@/components/console/certificates/dialogs"
 import { ControlCredentialDialog } from "@/components/console/control-credential"
 import { CommissionDialog } from "@/components/console/commission-dialog"
+import { DeleteNodeDialog } from "@/components/console/delete-node-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
 import { ArchiveRealmDialog, NewRealmDialog } from "@/components/console/realm-dialogs"
@@ -36,6 +37,7 @@ export function ConsoleOverlays() {
       <NewRealmDialog />
       <ArchiveRealmDialog />
       <RevokeDialog />
+      <DeleteNodeDialog />
       <BlockDialog />
       <UnblockDialog />
       <ControlCredentialDialog />

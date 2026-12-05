@@ -198,7 +198,7 @@ test("refuses what the API would refuse, with the reason, before moving on", asy
   await expect(form.getByLabel(/Description/)).toBeVisible()
 })
 
-test("a genesis node asks for its public address instead of compartments", async ({ page }) => {
+test("a genesis node asks for its public address and stream fallback instead of compartments", async ({ page }) => {
   const form = dialog(page, "Commission node")
   await realm(form, "guardian realm").check()
   await expect(form.locator("label").filter({ has: page.getByRole("radio", { name: /^guardian realm/ }) })).toContainText("Genesis")
@@ -209,10 +209,72 @@ test("a genesis node asks for its public address instead of compartments", async
   await expect(form.getByRole("alert")).toHaveText("Enter the public address the genesis node will listen on.")
   await form.getByLabel("Public address", { exact: true }).fill("genesis-4.example.gov:4700")
   await form.getByRole("button", { name: "Next" }).click()
+  // Stream fallback step (Step 3 of 5)
+  await expect(form.getByLabel("Stream-fallback carriers")).toHaveValue("both")
+  await expect(form).toContainText("tls://genesis-4.example.gov:443")
+  await expect(form).toContainText("https://genesis-4.example.gov/anchor")
+  await form.getByRole("button", { name: "Next" }).click()
+  // Options step (Step 4 of 5)
   await form.getByRole("button", { name: "Next" }).click()
   await expect(form).toContainText("guardian realm · Genesis")
+  await expect(form).toContainText("Seed · Relay")
+  await expect(form).toContainText("TLS + HTTPS on :443 · self-signed · /anchor")
   await form.getByRole("button", { name: "Commission and sign" }).click()
-  await expect(dialog(page, "genesis-4 commissioned")).toContainText("Signed from the guardian realm root")
+  const manifest = dialog(page, "genesis-4 commissioned")
+  await expect(manifest).toContainText("Signed from the guardian realm root")
+  await expect(manifest).toContainText("sudo conflux seed --observe")
+})
+
+test("a forward-only gateway member skips overlay IPv4 and prints the gateway command", async ({ page }) => {
+  const form = dialog(page, "Commission node")
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByLabel("Name", { exact: true }).fill("exit-gw-1")
+  await form.getByRole("radio", { name: /^Forward-only gateway/ }).check()
+  await expect(form.getByLabel(/Overlay address/)).toHaveCount(0)
+  await form.getByRole("checkbox", { name: "Offer internet exit" }).check()
+  await form.getByRole("button", { name: "Next" }).click()
+  await form.getByRole("button", { name: "Next" }).click()
+  await expect(form).toContainText("Forward-only gateway · Internet exit")
+  await expect(form).toContainText("None · gateway mode")
+
+  const [sent] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/nodes") && r.method() === "POST"),
+    form.getByRole("button", { name: "Commission and sign" }).click(),
+  ])
+  expect(sent.postDataJSON()).toMatchObject({ name: "exit-gw-1", gateway: true, exit: true })
+  expect(sent.postDataJSON()).not.toHaveProperty("address")
+
+  const manifest = dialog(page, "exit-gw-1 commissioned")
+  await expect(manifest).toContainText("sudo conflux up --serve-exit --gateway --observe")
+})
+
+test("a manager edits stream fallback inline on a genesis node and deletes a revoked node", async ({ page }) => {
+  await dialog(page, "Commission node").getByRole("button", { name: "Cancel" }).click()
+  await expectNoOverlay(page)
+
+  // Edit stream fallback inline on genesis-1.
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = page.getByRole("dialog", { name: "genesis-1", exact: true })
+  await expect(sheet).toContainText("Seed · Relay")
+  await expect(sheet).toContainText("TLS + HTTPS on :443 · self-signed · /anchor")
+  await sheet.getByRole("button", { name: "Edit stream fallback" }).click()
+  await sheet.getByLabel("Stream-fallback carriers").selectOption("https")
+  await sheet.getByLabel("TCP port").fill("8443")
+  await sheet.getByLabel("HTTPS path").fill("/stream")
+  await sheet.getByRole("button", { name: "Save" }).click()
+  await expect(sheet).toContainText("HTTPS on :8443 · self-signed · /stream")
+  await sheet.getByRole("button", { name: "Close" }).click()
+
+  // Delete a revoked (retired) node permanently from its sheet footer.
+  await page.getByRole("tab", { name: /^Revoked/ }).click()
+  await page.getByRole("button", { name: "Open rugged-05" }).click()
+  const revokedSheet = page.getByRole("dialog", { name: "rugged-05", exact: true })
+  await revokedSheet.getByRole("button", { name: "Delete node" }).click()
+  const confirm = dialog(page, "Delete rugged-05?")
+  await confirm.getByLabel(/Type rugged-05 to confirm/).fill("rugged-05")
+  await confirm.getByRole("button", { name: "Delete node" }).click()
+  await expectNoOverlay(page)
+  await expect(page.getByRole("button", { name: "Open rugged-05" })).toHaveCount(0)
 })
 
 test("observe traffic is on unless unticked, and the machine is brought up as it says", async ({ page }) => {

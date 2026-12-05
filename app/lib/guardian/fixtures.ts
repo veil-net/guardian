@@ -19,10 +19,12 @@ import type {
   InventoryRisk,
 } from "./api-types"
 import { DAY, h32, ms, seeded, daysLeft, uptime } from "./format"
+import { DEFAULT_GENESIS_FALLBACK } from "./fallback"
 import {
   ROLE_LADDER,
   type ConfluxNode,
   type Deployment,
+  type NodeFallback,
   type NodeTelemetry,
   type OverlayRealm,
   type RenewalRecord,
@@ -132,6 +134,12 @@ interface NodeOpts {
   rb?: string
   /** Its owner's username, when not its commissioner's. */
   ow?: string
+  /** Forward-only gateway member node. */
+  gw?: boolean
+  /** Internet exit hint for gateway member node. */
+  exit?: boolean
+  /** Stream-fallback listener settings for genesis nodes. */
+  fb?: NodeFallback
 }
 
 /** The fixture accounts' Keycloak ids, for a node's owner (`ACCOUNTS` lists them in full). */
@@ -148,6 +156,9 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     name,
     address,
     publicAddr: o.pub ?? null,
+    gateway: o.gw ?? false,
+    exit: o.exit ?? false,
+    fallback: realm === GUARDIAN_REALM_ID ? (o.fb ?? DEFAULT_GENESIS_FALLBACK) : null,
     taints: o.taints ?? (realm === GUARDIAN_REALM_ID ? [] : [realm]),
     anchor: `anchor1${h32(name, 38)}`,
     notAfter: o.na ?? "2026-10-20T00:00:00Z",
@@ -311,6 +322,9 @@ export const FIXTURE_TEMPORARY_PASSWORD = "Hq7#vR2m-Kx9pW!c4ZtB"
  * `conflux enrol` reads.
  */
 export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: string) {
+  const genesis = n.realm === GUARDIAN_REALM_ID
+  const port = n.publicAddr ? Number(n.publicAddr.split(":").at(-1)) : NaN
+  const fb = n.fallback
   const doc = {
     formatVersion: 1,
     kind: "anchor",
@@ -321,12 +335,25 @@ export function fixtureManifest(n: ConfluxNode, deployment: Deployment, cidr: st
     notAfter: n.notAfter,
     issuedAt: n.issuedAt,
     bootstrap: [`${deployment.host}:4700`, "gen2.example.gov:4700"],
+    fallbackPeers: [
+      `anchor1${h32("genesis-1", 38)}@tls://${deployment.host}:443`,
+      `anchor1${h32("genesis-1", 38)}@https://${deployment.host}/anchor`,
+    ],
     taints: n.taints ?? [],
     renewalUrl: `${deployment.apiUrl}/nodes/${n.id}/credential`,
     renewalAuth: "node-secret",
     renewalSecret: `${n.id}.${h32(`${n.name}b`, 40)}`,
     useExit: false,
-    ...(n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
+    ...(!genesis && !n.gateway && n.address ? { ipv4: `${n.address}/${cidr.split("/")[1]}` } : {}),
+    ...(genesis ? { relay: true, ...(Number.isInteger(port) && port > 0 ? { listenPort: port } : {}) } : {}),
+    ...(genesis && fb && fb.carriers !== "none"
+      ? {
+          fallbackListen: `:${fb.listenPort}`,
+          ...(fb.tls === "acme" && fb.domain ? { fallbackDomain: fb.domain } : {}),
+          ...(fb.carriers === "https" || fb.carriers === "both" ? { fallbackPath: fb.path } : {}),
+        }
+      : {}),
+    ...(!genesis && n.gateway ? { gateway: true, ...(n.exit ? { exit: true } : {}) } : {}),
   }
   return btoa(JSON.stringify(doc))
 }

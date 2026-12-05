@@ -86,7 +86,7 @@ export class Machine {
    * manifest renews against nothing and is enrolled as the console says, with
    * `up`'s flags as given.
    */
-  enrol(manifest: string, opts: { api?: string | null; up?: string[] } = {}): void {
+  enrol(manifest: string, opts: { api?: string | null; up?: string[]; verb?: "up" | "seed" } = {}): void {
     const api = opts.api === undefined ? BASE : opts.api
     const dir = mkdtempSync(join(tmpdir(), "manifest-"))
     const file = join(dir, "manifest.b64")
@@ -101,7 +101,7 @@ export class Machine {
     } finally {
       this.run(["rm", "-f", "/tmp/manifest.b64"])
     }
-    this.must(["conflux", "up", ...(opts.up ?? [])], { timeoutMs: 180_000 })
+    this.must(["conflux", opts.verb ?? "up", ...(opts.up ?? [])], { timeoutMs: 180_000 })
   }
 
   /** What the anchor says about itself, once it is up. */

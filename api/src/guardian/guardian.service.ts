@@ -461,6 +461,7 @@ export class GuardianService
           )
         : null,
       bootstrap: credential.bootstrap,
+      fallbackPeers: credential.fallbackPeers,
       issuedAt: new Date(credential.issuedAt),
     };
   }
@@ -708,6 +709,9 @@ export class GuardianService
         severedAt: renewal.severedAt,
         // An answer naming no list leaves the one held, rather than none.
         ...(renewal.bootstrap && { bootstrap: renewal.bootstrap }),
+        ...(renewal.fallbackPeers !== undefined && {
+          fallbackPeers: renewal.fallbackPeers,
+        }),
         lastRenewalAt: now,
         lastRenewalError: null,
       })
@@ -757,6 +761,7 @@ function parseRenewal(text: string):
       notAfter: Date;
       severedAt: Date | null;
       bootstrap?: string[];
+      fallbackPeers?: string[];
     }
   | string {
   let doc: Record<string, unknown>;
@@ -768,7 +773,7 @@ function parseRenewal(text: string):
     return 'the renewal response is not a JSON object';
   }
 
-  const { chain, notAfter, severedAt, bootstrap } = doc;
+  const { chain, notAfter, severedAt, bootstrap, fallbackPeers } = doc;
   if (typeof chain !== 'string' || !BASE64.test(chain)) {
     return 'the renewal response has no base64 chain';
   }
@@ -789,6 +794,9 @@ function parseRenewal(text: string):
     severedAt: typeof severedAt === 'string' ? new Date(severedAt) : null,
     bootstrap: Array.isArray(bootstrap)
       ? bootstrap.filter((v): v is string => typeof v === 'string')
+      : undefined,
+    fallbackPeers: Array.isArray(fallbackPeers)
+      ? fallbackPeers.filter((v): v is string => typeof v === 'string')
       : undefined,
   };
 }

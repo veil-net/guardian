@@ -277,6 +277,60 @@ export interface Config {
    * have dialled.
    */
   lanDiscovery: Tristate;
+  /**
+   * FallbackPeers are stream-fallback endpoints dialled when UDP cannot reach any member for
+   * fallback_after_nanos: "anchorID@tls://host:port" or "anchorID@https://host[:443][/path]".
+   * Empty disables fallback dialling. Refused alongside an uplink.
+   */
+  fallbackPeers: string[];
+  /**
+   * FallbackListen is the TCP address on which this anchor serves the stream fallback listener
+   * (for example ":443"), multiplexing Carrier A (ALPN "anchor"), Carrier B1 (HTTP/2 full-duplex
+   * POST) and Carrier B2 (HTTP/1.1 split streaming) on one TLS port. Empty disables the listener.
+   * Refused alongside an uplink.
+   */
+  fallbackListen: string;
+  /**
+   * FallbackCert and FallbackKey are optional PEM certificate and private key for the fallback
+   * listener's outer TLS. When omitted (and fallback_domain is empty), the listener generates a
+   * self-signed certificate in memory. Refused without fallback_listen or beside fallback_domain.
+   */
+  fallbackCert?: Secret | undefined;
+  fallbackKey?:
+    | Secret
+    | undefined;
+  /**
+   * FallbackDomain enables automatic publicly trusted TLS certificates for the fallback listener
+   * via ACME TLS-ALPN-01 on the same fallback_listen port (:443), caching the account key and
+   * certificate under dir. Refused without fallback_listen or dir, or beside fallback_cert/key.
+   */
+  fallbackDomain: string;
+  /**
+   * FallbackPath is the HTTP path Carrier B answers on (default "/anchor"). Every other path
+   * returns 404. Refused without fallback_listen.
+   */
+  fallbackPath: string;
+  /**
+   * FallbackAfterNanos is how long UDP must remain without any primary connection before
+   * fallback dialling begins. Zero uses the default (10 seconds). Negative is refused.
+   */
+  fallbackAfterNanos: bigint;
+  /**
+   * Gateway runs this anchor in forward-only gateway mode: it forwards traffic for peers as
+   * an exit (serve_exit) or subnet router (serve_subnets) while refusing all overlay, L2,
+   * host-IP, reverse-proxy and application-protocol traffic addressed to this anchor itself.
+   * Requires serve_exit or serve_subnets; refused beside serve_proxies, use_exit or static_ipv4.
+   */
+  gateway: boolean;
+  /**
+   * FallbackAdvertise controls the stream-fallback URLs this anchor gossips to peers via
+   * StreamFallbackGossip when fallback_listen is set. Empty auto-derives URLs from
+   * fallback_domain or the listener's observed public/non-local addresses; ["none"] opts
+   * out of gossiping; explicit "tls://host:port" or "https://host[:port][/path]" entries
+   * advertise those exact URLs (e.g. behind a reverse proxy or CDN). Refused without
+   * fallback_listen or alongside an uplink.
+   */
+  fallbackAdvertise: string[];
 }
 
 /**
@@ -339,7 +393,7 @@ export interface GetConfigResponse {
   /**
    * SecretsRequired names the Secret fields that were set and have been stripped, by
    * their proto field name: "identity", "identity_passphrase",
-   * "realm_root", "realm_cred".
+   * "realm_root", "realm_cred", "fallback_cert", "fallback_key".
    *
    * A list rather than a set of booleans, so that a field added later appears here
    * without changing the shape a caller already parses. Absent from the list means the
@@ -456,6 +510,11 @@ export interface StatusResponse {
    * Empty in userspace, and for an adopted device that declines to be named.
    */
   tunName: string;
+  /**
+   * FallbackListenAddr is the bound TCP address of the stream fallback listener when
+   * fallback_listen is configured, or empty otherwise.
+   */
+  fallbackListenAddr: string;
 }
 
 function createBaseConfig(): Config {
@@ -488,6 +547,15 @@ function createBaseConfig(): Config {
     serveProxies: [],
     uplink: "",
     lanDiscovery: 0,
+    fallbackPeers: [],
+    fallbackListen: "",
+    fallbackCert: undefined,
+    fallbackKey: undefined,
+    fallbackDomain: "",
+    fallbackPath: "",
+    fallbackAfterNanos: 0n,
+    gateway: false,
+    fallbackAdvertise: [],
   };
 }
 
@@ -579,6 +647,36 @@ export const Config: MessageFns<Config> = {
     }
     if (message.lanDiscovery !== 0) {
       writer.uint32(248).int32(message.lanDiscovery);
+    }
+    for (const v of message.fallbackPeers) {
+      writer.uint32(258).string(v!);
+    }
+    if (message.fallbackListen !== "") {
+      writer.uint32(266).string(message.fallbackListen);
+    }
+    if (message.fallbackCert !== undefined) {
+      Secret.encode(message.fallbackCert, writer.uint32(274).fork()).join();
+    }
+    if (message.fallbackKey !== undefined) {
+      Secret.encode(message.fallbackKey, writer.uint32(282).fork()).join();
+    }
+    if (message.fallbackDomain !== "") {
+      writer.uint32(290).string(message.fallbackDomain);
+    }
+    if (message.fallbackPath !== "") {
+      writer.uint32(298).string(message.fallbackPath);
+    }
+    if (message.fallbackAfterNanos !== 0n) {
+      if (BigInt.asIntN(64, message.fallbackAfterNanos) !== message.fallbackAfterNanos) {
+        throw new globalThis.Error("value provided for field message.fallbackAfterNanos of type int64 too large");
+      }
+      writer.uint32(304).int64(message.fallbackAfterNanos);
+    }
+    if (message.gateway !== false) {
+      writer.uint32(312).bool(message.gateway);
+    }
+    for (const v of message.fallbackAdvertise) {
+      writer.uint32(322).string(v!);
     }
     return writer;
   },
@@ -820,6 +918,78 @@ export const Config: MessageFns<Config> = {
             message.lanDiscovery = reader.int32() as any;
             continue;
           }
+          case 32: {
+            if (tag !== 258) {
+              break;
+            }
+
+            message.fallbackPeers.push(reader.string());
+            continue;
+          }
+          case 33: {
+            if (tag !== 266) {
+              break;
+            }
+
+            message.fallbackListen = reader.string();
+            continue;
+          }
+          case 34: {
+            if (tag !== 274) {
+              break;
+            }
+
+            message.fallbackCert = Secret.decode(reader, reader.uint32());
+            continue;
+          }
+          case 35: {
+            if (tag !== 282) {
+              break;
+            }
+
+            message.fallbackKey = Secret.decode(reader, reader.uint32());
+            continue;
+          }
+          case 36: {
+            if (tag !== 290) {
+              break;
+            }
+
+            message.fallbackDomain = reader.string();
+            continue;
+          }
+          case 37: {
+            if (tag !== 298) {
+              break;
+            }
+
+            message.fallbackPath = reader.string();
+            continue;
+          }
+          case 38: {
+            if (tag !== 304) {
+              break;
+            }
+
+            message.fallbackAfterNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 39: {
+            if (tag !== 312) {
+              break;
+            }
+
+            message.gateway = reader.bool();
+            continue;
+          }
+          case 40: {
+            if (tag !== 322) {
+              break;
+            }
+
+            message.fallbackAdvertise.push(reader.string());
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -954,6 +1124,47 @@ export const Config: MessageFns<Config> = {
         : isSet(object.lan_discovery)
         ? tristateFromJSON(object.lan_discovery)
         : 0,
+      fallbackPeers: globalThis.Array.isArray(object?.fallbackPeers)
+        ? object.fallbackPeers.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.fallback_peers)
+        ? object.fallback_peers.map((e: any) => globalThis.String(e))
+        : [],
+      fallbackListen: isSet(object.fallbackListen)
+        ? globalThis.String(object.fallbackListen)
+        : isSet(object.fallback_listen)
+        ? globalThis.String(object.fallback_listen)
+        : "",
+      fallbackCert: isSet(object.fallbackCert)
+        ? Secret.fromJSON(object.fallbackCert)
+        : isSet(object.fallback_cert)
+        ? Secret.fromJSON(object.fallback_cert)
+        : undefined,
+      fallbackKey: isSet(object.fallbackKey)
+        ? Secret.fromJSON(object.fallbackKey)
+        : isSet(object.fallback_key)
+        ? Secret.fromJSON(object.fallback_key)
+        : undefined,
+      fallbackDomain: isSet(object.fallbackDomain)
+        ? globalThis.String(object.fallbackDomain)
+        : isSet(object.fallback_domain)
+        ? globalThis.String(object.fallback_domain)
+        : "",
+      fallbackPath: isSet(object.fallbackPath)
+        ? globalThis.String(object.fallbackPath)
+        : isSet(object.fallback_path)
+        ? globalThis.String(object.fallback_path)
+        : "",
+      fallbackAfterNanos: isSet(object.fallbackAfterNanos)
+        ? BigInt(object.fallbackAfterNanos)
+        : isSet(object.fallback_after_nanos)
+        ? BigInt(object.fallback_after_nanos)
+        : 0n,
+      gateway: isSet(object.gateway) ? globalThis.Boolean(object.gateway) : false,
+      fallbackAdvertise: globalThis.Array.isArray(object?.fallbackAdvertise)
+        ? object.fallbackAdvertise.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.fallback_advertise)
+        ? object.fallback_advertise.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
@@ -1043,6 +1254,33 @@ export const Config: MessageFns<Config> = {
     if (message.lanDiscovery !== 0) {
       obj.lanDiscovery = tristateToJSON(message.lanDiscovery);
     }
+    if (message.fallbackPeers?.length) {
+      obj.fallbackPeers = message.fallbackPeers;
+    }
+    if (message.fallbackListen !== "") {
+      obj.fallbackListen = message.fallbackListen;
+    }
+    if (message.fallbackCert !== undefined) {
+      obj.fallbackCert = Secret.toJSON(message.fallbackCert);
+    }
+    if (message.fallbackKey !== undefined) {
+      obj.fallbackKey = Secret.toJSON(message.fallbackKey);
+    }
+    if (message.fallbackDomain !== "") {
+      obj.fallbackDomain = message.fallbackDomain;
+    }
+    if (message.fallbackPath !== "") {
+      obj.fallbackPath = message.fallbackPath;
+    }
+    if (message.fallbackAfterNanos !== 0n) {
+      obj.fallbackAfterNanos = message.fallbackAfterNanos.toString();
+    }
+    if (message.gateway !== false) {
+      obj.gateway = message.gateway;
+    }
+    if (message.fallbackAdvertise?.length) {
+      obj.fallbackAdvertise = message.fallbackAdvertise;
+    }
     return obj;
   },
 
@@ -1095,6 +1333,21 @@ export const Config: MessageFns<Config> = {
     message.serveProxies = object.serveProxies?.map((e) => e) || [];
     message.uplink = object.uplink ?? "";
     message.lanDiscovery = object.lanDiscovery ?? 0;
+    message.fallbackPeers = object.fallbackPeers?.map((e) => e) || [];
+    message.fallbackListen = object.fallbackListen ?? "";
+    message.fallbackCert = (object.fallbackCert !== undefined && object.fallbackCert !== null)
+      ? Secret.fromPartial(object.fallbackCert)
+      : undefined;
+    message.fallbackKey = (object.fallbackKey !== undefined && object.fallbackKey !== null)
+      ? Secret.fromPartial(object.fallbackKey)
+      : undefined;
+    message.fallbackDomain = object.fallbackDomain ?? "";
+    message.fallbackPath = object.fallbackPath ?? "";
+    message.fallbackAfterNanos = (object.fallbackAfterNanos !== undefined && object.fallbackAfterNanos !== null)
+      ? BigInt(object.fallbackAfterNanos)
+      : 0n;
+    message.gateway = object.gateway ?? false;
+    message.fallbackAdvertise = object.fallbackAdvertise?.map((e) => e) || [];
     return message;
   },
 };
@@ -2188,6 +2441,7 @@ function createBaseStatusResponse(): StatusResponse {
     reverseProxies: [],
     observer: undefined,
     tunName: "",
+    fallbackListenAddr: "",
   };
 }
 
@@ -2266,6 +2520,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     }
     if (message.tunName !== "") {
       writer.uint32(170).string(message.tunName);
+    }
+    if (message.fallbackListenAddr !== "") {
+      writer.uint32(178).string(message.fallbackListenAddr);
     }
     return writer;
   },
@@ -2451,6 +2708,14 @@ export const StatusResponse: MessageFns<StatusResponse> = {
             message.tunName = reader.string();
             continue;
           }
+          case 22: {
+            if (tag !== 178) {
+              break;
+            }
+
+            message.fallbackListenAddr = reader.string();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -2542,6 +2807,11 @@ export const StatusResponse: MessageFns<StatusResponse> = {
         : isSet(object.tun_name)
         ? globalThis.String(object.tun_name)
         : "",
+      fallbackListenAddr: isSet(object.fallbackListenAddr)
+        ? globalThis.String(object.fallbackListenAddr)
+        : isSet(object.fallback_listen_addr)
+        ? globalThis.String(object.fallback_listen_addr)
+        : "",
     };
   },
 
@@ -2610,6 +2880,9 @@ export const StatusResponse: MessageFns<StatusResponse> = {
     if (message.tunName !== "") {
       obj.tunName = message.tunName;
     }
+    if (message.fallbackListenAddr !== "") {
+      obj.fallbackListenAddr = message.fallbackListenAddr;
+    }
     return obj;
   },
 
@@ -2648,6 +2921,7 @@ export const StatusResponse: MessageFns<StatusResponse> = {
       ? ObserverState.fromPartial(object.observer)
       : undefined;
     message.tunName = object.tunName ?? "";
+    message.fallbackListenAddr = object.fallbackListenAddr ?? "";
     return message;
   },
 };
@@ -2708,7 +2982,7 @@ export const LifecycleService = {
    * GetConfig reports the config the running anchor was started from.
    *
    * Never the key material. The identity, its passphrase, the realm root, the
-   * credential are all cleared, and secrets_required names the
+   * credential, and any fallback TLS cert/key are all cleared, and secrets_required names the
    * ones that were set. That is enough for a supervisor to keep this config, hold the
    * key material wherever it already holds it, and put the two back together at Start —
    * and it keeps a property of this socket: material goes in, and never comes back out.
@@ -2780,7 +3054,7 @@ export interface LifecycleServer extends UntypedServiceImplementation {
    * GetConfig reports the config the running anchor was started from.
    *
    * Never the key material. The identity, its passphrase, the realm root, the
-   * credential are all cleared, and secrets_required names the
+   * credential, and any fallback TLS cert/key are all cleared, and secrets_required names the
    * ones that were set. That is enough for a supervisor to keep this config, hold the
    * key material wherever it already holds it, and put the two back together at Start —
    * and it keeps a property of this socket: material goes in, and never comes back out.
@@ -2875,7 +3149,7 @@ export interface LifecycleClient extends Client {
    * GetConfig reports the config the running anchor was started from.
    *
    * Never the key material. The identity, its passphrase, the realm root, the
-   * credential are all cleared, and secrets_required names the
+   * credential, and any fallback TLS cert/key are all cleared, and secrets_required names the
    * ones that were set. That is enough for a supervisor to keep this config, hold the
    * key material wherever it already holds it, and put the two back together at Start —
    * and it keeps a property of this socket: material goes in, and never comes back out.

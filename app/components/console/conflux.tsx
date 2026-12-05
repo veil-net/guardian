@@ -261,19 +261,38 @@ function Fact({ k, children }: { k: string; children: React.ReactNode }) {
   )
 }
 
+/** What kind of node `installLines` prints a start command for. */
+export interface InstallShape {
+  genesis?: boolean
+  gateway?: boolean
+  exit?: boolean
+}
+
 /** The lines a node runs, for the build picked: check it, install it, enrol, and come up. */
-export function installLines(build: ApiConfluxBuild | undefined, manifest: string, observe: boolean): string[] {
+export function installLines(
+  build: ApiConfluxBuild | undefined,
+  manifest: string,
+  observe: boolean,
+  shape?: InstallShape
+): string[] {
   // conflux's observer records flows and the PQC inventory, and runs only when asked.
-  const up = observe ? "up --observe" : "up"
-  if (!build) return ["sudo install -m 0755 conflux /usr/local/bin/conflux", `sudo conflux enrol --manifest ${manifest}`, `sudo conflux ${up}`]
+  const obs = observe ? " --observe" : ""
+  const start = shape?.genesis
+    ? `seed${obs}`
+    : shape?.gateway && shape?.exit
+      ? `up --serve-exit --gateway${obs}`
+      : shape?.gateway
+        ? `up --gateway --subnet SUBNET${obs}`
+        : `up${obs}`
+  if (!build) return ["sudo install -m 0755 conflux /usr/local/bin/conflux", `sudo conflux enrol --manifest ${manifest}`, `sudo conflux ${start}`]
   // Windows, in PowerShell as Administrator: conflux copies itself where its service runs it.
-  if (build.os === "windows") return [`Get-FileHash ${build.name}`, `.\\${build.name} enrol --manifest ${manifest}`, `.\\${build.name} ${up}`]
+  if (build.os === "windows") return [`Get-FileHash ${build.name}`, `.\\${build.name} enrol --manifest ${manifest}`, `.\\${build.name} ${start}`]
   const sum = build.os === "darwin" ? "shasum -a 256" : build.os === "openbsd" ? "sha256" : "sha256sum"
   return [
     `${sum} ${build.name}`,
     `sudo install -m 0755 ${build.name} /usr/local/bin/conflux`,
     `sudo conflux enrol --manifest ${manifest}`,
-    `sudo conflux ${up}`,
+    `sudo conflux ${start}`,
   ]
 }
 

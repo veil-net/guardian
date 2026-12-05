@@ -89,6 +89,7 @@ describe('AdminNodeService.withPower', () => {
             ? "the admin node's anchor did not start"
             : null,
         bootstrap: [],
+        fallbackPeers: [],
       },
     );
 
@@ -254,15 +255,23 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
         }),
       }),
     };
+    let fallbackPeers: string[] = [];
+    const nodesMock = {
+      genesisAddresses: jest.fn(() => Promise.resolve([])),
+      genesisFallbackPeers: jest.fn(() => Promise.resolve(fallbackPeers)),
+    };
     const service = new AdminNodeService(
       db as unknown as Database,
       {} as AnchorConfig,
       realms as unknown as RealmService,
+      nodesMock as unknown as ConfluxNodeService,
       {
-        genesisAddresses: jest.fn(() => Promise.resolve([])),
-      } as unknown as ConfluxNodeService,
-      { ready: () => Promise.resolve() } as unknown as GuardianService,
-      {} as unknown as SealService,
+        ready: () => Promise.resolve(),
+        row: () => Promise.resolve({ genesis: 'ab'.repeat(32) }),
+      } as unknown as GuardianService,
+      {
+        open: () => Buffer.alloc(64, 1),
+      } as unknown as SealService,
       new ConfigService({
         guardian: { inBandIntervalSeconds: 30, consoleControl: true },
       }),
@@ -286,12 +295,15 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
         },
         client: {
           setRealmCred: jest.fn(() => Promise.resolve({})),
+          start: jest.fn(() => Promise.resolve({ id: `anchor${id}` })),
+          stop: jest.fn(() => Promise.resolve({})),
           close: jest.fn(),
         },
         daemon: { onApplicationShutdown: () => Promise.resolve() },
         state: 'running',
         reason: null,
         bootstrap: [],
+        fallbackPeers: [],
         connected: true,
       });
     }
@@ -303,6 +315,9 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
       running,
       renew: (next: string) => {
         chain = next;
+      },
+      setFallbackPeers: (next: string[]) => {
+        fallbackPeers = next;
       },
     };
   };
@@ -396,5 +411,34 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     await service.sync();
 
     expect(signed.filter((s) => s.realm === 'office')).toEqual([]);
+  });
+
+  it('restarts running admin nodes with the new fallbackPeers when genesisFallbackPeers changes', async () => {
+    const peer = `anchor${'a'.repeat(51)}q@tls://gen1.example.gov:443`;
+    const { service, running, setFallbackPeers } = setup();
+    const office = running.get('office') as {
+      client: {
+        start: jest.Mock<Promise<unknown>, [unknown]>;
+        stop: jest.Mock;
+      };
+      fallbackPeers: string[];
+    };
+
+    await service.sync();
+    expect(office.client.start).not.toHaveBeenCalled();
+
+    setFallbackPeers([peer]);
+    await service.sync();
+
+    expect(office.client.stop).toHaveBeenCalledTimes(1);
+    expect(office.client.start).toHaveBeenCalledTimes(1);
+    expect(office.client.start.mock.calls[0][0]).toMatchObject({
+      fallbackPeers: [peer],
+    });
+    expect(office.fallbackPeers).toEqual([peer]);
+
+    // Unchanged on the next round: no second restart.
+    await service.sync();
+    expect(office.client.start).toHaveBeenCalledTimes(1);
   });
 });
