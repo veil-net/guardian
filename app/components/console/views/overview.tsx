@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { DownloadIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
@@ -39,6 +40,12 @@ const LISTED = 3
  * product the role may not use is absent.
  */
 export function OverviewView() {
+  const g = useConsole()
+  const router = useRouter()
+  React.useEffect(() => {
+    if (g.isAuditorOnly) router.replace("/audit")
+  }, [g.isAuditorOnly, router])
+  if (g.isAuditorOnly) return null
   return (
     <RequireCredential>
       <Overview />
@@ -51,23 +58,27 @@ function Overview() {
   const { tiles, attention } = useOverview()
   const realms = g.realms.length
 
-  const openCommission = () =>
-    g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
+  const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
+  const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
 
   return (
     <Page>
       <PageHeader
         title="Overview"
-        description={`Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`}
+        description={
+          realms === 0
+            ? "Security posture for your account."
+            : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
+        }
       >
-        {g.can.audit && (
+        {g.can.discoverGlobal && (
           // The whole fleet's CBOM: a link, the browser saves what the API names. The phone keeps the one main action.
           <a href={allRealmsCbomHref(INVENTORY)} download className={cn(buttonVariants({ variant: "outline" }), "max-md:hidden")}>
             <DownloadIcon data-icon="inline-start" />
             Export CBOM
           </a>
         )}
-        {g.can.commission && (
+        {g.can.commission && commissionRealm && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
             Commission node
@@ -80,7 +91,7 @@ function Overview() {
       <div className="flex flex-wrap items-start gap-4">
         <AttentionList items={attention} className="min-w-0 grow-999 basis-140" />
         <div className="flex min-w-0 grow basis-80 flex-col gap-4">
-          <CredentialCard />
+          {!g.scopedManager && !g.isUserOnly && <CredentialCard />}
           <PlatformCard />
         </div>
       </div>
@@ -104,9 +115,9 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   const product = (id: ProductId) => products.find((p) => p.id === id)
   const realmIds = g.realms.map((r) => r.id)
 
-  const inventory = useRealmInventories(realmIds, INVENTORY, { enabled: g.can.audit })
-  const accounts = useAccounts(g.can.audit)
-  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const inventory = useRealmInventories(realmIds, INVENTORY, { enabled: g.can.discover })
+  const accounts = useAccounts(g.can.manage)
+  const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const tests = useAuditTests(g.can.audit)
 
   const state = (pending: boolean, error: Error | null): Tile["state"] =>
@@ -254,7 +265,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   )
 
   // A realm credential running out cuts a whole realm off.
-  if (g.adopted && g.credential.tone !== "default")
+  if (g.adopted && !g.scopedManager && !g.isUserOnly && g.credential.notAfter && g.credential.tone !== "default")
     attention.push({
       key: "credential",
       level: clockLevel(g.credential.days),
@@ -290,7 +301,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     })
   }
 
-  if (g.can.audit && g.refused24)
+  if (g.can.realmAudit && g.refused24)
     attention.push({
       key: "refused",
       level: "high",

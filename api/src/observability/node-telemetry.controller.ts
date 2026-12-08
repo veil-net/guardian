@@ -2,8 +2,9 @@ import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -66,20 +67,24 @@ export class NodeTelemetryController {
     private readonly inBand: InBandTelemetry,
     private readonly metrics: NodeMetricsService,
     private readonly flowRecords: FlowsService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   /** The admin node's last answer from this node, whole. */
   @Get('nodes/:id/in-band')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('telemetry:read')
   async answer(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<{
     inBand: { state: InBandState; reason: string | null };
     askedAt: string | null;
     failure: string | null;
     answer: InBandAnswer | null;
   }> {
+    await this.realmAccess.assertNodeAccess(realmId, id, user);
     const [realm, node] = await Promise.all([
       this.realms.findOne(realmId),
       this.nodes.findOne(realmId, id),
@@ -96,12 +101,15 @@ export class NodeTelemetryController {
 
   /** Every chart in the catalogue, over one range. */
   @Get('nodes/:id/metrics')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('telemetry:read')
   async history(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Query() query: HistoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<{ prometheus: Store } & Partial<NodeHistoryView>> {
+    await this.realmAccess.assertNodeAccess(realmId, id, user);
     const range = query.range ?? '1h';
 
     // By the id in the path, beside the lookup: a node in another realm is
@@ -116,13 +124,15 @@ export class NodeTelemetryController {
     return history;
   }
 
-  /** The node's flows, and the circuits it relayed. Auditor and above. */
+  /** The node's flows, and the circuits it relayed. Auditor and Manager (for their realms). */
   @Get('nodes/:id/flows')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('telemetry:read')
   async flows(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Query() query: FlowsQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<
     { prometheus: Store; exportsFlows: boolean; window: FlowWindow } & Partial<{
       flows: FlowRow[];
@@ -130,6 +140,7 @@ export class NodeTelemetryController {
       total: number;
     }>
   > {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const window = query.window ?? '1h';
     const [node, answered] = await Promise.all([
       this.nodes.findOne(realmId, id),
@@ -150,15 +161,18 @@ export class NodeTelemetryController {
    * counted once. Auditor and above, as a node's flows are.
    */
   @Get('flows')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('telemetry:read')
   async realmFlows(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: RealmFlowsQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<
     { prometheus: Store; window: FlowWindow } & Partial<{
       flows: RealmFlowRow[];
     }>
   > {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const window = query.window ?? '1h';
     // Side by side: the realm's 404 still wins, and one that exists costs one
     // round trip.
@@ -174,15 +188,21 @@ export class NodeTelemetryController {
 
   /** A realm's last hour, summed across its nodes, for the live card. */
   @Get('telemetry/hour')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('telemetry:read')
   async hour(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
   ) {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const ownedBy = this.realmAccess.ownedNodeFilter(user);
     // The realm's nodes as the database has them, beside the realm: one that
     // does not exist is a 404 rather than an empty hour.
     const [, nodes] = await Promise.all([
       this.realms.findOne(realmId),
-      this.nodes.roster(realmId, 'active'),
+      ownedBy
+        ? this.nodes.findAll(realmId, 'active', ownedBy)
+        : this.nodes.roster(realmId, 'active'),
     ]);
 
     return fromStore(this.metrics.configured(), () =>
@@ -196,21 +216,27 @@ export class NodeTelemetryController {
    * a node.
    */
   @Get('telemetry/series')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('telemetry:read')
   async series(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: HistoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<
     { prometheus: Store; range: Range } & Partial<{
       nodes: Record<string, [number, number][]>;
     }>
   > {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const range = query.range ?? '1h';
+    const ownedBy = this.realmAccess.ownedNodeFilter(user);
     // As the hour is read: the realm's 404 first, its nodes as the database
     // has them.
     const [, nodes] = await Promise.all([
       this.realms.findOne(realmId),
-      this.nodes.roster(realmId, 'active'),
+      ownedBy
+        ? this.nodes.findAll(realmId, 'active', ownedBy)
+        : this.nodes.roster(realmId, 'active'),
     ]);
     const answered = await fromStore(this.metrics.configured(), () =>
       this.metrics.realmSeries(

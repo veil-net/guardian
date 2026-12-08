@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
@@ -84,10 +85,10 @@ export class DecisionDto {
 const READERS = [GuardianRole.Auditor, EXTERNAL_AUDITOR] as const;
 
 /**
- * The auditor workspace. Opening an audit and admitting its auditors is
- * `admin`; reading is auditor and above, or a current member holding
- * `guardian-external-auditor`; members raise and decide requests, managers
- * and above answer them.
+ * The auditor workspace. Opening an audit, admitting its auditors, and
+ * answering requests are `admin`; reading is `auditor` (and `admin`), or a
+ * current member holding `guardian-external-auditor`; members raise and decide
+ * requests.
  */
 @Controller('audit/audits')
 export class WorkspaceController {
@@ -170,7 +171,7 @@ export class WorkspaceController {
   }
 
   @Post(':id/requests/:requestId/comments')
-  @Roles(GuardianRole.Manager, EXTERNAL_AUDITOR)
+  @Roles(GuardianRole.Admin, EXTERNAL_AUDITOR)
   comment(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
@@ -181,8 +182,8 @@ export class WorkspaceController {
   }
 
   @Post(':id/requests/:requestId/answer')
-  @HttpCode(200)
-  @Roles(GuardianRole.Manager)
+  @HttpCode(HttpStatus.OK)
+  @Roles(GuardianRole.Admin)
   answer(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('requestId', new ParseUUIDPipe()) requestId: string,

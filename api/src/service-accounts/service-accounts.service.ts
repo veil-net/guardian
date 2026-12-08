@@ -1,0 +1,589 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'node:crypto';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+
+import { SERVICE_ACCOUNT_SCOPES } from '../auth/roles';
+import { TokenRevocations } from '../auth/token-revocations';
+import type { Actor } from '../common/actor';
+import {
+  newestFirst,
+  rangeWhere,
+  toPage,
+  type Page,
+  type Range,
+} from '../common/paging';
+import { Turns } from '../common/turns';
+import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  realms,
+  serviceAccountEvents,
+  serviceAccountRealms,
+  serviceAccounts,
+  type ServiceAccountEventAction,
+  type ServiceAccountRealmScope,
+  type ServiceAccountRow,
+} from '../database/schema';
+import {
+  KeycloakServiceAccountsClient,
+  SERVICE_ACCOUNT_PREFIX,
+} from './keycloak-service-accounts.client';
+import {
+  toServiceAccountEventView,
+  toServiceAccountView,
+  type CreateServiceAccountDto,
+  type CreatedServiceAccountView,
+  type RotatedServiceAccountView,
+  type ServiceAccountEventView,
+  type ServiceAccountView,
+  type ServiceAccountsListView,
+  type UpdateServiceAccountDto,
+} from './service-accounts.dto';
+
+const DAY_MS = 86_400_000;
+
+@Injectable()
+export class ServiceAccountsService {
+  private readonly logger = new Logger(ServiceAccountsService.name);
+  private readonly changes = new Turns();
+
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly keycloak: KeycloakServiceAccountsClient,
+    private readonly revocations: TokenRevocations,
+    private readonly config: ConfigService,
+  ) {}
+
+  private endpoints(): { mcpUrl: string; tokenUrl: string } {
+    const rawApi = (
+      this.config.get<string>('guardian.apiUrl') ?? 'https://localhost'
+    ).replace(/\/+$/, '');
+    const issuer = (
+      this.config.get<string>('oidc.issuer') ?? `${rawApi}/auth/realms/guardian`
+    ).replace(/\/+$/, '');
+    return {
+      mcpUrl: `${rawApi}/mcp`,
+      tokenUrl: `${issuer}/protocol/openid-connect/token`,
+    };
+  }
+
+  async list(): Promise<ServiceAccountsListView> {
+    const rows = await this.db
+      .select()
+      .from(serviceAccounts)
+      .orderBy(desc(serviceAccounts.createdAt));
+
+    const realmMap = await this.loadRealmIds(rows.map((r) => r.id));
+    const { mcpUrl, tokenUrl } = this.endpoints();
+    const now = Date.now();
+
+    return {
+      mcpUrl,
+      tokenUrl,
+      availableScopes: SERVICE_ACCOUNT_SCOPES,
+      serviceAccounts: rows.map((row) =>
+        toServiceAccountView(row, realmMap.get(row.id) ?? [], now),
+      ),
+    };
+  }
+
+  async findOne(id: string): Promise<ServiceAccountView> {
+    const row = await this.requireRow(id);
+    const realmMap = await this.loadRealmIds([row.id]);
+    return toServiceAccountView(row, realmMap.get(row.id) ?? []);
+  }
+
+  async events(range: Range): Promise<Page<ServiceAccountEventView>> {
+    const conditions = rangeWhere(
+      serviceAccountEvents.at,
+      serviceAccountEvents.id,
+      range,
+    );
+    const rows = await this.db
+      .select()
+      .from(serviceAccountEvents)
+      .where(conditions.length ? and(...conditions) : undefined)
+      .orderBy(...newestFirst(serviceAccountEvents.at, serviceAccountEvents.id))
+      .limit(range.limit + 1);
+    return toPage(rows, range.limit, toServiceAccountEventView);
+  }
+
+  async create(
+    body: CreateServiceAccountDto,
+    actor: Actor,
+  ): Promise<CreatedServiceAccountView> {
+    const realmIds = body.realmIds ?? [];
+    this.validateRealmScope(body.realmScope, realmIds);
+
+    return this.changes.run(async () => {
+      if (realmIds.length > 0) {
+        await this.assertSubRealmsExist(realmIds);
+      }
+
+      const [dup] = await this.db
+        .select({ id: serviceAccounts.id })
+        .from(serviceAccounts)
+        .where(
+          and(
+            sql`lower(${serviceAccounts.name}) = lower(${body.name})`,
+            isNull(serviceAccounts.revokedAt),
+          ),
+        )
+        .limit(1);
+      if (dup) {
+        throw new ConflictException(
+          `An active service account named "${body.name}" already exists.`,
+        );
+      }
+
+      const clientId = `${SERVICE_ACCOUNT_PREFIX}${randomBytes(6).toString('hex')}`;
+      const evtId = await this.recordPending(actor, {
+        serviceAccountId: null,
+        clientId,
+        name: body.name,
+        action: 'created',
+        detail: {
+          scopes: body.scopes,
+          realmScope: body.realmScope,
+          realmIds,
+          expiresInDays: body.expiresInDays,
+        },
+      });
+
+      let kc: Awaited<
+        ReturnType<KeycloakServiceAccountsClient['createServiceAccountClient']>
+      >;
+      try {
+        kc = await this.keycloak.createServiceAccountClient(
+          clientId,
+          body.name,
+          body.description ?? '',
+        );
+      } catch (error) {
+        await this.failEvent(evtId, error);
+        throw error;
+      }
+
+      const expiresAt = new Date(Date.now() + body.expiresInDays * DAY_MS);
+      let row: ServiceAccountRow;
+      try {
+        row = await this.db.transaction(async (tx) => {
+          const [inserted] = await tx
+            .insert(serviceAccounts)
+            .values({
+              name: body.name,
+              description: body.description ?? '',
+              clientId: kc.clientId,
+              keycloakClientUuid: kc.keycloakClientUuid,
+              subject: kc.subject,
+              scopes: [...body.scopes],
+              realmScope: body.realmScope,
+              enabled: true,
+              expiresAt,
+              createdBySubject: actor.subject,
+              createdByUsername: actor.username,
+            })
+            .returning();
+
+          if (realmIds.length > 0) {
+            await tx.insert(serviceAccountRealms).values(
+              realmIds.map((realmId) => ({
+                serviceAccountId: inserted.id,
+                realmId,
+              })),
+            );
+          }
+          return inserted;
+        });
+      } catch (error) {
+        await this.keycloak
+          .deleteServiceAccountClient(kc.clientId, kc.keycloakClientUuid)
+          .catch((e: unknown) =>
+            this.logger.error(
+              `Rollback failed deleting Keycloak client ${kc.clientId}: ${String(e)}`,
+            ),
+          );
+        await this.failEvent(evtId, error);
+        throw error;
+      }
+
+      await this.settleEvent(evtId, row.id);
+      const { mcpUrl, tokenUrl } = this.endpoints();
+      this.logger.log(
+        `Service account created: ${row.name} (${row.clientId}) by ${actor.username ?? actor.subject}`,
+      );
+
+      return {
+        serviceAccount: toServiceAccountView(row, realmIds),
+        clientSecret: kc.clientSecret,
+        mcpUrl,
+        tokenUrl,
+      };
+    });
+  }
+
+  async update(
+    id: string,
+    body: UpdateServiceAccountDto,
+    actor: Actor,
+  ): Promise<ServiceAccountView> {
+    if (
+      body.description === undefined &&
+      body.scopes === undefined &&
+      body.realmScope === undefined &&
+      body.realmIds === undefined &&
+      body.enabled === undefined &&
+      body.expiresInDays === undefined
+    ) {
+      throw new BadRequestException('Specify at least one field to update.');
+    }
+
+    return this.changes.run(async () => {
+      const existing = await this.requireRow(id);
+      if (existing.revokedAt !== null) {
+        throw new ConflictException(
+          'This service account has been revoked and cannot be modified.',
+        );
+      }
+
+      const nextRealmScope = body.realmScope ?? existing.realmScope;
+      const currentRealms =
+        (await this.loadRealmIds([existing.id])).get(existing.id) ?? [];
+      const nextRealmIds =
+        body.realmIds !== undefined
+          ? body.realmIds
+          : nextRealmScope === 'specific'
+            ? currentRealms
+            : [];
+      this.validateRealmScope(nextRealmScope, nextRealmIds);
+      if (body.realmIds !== undefined && nextRealmIds.length > 0) {
+        await this.assertSubRealmsExist(nextRealmIds);
+      }
+
+      const action: ServiceAccountEventAction =
+        body.enabled === false && existing.enabled
+          ? 'disabled'
+          : body.enabled === true &&
+              !existing.enabled &&
+              body.description === undefined &&
+              body.scopes === undefined &&
+              body.realmScope === undefined &&
+              body.realmIds === undefined &&
+              body.expiresInDays === undefined
+            ? 'enabled'
+            : 'updated';
+
+      const evtId = await this.recordPending(actor, {
+        serviceAccountId: existing.id,
+        clientId: existing.clientId,
+        name: existing.name,
+        action,
+        detail: {
+          ...(body.scopes ? { scopes: body.scopes } : {}),
+          ...(body.realmScope ? { realmScope: body.realmScope } : {}),
+          ...(body.realmIds ? { realmIds: body.realmIds } : {}),
+          ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+          ...(body.expiresInDays !== undefined
+            ? { expiresInDays: body.expiresInDays }
+            : {}),
+        },
+      });
+
+      let toggledKeycloak = false;
+      try {
+        if (body.enabled !== undefined && body.enabled !== existing.enabled) {
+          await this.keycloak.setEnabled(
+            existing.clientId,
+            existing.keycloakClientUuid,
+            body.enabled,
+          );
+          toggledKeycloak = true;
+        }
+
+        const nextExpiresAt =
+          body.expiresInDays !== undefined
+            ? new Date(Date.now() + body.expiresInDays * DAY_MS)
+            : existing.expiresAt;
+
+        const updated = await this.db.transaction(async (tx) => {
+          const [nextRow] = await tx
+            .update(serviceAccounts)
+            .set({
+              description: body.description ?? existing.description,
+              scopes: body.scopes ? [...body.scopes] : existing.scopes,
+              realmScope: nextRealmScope,
+              enabled: body.enabled ?? existing.enabled,
+              expiresAt: nextExpiresAt,
+              updatedAt: new Date(),
+            })
+            .where(eq(serviceAccounts.id, existing.id))
+            .returning();
+
+          if (body.realmScope !== undefined || body.realmIds !== undefined) {
+            await tx
+              .delete(serviceAccountRealms)
+              .where(eq(serviceAccountRealms.serviceAccountId, existing.id));
+            if (nextRealmIds.length > 0) {
+              await tx.insert(serviceAccountRealms).values(
+                nextRealmIds.map((realmId) => ({
+                  serviceAccountId: existing.id,
+                  realmId,
+                })),
+              );
+            }
+          }
+          return nextRow;
+        });
+        // Postgres has committed; do not roll back Keycloak if post-commit
+        // event logging fails.
+        toggledKeycloak = false;
+
+        if (body.enabled === false) {
+          this.revocations.revoke(existing.subject);
+        }
+        await this.settleEvent(evtId);
+        return toServiceAccountView(updated, nextRealmIds);
+      } catch (error) {
+        if (toggledKeycloak) {
+          await this.keycloak
+            .setEnabled(
+              existing.clientId,
+              existing.keycloakClientUuid,
+              existing.enabled,
+            )
+            .catch((e: unknown) =>
+              this.logger.error(
+                `Rollback failed restoring Keycloak enabled=${String(existing.enabled)} for ${existing.clientId}: ${String(e)}`,
+              ),
+            );
+        }
+        await this.failEvent(evtId, error);
+        throw error;
+      }
+    });
+  }
+
+  async rotate(id: string, actor: Actor): Promise<RotatedServiceAccountView> {
+    return this.changes.run(async () => {
+      const existing = await this.requireRow(id);
+      if (existing.revokedAt !== null) {
+        throw new ConflictException(
+          'Cannot rotate secret for a revoked service account.',
+        );
+      }
+
+      const evtId = await this.recordPending(actor, {
+        serviceAccountId: existing.id,
+        clientId: existing.clientId,
+        name: existing.name,
+        action: 'secret-rotated',
+        detail: {},
+      });
+
+      try {
+        const clientSecret = await this.keycloak.rotateSecret(
+          existing.clientId,
+          existing.keycloakClientUuid,
+        );
+        this.revocations.revoke(existing.subject);
+        await this.settleEvent(evtId);
+        return {
+          id: existing.id,
+          clientId: existing.clientId,
+          clientSecret,
+        };
+      } catch (error) {
+        await this.failEvent(evtId, error);
+        throw error;
+      }
+    });
+  }
+
+  async revoke(id: string, actor: Actor): Promise<void> {
+    await this.changes.run(async () => {
+      const existing = await this.requireRow(id);
+      if (existing.revokedAt !== null) {
+        throw new ConflictException('Service account is already revoked.');
+      }
+
+      const evtId = await this.recordPending(actor, {
+        serviceAccountId: existing.id,
+        clientId: existing.clientId,
+        name: existing.name,
+        action: 'revoked',
+        detail: {},
+      });
+
+      try {
+        try {
+          await this.keycloak.deleteServiceAccountClient(
+            existing.clientId,
+            existing.keycloakClientUuid,
+          );
+        } catch (err) {
+          // If the Keycloak client was already removed out-of-band or on an
+          // earlier partial retry, proceed to mark the DB row revoked.
+          if (!(err instanceof NotFoundException)) throw err;
+        }
+        // Invalidate existing short-lived JWTs immediately after Keycloak deletion
+        // so even a transient DB failure cannot leave tokens accepted.
+        this.revocations.revoke(existing.subject);
+        await this.db
+          .update(serviceAccounts)
+          .set({
+            enabled: false,
+            revokedAt: new Date(),
+            revokedBySubject: actor.subject,
+            revokedByUsername: actor.username,
+            updatedAt: new Date(),
+          })
+          .where(eq(serviceAccounts.id, existing.id));
+        await this.settleEvent(evtId);
+      } catch (error) {
+        await this.failEvent(evtId, error);
+        throw error;
+      }
+    });
+  }
+
+  private validateRealmScope(
+    scope: ServiceAccountRealmScope,
+    realmIds: string[],
+  ): void {
+    if (scope === 'specific' && realmIds.length === 0) {
+      throw new BadRequestException(
+        'realmIds must name at least one sub-realm when realmScope is "specific".',
+      );
+    }
+    if (scope !== 'specific' && realmIds.length > 0) {
+      throw new BadRequestException(
+        'realmIds may only be provided when realmScope is "specific".',
+      );
+    }
+  }
+
+  private async assertSubRealmsExist(realmIds: string[]): Promise<void> {
+    const rows = await this.db
+      .select({ id: realms.id })
+      .from(realms)
+      .where(
+        and(
+          inArray(realms.id, realmIds),
+          gt(realms.depth, 0),
+          eq(realms.status, 'active'),
+        ),
+      );
+    if (rows.length !== realmIds.length) {
+      throw new BadRequestException(
+        'Every realmId must reference an active sub-realm (depth > 0).',
+      );
+    }
+  }
+
+  private async requireRow(id: string): Promise<ServiceAccountRow> {
+    const [row] = await this.db
+      .select()
+      .from(serviceAccounts)
+      .where(eq(serviceAccounts.id, id))
+      .limit(1);
+    if (!row) throw new NotFoundException('Service account not found.');
+    return row;
+  }
+
+  private async loadRealmIds(ids: string[]): Promise<Map<string, string[]>> {
+    const map = new Map<string, string[]>();
+    if (ids.length === 0) return map;
+    const rows = await this.db
+      .select({
+        serviceAccountId: serviceAccountRealms.serviceAccountId,
+        realmId: serviceAccountRealms.realmId,
+      })
+      .from(serviceAccountRealms)
+      .where(inArray(serviceAccountRealms.serviceAccountId, ids));
+    for (const row of rows) {
+      const list = map.get(row.serviceAccountId) ?? [];
+      list.push(row.realmId);
+      map.set(row.serviceAccountId, list);
+    }
+    return map;
+  }
+
+  private async recordPending(
+    actor: Actor,
+    input: {
+      serviceAccountId: string | null;
+      clientId: string;
+      name: string;
+      action: ServiceAccountEventAction;
+      detail: Record<string, unknown>;
+    },
+  ): Promise<string> {
+    const [evt] = await this.db
+      .insert(serviceAccountEvents)
+      .values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        sourceAddr: actor.sourceAddr,
+        serviceAccountId: input.serviceAccountId,
+        clientId: input.clientId,
+        name: input.name,
+        action: input.action,
+        outcome: 'pending',
+        detail: input.detail,
+      })
+      .returning({ id: serviceAccountEvents.id });
+    return evt.id;
+  }
+
+  private async finishEvent(
+    eventId: string,
+    outcome: 'done' | 'failed',
+    error: string | null,
+    serviceAccountId?: string,
+  ): Promise<void> {
+    await this.db
+      .update(serviceAccountEvents)
+      .set({
+        outcome,
+        error,
+        // Record completion time on success so restart-seeded token revocations
+        // cover any JWT minted during the Keycloak call window.
+        ...(outcome === 'done' ? { at: new Date() } : {}),
+        ...(serviceAccountId ? { serviceAccountId } : {}),
+      })
+      .where(eq(serviceAccountEvents.id, eventId));
+  }
+
+  /**
+   * Post-commit settle: Keycloak and the primary Postgres write already
+   * succeeded, so a transient error updating the audit row must never throw
+   * away a one-time secret response or mark the event failed.
+   */
+  private async settleEvent(
+    eventId: string,
+    serviceAccountId?: string,
+  ): Promise<void> {
+    await this.finishEvent(eventId, 'done', null, serviceAccountId).catch(
+      (e: unknown) =>
+        this.logger.warn(
+          `Failed to settle completed service account event ${eventId}: ${String(e)}`,
+        ),
+    );
+  }
+
+  private async failEvent(eventId: string, error: unknown): Promise<void> {
+    await this.finishEvent(eventId, 'failed', String(error)).catch(
+      (e: unknown) =>
+        this.logger.warn(
+          `Failed to record failed service account event ${eventId}: ${String(e)}`,
+        ),
+    );
+  }
+}

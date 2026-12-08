@@ -234,7 +234,7 @@ export function NetworkMap({ className }: { className?: string }) {
     >
       <PanelHeader
         title="Network map"
-        meta={scene && g.can.audit ? "Realms, their nodes and the last hour's flows" : "Realms and their active nodes"}
+        meta={scene && g.can.realmAudit ? "Realms, their nodes and the last hour's flows" : "Realms and their active nodes"}
         action={
           scene && (
             <div className="flex items-center gap-2">
@@ -390,6 +390,8 @@ export function HourCard({
           <SeriesChart chart={chart} start={hour.start} end={hour.end} className="h-44" />
         ) : pending ? (
           <Loading label="Querying Prometheus…" lines={3} />
+        ) : hour?.prometheus === "ok" ? (
+          <p className="text-xs text-muted-foreground">No traffic data yet.</p>
         ) : (
           <p className="text-xs text-muted-foreground">
             {hour?.prometheus === "none"
@@ -494,9 +496,11 @@ export function CredentialCard({ className }: { className?: string }) {
         }
         meta={<span className="font-mono">{tierLabel(g.deployment.tier)}</span>}
         action={
-          <Link href="/settings" className={cn(linkText, "text-xs font-medium")}>
-            Settings
-          </Link>
+          g.can.realm ? (
+            <Link href="/settings" className={cn(linkText, "text-xs font-medium")}>
+              Settings
+            </Link>
+          ) : undefined
         }
       />
       <div className="flex flex-col gap-3 p-4">
@@ -608,9 +612,11 @@ export function PlatformCard({ className }: { className?: string }) {
         title="Platform services"
         meta={<span className="font-mono">GET /health/ready · {answered}</span>}
         action={
-          <Link href="/deployment" className={cn(linkText, "text-xs font-medium")}>
-            Stack
-          </Link>
+          g.can.realm ? (
+            <Link href="/deployment" className={cn(linkText, "text-xs font-medium")}>
+              Stack
+            </Link>
+          ) : undefined
         }
       />
       <ServiceRows services={services} />

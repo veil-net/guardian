@@ -1,7 +1,8 @@
 import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import {
@@ -24,25 +25,49 @@ function signInFilter({ type, user }: SignInQueryDto): SignInFilter {
  */
 @Controller('audit')
 export class AuditController {
-  constructor(private readonly audit: AuditService) {}
+  constructor(
+    private readonly audit: AuditService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
+
+  private assertAllRealms(user: GuardianPrincipal): Promise<void> {
+    return this.realmAccess.assertAllRealms(
+      user,
+      'Deployment-wide audit logs require access to all realms.',
+    );
+  }
 
   /** How far each record reaches here, and how the last read of Keycloak went. */
   @Get('keycloak')
   @Roles(GuardianRole.Auditor)
-  records(): Promise<KeycloakRecordsView> {
+  @ServiceScope('audit:read')
+  async records(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<KeycloakRecordsView> {
+    await this.assertAllRealms(user);
     return this.audit.records();
   }
 
   /** Sign-ins and their failures over a period, a page at a time: everyone's, or one person's. */
   @Get('sign-ins')
   @Roles(GuardianRole.Auditor)
-  signIns(@Query() query: SignInQueryDto): Promise<Page<SignInView>> {
+  @ServiceScope('audit:read')
+  async signIns(
+    @Query() query: SignInQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Page<SignInView>> {
+    await this.assertAllRealms(user);
     return this.audit.signIns(toRange(query), signInFilter(query));
   }
 
   @Get('sign-ins.csv')
   @Roles(GuardianRole.Auditor)
-  async signInsCsv(@Query() query: SignInQueryDto): Promise<StreamableFile> {
+  @ServiceScope('audit:read')
+  async signInsCsv(
+    @Query() query: SignInQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
+    await this.assertAllRealms(user);
     const range = toRange(query);
     return streamedAttachment(
       await this.audit.signInsCsv(range, signInFilter(query)),
@@ -54,17 +79,23 @@ export class AuditController {
   /** Changes made through Keycloak's admin API over a period, a page at a time. */
   @Get('keycloak-changes')
   @Roles(GuardianRole.Auditor)
-  keycloakChanges(
+  @ServiceScope('audit:read')
+  async keycloakChanges(
     @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<KeycloakChangeView>> {
+    await this.assertAllRealms(user);
     return this.audit.keycloakChanges(toRange(query));
   }
 
   @Get('keycloak-changes.csv')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('audit:read')
   async keycloakChangesCsv(
     @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
+    await this.assertAllRealms(user);
     const range = toRange(query);
     return streamedAttachment(
       await this.audit.keycloakChangesCsv(range),

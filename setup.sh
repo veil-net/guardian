@@ -458,10 +458,10 @@ SHOW_HOST="${HOST_KIND:+${HOST}}"
 SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
 
 # A second address for the same caddy: this host's IP, named on the edge
-# certificate beside GUARDIAN_HOST and answered on. Optional with direct ingress;
-# required with cloudflare, below, where telemetry has no other way in. EDGE_IP
-# is it once it passes, so that a refused one is not checked against a
-# certificate as well.
+# certificate beside GUARDIAN_HOST and answered on. Optional with both direct
+# and cloudflare ingress (OTLP always targets GUARDIAN_HOST:443). EDGE_IP is it
+# once it passes, so that a refused one is not checked against a certificate as
+# well.
 HOST_IP="${CONF[GUARDIAN_HOST_IP]:-}"
 EDGE_IP=""
 if [ -n "$HOST_IP" ]; then
@@ -485,11 +485,15 @@ fi
 TLS_MODE="${CONF[GUARDIAN_TLS]:-}"
 TLS_CERT="${CONF[GUARDIAN_TLS_CERT]:-}"
 TLS_KEY="${CONF[GUARDIAN_TLS_KEY]:-}"
+TLS_CA="${CONF[GUARDIAN_TLS_CA]:-}"
 ACME_EMAIL="${CONF[GUARDIAN_ACME_EMAIL]:-}"
 # Relative to this directory, wherever setup was run from.
 case "$TLS_CERT" in ""|/*) ;; *) TLS_CERT="${ROOT}/${TLS_CERT}" ;; esac
 case "$TLS_KEY" in ""|/*) ;; *) TLS_KEY="${ROOT}/${TLS_KEY}" ;; esac
+case "$TLS_CA" in ""|/*) ;; *) TLS_CA="${ROOT}/${TLS_CA}" ;; esac
 INSTALL_EDGE=0
+INSTALL_EDGE_CA=0
+HAVE_EDGE_CA=0
 # own_cert_problem CERT NAME -- why CERT cannot be caddy's for GUARDIAN_HOST (and
 # GUARDIAN_HOST_IP), or nothing; and a warning when it expires within 30 days.
 # The same checks for a certificate named now and for one an earlier run
@@ -530,6 +534,25 @@ case "$TLS_MODE" in
       [ -z "$why" ] || problem "${why}. Name the current one in GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY."
     else
       problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
+    fi
+    if [ -n "$TLS_CA" ]; then
+      if [ ! -r "$TLS_CA" ]; then
+        if [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
+          warn "cannot read GUARDIAN_TLS_CA ${TLS_CA}; keeping the CA certificate an earlier run installed"
+          HAVE_EDGE_CA=1
+        else
+          problem "GUARDIAN_TLS_CA ${TLS_CA} cannot be read"
+        fi
+      elif ! openssl x509 -in "$TLS_CA" -noout >/dev/null 2>&1; then
+        problem "GUARDIAN_TLS_CA ${TLS_CA} is not a PEM certificate"
+      elif ! openssl x509 -in "$TLS_CA" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE'; then
+        problem "GUARDIAN_TLS_CA ${TLS_CA} must be a CA certificate (basicConstraints CA:TRUE)"
+      else
+        INSTALL_EDGE_CA=1
+        HAVE_EDGE_CA=1
+      fi
+    elif [ "$INSTALL_EDGE" -eq 0 ] && [ -z "${CONF[GUARDIAN_TLS_CA]+set}" ] && [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
+      HAVE_EDGE_CA=1
     fi ;;
   acme)
     case "$HOST_KIND" in
@@ -575,15 +598,6 @@ PYEOF
     # The tunnel routes a hostname in a Cloudflare zone, and nothing else.
     [ "$HOST_KIND" != ip ] && [ "$HOST_KIND" != local ] \
       || problem "GUARDIAN_INGRESS=cloudflare wants GUARDIAN_HOST to be the tunnel's public DNS name; ${HOST} is not a name Cloudflare can route. This host's IP goes in GUARDIAN_HOST_IP."
-    # Telemetry is OTLP/gRPC, which the tunnel does not carry, so every manifest
-    # sends nodes to caddy at this IP instead -- on the 443 published beside the
-    # tunnel, which therefore has to be reachable.
-    [ -n "$HOST_IP" ] \
-      || problem "GUARDIAN_INGRESS=cloudflare needs GUARDIAN_HOST_IP: nodes export telemetry over OTLP/gRPC, which the tunnel does not carry, so they reach caddy on 443 at this host's IP instead -- $(detect_host), if that is an address they can reach."
-    case "${CONF[GUARDIAN_BIND_ADDR]:-}" in
-      127.*|localhost)
-        problem "GUARDIAN_BIND_ADDR=${CONF[GUARDIAN_BIND_ADDR]} is loopback, and with GUARDIAN_INGRESS=cloudflare nodes export to GUARDIAN_HOST_IP on that published 443: none would reach it. Use 0.0.0.0, or the address GUARDIAN_HOST_IP reaches." ;;
-    esac
     # TLS-ALPN is answered by whoever terminates TLS for the name, and behind the
     # tunnel that is Cloudflare's edge, never caddy: every attempt would fail.
     [ "$TLS_MODE" != acme ] \
@@ -592,20 +606,28 @@ PYEOF
 esac
 
 # Every manifest carries an export block: the collector is part of the stack,
-# so there is nothing to turn off. It is gRPC, which the tunnel does not carry,
-# so behind one nodes export to this host's IP rather than to the name.
+# so there is nothing to turn off. Both direct Caddy ingress and Cloudflare
+# Tunnel (with Zone gRPC and HTTP/2 origin enabled on https://caddy:8444)
+# carry OTLP/gRPC on GUARDIAN_HOST:443.
+OTLP_ENDPOINT="${HOST}:443"
+# And the CA nodes verify the edge certificate with, carried in that block, so
+# a machine needs nothing installed to export. Behind a Cloudflare tunnel nodes
+# meet Cloudflare's public edge certificate, so caCert MUST stay empty (setting
+# it replaces anchor's system root pool and would reject Cloudflare's cert).
 if [ "$INGRESS" = cloudflare ]; then
-  OTLP_ENDPOINT="${HOST_IP}:443"
+  OTLP_CA_FILE=""
 else
-  OTLP_ENDPOINT="${HOST}:443"
+  case "$TLS_MODE" in
+    ""|internal) OTLP_CA_FILE=/srv/app/tls/ca.crt ;;
+    own)
+      if [ "$HAVE_EDGE_CA" -eq 1 ]; then
+        OTLP_CA_FILE=/srv/app/tls/edge-ca.crt
+      else
+        OTLP_CA_FILE=""
+      fi ;;
+    *) OTLP_CA_FILE="" ;;
+  esac
 fi
-# And the CA nodes verify caddy there with, carried in that block, so a machine
-# needs nothing installed to export. The stack's own, as the API container has
-# it mounted; none for a certificate the system roots verify.
-case "$TLS_MODE" in
-  ""|internal) OTLP_CA_FILE=/srv/app/tls/ca.crt ;;
-  *)           OTLP_CA_FILE="" ;;
-esac
 
 
 # The windows and intervals, each optional, in the ranges the API takes. It
@@ -941,11 +963,11 @@ info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
 [ -z "$HOST_IP" ] || info "also at      ${HOST_IP}:443 -- named on caddy's certificate beside ${HOST}"
 info "certificate  ${TLS_MODE}"
 if [ "$INGRESS" = cloudflare ]; then
-  info "ingress      a Cloudflare tunnel to caddy, as ${HOST} (its route is set in the dashboard); 443 also published on ${CONF[GUARDIAN_BIND_ADDR]:-}, for telemetry at ${HOST_IP}"
+  info "ingress      a Cloudflare tunnel to caddy:8444, as ${HOST} (enable Zone gRPC + HTTP/2 origin in the dashboard); local 443 on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
 else
-  info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-}"
+  info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
 fi
-info "telemetry    every manifest exports to ${OTLP_ENDPOINT}${OTLP_CA_FILE:+, carrying the stack CA to verify it with}"
+info "telemetry    every manifest exports to ${OTLP_ENDPOINT}${OTLP_CA_FILE:+, carrying ${OTLP_CA_FILE##*/} to verify it with}"
 [ "${IMAGE_NAMESPACE}${VOLUME_PREFIX}" = guardianguardian ] \
   || info "names        images ${IMAGE_NAMESPACE}/*, TLS volumes ${VOLUME_PREFIX}_*"
 
@@ -1316,6 +1338,12 @@ AUDIT_SECRET_NEW=0
 if [ ! -s "${SECRETS}/keycloak_audit_client_secret" ] || [ "$FORCE" -eq 1 ]; then
   AUDIT_SECRET_NEW=1
 fi
+# And guardian-service-accounts's, which manages dynamic guardian-sa-* clients
+# and ships alongside the two-branch role hierarchy and guardian-service-account role.
+SA_SECRET_NEW=0
+if [ ! -s "${SECRETS}/keycloak_service_accounts_client_secret" ] || [ "$FORCE" -eq 1 ]; then
+  SA_SECRET_NEW=1
+fi
 
 # inventory_token is the bearer the collector hands observed flows to the API
 # with; compose mounts it into those two and nothing else.
@@ -1329,6 +1357,7 @@ for s in \
   keycloak_app_client_secret \
   keycloak_accounts_client_secret \
   keycloak_audit_client_secret \
+  keycloak_service_accounts_client_secret \
   guardian_seal_key \
   inventory_token
 do
@@ -1540,6 +1569,15 @@ copy_ca "${TLS}/keycloak/ca.crt"
 mkdir -p "${TLS}/ca-public"
 copy_ca "${TLS}/ca-public/ca.crt"
 chmod 444 "${TLS}/ca-public/ca.crt"
+if [ "$INSTALL_EDGE_CA" -eq 1 ]; then
+  if ! cmp -s "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"; then
+    [ -f "${TLS}/ca-public/edge-ca.crt" ] && TLS_RELOAD+=(api)
+    install -m 444 "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"
+    info "installed edge CA certificate for OTLP export (edge-ca.crt)"
+  fi
+elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
+  rm -f "${TLS}/ca-public/edge-ca.crt"
+fi
 
 # uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
 # image. These are properties of the upstream images, not choices made here.
@@ -1690,6 +1728,8 @@ KC_ACCOUNTS_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")"
 export KC_ACCOUNTS_CLIENT_SECRET
 KC_AUDIT_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")"
 export KC_AUDIT_CLIENT_SECRET
+KC_SERVICE_ACCOUNTS_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_service_accounts_client_secret")"
+export KC_SERVICE_ACCOUNTS_CLIENT_SECRET
 
 # Rendered beside the current one and swapped in only if it differs, so an
 # unchanged realm is left exactly as it was.
@@ -2086,12 +2126,13 @@ BANNER
        APP_URL="$GUARDIAN_APP_URL" APP_IDLE="$APP_IDLE" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
        AUDIT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")" \
+       SA_SECRET="$(cat "${SECRETS}/keycloak_service_accounts_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e APP_IDLE \
-         -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
+         -e ACCOUNTS_SECRET -e AUDIT_SECRET -e SA_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
 # No errexit here: each step below has its own (run), and a failure costs that
@@ -2319,17 +2360,36 @@ step_audit() {
   admin_scope "$id" audit_scope
 }
 
-# guardian-external-auditor, the outside auditor's realm role, outside the
-# ladder: it holds no role, and no role holds it -- a ladder role holding it
-# would hand it to every holder of that tier. A realm imported before it
-# existed lacks it; one where it was given composites, or put into one, is put
-# back.
-step_external_role() {
-  local role=guardian-external-auditor held roles name client container holder composite members changed=0
+# guardian-service-accounts, the API's manager of dynamic guardian-sa-*
+# confidential clients for MCP and external automation.
+step_service_accounts() {
+  local id
+  id="$(kc get clients -r guardian -q clientId=guardian-service-accounts --fields id --format csv --noquotes)"
+  if [ -z "$id" ]; then
+    printf '{"clientId":"guardian-service-accounts","name":"Guardian API (service accounts)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
+      "$SA_SECRET" | kc create clients -r guardian -f - >/dev/null
+    id="$(client_id guardian-service-accounts)"
+    echo "sa_client=created"
+  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$SA_SECRET" ]; then
+    printf '{"secret":"%s"}' "$SA_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+    echo "sa_client=secret"
+  else
+    echo "sa_client=unchanged"
+  fi
+  service_roles guardian-service-accounts "manage-clients view-users manage-users" sa_roles
+  admin_scope "$id" sa_scope
+}
+
+# Out-of-ladder realm roles: each holds no role, and no role holds it -- a
+# ladder role holding one would hand it to every holder of that tier. A realm
+# imported before one existed lacks it; one where it was given composites, or
+# put into one, is put back.
+ensure_isolated_role() {
+  local role="$1" desc="$2" tag="$3" held roles name client container holder composite members changed=0
   if ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
     kc create roles -r guardian -s "name=${role}" -s composite=false \
-      -s 'description=An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian' >/dev/null
-    echo "external_role=created"
+      -s "description=${desc}" >/dev/null
+    echo "${tag}=created"
     return 0
   fi
   held="$(kc get "roles/${role}/composites" -r guardian --fields name,clientRole,containerId --format csv --noquotes)"
@@ -2351,7 +2411,48 @@ step_external_role() {
       changed=1 ;;
     esac
   done <<< "$roles"
-  [ "$changed" -eq 1 ] && echo "external_role=set" || echo "external_role=unchanged"
+  [ "$changed" -eq 1 ] && echo "${tag}=set" || echo "${tag}=unchanged"
+}
+
+step_external_role() {
+  ensure_isolated_role guardian-external-auditor \
+    'An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian' \
+    external_role
+}
+
+step_role_hierarchy() {
+  local changed=0 members
+  # guardian-admin holds guardian-manager and guardian-auditor
+  members="$(kc get roles/guardian-admin/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  for want in guardian-manager guardian-auditor; do
+    case " $members " in *" $want "*) ;; *)
+      kc add-roles -r guardian --rname guardian-admin --rolename "$want"
+      changed=1 ;;
+    esac
+  done
+  # guardian-manager holds guardian-user and NOT guardian-auditor
+  members="$(kc get roles/guardian-manager/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  case " $members " in *" guardian-auditor "*)
+    kc remove-roles -r guardian --rname guardian-manager --rolename guardian-auditor
+    changed=1 ;;
+  esac
+  case " $members " in *" guardian-user "*) ;; *)
+    kc add-roles -r guardian --rname guardian-manager --rolename guardian-user
+    changed=1 ;;
+  esac
+  # guardian-auditor is standalone (no guardian-user composite)
+  members="$(kc get roles/guardian-auditor/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  case " $members " in *" guardian-user "*)
+    kc remove-roles -r guardian --rname guardian-auditor --rolename guardian-user
+    changed=1 ;;
+  esac
+  [ "$changed" -eq 1 ] && echo "role_hierarchy=set" || echo "role_hierarchy=unchanged"
+}
+
+step_service_account_role() {
+  ensure_isolated_role guardian-service-account \
+    'Confidential Keycloak client_credentials service account for MCP and external automation: outside the ladder, authorised strictly by service_accounts scopes and realm boundary' \
+    service_account_role
 }
 
 run app step_app
@@ -2366,7 +2467,10 @@ if [ -n "$FIRST_ADMIN" ]; then
   run first_admin step_first_admin
 fi
 run audit step_audit
+run service_accounts step_service_accounts
 run external_role step_external_role
+run role_hierarchy step_role_hierarchy
+run service_account_role step_service_account_role
 KCADM
 }
 
@@ -2378,6 +2482,9 @@ POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Sec
 MFA_BY_HAND="Until it is, an administrator created in master signs in with a password alone. In Keycloak's admin console, realm master: Authentication, Required actions, Configure OTP: on, and Set as default action on; and Authentication, Policies, OTP policy: the values secrets/realms/${REALM_TEMPLATE}'s otpPolicy* hold. Any administrator made there before it has Configure OTP added under Users, Required user actions. See docs/identity.md#break-glass."
 AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
 ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
+SA_BY_HAND="Until it is right, managing MCP service accounts answers 503. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-service-accounts, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_service_accounts_client_secret; Service accounts roles: assign realm-management manage-clients, view-users and manage-users and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/mcp.md."
+SA_ROLE_BY_HAND="Until it exists no MCP service account can be created. In Keycloak's admin console, realm guardian, Realm roles: guardian-service-account, with no associated roles, and among no other role's. See docs/mcp.md."
+ROLE_HIERARCHY_BY_HAND="Until updated, guardian-manager still inherits guardian-auditor. In Keycloak's admin console, realm guardian, Realm roles: guardian-admin holds guardian-manager and guardian-auditor; guardian-manager holds guardian-user alone (remove guardian-auditor); guardian-auditor holds no associated roles (remove guardian-user). See docs/identity.md."
 
 # reconcile_keycloak's output, a line each: a step's result (app=updated), or
 # what a failed step said on stderr (audit! <line>).
@@ -2421,9 +2528,19 @@ report_reconciled() {
   got audit_roles=set && info "set guardian-audit's service account to view-events alone"
   got audit_scope=set && info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires"
   got audit=failed && warn "could not make sure Keycloak has the guardian-audit client with this run's secret ($(said audit)). ${AUDIT_BY_HAND}"
+  got sa_client=created && info "created Keycloak's guardian-service-accounts client, which manages guardian-sa-* clients"
+  got sa_client=secret && info "set guardian-service-accounts's secret to ./secrets/keycloak_service_accounts_client_secret"
+  got sa_roles=set && info "set guardian-service-accounts's service account to manage-clients, view-users and manage-users"
+  got sa_scope=set && info "set guardian-service-accounts's client scope to kc-admin-api"
+  got service_accounts=failed && warn "could not make sure Keycloak has the guardian-service-accounts client ($(said service_accounts)). ${SA_BY_HAND}"
   got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
   got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
   got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"
+  got role_hierarchy=set && info "reconciled Keycloak role hierarchy (admin -> manager + auditor; manager -> user; auditor standalone)"
+  got role_hierarchy=failed && warn "could not reconcile Keycloak role composites ($(said role_hierarchy)). ${ROLE_HIERARCHY_BY_HAND}"
+  got service_account_role=created && info "created Keycloak's guardian-service-account role, for MCP/automation service accounts"
+  got service_account_role=set && info "put Keycloak's guardian-service-account role back outside the ladder"
+  got service_account_role=failed && warn "could not make sure Keycloak has the guardian-service-account role ($(said service_account_role)). ${SA_ROLE_BY_HAND}"
   # Written only when this run made the account; a file an earlier one wrote is
   # kept beside it, as --force keeps what it replaces.
   if got first_admin=created; then
@@ -2524,6 +2641,14 @@ print("".join(chars))')"
       reported external_role \
         || warn "Keycloak may have no guardian-external-auditor role, outside the ladder, as a realm imported before the role existed has none: ${NOT_SIGNED_IN}. ${ROLE_BY_HAND}"
     fi
+    if [ "$SA_SECRET_NEW" -eq 1 ]; then
+      { reported sa || reported service_accounts; } \
+        || warn "Keycloak may have no guardian-service-accounts client with this run's secret: ${NOT_SIGNED_IN}. ${SA_BY_HAND}"
+      reported service_account_role \
+        || warn "Keycloak may have no guardian-service-account role, outside the ladder: ${NOT_SIGNED_IN}. ${SA_ROLE_BY_HAND}"
+      reported role_hierarchy \
+        || warn "Keycloak's role composites may still use the old linear hierarchy: ${NOT_SIGNED_IN}. ${ROLE_HIERARCHY_BY_HAND}"
+    fi
     [ -z "$FIRST_ADMIN" ] || reported first_admin \
       || die "could not create ${FIRST_ADMIN}: ${NOT_SIGNED_IN}, in which case there is an admin already and they can create ${FIRST_ADMIN} on the console's People page."
   fi
@@ -2560,7 +2685,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
 ${B}Next${N}
 $([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build --wait\n')
   1. Open https://${HOST} -- the app. Keycloak is at /auth on the same address.
-$([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
+$([ "$TLS_MODE" = internal ] && [ "$INGRESS" != cloudflare ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to the app as the first guardian admin$([ -n "$FIRST_ADMIN" ] && printf ', %s, with the\n     temporary password in ./secrets/first-admin.env' "$FIRST_ADMIN" || printf ' -- ./setup.sh\n     --first-admin <name> makes one, with a temporary password in\n     ./secrets/first-admin.env'). Passwords are not
      printed here, because terminal scrollback, session recordings and CI logs
      all keep them. Everyone after it is made on the console's People page.

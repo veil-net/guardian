@@ -3,10 +3,15 @@ import {
   createParamDecorator,
   type ExecutionContext,
 } from '@nestjs/common';
-import type { GuardianPrincipal, PrincipalRole } from './roles';
+import type {
+  GuardianPrincipal,
+  PrincipalRole,
+  ServiceAccountScope,
+} from './roles';
 
 export const IS_PUBLIC_KEY = 'guardian:isPublic';
 export const REQUIRED_ROLES_KEY = 'guardian:requiredRoles';
+export const REQUIRED_SCOPES_KEY = 'guardian:requiredScopes';
 
 /**
  * Exempts a route from authentication.
@@ -19,18 +24,16 @@ export const REQUIRED_ROLES_KEY = 'guardian:requiredRoles';
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
 
 /**
- * Requires the caller to hold the given Keycloak realm role.
+ * Requires the caller to hold at least one of the given Keycloak realm roles.
  *
- * **Name the lowest tier that may reach the route, and one of them.** The roles
- * are Keycloak composites — admin contains manager contains auditor contains
- * user — so the token carries the effective set and `@Roles(User)` already
- * admits all four. Listing several is how this was written before the hierarchy
- * existed; doing it now means a route that says three things where it means one,
- * and that will drift.
+ * The roles form a two-branch Keycloak composite hierarchy under
+ * `guardian-admin`: `admin ⊃ manager ⊃ user` and `admin ⊃ auditor` (where
+ * `auditor` is standalone and NOT contained in `manager`). Name the lowest
+ * role on each branch that may reach the route — e.g. `@Roles(Auditor, Manager)`
+ * for routes open to both branches, or `@Roles(Auditor)` for audit-only routes.
  *
- * Any-of rather than all-of where more than one is given, which is the right
- * reading for the case that remains: two tiers that are genuinely siblings. A
- * handler needing a conjunction should say so in the handler.
+ * Any-of rather than all-of where more than one is given. A handler needing a
+ * conjunction should say so in the handler.
  */
 export const Roles = (...roles: PrincipalRole[]) =>
   SetMetadata(REQUIRED_ROLES_KEY, roles);
@@ -43,6 +46,14 @@ export const ANY_ACCOUNT_KEY = 'guardian:anyAccount';
  * `@Roles()` is refused to an account holding no tier of the ladder.
  */
 export const AnyAccount = () => SetMetadata(ANY_ACCOUNT_KEY, true);
+
+/**
+ * Capability scope(s) that admit a `guardian-service-account` principal to this
+ * route (any-of). A route without `@ServiceScope(...)` (and without `@AnyAccount()`)
+ * always refuses service accounts with 403.
+ */
+export const ServiceScope = (...scopes: ServiceAccountScope[]) =>
+  SetMetadata(REQUIRED_SCOPES_KEY, scopes);
 
 /** Injects the authenticated principal, or a single field from it. */
 export const CurrentUser = createParamDecorator(

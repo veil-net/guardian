@@ -137,12 +137,14 @@ The true, narrower claim:
 > a node carries, the peer's AnchorID, both overlay addresses (and their IPv4 images),
 > the transport, the destination port, and bytes and packets each way. Never a payload,
 > and never anything about traffic it relays for others but the two hops and the bytes.
-> They are read only at the `guardian-auditor` tier, kept as long as every other series
-> (90 days as shipped), and can be turned off per node at commissioning. The observer
-> that records them also records the node's own traffic beyond the overlay — the
-> servers it reaches, the process that reached each, and each handshake's
-> cryptography — which guardian keeps as the post-quantum inventory: auditor-only too,
-> 90 days from a service's last sighting ([below](#the-post-quantum-inventory)).
+> Excluded from `guardian-user`, they are read only by `guardian-auditor`,
+> `guardian-manager` (for their permitted realms), and `guardian-admin`, kept as
+> long as every other series (90 days as shipped), and can be turned off per node
+> at commissioning. The observer that records them also records the node's own
+> traffic beyond the overlay — the servers it reaches, the process that reached
+> each, and each handshake's cryptography — which guardian keeps as the
+> post-quantum inventory: restricted to the same roles, 90 days from a service's
+> last sighting ([below](#the-post-quantum-inventory)).
 
 That is honest, and for this product it is also fine: there is one operator here.
 The narrower claim would only be a problem in a multi-tenant guardian, which this is
@@ -315,14 +317,14 @@ the counters leave out (below).
   and labelled with the node's role in the flow (`anchor_flow_role`: `client`, `server`,
   `forwarded` or `unknown`), which is fixed for a node's flow and so adds no series.
   Nothing else in a log record is kept, and no daemon log line is accepted.
-- **Read by auditors and above**, in the node's panel: the flows seen in a window, each
+- **Read by managers (for their realms), auditors and admins**, in the node's panel: the flows seen in a window, each
   with its total since the collector first saw it — a short flow is a series that appears
   at its final value, which `increase()` would read as zero — largest first, at most 500,
   which the panel filters by peer, protocol and text and sorts by bytes either way.
 - **Both ends count a flow**, each from its own side; "sent" is what this node sent the
   peer.
 - **A realm's largest flows, in one read** (`GET /realms/:realmId/flows?window&top`,
-  auditors and above): `topk` in PromQL over every active member's series, by bytes both
+  managers for their realms, auditors and admins): `topk` in PromQL over every active member's series, by bytes both
   ways, so the answer is bounded however large the realm — `top` from 1 to 500, 100 by
   default — and says nothing of the flows past them, which `topk` does not count. Each row
   names the member that reported it, and `client`, the AnchorID of the node at the end that
@@ -451,8 +453,9 @@ finer is kept.
 Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
 holds every node's operational detail and has no authentication of its own. The
 API is the only thing that queries it, and the only thing that asks the admin nodes,
-over these routes — `guardian-user`, which through the composites is every role and is
-the tier they are for, except flows, which are `guardian-auditor`'s and up:
+over these routes — `guardian-user` (strictly scoped to owned nodes),
+`guardian-manager` (all realms or allocated sub-realms), `guardian-auditor`
+and `guardian-admin`, except flows, which exclude `guardian-user`:
 
 ```
 GET /realms/:realmId/telemetry                every active node, and what it reports
@@ -461,19 +464,20 @@ GET /realms/:realmId/telemetry/series         each node's connections, ?range=1h
 GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
 GET /realms/:realmId/nodes/:id/in-band        the admin node's last answer, whole
 GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
-GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
-GET /realms/:realmId/flows                    the realm's largest, ?window&top=1..500 — auditor
+GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — manager / auditor / admin
+GET /realms/:realmId/flows                    the realm's largest, ?window&top=1..500 — manager / auditor / admin
 ```
 
 The node panel draws the last three under the node's facts, which stay in view. Its
 **Metrics** tab shows every sample of the in-band answer as a gauge tile, then every
-metric anchor exports as a line chart over time; its **Flows** tab, for auditors, is the
-flows in a table of their own.
+metric anchor exports as a line chart over time; its **Flows** tab, for managers
+(in their realms) and admins, is the flows in a table of their own.
 **Every query is one the API wrote** — a fixed catalogue (`node-metrics.catalogue.ts`)
 filled with nothing but the node's id, escaped — so the panel draws a node's whole
 history without guardian proxying an expression language.
 
-The post-quantum inventory is read from Postgres, by auditors and above, over these:
+The post-quantum inventory is read from Postgres, by managers (for their realms),
+auditors and admins, over these:
 
 ```
 GET /realms/:realmId/inventory                coverage, summary, services worst first, changes, trend

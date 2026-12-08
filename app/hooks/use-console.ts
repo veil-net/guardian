@@ -38,6 +38,7 @@ import {
   roleRank,
   type ConfluxNode,
   type Deployment,
+  type HumanRealmScope,
   type NodeTelemetry,
   type OverlayRealm,
   type Role,
@@ -116,18 +117,67 @@ const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !=
 export function useOperator() {
   const { mode, session } = useSessionStore(useShallow((s) => ({ mode: s.mode, session: s.session })))
   const live = mode === "live"
-  const me = useMe(live, { poll: false })
+  const me = useMe(!session.externalAuditor && (live || session.role === "manager"), { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
   const rank = roleRank(role)
+  const isAdmin = role === "admin"
+  const isManager = role === "admin" || role === "manager"
+  const isAuditorOnly = role === "auditor"
+  const isUserOnly = role === "user"
+  const realmScope: HumanRealmScope =
+    me.data?.realmScope && me.data.realmScope !== "own-created"
+      ? (me.data.realmScope as HumanRealmScope)
+      : isAdmin || isAuditorOnly
+        ? "all"
+        : role === "manager"
+          ? (session.realmScope ?? "all")
+          : isUserOnly
+            ? "owned-nodes"
+            : "none"
+  const scopedManager = role === "manager" && realmScope === "specific"
+  const memberships = me.data?.memberships ?? []
+  const canOperateAnyRealm =
+    isAdmin || (role === "manager" && (!scopedManager || memberships.some((m) => m.access === "operator")))
   return {
     live,
     session,
     me,
     role,
     rank,
-    can: { audit: rank >= roleRank("auditor"), commission: rank >= roleRank("manager"), realm: rank >= roleRank("admin") },
+    realmScope,
+    isAdmin,
+    isManager,
+    isAuditorOnly,
+    isUserOnly,
+    scopedManager,
+    can: {
+      /** Internal auditing & compliance product (Admin + Auditor). */
+      audit: isAdmin || isAuditorOnly,
+      /** Manage product (Admin + Auditor read-only + all-realms Manager). */
+      manage: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
+      /** Discover product (Admin + Auditor + Manager). */
+      discover: isAdmin || isAuditorOnly || isManager,
+      /** Global Discover TLS endpoints & cross-realm reports (Admin + Auditor + all-realms Manager). */
+      discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
+      /** Protect fleet operations product (Admin + Manager + node-scoped User). Hidden from Auditor. */
+      protect: isAdmin || isManager || isUserOnly,
+      /** Per-realm renewals, flows, and per-realm control events (Admin + Auditor + Manager). Hidden from User. */
+      realmAudit: isAdmin || isAuditorOnly || isManager,
+      /** May commission/revoke/delete nodes and assign node owners in at least one accessible realm. */
+      commission: canOperateAnyRealm,
+      /** Issue/renew certificates and watch/probe TLS endpoints (Admin + all-realms Manager). */
+      pkiManage: isAdmin || (role === "manager" && !scopedManager),
+      /** Deployment-wide admin access (realms, compartments, blocks, people write, service accounts write, Stack & Settings). */
+      realm: isAdmin,
+    },
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
+    /** Active sub-realm allocations from `/auth/me` for scoped managers. */
+    memberships,
+    /** Whether this operator may perform manager/operator node actions in a specific realm. */
+    canOperateRealm: (realmId: string) =>
+      isAdmin ||
+      (role === "manager" && (!scopedManager || memberships.some((m) => m.realmId === realmId && m.access === "operator"))),
     flash: (title: string) => toast.add({ title }),
   }
 }
@@ -156,7 +206,23 @@ export function useConsole() {
 
   // The role the API reads off the current token, once it has been asked: an
   // admin may have changed it since sign-in. Until then, the one sign-in saw.
-  const { live, session, me, role, rank, can, externalAuditor } = useOperator()
+  const {
+    live,
+    session,
+    me,
+    role,
+    rank,
+    realmScope,
+    isAdmin,
+    isManager,
+    isAuditorOnly,
+    isUserOnly,
+    scopedManager,
+    can,
+    externalAuditor,
+    memberships,
+    canOperateRealm,
+  } = useOperator()
   // With no role the API refuses every read of the fleet: none is asked.
   const fleet = role !== null
 
@@ -166,7 +232,7 @@ export function useConsole() {
   const allRealms = Object.values(realmsQ.data ?? {})
   const activeIds = fleet ? activeIdsOf(allRealms) : []
   const nodesQ = useRealmNodes(activeIds)
-  const renewalsQ = useRenewals(activeIds, can.audit)
+  const renewalsQ = useRenewals(activeIds, can.realmAudit)
   const telemetryQ = useRealmTelemetry(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
   const blocksQ = useRealmBlocks(activeIds, { enabled: !!guardian.data?.adopted, poll: false })
 
@@ -267,12 +333,20 @@ export function useConsole() {
     credDays,
     pathLen,
     rank,
+    realmScope,
+    isAdmin,
+    isManager,
+    isAuditorOnly,
+    isUserOnly,
+    scopedManager,
     can,
     roleId: ROLE_LADDER.find((r) => r.role === role)?.id ?? "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,
-    /** Holds guardian-external-auditor: with no role of the ladder, its console is the outside auditor's. */
+    /** Holds guardian-external-auditor: with no internal role, its console is the outside auditor's. */
     externalAuditor,
+    memberships,
+    canOperateRealm,
     adopted: deployment.credential === "adopted",
     signerDown: deployment.signer === "degraded",
     // GUARDIAN_CONSOLE_CONTROL=off: the console shows what is in force and acts
@@ -339,7 +413,7 @@ export function useConsole() {
       notAfter: credNotAfter,
       notAfterLabel: credNotAfter ? fdate(credNotAfter) : "—",
       pct: barPct(credLeft, 30),
-      tone: (credLeft <= 14 ? "warn" : "default") as Tone,
+      tone: (credNotAfter && credLeft <= 14 ? "warn" : "default") as Tone,
       error: deployment.lastRenewalError ?? "",
     },
     renewalsByHour,
@@ -347,7 +421,14 @@ export function useConsole() {
     refused24: renewalsByHour.reduce((a, b) => a + b.refused, 0),
     /** Whether the first read of the fleet is still coming in, or failed. */
     status: {
-      pending: guardian.isPending || health.isPending || realmsQ.isPending || nodesQ.pending || renewalsQ.pending || telemetryQ.pending,
+      pending:
+        guardian.isPending ||
+        health.isPending ||
+        realmsQ.isPending ||
+        nodesQ.pending ||
+        renewalsQ.pending ||
+        telemetryQ.pending ||
+        (role === "manager" && me.isPending),
       // Not health's: an API that is not ready answers 503 with what is down,
       // which the console shows rather than going away.
       error:
@@ -393,9 +474,10 @@ export function useConsole() {
  */
 export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const live = useSessionStore((s) => s.mode === "live")
-  useMe(live, { poll: live })
+  const op = useOperator()
+  useMe(!op.externalAuditor && (live || op.role === "manager"), { poll: live })
   useHealth({ poll: live })
-  const reads = useOperator().role !== null
+  const reads = op.role !== null
   const guardian = useGuardian({ poll: live, enabled: reads })
   const realms = useRealms({ enabled: reads })
   const activeIds = reads ? activeIdsOf(Object.values(realms.data ?? {})) : []

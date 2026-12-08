@@ -15,17 +15,17 @@ import { Spinner } from "@/components/ui/spinner"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
 import { ownerName, personName } from "@/components/console/protect/vocabulary"
-import { useAccounts } from "@/hooks/use-accounts"
+import { useAccounts, useOwnerDirectory } from "@/hooks/use-accounts"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { useSetNodeOwner } from "@/hooks/use-nodes"
 
-/** The people a role may read, by id: an auditor's and up, nothing for a user. */
+/** The people a role may read, by id: roles with Manage access, nothing for scoped managers or users. */
 export function usePeople() {
   const g = useConsole()
-  return useAccounts(g.can.audit).data
+  return useAccounts(g.can.manage).data
 }
 
-/** A node's owner at rest, and for a manager the pencil that transfers it. */
+/** A node's owner at rest, and for a manager (including scoped managers in their sub-realms) the pencil that transfers it. */
 export function OwnerEdit({ n, className }: { n: NodeView; className?: string }) {
   const g = useConsole()
   const people = usePeople()
@@ -39,7 +39,7 @@ export function OwnerEdit({ n, className }: { n: NodeView; className?: string })
       ) : (
         <motion.span key="view" {...swap} className={cn("flex min-h-6 min-w-0 items-center gap-1.5", className)}>
           <span className="min-w-0 truncate">{name}</span>
-          {g.can.commission && (
+          {g.canOperateRealm(n.realm) && (
             <EditButton
               ref={pencil}
               label={`owner of ${n.name}`}
@@ -55,13 +55,13 @@ export function OwnerEdit({ n, className }: { n: NodeView; className?: string })
 
 function OwnerForm({ n, onDone, className }: { n: NodeView; onDone: () => void; className?: string }) {
   const g = useConsole()
-  const accounts = useAccounts(g.can.commission)
+  const owners = useOwnerDirectory(g.canOperateRealm(n.realm))
   const hand = useSetNodeOwner()
   const [picked, setPicked] = React.useState(n.owner.subject)
   const [error, setError] = React.useState("")
 
   // Only an enabled person can own a node; the current owner is listed whatever their state.
-  const people = Object.values(accounts.data ?? {})
+  const people = Object.values(owners.data ?? {})
     .filter((a) => a.enabled || a.id === n.owner.subject)
     .sort((a, b) => personName(a).localeCompare(personName(b)))
   const known = people.some((a) => a.id === n.owner.subject)
@@ -84,14 +84,14 @@ function OwnerForm({ n, onDone, className }: { n: NodeView; onDone: () => void; 
       onSubmit={save}
       onCancel={onDone}
       pending={hand.isPending}
-      error={error || accounts.error?.message || ""}
+      error={error || owners.error?.message || ""}
       saveLabel="Transfer"
       pendingLabel="Transferring…"
-      disabled={!accounts.data}
+      disabled={!owners.data}
       // Clear of the tip beside its name above it, so neither crowds the other's target.
       className={cn("min-w-48 pt-1.5", className)}
     >
-      {accounts.data ? (
+      {owners.data ? (
         <NativeSelect
           aria-label="Owner"
           className="w-full"

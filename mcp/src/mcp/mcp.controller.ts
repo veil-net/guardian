@@ -1,0 +1,148 @@
+import {
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  HttpStatus,
+  Logger,
+  Post,
+  Req,
+  Res,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { Request, Response } from 'express';
+import { McpAuthService } from '../auth/mcp-auth.service';
+import { GuardianApiError } from '../guardian/guardian-api.client';
+import { McpServerFactory } from './mcp.factory';
+
+const WWW_AUTHENTICATE = 'Bearer realm="guardian", Basic realm="guardian"';
+
+/**
+ * Stateless MCP Streamable HTTP endpoint at `/mcp`.
+ *
+ * Every request is authenticated against Keycloak / Guardian API (`/auth/me`)
+ * before a scoped per-request `McpServer` is wired to the transport. No MCP
+ * session state is kept in memory across requests, so disabling a service
+ * account or narrowing its scopes takes effect immediately on the next call.
+ */
+@Controller('mcp')
+export class McpController {
+  private readonly logger = new Logger(McpController.name);
+
+  constructor(
+    private readonly auth: McpAuthService,
+    private readonly factory: McpServerFactory,
+  ) {}
+
+  @Post()
+  async handlePost(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const caller = await this.authenticateOrRespond(req, res);
+    if (!caller) return;
+
+    const { server } = this.factory.createForCaller(caller);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    res.on('close', () => {
+      void transport.close();
+      void server.close();
+    });
+
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(`MCP request failed for ${caller.clientId}: ${detail}`);
+      if (!res.headersSent) {
+        res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
+          jsonrpc: '2.0',
+          error: {
+            code: -32603,
+            message: 'Internal MCP server error',
+          },
+          id: null,
+        });
+      }
+    }
+  }
+
+  @Get()
+  async handleGet(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const caller = await this.authenticateOrRespond(req, res);
+    if (!caller) return;
+
+    res.setHeader('Allow', 'POST');
+    res.status(HttpStatus.METHOD_NOT_ALLOWED).json({
+      jsonrpc: '2.0',
+      error: {
+        code: -32000,
+        message:
+          'Stateless MCP server does not support GET SSE streams; use POST /mcp',
+      },
+      id: null,
+    });
+  }
+
+  @Delete()
+  async handleDelete(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const caller = await this.authenticateOrRespond(req, res);
+    if (!caller) return;
+
+    res.setHeader('Allow', 'POST');
+    res.status(HttpStatus.METHOD_NOT_ALLOWED).json({
+      jsonrpc: '2.0',
+      error: {
+        code: -32000,
+        message: 'Stateless MCP server maintains no sessions to terminate',
+      },
+      id: null,
+    });
+  }
+
+  private async authenticateOrRespond(req: Request, res: Response) {
+    try {
+      return await this.auth.authenticate(req.headers.authorization, req.ip);
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        res.setHeader('WWW-Authenticate', WWW_AUTHENTICATE);
+        res.status(HttpStatus.UNAUTHORIZED).json({
+          error: 'unauthorized',
+          message: error.message,
+        });
+        return null;
+      }
+      if (error instanceof ForbiddenException) {
+        res.status(HttpStatus.FORBIDDEN).json({
+          error: 'forbidden',
+          message: error.message,
+        });
+        return null;
+      }
+      if (
+        error instanceof ServiceUnavailableException ||
+        (error instanceof GuardianApiError && error.status >= 500)
+      ) {
+        const status = error instanceof GuardianApiError ? error.status : 503;
+        this.logger.warn(
+          `Upstream service unavailable during MCP auth (${status}): ${error.message}`,
+        );
+        res.status(HttpStatus.SERVICE_UNAVAILABLE).json({
+          error: 'service_unavailable',
+          message: 'Authentication service unavailable',
+        });
+        return null;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Unexpected MCP authentication error: ${detail}`);
+      res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
+        error: 'internal_error',
+        message: 'Authentication error',
+      });
+      return null;
+    }
+  }
+}

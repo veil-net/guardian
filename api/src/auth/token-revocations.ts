@@ -1,8 +1,13 @@
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, gt, inArray, max } from 'drizzle-orm';
+import { and, eq, gt, inArray, max } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
-import { accountEvents, type AccountAction } from '../database/schema';
+import {
+  accountEvents,
+  serviceAccountEvents,
+  serviceAccounts,
+  type AccountAction,
+} from '../database/schema';
 
 /**
  * Tokens issued before a change to their holder's account, refused.
@@ -69,9 +74,39 @@ export class TokenRevocations implements OnModuleInit {
     for (const row of rows) {
       if (row.at) this.revoke(row.subject, row.at);
     }
-    if (rows.length) {
+
+    // Also seed recent service-account secret rotations / disables / revokes so
+    // pre-rotation JWTs stay refused across an API restart.
+    const saRows = await this.db
+      .select({
+        subject: serviceAccounts.subject,
+        at: max(serviceAccountEvents.at),
+      })
+      .from(serviceAccountEvents)
+      .innerJoin(
+        serviceAccounts,
+        eq(serviceAccounts.id, serviceAccountEvents.serviceAccountId),
+      )
+      .where(
+        and(
+          gt(serviceAccountEvents.at, since),
+          inArray(serviceAccountEvents.action, [
+            'secret-rotated',
+            'disabled',
+            'revoked',
+          ]),
+        ),
+      )
+      .groupBy(serviceAccounts.subject);
+
+    for (const row of saRows) {
+      if (row.at) this.revoke(row.subject, row.at);
+    }
+
+    const total = rows.length + saRows.length;
+    if (total) {
       this.logger.log(
-        `Refusing tokens issued before recent changes to ${rows.length} account(s)`,
+        `Refusing tokens issued before recent changes to ${total} account(s)`,
       );
     }
   }

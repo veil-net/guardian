@@ -17,6 +17,7 @@ const account = (over: Partial<AccountView>): AccountView => ({
   email: null,
   enabled: true,
   role: null,
+  realmScope: null,
   createdAt: null,
   pending: [],
   federated: false,

@@ -26,6 +26,7 @@ import {
   Loading,
   Meter,
   Page,
+  PageHeader,
   PanelHeader,
   RowOpenButton,
   StatusDot,
@@ -40,16 +41,27 @@ import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
 import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } from "@/components/console/protect/vocabulary"
 import { exchange } from "@/components/console/reach-grid"
 import { ACTION, BlocksCard, ControlOutcome, detailOf } from "@/components/console/realm-control"
+import { RealmMembersPanel } from "@/components/console/realm-members"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, useRefreshFleet, type NodeView, type RealmView as OverlayRealmView } from "@/hooks/use-console"
 import { useRenameRealm } from "@/hooks/use-realms"
 import { useRenewalHistory, useRenewals } from "@/hooks/use-renewals"
 import { ago, fdate, ftime, plural, short } from "@/lib/guardian/format"
 import { meterTone, timeLeftTone, toneBadge } from "@/lib/guardian/tone"
-import { EmptyState, ReadError } from "@/components/console/states"
+import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 
 /** One overlay realm: its nodes and its delegation. `realmId` is the decoded route segment. */
 export function RealmView({ realmId }: { realmId: string }) {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Realm" description="Overlay realm details and nodes." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Realm realmId={realmId} />
@@ -98,12 +110,15 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
   const heard = active.filter((n) => !g.telemetryOf(n).silent).length
   const expired = active.filter((n) => n.days < 0).length
   const soon = active.filter((n) => n.days >= 0 && n.days <= 7).length
-  const renewals = useRenewals([r.id], g.can.audit)
+  const renewals = useRenewals([r.id], g.can.realmAudit)
   const renewed = renewals.byHour.reduce((sum, h) => sum + h.renewed, 0)
   const refused = renewals.byHour.reduce((sum, h) => sum + h.refused, 0)
   // Name and description only: the range is fixed, as nodes already hold addresses from it.
   const editable = g.can.realm && !r.isRoot
-  const delegation = r.isRoot ? g.credential.days : r.days
+  const hasRootCred = r.isRoot && !!g.credential.notAfter
+  const delegation = hasRootCred ? g.credential.days : r.days
+  const delegationPct = hasRootCred ? g.credential.pct : r.pct
+  const delegationUntil = hasRootCred ? g.credential.notAfterLabel : r.notAfterLabel
   const level = timeLeftTone(delegation)
 
   const tiles: Tile[] = [
@@ -153,18 +168,22 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       label: "Left",
       action: { href: "/protect/realms", label: "Realms" },
       figure: delegation < 0 ? "Expired" : `${delegation} d`,
-      context: `until ${r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}`,
+      context: `until ${delegationUntil}`,
       bar: {
         label: `${r.label} ${r.isRoot ? "realm credential" : "delegation"} remaining`,
         parts: [
-          { key: "left", value: r.isRoot ? g.credential.pct : r.pct, tone: meterTone(level) },
-          { key: "gone", value: 100 - (r.isRoot ? g.credential.pct : r.pct), tone: "muted" },
+          { key: "left", value: delegationPct, tone: meterTone(level) },
+          { key: "gone", value: 100 - delegationPct, tone: "muted" },
         ],
       },
-      counts: [{ key: "renews", n: r.isRoot ? `Renews with ${g.renewal.with}` : "Renews here", word: r.isRoot ? "as the realm credential" : "with the root key on this guardian" }],
+      counts: [
+        hasRootCred
+          ? { key: "renews", n: `Renews with ${g.renewal.with}`, word: "as the realm credential" }
+          : { key: "renews", n: r.isRoot ? "Guardian realm" : "Renews here", word: r.isRoot ? "root delegation" : "with the root key on this guardian" },
+      ],
     },
-    // The renewal record is an auditor's: a user sees no figure from it.
-    ...(g.can.audit
+    // The renewal record is an auditor's (and scoped sub-realm members' for their own realms): a user sees no figure from it.
+    ...(g.can.realmAudit
       ? [
           {
             key: "renewals",
@@ -238,7 +257,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
           )}
         </div>
         {/* On a phone the action takes the width, pinned at the top. */}
-        {g.can.commission && (
+        {g.canOperateRealm(r.id) && (
           <div className="ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:*:flex-1">
             <Button onClick={() => g.openModal({ kind: "commission", realmId: r.id })}>
               <PlusIcon data-icon="inline-start" />
@@ -254,16 +273,17 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
         <RealmNodes r={r} all={all} className="min-w-0 grow-999 basis-160" />
         <div className="flex min-w-0 grow basis-80 flex-col gap-4">
           <RealmFacts r={r} />
+          {!r.isRoot && g.can.realm && <RealmMembersPanel r={r} />}
           {g.can.realm && <CompartmentsPanel r={r} />}
-          {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
+          {g.cliControl && g.canOperateRealm(r.id) && <ControlCredentialCard r={r} />}
         </div>
       </div>
 
       <div className="flex flex-wrap items-start gap-4">
-        {g.can.audit && <RecentRenewals r={r} renewed={renewed} refused={refused} className="min-w-0 grow-999 basis-160" />}
-        <div className={cn("flex min-w-0 grow basis-80 flex-col gap-4", !g.can.audit && "basis-full")}>
+        {g.can.realmAudit && <RecentRenewals r={r} renewed={renewed} refused={refused} className="min-w-0 grow-999 basis-160" />}
+        <div className={cn("flex min-w-0 grow basis-80 flex-col gap-4", !g.can.realmAudit && "basis-full")}>
           <BlocksCard r={r} />
-          {g.can.audit && <LatestRealmControl r={r} />}
+          {g.can.realmAudit && <LatestRealmControl r={r} />}
         </div>
       </div>
 
@@ -324,7 +344,7 @@ function RealmNodes({ r, all, className }: { r: OverlayRealmView; all: NodeView[
             text: "A sub-realm is flat: a gateway and every device that reaches its network must be in the same sub-realm.",
           }}
           action={
-            g.can.commission && (
+            g.canOperateRealm(r.id) && (
               <Button onClick={() => g.openModal({ kind: "commission", realmId: r.id })}>
                 <PlusIcon data-icon="inline-start" />
                 Commission node
@@ -438,13 +458,17 @@ function RealmFacts({ r }: { r: OverlayRealmView }) {
               </>
             ),
           },
-          { k: "Parent", v: <span className="font-sans">{parent ? g.realmView(parent).title : r.isRoot ? g.deployment.parent : "—"}</span> },
+          { k: "Parent", v: <span className="font-sans">{parent ? g.realmView(parent).title : r.isRoot && g.deployment.parent ? g.deployment.parent : "—"}</span> },
           {
             k: "Not after",
             v: (
               <>
-                {r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}
-                <span className="font-sans"> · {r.isRoot ? `renews with ${g.renewal.with}` : "renews here"}</span>
+                {r.isRoot && g.credential.notAfter ? g.credential.notAfterLabel : r.notAfterLabel}
+                {r.isRoot ? (
+                  g.credential.notAfter ? <span className="font-sans"> · renews with {g.renewal.with}</span> : null
+                ) : (
+                  <span className="font-sans"> · renews here</span>
+                )}
               </>
             ),
           },
@@ -524,7 +548,7 @@ function CompartmentsPanel({ r }: { r: OverlayRealmView }) {
 /** The realm's latest renewals, newest first, and its last day in a line. An auditor's and up. */
 function RecentRenewals({ r, renewed, refused, className }: { r: OverlayRealmView; renewed: number; refused: number; className?: string }) {
   const g = useConsole()
-  const record = useRenewalHistory(r.id, {}, g.can.audit)
+  const record = useRenewalHistory(r.id, {}, g.can.realmAudit)
   const recent = (record.data ?? []).slice(0, RECENT)
   return (
     <Card className={cn("gap-0 py-0", className)}>
@@ -577,7 +601,7 @@ function RecentRenewals({ r, renewed, refused, className }: { r: OverlayRealmVie
 /** The latest orders given to the realm's nodes, and the way to the whole record on Access. An auditor's and up. */
 function LatestRealmControl({ r }: { r: OverlayRealmView }) {
   const g = useConsole()
-  const events = useControlEvents(r.id, g.can.audit)
+  const events = useControlEvents(r.id, g.can.realmAudit)
   const latest = (events.data ?? []).slice(0, 5)
   return (
     <Card className="gap-0 py-0">

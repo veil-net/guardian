@@ -21,7 +21,7 @@ import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 
 /**
  * Access, one realm at a time: where each node sits and so which nodes can
@@ -30,6 +30,16 @@ import { ReadError } from "@/components/console/states"
  * console control is off, the credential to act from the CLI.
  */
 export function AccessView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Access" description="Compartments, blocks and control orders." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Access />
@@ -49,7 +59,17 @@ function Access() {
   const realm = g.realms.find((r) => r.id === realmId)
   // Sealed, and an admin's to read: where each node sits says which nodes can reach which.
   const compartments = useRealmCompartments(realmId, g.can.realm && !!realm)
-  if (!realm) return null
+  if (!realm)
+    return (
+      <Page>
+        <PageHeader title="Access" description="Compartments, blocks and control orders." />
+        <EmptyState title="No realms available" className="bg-card ring-1 ring-foreground/10">
+          {g.isUserOnly
+            ? "You do not own any active nodes yet. Once a manager assigns a node to you, its realm access rules appear here."
+            : "No active sub-realms are currently allocated to your account."}
+        </EmptyState>
+      </Page>
+    )
   const r = g.realmView(realm)
   const rows = Object.values(compartments.data ?? {}).sort((a, b) => a.name.localeCompare(b.name))
 
@@ -68,7 +88,7 @@ function Access() {
           <StatusDot tone={g.cliControl ? "muted" : "ok"} className="size-2" />
           {g.cliControl ? "Control from the CLI" : "Control from this console"}
         </span>
-        {g.cliControl && g.can.commission && (
+        {g.cliControl && g.canOperateRealm(r.id) && (
           <Button onClick={() => g.openModal({ kind: "control-credential", realmId: r.id })}>
             <KeyRoundIcon data-icon="inline-start" />
             Issue control credential
@@ -95,11 +115,11 @@ function Access() {
 
       <div className="flex flex-wrap items-start gap-4">
         <BlocksCard r={r} title="Blocks in force" className="min-w-0 grow basis-105" />
-        {g.can.audit && <NetworksServed r={r} className="min-w-0 grow basis-105" />}
-        {g.cliControl && g.can.commission && <ControlCredentialCard r={r} issue={false} className="min-w-0 grow basis-105" />}
+        {g.can.realmAudit && <NetworksServed r={r} className="min-w-0 grow basis-105" />}
+        {g.cliControl && g.canOperateRealm(r.id) && <ControlCredentialCard r={r} issue={false} className="min-w-0 grow basis-105" />}
       </div>
 
-      {g.can.audit && <ControlActivity r={r} />}
+      {g.can.realmAudit && <ControlActivity r={r} />}
     </Page>
   )
 }
@@ -194,7 +214,7 @@ function AccessTiles({ r, rows }: { r: RealmView; rows: ApiRealmCompartments[] |
 /** The networks last set for each node from here, from the record: the node's own configuration takes precedence. */
 function NetworksServed({ r, className }: { r: RealmView; className?: string }) {
   const g = useConsole()
-  const events = useControlEvents(r.id, g.can.audit)
+  const events = useControlEvents(r.id, g.can.realmAudit)
   // The newest order to each node that went through, newest first.
   const latest = new Map<string, NonNullable<typeof events.data>[number]>()
   for (const e of events.data ?? []) if (e.action === "subnets-set" && e.outcome === "done" && e.nodeId && !latest.has(e.nodeId)) latest.set(e.nodeId, e)

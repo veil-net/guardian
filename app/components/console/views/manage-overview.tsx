@@ -53,8 +53,8 @@ export function ManageOverviewView() {
   const creates = g.can.realm && !brokered
   const header = (
     <PageHeader title="Manage" description="Accounts, roles, node ownership and certificates.">
-      {g.can.audit && <IssueCertificateButton variant={creates ? "outline" : "default"} />}
-      {g.can.audit && creates && (
+      {g.can.pkiManage && <IssueCertificateButton variant={creates ? "outline" : "default"} />}
+      {g.can.manage && creates && (
         <Button onClick={() => g.openModal({ kind: "new-account" })}>
           <PlusIcon data-icon="inline-start" />
           Create account
@@ -62,12 +62,12 @@ export function ManageOverviewView() {
       )}
     </PageHeader>
   )
-  if (!g.can.audit)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
-        text="Accounts and certificates are available to the Auditor, Manager and Admin roles."
+        title="Auditor or Manager role required"
+        text="Accounts and certificates are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
   return <ManageOverview header={header} />
@@ -75,9 +75,9 @@ export function ManageOverviewView() {
 
 function ManageOverview({ header }: { header: React.ReactNode }) {
   const g = useConsole()
-  const accounts = useAccounts(g.can.audit)
-  const certs = useCertificates({ enabled: g.can.audit, poll: g.live })
-  const authorities = useAuthorities({ enabled: g.can.audit, poll: g.live })
+  const accounts = useAccounts(g.can.manage)
+  const certs = useCertificates({ enabled: g.can.manage, poll: g.live })
+  const authorities = useAuthorities({ enabled: g.can.manage, poll: g.live })
 
   const people = Object.values(accounts.data ?? {}).sort((a, b) => personName(a).localeCompare(personName(b)))
   const certList = Object.values(certs.data ?? {})
@@ -433,7 +433,7 @@ const RENEW_BANDS = [
  */
 function CertificatesToRenew({ certs, pending, error, className }: { certs: ApiCertificate[]; pending: boolean; error?: string; className?: string }) {
   const g = useConsole()
-  const accounts = useAccounts(g.can.audit)
+  const accounts = useAccounts(g.can.manage)
   const people = Object.values(accounts.data ?? {})
   if (pending) return <PanelLoading title="Certificates to renew" className={className} />
   if (error) return <PanelNote title="Certificates to renew" note={error} className={className} />
@@ -462,7 +462,7 @@ function CertificatesToRenew({ certs, pending, error, className }: { certs: ApiC
         </span>,
       ],
       open: { onOpen: () => g.openCertificate(c.serial) },
-      ...(g.can.commission
+      ...(g.can.pkiManage
         ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
         : {}),
     }))
@@ -526,11 +526,16 @@ function OwnershipCard({
   const holding = rows.filter((r) => r.nodes || r.certificates)
   const none = rows.filter((r) => !r.nodes && !r.certificates).map((r) => personName(r.a))
   const careLink = (a: ApiAccount, care: number) =>
-    care > 0 && (
+    care > 0 &&
+    (g.can.protect ? (
       <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "block text-xs")}>
         {plural(care, "node")} need{care === 1 ? "s" : ""} attention
       </Link>
-    )
+    ) : (
+      <span className="block text-xs text-muted-foreground">
+        {plural(care, "node")} need{care === 1 ? "s" : ""} attention
+      </span>
+    ))
 
   return (
     <Card className={cn("gap-0 py-0", className)}>

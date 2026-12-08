@@ -10,9 +10,13 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { GuardianRole } from '../auth/roles';
+import {
+  ASSIGNABLE_ROLES,
+  type AssignableRole,
+  GuardianRole,
+} from '../auth/roles';
 import { trim } from '../common/dto';
-import type { AccountEventRow } from '../database/schema';
+import type { AccountEventRow, AccountRealmScope } from '../database/schema';
 
 /**
  * Usernames as guardian makes them: lowercase, because Keycloak lowercases
@@ -22,7 +26,7 @@ import type { AccountEventRow } from '../database/schema';
  */
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/;
 
-const ROLES = Object.values(GuardianRole);
+const ROLES = [...ASSIGNABLE_ROLES];
 
 const trimLower = () =>
   Transform(({ value }: { value: unknown }) =>
@@ -58,22 +62,36 @@ export class CreateAccountDto {
   @Length(3, 254)
   email?: string;
 
-  /** One of the four, or null for an account that may sign in and do nothing. */
+  /** One of the four human roles, or null. */
   @ValidateIf((_, value) => value !== null)
   @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })
-  role!: GuardianRole | null;
+  role!: AssignableRole | null;
 }
 
-/** A change to an account: its role, or whether it may sign in. At least one. */
+/** A change to an account: its role, enabled state, or manager realm scope. At least one. */
 export class UpdateAccountDto {
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })
-  role?: GuardianRole | null;
+  role?: AssignableRole | null;
 
   @IsOptional()
   @IsBoolean()
   enabled?: boolean;
+
+  /** For `guardian-manager` accounts: `'all'` realms or `'specific'` allocated sub-realms. */
+  @IsOptional()
+  @IsIn(['all', 'specific'])
+  realmScope?: AccountRealmScope;
+}
+
+/** Minimal user directory entry for node-ownership assignment (`GET /accounts/owners`). */
+export interface OwnerDirectoryEntry {
+  id: string;
+  username: string;
+  firstName: string;
+  lastName: string;
+  enabled: boolean;
 }
 
 /**
@@ -100,6 +118,8 @@ export interface AccountView {
   protected: string | null;
   /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
   externalAuditor: boolean;
+  /** For `guardian-manager` accounts: `'all'` realms (default) or `'specific'` allocated sub-realms; null for other roles. */
+  realmScope: AccountRealmScope | null;
   /** The caller's own account, which no admin may change for themselves. */
   self: boolean;
   /**

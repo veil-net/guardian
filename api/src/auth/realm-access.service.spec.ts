@@ -1,0 +1,263 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+
+import {
+  GuardianRole,
+  SERVICE_ACCOUNT_ROLE,
+  type GuardianPrincipal,
+} from './roles';
+import { RealmAccessService } from './realm-access.service';
+
+/**
+ * Minimal Drizzle mock matching the chained `.select().from().where()...`
+ * calls `RealmAccessService` executes. Each test configures the returned rows
+ * by table / query sequence.
+ */
+function fakeDb(results: unknown[][]) {
+  let idx = 0;
+  const next = () => Promise.resolve(results[idx++] ?? []);
+  const chain = (): Record<string, unknown> => {
+    const obj: Record<string, unknown> = {
+      from: () => obj,
+      innerJoin: () => obj,
+      where: () => obj,
+      limit: () => next(),
+      orderBy: () => next(),
+      then: (
+        onFulfilled: (v: unknown) => unknown,
+        onRejected?: (e: unknown) => unknown,
+      ) => next().then(onFulfilled, onRejected),
+    };
+    return obj;
+  };
+  return {
+    select: () => chain(),
+    selectDistinct: () => chain(),
+  };
+}
+
+describe('RealmAccessService', () => {
+  const admin: GuardianPrincipal = {
+    subject: 'u-admin',
+    roles: [
+      GuardianRole.Admin,
+      GuardianRole.Manager,
+      GuardianRole.Auditor,
+      GuardianRole.User,
+    ],
+  };
+
+  const auditor: GuardianPrincipal = {
+    subject: 'u-auditor',
+    username: 'aud',
+    roles: [GuardianRole.Auditor],
+  };
+
+  const manager: GuardianPrincipal = {
+    subject: 'u-manager',
+    username: 'mgr',
+    roles: [GuardianRole.Manager, GuardianRole.User],
+  };
+
+  const nodeUser: GuardianPrincipal = {
+    subject: 'u-user-1',
+    username: 'alice',
+    roles: [GuardianRole.User],
+  };
+
+  const saAll: GuardianPrincipal = {
+    subject: 'sa-sub-all',
+    username: 'service-account-guardian-sa-1',
+    roles: [SERVICE_ACCOUNT_ROLE],
+    kind: 'service',
+    serviceAccountId: 'sa-1',
+    scopes: ['realms:read', 'telemetry:read'],
+    realmScope: 'all',
+  };
+
+  const saSpecific: GuardianPrincipal = {
+    subject: 'sa-sub-spec',
+    username: 'service-account-guardian-sa-2',
+    roles: [SERVICE_ACCOUNT_ROLE],
+    kind: 'service',
+    serviceAccountId: 'sa-2',
+    scopes: ['realms:read', 'nodes:manage'],
+    realmScope: 'specific',
+  };
+
+  const saOwn: GuardianPrincipal = {
+    subject: 'sa-sub-own',
+    username: 'service-account-guardian-sa-3',
+    roles: [SERVICE_ACCOUNT_ROLE],
+    kind: 'service',
+    serviceAccountId: 'sa-3',
+    scopes: ['realms:manage', 'nodes:manage'],
+    realmScope: 'own-created',
+  };
+
+  it('grants unrestricted realm visibility to admin, auditor, all-scope managers, and all-scope SAs', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [], // managerRealmScope lookup -> no row -> defaults to 'all'
+        [], // assertRealmAccess -> managerRealmScope -> 'all'
+      ]) as never,
+    );
+    await expect(svc.readableRealmIds(admin)).resolves.toBeNull();
+    await expect(svc.readableRealmIds(auditor)).resolves.toBeNull();
+    await expect(svc.readableRealmIds(saAll)).resolves.toBeNull();
+    await expect(svc.readableRealmIds(manager)).resolves.toBeNull();
+    await expect(
+      svc.assertRealmAccess('any-realm', admin, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('any-realm', manager, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('any-realm', saAll, 'operator'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('restricts a scoped guardian-manager (realm_scope=specific) strictly to active allocated sub-realms', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ realmId: 'sub-1' }, { realmId: 'sub-2' }],
+        [{ realmScope: 'specific' }],
+        [{ access: 'operator' }],
+        [{ realmScope: 'specific' }],
+        [],
+      ]) as never,
+    );
+    await expect(svc.readableRealmIds(manager)).resolves.toEqual([
+      'sub-1',
+      'sub-2',
+    ]);
+    await expect(
+      svc.assertRealmAccess('sub-1', manager, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('other-realm', manager, 'viewer'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('fails closed (0 realms) when a scoped manager has no active realm_members rows', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([[{ realmScope: 'specific' }], []]) as never,
+    );
+    await expect(svc.readableRealmIds(manager)).resolves.toEqual([]);
+  });
+
+  it('enforces viewer vs operator access for a scoped manager', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ access: 'viewer' }],
+        [{ realmScope: 'specific' }],
+        [{ access: 'viewer' }],
+      ]) as never,
+    );
+    await expect(
+      svc.assertRealmAccess('sub-1', manager, 'viewer'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('sub-1', manager, 'operator'),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('scopes guardian-user strictly to realms containing owned nodes and rejects operator writes', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmId: 'sub-a' }, { realmId: 'sub-b' }],
+        [{ id: 'node-1' }],
+        [],
+      ]) as never,
+    );
+    expect(svc.ownedNodeFilter(nodeUser)).toBe(nodeUser.subject);
+    expect(svc.ownedNodeFilter(manager)).toBeNull();
+    expect(svc.ownedNodeFilter(auditor)).toBeNull();
+
+    await expect(svc.readableRealmIds(nodeUser)).resolves.toEqual([
+      'sub-a',
+      'sub-b',
+    ]);
+    await expect(
+      svc.assertRealmAccess('sub-a', nodeUser, 'viewer'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('sub-other', nodeUser, 'viewer'),
+    ).rejects.toThrow(NotFoundException);
+    await expect(
+      svc.assertRealmAccess('sub-a', nodeUser, 'operator'),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('assertNodeAccess allows guardian-user on owned nodes and throws 404 on unowned nodes', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
+        [{ id: 'n-mine' }], // assertNodeAccess -> node is owned
+        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
+        [], // assertNodeAccess -> target node is NOT owned
+      ]) as never,
+    );
+    await expect(
+      svc.assertNodeAccess('sub-a', 'n-mine', nodeUser),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertNodeAccess('sub-a', 'n-theirs', nodeUser),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('restricts specific-scope service accounts to service_account_realms rows (404 outside)', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmId: 'sub-allowed' }],
+        [{ realmId: 'sub-allowed' }],
+        [],
+      ]) as never,
+    );
+    await expect(svc.readableRealmIds(saSpecific)).resolves.toEqual([
+      'sub-allowed',
+    ]);
+    await expect(
+      svc.assertRealmAccess('sub-allowed', saSpecific, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('sub-denied', saSpecific, 'viewer'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('restricts own-created service accounts to sub-realms they minted (404 outside)', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([[{ id: 'sub-mine' }], [{ id: 'sub-mine' }], []]) as never,
+    );
+    await expect(svc.readableRealmIds(saOwn)).resolves.toEqual(['sub-mine']);
+    await expect(
+      svc.assertRealmAccess('sub-mine', saOwn, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('sub-prod', saOwn, 'viewer'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('assertAllRealms allows admin, auditor, all-scope manager, and all-scope SA; blocks scoped manager, user, and scoped SAs', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([[], [{ realmScope: 'specific' }]]) as never,
+    );
+    await expect(svc.assertAllRealms(admin)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(auditor)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(saAll)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(manager)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(manager)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertAllRealms(nodeUser)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertAllRealms(saSpecific)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertAllRealms(saOwn)).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+});

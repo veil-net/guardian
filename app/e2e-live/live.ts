@@ -24,11 +24,16 @@ function password(role: Role): string {
 export async function signIn(page: Page, role: Role) {
   await fillSignIn(page, `test-${role}`, password(role))
   await page.locator("#kc-login").click()
-  await page.waitForURL(/\/overview$/)
-  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+  if (role === "auditor") {
+    await page.waitForURL(/\/audit$/)
+    await expect(page.getByRole("heading", { level: 1, name: "Audit" })).toBeVisible()
+  } else {
+    await page.waitForURL(/\/overview$/)
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+  }
 }
 
-export { openPage, sidebar } from "../e2e/shared"
+export { openPage, rail, sidebar } from "../e2e/shared"
 
 /**
  * Revokes and archives whatever the suite created that is still active -- this

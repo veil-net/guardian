@@ -174,7 +174,7 @@ export function AuditEvidenceView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Evidence contains personal information and is available to the Auditor, Manager and Admin roles."
+        text="Evidence contains personal information and is available to the Auditor and Admin roles."
       />
     )
   return (

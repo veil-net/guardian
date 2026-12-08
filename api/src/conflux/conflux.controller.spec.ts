@@ -100,9 +100,12 @@ describe('ConfluxController roles', () => {
         .value as object,
     ) as GuardianRole[];
 
-  it('lets anybody read and download, and only an admin check now', () => {
-    expect(roles('view')).toEqual([GuardianRole.User]);
-    expect(roles('download')).toEqual([GuardianRole.User]);
+  it('lets users and auditors read and download, and only an admin check now', () => {
+    expect(roles('view')).toEqual([GuardianRole.User, GuardianRole.Auditor]);
+    expect(roles('download')).toEqual([
+      GuardianRole.User,
+      GuardianRole.Auditor,
+    ]);
     expect(roles('check')).toEqual([GuardianRole.Admin]);
   });
 });

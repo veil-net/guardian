@@ -26,6 +26,14 @@ import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
 import { ArchiveRealmDialog, NewRealmDialog } from "@/components/console/realm-dialogs"
 import { RevokeDialog } from "@/components/console/revoke-dialog"
+import {
+  DeleteServiceAccountDialog,
+  EditServiceAccountDialog,
+  NewServiceAccountDialog,
+  RotateServiceAccountDialog,
+  ServiceAccountSecretDialog,
+  ToggleServiceAccountDialog,
+} from "@/components/console/service-account-dialogs"
 
 /** Every sheet and dialog the console opens, mounted once and driven by the store. */
 export function ConsoleOverlays() {
@@ -56,6 +64,12 @@ export function ConsoleOverlays() {
       <RotateKeysDialog />
       <StartReviewDialog />
       <NewAuditDialog />
+      <NewServiceAccountDialog />
+      <EditServiceAccountDialog />
+      <ToggleServiceAccountDialog />
+      <RotateServiceAccountDialog />
+      <DeleteServiceAccountDialog />
+      <ServiceAccountSecretDialog />
     </>
   )
 }

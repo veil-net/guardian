@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -14,9 +15,10 @@ import {
 } from '@nestjs/common';
 
 import { AccountsService } from '../accounts/accounts.service';
-import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
-import { GuardianRole } from '../auth/roles';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
   CommissionNodeDto,
@@ -52,15 +54,19 @@ export class ConfluxNodeController {
     private readonly realms: RealmService,
     private readonly collector: CollectorCredentials,
     private readonly accounts: AccountsService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   @Post()
   @Roles(GuardianRole.Manager)
+  @ServiceScope('nodes:manage')
   async commission(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Body() body: CommissionNodeDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<CommissionedNodeView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     const realm = await this.realms.findActive(realmId);
 
     const { node, manifest } = await this.nodes.commission({
@@ -91,27 +97,35 @@ export class ConfluxNodeController {
   }
 
   @Get()
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('nodes:read', 'nodes:manage', 'nodes:control')
   async list(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: ListNodesDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<NodeView[]> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    // A `guardian-user` sees ONLY nodes allocated to them (never another owner).
+    const ownerFilter = this.realmAccess.ownedNodeFilter(user) ?? query.owner;
     // Side by side: the realm's 404 still wins, and a realm that exists costs
     // one round trip rather than two.
     const [, rows] = await Promise.all([
       this.realms.findOne(realmId),
-      this.nodes.findAll(realmId, query.status, query.owner),
+      this.nodes.findAll(realmId, query.status, ownerFilter),
     ]);
 
     return rows.map(toNodeView);
   }
 
   @Get(':id')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('nodes:read', 'nodes:manage', 'nodes:control')
   async findOne(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<NodeView> {
+    await this.realmAccess.assertNodeAccess(realmId, id, user);
     return toNodeView(await this.nodes.findOne(realmId, id));
   }
 
@@ -126,12 +140,24 @@ export class ConfluxNodeController {
    */
   @Patch(':id')
   @Roles(GuardianRole.Manager)
+  @ServiceScope('nodes:manage')
   async update(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() body: UpdateNodeDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<NodeView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    if (
+      body.owner !== undefined &&
+      this.realmAccess.isServiceAccount(user) &&
+      user.realmScope !== 'all'
+    ) {
+      throw new ForbiddenException(
+        'Scoped service accounts cannot reassign node owners.',
+      );
+    }
     if (body.owner === undefined && body.fallback === undefined) {
       throw new BadRequestException(
         'At least one of owner or fallback must be provided.',
@@ -173,22 +199,31 @@ export class ConfluxNodeController {
    * renewal design works to avoid.
    */
   @Get(':id/manifest')
-  @Roles(GuardianRole.Manager)
+  @Roles(GuardianRole.Manager, GuardianRole.User)
+  @ServiceScope('nodes:manage')
   async manifest(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<{ manifest: string }> {
+    if (this.realmAccess.isUserOnly(user)) {
+      await this.realmAccess.assertNodeAccess(realmId, id, user, 'viewer');
+    } else {
+      await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    }
     return { manifest: await this.nodes.manifest(realmId, id) };
   }
 
   @Delete(':id')
   @Roles(GuardianRole.Manager)
+  @ServiceScope('nodes:manage')
   async revoke(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @CurrentUser('subject') subject: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<NodeView> {
-    const node = await this.nodes.revoke(realmId, id, subject);
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    const node = await this.nodes.revoke(realmId, id, user.subject);
 
     // The revoked node's line disappears here, which is the half of revocation
     // that bites immediately. The other half -- its anchor credential -- lapses
@@ -205,11 +240,14 @@ export class ConfluxNodeController {
   @Delete(':id/permanent')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Roles(GuardianRole.Manager)
+  @ServiceScope('nodes:manage')
   async remove(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     await this.nodes.remove(realmId, id, actor);
   }
 }

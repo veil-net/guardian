@@ -38,7 +38,7 @@ import { ProductPages } from "@/components/product-pages"
 import { useCertificates, useEndpoints } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import { allRealmsCbomHref, inventoryExportHref, useScopedInventory } from "@/hooks/use-inventory"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 
 /**
  * Discover's overview: what the fleet's traffic and certificates say about its
@@ -65,18 +65,29 @@ function Discover() {
   const realmName = useRealmName()
 
   const filters = { window: scope.window, source: scope.source, policy: scope.policy }
-  const inv = useScopedInventory(useScopeRealms(scope.realm), filters, { enabled: g.can.audit, poll: g.live })
-  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
-  const endpoints = useEndpoints({ enabled: g.can.audit, poll: false })
-  const cbom = scope.realm === ALL_REALMS ? allRealmsCbomHref(filters) : inventoryExportHref(scope.realm, "cbom", filters)
+  const inv = useScopedInventory(useScopeRealms(scope.realm), filters, { enabled: g.can.discover, poll: g.live })
+  const certificates = useCertificates({ enabled: g.can.discoverGlobal, poll: false })
+  const endpoints = useEndpoints({ enabled: g.can.discoverGlobal, poll: false })
+  const cbom =
+    scope.realm === ALL_REALMS
+      ? g.can.discoverGlobal
+        ? allRealmsCbomHref(filters)
+        : g.realms.length === 1
+          ? inventoryExportHref(g.realms[0].id, "cbom", filters)
+          : null
+      : inventoryExportHref(scope.realm, "cbom", filters)
 
   const header = (
     <PageHeader
       title="Discover"
-      description="Cryptographic posture of the fleet's traffic, certificates and TLS endpoints."
-      scope={g.can.audit && <ScopeSheet scope={scope} set={set} />}
+      description={
+        g.can.discoverGlobal
+          ? "Cryptographic posture of the fleet's traffic, certificates and TLS endpoints."
+          : "Cryptographic posture of your allocated sub-realms' observed traffic."
+      }
+      scope={g.can.discover && <ScopeSheet scope={scope} set={set} />}
     >
-      {g.can.audit && (
+      {g.can.discover && (
         <>
           {/* On a phone the scope sheet holds these. */}
           <ScopeControls className="max-md:hidden">
@@ -84,34 +95,45 @@ function Discover() {
             <WindowChoice value={scope.window} onChange={(window) => set({ window })} />
           </ScopeControls>
           {/* A link: the browser saves the CycloneDX file the API names. */}
-          <a href={cbom} download className={cn(buttonVariants())}>
-            <DownloadIcon data-icon="inline-start" />
-            Export CBOM
-          </a>
+          {cbom && (
+            <a href={cbom} download className={cn(buttonVariants())}>
+              <DownloadIcon data-icon="inline-start" />
+              Export CBOM
+            </a>
+          )}
         </>
       )}
     </PageHeader>
   )
 
-  if (!g.can.audit)
+  if (!g.can.discover)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
+        title="Auditor or Manager role required"
         text="Discover is available to the Auditor, Manager and Admin roles."
       />
     )
 
   const certList = Object.values(certificates.data ?? {})
   const endpointList = Object.values(endpoints.data ?? {}).sort((a, b) => a.host.localeCompare(b.host) || a.port - b.port)
-  const held = (
+  const held = g.can.discoverGlobal ? (
     <section aria-label="Certificates and endpoints" className="grid items-stretch gap-4 md:grid-cols-2">
       <CertificatesCard certs={certList} pending={certificates.isPending} error={certificates.error} />
       <EndpointsCard endpoints={endpointList} pending={endpoints.isPending} error={endpoints.error} />
     </section>
-  )
+  ) : null
 
   const body = (() => {
+    if (g.realms.length === 0)
+      return (
+        <>
+          <EmptyState title="No realms allocated" className="bg-card ring-1 ring-foreground/10">
+            No active sub-realms are currently allocated to your account.
+          </EmptyState>
+          {held}
+        </>
+      )
     const data = inv.data
     if (inv.pending) return <Loading label="Loading inventory…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
     if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
@@ -141,10 +163,17 @@ function Discover() {
           <GroupsCard inv={data} scope={scope} />
         </section>
         <TopExposures inv={data} scope={scope} realmName={realmName} onOpen={(s) => setOpen({ realmId: s.realmId, id: s.id })} />
-        <section aria-label="Changes, certificates and endpoints" className="grid items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <section
+          aria-label={g.can.discoverGlobal ? "Changes, certificates and endpoints" : "Changes"}
+          className={cn("grid items-stretch gap-4", g.can.discoverGlobal ? "md:grid-cols-2 xl:grid-cols-3" : "grid-cols-1")}
+        >
           <ChangesCard inv={data} />
-          <CertificatesCard certs={certList} pending={certificates.isPending} error={certificates.error} />
-          <EndpointsCard endpoints={endpointList} pending={endpoints.isPending} error={endpoints.error} />
+          {g.can.discoverGlobal && (
+            <>
+              <CertificatesCard certs={certList} pending={certificates.isPending} error={certificates.error} />
+              <EndpointsCard endpoints={endpointList} pending={endpoints.isPending} error={endpoints.error} />
+            </>
+          )}
         </section>
       </>
     )

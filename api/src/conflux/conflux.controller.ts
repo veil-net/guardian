@@ -13,7 +13,7 @@ import {
 import type { Request, Response } from 'express';
 import { createReadStream } from 'node:fs';
 
-import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import type { ConfluxCheck, ConfluxView } from './conflux.dto';
 import { ConfluxService } from './conflux.service';
@@ -48,7 +48,8 @@ export class ConfluxController {
    * and where the updater stands (last check, last error, last refusal).
    */
   @Get()
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('realms:read', 'nodes:read', 'nodes:manage')
   view(): ConfluxView {
     return this.conflux.view();
   }
@@ -83,7 +84,8 @@ export class ConfluxController {
    * sends it is a 304.
    */
   @Get(':name')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('realms:read', 'nodes:read', 'nodes:manage')
   download(
     @Param('name') name: string,
     @Req() req: Request,

@@ -98,12 +98,12 @@ export function PeopleView() {
       )}
     </PageHeader>
   )
-  if (!g.can.audit)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
-        text="People and their roles are available to the Auditor, Manager and Admin roles. To manage your own account, open Keycloak account from the account menu."
+        title="Auditor or Manager role required"
+        text="People and their roles are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
   return (
@@ -117,7 +117,7 @@ export function PeopleView() {
 function People() {
   const g = useConsole()
   const router = useRouter()
-  const accounts = useAccounts(g.can.audit)
+  const accounts = useAccounts(g.can.manage)
   const refresh = useRefreshAccounts()
   const brokered = g.deployment.identityMode === "brokered"
   const [params, set] = useAddressParams(parse, peopleHref)

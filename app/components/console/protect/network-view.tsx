@@ -178,9 +178,9 @@ export function NetworkView({
   const phone = useIsMobile()
   const flows = useAllRealmFlows(
     g.realms.map((r) => r.id),
-    { enabled: g.can.audit && view.webgl === true }
+    { enabled: g.can.realmAudit && view.webgl === true }
   )
-  const readKey = g.can.audit ? JSON.stringify(g.realms.map((r, i) => [r.id, flows.read[i] ?? "loading"])) : null
+  const readKey = g.can.realmAudit ? JSON.stringify(g.realms.map((r, i) => [r.id, flows.read[i] ?? "loading"])) : null
   const read = React.useMemo(() => (readKey === null ? null : new Map(JSON.parse(readKey) as [string, FlowsRead][])), [readKey])
 
   const revoked = new Map<string, number>()

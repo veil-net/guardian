@@ -161,6 +161,7 @@ export function ExportMenu({ scope, label = "Export" }: { scope: DiscoverScope; 
   const g = useConsole()
   const words = useScopeWords()
   const filters = { window: scope.window, source: scope.source, policy: scope.policy }
+  if (g.realms.length === 0 && !g.can.discoverGlobal) return null
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="outline" />}>
@@ -172,9 +173,17 @@ export function ExportMenu({ scope, label = "Export" }: { scope: DiscoverScope; 
         <DropdownMenuGroup>
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{words(scope)}</DropdownMenuLabel>
           {scope.realm === ALL_REALMS ? (
-            <DropdownMenuItem render={<a href={allRealmsCbomHref(filters)} download />}>
-              CycloneDX CBOM <span className="text-muted-foreground">(JSON, all realms)</span>
-            </DropdownMenuItem>
+            g.can.discoverGlobal ? (
+              <DropdownMenuItem render={<a href={allRealmsCbomHref(filters)} download />}>
+                CycloneDX CBOM <span className="text-muted-foreground">(JSON, all realms)</span>
+              </DropdownMenuItem>
+            ) : (
+              g.realms.map((r) => (
+                <DropdownMenuItem key={r.id} render={<a href={inventoryExportHref(r.id, "cbom", filters)} download />}>
+                  {g.realmLabel(r)} CBOM <span className="text-muted-foreground">(JSON)</span>
+                </DropdownMenuItem>
+              ))
+            )
           ) : (
             <>
               <DropdownMenuItem render={<a href={inventoryExportHref(scope.realm, "cbom", filters)} download />}>

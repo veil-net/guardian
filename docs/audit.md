@@ -4,7 +4,7 @@ Guardian is a tool for the people who answer an audit, not a service that
 answers it for them. It keeps records, tests itself against them, and hands
 an auditor the evidence -- framework by framework, for the period asked about
 -- and says plainly what it does not do. Everything in this area is read by
-`guardian-auditor` and up.
+`guardian-auditor` and `guardian-admin`.
 
 | Where | What |
 |---|---|
@@ -151,7 +151,7 @@ now, with what bears on keeping it -- its role and state, the setup Keycloak
 still asks of it, the nodes it commissioned, the certificates it issued and
 the changes made to it in the review's period, and its last sign-in. Each row
 is then decided -- keep, change or remove -- with a note, and the review closed.
-Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is auditor and up.
+Reading them (`GET /audit/reviews`, `/:id`, `/:id/review.csv`) is `guardian-auditor` and `guardian-admin`.
 
 - **Nobody decides their own row.**
 - **An admin's row is for an admin other than the one who started the
@@ -177,13 +177,13 @@ Guardian tests its own records against statements that should hold -- no
 connection on a NULL cipher or TLS older than 1.2, no node on an expired
 credential, nobody changing their own access, every certificate authority
 signing with ML-DSA -- each tied in the catalogue to
-the requirements it bears on. They run hourly, and when a manager asks
+the requirements it bears on. They run hourly, and when an admin asks
 (`POST /audit/tests/run`).
 
 - **When they run.** The first run is a minute after the API starts, and then
   one an hour, counted from the start. Each test says when the next of those
-  falls (`nextRunAt`) and how far apart they are (`everySeconds`); a run a
-  manager asks for moves neither. Kept by the API that runs the timers, so it
+  falls (`nextRunAt`) and how far apart they are (`everySeconds`); a run an
+  admin asks for moves neither. Kept by the API that runs the timers, so it
   starts again with it.
 
 - **A status, and what it found.** `failing` is a control not holding;
@@ -209,8 +209,8 @@ period. Outside auditors join it by an admin admitting their account
 
 - **Access needs both** the role and a current membership. An outside auditor
   lists the audits they are in and gets 404 for any other, so cannot learn what
-  else exists; removed, they read nothing of it. Everyone at auditor and above
-  reads every audit.
+  else exists; removed, they read nothing of it. Internal auditors and admins
+  read every audit.
 - **The list counts each audit** (`GET /audit/audits`): who is admitted now
   (`admitted`, their usernames), how many were removed (`removed`) and its
   requests by status (`requestCounts`), counted by the database across the
@@ -228,7 +228,7 @@ period. Outside auditors join it by an admin admitting their account
   admitted as an audit's auditor, and nobody accepts or rejects an answer they
   gave.
 - **Requests.** The audit's auditors raise them and accept or reject the
-  answers; managers and above answer, pointing at evidence items; both comment.
+  answers; admins answer, pointing at evidence items; both comment.
   An accepted request is settled. Answering, and accepting or rejecting, write
   only the request as it was read: one changed since is refused, to be read
   again.

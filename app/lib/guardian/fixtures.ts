@@ -15,6 +15,8 @@ import type {
   ApiAccountEvent,
   ApiConflux,
   ApiControlEvent,
+  ApiRealmMember,
+  ApiServiceAccount,
   InventoryBlocker,
   InventoryRisk,
 } from "./api-types"
@@ -105,6 +107,76 @@ export const OUTSIDE_AUDITOR: Session = {
   initials: "EM",
   idleSeconds: 900,
 }
+
+/**
+ * A sub-realm-scoped manager, as the fixture console signs one in (the
+ * `guardian_fixture_role` cookie set to `scoped-manager`): `guardian-manager`
+ * with `realmScope: "specific"` allocated `operator` access to `lab` alone.
+ */
+export const SCOPED_MANAGER_SESSION: Session = {
+  role: "manager",
+  realmScope: "specific",
+  subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0008",
+  name: "Toby Chen",
+  username: "t.chen",
+  initials: "TC",
+  idleSeconds: 900,
+}
+
+export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000005a01",
+    name: "soc-flow-analyst",
+    description: "Read-only flow telemetry and PQC inventory analyst for automated SOC triage.",
+    clientId: "guardian-sa-soc01a2b",
+    subject: "5f1c0a2e-0000-4000-8000-00000000aa01",
+    scopes: ["realms:read", "nodes:read", "telemetry:read", "inventory:read"],
+    realmScope: "all",
+    realmIds: [],
+    enabled: true,
+    expired: false,
+    revoked: false,
+    expiresAt: "2026-12-20T00:00:00Z",
+    createdBy: "r.okafor",
+    createdAt: "2026-08-14T10:15:00Z",
+    updatedAt: "2026-09-01T08:00:00Z",
+    lastUsedAt: "2026-09-22T22:41:00Z",
+    revokedBy: null,
+    revokedAt: null,
+  },
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000005a02",
+    name: "sandbox-provisioner",
+    description: "Mints isolated sub-realms and scoped operator accounts for external labs.",
+    clientId: "guardian-sa-lab02c3d",
+    subject: "5f1c0a2e-0000-4000-8000-00000000aa02",
+    scopes: ["realms:manage", "accounts:provision-scoped", "nodes:manage"],
+    realmScope: "own-created",
+    realmIds: [],
+    enabled: true,
+    expired: false,
+    revoked: false,
+    expiresAt: "2026-12-01T00:00:00Z",
+    createdBy: "r.okafor",
+    createdAt: "2026-09-02T14:30:00Z",
+    updatedAt: "2026-09-02T14:30:00Z",
+    lastUsedAt: "2026-09-21T16:12:00Z",
+    revokedBy: null,
+    revokedAt: null,
+  },
+]
+
+export const REALM_MEMBERS: ApiRealmMember[] = [
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000009001",
+    realmId: "lab",
+    subject: SCOPED_MANAGER_SESSION.subject,
+    username: SCOPED_MANAGER_SESSION.username,
+    access: "operator",
+    addedBy: "r.okafor",
+    addedAt: "2026-09-04T11:20:00Z",
+  },
+]
 
 
 /** The guardian realm is always `g`; everything else is a sub-realm of it. */

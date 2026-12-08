@@ -32,10 +32,21 @@ import {
 import { realmHref } from "@/components/console/protect/vocabulary"
 import { TreeCell, treeIndent, treeRows } from "@/components/console/tree-table"
 import { fdate, plural, tierLabel } from "@/lib/guardian/format"
+import { RoleRequired } from "@/components/console/states"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { meterTone, timeLeftTone, toneBadge, type Tone } from "@/lib/guardian/tone"
 
 export function RealmsView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Realms />
@@ -43,18 +54,17 @@ export function RealmsView() {
   )
 }
 
-/** A realm's delegation on the time-left scale: the guardian realm's credential, or a sub-realm's delegation. */
-const delegationTone = (r: RealmView, credentialDays: number): Tone => timeLeftTone(r.isRoot ? credentialDays : r.days)
-
 function Realms() {
   const g = useConsole()
   const views = g.realms.map(g.realmView)
   const subs = views.filter((r) => !r.isRoot)
   const levelsUsed = Math.max(0, ...g.realms.map((r) => r.depth))
   const levelsLeft = Math.max(0, g.pathLen - levelsUsed)
-  const noDelegation = g.pathLen === 0
-  const credentialDays = g.credential.days
-  const daysOf = (r: RealmView) => (r.isRoot ? credentialDays : r.days)
+  const scopedView = g.scopedManager || g.isUserOnly
+  const noDelegation = !scopedView && g.pathLen === 0
+  const credentialDays = g.credential.notAfter ? g.credential.days : null
+  const daysOf = (r: RealmView) => (r.isRoot && credentialDays !== null ? credentialDays : r.days)
+  const notAfterOf = (r: RealmView) => (r.isRoot && g.credential.notAfter ? g.credential.notAfterLabel : r.notAfterLabel)
 
   // Who is connected, realm by realm.
   const activeIn = (r: RealmView) => g.active.filter((n) => n.realm === r.id)
@@ -64,7 +74,7 @@ function Realms() {
 
   // The delegation that ends first, and every realm's on the time-left scale.
   const soonest = [...views].sort((a, b) => daysOf(a) - daysOf(b))[0]
-  const tones = views.map((r) => delegationTone(r, credentialDays))
+  const tones = views.map((r) => timeLeftTone(daysOf(r)))
   const tally = (t: Tone) => tones.filter((x) => x === t).length
 
   const tiles: Tile[] = [
@@ -75,7 +85,7 @@ function Realms() {
       figure: views.length,
       context: `${views.length === 1 ? "realm" : "realms"} · ${plural(g.active.length, "active node")}`,
       counts: [
-        { key: "root", n: 1, word: "guardian realm" },
+        ...(g.rootRealm ? [{ key: "root", n: 1, word: "guardian realm" }] : []),
         { key: "subs", n: subs.length, word: subs.length === 1 ? "sub-realm" : "sub-realms" },
         ...(shared ? [{ key: "shared", n: shared, word: shared === 1 ? "shared range" : "shared ranges" }] : []),
       ],
@@ -107,7 +117,7 @@ function Realms() {
             label: "Soonest to end",
             action: { href: realmHref(soonest.id), label: `Open ${soonest.isRoot ? "guardian realm" : soonest.name}` },
             figure: daysOf(soonest) < 0 ? "Expired" : `${daysOf(soonest)} d`,
-            context: `${soonest.label}, until ${soonest.isRoot ? g.credential.notAfterLabel : soonest.notAfterLabel}`,
+            context: `${soonest.label}, until ${notAfterOf(soonest)}`,
             bar: {
               label: `${tally("bad") + tally("warn")} within 7 days, ${tally("default")} within 30 days, ${tally("ok")} longer`,
               parts: [
@@ -178,43 +188,45 @@ function Realms() {
       <div className="flex flex-wrap items-start gap-4">
         <RealmTree className="min-w-0 grow-999 basis-160" views={views} heardIn={heardIn} activeIn={activeIn} />
 
-        <Card className="min-w-0 grow basis-75 gap-0 py-0">
-          <PanelHeader title="Delegation chain" meta="From the verified chain" />
-          <div className="flex flex-col gap-3.5 p-4">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span className="text-3xl font-semibold tracking-tight tabular-nums">{levelsLeft}</span>
-              <span className="text-sm text-muted-foreground">{levelsLeft === 1 ? "level left" : "levels left"}</span>
-              <Badge
-                variant="outline"
-                className={cn(noDelegation ? toneBadge.muted : softBadge, "ml-auto self-center")}
-              >
-                {noDelegation ? "No sub-realms" : "New sub-realms allowed"}
-              </Badge>
+        {!scopedView && (
+          <Card className="min-w-0 grow basis-75 gap-0 py-0">
+            <PanelHeader title="Delegation chain" meta="From the verified chain" />
+            <div className="flex flex-col gap-3.5 p-4">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="text-3xl font-semibold tracking-tight tabular-nums">{levelsLeft}</span>
+                <span className="text-sm text-muted-foreground">{levelsLeft === 1 ? "level left" : "levels left"}</span>
+                <Badge
+                  variant="outline"
+                  className={cn(noDelegation ? toneBadge.muted : softBadge, "ml-auto self-center")}
+                >
+                  {noDelegation ? "No sub-realms" : "New sub-realms allowed"}
+                </Badge>
+              </div>
+              <p className="text-xs text-foreground/60">
+                {noDelegation
+                  ? subs.length > 0
+                    ? "No new sub-realms; the ones here are no longer renewed."
+                    : "Every node is in the guardian realm."
+                  : levelsUsed >= g.pathLen
+                    ? "Sub-realms allowed, without nesting."
+                    : "Nested sub-realms allowed."}
+              </p>
+              <FactList
+                className="border-t pt-3"
+                keyClassName="w-26"
+                wrap
+                facts={[
+                  { k: "pathLen", v: g.pathLen },
+                  { k: "Levels used", v: <span>{levelsUsed} <span className="font-sans">· sub-realms at depth {levelsUsed}</span></span> },
+                  { k: "Tier", v: <span>{tierLabel(g.deployment.tier)} <span className="font-sans">· display only; not enforced</span></span> },
+                  { k: "Guardian ID", v: g.deployment.guardianId },
+                  { k: "Parent", v: g.deployment.parent },
+                ]}
+              />
+              <p className="text-xs text-muted-foreground">Creating a sub-realm uses a delegation level that archiving does not restore.</p>
             </div>
-            <p className="text-xs text-foreground/60">
-              {noDelegation
-                ? subs.length > 0
-                  ? "No new sub-realms; the ones here are no longer renewed."
-                  : "Every node is in the guardian realm."
-                : levelsUsed >= g.pathLen
-                  ? "Sub-realms allowed, without nesting."
-                  : "Nested sub-realms allowed."}
-            </p>
-            <FactList
-              className="border-t pt-3"
-              keyClassName="w-26"
-              wrap
-              facts={[
-                { k: "pathLen", v: g.pathLen },
-                { k: "Levels used", v: <span>{levelsUsed} <span className="font-sans">· sub-realms at depth {levelsUsed}</span></span> },
-                { k: "Tier", v: <span>{tierLabel(g.deployment.tier)} <span className="font-sans">· display only; not enforced</span></span> },
-                { k: "Guardian ID", v: g.deployment.guardianId },
-                { k: "Parent", v: g.deployment.parent },
-              ]}
-            />
-            <p className="text-xs text-muted-foreground">Creating a sub-realm uses a delegation level that archiving does not restore.</p>
-          </div>
-        </Card>
+          </Card>
+        )}
       </div>
 
       {g.archived.length > 0 && (
@@ -267,14 +279,15 @@ function RealmTree({
   const facts = (r: RealmView) => {
     const of = activeIn(r).length
     const heard = heardIn(r)
-    const days = r.isRoot ? g.credential.days : r.days
+    const hasRootCred = r.isRoot && !!g.credential.notAfter
+    const days = hasRootCred ? g.credential.days : r.days
     return {
       of,
       heard,
       days,
       tone: timeLeftTone(days),
-      until: r.isRoot ? `${g.credential.notAfterLabel} · ${g.renewal.source}` : r.notAfterLabel,
-      pct: r.isRoot ? g.credential.pct : r.pct,
+      until: hasRootCred ? `${g.credential.notAfterLabel} · ${g.renewal.source}` : r.notAfterLabel,
+      pct: hasRootCred ? g.credential.pct : r.pct,
       connected: of ? `of ${of}${of - heard ? ` · ${of - heard} not reporting` : ""}` : "No nodes",
     }
   }
@@ -284,7 +297,7 @@ function RealmTree({
       <Card className="gap-0 py-0">
         <PanelHeader
           title={<span id="realm-tree">Realm tree</span>}
-          meta={`1 guardian realm · ${plural(subs, "sub-realm")}`}
+          meta={g.rootRealm ? `1 guardian realm · ${plural(subs, "sub-realm")}` : plural(subs, "sub-realm")}
           action={<span className="text-xs text-muted-foreground max-lg:hidden">Sub-realm nodes exchange data only with each other</span>}
         />
 

@@ -30,3 +30,9 @@ export const trim = () =>
   Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   );
+
+/** Trims surrounding whitespace and lowercases a string field before validation. */
+export const trimLower = () =>
+  Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  );

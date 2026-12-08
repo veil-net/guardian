@@ -181,14 +181,17 @@ test.describe("the owner", () => {
     await expect(form.getByRole("alert")).toContainText("m.hale is disabled.")
   })
 
-  test("an auditor reads the owner, and has no pencil", async ({ page }) => {
+  test("a user reads their own node's owner with no pencil, and an auditor has no Protect access", async ({ page }) => {
+    await asRole(page, "user")
+    await page.reload()
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    const sheet = nodeSheet(page, "gateway-1")
+    await expect(sheet.getByRole("region", { name: "gateway-1 details" })).toContainText("r.okafor")
+    await expect(page.getByRole("button", { name: /^Edit owner of/ })).toHaveCount(0)
+
     await asRole(page, "auditor")
     await page.reload()
-    await expect(page.getByRole("combobox", { name: "Owner" })).toBeVisible()
-    await page.getByRole("button", { name: "Open gateway-2" }).click()
-    const sheet = nodeSheet(page, "gateway-2")
-    await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
-    await expect(page.getByRole("button", { name: /^Edit owner of/ })).toHaveCount(0)
+    await expect(page.getByText("Manager or User role required")).toBeVisible()
   })
 })
 

@@ -110,7 +110,7 @@ export function ManageActivityView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Account, control and certificate activity is available to the Auditor, Manager and Admin roles."
+        text="Account, control and certificate activity is available to the Auditor and Admin roles."
       />
     )
   return (

@@ -1,7 +1,8 @@
 import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { ControlEventsService } from './control-events.service';
@@ -17,19 +18,38 @@ import type { RealmControlEventView } from './realm-control.dto';
  */
 @Controller()
 export class ControlEventsController {
-  constructor(private readonly events: ControlEventsService) {}
+  constructor(
+    private readonly events: ControlEventsService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   /** `?from&to&limit&cursor`; each action names its realm. */
   @Get('control-events')
   @Roles(GuardianRole.Auditor)
-  list(@Query() query: RangeQueryDto): Promise<Page<RealmControlEventView>> {
+  @ServiceScope('audit:read')
+  async list(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Page<RealmControlEventView>> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm control events require access to all realms.',
+    );
     return this.events.listAll(toRange(query));
   }
 
   /** The record over a period as CSV, whole, each row's realm by name: `?from&to`. */
   @Get('control-events.csv')
   @Roles(GuardianRole.Auditor)
-  csv(@Query() query: RangeQueryDto): StreamableFile {
+  @ServiceScope('audit:read')
+  async csv(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm control events require access to all realms.',
+    );
     const range = toRange(query);
     return streamedAttachment(
       this.events.csvAll(range),

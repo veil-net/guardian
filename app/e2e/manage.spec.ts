@@ -203,11 +203,17 @@ test("its main actions follow the role", async ({ page }) => {
 test("a phone lists Manage's pages at the top of its overview", async ({ page }) => {
   test.skip(!isMobile(page), "a wide screen has the sidebar")
   await page.goto("/manage")
-  await expect(productPages(page, "Manage").getByRole("link")).toHaveText(["People", "Certificates", "Authorities", "Activity"])
+  await expect(productPages(page, "Manage").getByRole("link")).toHaveText([
+    "People",
+    "Service accounts",
+    "Certificates",
+    "Authorities",
+    "Activity",
+  ])
 })
 
 test("a user is told Manage is not theirs", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/manage")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
 })

@@ -3,7 +3,7 @@ import { redirect } from "next/navigation"
 import { connection } from "next/server"
 
 import type { SessionInit } from "@/components/console/session-hydrator"
-import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SESSION } from "@/lib/guardian/fixtures"
+import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
 import { highestRole } from "@/lib/guardian/map"
 import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
 import { currentSession, KeycloakUnreachable } from "./api"
@@ -13,6 +13,8 @@ import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
 const FIXTURE_ROLE = "guardian_fixture_role"
 /** The fixture console as an outside auditor sees it: its audits, and nothing else. */
 const FIXTURE_OUTSIDER = "external-auditor"
+/** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
+const FIXTURE_SCOPED_MANAGER = "scoped-manager"
 
 const initials = (name: string) =>
   name
@@ -42,7 +44,12 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
     const role = fixtureRole(asked)
     return {
       mode: "fixtures",
-      session: asked === FIXTURE_OUTSIDER ? { ...OUTSIDE_AUDITOR } : { ...SESSION, role },
+      session:
+        asked === FIXTURE_OUTSIDER
+          ? { ...OUTSIDE_AUDITOR }
+          : asked === FIXTURE_SCOPED_MANAGER
+            ? { ...SCOPED_MANAGER_SESSION }
+            : { ...SESSION, role },
       settings: {
         appUrl: DEPLOYMENT.appUrl,
         apiUrl: DEPLOYMENT.apiUrl,

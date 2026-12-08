@@ -7,7 +7,8 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, highest, type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import { attachment } from '../common/files';
@@ -41,25 +42,32 @@ export class InventoryController {
   constructor(
     private readonly inventory: InventoryService,
     private readonly reports: ReportService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   /** Coverage, the summary, the services worst first, changes and the trend. */
   @Get()
-  @Roles(GuardianRole.Auditor)
-  view(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async view(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<InventoryView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.inventory.inventory(realmId, withDefaults(query));
   }
 
   /** Every active node: whether it observes, and what it reported. */
   @Get('machines')
-  @Roles(GuardianRole.Auditor)
-  machines(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async machines(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<MachineView[]> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.inventory.machines(realmId, withDefaults(query));
   }
 
@@ -68,22 +76,28 @@ export class InventoryController {
    * order, each with its pairs' ids, and what the other policy would move.
    */
   @Get('plan')
-  @Roles(GuardianRole.Auditor)
-  plan(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async plan(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<PlanView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.inventory.plan(realmId, withDefaults(query));
   }
 
   /** One service pair in full: why, the evidence, and who saw it. 404 out of scope. */
   @Get('services/:id')
-  @Roles(GuardianRole.Auditor)
-  service(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async service(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id') id: string,
     @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<ServiceDetail> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.inventory.service(realmId, id, withDefaults(query));
   }
 
@@ -92,28 +106,37 @@ export class InventoryController {
    * it carries, before it is answered.
    */
   @Get('report')
-  @Roles(GuardianRole.Auditor)
-  report(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async report(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const includeGlobal =
+      !(await this.realmAccess.isScopedManager(user)) &&
+      (!this.realmAccess.isServiceAccount(user) || user.realmScope === 'all');
     return this.reports.report(
       realmId,
       withDefaults(query),
       actor,
       highest(user.roles),
+      { includeGlobal },
     );
   }
 
   /** The inventory as a CycloneDX 1.6 CBOM, to save. */
   @Get('cbom')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
   async cbom(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const { realm, bom } = await this.inventory.cbom(
       realmId,
       withDefaults(query),
@@ -128,11 +151,14 @@ export class InventoryController {
 
   /** The inventory as CSV, one line per service pair, to save. */
   @Get('csv')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
   async csv(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const { realm, csv } = await this.inventory.csv(
       realmId,
       withDefaults(query),
@@ -156,15 +182,21 @@ export class AllRealmsInventoryController {
   constructor(
     private readonly inventory: InventoryService,
     private readonly reports: ReportService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   @Get('report')
-  @Roles(GuardianRole.Auditor)
-  report(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async report(
     @Query() query: InventoryQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm inventory requires access to all realms.',
+    );
     return this.reports.report(
       null,
       withDefaults(query),
@@ -174,8 +206,16 @@ export class AllRealmsInventoryController {
   }
 
   @Get('cbom')
-  @Roles(GuardianRole.Auditor)
-  async cbom(@Query() query: InventoryQueryDto): Promise<StreamableFile> {
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('inventory:read')
+  async cbom(
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm CBOM requires access to all realms.',
+    );
     const bom = await this.inventory.allRealmsCbom(withDefaults(query));
     return attachment({
       body: JSON.stringify(bom, null, 2),

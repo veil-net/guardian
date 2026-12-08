@@ -95,7 +95,7 @@ export function AuditTestsView() {
       description="Automated checks of guardian's own records, mapped to framework requirements."
       info={{
         label: "About audit tests",
-        text: `Tests run ${schedule ? everyWords(schedule.everySeconds) : "on a schedule"} and on demand by a manager. A source that cannot be read is marked Needs attention, never Passing. A passing test does not mean a requirement is met; that determination is the auditor's.`,
+        text: `Tests run ${schedule ? everyWords(schedule.everySeconds) : "on a schedule"} and on demand by an admin. A source that cannot be read is marked Needs attention, never Passing. A passing test does not mean a requirement is met; that determination is the auditor's.`,
       }}
     >
       {g.can.audit && runs && <span className="text-xs text-muted-foreground tabular-nums max-md:hidden">{runs}</span>}
@@ -107,7 +107,7 @@ export function AuditTestsView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Audit test results are available to the Auditor, Manager and Admin roles."
+        text="Audit test results are available to the Auditor and Admin roles."
       />
     )
   return (

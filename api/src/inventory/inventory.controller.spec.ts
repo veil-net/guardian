@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 
 import { requestPipe } from '../common/dto';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
 import {
@@ -49,6 +50,17 @@ describe('InventoryController', () => {
       providers: [
         { provide: InventoryService, useValue: inventory },
         { provide: ReportService, useValue: reports },
+        {
+          provide: RealmAccessService,
+          useValue: {
+            assertGlobalAccess: jest.fn(),
+            assertAllRealms: jest.fn(),
+            assertRealmAccess: jest.fn(),
+            allowedRealmIds: jest.fn().mockResolvedValue(null),
+            isServiceAccount: jest.fn().mockReturnValue(false),
+            isScopedManager: jest.fn().mockResolvedValue(false),
+          },
+        },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();
@@ -119,7 +131,10 @@ describe('InventoryController', () => {
       'csv',
       'report',
     ] as const) {
-      expect(roles(method)).toEqual([GuardianRole.Auditor]);
+      expect(roles(method)).toEqual([
+        GuardianRole.Auditor,
+        GuardianRole.Manager,
+      ]);
     }
     expect(
       Reflect.getMetadata(
@@ -129,7 +144,7 @@ describe('InventoryController', () => {
           'report',
         )!.value as object,
       ),
-    ).toEqual([GuardianRole.Auditor]);
+    ).toEqual([GuardianRole.Auditor, GuardianRole.Manager]);
   });
 
   it('reads a realm’s report over the inventory’s query, as who asked and in their highest role', async () => {
@@ -144,6 +159,7 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
+      { includeGlobal: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);

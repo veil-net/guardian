@@ -372,8 +372,8 @@ const luma = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 * g + 
 
 test("a realm's name and subnet lie on open floor beside its zone, with no edge, block or label over them", async ({ page }) => {
   test.skip(isMobile(page), "a phone shows one realm, its nodes in a panel over the map's foot")
-  // A user is shown no flows: what is drawn is the zones, their blocks and the delegations.
-  await asRole(page, "user")
+  // With flows empty, what is drawn is all four zones, their blocks and the delegations.
+  await page.route("**/api/guardian/realms/*/flows*", (route) => route.fulfill({ json: { prometheus: "ok", window: "1h", flows: [] } }))
   await page.goto("/protect")
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")

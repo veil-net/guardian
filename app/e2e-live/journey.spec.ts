@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 
 import { API_URL, envFile } from "./env"
-import { expect, openPage, RUN, shot, sidebar, signIn, sweep, test } from "./live"
+import { expect, openPage, rail, RUN, shot, sidebar, signIn, sweep, test } from "./live"
 
 test.describe.configure({ mode: "serial" })
 
@@ -164,13 +164,11 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
   await shot(page, "13-signed-out")
 })
 
-test("an auditor reads everything and acts on nothing", async ({ page }) => {
+test("an auditor reads auditing, discovery and management records and acts on nothing", async ({ page }) => {
   await signIn(page, "auditor")
+  await expect(rail(page).getByRole("link", { name: "Protect" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Overview" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
-  await openPage(page, "Protect", "Renewals")
-  await expect(page.getByText(/^Newest first · /)).toBeVisible()
-  await openPage(page, "Protect", "Realms")
-  await expect(page.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
   // Manage: its overview and the record, read; nobody made or changed from here.
   await openPage(page, "Manage")
   await expect(page.getByRole("heading", { level: 1, name: "Manage", exact: true })).toBeVisible()
@@ -190,7 +188,7 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "TLS endpoints" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Watch endpoint" })).toHaveCount(0)
   await shot(page, "14-auditor-discover")
-  // Audit: its overview, a pack an auditor may build, tests a manager runs, reviews an admin starts.
+  // Audit: its overview, a pack an auditor may build, tests an admin runs, reviews an admin starts.
   await openPage(page, "Audit")
   await expect(page.getByRole("heading", { level: 1, name: "Audit", exact: true })).toBeVisible()
   await expect(page.getByText("Guardian supplies evidence; it does not certify compliance.")).toBeVisible()
@@ -204,16 +202,19 @@ test("an auditor reads everything and acts on nothing", async ({ page }) => {
   await shot(page, "14-auditor-audit")
 })
 
-test("a user sees the fleet but not the renewal record", async ({ page }) => {
+test("a user sees only their owned nodes and is refused audit, discovery, management and renewals", async ({ page }) => {
   await signIn(page, "user")
-  await openPage(page, "Protect", "Renewals")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(rail(page).getByRole("link", { name: "Discover" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Manage" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Audit" })).toHaveCount(0)
+  await page.goto("/protect/renewals")
+  await expect(page.getByText("Manager role required")).toBeVisible()
   await page.goto("/manage/certificates")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await page.goto("/manage")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await page.goto("/discover")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await page.goto("/audit")
   await expect(page.getByText("Auditor role required")).toBeVisible()
   await shot(page, "15-user")

@@ -48,7 +48,7 @@ import { useConsole } from "@/hooks/use-console"
 import { useScopedInventory, useScopedPlan, type ScopedInventory, type ScopedPlan, type ScopedStep } from "@/hooks/use-inventory"
 import type { InventoryBlocker, InventoryPolicy, PlanPhase } from "@/lib/guardian/api-types"
 import { pct, plural } from "@/lib/guardian/format"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
 
 /**
@@ -107,16 +107,16 @@ function Plan() {
   const filters = { window: params.window, source: params.source, policy: params.policy }
   const other: InventoryPolicy = params.policy === "nist" ? "cnsa" : "nist"
   // The inventory for its figures, trend and changes; the plan for its steps and the other policy.
-  const inv = useScopedInventory(realms, filters, { enabled: g.can.audit, poll: g.live })
-  const planned = useScopedPlan(realms, filters, { enabled: g.can.audit, poll: g.live })
+  const inv = useScopedInventory(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
+  const planned = useScopedPlan(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
 
   const header = (
     <PageHeader
       title="Migration plan"
       description="Changes to make, in order: exposed now first, then by at-risk traffic."
-      scope={g.can.audit && <ScopeSheet scope={params} set={set} />}
+      scope={g.can.realmAudit && <ScopeSheet scope={params} set={set} />}
     >
-      {g.can.audit && (
+      {g.can.realmAudit && (
         <>
           <ScopeControls className="max-md:hidden">
             <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
@@ -128,7 +128,7 @@ function Plan() {
     </PageHeader>
   )
 
-  if (!g.can.audit)
+  if (!g.can.realmAudit)
     return (
       <NeedsAuditor
         header={header}
@@ -139,6 +139,12 @@ function Plan() {
 
   const data = inv.data
   const body = (() => {
+    if (g.realms.length === 0)
+      return (
+        <EmptyState title="No realms allocated" className="bg-card ring-1 ring-foreground/10">
+          No active sub-realms are currently allocated to your account.
+        </EmptyState>
+      )
     if (inv.pending || planned.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
     if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} />

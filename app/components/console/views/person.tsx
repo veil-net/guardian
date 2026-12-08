@@ -29,7 +29,7 @@ import {
   signInEntry,
   useActivityContext,
 } from "@/components/console/manage/activity"
-import { EnableButton, Lockout, RoleEdit, useSignOutEverywhere } from "@/components/console/manage/person-controls"
+import { EnableButton, Lockout, RealmScopeEdit, RoleEdit, useSignOutEverywhere } from "@/components/console/manage/person-controls"
 import {
   accountState,
   changeable,
@@ -94,12 +94,12 @@ const cell = tableCell
  */
 export function PersonView({ id }: { id: string }) {
   const g = useConsole()
-  if (!g.can.audit)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={<PageHeader title="Person" />}
-        title="Auditor role required"
-        text="People and their activity are available to the Auditor, Manager and Admin roles. To manage your own account, open Keycloak account from the account menu."
+        title="Auditor or Manager role required"
+        text="People and their activity are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
   return <Person id={id} />
@@ -108,7 +108,7 @@ export function PersonView({ id }: { id: string }) {
 function Person({ id }: { id: string }) {
   const g = useConsole()
   const router = useRouter()
-  const accounts = useAccounts(g.can.audit)
+  const accounts = useAccounts(g.can.manage)
   const a = accounts.data?.[id]
 
   // Deleted from here: back to the people, where the toast says so.
@@ -215,7 +215,7 @@ function PersonPage({ a }: { a: ApiAccount }) {
         <div className="contents lg:flex lg:min-w-0 lg:flex-1 lg:flex-col lg:gap-4">
           <Machines a={a} />
           <Certificates a={a} />
-          <Activity a={a} />
+          {g.can.audit && <Activity a={a} />}
         </div>
       </div>
     </Page>
@@ -233,7 +233,7 @@ const LEVEL: Record<Tone, AttentionLevel> = { bad: "critical", warn: "high", def
  */
 function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
   const g = useConsole()
-  const certs = useCertificates({ enabled: g.can.audit, poll: false })
+  const certs = useCertificates({ enabled: g.can.manage, poll: false })
   const unlock = useUnlockAccount()
   const { refused } = useTheirSignIns(a)
   const items: AttentionItem[] = []
@@ -291,7 +291,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
       sub: `${PROFILE_LABEL[c.profile]} · ${c.issuer} · ${d < 0 ? "ended" : "ends"} ${fdate(c.notAfter)}`,
       due: d < 0 ? "Expired" : `${d} d`,
       open: { onOpen: () => g.openCertificate(c.serial) },
-      ...(g.can.commission
+      ...(g.can.pkiManage
         ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
         : { action: "Open certificate", name: c.commonName, onOpen: () => g.openCertificate(c.serial) }),
     })
@@ -325,7 +325,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
 function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
   const g = useConsole()
   const events = useAccountEvents(g.can.audit)
-  const accounts = useAccounts(g.can.audit)
+  const accounts = useAccounts(g.can.manage)
   const created = (events.data ?? []).find((e) => e.action === "created" && e.target === a.username)
   const by = created ? Object.values(accounts.data ?? {}).find((p) => p.username === created.actor) : undefined
 
@@ -339,6 +339,9 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
         className="gap-3.5 p-4"
         facts={[
           { k: "Role", v: <RoleEdit account={a} editable={may.role} explain /> },
+          ...(a.role === "guardian-manager"
+            ? [{ k: "Realm scope", v: <RealmScopeEdit account={a} editable={g.can.realm && !a.protected} /> }]
+            : []),
           {
             k: "Account",
             v: (
@@ -369,6 +372,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
 
 /** How they sign in, as Keycloak's records say: what it still asks, when they last did, a lockout, and refusals. */
 function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
+  const g = useConsole()
   const { theirs, refused, more, pending } = useTheirSignIns(a)
   const last = lastSignInTime(a)
   // Said of what was read: their whole record, or its newest page when it goes back further.
@@ -406,19 +410,23 @@ function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
               <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "Not locked out"}</span>
             ),
           },
-          {
-            k: "Refused sign-ins",
-            v: pending ? (
-              <span className="text-muted-foreground">Loading…</span>
-            ) : refused.length ? (
-              <span className="text-xs">
-                {refused.length}
-                {more ? ` in ${within}` : ""} · last {whenFrom(refused[0])}
-              </span>
-            ) : (
-              <span className="text-xs text-muted-foreground">None in {within}</span>
-            ),
-          },
+          ...(g.can.audit
+            ? [
+                {
+                  k: "Refused sign-ins",
+                  v: pending ? (
+                    <span className="text-muted-foreground">Loading…</span>
+                  ) : refused.length ? (
+                    <span className="text-xs">
+                      {refused.length}
+                      {more ? ` in ${within}` : ""} · last {whenFrom(refused[0])}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">None in {within}</span>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
     </Card>
@@ -522,15 +530,17 @@ function Machines({ a }: { a: ApiAccount }) {
           <span className="flex items-center gap-1.5">
             Nodes
             <InfoTip label="About node ownership">
-              A person owns the nodes they commission until a manager reassigns them. Ownership grants no access.
+              A person owns the nodes they commission until a manager reassigns them. Standard users see only the nodes they own.
             </InfoTip>
           </span>
         }
         meta={all.length ? `${owned.length} owned · ${made.length} commissioned` : "None owned or commissioned"}
         action={
-          <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "text-xs font-medium")}>
-            Open in Protect
-          </Link>
+          g.can.protect ? (
+            <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "text-xs font-medium")}>
+              Open in Protect
+            </Link>
+          ) : undefined
         }
       />
       {paged && (
@@ -610,7 +620,7 @@ function Machines({ a }: { a: ApiAccount }) {
 /** The certificates they issued, soonest to end first; one for a node names it, and one within 30 days a manager renews from here. */
 function Certificates({ a }: { a: ApiAccount }) {
   const g = useConsole()
-  const certs = useCertificates({ enabled: g.can.audit, poll: false })
+  const certs = useCertificates({ enabled: g.can.manage, poll: false })
   const refresh = useRefreshCertificates()
   const [query, setQuery] = React.useState("")
   const machineByName = new Map(g.nodes.filter((n) => n.status === "active").map((n) => [n.name, n]))
@@ -622,7 +632,7 @@ function Certificates({ a }: { a: ApiAccount }) {
   const rows = all.filter((c) => !q || `${c.commonName} ${c.names.join(" ")} ${c.issuer}`.toLowerCase().includes(q))
   const { pageRows, pager } = usePager(rows, PAGE, q)
   const paged = all.length > PAGE
-  const renews = (c: ApiCertificate) => g.can.commission && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
+  const renews = (c: ApiCertificate) => g.can.pkiManage && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
 
   return (
     <Card role="region" aria-label="Certificates" className={cn("min-w-0 gap-0 py-0", paged && dataPanel)}>
@@ -664,7 +674,7 @@ function Certificates({ a }: { a: ApiAccount }) {
                   <TableHead className={cn(head, "w-30")}>Key</TableHead>
                   <TableHead className={cn(head, "w-24")}>Node</TableHead>
                   <TableHead className={cn(head, "w-36")}>Expires</TableHead>
-                  {g.can.commission && (
+                  {g.can.pkiManage && (
                     <TableHead className={cn(head, "w-20")}>
                       <span className="sr-only">Action</span>
                     </TableHead>
@@ -707,7 +717,7 @@ function Certificates({ a }: { a: ApiAccount }) {
                         )}
                       </TableCell>
                       <TableCell className={cell}>{c.status === "revoked" ? <CertStatusMark c={c} /> : <CertExpiry c={c} />}</TableCell>
-                      {g.can.commission && (
+                      {g.can.pkiManage && (
                         <TableCell className={cn(cell, "text-right")}>
                           {renews(c) && (
                             <Button

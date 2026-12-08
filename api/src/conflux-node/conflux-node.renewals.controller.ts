@@ -7,8 +7,9 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
 import { NodeRangeQueryDto, toRange, type Page } from '../common/paging';
 import type { RealmRenewalSummary, RealmRenewalView } from './conflux-node.dto';
@@ -36,33 +37,45 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  */
 @Controller('realms/:realmId/renewals')
 export class ConfluxNodeRenewalsController {
-  constructor(private readonly nodes: ConfluxNodeService) {}
+  constructor(
+    private readonly nodes: ConfluxNodeService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor)
-  summary(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('telemetry:read', 'audit:read')
+  async summary(
     @Param('realmId', uuid) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmRenewalSummary> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.nodes.realmRenewals(realmId);
   }
 
   /** `?from&to&limit&cursor`, and `node` for one node's. */
   @Get('history')
-  @Roles(GuardianRole.Auditor)
-  history(
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('telemetry:read', 'audit:read')
+  async history(
     @Param('realmId', uuid) realmId: string,
     @Query() query: NodeRangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<RealmRenewalView>> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.nodes.realmRenewalHistory(realmId, toRange(query), query.node);
   }
 
   /** `?from&to`, and `node` for one node's. */
   @Get('history.csv')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('telemetry:read', 'audit:read')
   async historyCsv(
     @Param('realmId', uuid) realmId: string,
     @Query() query: NodeRangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const range = toRange(query);
     const { realmName, stream } = await this.nodes.realmRenewalsCsv(
       realmId,

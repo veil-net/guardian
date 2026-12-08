@@ -794,9 +794,12 @@ describe('RealmControlController roles', () => {
         .value as object,
     ) as GuardianRole[];
 
-  it('lets anybody read the blocks, an auditor the record, and only an admin block', () => {
-    expect(roles('blocks')).toEqual([GuardianRole.User]);
-    expect(roles('controlEvents')).toEqual([GuardianRole.Auditor]);
+  it('lets users and auditors read the blocks, auditors and managers the control record, and only an admin block', () => {
+    expect(roles('blocks')).toEqual([GuardianRole.User, GuardianRole.Auditor]);
+    expect(roles('controlEvents')).toEqual([
+      GuardianRole.Auditor,
+      GuardianRole.Manager,
+    ]);
     expect(roles('block')).toEqual([GuardianRole.Admin]);
     expect(roles('unblock')).toEqual([GuardianRole.Admin]);
   });

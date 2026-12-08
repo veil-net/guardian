@@ -17,7 +17,8 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { CurrentUser, Roles } from '../../auth/decorators';
+import { CurrentUser, Roles, ServiceScope } from '../../auth/decorators';
+import { RealmAccessService } from '../../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
 import { CATALOGUE, type Catalogue, type Control } from '../catalogue';
 import { controlStatus, type TestStatus } from './checks';
@@ -50,11 +51,14 @@ type ControlWithStatus = Control & { status: TestStatus | 'untested' };
 /**
  * Guardian's tests of its own records, and the catalogue each bears on, with
  * every requirement's status worked out here from its tests. Reading is
- * `auditor`; running them now is `manager`; owners and deadlines are `admin`.
+ * `auditor` (and `admin`); running them now, setting owners and deadlines are `admin`.
  */
 @Controller('audit')
 export class TestsController {
-  constructor(private readonly tests: AuditTestsService) {}
+  constructor(
+    private readonly tests: AuditTestsService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   /**
    * What guardian can evidence, framework by framework: each requirement, the
@@ -63,9 +67,14 @@ export class TestsController {
    */
   @Get('catalogue')
   @Roles(GuardianRole.Auditor)
-  async catalogue(): Promise<
-    Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }
-  > {
+  @ServiceScope('audit:read')
+  async catalogue(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Compliance catalogue requires access to all realms.',
+    );
     const latest = await this.tests.statuses();
     return {
       ...CATALOGUE,
@@ -81,14 +90,19 @@ export class TestsController {
 
   @Get('tests')
   @Roles(GuardianRole.Auditor)
-  list(): Promise<TestView[]> {
+  @ServiceScope('audit:read')
+  async list(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Compliance test list requires access to all realms.',
+    );
     return this.tests.list();
   }
 
   /** Runs every test now; answers them as they stand after. */
   @Post('tests/run')
   @HttpCode(200)
-  @Roles(GuardianRole.Manager)
+  @Roles(GuardianRole.Admin)
   async run(): Promise<TestView[]> {
     await this.tests.run();
     return this.tests.list();
@@ -96,7 +110,15 @@ export class TestsController {
 
   @Get('tests/:id')
   @Roles(GuardianRole.Auditor)
-  detail(@Param('id') id: string): Promise<TestDetail> {
+  @ServiceScope('audit:read')
+  async detail(
+    @Param('id') id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<TestDetail> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Compliance test details require access to all realms.',
+    );
     return this.tests.detail(id);
   }
 

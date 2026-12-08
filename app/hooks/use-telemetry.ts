@@ -109,7 +109,7 @@ const seriesQuery = (realmId: string, range: SeriesRange, poll: boolean) =>
  * polls it, rather than once a row.
  */
 function useRealmSeries(realmId: string, range: SeriesRange, { enabled, poll }: { enabled: boolean; poll: boolean }) {
-  return useQuery({ ...seriesQuery(realmId, range, poll), enabled })
+  return useQuery({ ...seriesQuery(realmId, range, poll), enabled: enabled && !!realmId })
 }
 
 /** The 30 s step every realm's hour is read at: a point is summed with the others in its slot. */
@@ -121,6 +121,9 @@ const HOUR_STEP = 30
  * state is the worst any realm reported.
  */
 function combineHours(results: UseQueryResult<ApiRealmHour>[]) {
+  if (results.length === 0) {
+    return { data: { prometheus: "ok" as const }, pending: false, error: null }
+  }
   const ok = results.flatMap((r) => (r.data?.prometheus === "ok" ? [r.data] : []))
   const sum = (key: "connections" | "relay") => {
     const slots = new Map<number, number>()
@@ -190,7 +193,7 @@ const flowsQuery = (realmId: string, window: string, top: number) =>
 
 /** One realm's largest flows over a window: the Telemetry page's table. */
 function useRealmFlows(realmId: string, { window, top, enabled }: { window: string; top: number; enabled: boolean }) {
-  return useQuery({ ...flowsQuery(realmId, window, top), enabled })
+  return useQuery({ ...flowsQuery(realmId, window, top), enabled: enabled && !!realmId })
 }
 
 /**

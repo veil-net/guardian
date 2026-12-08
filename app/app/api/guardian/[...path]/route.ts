@@ -17,6 +17,7 @@ const ALLOWED = new Set([
   "guardian",
   "realms",
   "accounts",
+  "service-accounts",
   "auth",
   "health",
   "conflux",
@@ -113,7 +114,9 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     // A file — an export, a conflux build — arrives as the API sends one: its own type and name.
     const res = answer.headers
       ? new NextResponse(String(answer.body), { status: answer.status, headers: answer.headers })
-      : NextResponse.json(answer.body, { status: answer.status })
+      : answer.status === 204
+        ? new NextResponse(null, { status: 204 })
+        : NextResponse.json(answer.body, { status: answer.status })
     if (!request.cookies.has(FIXTURE_COOKIE)) {
       res.cookies.set(FIXTURE_COOKIE, id, { httpOnly: true, sameSite: "lax", path: "/" })
     }

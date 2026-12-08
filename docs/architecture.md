@@ -24,17 +24,22 @@ licensed open-source components with no paid tier anywhere in the stack.
 │                is given block, taint or subnets for one operator's action;
 │                outbound UDP to this guardian's genesis nodes only
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
+├── mcp          NestJS 12 — always-on stateless MCP Streamable HTTP wrapper over the API
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, one
 │                credential per node; observed flows on to the api
 ├── prometheus   the anchor_* metrics, under anchor's own names
 └── caddy        TLS on 443, the one published port, routing by path
 ```
 
-Seven services. Two networks: `guardian-internal` (`internal: true`, carrying
-Postgres and Prometheus, with no route off the host) and `guardian-edge`.
+Eight services. Two networks: `guardian-internal` (`internal: true`, carrying
+Postgres and Prometheus, with no route off the host) and `guardian-edge`. `mcp`
+joins `guardian-edge` alone — it has no direct access to Postgres, Prometheus,
+`guardian_seal_key`, or `anchord`, and calls only the API's HTTP surface and
+Keycloak's token endpoint.
 
 **One port is published: caddy's 443**, and everything reachable from the network
-is behind it, by path — the console, Keycloak at `/auth`, the node renewal
+is behind it, by path — the console, Keycloak at `/auth`, the MCP server at
+`/mcp` ([mcp.md](mcp.md)), the node renewal
 route, each certificate authority's revocation lists and CA certificates at
 `/ca/`, and the collector's OTLP endpoint. The renewal route has to be reachable,
 because every node this deployment commissions renews over it, and a node
@@ -131,10 +136,11 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
 | Route | Role |
 |---|---|
 | `GET /accounts/events`, `GET /accounts/events.csv` | auditor |
-| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` -- every node's; the record, also one node's with `?node=` | auditor |
-| `GET /control-events`, `GET /control-events.csv` -- every realm's, archived realms' included, each action naming its realm (the file, by name) | auditor |
-| `GET /pki/events`, `GET /pki/events.csv` | auditor |
-| `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` -- every node's, or one node's with `?node=` | auditor |
+| `GET /service-accounts/events` | auditor |
+| `GET /realms/:realmId/control-events`, `GET /realms/:realmId/control-events.csv` -- every node's; the record, also one node's with `?node=` | manager / auditor / admin |
+| `GET /control-events`, `GET /control-events.csv` -- every realm's, archived realms' included, each action naming its realm (the file, by name) | auditor / admin |
+| `GET /pki/events`, `GET /pki/events.csv` | auditor / admin |
+| `GET /realms/:realmId/renewals/history`, `GET /realms/:realmId/renewals/history.csv` -- every node's, or one node's with `?node=` | manager / auditor / admin |
 | `GET /audit/sign-ins`, `GET /audit/keycloak-changes`, and their `.csv` -- Keycloak's records as guardian keeps them ([identity](identity.md#keycloaks-own-records)) | auditor |
 
 - **Any period.** `?from` (inclusive) and `?to` (exclusive) are ISO 8601 instants;
@@ -159,7 +165,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
   `database.module.ts`). A read that fails before the first byte answers 503, with none of
   the file's headers.
   A field that a spreadsheet would run as a formula is quoted with a leading `'`.
-- **The last day at a glance.** `GET /realms/:realmId/renewals` (auditor) is not a log but
+- **The last day at a glance.** `GET /realms/:realmId/renewals` (manager / auditor / admin) is not a log but
   one object: `hours`, the last 24 hours an hour at a time, oldest first, each with how many
   renewals were `renewed` and `refused`, counted in Postgres over the realm's index, so a
   revoked node retrying every minute counts as every attempt it made; `lastRefusal`, the
@@ -259,6 +265,8 @@ Two things were explicitly rejected on licensing grounds:
 ```
 browser ──TLS──> caddy ──http──> app (BFF) ──http, internal net──> api
                    │                                                │
+                   ├──http──> mcp (guardian-edge only) ──http──────>│
+                   │           └──TLS (internal CA)──> keycloak     │
                    └──TLS (internal CA)──> keycloak <──TLS(verify-full)──┘
                                   │
                                   └──TLS(verify-full)──> postgres
@@ -293,7 +301,9 @@ api  ──HTTPS──> GitHub (api.github.com, github.com and its release files
         and off with GUARDIAN_CONFLUX_UPDATES=off
 api  ──TLS (internal CA), client_credentials──> keycloak admin API
         people, as guardian-accounts: four realm-management roles and the
-        kc-admin-api scope, no more
+        kc-admin-api scope, no more; MCP service accounts, as
+        guardian-service-accounts: manage-clients/view-users/manage-users,
+        prefix-fenced to guardian-sa-* clients
 ```
 
 - Postgres accepts **only** `hostssl` with SCRAM-SHA-256; plaintext network
@@ -337,4 +347,5 @@ papered over. See [compliance.md](compliance.md#known-gaps).
 - [deployment.md](deployment.md) — the host prerequisites contract
 - [overlay.md](overlay.md) — the realm tree, the three tiers, and who renews what
 - [observability.md](observability.md) — telemetry, and the claim that is narrower than it looks
+- [mcp.md](mcp.md) — AI agent MCP server, service accounts, and sub-realm-scoped accounts
 - [contracts/guardian-node.md](contracts/guardian-node.md) — the guardian/conflux exchange

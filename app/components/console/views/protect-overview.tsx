@@ -17,6 +17,7 @@ import {
   Sparkline,
 } from "@/components/console/protect/overview-panels"
 import { machinesHref } from "@/components/console/protect/vocabulary"
+import { RoleRequired } from "@/components/console/states"
 import { ProductPages } from "@/components/product-pages"
 import { useConsole } from "@/hooks/use-console"
 import { useRealmHours } from "@/hooks/use-telemetry"
@@ -30,6 +31,16 @@ import { plural } from "@/lib/guardian/format"
  * is a read the console already makes.
  */
 export function ProtectOverviewView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Protect" description="Overlay, nodes and telemetry." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role. Use Audit, Discover, and Manage to inspect records.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <ProtectOverview />
@@ -99,8 +110,8 @@ function ProtectOverview() {
         { key: "soon", tone: "warn", n: soon, word: soon === 1 ? "expires within 7 days" : "expire within 7 days" },
       ],
     },
-    // The renewal record is an auditor's: a user sees no figure from it.
-    ...(g.can.audit
+    // The renewal record is an auditor's (and scoped sub-realm members' for their own realms): a user sees no figure from it.
+    ...(g.can.realmAudit
       ? [
           {
             key: "renewals",
@@ -140,16 +151,20 @@ function ProtectOverview() {
     },
   ]
 
-  const openCommission = () =>
-    g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
+  const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
+  const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
 
   return (
     <Page>
       <PageHeader
         title="Protect"
-        description={`Nodes, realms and overlay traffic across ${g.realms.length === 1 ? "the guardian realm" : `all ${g.realms.length} realms`}.`}
+        description={
+          g.realms.length === 0
+            ? "Nodes, realms and overlay traffic for your account."
+            : `Nodes, realms and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
+        }
       >
-        {g.can.commission && (
+        {g.can.commission && commissionRealm && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
             Commission node
@@ -165,7 +180,7 @@ function ProtectOverview() {
 
       <div className="flex flex-wrap items-start gap-4">
         <NodesNeedingAttention className="min-w-0 grow-999 basis-140" />
-        <CredentialCard className="min-w-0 grow basis-80" />
+        {!g.scopedManager && !g.isUserOnly && <CredentialCard className="min-w-0 grow basis-80" />}
       </div>
 
       <div className="flex flex-wrap items-stretch gap-4">
@@ -173,16 +188,18 @@ function ProtectOverview() {
         {g.can.audit && <LatestControlCard className="grow basis-80" />}
       </div>
 
-      <p className="flex items-center gap-2 text-xs text-muted-foreground">
-        <LayersIcon aria-hidden className="size-3.5 shrink-0" />
-        <span>
-          conflux builds, in-band telemetry, the metrics store and system health are on{" "}
-          <Link href="/deployment" className={cn(linkText, "text-xs font-medium")}>
-            Stack &amp; compliance
-          </Link>
-          .
-        </span>
-      </p>
+      {g.can.realm && (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+          <span>
+            conflux builds, in-band telemetry, the metrics store and system health are on{" "}
+            <Link href="/deployment" className={cn(linkText, "text-xs font-medium")}>
+              Stack &amp; compliance
+            </Link>
+            .
+          </span>
+        </p>
+      )}
     </Page>
   )
 }

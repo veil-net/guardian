@@ -41,6 +41,7 @@ import {
   reachedText,
   StateMark,
 } from "@/components/console/protect/vocabulary"
+import { RoleRequired } from "@/components/console/states"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { today } from "@/lib/guardian/exports"
 import { plural } from "@/lib/guardian/format"
@@ -68,6 +69,16 @@ const head = tableHead
 const cell = tableCell
 
 export function NodesView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Nodes" description="Commissioned nodes across your realms." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Machines />
@@ -113,8 +124,8 @@ function Machines() {
     setQuery("")
   }
 
-  const openCommission = () =>
-    g.openModal({ kind: "commission", realmId: (g.realms.find((r) => r.depth > 0) ?? g.realms[0]).id })
+  const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
+  const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
 
   const exportCsv = () => {
     const file = `nodes-${today()}.csv`
@@ -149,7 +160,7 @@ function Machines() {
           text: "Each node is commissioned here by an operator, who owns it until a manager transfers ownership. Nodes cannot enrol themselves.",
         }}
       >
-        {g.can.commission && (
+        {g.can.commission && commissionRealm && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
             Commission node

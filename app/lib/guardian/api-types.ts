@@ -4,7 +4,16 @@
  * Keycloak realm.
  */
 
-import type { CredentialRefusal, NodeFallback, Powers, RoleId } from "./types"
+import type {
+  AccountRealmScope,
+  CredentialRefusal,
+  HumanRealmScope,
+  NodeFallback,
+  Powers,
+  RealmScope,
+  RoleId,
+  ServiceAccountScope,
+} from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
@@ -40,13 +49,46 @@ export interface ApiGuardian {
   powers?: Powers | null
 }
 
+/** Active sub-realm allocation returned for scoped `guardian-manager` principals on `GET /auth/me`. */
+export interface ApiRealmMembership {
+  realmId: string
+  realmName: string
+  access: "viewer" | "operator"
+}
+
 /** `GET /auth/me`: who the API reads the current token as. */
 export interface ApiMe {
   subject: string
   username: string
   email?: string | null
   roles: string[]
+  kind?: "human" | "service"
+  realmScope?: HumanRealmScope | RealmScope
+  memberships?: ApiRealmMembership[]
   expiresAt?: string
+}
+
+/** Minimal user directory entry returned by `GET /accounts/owners` for node ownership assignment. */
+export interface ApiOwnerEntry {
+  id: string
+  username: string
+  firstName: string
+  lastName: string
+  enabled: boolean
+}
+
+export type StackChecklistKey = "bootstrap-admin" | "idp-outage"
+
+export interface ApiStackChecklistRecord {
+  key: StackChecklistKey
+  note: string
+  completedByUsername: string | null
+  completedAt: string
+}
+
+export interface ApiReplaceBootstrapAdminResult extends ApiStackChecklistRecord {
+  breakGlassUsername: string
+  bootstrapDisabled: boolean
 }
 
 /** One account, as `GET /accounts` lists it. People live in Keycloak; this is the API's reading. */
@@ -72,6 +114,8 @@ export interface ApiAccount {
   lockedOut: boolean | null
   /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
   externalAuditor: boolean
+  /** For `guardian-manager` accounts, whether they reach all realms or only allocated sub-realms. */
+  realmScope?: AccountRealmScope | null
   /**
    * When it was disabled and by whom (a username, or a Keycloak id when the
    * admin's token carried none), from guardian's record of the disable: set
@@ -1304,4 +1348,89 @@ export interface ApiAuditSummary extends ApiAudit {
 export interface ApiAuditDetail extends ApiAudit {
   members: { subject: string; username: string; addedBy: string; addedAt: string; removedBy: string | null; removedAt: string | null }[]
   requests: ApiAuditRequest[]
+}
+
+/** `GET /realms/:id/members`: one sub-realm member. */
+export interface ApiRealmMember {
+  id: string
+  realmId: string
+  subject: string
+  username: string
+  access: "viewer" | "operator"
+  addedBy: string
+  addedAt: string
+}
+
+export interface ProvisionScopedAccountBody {
+  username: string
+  firstName: string
+  lastName: string
+  email?: string
+  access?: "viewer" | "operator"
+}
+
+export interface ApiProvisionedScopedAccount {
+  member: ApiRealmMember
+  temporaryPassword: string
+}
+
+/** `GET /service-accounts`: one MCP / automation service account, matching `ServiceAccountView`. */
+export interface ApiServiceAccount {
+  id: string
+  name: string
+  description: string
+  clientId: string
+  subject: string
+  scopes: ServiceAccountScope[]
+  realmScope: RealmScope
+  realmIds: string[]
+  enabled: boolean
+  expired: boolean
+  revoked: boolean
+  expiresAt: string
+  lastUsedAt: string | null
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  revokedBy: string | null
+  revokedAt: string | null
+}
+
+/** `GET /service-accounts`: response envelope matching `ServiceAccountsListView`. */
+export interface ApiServiceAccountsList {
+  mcpUrl: string
+  tokenUrl: string
+  availableScopes: readonly ServiceAccountScope[]
+  serviceAccounts: ApiServiceAccount[]
+}
+
+export interface CreateServiceAccountBody {
+  name: string
+  description?: string
+  scopes: ServiceAccountScope[]
+  realmScope: RealmScope
+  realmIds?: string[]
+  expiresInDays: number
+}
+
+export interface UpdateServiceAccountBody {
+  description?: string
+  scopes?: ServiceAccountScope[]
+  realmScope?: RealmScope
+  realmIds?: string[]
+  enabled?: boolean
+  expiresInDays?: number
+}
+
+export interface ApiCreatedServiceAccount {
+  serviceAccount: ApiServiceAccount
+  clientSecret: string
+  mcpUrl: string
+  tokenUrl: string
+}
+
+export interface ApiRotatedServiceAccount {
+  id: string
+  clientId: string
+  clientSecret: string
 }

@@ -5,8 +5,8 @@ import { asRole, expect, isMobile, test, toast } from "./fixtures"
 /**
  * Guardian's tests of its own records over the fixture deployment: sixteen,
  * three failing and five needing attention, as they last ran; on a phone,
- * grouped by status with passing folded away. A manager runs them now; an
- * admin names who answers for one and how long it may stay wrong, in place,
+ * grouped by status with passing folded away. An admin runs them now and
+ * names who answers for one and how long it may stay wrong, in place,
  * and past that it reads overdue -- on the Overview too.
  */
 const sheet = (page: Page) => page.locator("[data-slot=sheet-content]")
@@ -104,7 +104,7 @@ test("a test opens with what it found, every change of status, and what it bears
   await expect(s).toContainText("since 22 Sep 2026 · last run 3 Nov 06:00 UTC")
   await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Tested\s*5 items in the last run/)
   // When the API runs it next, by the fixtures' clock, and how often.
-  await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Runs\s*Every hour, next run in 12m, and on demand by a manager/)
+  await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Runs\s*Every hour, next run in 12m, and on demand by an admin/)
   await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Unreadable source\s*Marked Needs attention, never Passing/)
   await expect(s.getByRole("region", { name: "What it checks" }).getByRole("link", { name: "Manage" })).toHaveAttribute("href", "/manage")
   await expect(s.getByRole("list", { name: "Exceptions" }).getByRole("listitem")).toHaveText(["t.nguyenNo authenticator configured"])
@@ -122,19 +122,20 @@ test("a test opens with what it found, every change of status, and what it bears
   await expect(sheet(page).getByRole("heading", { name: /^CC6\.1 Access is limited/ })).toBeVisible()
 })
 
-test("a manager runs every test now; an auditor runs none and edits nothing", async ({ page }) => {
-  await asRole(page, "manager")
+test("an admin runs every test now; an auditor runs none and edits nothing; a manager is denied", async ({ page }) => {
   await page.goto("/audit/tests")
   await page.getByRole("button", { name: "Run tests" }).click()
   await expect(toast(page, "Tests complete: 3 failing, 5 need attention.")).toBeVisible()
-  // Owners and deadlines are an admin's.
-  await expect(page.getByRole("button", { name: /^Edit (owner|deadline) of/ })).toHaveCount(0)
 
   await asRole(page, "auditor")
   await page.reload()
   await expect(page.getByRole("heading", { level: 1, name: "Tests" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Run tests" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0)
+
+  await asRole(page, "manager")
+  await page.reload()
+  await expect(page.getByText("Auditor role required")).toBeVisible()
 })
 
 test("an admin names an owner and a deadline in place; past it the test reads overdue, on the Overview too", async ({ page }) => {

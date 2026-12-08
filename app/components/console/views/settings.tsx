@@ -1,6 +1,7 @@
 "use client"
 
-import { ExternalLinkIcon, ServerIcon } from "lucide-react"
+import Link from "next/link"
+import { ArrowRightIcon, ServerIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -15,12 +16,15 @@ import {
   HeaderFold,
   Meter,
   Page,
+  PageHeader,
   PanelHeader,
   StatusDot,
   StickyHeader,
   UnderlineTabs,
   type SegmentItem,
 } from "@/components/console/primitives"
+import { RoleRequired } from "@/components/console/states"
+import { useStackChecklist } from "@/hooks/use-checklist"
 import { useConsole } from "@/hooks/use-console"
 import { ftime, plural, tierLabel } from "@/lib/guardian/format"
 import { timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
@@ -81,7 +85,24 @@ const REPLACE = [
 
 export function SettingsView() {
   const g = useConsole()
+  if (!g.can.realm) {
+    return (
+      <Page>
+        <PageHeader title="Settings" description="How this stack is configured." />
+        <RoleRequired title="Admin role required">
+          Deployment and compliance settings are restricted to Admins.
+        </RoleRequired>
+      </Page>
+    )
+  }
+  return <SettingsAdminView />
+}
+
+function SettingsAdminView() {
+  const g = useConsole()
   const { deployment, store, credential } = g
+  const checklist = useStackChecklist(g.can.realm)
+  const bootstrapRec = checklist.data?.["bootstrap-admin"]
   const [params, set] = useAddressParams(parse, (p) => settingsHref(p.section))
   const mode = deployment.identityMode
   const otlp = deployment.otlpEndpoint
@@ -185,7 +206,13 @@ export function SettingsView() {
       v: `${Math.round(g.session.idleSeconds / 60)} min`,
       src: `KC_SSO_IDLE_TIMEOUT · profiles/${deployment.profile}.env`,
     },
-    { k: "Break-glass account", d: "A local admin account for IdP outages, hashed with PBKDF2-HMAC-SHA512 (210,000 iterations). This stack cannot read it; verify it in Keycloak.", st: { tone: "muted", word: "In Keycloak" }, src: "Keycloak · master realm" },
+    {
+      k: "Break-glass account",
+      d: "A permanent local admin account for IdP outages (PBKDF2-HMAC-SHA512, 210,000 iterations, TOTP required). Replace bootstrap-admin directly from Stack & compliance.",
+      st: bootstrapRec ? { tone: "ok", word: "Configured" } : { tone: "warn", word: "Pending" },
+      note: bootstrapRec ? bootstrapRec.note || "Bootstrap admin disabled" : "Replace bootstrap-admin on Stack & compliance",
+      src: "Stack & compliance",
+    },
   ]
 
   const telemetry: Row[] = [
@@ -328,24 +355,18 @@ export function SettingsView() {
             <TabsContent value="identity">
               <SettingsCard
                 title="Identity"
-                meta="Keycloak stores every user credential; this stack stores none"
+                meta="Accounts, roles, and service accounts are managed directly in Guardian"
                 action={
-                  <a
-                    href={`${deployment.keycloakUrl}/admin/guardian/console`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={buttonVariants({ variant: "outline", size: "sm" })}
-                  >
-                    Open Keycloak admin console
-                    <ExternalLinkIcon data-icon="inline-end" aria-hidden />
-                    <span className="sr-only">(opens in a new tab)</span>
-                  </a>
+                  <Link href="/manage/people" className={buttonVariants({ variant: "outline", size: "sm" })}>
+                    Manage people
+                    <ArrowRightIcon data-icon="inline-end" aria-hidden />
+                  </Link>
                 }
                 rows={identity}
                 foot={
                   mode === "brokered"
-                    ? "Accounts come from the agency’s identity provider; sign-in policy is Keycloak’s."
-                    : "Accounts are created and changed on Manage › People; sign-in policy is Keycloak’s."
+                    ? "Accounts come from the agency’s identity provider; break-glass setup and service accounts are managed directly in Guardian."
+                    : "Accounts, roles, and sub-realm scopes are managed on Manage › People; break-glass replacement is on Stack & compliance."
                 }
               >
                 {mode === "brokered" && <GroupMapping />}

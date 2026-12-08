@@ -33,7 +33,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     <Sidebar collapsible="icon" variant="inset" {...props}>
       <div className="flex min-h-0 flex-1">
         <div className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-sidebar-border group-data-[collapsible=icon]:border-r-0">
-          <Rail label={`${g.deployment.name}: overview`} href="/overview" mark={mark} logo>
+          <Rail
+            label={`${g.deployment.name}: ${products[0]?.title.toLowerCase() ?? "overview"}`}
+            href={products[0]?.href ?? "/overview"}
+            mark={mark}
+            logo
+          >
             {/* White on the accent in both themes: the dark theme's sidebar-primary is too bright to carry it. */}
             <span className="flex size-8 items-center justify-center bg-sidebar-primary text-primary-foreground dark:bg-primary">
               <ShieldIcon className="size-4" />
@@ -46,7 +51,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               </Rail>
             ))}
             <div className="flex-1" />
-            {deployment.pages.map((p) => (
+            {deployment?.pages.map((p) => (
               <Rail key={p.href} label={p.title} href={p.href} mark={mark} current={here.page?.href === p.href} exact>
                 {p.icon}
               </Rail>

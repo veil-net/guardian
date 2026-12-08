@@ -257,7 +257,7 @@ export function EndpointTable({
                     {term ? <Expiry term={term} /> : <span className="text-xs text-muted-foreground">—</span>}
                   </TableCell>
                   <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>{ago(e.probedAt)}</TableCell>
-                  <TableCell className={tableCell}>{g.can.commission && <EndpointActions e={e} />}</TableCell>
+                  <TableCell className={tableCell}>{g.can.pkiManage && <EndpointActions e={e} />}</TableCell>
                 </TableRow>
               )
             })}

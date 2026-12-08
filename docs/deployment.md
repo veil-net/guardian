@@ -105,6 +105,7 @@ is set, and routes by path:
 | Path | To | Reached by |
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
+| `/mcp`, `/mcp/*` | mcp | AI agents and external automation using scoped Guardian service accounts ([mcp.md](mcp.md)) |
 | `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the node has no overlay to come over |
 | `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | api, with no session | anyone relying on a certificate this guardian issued: each authority's revocation lists and CA certificates, public by design ([certificates.md](certificates.md)) |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
@@ -127,12 +128,13 @@ means the internet or one private network is the host firewall's decision.
 published 443, the default; or `cloudflare`, through a Cloudflare tunnel —
 [below](#through-a-cloudflare-tunnel).
 
-`GUARDIAN_HOST_IP` is this host's IP as nodes reach it: a second address caddy
-answers on, named on its certificate beside `GUARDIAN_HOST`. It is optional with
-`direct`, and required with `cloudflare`, where nodes export telemetry to it.
-Browsers and renewal still use `GUARDIAN_HOST`. Keycloak's redirects are built
-from the name, so a browser that starts at the IP ends up at the name when it
-signs in.
+`GUARDIAN_HOST_IP` is an optional second IPv4 address caddy answers on beside
+`GUARDIAN_HOST` (named on its certificate under `internal` or `own` TLS). It is
+optional in both `direct` and `cloudflare` modes: OTLP/gRPC telemetry exports to
+`GUARDIAN_HOST:443` in both modes (via Caddy's `:8444` HTTP/2 tunnel listener
+when deployed with `cloudflared`). Browsers and renewal always use
+`GUARDIAN_HOST`. Keycloak's redirects are built from the name, so a browser that
+starts at the IP ends up at the name when it signs in.
 
 **The address need not be public, or even in DNS.** Sign-in redirects happen in
 the browser, never between servers, so only the operators' browsers and the
@@ -153,7 +155,7 @@ built from it:
 | | |
 |---|---|
 | `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`, and `GUARDIAN_HOST_IP` when it is set. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' workstations and on every node, or browsers warn and nodes refuse to renew. Telemetry needs no install: every manifest's export block carries the CA as `caCert`. The default. |
-| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names both addresses, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. |
+| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names both addresses, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. If the certificate is signed by a private CA, also set `GUARDIAN_TLS_CA` to that CA's PEM bundle (validated for `CA:TRUE`) so manifests carry it as `caCert` for direct-ingress OTLP telemetry. |
 | `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. Names `GUARDIAN_HOST` alone, so setup refuses it with `GUARDIAN_HOST_IP` set. |
 
 **Changing the address** means editing `GUARDIAN_HOST` in `secrets/.env` and
@@ -223,29 +225,33 @@ outbound. See [overlay.md](overlay.md#ports).
 #### Through a Cloudflare tunnel
 
 `GUARDIAN_INGRESS=cloudflare` is the second ingress mode, for a `GUARDIAN_HOST`
-that is a Cloudflare hostname. A `cloudflared` service then carries the app,
-sign-in and renewal, while telemetry comes in on the published 443 at
-`GUARDIAN_HOST_IP`. That service dials out to Cloudflare and publishes nothing.
-With `direct`, the default, it is not started:
+that is a Cloudflare hostname. A `cloudflared` service carries the app,
+sign-in, node renewal, MCP, and OTLP/gRPC telemetry over `GUARDIAN_HOST:443`.
+That service dials out to Cloudflare and publishes nothing, so no host port
+needs to be exposed (`GUARDIAN_BIND_ADDR=127.0.0.1` is supported and
+`GUARDIAN_HOST_IP` is optional). With `direct`, the default, it is not started:
 
 1. Put the tunnel's token at `secrets/cloudflared_token`: the one string after
    `--token` on the dashboard's connector page.
-2. Set `GUARDIAN_INGRESS=cloudflare`, `GUARDIAN_HOST` to the tunnel's public DNS
-   name and `GUARDIAN_HOST_IP` to this host's IP — in `.env.example` before the
-   first run, in `secrets/.env` after — and run `./setup.sh`. It derives
-   `COMPOSE_PROFILES=tunnel`, which is what starts the service. It refuses a
-   missing or malformed token, a `GUARDIAN_HOST` that is an address, no
-   `GUARDIAN_HOST_IP`, a loopback `GUARDIAN_BIND_ADDR`, and `GUARDIAN_TLS=acme`:
-   TLS-ALPN would reach Cloudflare's edge, never caddy. Setting `direct` again
-   and re-running removes the tunnel.
-3. In the dashboard, give the tunnel one public hostname, `GUARDIAN_HOST`, to
-   the service `https://caddy:8444` -- caddy's door for the tunnel, which no
-   port publishes -- with these TLS settings:
+2. Set `GUARDIAN_INGRESS=cloudflare` and `GUARDIAN_HOST` to the tunnel's public
+   DNS name — in `.env.example` before the first run, in `secrets/.env` after —
+   and run `./setup.sh`. It derives `COMPOSE_PROFILES=tunnel`, which is what
+   starts the service, sets `GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and
+   leaves `GUARDIAN_OTLP_CA_FILE` empty (so nodes verify Cloudflare's public
+   edge certificate with their OS trust store). It refuses a missing or
+   malformed token, a `GUARDIAN_HOST` that is an address, and
+   `GUARDIAN_TLS=acme`: TLS-ALPN would reach Cloudflare's edge, never caddy.
+   Setting `direct` again and re-running removes the tunnel.
+3. In the Cloudflare dashboard, enable **Network → gRPC** on the zone, and give
+   the tunnel one public hostname, `GUARDIAN_HOST`, to the service
+   `https://caddy:8444` — caddy's door for the tunnel, which no port publishes —
+   with these Origin Request settings:
 
 | Setting | Value | Why |
 |---|---|---|
 | Origin Server Name | `GUARDIAN_HOST` | caddy holds a certificate for that one name; without it the tunnel asks for `caddy` and the handshake fails |
 | CA Pool | `/etc/cloudflared/ca/ca.crt` | the stack's CA, mounted into the tunnel for `GUARDIAN_TLS=internal`. Empty for `own`, whose certificate the system roots verify |
+| HTTP2 connection | **On** (`http2Origin: true`) | OTLP telemetry is gRPC, which requires HTTP/2 end-to-end; `cloudflared` defaults to HTTP/1.1 to the origin unless enabled, while caddy's `:8444` listener already serves `h2` |
 
 Leave No TLS Verify off. The hop is inside the host, but it is the one that
 would then take any certificate at all.
@@ -253,21 +259,20 @@ would then take any certificate at all.
 The route lives in the dashboard, not in this repository, so no edit here fixes
 it if it stops pointing at `https://caddy:8444`. What changes behind it:
 
-- **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
-  Cloudflare's certificate, and sees each request unencrypted before the
-  tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
+- **TLS for browsers, renewal, MCP, and telemetry ends at Cloudflare's edge.**
+  It presents Cloudflare's certificate, and sees each request unencrypted before
+  the tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
   ends inside its own boundary (SC-8, see [compliance.md](compliance.md)),
   Cloudflare is now inside it.
-- **Telemetry does not use the tunnel.** OTLP is gRPC, which the tunnel does not
-  carry, so every manifest's export endpoint is `GUARDIAN_HOST_IP:443`, straight
-  to caddy. There nodes meet caddy's own certificate, and with `internal` the
-  export block carries the stack's CA as `caCert`, so a node verifies it with
-  nothing installed. Behind the tunnel that is the whole of it: renewal and the
-  console present Cloudflare's certificate, so no node or workstation needs
-  `ca-public/ca.crt` at all. conflux copies the block, endpoint and CA, into
-  `conflux.json` at enrolment and never reads it again. A node enrolled before
-  `GUARDIAN_HOST_IP` changed keeps what it had until that file is edited or the
-  node is re-enrolled. setup.sh warns when the endpoint changes.
+- **Telemetry travels over the tunnel at `GUARDIAN_HOST:443`.** Every manifest's
+  export endpoint is `GUARDIAN_HOST:443` with no embedded `caCert`, so nodes
+  verify Cloudflare's public edge certificate against their OS root store and
+  need no `ca-public/ca.crt` installed (even when `GUARDIAN_TLS=internal` is
+  used on the internal `cloudflared → caddy:8444` hop). conflux copies the
+  export block into `conflux.json` at enrolment and never reads it again: a node
+  enrolled before switching ingress keeps its previous endpoint until
+  `conflux.json` is edited or the node is re-enrolled. `setup.sh` warns when the
+  endpoint changes.
 - **Every request arrives from the tunnel**, and the client's address with it,
   in the `CF-Connecting-IP` header Cloudflare's edge writes. caddy believes that
   header on 8444 alone, the listener only containers on the stack's networks
@@ -276,9 +281,8 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
   client's address. On the published 443, where anybody can send that header,
   it is ignored. The API counts each operator's requests by their own token,
   so operators behind the tunnel do not share a throttle either.
-- **443 stays published** on `GUARDIAN_BIND_ADDR`, and has to be reachable at
-  `GUARDIAN_HOST_IP` — through a port forward, where the host is behind NAT.
-  setup.sh refuses a loopback one.
+- **No public port 443 is required.** You may set `GUARDIAN_BIND_ADDR=127.0.0.1`
+  and leave `GUARDIAN_HOST_IP` empty when all traffic enters through the tunnel.
 
 ### Resource minimums
 
@@ -288,6 +292,7 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
 | keycloak | 768M | 2G |
 | api *(plus `anchord` and one admin node `anchord` per realm)* | 512M | 2G |
 | app | 256M | 1G |
+| mcp | 128M | 512M |
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
 | caddy | 64M | 256M |
@@ -295,8 +300,8 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
 
 The limits are a control (SC-6, see [compliance.md](compliance.md)) rather than a
 budget: they are set well above each service's working set, so they contain a
-fault in one container rather than slow any of them. Roughly 2.7 GB reserved,
-10 GB ceiling, plus host overhead. Keycloak in strict
+fault in one container rather than slow any of them. Roughly 2.9 GB reserved,
+10.5 GB ceiling, plus host overhead. Keycloak in strict
 FIPS is noticeably heavier at startup than in default mode, and the API now
 carries a Go daemon beside Node — and one more per overlay realm for the
 admin nodes, around 50 MB each, which the 2G limit covers for any realm count a
@@ -335,7 +340,7 @@ from the host there, beside the credential:
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
 | `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel this deployment runs, whether the sign-in pages show the use notice) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
-| `postgres_superuser_password` … `inventory_token` | eleven generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
+| `postgres_superuser_password` … `inventory_token` | twelve generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
 | `inventory_token` | among them, the bearer the collector presents when it hands observed flows to the API for the post-quantum inventory (`POST /otlp/v1/logs`, which caddy does not forward); mounted into those two alone |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
 | `realms/` | the Keycloak realm rendered for the profile and mode |
@@ -468,7 +473,7 @@ both, when that copy is gone.
    `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`, and `GUARDIAN_LOGIN_BANNER`
    from `GUARDIAN_LOGIN_BANNER_ENABLED` ([below](#the-login-banner)). Links
    `./.env` to it for compose
-3. Generates eleven secrets under `./secrets/`, and from one of them the API's
+3. Generates twelve secrets under `./secrets/`, and from one of them the API's
    database URL (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
@@ -518,8 +523,13 @@ both, when that copy is gone.
    one-time code at first sign-in, under guardian's TOTP policy; the
    `guardian-audit` client exists with the secret in
    `./secrets/`, its service account holding exactly `view-events` and its
-   client exactly `kc-admin-api`; and the `guardian-external-auditor` role
-   exists, holding no role and held by none. Each is changed only when it
+   client exactly `kc-admin-api`; the `guardian-service-accounts` client exists
+   with the secret in `./secrets/`, holding `manage-clients`, `view-users`,
+   `manage-users` and `kc-admin-api`; the two-branch role composites
+   (`guardian-admin` → `guardian-manager` + `guardian-auditor`;
+   `guardian-manager` → `guardian-user`; `guardian-auditor` standalone) are
+   reconciled; and `guardian-external-auditor` and `guardian-service-account`
+   exist alongside them. Each is changed only when it
    differs, and each step stands alone: one that fails is named with what
    Keycloak said and what to set by hand, and the rest still run. With
    `--first-admin <name>` it also creates that guardian admin, if there is no
@@ -624,17 +634,18 @@ come back with it.
    delete the file. Everyone after it is made on the console's **People**
    page ([identity.md](identity.md#accounts-in-the-console)). Brokered: the
    agency identity provider holds the accounts, and its groups the roles
-2. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the
-   password in `./secrets/keycloak_bootstrap_password` — setup.sh does not print
-   it, because scrollback, session recordings and CI logs all keep it
-3. **Create the real break-glass admin in the master realm, verify it works,
-   disable `bootstrap-admin`** — see [identity.md](identity.md#break-glass).
-   Setup signs in as `bootstrap-admin` to keep Keycloak in line (step 9 above),
-   so with it disabled a later change of address, account-management secret,
-   login banner or profile setting is applied by hand; setup names each one
-   and what to set
-4. Forward audit logs to your SIEM
-5. Exercise the break-glass path with the IdP unreachable
+2. Open **Stack & compliance** (`/deployment`) as a `guardian-admin` and click
+   **Replace bootstrap-admin** to create the permanent break-glass administrator
+   (with TOTP required on first sign-in) and disable `bootstrap-admin` directly
+   inside Guardian using the one-time password in
+   `./secrets/keycloak_bootstrap_password` — no separate trip to Keycloak's
+   admin console is required. Setup signs in as `bootstrap-admin` to keep
+   Keycloak in line (step 9 above), so with it disabled a later change of
+   address, account-management secret, login banner or profile setting is
+   applied by hand; setup names each one and what to set
+3. Forward audit logs to your SIEM
+4. In brokered mode, exercise the break-glass path with the IdP unreachable and
+   record the drill directly on **Stack & compliance** (`/deployment`)
 
 Smartcard sign-in is not available behind caddy yet; see
 [compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).
@@ -658,6 +669,7 @@ docker save \
   guardian/postgres:18.7 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
+  guardian/mcp:0.1.0 \
   guardian/caddy:0.1.0 \
   guardian/collector:0.166.0 \
   guardian/prometheus:3.16.0 \
@@ -665,8 +677,8 @@ docker save \
 ```
 
 `guardian/node-fips` is not among them even where the deployment opts into FIPS:
-it is the base `guardian/api` and `guardian/app` are built on, so it travels inside
-them, and nothing is built on the target.
+it is the base `guardian/api`, `guardian/app`, and `guardian/mcp` are built on,
+so it travels inside them, and nothing is built on the target.
 
 On the target, with `--skip-build`, setup checks every one of these is loaded before
 it changes anything, stages the TLS volumes with the loaded
@@ -775,12 +787,14 @@ recreates the roles and databases the first start already made, so psql's
 > client's secret, scope and service account's roles, the login theme and banner,
 > the lockout, password, session and event settings of both realms, master and
 > guardian, the one-time code master asks of each administrator created in it,
-> the `guardian-audit` client, and the `guardian-external-auditor`
-> role. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
+> the `guardian-audit` client, the `guardian-service-accounts` client, and the
+> `guardian-external-auditor` and `guardian-service-account` roles, plus the
+> two-branch composite role hierarchy. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
 > each of these that this run changed — the address, a secret it drew, the
 > banner, each profile setting with its new value — for a Keycloak administrator
-> to set by hand, and on a run that draws `guardian-audit`'s secret it names
-> that client and the role too, since it cannot see whether Keycloak has them.
+> to set by hand, and on a run that draws `guardian-audit`'s or
+> `guardian-service-accounts`'s secret it names those clients and roles too,
+> since it cannot see whether Keycloak has them.
 
 ### Schema upgrades run automatically at API start
 
@@ -837,7 +851,7 @@ retired ones included; `audit/packs`, and for each pack
 
 ```bash
 docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
-  -t account_events -t control_events -t pki_events -t node_renewals \
+  -t account_events -t service_account_events -t control_events -t pki_events -t node_renewals \
   -t keycloak_events -t audit_state \
   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
   -t audit_test_transitions -t audit_test_settings \

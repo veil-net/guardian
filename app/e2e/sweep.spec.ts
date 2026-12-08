@@ -44,6 +44,7 @@ const ROUTES = [
   { path: "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0001", heading: "Rhea Okafor", title: "Person · Guardian" },
   { path: "/manage/people/0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0003", heading: "Sol Ibarra", title: "Person · Guardian" },
   { path: "/manage/people/nope", heading: "Person not found", title: "Person · Guardian" },
+  { path: "/manage/service-accounts", heading: "Service accounts", title: "Service accounts · Guardian" },
   { path: "/manage/certificates", heading: "Certificates", title: "Certificates · Guardian" },
   { path: "/manage/certificates?status=expiring&key=classical", heading: "Certificates", title: "Certificates · Guardian" },
   { path: "/manage/authorities", heading: "Authorities", title: "Authorities · Guardian" },

@@ -81,7 +81,7 @@ export function AuditOverviewView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Evidence and audit test results are available to the Auditor, Manager and Admin roles."
+        text="Evidence and audit test results are available to the Auditor and Admin roles."
       />
     )
   return (
@@ -370,7 +370,7 @@ function RequestsCard() {
     .sort((x, y) => x.r.raisedAt.localeCompare(y.r.raisedAt))
   const shown = waiting.slice(0, LISTED)
   // Managers answer; anyone else reads the request where it is.
-  const verb = g.can.commission ? "Answer" : "Open"
+  const verb = g.can.realm ? "Answer" : "Open"
 
   return (
     <Card className="min-w-0 gap-0 py-0">

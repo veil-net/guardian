@@ -227,8 +227,11 @@ nobody to hold accountable and nothing to revoke.
 it, until a manager hands it to another enabled person
 (`PATCH /realms/:realmId/nodes/:id {owner}`, an account's Keycloak id, a UUID). The
 hand-off is a control event, from and to; the list takes `?owner=`, and the
-`machine-inventory` evidence names the owner. Owning a node grants nothing: what anyone may do to it is
-their role's. A revoked node keeps the owner it had when it was withdrawn.
+`machine-inventory` evidence names the owner. For `guardian-user` accounts,
+ownership (`nodes.owner_subject`) is the exact access boundary: users see only
+the nodes they own (plus enrolment manifest download for owned active nodes) and
+receive `404` on unowned nodes or realms; higher roles are authorised by role
+and realm scope. A revoked node keeps the owner it had when it was withdrawn.
 
 ### What a node does follows from where it sits
 
@@ -318,8 +321,8 @@ reaches it and recorded whatever it came to:
 | **Unblock** | the node's sheet, or the realm's Blocks card | guardian-admin | Lifted on each member as the unblock reaches it, whoever issued the block |
 | **Compartments** | the node's sheet | guardian-admin | The whole set of taints to move it to; empty is the realm's default compartment. A Taints order: the node writes the grant down, moves to it and publishes it as a taint record, and every member holds it there from then on, across restarts — the newest record decides. Its credential and every renewal keep the set it was commissioned with, the only one anchor renews it with; a node rebuilt from its manifest claims that set at first, is held to the record by every member that has it, and moves itself back as soon as the record reaches it. The sheet says where it is — the move of the newest generation, whichever of two moves at once was written down last — and the record says how many compartments, never which |
 | **Networks** | the node's sheet | guardian-manager | Asked of the node when opened; then the whole list to serve — interface names, private networks the node is on, or `*` — each bindable to compartments as `lan0@finance`. A Subnets order: the node keeps the list across restarts, in place of what it was started with, and forwards for every member whose compartments are comparable with its own — one set containing the other — and a bound entry only for those comparable with its binding too. One entry it cannot resolve refuses the list, in anchor's words. `conflux up --subnet` on the node replaces it |
-| **Blocks in force** | the realm page | any role | What the realm's admin node holds: which node, why, since when, until when |
-| **Control activity** | the realm page | guardian-auditor | Every action, refusals included: who, to which node, from where, and anchor's own words when it did not go through |
+| **Blocks in force** | the realm page | user (owned realms) / manager / admin | What the realm's admin node holds: which node, why, since when, until when |
+| **Control activity** | the realm page | manager (own realms) / auditor / admin | Every action, refusals included: who, to which node, from where, and anchor's own words when it did not go through |
 | **Where every node sits** | the realm's access grid | guardian-admin | Every active node's compartments in one read (`GET /realms/:realmId/compartments`): commissioned, and where an admin last moved it. From guardian's record, so no node is asked |
 
 **`GUARDIAN_CONSOLE_CONTROL=off`** keeps every admin node on its standing credential:

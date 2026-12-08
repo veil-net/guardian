@@ -270,6 +270,8 @@ services:
       # nothing else. See docs/identity.md#keycloaks-own-records.
       KEYCLOAK_AUDIT_CLIENT_ID: guardian-audit
       KEYCLOAK_AUDIT_CLIENT_SECRET_FILE: /run/secrets/keycloak_audit_client_secret
+      KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_ID: guardian-service-accounts
+      KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_SECRET_FILE: /run/secrets/keycloak_service_accounts_client_secret
       DATABASE_URL_FILE: /run/secrets/guardian_database_url
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
 
@@ -350,6 +352,7 @@ services:
       - guardian_seal_key
       - keycloak_accounts_client_secret
       - keycloak_audit_client_secret
+      - keycloak_service_accounts_client_secret
       - inventory_token
     volumes:
       - guardian_catls:/srv/app/tls:ro
@@ -542,6 +545,43 @@ services:
         reservations:
           memory: 256M
 
+  # Guardian MCP server: always-on Streamable HTTP bridge for AI agents and
+  # external automation using scoped Guardian service accounts. Sits on
+  # guardian-edge only with zero database, seal-key, or signing access.
+  mcp:
+    build:
+      context: ./mcp
+      args:
+        NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/mcp:0.1.0
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - guardian-edge
+    # No published port: clients reach /mcp through caddy.
+    environment:
+      NODE_ENV: production
+      PORT: "3002"
+      API_INTERNAL_URL: "http://api:3001"
+      KEYCLOAK_TOKEN_URL: "https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token"
+      NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+    volumes:
+      - guardian_catls:/srv/app/tls:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
   # The one published port. Everything a browser or a node reaches arrives
   # here and is routed by path -- see caddy/Caddyfile. Nothing else in this
   # file publishes anything, and Postgres and Prometheus are not even on the
@@ -706,6 +746,9 @@ secrets:
   # The guardian-audit client's secret: the API's, and nothing else's.
   keycloak_audit_client_secret:
     file: ./secrets/keycloak_audit_client_secret
+  # The guardian-service-accounts client's secret: manages guardian-sa-* clients.
+  keycloak_service_accounts_client_secret:
+    file: ./secrets/keycloak_service_accounts_client_secret
   # The bearer the collector hands observed flows to the API with, for the
   # post-quantum inventory: those two's, and nothing else's.
   inventory_token:

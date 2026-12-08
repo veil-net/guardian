@@ -24,7 +24,10 @@ export async function guardianAs(page: Page, change: Record<string, unknown>) {
  * account (Eve Marsh, e.marsh), holding guardian-external-auditor alone, which
  * the fixtures' audit area answers as the API answers one.
  */
-export async function asRole(page: Page, role: "user" | "auditor" | "manager" | "admin" | "external-auditor") {
+export async function asRole(
+  page: Page,
+  role: "user" | "auditor" | "manager" | "admin" | "external-auditor" | "scoped-manager"
+) {
   const url = base.info().project.use.baseURL ?? "http://localhost:3210"
   await page.context().addCookies([{ name: "guardian_fixture_role", value: role, url }])
 }

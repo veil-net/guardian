@@ -440,7 +440,7 @@ test("it prints alone, marked on every page, and a dark console prints it light"
 test("a user is told it is not theirs", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/discover/reports")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await expect(page.getByText("Reports are available to the Auditor, Manager and Admin roles.")).toBeVisible()
   await expect(page.getByRole("link", { name: "Open report" })).toHaveCount(0)
 

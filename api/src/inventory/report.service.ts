@@ -38,17 +38,19 @@ export class ReportService {
     q: InventoryQuery,
     actor: Actor,
     role: GuardianRole | null,
+    options: { includeGlobal?: boolean } = {},
   ): Promise<ReadinessReport> {
+    const includeGlobal = options.includeGlobal ?? true;
     const [asked, active] = await Promise.all([
       realmId ? this.realms.findOne(realmId).then((r) => [r]) : null,
-      this.realms.findAll('active'),
+      includeGlobal ? this.realms.findAll('active') : Promise.resolve([]),
     ]);
     const inScope = asked ?? active;
     const [scopes, endpoints, certificates, deployment] = await Promise.all([
       Promise.all(inScope.map((r) => this.inventory.scope(r.id, q, true))),
-      this.endpoints.list(),
-      this.pki.certificates(),
-      this.deployment(active),
+      includeGlobal ? this.endpoints.list() : Promise.resolve([]),
+      includeGlobal ? this.pki.certificates() : Promise.resolve([]),
+      this.deployment(includeGlobal ? active : inScope),
     ]);
     const realms = inScope.map((r, i) => ({
       realm: { id: r.id, name: r.name, cidr: r.cidr },
@@ -74,9 +76,10 @@ export class ReportService {
       preparedBy: { username: actor.username ?? actor.subject, role },
       all: realmId === null,
       realms,
-      others: asked
-        ? active.filter((r) => r.id !== realmId).map((r) => r.name)
-        : [],
+      others:
+        asked && includeGlobal
+          ? active.filter((r) => r.id !== realmId).map((r) => r.name)
+          : [],
       endpoints,
       certificates,
     });

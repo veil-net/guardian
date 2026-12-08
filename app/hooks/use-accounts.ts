@@ -7,8 +7,10 @@ import type {
   ApiAccountEvent,
   ApiAccounts,
   ApiCreatedAccount,
+  ApiOwnerEntry,
   CreateAccountBody,
 } from "@/lib/guardian/api-types"
+import type { AccountRealmScope } from "@/lib/guardian/types"
 import {
   byId,
   jsonBody,
@@ -33,6 +35,7 @@ import { useRefresh } from "@/hooks/use-refresh"
  */
 const accountKeys = {
   accounts: ["accounts"] as const,
+  owners: ["accounts", "owners"] as const,
   account: (id: string) => [...accountKeys.accounts, id] as const,
   events: ["accounts", "events"] as const,
 }
@@ -50,6 +53,17 @@ const accountsQuery = () =>
 
 function useAccounts(enabled: boolean) {
   return useQuery({ ...accountsQuery(), enabled })
+}
+
+/** `GET /accounts/owners`: minimal enabled user directory for node ownership transfer (Manager+). */
+function useOwnerDirectory(enabled: boolean) {
+  return useQuery({
+    queryKey: accountKeys.owners,
+    queryFn: async (): Promise<ById<ApiOwnerEntry>> =>
+      byId(await read<ApiOwnerEntry[]>(await fetch("/api/guardian/accounts/owners"))),
+    retry: retryUnlessAnswered,
+    enabled,
+  })
 }
 
 /**
@@ -78,10 +92,18 @@ function useCreateAccount() {
   })
 }
 
-/** `PATCH /accounts/:id`: its role, or whether it may sign in. Admin. */
+/** `PATCH /accounts/:id`: its role, realm scope, or whether it may sign in. Admin. */
 function useUpdateAccount() {
   return useMutation({
-    mutationFn: async ({ id, ...change }: { id: string; role?: ApiAccount["role"]; enabled?: boolean }) =>
+    mutationFn: async ({
+      id,
+      ...change
+    }: {
+      id: string
+      role?: ApiAccount["role"]
+      realmScope?: AccountRealmScope
+      enabled?: boolean
+    }) =>
       read<ApiAccount>(await fetch(`/api/guardian/accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(change) })),
     onSuccess: (account, _vars, _result, { client }) => {
       putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
@@ -155,6 +177,7 @@ export {
   useAccounts,
   useCreateAccount,
   useDeleteAccount,
+  useOwnerDirectory,
   useRefreshAccounts,
   useResetAccountPassword,
   useSignOutAccount,

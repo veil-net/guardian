@@ -188,7 +188,9 @@ test("everybody signs in for the first time, into what their role shows", async 
       await evidence(page, "06-no-role")
       continue
     }
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+    await expect(
+      page.getByRole("heading", { level: 1, name: p.role === "guardian-auditor" ? "Audit" : "Overview" })
+    ).toBeVisible()
     // The account menu names the person as the session does, and the role as a word: "mgr (Manager)".
     await expect(page.getByRole("button", { name: `Account menu, ${p.username} (${p.word})` })).toBeVisible()
   }
@@ -225,7 +227,7 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   await expect(rail(usr).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
   await expect(rail(usr).getByRole("link", { name: "Manage", exact: true })).toHaveCount(0)
   await usr.goto("/manage/people")
-  await expect(usr.getByText("Auditor role required")).toBeVisible()
+  await expect(usr.getByText(/Auditor or Manager role required|Auditor role required/)).toBeVisible()
   await evidence(usr, "08-accounts-user-locked")
   expect((await call(usr, "GET", "/accounts")).status).toBe(403)
 })

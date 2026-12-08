@@ -34,14 +34,16 @@ export function ConsoleHeader() {
   const g = useConsole()
   useRealmScopeSync()
   const pathname = usePathname()
-  const { name } = useNavPages()
+  const { name, products, deployment } = useNavPages()
   const { product, page } = name(pathname)
+  const allowedProducts = deployment ? [...products, deployment] : products
+  const canVisitProduct = !!product && allowedProducts.some((p) => p.id === product.id)
 
   // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Audits.
   const realmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
   const realm = realmId ? g.realmById(realmId) : undefined
   const personId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]
-  const accounts = useAccounts(g.can.audit && !!personId)
+  const accounts = useAccounts(g.can.manage && !!personId)
   const person = personId ? accounts.data?.[personId] : undefined
   const auditId = pathname.match(/^\/audit\/audits\/([^/]+)$/)?.[1]
   const audit = useAudit(auditId ?? "", g.can.audit && !!auditId)
@@ -72,18 +74,22 @@ export function ConsoleHeader() {
       <Separator orientation="vertical" className="mr-2 data-vertical:h-4 data-vertical:self-auto max-md:hidden" />
       {/* A phone has no rail: the logo leads home. White on the accent in both themes. */}
       <Link
-        href="/overview"
+        href={products[0]?.href ?? "/overview"}
         className="flex size-7 shrink-0 items-center justify-center bg-sidebar-primary text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden dark:bg-primary"
       >
         <ShieldIcon className="size-4" />
-        <span className="sr-only">{g.deployment.name}: overview</span>
+        <span className="sr-only">{g.deployment.name}: home</span>
       </Link>
       <Breadcrumb className="min-w-0 max-md:flex-1">
         <BreadcrumbList className="flex-nowrap">
           {grouped && (
             <>
               <BreadcrumbItem>
-                <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
+                {canVisitProduct ? (
+                  <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
+                ) : (
+                  <BreadcrumbPage>{product.title}</BreadcrumbPage>
+                )}
               </BreadcrumbItem>
               <BreadcrumbSeparator />
             </>

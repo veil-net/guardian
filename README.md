@@ -21,6 +21,7 @@ api               NestJS 12 — OIDC resource server; overlay realms and nodes
                   each member how it is in-band, and acts on one -- block,
                   compartments, networks -- for ten minutes when asked
 app               Next.js 16 — backend-for-frontend, httpOnly cookies
+mcp               NestJS 12 — always-on MCP Streamable HTTP wrapper over the API (`/mcp`)
 collector         OpenTelemetry Collector — OTLP/gRPC, one credential per node
 prometheus 3.16   the anchor_* metrics, under anchor's own names
 ```
@@ -37,6 +38,7 @@ prometheus 3.16   the anchor_* metrics, under anchor's own names
 | **[docs/overlay.md](docs/overlay.md)** | The realm tree, the three tiers, who renews what, and the operator flow |
 | **[docs/observability.md](docs/observability.md)** | Where telemetry goes, and the privacy claim that is narrower than it looks |
 | **[docs/certificates.md](docs/certificates.md)** | Certificate authorities, post-quantum certificates and TLS probes, made by conflux cert |
+| **[docs/mcp.md](docs/mcp.md)** | MCP server (`/mcp`), service accounts, capability/realm scopes, and sub-realm-scoped accounts |
 | **[docs/contracts/guardian-node.md](docs/contracts/guardian-node.md)** | The guardian ⇄ conflux exchange, implemented in two repositories |
 
 New to the project? Read `architecture.md`, then `deployment.md`.
@@ -199,7 +201,7 @@ around the same pair, which the API image runs too.
 ## Layout
 
 ```
-docker-compose.yml      Seven services, two networks, external TLS volumes
+docker-compose.yml      Eight services, two networks, external TLS volumes
 setup.sh                Secrets, PKI, BCFKS keystores, Keycloak realm, credential
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image (opt-in)
@@ -223,14 +225,16 @@ api/
   src/conflux-node/     Commissioning, manifests, renewal, revocation
   src/guardian/         The ingested realm credential, and the one outbound call
   src/crypto/           AES-256-GCM sealing, and the refusal without a key
-  src/database/         Drizzle schema; drizzle/ holds its one migration, applied at boot
+  src/database/         Drizzle schema; drizzle/ holds incremental SQL migrations, applied at boot
   src/accounts/         People: Keycloak's accounts, changed by admins, every change recorded
+  src/service-accounts/ MCP service accounts: Keycloak client_credentials, scopes, realm boundaries
   src/inventory/        The post-quantum inventory: the collector's observed flows in, risk out to auditors
   src/pki/              Certificate authorities, certificates and TLS probes, on conflux cert (docs/certificates.md)
   test/                 app.e2e-spec.ts and conflux.e2e-spec.ts; support/ brings up the stack
 app/                    Next.js BFF and console
   e2e/                  the browser suite on fixtures, with its screenshots
   e2e-system/           the system suite's specs
+mcp/                    NestJS 12 stateless MCP Streamable HTTP wrapper over the API (`/mcp`)
 ci/
   run.sh                any check, in a container
   tree/                 the CI tree: genesis, parent and guardian realm, for tests only

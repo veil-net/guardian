@@ -1,0 +1,462 @@
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+  type INestApplication,
+} from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import supertest from 'supertest';
+import type { App } from 'supertest/types';
+import {
+  McpAuthService,
+  type AuthenticatedCaller,
+} from '../auth/mcp-auth.service';
+import {
+  GuardianApiClient,
+  GuardianApiError,
+} from '../guardian/guardian-api.client';
+import { McpController } from './mcp.controller';
+import { McpServerFactory } from './mcp.factory';
+
+const REALM_ID = '11111111-1111-4111-8111-111111111111';
+
+interface RpcResult<T> {
+  result: T;
+}
+
+function parseSseOrJson<T>(text: string): RpcResult<T> {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) return JSON.parse(trimmed) as RpcResult<T>;
+  for (const line of trimmed.split('\n')) {
+    if (line.startsWith('data:')) {
+      return JSON.parse(line.slice(5).trim()) as RpcResult<T>;
+    }
+  }
+  throw new Error(`Unexpected MCP response body: ${text}`);
+}
+
+describe('McpController (Streamable HTTP)', () => {
+  let app: INestApplication<App>;
+  const auth = {
+    authenticate: jest.fn<
+      Promise<AuthenticatedCaller>,
+      [string | undefined, string | undefined]
+    >(),
+  };
+  const api = {
+    get: jest.fn(),
+    post: jest.fn(),
+    patch: jest.fn(),
+    put: jest.fn(),
+    delete: jest.fn(),
+    checkReady: jest.fn().mockResolvedValue(true),
+  };
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      controllers: [McpController],
+      providers: [
+        McpServerFactory,
+        { provide: McpAuthService, useValue: auth },
+        { provide: GuardianApiClient, useValue: api },
+      ],
+    }).compile();
+
+    app = module.createNestApplication();
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const rpc = (body: object, authHeader?: string) => {
+    const req = supertest(app.getHttpServer())
+      .post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Content-Type', 'application/json');
+    if (authHeader) req.set('Authorization', authHeader);
+    return req.send(body);
+  };
+
+  it('returns 401 with WWW-Authenticate when authentication fails', async () => {
+    auth.authenticate.mockRejectedValueOnce(
+      new UnauthorizedException('Missing Authorization header'),
+    );
+
+    const res = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+    });
+    expect(res.status).toBe(401);
+    expect(res.headers['www-authenticate']).toContain('Bearer');
+    expect(res.headers['www-authenticate']).toContain('Basic');
+  });
+
+  it('exposes only SOC/flow/control tools for a cybersecurity agent with realmScope=all', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-soc',
+      subject: 'sub-soc',
+      username: 'service-account-guardian-sa-soc',
+      clientId: 'guardian-sa-soc',
+      serviceAccountId: '00000000-0000-4000-8000-000000000001',
+      scopes: new Set([
+        'realms:read',
+        'telemetry:read',
+        'inventory:read',
+        'nodes:control',
+      ]),
+      realmScope: 'all',
+    });
+
+    const listRes = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      'Bearer tok-soc',
+    ).expect(200);
+    const payload = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+      listRes.text,
+    );
+    const names = payload.result.tools.map((t) => t.name);
+
+    expect(names).toContain('get_realm_flows');
+    expect(names).toContain('get_realm_inventory');
+    expect(names).toContain('get_all_realms_cbom');
+    expect(names).toContain('block_node');
+    expect(names).not.toContain('create_sub_realm');
+    expect(names).not.toContain('provision_scoped_account');
+    expect(names).not.toContain('issue_pki_certificate');
+
+    // Verify prompt filtering as well
+    const promptRes = await rpc(
+      { jsonrpc: '2.0', id: 2, method: 'prompts/list' },
+      'Bearer tok-soc',
+    ).expect(200);
+    const promptNames = parseSseOrJson<{ prompts: Array<{ name: string }> }>(
+      promptRes.text,
+    ).result.prompts.map((p) => p.name);
+    expect(promptNames).toContain('investigate_realm_flows');
+    expect(promptNames).not.toContain('provision_scoped_realm');
+  });
+
+  it('exposes only provisioning tools for an own-created realm provisioning agent', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-prov',
+      subject: 'sub-prov',
+      username: 'service-account-guardian-sa-prov',
+      clientId: 'guardian-sa-prov',
+      serviceAccountId: '00000000-0000-4000-8000-000000000002',
+      scopes: new Set([
+        'realms:manage',
+        'accounts:provision-scoped',
+        'nodes:manage',
+      ]),
+      realmScope: 'own-created',
+    });
+
+    const listRes = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      'Bearer tok-prov',
+    ).expect(200);
+    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+      listRes.text,
+    ).result.tools.map((t) => t.name);
+
+    expect(names).toContain('create_sub_realm');
+    expect(names).toContain('provision_scoped_account');
+    expect(names).toContain('commission_node');
+    expect(names).toContain('get_node_manifest');
+    expect(names).not.toContain('get_all_realms_cbom');
+    expect(names).not.toContain('get_sign_ins');
+    expect(names).not.toContain('issue_pki_certificate');
+    expect(names).not.toContain('block_node');
+  });
+
+  it('executes tools against GuardianApiClient and returns API errors cleanly as isError', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-prov',
+      subject: 'sub-prov',
+      username: 'service-account-guardian-sa-prov',
+      clientId: 'guardian-sa-prov',
+      serviceAccountId: '00000000-0000-4000-8000-000000000002',
+      scopes: new Set(['realms:manage', 'accounts:provision-scoped']),
+      realmScope: 'own-created',
+      sourceAddr: '198.51.100.9',
+    });
+
+    api.post.mockResolvedValueOnce({
+      member: { username: 'learner-01', access: 'operator' },
+      temporaryPassword: 'TempPassword!234',
+    });
+
+    const okCall = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'provision_scoped_account',
+          arguments: {
+            realmId: REALM_ID,
+            username: 'learner-01',
+            firstName: 'Ada',
+            lastName: 'Lovelace',
+            access: 'operator',
+          },
+        },
+      },
+      'Bearer tok-prov',
+    ).expect(200);
+
+    expect(api.post).toHaveBeenCalledWith(
+      `/realms/${REALM_ID}/members/provision`,
+      { accessToken: 'tok-prov', sourceAddr: '198.51.100.9' },
+      {
+        username: 'learner-01',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        access: 'operator',
+      },
+    );
+    const okPayload = parseSseOrJson<{
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    }>(okCall.text);
+    expect(okPayload.result.isError).toBeUndefined();
+    expect(okPayload.result.content[0].text).toContain('learner-01');
+
+    // Upstream 404 returns structured MCP tool error
+    api.get.mockRejectedValueOnce(new GuardianApiError(404, 'Realm not found'));
+    const errCall = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm',
+          arguments: { realmId: REALM_ID },
+        },
+      },
+      'Bearer tok-prov',
+    ).expect(200);
+    const errPayload = parseSseOrJson<{
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    }>(errCall.text);
+    expect(errPayload.result.isError).toBe(true);
+    expect(errPayload.result.content[0].text).toContain('Realm not found');
+  });
+
+  it('returns 405 with Allow: POST for authenticated GET and DELETE on /mcp', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok',
+      subject: 'sub',
+      username: 'sa',
+      clientId: 'guardian-sa-1',
+      serviceAccountId: '00000000-0000-4000-8000-000000000001',
+      scopes: new Set(['realms:read']),
+      realmScope: 'all',
+    });
+
+    const getRes = await supertest(app.getHttpServer())
+      .get('/mcp')
+      .set('Authorization', 'Bearer tok')
+      .expect(405);
+    expect(getRes.headers.allow).toBe('POST');
+
+    const delRes = await supertest(app.getHttpServer())
+      .delete('/mcp')
+      .set('Authorization', 'Bearer tok')
+      .expect(405);
+    expect(delRes.headers.allow).toBe('POST');
+  });
+
+  it('hides create_sub_realm and provision_scoped_realm when realmScope is specific', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-spec',
+      subject: 'sub-spec',
+      username: 'service-account-guardian-sa-spec',
+      clientId: 'guardian-sa-spec',
+      serviceAccountId: '00000000-0000-4000-8000-000000000003',
+      scopes: new Set([
+        'realms:manage',
+        'accounts:provision-scoped',
+        'nodes:manage',
+      ]),
+      realmScope: 'specific',
+    });
+
+    const listRes = await rpc(
+      { jsonrpc: '2.0', id: 20, method: 'tools/list' },
+      'Bearer tok-spec',
+    ).expect(200);
+    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+      listRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(names).not.toContain('create_sub_realm');
+    expect(names).not.toContain('add_realm_member');
+    expect(names).not.toContain('get_deployment_status');
+    expect(names).toContain('get_realm');
+    expect(names).toContain('provision_scoped_account');
+
+    const promptRes = await rpc(
+      { jsonrpc: '2.0', id: 21, method: 'prompts/list' },
+      'Bearer tok-spec',
+    ).expect(200);
+    const promptNames = parseSseOrJson<{ prompts: Array<{ name: string }> }>(
+      promptRes.text,
+    ).result.prompts.map((p) => p.name);
+    expect(promptNames).not.toContain('provision_scoped_realm');
+  });
+
+  it('forwards exact Guardian API query params and colon-formatted PKI serials', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-all',
+      subject: 'sub-all',
+      username: 'service-account-guardian-sa-all',
+      clientId: 'guardian-sa-all',
+      serviceAccountId: '00000000-0000-4000-8000-000000000004',
+      scopes: new Set([
+        'telemetry:read',
+        'audit:read',
+        'pki:read',
+        'nodes:read',
+      ]),
+      realmScope: 'all',
+    });
+
+    api.get.mockResolvedValue({ ok: true });
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 30,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm_flows',
+          arguments: { realmId: REALM_ID, window: '15m', top: 25 },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      `/realms/${REALM_ID}/flows`,
+      { accessToken: 'tok-all', sourceAddr: undefined },
+      { window: '15m', top: 25 },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 31,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm_telemetry_series',
+          arguments: { realmId: REALM_ID, range: '6h' },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      `/realms/${REALM_ID}/telemetry/series`,
+      { accessToken: 'tok-all', sourceAddr: undefined },
+      { range: '6h' },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 32,
+        method: 'tools/call',
+        params: {
+          name: 'get_pki_certificate',
+          arguments: { serial: 'aa:bb:cc:dd:01' },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      `/pki/certificates/${encodeURIComponent('aa:bb:cc:dd:01')}`,
+      { accessToken: 'tok-all', sourceAddr: undefined },
+    );
+
+    const userSub = '22222222-2222-4222-8222-222222222222';
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 33,
+        method: 'tools/call',
+        params: {
+          name: 'get_sign_ins',
+          arguments: { userId: userSub, limit: 20 },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      '/audit/sign-ins',
+      { accessToken: 'tok-all', sourceAddr: undefined },
+      {
+        from: undefined,
+        to: undefined,
+        type: undefined,
+        user: userSub,
+        limit: 20,
+        cursor: undefined,
+      },
+    );
+  });
+
+  it('rejects dot-segment path traversal in SAFE_SEGMENT tool arguments', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-all',
+      subject: 'sub-all',
+      username: 'service-account-guardian-sa-all',
+      clientId: 'guardian-sa-all',
+      serviceAccountId: '00000000-0000-4000-8000-000000000004',
+      scopes: new Set(['inventory:read', 'audit:read']),
+      realmScope: 'all',
+    });
+
+    const dotRes = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 39,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm_inventory_service',
+          arguments: { realmId: REALM_ID, serviceId: '..' },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(dotRes.text).toContain('error');
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it('maps upstream 5xx and ServiceUnavailableException auth errors to 503 without leaking details', async () => {
+    auth.authenticate.mockRejectedValueOnce(
+      new GuardianApiError(500, 'postgres relation missing'),
+    );
+
+    const res = await rpc(
+      { jsonrpc: '2.0', id: 40, method: 'tools/list' },
+      'Bearer tok-err',
+    );
+    expect(res.status).toBe(503);
+    expect(res.text).not.toContain('postgres');
+
+    auth.authenticate.mockRejectedValueOnce(
+      new ServiceUnavailableException('Keycloak timeout'),
+    );
+    const kcRes = await rpc(
+      { jsonrpc: '2.0', id: 41, method: 'tools/list' },
+      'Basic dGVzdDpzZWNyZXQ=',
+    );
+    expect(kcRes.status).toBe(503);
+    expect(kcRes.text).not.toContain('Keycloak timeout');
+  });
+});

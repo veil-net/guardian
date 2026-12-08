@@ -113,14 +113,14 @@ describe('deleting a retired (revoked) node', () => {
     expect(recorded).toEqual([]);
   });
 
-  it('is guarded by Manager role', () => {
+  it('is guarded by Manager role (scoped to allocated sub-realms via RealmAccessService)', () => {
     const roles = Reflect.getMetadata(
       REQUIRED_ROLES_KEY,
       Object.getOwnPropertyDescriptor(
         ConfluxNodeController.prototype,
         'remove',
       )!.value as object,
-    ) as GuardianRole[];
+    ) as string[];
 
     expect(roles).toEqual([GuardianRole.Manager]);
   });

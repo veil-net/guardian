@@ -1,0 +1,158 @@
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  GuardianApiClient,
+  GuardianApiError,
+} from '../guardian/guardian-api.client';
+import { McpAuthService } from './mcp-auth.service';
+
+describe('McpAuthService', () => {
+  const config = {
+    apiInternalUrl: 'http://api:3001',
+    keycloakTokenUrl:
+      'https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token',
+    requestTimeoutMs: 5_000,
+  };
+
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const makeService = () => {
+    const api = {
+      get: jest.fn(),
+    } as unknown as GuardianApiClient;
+    return {
+      api: api as unknown as { get: jest.Mock },
+      service: new McpAuthService(config, api),
+    };
+  };
+
+  it('rejects missing or malformed Authorization headers', async () => {
+    const { service } = makeService();
+    await expect(service.authenticate(undefined)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    await expect(service.authenticate('Token abc')).rejects.toThrow(
+      UnauthorizedException,
+    );
+    await expect(service.authenticate('Bearer   ')).rejects.toThrow(
+      UnauthorizedException,
+    );
+  });
+
+  it('authenticates a Bearer service account JWT and forwards X-Forwarded-For', async () => {
+    const { service, api } = makeService();
+    api.get.mockResolvedValue({
+      subject: 'sub-sa-1',
+      username: 'service-account-guardian-sa-soc',
+      kind: 'service',
+      clientId: 'guardian-sa-soc',
+      serviceAccountId: '00000000-0000-4000-8000-000000000001',
+      scopes: ['realms:read', 'telemetry:read'],
+      realmScope: 'all',
+    });
+
+    const caller = await service.authenticate(
+      'Bearer jwt-token-1',
+      '198.51.100.4',
+    );
+    expect(api.get).toHaveBeenCalledWith('/auth/me', {
+      accessToken: 'jwt-token-1',
+      sourceAddr: '198.51.100.4',
+    });
+    expect(caller.clientId).toBe('guardian-sa-soc');
+    expect([...caller.scopes]).toEqual(['realms:read', 'telemetry:read']);
+    expect(caller.realmScope).toBe('all');
+  });
+
+  it('rejects human JWTs on MCP with 403 Forbidden', async () => {
+    const { service, api } = makeService();
+    api.get.mockResolvedValue({
+      subject: 'sub-human',
+      username: 'alice',
+      kind: 'human',
+      roles: ['guardian-admin'],
+    });
+
+    await expect(service.authenticate('Bearer human-jwt')).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+
+  it('exchanges Basic client_id:client_secret via Keycloak, caches, and retries once on 401', async () => {
+    const { service, api } = makeService();
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({ access_token: 'kc-token-1', expires_in: 300 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({ access_token: 'kc-token-2', expires_in: 300 }),
+      });
+    global.fetch = fetchMock as typeof fetch;
+
+    const me = {
+      subject: 'sub-sa-2',
+      username: 'service-account-guardian-sa-edu',
+      kind: 'service',
+      clientId: 'guardian-sa-edu',
+      serviceAccountId: '00000000-0000-4000-8000-000000000002',
+      scopes: ['realms:manage', 'accounts:provision-scoped'],
+      realmScope: 'own-created',
+    };
+
+    const basic = `Basic ${Buffer.from('guardian-sa-edu:super-secret').toString('base64')}`;
+
+    // 1st call: exchanges token with Keycloak
+    api.get.mockResolvedValueOnce(me);
+    const first = await service.authenticate(basic, '203.0.113.10');
+    expect(first.accessToken).toBe('kc-token-1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 2nd call: hits cache (no second Keycloak call)
+    api.get.mockResolvedValueOnce(me);
+    const second = await service.authenticate(basic, '203.0.113.10');
+    expect(second.accessToken).toBe('kc-token-1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 3rd call: cached token rejected with 401 → evicts cache & exchanges fresh token
+    api.get
+      .mockRejectedValueOnce(new GuardianApiError(401, 'Token expired'))
+      .mockResolvedValueOnce(me);
+    const third = await service.authenticate(basic, '203.0.113.10');
+    expect(third.accessToken).toBe('kc-token-2');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstCallInit = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(firstCallInit[1].headers).toEqual(
+      expect.objectContaining({
+        'X-Forwarded-For': '203.0.113.10',
+      }),
+    );
+  });
+
+  it('rejects Basic credentials for non-service-account clients before contacting Keycloak', async () => {
+    const { service } = makeService();
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as typeof fetch;
+
+    for (const badClient of [
+      'guardian-app',
+      'guardian-accounts',
+      'guardian-audit',
+      'guardian-service-accounts',
+    ]) {
+      const basic = `Basic ${Buffer.from(`${badClient}:any-secret`).toString('base64')}`;
+      await expect(service.authenticate(basic, '203.0.113.10')).rejects.toThrow(
+        UnauthorizedException,
+      );
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

@@ -11,7 +11,8 @@ import {
   Query,
   StreamableFile,
 } from '@nestjs/common';
-import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
 import {
@@ -59,23 +60,33 @@ export class RealmControlController {
     private readonly realms: RealmService,
     private readonly control: RealmControlService,
     private readonly events: ControlEventsService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   /** Every block in force in the realm, matched to its nodes. */
   @Get('blocks')
-  @Roles(GuardianRole.User)
-  blocks(@Param('realmId', uuid) realmId: string): Promise<BlockView[]> {
-    return this.control.blocks(realmId);
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope('nodes:read', 'nodes:control', 'telemetry:read')
+  async blocks(
+    @Param('realmId', uuid) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<BlockView[]> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const ownedBy = this.realmAccess.ownedNodeFilter(user) ?? undefined;
+    return this.control.blocks(realmId, ownedBy);
   }
 
   @Post('nodes/:id/block')
   @Roles(GuardianRole.Admin)
-  block(
+  @ServiceScope('nodes:control')
+  async block(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: BlockNodeDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<BlockedView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     const notAfter = body.notAfter ? new Date(body.notAfter) : null;
     if (notAfter && notAfter.getTime() <= Date.now()) {
       throw new BadRequestException('notAfter is in the past');
@@ -97,11 +108,14 @@ export class RealmControlController {
 
   @Delete('nodes/:id/block')
   @Roles(GuardianRole.Admin)
-  unblock(
+  @ServiceScope('nodes:control')
+  async unblock(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<{ nodeId: string; reached: number }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.control.unblock(realmId, id, actor);
   }
 
@@ -111,10 +125,13 @@ export class RealmControlController {
    */
   @Get('nodes/:id/taints')
   @Roles(GuardianRole.Admin)
-  compartments(
+  @ServiceScope('nodes:control')
+  async compartments(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<CompartmentsView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.control.compartments(realmId, id);
   }
 
@@ -125,41 +142,53 @@ export class RealmControlController {
    */
   @Get('compartments')
   @Roles(GuardianRole.Admin)
-  realmCompartments(
+  @ServiceScope('nodes:control')
+  async realmCompartments(
     @Param('realmId', uuid) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmCompartmentsView[]> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.control.realmCompartments(realmId);
   }
 
   @Put('nodes/:id/taints')
   @Roles(GuardianRole.Admin)
-  moveTaints(
+  @ServiceScope('nodes:control')
+  async moveTaints(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: MoveTaintsDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<CompartmentsView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.control.moveTaints(realmId, id, body.taints, actor);
   }
 
   /** What a node serves to its realm, asked of the node. */
   @Get('nodes/:id/subnets')
   @Roles(GuardianRole.Manager)
-  subnets(
+  @ServiceScope('nodes:manage', 'nodes:control')
+  async subnets(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<SubnetsView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.control.subnets(realmId, id);
   }
 
   @Put('nodes/:id/subnets')
   @Roles(GuardianRole.Manager)
-  setSubnets(
+  @ServiceScope('nodes:manage', 'nodes:control')
+  async setSubnets(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
     @Body() body: SetSubnetsDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<SubnetsView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.control.setSubnets(realmId, id, body.subnets, actor);
   }
 
@@ -171,26 +200,29 @@ export class RealmControlController {
    */
   @Post('control-credentials')
   @Roles(GuardianRole.Manager)
-  issueCredential(
+  async issueCredential(
     @Param('realmId', uuid) realmId: string,
     @Body() body: IssueControlCredentialDto,
     @CurrentActor() actor: Actor,
-    @CurrentUser('roles') roles: GuardianPrincipal['roles'],
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<ControlCredentialView> {
-    return this.control.issueCredential(realmId, body, actor, roles);
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return this.control.issueCredential(realmId, body, actor, user.roles);
   }
 
   /**
-   * Every action taken in a realm, newest first — refusals included. Auditor,
-   * as the other records are: who acted on which machine, and from where.
-   * `?node=` for one node's alone, as its sheet reads it.
+   * Every action taken in a realm, newest first — refusals included. Auditor
+   * and Manager (for their allocated realms). `?node=` for one node's alone.
    */
   @Get('control-events')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('audit:read')
   async controlEvents(
     @Param('realmId', uuid) realmId: string,
     @Query() query: NodeRangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<ControlEventView>> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const range = toRange(query);
     const [, events] = await Promise.all([
       this.realms.findOne(realmId),
@@ -202,11 +234,14 @@ export class RealmControlController {
 
   /** The record over a period as CSV, whole: `?from&to`. */
   @Get('control-events.csv')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @ServiceScope('audit:read')
   async controlEventsCsv(
     @Param('realmId', uuid) realmId: string,
     @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const range = toRange(query);
     const realm = await this.realms.findOne(realmId);
     return streamedAttachment(

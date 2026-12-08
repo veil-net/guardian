@@ -87,7 +87,7 @@ export function AuditControlsView() {
       <NeedsAuditor
         header={<ControlsHeader />}
         title="Auditor role required"
-        text="The control mapping is available to the Auditor, Manager and Admin roles."
+        text="The control mapping is available to the Auditor and Admin roles."
       />
     )
   return (

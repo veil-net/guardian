@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 
 import { call } from "./support/bff"
-import { evidence, expect, openPage, test } from "./support/fixtures"
+import { evidence, expect, test } from "./support/fixtures"
 import { Machine } from "./support/machine"
 import { node } from "./support/state"
 
@@ -65,26 +65,27 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   expect(lines[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
   expect(lines.length - 1).toBe(seen.length)
 
-  // Loaded afresh: the page this auditor opened before the renewal still holds the record as it was.
-  await aud.goto("/protect/renewals")
-  const record = aud.locator("table tbody tr").filter({ has: aud.getByRole("button", { name: "client", exact: true }) })
+  // Loaded afresh in Protect UI as manager (Protect is hidden from auditor).
+  const mgr = await as("mgr")
+  await mgr.goto("/protect/renewals")
+  const record = mgr.locator("table tbody tr").filter({ has: mgr.getByRole("button", { name: "client", exact: true }) })
   await expect(record.first()).toContainText("Renewed")
-  await evidence(aud, "26-renewals")
+  await evidence(mgr, "26-renewals")
 
   // The realm's whole record as the API's file: one realm chosen, its link.
-  await aud.getByRole("combobox", { name: "Realm" }).selectOption(client.realmId)
-  const [download] = await Promise.all([aud.waitForEvent("download"), aud.getByRole("link", { name: "Export CSV" }).click()])
+  await mgr.getByRole("combobox", { name: "Realm" }).selectOption(client.realmId)
+  const [download] = await Promise.all([mgr.waitForEvent("download"), mgr.getByRole("link", { name: "Export CSV" }).click()])
   const csv = readFileSync((await download.path())!, "utf8")
   await download.delete()
   expect(csv.split("\r\n")[0]).toBe("at,node_id,node,outcome,reason,source_addr,presented_anchor_id")
   expect(csv).toContain(`,${client.id},client,renewed,`)
 })
 
-test("a user sees the fleet but not the renewal record", async ({ as }) => {
+test("a user sees their owned fleet but not the renewal record", async ({ as }) => {
   const client = node("client")
   const usr = await as("usr")
-  await openPage(usr, "Protect", "Renewals")
-  await expect(usr.getByText("Auditor role required")).toBeVisible()
+  await usr.goto("/protect/renewals")
+  await expect(usr.getByText("Manager role required")).toBeVisible()
   await evidence(usr, "27-renewals-user-locked")
   expect((await call(usr, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)).status).toBe(403)
 })

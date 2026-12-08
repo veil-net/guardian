@@ -1,21 +1,45 @@
-import { Controller, Get } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+} from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { CurrentActor, type Actor } from '../common/actor';
+import {
+  AttestChecklistDto,
+  ReplaceBootstrapAdminDto,
+  type ReplaceBootstrapAdminResult,
+  type StackChecklistRecordView,
+} from './guardian-checklist.dto';
+import { GuardianChecklistService } from './guardian-checklist.service';
 import { GuardianService, type GuardianStatus } from './guardian.service';
 
 /**
  * What this deployment was given, and how its one relationship upward is doing.
  *
- * `user`, which through the composites is every tier: it carries public
- * identifiers, two dates and the reason the last renewal failed, and none of
- * that is a secret.
+ * `user` and `auditor`: carries public identifiers, two dates and the reason
+ * the last renewal failed, and none of that is a secret. Node-scoped users and
+ * sub-realm-scoped managers receive only the non-sensitive operational
+ * parameters the console needs (credential windows, control mode, adoption
+ * state), with root-realm identifiers and upstream renewal errors omitted.
  * Nothing sealed is reachable from here — the response is built field by field
  * rather than spread out of a row, so a column added later is absent by default.
  */
 @Controller('guardian')
 export class GuardianController {
-  constructor(private readonly guardian: GuardianService) {}
+  constructor(
+    private readonly guardian: GuardianService,
+    private readonly checklist: GuardianChecklistService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   /**
    * `adopted: false` rather than a 503 when nothing has been ingested.
@@ -25,8 +49,118 @@ export class GuardianController {
    * the normal first boot indistinguishable from a fault.
    */
   @Get()
-  @Roles(GuardianRole.User)
-  status(): Promise<GuardianStatus> {
-    return this.guardian.status();
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
+  @ServiceScope(
+    'realms:read',
+    'realms:manage',
+    'nodes:read',
+    'nodes:manage',
+    'nodes:control',
+    'telemetry:read',
+    'inventory:read',
+    'audit:read',
+    'pki:read',
+    'pki:manage',
+    'accounts:read',
+    'accounts:provision-scoped',
+  )
+  async status(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<GuardianStatus> {
+    if (this.realmAccess.isServiceAccount(user)) {
+      await this.realmAccess.assertAllRealms(user);
+    }
+    const full = await this.guardian.status();
+    const scoped =
+      this.realmAccess.isUserOnly(user) ||
+      (await this.realmAccess.isScopedManager(user));
+    if (!scoped) return full;
+    // Scoped managers and node-scoped users get operational console settings
+    // only, never root-realm identifiers, parent/genesis details, or upstream
+    // renewal error text.
+    if (!full.adopted) {
+      return {
+        adopted: false,
+        nodeCredentialDays: full.nodeCredentialDays,
+        delegationDays: full.delegationDays,
+        renewalLeadDays: full.renewalLeadDays,
+        credentialRefused: null,
+        credentialUnchecked: null,
+      };
+    }
+    return {
+      adopted: true,
+      nodeCredentialDays: full.nodeCredentialDays,
+      delegationDays: full.delegationDays,
+      renewalLeadDays: full.renewalLeadDays,
+      credentialRefused: null,
+      credentialUnchecked: null,
+      guardianId: '',
+      guardianName: full.guardianName,
+      tier: full.tier,
+      realmId: '',
+      genesis: '',
+      parent: '',
+      pathLen: 0,
+      notAfter: '',
+      severedAt: null,
+      renewal: 'offline',
+      cut: full.cut,
+      lastRenewalAt: null,
+      lastRenewalError: null,
+      issuedAt: '',
+      control: full.control,
+      powers: full.powers,
+    };
+  }
+
+  /**
+   * Operator-completed post-install and compliance records managed directly
+   * inside Guardian's admin UI. Admin-only, human-only.
+   */
+  @Get('checklist')
+  @Roles(GuardianRole.Admin)
+  async listChecklist(): Promise<{ items: StackChecklistRecordView[] }> {
+    const items = await this.checklist.list();
+    return { items };
+  }
+
+  /**
+   * Replaces Keycloak's temporary `bootstrap-admin` with a permanent master
+   * realm break-glass administrator (with `CONFIGURE_TOTP` required) and
+   * disables `bootstrap-admin`, all from Guardian's admin UI without storing
+   * master-realm credentials on the API.
+   */
+  @Post('checklist/bootstrap-admin/replace')
+  @Roles(GuardianRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  replaceBootstrapAdmin(
+    @Body() body: ReplaceBootstrapAdminDto,
+    @CurrentActor() actor: Actor,
+  ): Promise<ReplaceBootstrapAdminResult> {
+    return this.checklist.replaceBootstrapAdmin(body, actor);
+  }
+
+  /** Records an admin's verification/attestation for a post-install check. */
+  @Post('checklist/:key/attest')
+  @Roles(GuardianRole.Admin)
+  @HttpCode(HttpStatus.OK)
+  attestChecklist(
+    @Param('key') key: string,
+    @Body() body: AttestChecklistDto,
+    @CurrentActor() actor: Actor,
+  ): Promise<StackChecklistRecordView> {
+    return this.checklist.attest(key, body, actor);
+  }
+
+  /** Clears a recorded post-install attestation so a check can be re-run. */
+  @Delete('checklist/:key')
+  @Roles(GuardianRole.Admin)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  clearChecklist(
+    @Param('key') key: string,
+    @CurrentActor() actor: Actor,
+  ): Promise<void> {
+    return this.checklist.clear(key, actor);
   }
 }
