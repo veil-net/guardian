@@ -1,3 +1,5 @@
+import type { ServiceAccountRealmScope } from '../database/schema';
+
 /**
  * The four tiers a person can hold, as **Keycloak realm roles**.
  *
@@ -66,12 +68,56 @@ export enum GuardianRole {
  */
 export const EXTERNAL_AUDITOR = 'guardian-external-auditor' as const;
 
-/** Any role a principal can carry: a tier of the ladder, or the external auditor's. */
-export type PrincipalRole = GuardianRole | typeof EXTERNAL_AUDITOR;
+/**
+ * A person scoped to one or more specific overlay sub-realms (`depth > 0`):
+ * a Keycloak realm role **outside the ladder**, no composite containing it and
+ * it containing none. On its own it reaches nothing but `/auth/me`, `/conflux`
+ * downloads, and the sub-realms named in `realm_members` for its subject.
+ */
+export const REALM_MEMBER = 'guardian-realm-member' as const;
 
-/** Whether the principal holds any tier of the ladder. */
-export const onTheLadder = (roles: readonly PrincipalRole[]): boolean =>
-  roles.some((r) => r !== EXTERNAL_AUDITOR);
+/**
+ * A machine service account (Keycloak confidential `client_credentials` client):
+ * **outside the ladder**. Its permissions are enforced strictly from its active
+ * `service_accounts` policy row (capability scopes + realm scope + expiry).
+ */
+export const SERVICE_ACCOUNT_ROLE = 'guardian-service-account' as const;
+
+/** All capability scopes a service account may hold. */
+export const SERVICE_ACCOUNT_SCOPES = [
+  'realms:read',
+  'realms:manage',
+  'accounts:read',
+  'accounts:provision-scoped',
+  'nodes:read',
+  'nodes:manage',
+  'nodes:control',
+  'telemetry:read',
+  'inventory:read',
+  'audit:read',
+  'pki:read',
+  'pki:manage',
+] as const;
+
+export type ServiceAccountScope = (typeof SERVICE_ACCOUNT_SCOPES)[number];
+
+/** Roles `AccountsService` may assign directly to human accounts in standalone mode. */
+export type AssignableRole = GuardianRole | typeof REALM_MEMBER;
+
+export const ASSIGNABLE_ROLES: readonly AssignableRole[] = [
+  GuardianRole.User,
+  GuardianRole.Auditor,
+  GuardianRole.Manager,
+  GuardianRole.Admin,
+  REALM_MEMBER,
+];
+
+/** Any role a principal can carry. */
+export type PrincipalRole =
+  | GuardianRole
+  | typeof EXTERNAL_AUDITOR
+  | typeof REALM_MEMBER
+  | typeof SERVICE_ACCOUNT_ROLE;
 
 /** The ladder's tiers, lowest first. */
 export const LADDER: readonly GuardianRole[] = [
@@ -80,6 +126,12 @@ export const LADDER: readonly GuardianRole[] = [
   GuardianRole.Manager,
   GuardianRole.Admin,
 ];
+
+const LADDER_SET = new Set<string>(LADDER);
+
+/** Whether the principal holds any tier of the ladder. */
+export const onTheLadder = (roles: readonly PrincipalRole[]): boolean =>
+  roles.some((r) => LADDER_SET.has(r));
 
 /** The highest tier of the ladder among `names`, or null for none. */
 export function highest(names: readonly string[]): GuardianRole | null {
@@ -96,6 +148,16 @@ export interface GuardianPrincipal {
   username?: string;
   email?: string;
   roles: PrincipalRole[];
+  /** Human operator (default) or confidential Keycloak service account. */
+  kind?: 'human' | 'service';
+  /** Keycloak clientId (`azp`) for service accounts. */
+  clientId?: string;
+  /** `service_accounts.id` UUID for service accounts. */
+  serviceAccountId?: string;
+  /** Active capability scopes loaded from `service_accounts` for service accounts. */
+  scopes?: ServiceAccountScope[];
+  /** Active realm boundary loaded from `service_accounts` for service accounts. */
+  realmScope?: ServiceAccountRealmScope;
   /** Session id, for correlating audit records with a Keycloak session. */
   sessionId?: string;
   issuedAt?: Date;

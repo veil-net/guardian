@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -10,8 +11,13 @@ import {
   Query,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import {
+  GuardianRole,
+  REALM_MEMBER,
+  type GuardianPrincipal,
+} from '../auth/roles';
 import {
   ListRealmsDto,
   MintRealmDto,
@@ -42,56 +48,83 @@ import { RealmService } from './realm.service';
  */
 @Controller('realms')
 export class RealmController {
-  constructor(private readonly realms: RealmService) {}
+  constructor(
+    private readonly realms: RealmService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   @Post()
   @Roles(GuardianRole.Admin)
+  @ServiceScope('realms:manage')
   async mint(
     @Body() body: MintRealmDto,
-    @CurrentUser('subject') subject: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmView> {
+    if (
+      this.realmAccess.isServiceAccount(user) &&
+      user.realmScope === 'specific'
+    ) {
+      throw new ForbiddenException(
+        'Service accounts restricted to specific sub-realms cannot mint new sub-realms.',
+      );
+    }
     return toRealmView(
       await this.realms.mint({
         name: body.name,
         description: body.description ?? '',
         cidr: body.cidr,
-        createdBy: subject,
+        createdBy: user.subject,
       }),
     );
   }
 
   @Get()
-  @Roles(GuardianRole.User)
-  async list(@Query() query: ListRealmsDto): Promise<RealmView[]> {
-    const rows = await this.realms.findAll(query.status);
-
-    return rows.map(toRealmView);
+  @Roles(GuardianRole.User, REALM_MEMBER)
+  @ServiceScope('realms:read', 'realms:manage')
+  async list(
+    @Query() query: ListRealmsDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<RealmView[]> {
+    const [allowed, rows] = await Promise.all([
+      this.realmAccess.readableRealmIds(user),
+      this.realms.findAll(query.status),
+    ]);
+    if (allowed === null) return rows.map(toRealmView);
+    const allowedSet = new Set(allowed);
+    return rows.filter((row) => allowedSet.has(row.id)).map(toRealmView);
   }
 
   @Get(':id')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, REALM_MEMBER)
+  @ServiceScope('realms:read', 'realms:manage')
   async findOne(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmView> {
+    await this.realmAccess.assertRealmAccess(id, user, 'viewer');
     return toRealmView(await this.realms.findOne(id));
   }
 
   @Patch(':id')
   @Roles(GuardianRole.Admin)
+  @ServiceScope('realms:manage')
   async update(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() body: UpdateRealmDto,
-    @CurrentUser('subject') subject: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmView> {
-    return toRealmView(await this.realms.rename(id, body, subject));
+    await this.realmAccess.assertRealmAccess(id, user, 'operator');
+    return toRealmView(await this.realms.rename(id, body, user.subject));
   }
 
   @Delete(':id')
   @Roles(GuardianRole.Admin)
+  @ServiceScope('realms:manage')
   async archive(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
-    @CurrentUser('subject') subject: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmView> {
-    return toRealmView(await this.realms.archive(id, subject));
+    await this.realmAccess.assertRealmAccess(id, user, 'operator');
+    return toRealmView(await this.realms.archive(id, user.subject));
   }
 }

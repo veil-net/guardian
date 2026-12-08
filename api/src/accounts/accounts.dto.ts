@@ -10,7 +10,11 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { GuardianRole } from '../auth/roles';
+import {
+  ASSIGNABLE_ROLES,
+  type AssignableRole,
+  GuardianRole,
+} from '../auth/roles';
 import { trim } from '../common/dto';
 import type { AccountEventRow } from '../database/schema';
 
@@ -22,7 +26,7 @@ import type { AccountEventRow } from '../database/schema';
  */
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/;
 
-const ROLES = Object.values(GuardianRole);
+const ROLES = [...ASSIGNABLE_ROLES];
 
 const trimLower = () =>
   Transform(({ value }: { value: unknown }) =>
@@ -58,10 +62,10 @@ export class CreateAccountDto {
   @Length(3, 254)
   email?: string;
 
-  /** One of the four, or null for an account that may sign in and do nothing. */
+  /** One of the assignable roles (four ladder tiers or `guardian-realm-member`), or null. */
   @ValidateIf((_, value) => value !== null)
   @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })
-  role!: GuardianRole | null;
+  role!: AssignableRole | null;
 }
 
 /** A change to an account: its role, or whether it may sign in. At least one. */
@@ -69,7 +73,7 @@ export class UpdateAccountDto {
   @IsOptional()
   @ValidateIf((_, value) => value !== null)
   @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })
-  role?: GuardianRole | null;
+  role?: AssignableRole | null;
 
   @IsOptional()
   @IsBoolean()
@@ -100,6 +104,8 @@ export interface AccountView {
   protected: string | null;
   /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
   externalAuditor: boolean;
+  /** Holds guardian-realm-member: reaches only sub-realms assigned in `realm_members`. */
+  realmMember: boolean;
   /** The caller's own account, which no admin may change for themselves. */
   self: boolean;
   /**

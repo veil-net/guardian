@@ -88,6 +88,16 @@
         "name": "guardian-external-auditor",
         "description": "An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian",
         "composite": false
+      },
+      {
+        "name": "guardian-realm-member",
+        "description": "Scoped member of one or more overlay sub-realms (depth > 0): outside the ladder, reaches only sub-realms assigned in realm_members and conflux downloads",
+        "composite": false
+      },
+      {
+        "name": "guardian-service-account",
+        "description": "Confidential Keycloak client_credentials service account for MCP and external automation: outside the ladder, authorised strictly by service_accounts scopes and realm boundary",
+        "composite": false
       }
     ]
   },

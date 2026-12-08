@@ -1,9 +1,11 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
+import { RealmAccessService } from './realm-access.service';
 import { TokenRevocations } from './token-revocations';
 
+@Global()
 @Module({
   // No session: every request carries its own bearer token and is validated
   // independently. Server-side session state would be a second source of truth
@@ -12,9 +14,9 @@ import { TokenRevocations } from './token-revocations';
     PassportModule.register({ defaultStrategy: 'jwt', session: false }),
   ],
   controllers: [AuthController],
-  providers: [JwtStrategy, TokenRevocations],
-  // For the accounts module, which revokes a person's tokens when it changes
-  // their account.
-  exports: [TokenRevocations],
+  providers: [JwtStrategy, TokenRevocations, RealmAccessService],
+  // Exported globally so realm-scoped controllers enforce one RealmAccessService
+  // and AccountsModule / ServiceAccountsModule share TokenRevocations.
+  exports: [TokenRevocations, RealmAccessService],
 })
 export class AuthModule {}

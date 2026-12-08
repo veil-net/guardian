@@ -2342,17 +2342,16 @@ step_audit() {
   admin_scope "$id" audit_scope
 }
 
-# guardian-external-auditor, the outside auditor's realm role, outside the
-# ladder: it holds no role, and no role holds it -- a ladder role holding it
-# would hand it to every holder of that tier. A realm imported before it
-# existed lacks it; one where it was given composites, or put into one, is put
-# back.
-step_external_role() {
-  local role=guardian-external-auditor held roles name client container holder composite members changed=0
+# Out-of-ladder realm roles: each holds no role, and no role holds it -- a
+# ladder role holding one would hand it to every holder of that tier. A realm
+# imported before one existed lacks it; one where it was given composites, or
+# put into one, is put back.
+ensure_isolated_role() {
+  local role="$1" desc="$2" tag="$3" held roles name client container holder composite members changed=0
   if ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
     kc create roles -r guardian -s "name=${role}" -s composite=false \
-      -s 'description=An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian' >/dev/null
-    echo "external_role=created"
+      -s "description=${desc}" >/dev/null
+    echo "${tag}=created"
     return 0
   fi
   held="$(kc get "roles/${role}/composites" -r guardian --fields name,clientRole,containerId --format csv --noquotes)"
@@ -2374,7 +2373,25 @@ step_external_role() {
       changed=1 ;;
     esac
   done <<< "$roles"
-  [ "$changed" -eq 1 ] && echo "external_role=set" || echo "external_role=unchanged"
+  [ "$changed" -eq 1 ] && echo "${tag}=set" || echo "${tag}=unchanged"
+}
+
+step_external_role() {
+  ensure_isolated_role guardian-external-auditor \
+    'An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian' \
+    external_role
+}
+
+step_realm_member_role() {
+  ensure_isolated_role guardian-realm-member \
+    'Scoped member of one or more overlay sub-realms (depth > 0): outside the ladder, reaches only sub-realms assigned in realm_members and conflux downloads' \
+    realm_member_role
+}
+
+step_service_account_role() {
+  ensure_isolated_role guardian-service-account \
+    'Confidential Keycloak client_credentials service account for MCP and external automation: outside the ladder, authorised strictly by service_accounts scopes and realm boundary' \
+    service_account_role
 }
 
 run app step_app
@@ -2390,6 +2407,8 @@ if [ -n "$FIRST_ADMIN" ]; then
 fi
 run audit step_audit
 run external_role step_external_role
+run realm_member_role step_realm_member_role
+run service_account_role step_service_account_role
 KCADM
 }
 
@@ -2447,6 +2466,12 @@ report_reconciled() {
   got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
   got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
   got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"
+  got realm_member_role=created && info "created Keycloak's guardian-realm-member role, for sub-realm-scoped accounts"
+  got realm_member_role=set && info "put Keycloak's guardian-realm-member role back outside the ladder"
+  got realm_member_role=failed && warn "could not make sure Keycloak has the guardian-realm-member role ($(said realm_member_role))"
+  got service_account_role=created && info "created Keycloak's guardian-service-account role, for MCP/automation service accounts"
+  got service_account_role=set && info "put Keycloak's guardian-service-account role back outside the ladder"
+  got service_account_role=failed && warn "could not make sure Keycloak has the guardian-service-account role ($(said service_account_role))"
   # Written only when this run made the account; a file an earlier one wrote is
   # kept beside it, as --force keeps what it replaces.
   if got first_admin=created; then

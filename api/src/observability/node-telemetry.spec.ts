@@ -7,7 +7,7 @@ import {
   type Sample,
 } from '../anchor/gen/anchor/v1/node';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { GuardianRole, REALM_MEMBER } from '../auth/roles';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { RealmService } from '../realm/realm.service';
 import type { AdminNodeService } from './admin-node.service';
@@ -186,9 +186,9 @@ describe('who may read what', () => {
     // Who talks to whom, on what port and how much: the class of record a
     // renewal's source address already is.
     expect(rolesOf('flows')).toEqual([GuardianRole.Auditor]);
-    expect(rolesOf('answer')).toEqual([GuardianRole.User]);
-    expect(rolesOf('history')).toEqual([GuardianRole.User]);
-    expect(rolesOf('series')).toEqual([GuardianRole.User]);
+    expect(rolesOf('answer')).toEqual([GuardianRole.User, REALM_MEMBER]);
+    expect(rolesOf('history')).toEqual([GuardianRole.User, REALM_MEMBER]);
+    expect(rolesOf('series')).toEqual([GuardianRole.User, REALM_MEMBER]);
   });
 });
 
@@ -214,6 +214,9 @@ describe('a realm’s series', () => {
       configured: () => configured,
       realmSeries: jest.fn(answer),
     };
+    const realmAccess = {
+      assertRealmAccess: jest.fn(() => Promise.resolve()),
+    };
     const controller = new NodeTelemetryController(
       realms as unknown as RealmService,
       nodes as unknown as ConfluxNodeService,
@@ -221,14 +224,16 @@ describe('a realm’s series', () => {
       {} as InBandTelemetry,
       metrics as unknown as NodeMetricsService,
       {} as FlowsService,
+      realmAccess as never,
     );
-    return { controller, realms, nodes, metrics };
+    const caller = { subject: 'u-1', roles: [] as never[] };
+    return { controller, realms, nodes, metrics, caller };
   };
 
   it('asks for the realm’s active nodes over the range, an hour unless asked', async () => {
-    const { controller, nodes, metrics } = setup();
+    const { controller, nodes, metrics, caller } = setup();
 
-    expect(await controller.series(REALM, { range: '24h' })).toEqual({
+    expect(await controller.series(REALM, { range: '24h' }, caller)).toEqual({
       prometheus: 'ok',
       nodes: { [NODE]: [[1, 2]] },
       range: '24h',
@@ -236,32 +241,36 @@ describe('a realm’s series', () => {
     expect(nodes.roster).toHaveBeenCalledWith(REALM, 'active');
     expect(metrics.realmSeries).toHaveBeenCalledWith([NODE, OTHER], '24h');
 
-    expect((await controller.series(REALM, {})).range).toBe('1h');
+    expect((await controller.series(REALM, {}, caller)).range).toBe('1h');
     expect(metrics.realmSeries).toHaveBeenLastCalledWith([NODE, OTHER], '1h');
   });
 
   it('is the realm’s 404 for a realm that does not exist, and asks the store nothing', async () => {
-    const { controller, realms, metrics } = setup();
+    const { controller, realms, metrics, caller } = setup();
     realms.findOne.mockRejectedValueOnce(
       new NotFoundException('Realm not found'),
     );
 
-    await expect(controller.series(REALM, {})).rejects.toThrow(
+    await expect(controller.series(REALM, {}, caller)).rejects.toThrow(
       NotFoundException,
     );
     expect(metrics.realmSeries).not.toHaveBeenCalled();
   });
 
   it('says a store that is absent or down, rather than an empty realm', async () => {
-    expect(
-      await setup({ configured: false }).controller.series(REALM, {}),
-    ).toEqual({ prometheus: 'none', range: '1h' });
+    const s1 = setup({ configured: false });
+    expect(await s1.controller.series(REALM, {}, s1.caller)).toEqual({
+      prometheus: 'none',
+      range: '1h',
+    });
 
     const down = setup({
       answer: () =>
         Promise.reject(new ServiceUnavailableException('unreachable')),
     });
-    expect(await down.controller.series(REALM, { range: '24h' })).toEqual({
+    expect(
+      await down.controller.series(REALM, { range: '24h' }, down.caller),
+    ).toEqual({
       prometheus: 'down',
       range: '24h',
     });

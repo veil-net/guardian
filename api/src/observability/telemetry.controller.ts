@@ -1,7 +1,12 @@
 import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import {
+  GuardianRole,
+  REALM_MEMBER,
+  type GuardianPrincipal,
+} from '../auth/roles';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { toNodeView, type NodeView } from '../conflux-node/conflux-node.dto';
 import { RealmService } from '../realm/realm.service';
@@ -57,6 +62,7 @@ export class TelemetryController {
     private readonly adminNodes: AdminNodeService,
     private readonly nodes: ConfluxNodeService,
     private readonly realms: RealmService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   /**
@@ -68,10 +74,13 @@ export class TelemetryController {
    * source would contain exactly the machines that are fine.
    */
   @Get('telemetry')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, REALM_MEMBER)
+  @ServiceScope('telemetry:read')
   async realm(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<TelemetrySources & { nodes: NodeStateView[] }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const [realm, nodes] = await Promise.all([
       this.realms.findOne(realmId),
       this.nodes.findAll(realmId, 'active'),
@@ -96,11 +105,14 @@ export class TelemetryController {
   }
 
   @Get('nodes/:id/telemetry')
-  @Roles(GuardianRole.User)
+  @Roles(GuardianRole.User, REALM_MEMBER)
+  @ServiceScope('telemetry:read')
   async node(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: GuardianPrincipal,
   ): Promise<TelemetrySources & NodeStateView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     // The store is asked by the id in the path, beside the lookups rather than
     // after them: a node in another realm is still a 404, and what the store
     // said about it is dropped with the rest.

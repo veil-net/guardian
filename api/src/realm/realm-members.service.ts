@@ -1,0 +1,302 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
+
+import { AccountsService } from '../accounts/accounts.service';
+import { REALM_MEMBER } from '../auth/roles';
+import type { Actor } from '../common/actor';
+import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  realmMembers,
+  realms,
+  type RealmMemberAccess,
+  type RealmMemberRow,
+} from '../database/schema';
+import {
+  toRealmMemberView,
+  type ProvisionScopedAccountDto,
+  type ProvisionedScopedAccountView,
+  type RealmMemberView,
+} from './realm-members.dto';
+
+/**
+ * Manages `guardian-realm-member` memberships and scoped standalone accounts
+ * on overlay sub-realms (`depth > 0`).
+ *
+ * Root/genesis realms (`depth === 0`) never accept scoped members: genesis
+ * nodes bootstrap the whole tree and belong exclusively to global operators.
+ */
+@Injectable()
+export class RealmMembersService {
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly accounts: AccountsService,
+  ) {}
+
+  async list(realmId: string): Promise<RealmMemberView[]> {
+    await this.requireSubRealm(realmId, false);
+    const rows = await this.db
+      .select()
+      .from(realmMembers)
+      .where(
+        and(eq(realmMembers.realmId, realmId), isNull(realmMembers.removedAt)),
+      )
+      .orderBy(asc(realmMembers.username));
+    return rows.map(toRealmMemberView);
+  }
+
+  async add(
+    realmId: string,
+    input: { subject: string; access: RealmMemberAccess },
+    actor: Actor,
+  ): Promise<RealmMemberView> {
+    await this.requireSubRealm(realmId, true);
+
+    const account = await this.accounts.one(input.subject, actor.subject);
+    if (!account.realmMember || account.role !== null) {
+      throw new ConflictException(
+        `${account.username} must hold only the ${REALM_MEMBER} role (and no ladder role) to be assigned as a scoped realm member.`,
+      );
+    }
+
+    const [existing] = await this.db
+      .select({ id: realmMembers.id })
+      .from(realmMembers)
+      .where(
+        and(
+          eq(realmMembers.realmId, realmId),
+          eq(realmMembers.subject, input.subject),
+          isNull(realmMembers.removedAt),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      throw new ConflictException(
+        `${account.username} is already a member of this sub-realm.`,
+      );
+    }
+
+    const [row] = await this.db
+      .insert(realmMembers)
+      .values({
+        realmId,
+        subject: account.id,
+        username: account.username,
+        access: input.access,
+        addedBySubject: actor.subject,
+        addedByUsername: actor.username,
+      })
+      .returning();
+
+    return toRealmMemberView(row);
+  }
+
+  async updateAccess(
+    realmId: string,
+    subject: string,
+    access: RealmMemberAccess,
+  ): Promise<RealmMemberView> {
+    await this.requireSubRealm(realmId, true);
+
+    const [updated] = await this.db
+      .update(realmMembers)
+      .set({ access })
+      .where(
+        and(
+          eq(realmMembers.realmId, realmId),
+          eq(realmMembers.subject, subject),
+          isNull(realmMembers.removedAt),
+        ),
+      )
+      .returning();
+
+    if (!updated) {
+      throw new NotFoundException('Realm member not found.');
+    }
+    return toRealmMemberView(updated);
+  }
+
+  async remove(realmId: string, subject: string, actor: Actor): Promise<void> {
+    await this.requireSubRealm(realmId, false);
+
+    const [updated] = await this.db
+      .update(realmMembers)
+      .set({
+        removedAt: new Date(),
+        removedBySubject: actor.subject,
+        removedByUsername: actor.username,
+      })
+      .where(
+        and(
+          eq(realmMembers.realmId, realmId),
+          eq(realmMembers.subject, subject),
+          isNull(realmMembers.removedAt),
+        ),
+      )
+      .returning({ id: realmMembers.id });
+
+    if (!updated) {
+      throw new NotFoundException('Realm member not found.');
+    }
+  }
+
+  /**
+   * Atomically creates a standalone `guardian-realm-member` Keycloak user and
+   * binds them to `realmId`. If the DB insert fails, removes the freshly
+   * created Keycloak user so no orphan account is left behind.
+   */
+  async provisionAccount(
+    realmId: string,
+    body: ProvisionScopedAccountDto,
+    actor: Actor,
+  ): Promise<ProvisionedScopedAccountView> {
+    await this.requireSubRealm(realmId, true);
+
+    const created = await this.accounts.create(
+      {
+        username: body.username,
+        firstName: body.firstName,
+        lastName: body.lastName,
+        email: body.email,
+        role: REALM_MEMBER,
+      },
+      actor,
+    );
+
+    try {
+      const [row] = await this.db
+        .insert(realmMembers)
+        .values({
+          realmId,
+          subject: created.account.id,
+          username: created.account.username,
+          access: body.access ?? 'operator',
+          addedBySubject: actor.subject,
+          addedByUsername: actor.username,
+        })
+        .returning();
+
+      return {
+        member: toRealmMemberView(row),
+        temporaryPassword: created.temporaryPassword,
+      };
+    } catch (error) {
+      await this.accounts.remove(created.account.id, actor).catch(() => {});
+      throw error;
+    }
+  }
+
+  async resetScopedAccountPassword(
+    realmId: string,
+    subject: string,
+    actor: Actor,
+  ): Promise<{ temporaryPassword: string }> {
+    await this.requireExclusiveScopedAccount(realmId, subject, actor);
+    return this.accounts.resetPassword(subject, actor);
+  }
+
+  async setScopedAccountEnabled(
+    realmId: string,
+    subject: string,
+    enabled: boolean,
+    actor: Actor,
+  ): Promise<{ subject: string; enabled: boolean }> {
+    await this.requireExclusiveScopedAccount(realmId, subject, actor);
+    const updated = await this.accounts.update(subject, { enabled }, actor);
+    return { subject: updated.id, enabled: updated.enabled };
+  }
+
+  async deleteScopedAccount(
+    realmId: string,
+    subject: string,
+    actor: Actor,
+  ): Promise<void> {
+    await this.requireExclusiveScopedAccount(realmId, subject, actor);
+    await this.remove(realmId, subject, actor);
+    await this.accounts.remove(subject, actor);
+  }
+
+  private async requireSubRealm(
+    realmId: string,
+    mustBeActive: boolean,
+  ): Promise<void> {
+    const [realm] = await this.db
+      .select({ id: realms.id, depth: realms.depth, status: realms.status })
+      .from(realms)
+      .where(eq(realms.id, realmId))
+      .limit(1);
+
+    if (!realm) throw new NotFoundException('Realm not found.');
+    if (realm.depth === 0) {
+      throw new BadRequestException(
+        'Scoped realm members can only be assigned to sub-realms, never the root guardian realm.',
+      );
+    }
+    if (mustBeActive && realm.status !== 'active') {
+      throw new ConflictException(
+        'Cannot modify members on an archived sub-realm.',
+      );
+    }
+  }
+
+  /**
+   * Guards scoped-account lifecycle actions (password reset, enable/disable,
+   * delete) invoked under `/realms/:realmId/members/:subject/*`:
+   *   1. `subject` must be an active member of `realmId`
+   *   2. `subject` must hold ONLY `guardian-realm-member` (never a ladder role)
+   *   3. `subject` must have NO active memberships in any other sub-realm
+   */
+  private async requireExclusiveScopedAccount(
+    realmId: string,
+    subject: string,
+    actor: Actor,
+  ): Promise<RealmMemberRow> {
+    await this.requireSubRealm(realmId, false);
+
+    const [membership] = await this.db
+      .select()
+      .from(realmMembers)
+      .where(
+        and(
+          eq(realmMembers.realmId, realmId),
+          eq(realmMembers.subject, subject),
+          isNull(realmMembers.removedAt),
+        ),
+      )
+      .limit(1);
+    if (!membership) {
+      throw new NotFoundException('Realm member not found.');
+    }
+
+    const [other] = await this.db
+      .select({ id: realmMembers.id })
+      .from(realmMembers)
+      .where(
+        and(
+          eq(realmMembers.subject, subject),
+          ne(realmMembers.realmId, realmId),
+          isNull(realmMembers.removedAt),
+        ),
+      )
+      .limit(1);
+    if (other) {
+      throw new ConflictException(
+        `${membership.username} belongs to other sub-realms as well; manage the account globally instead.`,
+      );
+    }
+
+    const account = await this.accounts.one(subject, actor.subject);
+    if (!account.realmMember || account.role !== null) {
+      throw new ConflictException(
+        `${account.username} is not a pure ${REALM_MEMBER} account.`,
+      );
+    }
+
+    return membership;
+  }
+}

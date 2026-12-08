@@ -3,10 +3,15 @@ import {
   createParamDecorator,
   type ExecutionContext,
 } from '@nestjs/common';
-import type { GuardianPrincipal, PrincipalRole } from './roles';
+import type {
+  GuardianPrincipal,
+  PrincipalRole,
+  ServiceAccountScope,
+} from './roles';
 
 export const IS_PUBLIC_KEY = 'guardian:isPublic';
 export const REQUIRED_ROLES_KEY = 'guardian:requiredRoles';
+export const REQUIRED_SCOPES_KEY = 'guardian:requiredScopes';
 
 /**
  * Exempts a route from authentication.
@@ -43,6 +48,14 @@ export const ANY_ACCOUNT_KEY = 'guardian:anyAccount';
  * `@Roles()` is refused to an account holding no tier of the ladder.
  */
 export const AnyAccount = () => SetMetadata(ANY_ACCOUNT_KEY, true);
+
+/**
+ * Capability scope(s) that admit a `guardian-service-account` principal to this
+ * route (any-of). A route without `@ServiceScope(...)` (and without `@AnyAccount()`)
+ * always refuses service accounts with 403.
+ */
+export const ServiceScope = (...scopes: ServiceAccountScope[]) =>
+  SetMetadata(REQUIRED_SCOPES_KEY, scopes);
 
 /** Injects the authenticated principal, or a single field from it. */
 export const CurrentUser = createParamDecorator(

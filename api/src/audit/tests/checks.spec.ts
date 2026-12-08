@@ -22,6 +22,7 @@ const account = (over: Partial<AccountView>): AccountView => ({
   federated: false,
   protected: null,
   externalAuditor: false,
+  realmMember: false,
   self: false,
   lastSignInAt: null,
   lockedOut: false,

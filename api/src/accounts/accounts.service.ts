@@ -15,7 +15,14 @@ import type { Readable } from 'node:stream';
 import { Turns } from '../common/turns';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
-import { EXTERNAL_AUDITOR, GuardianRole, highest, LADDER } from '../auth/roles';
+import {
+  ASSIGNABLE_ROLES,
+  type AssignableRole,
+  EXTERNAL_AUDITOR,
+  GuardianRole,
+  highest,
+  REALM_MEMBER,
+} from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
 import { streamCsv, type Transaction } from '../common/csv';
@@ -66,6 +73,8 @@ interface Inspected {
   protected: string | null;
   /** Holds guardian-external-auditor, which guardian neither grants nor takes away. */
   externalAuditor: boolean;
+  /** Holds guardian-realm-member: scoped to sub-realms in `realm_members`. */
+  realmMember: boolean;
 }
 
 /**
@@ -249,7 +258,10 @@ export class AccountsService {
     return this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
 
-      if (body.role !== undefined && body.role !== inspected.role) {
+      const currentRole: AssignableRole | null =
+        inspected.role ?? (inspected.realmMember ? REALM_MEMBER : null);
+
+      if (body.role !== undefined && body.role !== currentRole) {
         this.standaloneOnly('assigned roles');
         if (inspected.role === GuardianRole.Admin && user.enabled) {
           await this.assertAnotherAdmin(id);
@@ -259,7 +271,7 @@ export class AccountsService {
           actor,
           'role-changed',
           user,
-          { from: inspected.role, to },
+          { from: currentRole, to },
           () => this.grant(id, to, inspected.direct),
         );
       }
@@ -298,11 +310,22 @@ export class AccountsService {
       // the one guardian role it was given, and whether it is enabled -- and
       // so, once disabled here, the disable just recorded.
       const now = { ...user, enabled: body.enabled ?? user.enabled };
+      const nextRole =
+        body.role !== undefined
+          ? body.role === REALM_MEMBER
+            ? null
+            : body.role
+          : inspected.role;
+      const nextRealmMember =
+        body.role !== undefined
+          ? body.role === REALM_MEMBER
+          : inspected.realmMember;
       return toView(
         now,
         {
           ...inspected,
-          role: body.role !== undefined ? body.role : inspected.role,
+          role: nextRole,
+          realmMember: nextRealmMember,
         },
         actor.subject,
         await this.signIns([id]),
@@ -604,13 +627,14 @@ export class AccountsService {
       federated: federated.length > 0,
       protected: reason,
       externalAuditor: effective.some((role) => role.name === EXTERNAL_AUDITOR),
+      realmMember: effective.some((role) => role.name === REALM_MEMBER),
     };
   }
 
   /** Makes `role` the account's one guardian role, or leaves it with none. */
   private async grant(
     id: string,
-    role: GuardianRole | null,
+    role: AssignableRole | null,
     direct: KeycloakRole[],
   ): Promise<void> {
     // Keycloak's names are strings; compared as such.
@@ -862,7 +886,7 @@ export async function holdOwner(
 }
 
 /** The roles guardian grants. */
-const GRANTABLE = new Set<string>(LADDER);
+const GRANTABLE = new Set<string>(ASSIGNABLE_ROLES);
 
 const ADMIN: string = GuardianRole.Admin;
 
@@ -909,6 +933,7 @@ function toView(
     federated: inspected.federated,
     protected: inspected.protected,
     externalAuditor: inspected.externalAuditor,
+    realmMember: inspected.realmMember,
     self: user.id === caller,
     lastSignInAt: last?.toISOString() ?? null,
     lockedOut: signIns ? (signIns.locked.get(user.id) ?? false) : null,
