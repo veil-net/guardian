@@ -145,9 +145,13 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
       <SheetHeader className="gap-1 border-b px-4 py-3.5 pr-12 sm:px-5">
         <Eyebrow className="text-foreground/60">
           {n.genesis ? "Genesis node" : "Node"} ·{" "}
-          <Link href={realmHref(n.realm)} onClick={() => g.closeNode()} className={cn(linkText, "text-xs font-medium underline")}>
-            {n.realmName}
-          </Link>
+          {g.can.protect ? (
+            <Link href={realmHref(n.realm)} onClick={() => g.closeNode()} className={cn(linkText, "text-xs font-medium underline")}>
+              {n.realmName}
+            </Link>
+          ) : (
+            <span className="text-xs font-medium">{n.realmName}</span>
+          )}
         </Eyebrow>
         <SheetTitle className="font-mono text-xl font-semibold">{n.name}</SheetTitle>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">

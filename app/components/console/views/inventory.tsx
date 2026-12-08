@@ -26,7 +26,7 @@ import {
   useRefreshInventoryMachines,
   useScopedInventory,
 } from "@/hooks/use-inventory"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 
 /**
  * The PQC inventory: every cryptographic exchange each realm's observing
@@ -128,6 +128,12 @@ function Inventory() {
     )
 
   const body = (() => {
+    if (g.realms.length === 0)
+      return (
+        <EmptyState title="No realms allocated" className="bg-card ring-1 ring-foreground/10">
+          No active sub-realms are currently allocated to your account.
+        </EmptyState>
+      )
     if (params.tab === "observers")
       return (
         <InventoryMachines

@@ -17,7 +17,6 @@ import {
   type RealmMemberAccess,
 } from '../database/schema';
 import {
-  GuardianRole,
   isAdminRole,
   isAuditorOnlyRole,
   isManagerRole,
@@ -363,14 +362,5 @@ export class RealmAccessService {
       )
       .orderBy(realms.name);
     return rows;
-  }
-
-  /** Whether a principal has global `guardian-admin` or `guardian-auditor` access (no realm restriction). */
-  hasGlobalAuditRole(user: GuardianPrincipal): boolean {
-    return (
-      !this.isServiceAccount(user) &&
-      (user.roles.includes(GuardianRole.Admin) ||
-        user.roles.includes(GuardianRole.Auditor))
-    );
   }
 }

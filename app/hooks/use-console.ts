@@ -413,7 +413,7 @@ export function useConsole() {
       notAfter: credNotAfter,
       notAfterLabel: credNotAfter ? fdate(credNotAfter) : "—",
       pct: barPct(credLeft, 30),
-      tone: (credLeft <= 14 ? "warn" : "default") as Tone,
+      tone: (credNotAfter && credLeft <= 14 ? "warn" : "default") as Tone,
       error: deployment.lastRenewalError ?? "",
     },
     renewalsByHour,

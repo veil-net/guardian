@@ -102,6 +102,7 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
   const frameworks = [...new Set(bears.map((b) => b.framework.id))]
   const id = React.useId()
   const changes = changesOf(detail.history)
+  const canOpenArea = test.area !== "protect" || op.can.protect
 
   return (
     <>
@@ -149,14 +150,18 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
             <dt className="text-xs/5 text-muted-foreground">Tested</dt>
             <dd className="tabular-nums">{test.checkedAt ? `${plural(test.total, "item")} in the last run` : "Not run yet"}</dd>
             <dt className="text-xs/5 text-muted-foreground">Runs</dt>
-            <dd className="tabular-nums">{sentence(scheduleWords({ at: test.nextRunAt, everySeconds: test.everySeconds }))}, and on demand by a manager</dd>
+            <dd className="tabular-nums">{sentence(scheduleWords({ at: test.nextRunAt, everySeconds: test.everySeconds }))}, and on demand by an admin</dd>
             <dt className="text-xs/5 text-muted-foreground">Unreadable source</dt>
             <dd>Marked Needs attention, never Passing</dd>
             <dt className="text-xs/5 text-muted-foreground">Remediation in</dt>
             <dd>
-              <Link href={AREA_HREF[test.area]} className={linkText}>
-                {AREA_WORD[test.area]}
-              </Link>
+              {canOpenArea ? (
+                <Link href={AREA_HREF[test.area]} className={linkText}>
+                  {AREA_WORD[test.area]}
+                </Link>
+              ) : (
+                AREA_WORD[test.area]
+              )}
             </dd>
           </dl>
         </SheetSection>
@@ -222,9 +227,11 @@ function TestBody({ test, detail }: { test: ApiAuditTest; detail: ApiAuditTestDe
 
       <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">
         <span className="mr-auto text-xs text-foreground/60">Results are retained as evidence.</span>
-        <Link href={AREA_HREF[test.area]} className={cn(buttonVariants({ variant: "outline" }))}>
-          Open {AREA_WORD[test.area]}
-        </Link>
+        {canOpenArea && (
+          <Link href={AREA_HREF[test.area]} className={cn(buttonVariants({ variant: "outline" }))}>
+            Open {AREA_WORD[test.area]}
+          </Link>
+        )}
         <RunTestsButton />
       </SheetFooter>
     </>

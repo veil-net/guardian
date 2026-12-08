@@ -65,9 +65,11 @@ export function ConsoleBanners() {
           }
           detail={g.credential.error}
           action={
-            <Link href="/settings" className={bannerLink}>
-              View realm credential
-            </Link>
+            g.can.realm ? (
+              <Link href="/settings" className={bannerLink}>
+                View realm credential
+              </Link>
+            ) : undefined
           }
         >
           Realms and nodes are unaffected; at expiry only the link to the parent tree is lost.

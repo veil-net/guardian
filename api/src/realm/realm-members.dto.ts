@@ -34,11 +34,11 @@ export class UpdateRealmMemberDto {
 }
 
 /**
- * Provisions a new standalone `guardian-realm-member` account and immediately
- * assigns it to one sub-realm (`POST /realms/:realmId/members/provision`).
+ * Provisions a new scoped `guardian-manager` account and immediately assigns
+ * it to one sub-realm (`POST /realms/:realmId/members/provision`).
  *
  * Always requires `CONFIGURE_TOTP` and `UPDATE_PASSWORD` on first sign-in so
- * scoped accounts follow the same onboarding and MFA posture as every operator.
+ * scoped managers follow the same onboarding and MFA posture as every operator.
  */
 export class ProvisionScopedAccountDto {
   @IsString()

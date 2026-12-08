@@ -181,7 +181,7 @@ function ProtectOverview() {
 
       <div className="flex flex-wrap items-stretch gap-4">
         <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/protect/telemetry" />
-        {g.can.manage && <LatestControlCard className="grow basis-80" />}
+        {g.can.audit && <LatestControlCard className="grow basis-80" />}
       </div>
 
       {g.can.realm && (

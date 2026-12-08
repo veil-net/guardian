@@ -127,7 +127,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       })
     ),
     // The readiness report over the realm in scope: Discover's page that no list names.
-    ...(g.can.discover
+    ...(g.can.discover && (g.can.discoverGlobal || g.realms.length > 0)
       ? [
           {
             id: "readiness-report",

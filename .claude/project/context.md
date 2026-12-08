@@ -91,15 +91,20 @@ forks, and no paid tier anywhere.
   never again. Each node gets its own collector credential, distinct from its
   renewal bearer. Prometheus uses anchor's own `anchor_*` metric names.
 - **Components:**
-  - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone,
-    four operator roles, plus three out-of-ladder roles: `guardian-external-auditor`
-    (outside audits), `guardian-realm-member` (sub-realm-scoped users in `viewer`
-    or `operator` mode), and `guardian-service-account` (confidential OIDC
-    `client_credentials` service accounts `guardian-sa-*` with explicit capability
-    scopes and realm boundaries, provisioned by the prefix-fenced internal
+  - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone.
+    Four human roles in a two-branch hierarchy under `guardian-admin`
+    (`admin ⊃ manager ⊃ user` and `admin ⊃ auditor`; `manager` is scoped to
+    `all` realms or `specific` active allocated sub-realms in
+    `account_realm_scopes` + `realm_members`; `auditor` is standalone
+    read-only for auditing and compliance; `user` is strictly scoped to owned
+    nodes with read + enrolment manifest download), plus two out-of-ladder
+    roles: `guardian-external-auditor` (invited audit workspaces) and
+    `guardian-service-account` (confidential OIDC `client_credentials` service
+    accounts `guardian-sa-*` with explicit capability scopes and realm
+    boundaries, provisioned by the prefix-fenced internal
     `guardian-service-accounts` client). Keycloak owns every credential. The API
     never stores or logs a password; in standalone mode the console's People page
-    (Manage) or sub-realm Members panel may set a temporary one in Keycloak,
+    (Manage) or sub-realm Managers panel may set a temporary one in Keycloak,
     generated server-side, answered once to the admin who asked, and changed at
     the first sign-in alongside TOTP.
   - **Postgres:** stock upstream with pgaudit and pgcrypto, TLS enforced,

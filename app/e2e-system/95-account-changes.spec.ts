@@ -87,7 +87,7 @@ test("disabling ends the session at once and refuses sign-in until re-enabled", 
   await expect(row(admin, "aud")).toContainText("Active")
   expect(await listed()).toMatchObject({ disabledAt: null, disabledBy: null })
   await signIn(fresh, person("aud"))
-  await expect(fresh.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+  await expect(fresh.getByRole("heading", { level: 1, name: "Audit" })).toBeVisible()
   await fresh.context().close()
 })
 

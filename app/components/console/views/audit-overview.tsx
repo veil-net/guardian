@@ -81,7 +81,7 @@ export function AuditOverviewView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Evidence and audit test results are available to the Auditor, Manager and Admin roles."
+        text="Evidence and audit test results are available to the Auditor and Admin roles."
       />
     )
   return (

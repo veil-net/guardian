@@ -51,7 +51,7 @@ type ControlWithStatus = Control & { status: TestStatus | 'untested' };
 /**
  * Guardian's tests of its own records, and the catalogue each bears on, with
  * every requirement's status worked out here from its tests. Reading is
- * `auditor`; running them now is `manager`; owners and deadlines are `admin`.
+ * `auditor` (and `admin`); running them now, setting owners and deadlines are `admin`.
  */
 @Controller('audit')
 export class TestsController {

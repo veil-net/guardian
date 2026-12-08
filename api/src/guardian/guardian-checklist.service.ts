@@ -326,7 +326,14 @@ export class GuardianChecklistService {
       );
     }
 
-    const body = (await response.json()) as { access_token?: string };
+    let body: { access_token?: string };
+    try {
+      body = (await response.json()) as { access_token?: string };
+    } catch {
+      throw new ServiceUnavailableException(
+        'Keycloak returned an unreadable token response while authenticating the bootstrap admin.',
+      );
+    }
     if (!body.access_token) {
       throw new ServiceUnavailableException(
         'Keycloak did not return an access token for the bootstrap admin.',
@@ -366,7 +373,7 @@ export class GuardianChecklistService {
     if (response.status === 400) {
       const text = await response.text().catch(() => '');
       throw new BadRequestException(
-        text.includes('password')
+        /password/i.test(text)
           ? 'Keycloak rejected the break-glass password against the master realm password policy.'
           : 'Keycloak rejected the break-glass administrator fields.',
       );
@@ -412,8 +419,21 @@ export class GuardianChecklistService {
     if (response.status === 204 || method === 'PUT' || method === 'DELETE') {
       return undefined as T;
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new ServiceUnavailableException(
+        'Could not read Keycloak response while updating the master realm.',
+      );
+    }
     if (!text) return undefined as T;
-    return JSON.parse(text) as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ServiceUnavailableException(
+        'Keycloak returned malformed JSON on master realm operation.',
+      );
+    }
   }
 }

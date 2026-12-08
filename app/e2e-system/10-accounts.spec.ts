@@ -188,7 +188,9 @@ test("everybody signs in for the first time, into what their role shows", async 
       await evidence(page, "06-no-role")
       continue
     }
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+    await expect(
+      page.getByRole("heading", { level: 1, name: p.role === "guardian-auditor" ? "Audit" : "Overview" })
+    ).toBeVisible()
     // The account menu names the person as the session does, and the role as a word: "mgr (Manager)".
     await expect(page.getByRole("button", { name: `Account menu, ${p.username} (${p.word})` })).toBeVisible()
   }

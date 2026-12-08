@@ -172,8 +172,10 @@ EOF
 Standalone, the people who may sign in are made and changed in the console's
 **People** page (Manage), by admins. Auditors read it — who holds which role, who has
 not finished signing in for the first time, who is disabled, and every change
-and who made it — which is the access review, and so do managers and admins,
-whose roles include the auditor's. Users do not see it.
+and who made it — which is the access review. All-realm managers also read the
+directory (`GET /accounts`), while scoped sub-realm managers read only the
+enabled owner directory (`GET /accounts/owners`) for node assignment. Users do
+not see People.
 
 The first admin comes from setup, once: `./setup.sh --first-admin <name>`
 creates it with a temporary password in `./secrets/first-admin.env`. Everyone
@@ -327,71 +329,83 @@ more at most.
 
 ## Roles
 
-Four tiers, declared in the **Keycloak realm** and emitted in the access token as
-a `guardian_roles` claim. They govern what a person may do to the **overlay
-realm** tree and the nodes in it — two different things called "realm", as the
-box at the top of this page says.
+Four human roles in a two-branch hierarchy, declared in the **Keycloak realm**
+and emitted in the access token as a `guardian_roles` claim. They govern what a
+person may do to the **overlay realm** tree and the nodes in it — two different
+things called "realm", as the box at the top of this page says.
 
 | Keycloak realm role | What it is |
 |---|---|
-| `guardian-admin` | Shapes the deployment: the overlay realm tree, and anything irreversible |
-| `guardian-manager` | Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all |
-| `guardian-auditor` | Reads everything, including the renewal record. Acts on nothing |
-| `guardian-user` | Deploys nodes with credentials handed to them, and reads enough to see whether it worked |
+| `guardian-admin` | Full platform control: all realms, all nodes, stack & compliance, settings, accounts, service accounts, PKI and audits |
+| `guardian-manager` | Runs fleet operations for all realms (`realmScope = 'all'`, default) or specific allocated sub-realms (`realmScope = 'specific'`): commissions, re-issues, assigns and revokes node credentials, views telemetry, flows, renewals and Discover inventory for their realms. No overlay realm changes, no Audit, no Stack & compliance, no Settings |
+| `guardian-auditor` | Internal auditor: read-only access to Audit, Discover, and Manage (People, Service accounts, Certificates, Authorities, Activity) across the deployment. No Protect, no Stack & compliance, no Settings, acts on nothing |
+| `guardian-user` | Node member: strictly scoped to nodes they own (`nodes.owner_subject`), across whatever realm(s) those nodes live in. Read-only status, telemetry and blocks plus enrolment manifest download for owned active nodes |
 
-A fifth role stands **outside the ladder**: `guardian-external-auditor`, for an
-auditor from outside the organisation. No composite contains it and it contains
-none, so it carries nothing of the four. On its own it reaches `/auth/me` and the
-audits its holder is a member of ([audit](audit.md#the-auditor-workspace)), for
-those audits' period, and nothing else: every other route is refused to an
-account holding no tier of the ladder. It is granted in Keycloak -- or by an
-identity-provider mapper the deployer adds in brokered mode -- never by guardian,
-which lists such an account (`externalAuditor`) and leaves the role alone. Both
-realm templates carry it, and `./setup.sh` creates it in a realm imported before
-it existed and keeps it outside the ladder: it takes any role added to it out,
-and takes it out of any role it was added to.
+Two roles stand **outside the hierarchy**:
 
-### They are a ladder, and Keycloak holds it
+- `guardian-external-auditor`, for an auditor from outside the organisation. No
+  composite contains it and it contains none, so it carries nothing of the four.
+  On its own it reaches `/auth/me` and the audits its holder is a member of
+  ([audit](audit.md#the-auditor-workspace)), for those audits' period, and
+  nothing else: every other route is refused to an account holding no tier of
+  the hierarchy. It is granted in Keycloak -- or by an identity-provider mapper
+  the deployer adds in brokered mode -- never by guardian, which lists such an
+  account (`externalAuditor`) and leaves the role alone. Both realm templates
+  carry it, and `./setup.sh` creates it in a realm imported before it existed
+  and keeps it outside the hierarchy.
+- `guardian-service-account`, for confidential OIDC `client_credentials`
+  service accounts (`guardian-sa-*`) used by MCP and external automation
+  ([mcp.md](mcp.md)). No composite contains it and it contains none; each
+  service account is bounded by its explicit capability scopes, realm scope,
+  and mandatory expiry.
+
+### Two-branch hierarchy, held in Keycloak
 
 ```
-guardian-admin  ⊃  guardian-manager  ⊃  guardian-auditor  ⊃  guardian-user
+                    guardian-admin
+                   /              \
+      guardian-manager          guardian-auditor
+             |
+       guardian-user
 ```
 
-Each is a Keycloak **composite** containing the one below, so a route declares
-only the lowest tier that may reach it and the token carries the effective set.
-`@Roles(GuardianRole.User)` admits all four.
+`guardian-admin` contains `guardian-manager` and `guardian-auditor`;
+`guardian-manager` contains `guardian-user`; `guardian-auditor` is standalone
+(it does not contain `guardian-user`, and `guardian-manager` does not contain
+`guardian-auditor`).
 
 The API does not expand the hierarchy — if it did there would be two
 descriptions of it, and the one in the identity provider is the one that decides
-who gets a token. The e2e proves the composites resolve rather than assuming it:
-each fixture client holds exactly one role, so a manager-only token reaching a
-user-level route can only have got there through Keycloak.
+who gets a token.
 
-**Grant one role per person.** `guardian-manager` confers auditor and user with
-it. In brokered mode that means one upstream group.
+**Grant one role per person** (or both `guardian-manager` and `guardian-auditor`
+only if someone genuinely holds both duties). In brokered mode that means one
+upstream group per person.
 
-The API reads the claim and enforces it with a `RolesGuard` against its own
-resource model. Keycloak says which tiers a person holds; what a tier may do to
-an overlay realm or a node is Guardian's decision and is made in Guardian.
+The API reads the claim and enforces it with `RolesGuard` plus
+`RealmAccessService` against its own resource model. Keycloak says which roles
+a person holds; what each role may do to an overlay realm, node or feature is
+Guardian's decision and is made in Guardian.
 
 ### Where they bite
 
-| | admin | manager | auditor | user |
-|---|---|---|---|---|
-| read the deployment, overlay realms, nodes, telemetry | ✓ | ✓ | ✓ | ✓ |
-| read the renewal record (refusal reasons, source addresses) | ✓ | ✓ | ✓ | |
-| commission a node | ✓ | ✓ | | |
-| **download a node's manifest** | ✓ | ✓ | | |
-| revoke a node | ✓ | ✓ | | |
-| mint, rename or archive an overlay realm | ✓ | | | |
-| block, unblock; read or move a node's compartments | ✓ | | | |
-| set what a node serves; issue a CLI control credential | ✓ | ✓ | | |
-| read flow records, the post-quantum inventory and control activity | ✓ | ✓ | ✓ | |
-| read accounts and their change record | ✓ | ✓ | ✓ | |
-| read certificates, authorities, endpoints and their record | ✓ | ✓ | ✓ | |
-| issue or renew a certificate; watch and probe an endpoint | ✓ | ✓ | | |
-| revoke a certificate; make an authority, change it, publish its lists | ✓ | | | |
-| create, re-role, disable, reset or delete an account | ✓ | | | |
+| | admin | manager (all) | manager (specific) | auditor | user |
+|---|---|---|---|---|---|
+| read deployment status, health, conflux | ✓ | ✓ | redacted | ✓ | redacted |
+| read overlay realms, nodes, telemetry | all | all | allocated sub-realms | read-only (audit/discover) | owned nodes only |
+| read renewal record & control events | all | all | allocated sub-realms | all | |
+| commission or revoke a node; assign owner | all | all | allocated sub-realms | | |
+| **download a node's manifest** | all | all | allocated sub-realms | | **owned active nodes** |
+| mint, rename or archive an overlay realm | ✓ | | | | |
+| block, unblock; read or move a node's compartments | ✓ | | | | |
+| set what a node serves; issue a CLI control credential | ✓ | all | allocated sub-realms | | |
+| read flow records and PQC inventory | all | all | allocated sub-realms | all | |
+| read people directory (`GET /accounts`) | ✓ | ✓ | owners only | ✓ | |
+| read account/PKI/control/Keycloak activity logs & Audit | ✓ | | | ✓ | |
+| read certificates, authorities, TLS endpoints | ✓ | ✓ | | ✓ | |
+| issue or renew a certificate; watch and probe an endpoint | ✓ | ✓ | | | |
+| revoke a certificate; make/change an authority; publish CRLs | ✓ | | | | |
+| manage accounts, service accounts, Stack & compliance, Settings | ✓ | | | | |
 
 Two of those are worth the sentence they cost.
 
@@ -404,12 +418,14 @@ about how much damage each does. (`pathLen` limits how deep the tree goes, not h
 many sub-realms there are: on tier2 there is one level of them, as many as the
 operator mints.)
 
-**The manifest is `manager`, not `user`.** It carries the identity seed and the
-renewal bearer, so whoever holds it *is* that anchor and can keep it current. A
-user is somebody a manager gave one to; letting the lowest tier fetch any
-node's would make it able to walk off with the fleet. There is no user-facing
-renewal route either, and none is needed: the node renews itself over the
-`@Public()` route below, with the bearer inside the file it was given.
+**Manifest download is strictly bounded to owned or managed nodes.** Because a
+manifest carries the identity seed and renewal bearer, `guardian-user` can only
+read and download manifests for active nodes explicitly assigned to them
+(`nodes.owner_subject = user.subject`) and receives `404` for every other node
+or realm. Managers can download manifests only for nodes in their permitted
+realm(s). There is no user-facing renewal route either, and none is needed: the
+node renews itself over the `@Public()` route below, with the bearer inside the
+file it was given.
 
 ## Nodes are not people, and are authenticated somewhere else entirely
 

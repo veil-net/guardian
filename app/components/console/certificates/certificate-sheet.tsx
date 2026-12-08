@@ -589,9 +589,11 @@ function History({ c }: { c: ApiCertificateDetail }) {
       title="History"
       meta="Newest first"
       action={
-        <Link href="/manage/activity?record=certificates" onClick={() => g.closeCertificate()} className={cn(linkText, "text-xs font-medium")}>
-          All activity
-        </Link>
+        g.can.audit ? (
+          <Link href="/manage/activity?record=certificates" onClick={() => g.closeCertificate()} className={cn(linkText, "text-xs font-medium")}>
+            All activity
+          </Link>
+        ) : undefined
       }
     >
       {c.events.length === 0 ? (

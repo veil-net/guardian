@@ -21,7 +21,7 @@ import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
-import { ReadError, RoleRequired } from "@/components/console/states"
+import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 
 /**
  * Access, one realm at a time: where each node sits and so which nodes can
@@ -59,7 +59,17 @@ function Access() {
   const realm = g.realms.find((r) => r.id === realmId)
   // Sealed, and an admin's to read: where each node sits says which nodes can reach which.
   const compartments = useRealmCompartments(realmId, g.can.realm && !!realm)
-  if (!realm) return null
+  if (!realm)
+    return (
+      <Page>
+        <PageHeader title="Access" description="Compartments, blocks and control orders." />
+        <EmptyState title="No realms available" className="bg-card ring-1 ring-foreground/10">
+          {g.isUserOnly
+            ? "You do not own any active nodes yet. Once a manager assigns a node to you, its realm access rules appear here."
+            : "No active sub-realms are currently allocated to your account."}
+        </EmptyState>
+      </Page>
+    )
   const r = g.realmView(realm)
   const rows = Object.values(compartments.data ?? {}).sort((a, b) => a.name.localeCompare(b.name))
 

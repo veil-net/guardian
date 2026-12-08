@@ -47,7 +47,9 @@ test("a person's account, their nodes, their certificates and what they did", as
   await expect(profile).toContainText("Operates all realms or allocated sub-realms, commissions nodes and assigns owners.")
   await expect(profile).toContainText("Local (Keycloak)")
   await profile.getByRole("button", { name: "About the Manager role" }).click()
-  await expect(page.getByText("Each role includes the permissions of the roles below it.")).toBeVisible()
+  await expect(
+    page.getByText("Admin includes Manager and Auditor; Manager includes User; Auditor is read-only for auditing and compliance.")
+  ).toBeVisible()
 
   const signIn = region(page, "Sign-in")
   await expect(signIn).toContainText("Password and one-time code")

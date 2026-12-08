@@ -63,7 +63,8 @@ function Realms() {
   const subs = views.filter((r) => !r.isRoot)
   const levelsUsed = Math.max(0, ...g.realms.map((r) => r.depth))
   const levelsLeft = Math.max(0, g.pathLen - levelsUsed)
-  const noDelegation = g.pathLen === 0
+  const scopedView = g.scopedManager || g.isUserOnly
+  const noDelegation = !scopedView && g.pathLen === 0
   const credentialDays = g.credential.days
   const daysOf = (r: RealmView) => (r.isRoot ? credentialDays : r.days)
 
@@ -189,43 +190,45 @@ function Realms() {
       <div className="flex flex-wrap items-start gap-4">
         <RealmTree className="min-w-0 grow-999 basis-160" views={views} heardIn={heardIn} activeIn={activeIn} />
 
-        <Card className="min-w-0 grow basis-75 gap-0 py-0">
-          <PanelHeader title="Delegation chain" meta="From the verified chain" />
-          <div className="flex flex-col gap-3.5 p-4">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span className="text-3xl font-semibold tracking-tight tabular-nums">{levelsLeft}</span>
-              <span className="text-sm text-muted-foreground">{levelsLeft === 1 ? "level left" : "levels left"}</span>
-              <Badge
-                variant="outline"
-                className={cn(noDelegation ? toneBadge.muted : softBadge, "ml-auto self-center")}
-              >
-                {noDelegation ? "No sub-realms" : "New sub-realms allowed"}
-              </Badge>
+        {!scopedView && (
+          <Card className="min-w-0 grow basis-75 gap-0 py-0">
+            <PanelHeader title="Delegation chain" meta="From the verified chain" />
+            <div className="flex flex-col gap-3.5 p-4">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="text-3xl font-semibold tracking-tight tabular-nums">{levelsLeft}</span>
+                <span className="text-sm text-muted-foreground">{levelsLeft === 1 ? "level left" : "levels left"}</span>
+                <Badge
+                  variant="outline"
+                  className={cn(noDelegation ? toneBadge.muted : softBadge, "ml-auto self-center")}
+                >
+                  {noDelegation ? "No sub-realms" : "New sub-realms allowed"}
+                </Badge>
+              </div>
+              <p className="text-xs text-foreground/60">
+                {noDelegation
+                  ? subs.length > 0
+                    ? "No new sub-realms; the ones here are no longer renewed."
+                    : "Every node is in the guardian realm."
+                  : levelsUsed >= g.pathLen
+                    ? "Sub-realms allowed, without nesting."
+                    : "Nested sub-realms allowed."}
+              </p>
+              <FactList
+                className="border-t pt-3"
+                keyClassName="w-26"
+                wrap
+                facts={[
+                  { k: "pathLen", v: g.pathLen },
+                  { k: "Levels used", v: <span>{levelsUsed} <span className="font-sans">· sub-realms at depth {levelsUsed}</span></span> },
+                  { k: "Tier", v: <span>{tierLabel(g.deployment.tier)} <span className="font-sans">· display only; not enforced</span></span> },
+                  { k: "Guardian ID", v: g.deployment.guardianId },
+                  { k: "Parent", v: g.deployment.parent },
+                ]}
+              />
+              <p className="text-xs text-muted-foreground">Creating a sub-realm uses a delegation level that archiving does not restore.</p>
             </div>
-            <p className="text-xs text-foreground/60">
-              {noDelegation
-                ? subs.length > 0
-                  ? "No new sub-realms; the ones here are no longer renewed."
-                  : "Every node is in the guardian realm."
-                : levelsUsed >= g.pathLen
-                  ? "Sub-realms allowed, without nesting."
-                  : "Nested sub-realms allowed."}
-            </p>
-            <FactList
-              className="border-t pt-3"
-              keyClassName="w-26"
-              wrap
-              facts={[
-                { k: "pathLen", v: g.pathLen },
-                { k: "Levels used", v: <span>{levelsUsed} <span className="font-sans">· sub-realms at depth {levelsUsed}</span></span> },
-                { k: "Tier", v: <span>{tierLabel(g.deployment.tier)} <span className="font-sans">· display only; not enforced</span></span> },
-                { k: "Guardian ID", v: g.deployment.guardianId },
-                { k: "Parent", v: g.deployment.parent },
-              ]}
-            />
-            <p className="text-xs text-muted-foreground">Creating a sub-realm uses a delegation level that archiving does not restore.</p>
-          </div>
-        </Card>
+          </Card>
+        )}
       </div>
 
       {g.archived.length > 0 && (
@@ -295,7 +298,7 @@ function RealmTree({
       <Card className="gap-0 py-0">
         <PanelHeader
           title={<span id="realm-tree">Realm tree</span>}
-          meta={`1 guardian realm · ${plural(subs, "sub-realm")}`}
+          meta={g.rootRealm ? `1 guardian realm · ${plural(subs, "sub-realm")}` : plural(subs, "sub-realm")}
           action={<span className="text-xs text-muted-foreground max-lg:hidden">Sub-realm nodes exchange data only with each other</span>}
         />
 

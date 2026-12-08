@@ -261,7 +261,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   )
 
   // A realm credential running out cuts a whole realm off.
-  if (g.adopted && g.credential.tone !== "default")
+  if (g.adopted && !g.scopedManager && !g.isUserOnly && g.credential.notAfter && g.credential.tone !== "default")
     attention.push({
       key: "credential",
       level: clockLevel(g.credential.days),

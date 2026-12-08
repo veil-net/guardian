@@ -621,6 +621,41 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (method === "GET" && a === "guardian" && !id) {
+      const scoped = isUserOnly || caller.role === "scoped-manager"
+      if (scoped) {
+        if (DEPLOYMENT.credential !== "adopted") {
+          return {
+            adopted: false,
+            nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
+            delegationDays: DEPLOYMENT.delegationDays,
+            renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+            credentialRefused: null,
+            credentialUnchecked: null,
+          }
+        }
+        return {
+          adopted: true,
+          nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
+          delegationDays: DEPLOYMENT.delegationDays,
+          renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+          credentialRefused: null,
+          credentialUnchecked: null,
+          guardianId: "",
+          guardianName: DEPLOYMENT.name,
+          tier: DEPLOYMENT.tier,
+          realmId: "",
+          parent: "",
+          pathLen: 0,
+          notAfter: "",
+          severedAt: null,
+          renewal: "offline",
+          cut: DEPLOYMENT.cut,
+          lastRenewalAt: null,
+          lastRenewalError: null,
+          control: DEPLOYMENT.control,
+          powers: DEPLOYMENT.powers,
+        }
+      }
       return {
         adopted: DEPLOYMENT.credential === "adopted",
         nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
@@ -838,7 +873,12 @@ function createFixtureBackend(): FixtureBackend {
         const status = query.get("status")
         const visible =
           caller.role === "scoped-manager"
-            ? realms.filter((r) => realmMembers.some((m) => m.subject === SCOPED_MANAGER_SESSION.subject && m.realmId === r.id))
+            ? realms.filter(
+                (r) =>
+                  r.status === "active" &&
+                  r.depth > 0 &&
+                  realmMembers.some((m) => m.subject === SCOPED_MANAGER_SESSION.subject && m.realmId === r.id)
+              )
             : isUserOnly
               ? realms.filter((r) => r.status === "active" && nodes.some((n) => n.realmId === r.id && userOwnsNode(n)))
               : realms
@@ -884,6 +924,9 @@ function createFixtureBackend(): FixtureBackend {
           throw new Refusal(409, "Account is already a member of this sub-realm.")
         }
         const acct = accounts.find((x) => x.id === input.subject)
+        if (acct && acct.role === "guardian-manager") {
+          acct.realmScope = "specific"
+        }
         const member: ApiRealmMember = {
           id: `5f1c0a2e-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`,
           realmId: id,
@@ -1454,7 +1497,7 @@ function createFixtureBackend(): FixtureBackend {
 
     if (id === "owners" && !b && method === "GET") {
       return accounts
-        .filter((x) => x.enabled)
+        .filter((x) => x.enabled && !x.externalAuditor)
         .map(
           (x): ApiOwnerEntry => ({
             id: x.id,
@@ -1464,6 +1507,7 @@ function createFixtureBackend(): FixtureBackend {
             enabled: x.enabled,
           })
         )
+        .sort((a, b) => a.username.localeCompare(b.username))
     }
 
     if (id === "events" && method === "GET") return fixturePage(accountEvents, query)

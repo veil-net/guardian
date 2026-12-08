@@ -109,7 +109,7 @@ const seriesQuery = (realmId: string, range: SeriesRange, poll: boolean) =>
  * polls it, rather than once a row.
  */
 function useRealmSeries(realmId: string, range: SeriesRange, { enabled, poll }: { enabled: boolean; poll: boolean }) {
-  return useQuery({ ...seriesQuery(realmId, range, poll), enabled })
+  return useQuery({ ...seriesQuery(realmId, range, poll), enabled: enabled && !!realmId })
 }
 
 /** The 30 s step every realm's hour is read at: a point is summed with the others in its slot. */
@@ -190,7 +190,7 @@ const flowsQuery = (realmId: string, window: string, top: number) =>
 
 /** One realm's largest flows over a window: the Telemetry page's table. */
 function useRealmFlows(realmId: string, { window, top, enabled }: { window: string; top: number; enabled: boolean }) {
-  return useQuery({ ...flowsQuery(realmId, window, top), enabled })
+  return useQuery({ ...flowsQuery(realmId, window, top), enabled: enabled && !!realmId })
 }
 
 /**

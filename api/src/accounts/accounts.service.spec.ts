@@ -206,6 +206,10 @@ function setup(
   const machines: Record<string, number> = {};
   /** How many times the record was read for who disabled whom. */
   const disableReads = { count: 0 };
+  /** Per-subject manager realm scopes, as `account_realm_scopes` holds them. */
+  const realmScopesStore = new Map<string, 'all' | 'specific'>();
+  /** Subjects whose active `realm_members` rows were closed via update(). */
+  const closedMemberships: string[] = [];
   /** Each transaction's statements, in order: a lock by its SQL. */
   const transactions: string[][] = [];
   const dialect = new PgDialect();
@@ -227,28 +231,59 @@ function setup(
           steps.push('insert');
           return (db.insert as (...a: unknown[]) => unknown)(...args);
         },
+        update: (...args: unknown[]) => {
+          steps.push('update');
+          return (db.update as (...a: unknown[]) => unknown)(...args);
+        },
       });
     },
-    select: () => ({
+    select: (fields?: Record<string, unknown>) => ({
       from: () => {
         const res = Promise.resolve([]);
         return Object.assign(res, {
           where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
-            const asked = dialect
-              .sqlToQuery(cond)
-              .params.find(
-                (p): p is string => typeof p === 'string' && p in machines,
+            const { params } = dialect.sqlToQuery(cond);
+            if (fields && 'realmScope' in fields) {
+              return Promise.resolve(
+                params
+                  .filter(
+                    (p): p is string =>
+                      typeof p === 'string' && realmScopesStore.has(p),
+                  )
+                  .map((subject) => ({
+                    subject,
+                    realmScope: realmScopesStore.get(subject)!,
+                  })),
               );
+            }
+            const asked = params.find(
+              (p): p is string => typeof p === 'string' && p in machines,
+            );
             return Promise.resolve([{ owned: asked ? machines[asked] : 0 }]);
           },
         });
       },
     }),
     delete: () => ({
-      where: () => Promise.resolve(),
+      where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+        for (const p of dialect.sqlToQuery(cond).params) {
+          if (typeof p === 'string') realmScopesStore.delete(p);
+        }
+        return Promise.resolve();
+      },
     }),
     insert: () => ({
       values: (row: Record<string, unknown>) => {
+        if ('realmScope' in row && typeof row.subject === 'string') {
+          const subject = row.subject;
+          const scope = row.realmScope as 'all' | 'specific';
+          return Object.assign(Promise.resolve(), {
+            onConflictDoUpdate: () => {
+              realmScopesStore.set(subject, scope);
+              return Promise.resolve();
+            },
+          });
+        }
         if (store.fails) {
           const refused = Promise.reject(new Error('database is down'));
           refused.catch(() => undefined);
@@ -308,8 +343,14 @@ function setup(
     // A change settles the one record it began, the newest: they run in turn.
     update: () => ({
       set: (patch: Record<string, unknown>) => ({
-        where: () => {
-          Object.assign(recorded.at(-1)!, patch);
+        where: (cond?: Parameters<typeof dialect.sqlToQuery>[0]) => {
+          if ('removedAt' in patch && cond) {
+            for (const p of dialect.sqlToQuery(cond).params) {
+              if (typeof p === 'string') closedMemberships.push(p);
+            }
+            return Promise.resolve();
+          }
+          if (recorded.at(-1)) Object.assign(recorded.at(-1)!, patch);
           return Promise.resolve();
         },
       }),
@@ -351,6 +392,8 @@ function setup(
     service,
     adminId,
     actor,
+    realmScopesStore,
+    closedMemberships,
   };
 }
 
@@ -1018,6 +1061,95 @@ describe('AccountsService', () => {
       await expect(
         service.update(agency, { role: GuardianRole.Admin }, actor),
       ).rejects.toThrow(/agency identity provider/);
+    });
+
+    it('owners() excludes disabled accounts, service accounts, and external auditors', async () => {
+      const { keycloak, service } = setup();
+      const usr = keycloak.add('usr-active', { realm: [GuardianRole.User] });
+      keycloak.add('usr-disabled', {
+        realm: [GuardianRole.User],
+        enabled: false,
+      });
+      keycloak.add('service-account-guardian-sa-1', {
+        realm: ['guardian-service-account'],
+      });
+      keycloak.add('ext-aud', { realm: ['guardian-external-auditor'] });
+
+      const list = await service.owners();
+      expect(list.map((o) => o.username)).toEqual([
+        'first-admin',
+        'usr-active',
+      ]);
+      expect(list.find((o) => o.id === usr)?.enabled).toBe(true);
+    });
+
+    it('ownerFor() refuses an external auditor', async () => {
+      const { keycloak, service } = setup();
+      const ext = keycloak.add('ext-aud', {
+        realm: ['guardian-external-auditor'],
+      });
+
+      await expect(service.ownerFor(ext)).rejects.toThrow(ConflictException);
+    });
+
+    it('update() validates realmScope before mutating Keycloak', async () => {
+      const { keycloak, service, actor } = setup();
+      const mgr = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      const beforeCalls = keycloak.calls;
+
+      await expect(
+        service.update(
+          mgr,
+          { role: GuardianRole.User, realmScope: 'specific' },
+          actor,
+        ),
+      ).rejects.toThrow(/realmScope applies only to guardian-manager/);
+
+      expect(keycloak.calls).toBe(beforeCalls);
+      expect([...keycloak.users.get(mgr)!.realm]).toEqual([
+        GuardianRole.Manager,
+      ]);
+    });
+
+    it('update() closes active sub-realm allocations, revokes tokens, and audits when switching specific -> all', async () => {
+      const {
+        keycloak,
+        service,
+        actor,
+        realmScopesStore,
+        closedMemberships,
+        recorded,
+        revocations,
+      } = setup();
+      const mgr = keycloak.add('scoped-mgr', { realm: [GuardianRole.Manager] });
+      realmScopesStore.set(mgr, 'specific');
+      const before = Math.floor(Date.now() / 1000) - 5;
+
+      const updated = await service.update(mgr, { realmScope: 'all' }, actor);
+
+      expect(updated.realmScope).toBe('all');
+      expect(realmScopesStore.get(mgr)).toBe('all');
+      expect(closedMemberships).toContain(mgr);
+      expect(revocations.refuses(mgr, before)).toBe(true);
+      expect(recorded.at(-1)).toMatchObject({
+        action: 'role-changed',
+        targetSubject: mgr,
+        details: {
+          outcome: 'done',
+          realmScopeFrom: 'specific',
+          realmScopeTo: 'all',
+        },
+      });
+    });
+
+    it('unlock() preserves realmScope in the returned AccountView', async () => {
+      const { keycloak, service, actor, realmScopesStore } = setup();
+      const mgr = keycloak.add('scoped-mgr', { realm: [GuardianRole.Manager] });
+      realmScopesStore.set(mgr, 'specific');
+      keycloak.locked.add(mgr);
+
+      const view = await service.unlock(mgr, actor);
+      expect(view.realmScope).toBe('specific');
     });
   });
 });

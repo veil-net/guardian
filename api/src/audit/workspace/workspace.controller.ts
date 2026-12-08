@@ -85,10 +85,10 @@ export class DecisionDto {
 const READERS = [GuardianRole.Auditor, EXTERNAL_AUDITOR] as const;
 
 /**
- * The auditor workspace. Opening an audit and admitting its auditors is
- * `admin`; reading is auditor and above, or a current member holding
- * `guardian-external-auditor`; members raise and decide requests, managers
- * and above answer them.
+ * The auditor workspace. Opening an audit, admitting its auditors, and
+ * answering requests are `admin`; reading is `auditor` (and `admin`), or a
+ * current member holding `guardian-external-auditor`; members raise and decide
+ * requests.
  */
 @Controller('audit/audits')
 export class WorkspaceController {

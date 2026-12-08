@@ -48,7 +48,7 @@ import { useConsole } from "@/hooks/use-console"
 import { useScopedInventory, useScopedPlan, type ScopedInventory, type ScopedPlan, type ScopedStep } from "@/hooks/use-inventory"
 import type { InventoryBlocker, InventoryPolicy, PlanPhase } from "@/lib/guardian/api-types"
 import { pct, plural } from "@/lib/guardian/format"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
 
 /**
@@ -139,6 +139,12 @@ function Plan() {
 
   const data = inv.data
   const body = (() => {
+    if (g.realms.length === 0)
+      return (
+        <EmptyState title="No realms allocated" className="bg-card ring-1 ring-foreground/10">
+          No active sub-realms are currently allocated to your account.
+        </EmptyState>
+      )
     if (inv.pending || planned.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
     if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} />

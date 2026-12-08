@@ -95,6 +95,11 @@ export class McpAuthService {
 
     if (scheme === 'basic') {
       const { clientId, clientSecret } = decodeBasicCredential(credential);
+      if (!clientId.startsWith('guardian-sa-')) {
+        throw new UnauthorizedException(
+          'Invalid service account client credentials',
+        );
+      }
       const cacheKey = hashCredentials(clientId, clientSecret);
       const cached = this.getCachedToken(cacheKey);
       const token =
@@ -103,6 +108,7 @@ export class McpAuthService {
           clientId,
           clientSecret,
           cacheKey,
+          sourceAddr,
         ));
 
       try {
@@ -116,6 +122,7 @@ export class McpAuthService {
             clientId,
             clientSecret,
             cacheKey,
+            sourceAddr,
           );
           return this.resolveCaller(fresh, sourceAddr);
         }
@@ -182,6 +189,7 @@ export class McpAuthService {
     clientId: string,
     clientSecret: string,
     cacheKey: string,
+    sourceAddr?: string,
   ): Promise<string> {
     const form = new URLSearchParams({
       grant_type: 'client_credentials',
@@ -189,14 +197,19 @@ export class McpAuthService {
       client_secret: clientSecret,
     });
 
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+    };
+    if (sourceAddr) {
+      headers['X-Forwarded-For'] = sourceAddr;
+    }
+
     let response: Response;
     try {
       response = await fetch(this.config.keycloakTokenUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-        },
+        headers,
         body: form.toString(),
         signal: AbortSignal.timeout(this.config.requestTimeoutMs),
       });

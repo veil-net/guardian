@@ -79,7 +79,7 @@ export function ServiceAccountsView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Service accounts are visible to Auditor, Manager and Admin roles. Admins can create, rotate, and revoke them."
+        text="Service accounts are visible to the Auditor and Admin roles. Admins can create, rotate, and revoke them."
       />
     )
   }

@@ -13,7 +13,7 @@ import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS, discoverHref, POLICY_LABEL, scopeFrom, SOURCE_LABEL, WINDOW_WORDS, type DiscoverScope } from "@/components/console/inventory/vocabulary"
 import { Loading, Page, PageHeader } from "@/components/console/primitives"
 import { useRealmChoice } from "@/components/console/realm-scope"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import { useReadinessReport } from "@/hooks/use-inventory"
 
@@ -49,8 +49,9 @@ function ReadinessReport() {
     }
     return s
   })
+  const canRunReport = g.can.discover && (g.can.discoverGlobal || scope.realm !== ALL_REALMS)
   const report = useReadinessReport(scope.realm, scope, {
-    enabled: g.can.discover && (g.can.discoverGlobal || scope.realm !== ALL_REALMS),
+    enabled: canRunReport,
   })
   usePrintLight()
 
@@ -84,7 +85,11 @@ function ReadinessReport() {
   return (
     <Page className="print:block">
       {header}
-      {report.isPending ? (
+      {!canRunReport ? (
+        <EmptyState title="No realms allocated" className="mx-auto w-full max-w-4xl bg-card ring-1 ring-foreground/10">
+          No active sub-realms are currently allocated to your account.
+        </EmptyState>
+      ) : report.isPending ? (
         <Loading label="Preparing the report…" lines={8} className="mx-auto w-full max-w-4xl bg-card p-8" />
       ) : report.error || !report.data ? (
         <ReadError title="The report could not be prepared" error={report.error} className="mx-auto w-full max-w-4xl bg-card" />

@@ -104,7 +104,7 @@ test("a test opens with what it found, every change of status, and what it bears
   await expect(s).toContainText("since 22 Sep 2026 · last run 3 Nov 06:00 UTC")
   await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Tested\s*5 items in the last run/)
   // When the API runs it next, by the fixtures' clock, and how often.
-  await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Runs\s*Every hour, next run in 12m, and on demand by a manager/)
+  await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Runs\s*Every hour, next run in 12m, and on demand by an admin/)
   await expect(s.getByRole("region", { name: "What it checks" })).toContainText(/Unreadable source\s*Marked Needs attention, never Passing/)
   await expect(s.getByRole("region", { name: "What it checks" }).getByRole("link", { name: "Manage" })).toHaveAttribute("href", "/manage")
   await expect(s.getByRole("list", { name: "Exceptions" }).getByRole("listitem")).toHaveText(["t.nguyenNo authenticator configured"])

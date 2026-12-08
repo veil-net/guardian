@@ -451,8 +451,9 @@ finer is kept.
 Prometheus is on `guardian-internal` and nothing outside the stack reaches it: it
 holds every node's operational detail and has no authentication of its own. The
 API is the only thing that queries it, and the only thing that asks the admin nodes,
-over these routes — `guardian-user`, which through the composites is every role and is
-the tier they are for, except flows, which are `guardian-auditor`'s and up:
+over these routes — `guardian-user` (strictly scoped to owned nodes),
+`guardian-manager` (all realms or allocated sub-realms), `guardian-auditor`
+and `guardian-admin`, except flows, which exclude `guardian-user`:
 
 ```
 GET /realms/:realmId/telemetry                every active node, and what it reports
@@ -461,8 +462,8 @@ GET /realms/:realmId/telemetry/series         each node's connections, ?range=1h
 GET /realms/:realmId/nodes/:id/telemetry      one node, as the listing has it
 GET /realms/:realmId/nodes/:id/in-band        the admin node's last answer, whole
 GET /realms/:realmId/nodes/:id/metrics        every metric's history, ?range=1h|6h|24h|7d
-GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — auditor
-GET /realms/:realmId/flows                    the realm's largest, ?window&top=1..500 — auditor
+GET /realms/:realmId/nodes/:id/flows          its flows, ?window=15m|1h|24h — manager / auditor / admin
+GET /realms/:realmId/flows                    the realm's largest, ?window&top=1..500 — manager / auditor / admin
 ```
 
 The node panel draws the last three under the node's facts, which stay in view. Its

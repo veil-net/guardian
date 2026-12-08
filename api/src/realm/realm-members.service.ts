@@ -32,11 +32,11 @@ import {
 } from './realm-members.dto';
 
 /**
- * Manages `guardian-realm-member` memberships and scoped standalone accounts
- * on overlay sub-realms (`depth > 0`).
+ * Manages scoped `guardian-manager` allocations (`realm_members`) and scoped
+ * standalone manager accounts on overlay sub-realms (`depth > 0`).
  *
- * Root/genesis realms (`depth === 0`) never accept scoped members: genesis
- * nodes bootstrap the whole tree and belong exclusively to global operators.
+ * Root/genesis realms (`depth === 0`) never accept scoped allocations: genesis
+ * nodes bootstrap the whole tree and belong exclusively to all-realms operators.
  */
 @Injectable()
 export class RealmMembersService {
@@ -265,7 +265,7 @@ export class RealmMembersService {
           temporaryPassword: created.temporaryPassword,
         };
       } catch (error) {
-        await this.accounts.remove(created.account.id, actor).catch(() => {});
+        await this.accounts.rollbackCreatedUser(created.account.id);
         throw error;
       }
     });
@@ -338,7 +338,7 @@ export class RealmMembersService {
    * Guards scoped-account lifecycle actions (password reset, enable/disable,
    * delete) invoked under `/realms/:realmId/members/:subject/*`:
    *   1. `subject` must be an active member of `realmId`
-   *   2. `subject` must hold ONLY `guardian-realm-member` (never a ladder role)
+   *   2. `subject` must hold `guardian-manager` with `realmScope = 'specific'`
    *   3. `subject` must have NO active memberships in any other sub-realm
    */
   private async requireExclusiveScopedAccount(

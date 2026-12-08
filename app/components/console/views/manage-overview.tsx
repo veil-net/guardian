@@ -526,11 +526,16 @@ function OwnershipCard({
   const holding = rows.filter((r) => r.nodes || r.certificates)
   const none = rows.filter((r) => !r.nodes && !r.certificates).map((r) => personName(r.a))
   const careLink = (a: ApiAccount, care: number) =>
-    care > 0 && (
+    care > 0 &&
+    (g.can.protect ? (
       <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "block text-xs")}>
         {plural(care, "node")} need{care === 1 ? "s" : ""} attention
       </Link>
-    )
+    ) : (
+      <span className="block text-xs text-muted-foreground">
+        {plural(care, "node")} need{care === 1 ? "s" : ""} attention
+      </span>
+    ))
 
   return (
     <Card className={cn("gap-0 py-0", className)}>

@@ -634,17 +634,18 @@ come back with it.
    delete the file. Everyone after it is made on the console's **People**
    page ([identity.md](identity.md#accounts-in-the-console)). Brokered: the
    agency identity provider holds the accounts, and its groups the roles
-2. Sign in to `https://<GUARDIAN_HOST>/auth/admin` as `bootstrap-admin`, with the
-   password in `./secrets/keycloak_bootstrap_password` — setup.sh does not print
-   it, because scrollback, session recordings and CI logs all keep it
-3. **Create the real break-glass admin in the master realm, verify it works,
-   disable `bootstrap-admin`** — see [identity.md](identity.md#break-glass).
-   Setup signs in as `bootstrap-admin` to keep Keycloak in line (step 9 above),
-   so with it disabled a later change of address, account-management secret,
-   login banner or profile setting is applied by hand; setup names each one
-   and what to set
-4. Forward audit logs to your SIEM
-5. Exercise the break-glass path with the IdP unreachable
+2. Open **Stack & compliance** (`/deployment`) as a `guardian-admin` and click
+   **Replace bootstrap-admin** to create the permanent break-glass administrator
+   (with TOTP required on first sign-in) and disable `bootstrap-admin` directly
+   inside Guardian using the one-time password in
+   `./secrets/keycloak_bootstrap_password` — no separate trip to Keycloak's
+   admin console is required. Setup signs in as `bootstrap-admin` to keep
+   Keycloak in line (step 9 above), so with it disabled a later change of
+   address, account-management secret, login banner or profile setting is
+   applied by hand; setup names each one and what to set
+3. Forward audit logs to your SIEM
+4. In brokered mode, exercise the break-glass path with the IdP unreachable and
+   record the drill directly on **Stack & compliance** (`/deployment`)
 
 Smartcard sign-in is not available behind caddy yet; see
 [compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy).

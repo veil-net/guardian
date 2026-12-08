@@ -125,7 +125,7 @@
     }
   ],
 
-  "_comment_mappers": "Upstream group membership drives Guardian roles. Authorisation stays a Guardian decision -- the agency IdP asserts who you are and what groups you hold; this Keycloak realm decides what that means here. One mapper per tier, and because the roles are composites an agency grants exactly ONE group per person: GUARDIAN-MANAGERS confers manager, auditor and user together. Granting somebody two groups is harmless and redundant rather than wrong.",
+  "_comment_mappers": "Upstream group membership drives Guardian roles. Authorisation stays a Guardian decision -- the agency IdP asserts who you are and what groups you hold; this Keycloak realm decides what that means here. Two-branch hierarchy under guardian-admin: admin contains manager and auditor; manager contains user; auditor is standalone for auditing only. Grant one group per person (or both manager and auditor if somebody holds both duties).",
   "identityProviderMappers": [
     {
       "name": "agency-admins-to-guardian-admin",

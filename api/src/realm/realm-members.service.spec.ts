@@ -213,4 +213,48 @@ describe('RealmMembersService', () => {
     ).resolves.toBeUndefined();
     expect(accounts.remove).toHaveBeenCalledWith('u-only', actor);
   });
+
+  it('provisionAccount rolls back via rollbackCreatedUser (direct Keycloak delete) when DB transaction fails', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: () =>
+              Promise.resolve([{ id: 'sub-1', depth: 1, status: 'active' }]),
+          }),
+        }),
+      }),
+      transaction: () => Promise.reject(new Error('postgres unavailable')),
+    };
+    const accounts = {
+      create: jest.fn().mockResolvedValue({
+        account: {
+          id: 'u-orphan',
+          username: 'orphan',
+          role: GuardianRole.Manager,
+          realmScope: 'all',
+        },
+        temporaryPassword: 'TempPassword123!',
+      }),
+      rollbackCreatedUser: jest.fn().mockResolvedValue(undefined),
+      remove: jest.fn(),
+    };
+    const svc = new RealmMembersService(db as never, accounts as never);
+
+    await expect(
+      svc.provisionAccount(
+        'sub-1',
+        {
+          username: 'orphan',
+          firstName: 'Orphan',
+          lastName: 'User',
+          access: 'operator',
+        },
+        actor,
+      ),
+    ).rejects.toThrow('postgres unavailable');
+
+    expect(accounts.rollbackCreatedUser).toHaveBeenCalledWith('u-orphan');
+    expect(accounts.remove).not.toHaveBeenCalled();
+  });
 });

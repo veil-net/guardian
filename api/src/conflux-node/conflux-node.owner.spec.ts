@@ -294,6 +294,7 @@ describe('a node’s owner', () => {
       new AccountsService(
         {
           getUser: jest.fn(() => Promise.resolve(user)),
+          effectiveRealmRoles: jest.fn(() => Promise.resolve([])),
         } as unknown as KeycloakAdmin,
         {} as never,
         {} as Database,

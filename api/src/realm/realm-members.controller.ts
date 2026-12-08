@@ -28,8 +28,8 @@ import { RealmMembersService } from './realm-members.service';
 const uuid = new ParseUUIDPipe({ version: '4' });
 
 /**
- * Manages scoped `guardian-realm-member` memberships on a sub-realm (`depth > 0`),
- * and scoped-account provisioning/lifecycle strictly bounded to that sub-realm.
+ * Manages scoped `guardian-manager` allocations on a sub-realm (`depth > 0`),
+ * and scoped-manager provisioning/lifecycle strictly bounded to that sub-realm.
  */
 @Controller('realms/:realmId/members')
 export class RealmMembersController {

@@ -156,10 +156,14 @@ function ReadinessCard({
           </span>
           <div className="flex flex-wrap items-center gap-3 max-sm:w-full">
             <span className="text-xs text-foreground/60">Opening one is recorded under your name.</span>
-            <Link href={discoverHref("/discover/reports/readiness", scope)} className={cn(buttonVariants(), "max-sm:w-full")}>
-              <FileTextIcon data-icon="inline-start" />
-              Open report
-            </Link>
+            {g.can.discoverGlobal || g.realms.length > 0 ? (
+              <Link href={discoverHref("/discover/reports/readiness", scope)} className={cn(buttonVariants(), "max-sm:w-full")}>
+                <FileTextIcon data-icon="inline-start" />
+                Open report
+              </Link>
+            ) : (
+              <span className="text-xs text-muted-foreground">No realms allocated</span>
+            )}
           </div>
         </div>
       </Card>

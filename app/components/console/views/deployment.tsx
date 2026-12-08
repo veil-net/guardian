@@ -115,7 +115,7 @@ function DeploymentAdminView() {
       note: "Publicly reachable nodes in the guardian realm, listed as bootstrap peers in every manifest.",
       done: g.adopted && genesisUp,
       by: "api",
-      link: { label: "Open guardian realm", href: `/protect/realms/${g.rootRealm?.id ?? ""}` },
+      ...(g.rootRealm ? { link: { label: "Open guardian realm", href: `/protect/realms/${g.rootRealm.id}` } } : {}),
     },
     {
       title: "Collect telemetry",
@@ -746,6 +746,7 @@ function ReplaceBootstrapAdminForm({
                 className="mr-auto text-destructive"
                 disabled={pending}
                 onClick={async () => {
+                  setError("")
                   try {
                     await clear.mutateAsync("bootstrap-admin")
                     g.flash("Bootstrap admin verification cleared.")
@@ -852,6 +853,7 @@ function RecordOutageDrillForm({
             className="mr-auto text-destructive"
             disabled={attest.isPending || clear.isPending}
             onClick={async () => {
+              setError("")
               try {
                 await clear.mutateAsync("idp-outage")
                 g.flash("IdP outage drill record cleared.")

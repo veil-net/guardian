@@ -102,6 +102,18 @@ function Telemetry() {
   const realmName = realm ? g.realmLabel(realm) : realmId
 
   const hour = useRealmHour(realmId, { enabled: !!realmId, poll: g.live })
+  if (!realm) {
+    return (
+      <Page className="flex-1">
+        <PageHeader title="Telemetry" description="Readings now, and traffic over the window." />
+        <EmptyState title="No realms available" className="bg-card ring-1 ring-foreground/10">
+          {g.isUserOnly
+            ? "You do not own any active nodes yet. Once a manager assigns a node to you, its telemetry appears here."
+            : "No active sub-realms are currently allocated to your account."}
+        </EmptyState>
+      </Page>
+    )
+  }
   const nodes = g.active.filter((n) => n.realm === realmId).map(g.nodeView)
   const readings = nodes.map((n) => ({ n, t: g.telemetryOf(n) }))
   const live = readings.flatMap(({ n, t }) => (t.silent ? [] : [{ n, t }]))

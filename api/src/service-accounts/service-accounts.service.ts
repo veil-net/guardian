@@ -432,6 +432,9 @@ export class ServiceAccountsService {
           // earlier partial retry, proceed to mark the DB row revoked.
           if (!(err instanceof NotFoundException)) throw err;
         }
+        // Invalidate existing short-lived JWTs immediately after Keycloak deletion
+        // so even a transient DB failure cannot leave tokens accepted.
+        this.revocations.revoke(existing.subject);
         await this.db
           .update(serviceAccounts)
           .set({
@@ -442,7 +445,6 @@ export class ServiceAccountsService {
             updatedAt: new Date(),
           })
           .where(eq(serviceAccounts.id, existing.id));
-        this.revocations.revoke(existing.subject);
         await this.finishEvent(evtId, 'done', null);
       } catch (error) {
         await this.failEvent(evtId, error);

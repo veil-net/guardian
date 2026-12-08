@@ -129,5 +129,30 @@ describe('McpAuthService', () => {
     const third = await service.authenticate(basic, '203.0.113.10');
     expect(third.accessToken).toBe('kc-token-2');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstCallInit = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(firstCallInit[1].headers).toEqual(
+      expect.objectContaining({
+        'X-Forwarded-For': '203.0.113.10',
+      }),
+    );
+  });
+
+  it('rejects Basic credentials for non-service-account clients before contacting Keycloak', async () => {
+    const { service } = makeService();
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as typeof fetch;
+
+    for (const badClient of [
+      'guardian-app',
+      'guardian-accounts',
+      'guardian-audit',
+      'guardian-service-accounts',
+    ]) {
+      const basic = `Basic ${Buffer.from(`${badClient}:any-secret`).toString('base64')}`;
+      await expect(service.authenticate(basic, '203.0.113.10')).rejects.toThrow(
+        UnauthorizedException,
+      );
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

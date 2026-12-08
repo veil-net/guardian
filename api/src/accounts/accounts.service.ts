@@ -149,11 +149,22 @@ export class AccountsService {
     return view;
   }
 
-  /** Minimal person directory for node-ownership assignment (no role/audit metadata). */
+  /**
+   * Minimal enabled-person directory for node-ownership assignment (no role or
+   * audit metadata). Excludes service accounts, disabled accounts, and
+   * `guardian-external-auditor` accounts.
+   */
   async owners(): Promise<OwnerDirectoryEntry[]> {
-    const users = await this.keycloak.listUsers();
+    const users = (await this.keycloak.listUsers()).filter(
+      (u) => !isServiceAccount(u) && u.enabled,
+    );
+    const rolesByUser = await inBatches(users, CONCURRENCY, (u) =>
+      this.keycloak.effectiveRealmRoles(u.id),
+    );
     return users
-      .filter((u) => !isServiceAccount(u))
+      .filter(
+        (_u, i) => !rolesByUser[i].some((r) => r.name === EXTERNAL_AUDITOR),
+      )
       .map((u) => ({
         id: u.id,
         username: u.username,
@@ -222,8 +233,29 @@ export class AccountsService {
         `${user.username} is disabled. Enable the account first, or choose another.`,
       );
     }
+    const roles = await this.keycloak.effectiveRealmRoles(user.id);
+    if (roles.some((r) => r.name === EXTERNAL_AUDITOR)) {
+      throw new ConflictException(
+        `${user.username} is an external auditor and cannot own a node. Choose an internal account.`,
+      );
+    }
 
     return { subject: user.id, username: user.username };
+  }
+
+  /**
+   * Direct Keycloak cleanup used when a downstream Postgres transaction fails
+   * immediately after `create()` (so rollback never depends on Postgres being
+   * reachable). Never throws; logs loudly if Keycloak deletion also fails.
+   */
+  async rollbackCreatedUser(id: string): Promise<void> {
+    try {
+      await this.keycloak.deleteUser(id);
+    } catch (error) {
+      this.logger.error(
+        `Rollback failed to delete newly created Keycloak user ${id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   async create(
@@ -308,6 +340,14 @@ export class AccountsService {
       const { user, inspected } = await this.target(id, actor);
 
       const currentRole: AssignableRole | null = inspected.role;
+      const nextRole = body.role !== undefined ? body.role : currentRole;
+
+      // Validate realmScope BEFORE mutating Keycloak so a 400 never leaves partial state.
+      if (body.realmScope !== undefined && nextRole !== GuardianRole.Manager) {
+        throw new BadRequestException(
+          'realmScope applies only to guardian-manager accounts.',
+        );
+      }
 
       if (body.role !== undefined && body.role !== currentRole) {
         this.standaloneOnly('assigned roles');
@@ -330,32 +370,68 @@ export class AccountsService {
         }
       }
 
-      const nextRole = body.role !== undefined ? body.role : inspected.role;
-
       if (body.realmScope !== undefined) {
-        if (nextRole !== GuardianRole.Manager) {
-          throw new BadRequestException(
-            'realmScope applies only to guardian-manager accounts.',
-          );
-        }
-        await this.db
-          .insert(accountRealmScopes)
-          .values({
-            subject: id,
-            realmScope: body.realmScope,
-            updatedBySubject: actor.subject,
-            updatedByUsername: actor.username,
-            updatedAt: new Date(),
-          })
-          .onConflictDoUpdate({
-            target: accountRealmScopes.subject,
-            set: {
-              realmScope: body.realmScope,
+        const now = new Date();
+        const prevScope =
+          (await this.realmScopes([id])).get(id) ?? ('all' as const);
+        await this.db.transaction(async (tx) => {
+          await tx
+            .insert(accountRealmScopes)
+            .values({
+              subject: id,
+              realmScope: body.realmScope!,
               updatedBySubject: actor.subject,
               updatedByUsername: actor.username,
-              updatedAt: new Date(),
-            },
-          });
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: accountRealmScopes.subject,
+              set: {
+                realmScope: body.realmScope!,
+                updatedBySubject: actor.subject,
+                updatedByUsername: actor.username,
+                updatedAt: now,
+              },
+            });
+          if (body.realmScope === 'all') {
+            // Close active sub-realm allocations when promoting back to all-realms
+            // so stale rows never appear on /members or resurrect old access later.
+            await tx
+              .update(realmMembers)
+              .set({
+                removedBySubject: actor.subject,
+                removedByUsername: actor.username,
+                removedAt: now,
+              })
+              .where(
+                and(
+                  eq(realmMembers.subject, id),
+                  isNull(realmMembers.removedAt),
+                ),
+              );
+          }
+          if (prevScope !== body.realmScope) {
+            await tx.insert(accountEvents).values({
+              actorSubject: actor.subject,
+              actorUsername: actor.username,
+              sourceAddr: actor.sourceAddr,
+              action: 'role-changed',
+              targetSubject: id,
+              targetUsername: user.username,
+              details: {
+                outcome: 'done',
+                realmScopeFrom: prevScope,
+                realmScopeTo: body.realmScope,
+              },
+            });
+          }
+        });
+        if (prevScope !== body.realmScope) {
+          this.revocations.revoke(id);
+          this.logger.log(
+            `Manager realm scope for ${user.username} changed ${prevScope} -> ${body.realmScope} by ${actor.username ?? actor.subject}`,
+          );
+        }
       }
 
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
@@ -509,12 +585,14 @@ export class AccountsService {
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
       );
+      const scopes = await this.realmScopes([id]);
       return toView(
         user,
         inspected,
         actor.subject,
         await this.signIns([id]),
         await this.disables([user]),
+        scopes.get(id) ?? 'all',
       );
     });
   }

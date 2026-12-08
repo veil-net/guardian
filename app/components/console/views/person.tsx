@@ -372,6 +372,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
 
 /** How they sign in, as Keycloak's records say: what it still asks, when they last did, a lockout, and refusals. */
 function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
+  const g = useConsole()
   const { theirs, refused, more, pending } = useTheirSignIns(a)
   const last = lastSignInTime(a)
   // Said of what was read: their whole record, or its newest page when it goes back further.
@@ -409,19 +410,23 @@ function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
               <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "Not locked out"}</span>
             ),
           },
-          {
-            k: "Refused sign-ins",
-            v: pending ? (
-              <span className="text-muted-foreground">Loading…</span>
-            ) : refused.length ? (
-              <span className="text-xs">
-                {refused.length}
-                {more ? ` in ${within}` : ""} · last {whenFrom(refused[0])}
-              </span>
-            ) : (
-              <span className="text-xs text-muted-foreground">None in {within}</span>
-            ),
-          },
+          ...(g.can.audit
+            ? [
+                {
+                  k: "Refused sign-ins",
+                  v: pending ? (
+                    <span className="text-muted-foreground">Loading…</span>
+                  ) : refused.length ? (
+                    <span className="text-xs">
+                      {refused.length}
+                      {more ? ` in ${within}` : ""} · last {whenFrom(refused[0])}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">None in {within}</span>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
     </Card>
@@ -525,15 +530,17 @@ function Machines({ a }: { a: ApiAccount }) {
           <span className="flex items-center gap-1.5">
             Nodes
             <InfoTip label="About node ownership">
-              A person owns the nodes they commission until a manager reassigns them. Ownership grants no access.
+              A person owns the nodes they commission until a manager reassigns them. Standard users see only the nodes they own.
             </InfoTip>
           </span>
         }
         meta={all.length ? `${owned.length} owned · ${made.length} commissioned` : "None owned or commissioned"}
         action={
-          <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "text-xs font-medium")}>
-            Open in Protect
-          </Link>
+          g.can.protect ? (
+            <Link href={machinesHref({ owner: a.id })} className={cn(linkText, "text-xs font-medium")}>
+              Open in Protect
+            </Link>
+          ) : undefined
         }
       />
       {paged && (

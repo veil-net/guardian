@@ -20,8 +20,7 @@ const sheet = (page: Page, name: string) =>
 
 /** A machine's sheet from the Telemetry page, open on its Telemetry tab. */
 async function openNode(page: Page, realm: "root" | "office" | "lab", name: string) {
-  await page.goto("/protect/telemetry")
-  await page.getByRole("combobox", { name: /^Realm/ }).selectOption(load().realms[realm])
+  await page.goto(`/protect/telemetry?realm=${load().realms[realm]}`)
   await page.getByRole("button", { name: `Open ${name}` }).click()
   const panel = sheet(page, name)
   await expect(panel).toBeVisible()

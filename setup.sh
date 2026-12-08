@@ -1338,6 +1338,12 @@ AUDIT_SECRET_NEW=0
 if [ ! -s "${SECRETS}/keycloak_audit_client_secret" ] || [ "$FORCE" -eq 1 ]; then
   AUDIT_SECRET_NEW=1
 fi
+# And guardian-service-accounts's, which manages dynamic guardian-sa-* clients
+# and ships alongside the two-branch role hierarchy and guardian-service-account role.
+SA_SECRET_NEW=0
+if [ ! -s "${SECRETS}/keycloak_service_accounts_client_secret" ] || [ "$FORCE" -eq 1 ]; then
+  SA_SECRET_NEW=1
+fi
 
 # inventory_token is the bearer the collector hands observed flows to the API
 # with; compose mounts it into those two and nothing else.
@@ -1565,6 +1571,7 @@ copy_ca "${TLS}/ca-public/ca.crt"
 chmod 444 "${TLS}/ca-public/ca.crt"
 if [ "$INSTALL_EDGE_CA" -eq 1 ]; then
   if ! cmp -s "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"; then
+    [ -f "${TLS}/ca-public/edge-ca.crt" ] && TLS_RELOAD+=(api)
     install -m 444 "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"
     info "installed edge CA certificate for OTLP export (edge-ca.crt)"
   fi
@@ -2475,6 +2482,9 @@ POLICY_BY_HAND="In Keycloak's admin console, for each realm: Realm settings: Sec
 MFA_BY_HAND="Until it is, an administrator created in master signs in with a password alone. In Keycloak's admin console, realm master: Authentication, Required actions, Configure OTP: on, and Set as default action on; and Authentication, Policies, OTP policy: the values secrets/realms/${REALM_TEMPLATE}'s otpPolicy* hold. Any administrator made there before it has Configure OTP added under Users, Required user actions. See docs/identity.md#break-glass."
 AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change records answer 503 and accounts show no last sign-in. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-audit, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_audit_client_secret; Service accounts roles: assign realm-management view-events and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/identity.md#keycloaks-own-records."
 ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
+SA_BY_HAND="Until it is right, managing MCP service accounts answers 503. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-service-accounts, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_service_accounts_client_secret; Service accounts roles: assign realm-management manage-clients, view-users and manage-users and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/mcp.md."
+SA_ROLE_BY_HAND="Until it exists no MCP service account can be created. In Keycloak's admin console, realm guardian, Realm roles: guardian-service-account, with no associated roles, and among no other role's. See docs/mcp.md."
+ROLE_HIERARCHY_BY_HAND="Until updated, guardian-manager still inherits guardian-auditor. In Keycloak's admin console, realm guardian, Realm roles: guardian-admin holds guardian-manager and guardian-auditor; guardian-manager holds guardian-user alone (remove guardian-auditor); guardian-auditor holds no associated roles (remove guardian-user). See docs/identity.md."
 
 # reconcile_keycloak's output, a line each: a step's result (app=updated), or
 # what a failed step said on stderr (audit! <line>).
@@ -2522,15 +2532,15 @@ report_reconciled() {
   got sa_client=secret && info "set guardian-service-accounts's secret to ./secrets/keycloak_service_accounts_client_secret"
   got sa_roles=set && info "set guardian-service-accounts's service account to manage-clients, view-users and manage-users"
   got sa_scope=set && info "set guardian-service-accounts's client scope to kc-admin-api"
-  got service_accounts=failed && warn "could not make sure Keycloak has the guardian-service-accounts client ($(said service_accounts))"
+  got service_accounts=failed && warn "could not make sure Keycloak has the guardian-service-accounts client ($(said service_accounts)). ${SA_BY_HAND}"
   got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
   got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
   got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"
   got role_hierarchy=set && info "reconciled Keycloak role hierarchy (admin -> manager + auditor; manager -> user; auditor standalone)"
-  got role_hierarchy=failed && warn "could not reconcile Keycloak role composites ($(said role_hierarchy))"
+  got role_hierarchy=failed && warn "could not reconcile Keycloak role composites ($(said role_hierarchy)). ${ROLE_HIERARCHY_BY_HAND}"
   got service_account_role=created && info "created Keycloak's guardian-service-account role, for MCP/automation service accounts"
   got service_account_role=set && info "put Keycloak's guardian-service-account role back outside the ladder"
-  got service_account_role=failed && warn "could not make sure Keycloak has the guardian-service-account role ($(said service_account_role))"
+  got service_account_role=failed && warn "could not make sure Keycloak has the guardian-service-account role ($(said service_account_role)). ${SA_ROLE_BY_HAND}"
   # Written only when this run made the account; a file an earlier one wrote is
   # kept beside it, as --force keeps what it replaces.
   if got first_admin=created; then
@@ -2630,6 +2640,14 @@ print("".join(chars))')"
         || warn "Keycloak may have no guardian-audit client with this run's secret: ${NOT_SIGNED_IN}. ${AUDIT_BY_HAND}"
       reported external_role \
         || warn "Keycloak may have no guardian-external-auditor role, outside the ladder, as a realm imported before the role existed has none: ${NOT_SIGNED_IN}. ${ROLE_BY_HAND}"
+    fi
+    if [ "$SA_SECRET_NEW" -eq 1 ]; then
+      { reported sa || reported service_accounts; } \
+        || warn "Keycloak may have no guardian-service-accounts client with this run's secret: ${NOT_SIGNED_IN}. ${SA_BY_HAND}"
+      reported service_account_role \
+        || warn "Keycloak may have no guardian-service-account role, outside the ladder: ${NOT_SIGNED_IN}. ${SA_ROLE_BY_HAND}"
+      reported role_hierarchy \
+        || warn "Keycloak's role composites may still use the old linear hierarchy: ${NOT_SIGNED_IN}. ${ROLE_HIERARCHY_BY_HAND}"
     fi
     [ -z "$FIRST_ADMIN" ] || reported first_admin \
       || die "could not create ${FIRST_ADMIN}: ${NOT_SIGNED_IN}, in which case there is an admin already and they can create ${FIRST_ADMIN} on the console's People page."

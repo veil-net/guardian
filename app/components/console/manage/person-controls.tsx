@@ -213,7 +213,7 @@ export function RoleEdit({
             )}
             {explain && (
               <InfoTip label={now === NO_ROLE ? "About having no role" : `About the ${roleWord(now)} role`}>
-                Each role includes the permissions of the roles below it.
+                Admin includes Manager and Auditor; Manager includes User; Auditor is read-only for auditing and compliance.
               </InfoTip>
             )}
           </span>
