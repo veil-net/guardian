@@ -4,7 +4,7 @@
  * Keycloak realm.
  */
 
-import type { CredentialRefusal, NodeFallback, Powers, RoleId } from "./types"
+import type { CredentialRefusal, NodeFallback, Powers, RealmScope, RoleId, ServiceAccountScope } from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
@@ -40,12 +40,21 @@ export interface ApiGuardian {
   powers?: Powers | null
 }
 
+/** Active sub-realm membership returned for `guardian-realm-member` principals on `GET /auth/me`. */
+export interface ApiRealmMembership {
+  realmId: string
+  realmName: string
+  access: "viewer" | "operator"
+}
+
 /** `GET /auth/me`: who the API reads the current token as. */
 export interface ApiMe {
   subject: string
   username: string
   email?: string | null
   roles: string[]
+  kind?: "human" | "service"
+  memberships?: ApiRealmMembership[]
   expiresAt?: string
 }
 
@@ -72,6 +81,8 @@ export interface ApiAccount {
   lockedOut: boolean | null
   /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
   externalAuditor: boolean
+  /** Holds guardian-realm-member: scoped exclusively to assigned sub-realms. */
+  realmMember?: boolean
   /**
    * When it was disabled and by whom (a username, or a Keycloak id when the
    * admin's token carried none), from guardian's record of the disable: set
@@ -1304,4 +1315,72 @@ export interface ApiAuditSummary extends ApiAudit {
 export interface ApiAuditDetail extends ApiAudit {
   members: { subject: string; username: string; addedBy: string; addedAt: string; removedBy: string | null; removedAt: string | null }[]
   requests: ApiAuditRequest[]
+}
+
+/** `GET /realms/:id/members`: one sub-realm member. */
+export interface ApiRealmMember {
+  id: string
+  realmId: string
+  subject: string
+  username: string
+  access: "viewer" | "operator"
+  addedBy: string
+  addedAt: string
+}
+
+export interface ProvisionScopedAccountBody {
+  username: string
+  firstName: string
+  lastName: string
+  email?: string
+  access?: "viewer" | "operator"
+}
+
+export interface ApiProvisionedScopedAccount {
+  member: ApiRealmMember
+  temporaryPassword: string
+}
+
+/** `GET /service-accounts`: one MCP / automation service account. */
+export interface ApiServiceAccount {
+  id: string
+  name: string
+  description: string
+  clientId: string
+  scopes: ServiceAccountScope[]
+  realmScope: RealmScope
+  realmIds: string[]
+  enabled: boolean
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+  lastUsedAt: string | null
+  secretRotatedAt: string | null
+}
+
+export interface CreateServiceAccountBody {
+  name: string
+  description?: string
+  scopes: ServiceAccountScope[]
+  realmScope: RealmScope
+  realmIds?: string[]
+}
+
+export interface UpdateServiceAccountBody {
+  name?: string
+  description?: string
+  scopes?: ServiceAccountScope[]
+  realmScope?: RealmScope
+  realmIds?: string[]
+  enabled?: boolean
+}
+
+export interface ApiCreatedServiceAccount {
+  serviceAccount: ApiServiceAccount
+  clientSecret: string
+}
+
+export interface ApiRotatedServiceAccount {
+  serviceAccount: ApiServiceAccount
+  clientSecret: string
 }

@@ -29,6 +29,7 @@ const PAGES = [
   { product: "Protect", page: "Renewals", url: /\/protect\/renewals$/, heading: "Renewals" },
   { product: "Manage", url: /\/manage$/, heading: "Manage" },
   { product: "Manage", page: "People", url: /\/manage\/people$/, heading: "People" },
+  { product: "Manage", page: "Service accounts", url: /\/manage\/service-accounts$/, heading: "Service accounts" },
   { product: "Manage", page: "Certificates", url: /\/manage\/certificates$/, heading: "Certificates" },
   { product: "Manage", page: "Authorities", url: /\/manage\/authorities$/, heading: "Authorities" },
   { product: "Manage", page: "Activity", url: /\/manage\/activity$/, heading: "Activity" },
@@ -79,7 +80,7 @@ test("every product is whole: each page it lists is its own, and no placeholder 
   const products = [
     ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports"]],
     ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/]],
-    ["/manage", "Manage", ["People", "Certificates", "Authorities", "Activity"]],
+    ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],
   ] as const

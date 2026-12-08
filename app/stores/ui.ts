@@ -30,6 +30,11 @@ type Overlay =
   | { kind: "rotate-keys" }
   | { kind: "start-review" }
   | { kind: "new-audit" }
+  | { kind: "new-service-account" }
+  | { kind: "edit-service-account"; serviceAccountId: string }
+  | { kind: "rotate-service-account"; serviceAccountId: string }
+  | { kind: "delete-service-account"; serviceAccountId: string }
+  | { kind: "service-account-secret"; name: string; clientId: string; clientSecret: string; rotated: boolean }
 
 /** The tabs of a node's sheet, under its name and state. */
 type NodeTab = "overview" | "telemetry" | "flows" | "access" | "renewals"

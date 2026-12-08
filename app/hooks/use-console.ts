@@ -34,6 +34,7 @@ import { toneForDays, type Tone } from "@/lib/guardian/tone"
 import type { ApiBlock, ApiGuardian } from "@/lib/guardian/api-types"
 import {
   EXTERNAL_AUDITOR,
+  REALM_MEMBER,
   ROLE_LADDER,
   roleRank,
   type ConfluxNode,
@@ -128,6 +129,10 @@ export function useOperator() {
     can: { audit: rank >= roleRank("auditor"), commission: rank >= roleRank("manager"), realm: rank >= roleRank("admin") },
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
+    /** Holds guardian-realm-member: scoped exclusively to assigned sub-realms. */
+    realmMember: live && me.data ? me.data.roles.includes(REALM_MEMBER) : !!session.realmMember,
+    /** Active sub-realm memberships from `/auth/me` (live or fixtures). */
+    memberships: me.data?.memberships ?? [],
     flash: (title: string) => toast.add({ title }),
   }
 }

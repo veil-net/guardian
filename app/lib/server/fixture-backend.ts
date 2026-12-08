@@ -17,11 +17,16 @@ import type {
   ApiRealm,
   ApiRealmCompartments,
   ApiRealmFlow,
+  ApiRealmMember,
   ApiRealmTelemetry,
+  ApiServiceAccount,
   ApiSubnets,
   ApiTelemetry,
   CommissionBody,
   CreateAccountBody,
+  CreateServiceAccountBody,
+  ProvisionScopedAccountBody,
+  UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
 import { DEFAULT_GENESIS_FALLBACK, strictFallbackProblem } from "@/lib/guardian/fallback"
 import type { NodeFallback } from "@/lib/guardian/types"
@@ -39,7 +44,10 @@ import {
   fixtureRole,
   makeNode,
   NODES,
+  REALM_MEMBER_SESSION,
+  REALM_MEMBERS,
   REALMS,
+  SERVICE_ACCOUNTS,
   SESSION,
   seedRenewals,
   telemetryFor,
@@ -227,6 +235,16 @@ const LEAST: [method: string, path: RegExp, least: Role | null][] = [
   ["PATCH", pathOf("accounts/:id"), "admin"],
   ["DELETE", pathOf("accounts/:id"), "admin"],
 
+  ["GET", pathOf("service-accounts(/:id)?"), "auditor"],
+  ["POST", pathOf("service-accounts(/:id/rotate)?"), "admin"],
+  ["PATCH", pathOf("service-accounts/:id"), "admin"],
+  ["DELETE", pathOf("service-accounts/:id"), "admin"],
+
+  ["GET", pathOf("realms/:id/members"), "auditor"],
+  ["POST", pathOf("realms/:id/members(/provision|/:id/password)?"), "admin"],
+  ["PATCH", pathOf("realms/:id/members/:id(/account)?"), "admin"],
+  ["DELETE", pathOf("realms/:id/members/:id(/account)?"), "admin"],
+
   ["GET", pathOf("pki/.+"), "auditor"],
   ["POST", pathOf("pki/(authorities|authorities/:id/crl|certificates/:id/revoke)"), "admin"],
   ["PATCH", pathOf("pki/authorities/:id"), "admin"],
@@ -336,6 +354,12 @@ function createFixtureBackend(): FixtureBackend {
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
   const accountEvents: ApiAccountEvent[] = ACCOUNT_EVENTS.map((e) => ({ ...e }))
+  let serviceAccounts: ApiServiceAccount[] = SERVICE_ACCOUNTS.map((s) => ({
+    ...s,
+    scopes: [...s.scopes],
+    realmIds: [...s.realmIds],
+  }))
+  let realmMembers: ApiRealmMember[] = REALM_MEMBERS.map((m) => ({ ...m }))
   // The blocks each realm's admin node holds, and the record of who did what.
   let blocks: (ApiBlock & { realm: string })[] = BLOCKS.map((b) => {
     const node = nodes.find((n) => n.name === b.node && n.realmId === b.realm)!
@@ -416,6 +440,44 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "GET" && a === "auth" && id === "me")
         return { subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0007", username: "e.marsh", roles: ["guardian-external-auditor"] }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
+    } else if (caller.role === "realm-member") {
+      const myMemberships = realmMembers.filter((m) => m.subject === REALM_MEMBER_SESSION.subject)
+      if (method === "GET" && a === "auth" && id === "me") {
+        return {
+          subject: REALM_MEMBER_SESSION.subject,
+          username: REALM_MEMBER_SESSION.username,
+          roles: ["guardian-realm-member"],
+          kind: "human",
+          memberships: myMemberships.map((m) => ({
+            realmId: m.realmId,
+            realmName: realms.find((r) => r.id === m.realmId)?.name ?? m.realmId,
+            access: m.access,
+          })),
+        }
+      }
+      if (a === "health" && id === "ready") {
+        // allowed
+      } else if (a === "conflux" && method === "GET") {
+        // allowed
+      } else if (a === "realms") {
+        if (id) {
+          const membership = myMemberships.find((m) => m.realmId === id)
+          if (!membership) throw new Refusal(404, "Realm not found")
+          if (b === "members" || b === "renewals" || b === "inventory" || b === "control-events" || b === "compartments") {
+            throw new Refusal(403, "Forbidden resource")
+          }
+          if (method !== "GET" && membership.access !== "operator") {
+            throw new Refusal(403, "Forbidden resource")
+          }
+          if (b === "nodes" && nodeId && c === "manifest" && membership.access !== "operator") {
+            throw new Refusal(403, "Forbidden resource")
+          }
+        } else if (method !== "GET") {
+          throw new Refusal(403, "Forbidden resource")
+        }
+      } else {
+        throw new Refusal(403, "Forbidden resource")
+      }
     } else {
       // A role of the ladder, refused below the least its route asks, as the API's roles guard refuses it.
       const least = leastRole(method, path)
@@ -493,6 +555,68 @@ function createFixtureBackend(): FixtureBackend {
 
     if (a === "accounts") return accountsRoute(method, id, b, query, body)
 
+    if (a === "service-accounts") {
+      if (!id && method === "GET") return serviceAccounts
+      if (!id && method === "POST") {
+        const input = body as CreateServiceAccountBody
+        const now = stamp()
+        const saId = `5f1c0a2e-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`
+        const sa: ApiServiceAccount = {
+          id: saId,
+          name: input.name.trim(),
+          description: input.description?.trim() ?? "",
+          clientId: `guardian-sa-${hex(input.name + now, 12)}`,
+          scopes: [...input.scopes],
+          realmScope: input.realmScope,
+          realmIds: input.realmScope === "specific" ? [...(input.realmIds ?? [])] : [],
+          enabled: true,
+          createdBy: me.username,
+          createdAt: now,
+          updatedAt: now,
+          lastUsedAt: null,
+          secretRotatedAt: null,
+        }
+        serviceAccounts = [sa, ...serviceAccounts]
+        return new Answer(201, { serviceAccount: sa, clientSecret: `gsec_${hex(saId, 32)}` })
+      }
+      const existing = serviceAccounts.find((s) => s.id === id)
+      if (!existing) throw new Refusal(404, "Service account not found")
+      if (id && !b && method === "GET") return existing
+      if (id && !b && method === "PATCH") {
+        const input = body as UpdateServiceAccountBody
+        const updated: ApiServiceAccount = {
+          ...existing,
+          name: input.name !== undefined ? input.name.trim() : existing.name,
+          description: input.description !== undefined ? input.description.trim() : existing.description,
+          scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
+          realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
+          realmIds:
+            input.realmScope !== undefined
+              ? input.realmScope === "specific"
+                ? [...(input.realmIds ?? [])]
+                : []
+              : input.realmIds !== undefined
+                ? [...input.realmIds]
+                : existing.realmIds,
+          enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+          updatedAt: stamp(),
+        }
+        serviceAccounts = serviceAccounts.map((s) => (s.id === id ? updated : s))
+        return updated
+      }
+      if (id && b === "rotate" && method === "POST") {
+        const now = stamp()
+        const updated: ApiServiceAccount = { ...existing, secretRotatedAt: now, updatedAt: now }
+        serviceAccounts = serviceAccounts.map((s) => (s.id === id ? updated : s))
+        return { serviceAccount: updated, clientSecret: `gsec_${hex(id + now, 32)}` }
+      }
+      if (id && !b && method === "DELETE") {
+        serviceAccounts = serviceAccounts.filter((s) => s.id !== id)
+        return new Answer(204, null)
+      }
+      throw new Refusal(404, `No fixture for ${method} /service-accounts.`)
+    }
+
     // /conflux: the builds this guardian hands its machines, and an admin's check for a newer one.
     if (a === "conflux") {
       if (!id && method === "GET") return conflux
@@ -542,9 +666,13 @@ function createFixtureBackend(): FixtureBackend {
     // /realms
     if (!id) {
       if (method === "GET") {
-        // Like the API: every realm unless a status is asked for.
+        // Like the API: every realm unless a status is asked for, filtered for realm-member.
         const status = query.get("status")
-        return status ? realms.filter((r) => r.status === status) : realms
+        const visible =
+          caller.role === "realm-member"
+            ? realms.filter((r) => realmMembers.some((m) => m.subject === REALM_MEMBER_SESSION.subject && m.realmId === r.id))
+            : realms
+        return status ? visible.filter((r) => r.status === status) : visible
       }
       if (method === "POST") {
         const input = body as { name: string; cidr: string; description?: string }
@@ -572,6 +700,63 @@ function createFixtureBackend(): FixtureBackend {
         realms = [...realms, realm]
         return realm
       }
+    }
+
+    // /realms/:id/members
+    if (id && b === "members") {
+      const realm = realmOf(id)
+      if (realm.depth === 0) throw new Refusal(400, "Members can only be assigned to sub-realms")
+      if (!nodeId && method === "GET") return realmMembers.filter((m) => m.realmId === id)
+      if (!nodeId && method === "POST") {
+        const input = body as { subject: string; access?: "viewer" | "operator" }
+        const acct = accounts.find((x) => x.id === input.subject)
+        const member: ApiRealmMember = {
+          id: `5f1c0a2e-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`,
+          realmId: id,
+          subject: input.subject,
+          username: acct?.username ?? input.subject.slice(0, 8),
+          access: input.access ?? "operator",
+          addedBy: me.username,
+          addedAt: stamp(),
+        }
+        realmMembers = [...realmMembers.filter((m) => !(m.realmId === id && m.subject === input.subject)), member]
+        return new Answer(201, member)
+      }
+      if (nodeId === "provision" && method === "POST") {
+        const input = body as ProvisionScopedAccountBody
+        const sub = `0b0f1c55-1a51-4d7e-9a0b-${String(Date.now()).slice(-12).padStart(12, "0")}`
+        const member: ApiRealmMember = {
+          id: `5f1c0a2e-0000-4000-8000-${String(Date.now() + 1).slice(-12).padStart(12, "0")}`,
+          realmId: id,
+          subject: sub,
+          username: input.username.trim().toLowerCase(),
+          access: input.access ?? "operator",
+          addedBy: me.username,
+          addedAt: stamp(),
+        }
+        realmMembers = [...realmMembers, member]
+        return new Answer(201, { member, temporaryPassword: FIXTURE_TEMPORARY_PASSWORD })
+      }
+      if (nodeId && !c && method === "PATCH") {
+        const input = body as { access: "viewer" | "operator" }
+        const existing = realmMembers.find((m) => m.realmId === id && m.subject === nodeId)
+        if (!existing) throw new Refusal(404, "Member not found")
+        const updated = { ...existing, access: input.access }
+        realmMembers = realmMembers.map((m) => (m.id === existing.id ? updated : m))
+        return updated
+      }
+      if (nodeId && !c && method === "DELETE") {
+        realmMembers = realmMembers.filter((m) => !(m.realmId === id && m.subject === nodeId))
+        return new Answer(204, null)
+      }
+      if (nodeId && c === "password" && method === "POST") {
+        return { temporaryPassword: FIXTURE_TEMPORARY_PASSWORD }
+      }
+      if (nodeId && c === "account" && method === "DELETE") {
+        realmMembers = realmMembers.filter((m) => !(m.realmId === id && m.subject === nodeId))
+        return new Answer(204, null)
+      }
+      throw new Refusal(404, `No fixture for ${method} /realms/${id}/members.`)
     }
 
     // /realms/:id

@@ -122,6 +122,7 @@ export function useNavPages(): {
     pages: [
       { title: "Overview", href: "/manage" },
       { title: "People", href: "/manage/people" },
+      { title: "Service accounts", href: "/manage/service-accounts" },
       { title: "Certificates", href: "/manage/certificates" },
       { title: "Authorities", href: "/manage/authorities" },
       { title: "Activity", href: "/manage/activity" },

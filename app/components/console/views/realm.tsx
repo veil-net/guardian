@@ -40,6 +40,7 @@ import { OwnerEdit, usePeople } from "@/components/console/protect/owner"
 import { CredentialMeter, machinesHref, machineState, ownerName, StateMark } from "@/components/console/protect/vocabulary"
 import { exchange } from "@/components/console/reach-grid"
 import { ACTION, BlocksCard, ControlOutcome, detailOf } from "@/components/console/realm-control"
+import { RealmMembersPanel } from "@/components/console/realm-members"
 import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, useRefreshFleet, type NodeView, type RealmView as OverlayRealmView } from "@/hooks/use-console"
 import { useRenameRealm } from "@/hooks/use-realms"
@@ -254,6 +255,7 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
         <RealmNodes r={r} all={all} className="min-w-0 grow-999 basis-160" />
         <div className="flex min-w-0 grow basis-80 flex-col gap-4">
           <RealmFacts r={r} />
+          {!r.isRoot && g.can.audit && <RealmMembersPanel r={r} />}
           {g.can.realm && <CompartmentsPanel r={r} />}
           {g.cliControl && g.can.commission && <ControlCredentialCard r={r} />}
         </div>

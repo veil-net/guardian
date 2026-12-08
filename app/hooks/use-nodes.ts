@@ -190,11 +190,21 @@ function useDeleteNode() {
   })
 }
 
+/** One-shot manifest fetch mutation for imperative dialogs (never cached). */
+function useFetchNodeManifest() {
+  return useMutation({
+    mutationFn: async (node: ConfluxNode) =>
+      (await read<{ manifest: string }>(await fetch(`${nodesPath(node.realm)}/${enc(node.id)}/manifest`))).manifest,
+    gcTime: 0,
+  })
+}
+
 export {
   nodeKeys,
   nodesQuery,
   useCommissionNode,
   useDeleteNode,
+  useFetchNodeManifest,
   useNode,
   useNodeManifest,
   useRealmNodes,

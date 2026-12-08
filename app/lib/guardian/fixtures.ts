@@ -15,6 +15,8 @@ import type {
   ApiAccountEvent,
   ApiConflux,
   ApiControlEvent,
+  ApiRealmMember,
+  ApiServiceAccount,
   InventoryBlocker,
   InventoryRisk,
 } from "./api-types"
@@ -105,6 +107,66 @@ export const OUTSIDE_AUDITOR: Session = {
   initials: "EM",
   idleSeconds: 900,
 }
+
+/**
+ * A sub-realm-scoped member, as the fixture console signs one in (the
+ * `guardian_fixture_role` cookie set to `realm-member`): assigned `operator`
+ * access to the `lab` sub-realm alone.
+ */
+export const REALM_MEMBER_SESSION: Session = {
+  role: null,
+  realmMember: true,
+  subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0008",
+  name: "Toby Chen",
+  username: "t.chen",
+  initials: "TC",
+  idleSeconds: 900,
+}
+
+export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000005a01",
+    name: "SOC Flow Analyst",
+    description: "Read-only flow telemetry and PQC inventory analyst for automated SOC triage.",
+    clientId: "guardian-sa-soc01a2b",
+    scopes: ["realms:read", "nodes:read", "telemetry:read", "inventory:read"],
+    realmScope: "all",
+    realmIds: [],
+    enabled: true,
+    createdBy: "r.okafor",
+    createdAt: "2026-08-14T10:15:00Z",
+    updatedAt: "2026-09-01T08:00:00Z",
+    lastUsedAt: "2026-09-22T22:41:00Z",
+    secretRotatedAt: null,
+  },
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000005a02",
+    name: "Sandbox Provisioner",
+    description: "Mints isolated sub-realms and scoped operator accounts for external labs.",
+    clientId: "guardian-sa-lab02c3d",
+    scopes: ["realms:manage", "accounts:provision-scoped", "nodes:manage"],
+    realmScope: "own-created",
+    realmIds: [],
+    enabled: true,
+    createdBy: "r.okafor",
+    createdAt: "2026-09-02T14:30:00Z",
+    updatedAt: "2026-09-02T14:30:00Z",
+    lastUsedAt: "2026-09-21T16:12:00Z",
+    secretRotatedAt: "2026-09-10T09:00:00Z",
+  },
+]
+
+export const REALM_MEMBERS: ApiRealmMember[] = [
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000009001",
+    realmId: "lab",
+    subject: REALM_MEMBER_SESSION.subject,
+    username: REALM_MEMBER_SESSION.username,
+    access: "operator",
+    addedBy: "r.okafor",
+    addedAt: "2026-09-04T11:20:00Z",
+  },
+]
 
 
 /** The guardian realm is always `g`; everything else is a sub-realm of it. */

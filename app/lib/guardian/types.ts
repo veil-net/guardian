@@ -44,6 +44,56 @@ export function roleRank(role: string | null | undefined): number {
  */
 export const EXTERNAL_AUDITOR = "guardian-external-auditor"
 
+/**
+ * The role a sub-realm-scoped user account holds, apart from the ladder: it
+ * reaches only the sub-realms an admin or scoped service account admits it to.
+ */
+export const REALM_MEMBER = "guardian-realm-member"
+
+export type ServiceAccountScope =
+  | "realms:read"
+  | "realms:manage"
+  | "accounts:read"
+  | "accounts:provision-scoped"
+  | "nodes:read"
+  | "nodes:manage"
+  | "nodes:control"
+  | "telemetry:read"
+  | "inventory:read"
+  | "audit:read"
+  | "pki:read"
+  | "pki:manage"
+
+export type RealmScope = "all" | "specific" | "own-created"
+
+export interface ScopeMeta {
+  scope: ServiceAccountScope
+  label: string
+  group: "Realms & Accounts" | "Nodes & Control" | "Observability & Audit" | "PKI"
+  detail: string
+  globalOnly?: boolean
+}
+
+export const SERVICE_ACCOUNT_SCOPE_CATALOG: readonly ScopeMeta[] = [
+  { scope: "realms:read", label: "Read realms", group: "Realms & Accounts", detail: "List and inspect realms within scope." },
+  { scope: "realms:manage", label: "Manage sub-realms", group: "Realms & Accounts", detail: "Mint, rename, and archive sub-realms." },
+  { scope: "accounts:read", label: "Read realm members", group: "Realms & Accounts", detail: "List scoped accounts assigned to sub-realms." },
+  {
+    scope: "accounts:provision-scoped",
+    label: "Provision scoped accounts",
+    group: "Realms & Accounts",
+    detail: "Create and manage sub-realm-locked user accounts (`guardian-realm-member`).",
+  },
+  { scope: "nodes:read", label: "Read nodes", group: "Nodes & Control", detail: "List and inspect nodes in scoped realms." },
+  { scope: "nodes:manage", label: "Manage nodes", group: "Nodes & Control", detail: "Commission, fetch manifests, revoke, and delete nodes." },
+  { scope: "nodes:control", label: "Control nodes", group: "Nodes & Control", detail: "Block/unblock peers, move compartment taints, edit subnets." },
+  { scope: "telemetry:read", label: "Read telemetry & flows", group: "Observability & Audit", detail: "Read node health, live in-band metrics, and network flows." },
+  { scope: "inventory:read", label: "Read PQC inventory & CBOM", group: "Observability & Audit", detail: "Read cryptographic inventory, migration plans, and CBOM." },
+  { scope: "audit:read", label: "Read audit logs", group: "Observability & Audit", detail: "Read control events, sign-ins, and compliance checks." },
+  { scope: "pki:read", label: "Read PKI", group: "PKI", detail: "List authorities, certificates, and watched TLS endpoints.", globalOnly: true },
+  { scope: "pki:manage", label: "Manage PKI", group: "PKI", detail: "Issue/renew certificates and probe watched endpoints.", globalOnly: true },
+] as const
+
 /** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
 export type Tier = "tier0" | "tier1" | "tier2" | "tier3"
 export type IdentityMode = "standalone" | "brokered"
@@ -126,10 +176,12 @@ export interface Deployment {
 
 /** The signed-in person, as the token says. */
 export interface Session {
-  /** The highest role of the ladder held; none for an outside auditor. */
+  /** The highest role of the ladder held; none for an outside auditor or sub-realm member. */
   role: Role | null
   /** Holds guardian-external-auditor and no role of the ladder: the console is its audits alone. */
   externalAuditor?: boolean
+  /** Holds guardian-realm-member and no role of the ladder: the console is its assigned sub-realms alone. */
+  realmMember?: boolean
   /** Their Keycloak id, as `GET /auth/me` names it: their page in Manage is under it. */
   subject: string
   name: string
