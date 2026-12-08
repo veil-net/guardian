@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 
 import { API_URL, envFile } from "./env"
-import { expect, openPage, RUN, shot, sidebar, signIn, sweep, test } from "./live"
+import { expect, openPage, rail, RUN, shot, sidebar, signIn, sweep, test } from "./live"
 
 test.describe.configure({ mode: "serial" })
 
@@ -166,8 +166,8 @@ test("an administrator runs the overlay realm tree end to end", async ({ page })
 
 test("an auditor reads auditing, discovery and management records and acts on nothing", async ({ page }) => {
   await signIn(page, "auditor")
-  await expect(sidebar(page).getByRole("link", { name: "Protect" })).toHaveCount(0)
-  await expect(sidebar(page).getByRole("link", { name: "Overview" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Protect" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Overview" })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Commission node" })).toHaveCount(0)
   // Manage: its overview and the record, read; nobody made or changed from here.
   await openPage(page, "Manage")
@@ -204,9 +204,9 @@ test("an auditor reads auditing, discovery and management records and acts on no
 
 test("a user sees only their owned nodes and is refused audit, discovery, management and renewals", async ({ page }) => {
   await signIn(page, "user")
-  await expect(sidebar(page).getByRole("link", { name: "Discover" })).toHaveCount(0)
-  await expect(sidebar(page).getByRole("link", { name: "Manage" })).toHaveCount(0)
-  await expect(sidebar(page).getByRole("link", { name: "Audit" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Discover" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Manage" })).toHaveCount(0)
+  await expect(rail(page).getByRole("link", { name: "Audit" })).toHaveCount(0)
   await page.goto("/protect/renewals")
   await expect(page.getByText("Manager role required")).toBeVisible()
   await page.goto("/manage/certificates")

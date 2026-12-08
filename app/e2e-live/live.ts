@@ -33,7 +33,7 @@ export async function signIn(page: Page, role: Role) {
   }
 }
 
-export { openPage, sidebar } from "../e2e/shared"
+export { openPage, rail, sidebar } from "../e2e/shared"
 
 /**
  * Revokes and archives whatever the suite created that is still active -- this
