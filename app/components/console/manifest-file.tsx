@@ -4,8 +4,8 @@ import * as React from "react"
 import { DownloadIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { toast } from "@/components/ui/toast"
 import { saveFile } from "@/components/console/save-file"
-import { useConsole } from "@/hooks/use-console"
 
 /**
  * A conflux manifest as an operator takes it away: a masked preview (evidence
@@ -13,12 +13,11 @@ import { useConsole } from "@/hooks/use-console"
  * clipboard. A node's and an operator's control manifest alike.
  */
 export function ManifestFile({ blob, file, pending }: { blob: string; file: string; pending?: string }) {
-  const g = useConsole()
   const [copied, setCopied] = React.useState(false)
 
   function download() {
     saveFile(file, new Blob([blob], { type: "text/plain" }))
-    g.flash(`${file} downloaded.`)
+    toast.add({ description: `${file} downloaded.` })
   }
 
   async function copy() {
@@ -26,7 +25,7 @@ export function ManifestFile({ blob, file, pending }: { blob: string; file: stri
       await navigator.clipboard.writeText(blob)
       setCopied(true)
     } catch {
-      g.flash("Clipboard access was denied. Download the file instead.")
+      toast.add({ description: "Clipboard access was denied. Download the file instead." })
     }
   }
 

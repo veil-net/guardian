@@ -9,7 +9,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { Turns } from '../common/turns';
@@ -44,7 +44,12 @@ import {
   lockUntilCommit,
   type Database,
 } from '../database/database.module';
-import { accountEvents, nodes, type AccountAction } from '../database/schema';
+import {
+  accountEvents,
+  nodes,
+  realmMembers,
+  type AccountAction,
+} from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
 import {
   toAccountEventView,
@@ -274,6 +279,9 @@ export class AccountsService {
           { from: currentRole, to },
           () => this.grant(id, to, inspected.direct),
         );
+        if (currentRole === REALM_MEMBER && to !== REALM_MEMBER) {
+          await this.closeRealmMemberships(id, actor);
+        }
       }
 
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
@@ -364,11 +372,13 @@ export class AccountsService {
         await this.assertAnotherAdmin(id);
       }
 
+      const removedRole: AssignableRole | null =
+        inspected.role ?? (inspected.realmMember ? REALM_MEMBER : null);
       await this.change(
         actor,
         'deleted',
         user,
-        { role: inspected.role },
+        { role: removedRole },
         () => this.keycloak.deleteUser(id),
         // Counted and recorded under the account's lock, which a node's new
         // owner takes too (`holdOwner`): a hand-over that commits first is
@@ -378,7 +388,24 @@ export class AccountsService {
           await this.assertOwnsNoMachines(tx, id, user.username);
         },
       );
+      await this.closeRealmMemberships(id, actor);
     });
+  }
+
+  private async closeRealmMemberships(
+    subject: string,
+    actor: Actor,
+  ): Promise<void> {
+    await this.db
+      .update(realmMembers)
+      .set({
+        removedAt: new Date(),
+        removedBySubject: actor.subject,
+        removedByUsername: actor.username,
+      })
+      .where(
+        and(eq(realmMembers.subject, subject), isNull(realmMembers.removedAt)),
+      );
   }
 
   /**

@@ -1,7 +1,8 @@
 import { Controller, Get } from '@nestjs/common';
 
-import { Roles, ServiceScope } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { GuardianService, type GuardianStatus } from './guardian.service';
 
 /**
@@ -15,7 +16,10 @@ import { GuardianService, type GuardianStatus } from './guardian.service';
  */
 @Controller('guardian')
 export class GuardianController {
-  constructor(private readonly guardian: GuardianService) {}
+  constructor(
+    private readonly guardian: GuardianService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   /**
    * `adopted: false` rather than a 503 when nothing has been ingested.
@@ -40,7 +44,8 @@ export class GuardianController {
     'accounts:read',
     'accounts:provision-scoped',
   )
-  status(): Promise<GuardianStatus> {
+  status(@CurrentUser() user: GuardianPrincipal): Promise<GuardianStatus> {
+    this.realmAccess.assertAllRealms(user);
     return this.guardian.status();
   }
 }

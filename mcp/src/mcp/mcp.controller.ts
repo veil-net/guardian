@@ -8,6 +8,7 @@ import {
   Post,
   Req,
   Res,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -121,9 +122,13 @@ export class McpController {
         });
         return null;
       }
-      if (error instanceof GuardianApiError && error.status >= 500) {
+      if (
+        error instanceof ServiceUnavailableException ||
+        (error instanceof GuardianApiError && error.status >= 500)
+      ) {
+        const status = error instanceof GuardianApiError ? error.status : 503;
         this.logger.warn(
-          `Upstream Guardian API unavailable during MCP auth (${error.status}): ${error.message}`,
+          `Upstream service unavailable during MCP auth (${status}): ${error.message}`,
         );
         res.status(HttpStatus.SERVICE_UNAVAILABLE).json({
           error: 'service_unavailable',

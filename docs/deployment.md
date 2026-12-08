@@ -155,7 +155,7 @@ built from it:
 | | |
 |---|---|
 | `internal` | Issued by this stack's own CA for `GUARDIAN_HOST`, and `GUARDIAN_HOST_IP` when it is set. Works offline. Install `secrets/tls/ca-public/ca.crt` as trusted on operators' workstations and on every node, or browsers warn and nodes refuse to renew. Telemetry needs no install: every manifest's export block carries the CA as `caCert`. The default. |
-| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names both addresses, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. |
+| `own` | The deployer's, named by `GUARDIAN_TLS_CERT`/`GUARDIAN_TLS_KEY`. setup.sh checks the key matches and the certificate names both addresses, and copies both into `secrets/tls/edge/` — again whenever the files it names change, which is how a renewed certificate goes in. If the certificate is signed by a private CA, also set `GUARDIAN_TLS_CA` to that CA's PEM bundle (validated for `CA:TRUE`) so manifests carry it as `caCert` for direct-ingress OTLP telemetry. |
 | `acme` | Fetched and renewed by caddy over TLS-ALPN on 443. Needs `GUARDIAN_HOST` in public DNS pointing here, and internet access. Names `GUARDIAN_HOST` alone, so setup refuses it with `GUARDIAN_HOST_IP` set. |
 
 **Changing the address** means editing `GUARDIAN_HOST` in `secrets/.env` and
@@ -784,12 +784,14 @@ recreates the roles and databases the first start already made, so psql's
 > client's secret, scope and service account's roles, the login theme and banner,
 > the lockout, password, session and event settings of both realms, master and
 > guardian, the one-time code master asks of each administrator created in it,
-> the `guardian-audit` client, and the `guardian-external-auditor`
-> role. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
+> the `guardian-audit` client, the `guardian-service-accounts` client, and the
+> `guardian-external-auditor`, `guardian-realm-member`, and
+> `guardian-service-account` roles. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
 > each of these that this run changed — the address, a secret it drew, the
 > banner, each profile setting with its new value — for a Keycloak administrator
-> to set by hand, and on a run that draws `guardian-audit`'s secret it names
-> that client and the role too, since it cannot see whether Keycloak has them.
+> to set by hand, and on a run that draws `guardian-audit`'s or
+> `guardian-service-accounts`'s secret it names those clients and roles too,
+> since it cannot see whether Keycloak has them.
 
 ### Schema upgrades run automatically at API start
 
@@ -846,7 +848,7 @@ retired ones included; `audit/packs`, and for each pack
 
 ```bash
 docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
-  -t account_events -t control_events -t pki_events -t node_renewals \
+  -t account_events -t service_account_events -t control_events -t pki_events -t node_renewals \
   -t keycloak_events -t audit_state \
   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
   -t audit_test_transitions -t audit_test_settings \

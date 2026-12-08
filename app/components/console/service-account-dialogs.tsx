@@ -547,7 +547,9 @@ export function EditServiceAccountDialog() {
 function EditServiceAccountForm({ target }: { target: ApiServiceAccount }) {
   const g = useConsole()
   const update = useUpdateServiceAccount()
-  const subRealms = g.realms.filter((r) => r.depth > 0 && r.status !== "archived")
+  const subRealms = g.realms.filter(
+    (r) => r.depth > 0 && (r.status !== "archived" || target.realmIds.includes(r.id)),
+  )
   const [description, setDescription] = React.useState(target.description)
   const [expiresInDays, setExpiresInDays] = React.useState("")
   const [scopes, setScopes] = React.useState<ServiceAccountScope[]>(target.scopes)
@@ -676,7 +678,12 @@ function EditServiceAccountForm({ target }: { target: ApiServiceAccount }) {
                           setError("")
                         }}
                       />
-                      <span className="truncate font-medium">{r.name}</span>
+                      <span className="truncate font-medium">
+                        {r.name}
+                        {r.status === "archived" && (
+                          <span className="ml-1 font-normal text-muted-foreground">(archived)</span>
+                        )}
+                      </span>
                     </label>
                   )
                 })}

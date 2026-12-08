@@ -36,7 +36,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { ShownOnce } from "@/components/console/shown-once"
+import { ManifestFile } from "@/components/console/manifest-file"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { confluxDownloadHref, useConflux } from "@/hooks/use-conflux"
 import { useOperator } from "@/hooks/use-console"
@@ -344,6 +344,8 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
             <div className="flex flex-col gap-2 p-4">
               {confluxQ.isPending ? (
                 <Loading label="Loading builds…" />
+              ) : confluxQ.isError ? (
+                <ReadError title="Could not load Conflux builds" error={confluxQ.error} retry={confluxQ} />
               ) : confluxQ.data?.binaries?.length ? (
                 <>
                   {confluxQ.data.binaries.map((b) => (
@@ -395,19 +397,21 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
               <DialogHeader>
                 <DialogTitle>Enrolment manifest for {manifestModal.nodeName}</DialogTitle>
                 <DialogDescription>
-                  Run <span className="font-mono">conflux enrol --manifest &lt;token&gt;</span> on your machine to join{" "}
-                  {realm.name}.
+                  Save the file and run{" "}
+                  <span className="font-mono">conflux enrol --manifest {manifestModal.nodeName}.b64</span> (or pass{" "}
+                  <span className="font-mono">--manifest -</span> on stdin) to join {realm.name}.
                 </DialogDescription>
               </DialogHeader>
-              <div className="min-h-0 overflow-y-auto pr-1">
-                <ShownOnce
-                  title="Handle as a secret."
-                  className="[&_output]:max-h-40 [&_output]:overflow-y-auto [&_output]:text-xs"
-                  secret={{ label: "Enrolment manifest", value: manifestModal.manifest }}
-                >
-                  This manifest carries the node&apos;s private identity seed. You can retrieve it again while the node
-                  remains active.
-                </ShownOnce>
+              <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1">
+                <div role="note" className="flex gap-2.5 bg-destructive/10 px-3 py-2.5 text-sm/relaxed dark:bg-destructive/13">
+                  <KeyRoundIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+                  <p>
+                    <b className="font-semibold">Handle as a secret.</b> This manifest carries the node&apos;s private
+                    identity seed and renewal bearer. Store it like an SSH host key; you can retrieve it again while the
+                    node remains active.
+                  </p>
+                </div>
+                <ManifestFile blob={manifestModal.manifest} file={`${manifestModal.nodeName}.b64`} />
               </div>
               <DialogFooter>
                 <DialogClose render={<Button />}>Done</DialogClose>

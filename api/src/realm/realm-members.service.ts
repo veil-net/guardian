@@ -125,27 +125,37 @@ export class RealmMembersService {
     subject: string,
     access: RealmMemberAccess,
   ): Promise<RealmMemberView> {
-    await this.requireSubRealm(realmId, true);
+    return this.changes.run(async () => {
+      await this.requireSubRealm(realmId, true);
 
-    const [updated] = await this.db
-      .update(realmMembers)
-      .set({ access })
-      .where(
-        and(
-          eq(realmMembers.realmId, realmId),
-          eq(realmMembers.subject, subject),
-          isNull(realmMembers.removedAt),
-        ),
-      )
-      .returning();
+      const [updated] = await this.db
+        .update(realmMembers)
+        .set({ access })
+        .where(
+          and(
+            eq(realmMembers.realmId, realmId),
+            eq(realmMembers.subject, subject),
+            isNull(realmMembers.removedAt),
+          ),
+        )
+        .returning();
 
-    if (!updated) {
-      throw new NotFoundException('Realm member not found.');
-    }
-    return toRealmMemberView(updated);
+      if (!updated) {
+        throw new NotFoundException('Realm member not found.');
+      }
+      return toRealmMemberView(updated);
+    });
   }
 
   async remove(realmId: string, subject: string, actor: Actor): Promise<void> {
+    await this.changes.run(() => this.removeUnlocked(realmId, subject, actor));
+  }
+
+  private async removeUnlocked(
+    realmId: string,
+    subject: string,
+    actor: Actor,
+  ): Promise<void> {
     await this.requireSubRealm(realmId, false);
 
     const [updated] = await this.db
@@ -179,40 +189,42 @@ export class RealmMembersService {
     body: ProvisionScopedAccountDto,
     actor: Actor,
   ): Promise<ProvisionedScopedAccountView> {
-    await this.requireSubRealm(realmId, true);
+    return this.changes.run(async () => {
+      await this.requireSubRealm(realmId, true);
 
-    const created = await this.accounts.create(
-      {
-        username: body.username,
-        firstName: body.firstName,
-        lastName: body.lastName,
-        email: body.email,
-        role: REALM_MEMBER,
-      },
-      actor,
-    );
+      const created = await this.accounts.create(
+        {
+          username: body.username,
+          firstName: body.firstName,
+          lastName: body.lastName,
+          email: body.email,
+          role: REALM_MEMBER,
+        },
+        actor,
+      );
 
-    try {
-      const [row] = await this.db
-        .insert(realmMembers)
-        .values({
-          realmId,
-          subject: created.account.id,
-          username: created.account.username,
-          access: body.access ?? 'operator',
-          addedBySubject: actor.subject,
-          addedByUsername: actor.username,
-        })
-        .returning();
+      try {
+        const [row] = await this.db
+          .insert(realmMembers)
+          .values({
+            realmId,
+            subject: created.account.id,
+            username: created.account.username,
+            access: body.access ?? 'operator',
+            addedBySubject: actor.subject,
+            addedByUsername: actor.username,
+          })
+          .returning();
 
-      return {
-        member: toRealmMemberView(row),
-        temporaryPassword: created.temporaryPassword,
-      };
-    } catch (error) {
-      await this.accounts.remove(created.account.id, actor).catch(() => {});
-      throw error;
-    }
+        return {
+          member: toRealmMemberView(row),
+          temporaryPassword: created.temporaryPassword,
+        };
+      } catch (error) {
+        await this.accounts.remove(created.account.id, actor).catch(() => {});
+        throw error;
+      }
+    });
   }
 
   async resetScopedAccountPassword(
@@ -220,8 +232,10 @@ export class RealmMembersService {
     subject: string,
     actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    await this.requireExclusiveScopedAccount(realmId, subject, actor);
-    return this.accounts.resetPassword(subject, actor);
+    return this.changes.run(async () => {
+      await this.requireExclusiveScopedAccount(realmId, subject, actor);
+      return this.accounts.resetPassword(subject, actor);
+    });
   }
 
   async setScopedAccountEnabled(
@@ -230,9 +244,11 @@ export class RealmMembersService {
     enabled: boolean,
     actor: Actor,
   ): Promise<{ subject: string; enabled: boolean }> {
-    await this.requireExclusiveScopedAccount(realmId, subject, actor);
-    const updated = await this.accounts.update(subject, { enabled }, actor);
-    return { subject: updated.id, enabled: updated.enabled };
+    return this.changes.run(async () => {
+      await this.requireExclusiveScopedAccount(realmId, subject, actor);
+      const updated = await this.accounts.update(subject, { enabled }, actor);
+      return { subject: updated.id, enabled: updated.enabled };
+    });
   }
 
   async deleteScopedAccount(
@@ -245,7 +261,7 @@ export class RealmMembersService {
       // Delete in Keycloak first so a refusal (e.g. active nodes owned,
       // brokered mode, or Keycloak outage) leaves membership intact for retry.
       await this.accounts.remove(subject, actor);
-      await this.remove(realmId, subject, actor);
+      await this.removeUnlocked(realmId, subject, actor);
     });
   }
 

@@ -163,4 +163,13 @@ describe('RealmAccessService', () => {
       svc.assertRealmAccess('sub-prod', saOwn, 'viewer'),
     ).rejects.toThrow(NotFoundException);
   });
+
+  it('assertAllRealms allows ladder humans and realmScope=all SAs, blocks scoped SAs and realm members', () => {
+    const svc = new RealmAccessService(fakeDb([]) as never);
+    expect(() => svc.assertAllRealms(admin)).not.toThrow();
+    expect(() => svc.assertAllRealms(saAll)).not.toThrow();
+    expect(() => svc.assertAllRealms(saSpecific)).toThrow(ForbiddenException);
+    expect(() => svc.assertAllRealms(saOwn)).toThrow(ForbiddenException);
+    expect(() => svc.assertAllRealms(member)).toThrow(ForbiddenException);
+  });
 });

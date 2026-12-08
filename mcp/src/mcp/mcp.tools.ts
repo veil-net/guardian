@@ -16,7 +16,10 @@ const SAFE_SEGMENT = z
   .string()
   .min(1)
   .max(128)
-  .regex(/^[A-Za-z0-9._-]+$/, 'must contain only letters, digits, ., _, or -');
+  .regex(
+    /^(?!\.\.?$)[A-Za-z0-9._-]+$/,
+    'must contain only letters, digits, ., _, or - and must not be "." or ".."',
+  );
 const CERT_SERIAL = z
   .string()
   .min(2)
@@ -173,17 +176,19 @@ export function registerGuardianTools(
       }),
   );
 
-  register(
-    'get_deployment_status',
-    [],
-    {
-      title: 'Get Deployment Status',
-      description:
-        'Returns Guardian deployment status, profile, realm credential expiry, and active capabilities.',
-      annotations: READ_ONLY,
-    },
-    () => api.get('/guardian', ctx),
-  );
+  if (caller.realmScope === 'all') {
+    register(
+      'get_deployment_status',
+      [],
+      {
+        title: 'Get Deployment Status',
+        description:
+          'Returns Guardian deployment status, profile, realm credential expiry, and active capabilities (requires realmScope="all").',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/guardian', ctx),
+    );
+  }
 
   register(
     'get_conflux_release',
@@ -362,29 +367,31 @@ export function registerGuardianTools(
       ),
   );
 
-  register(
-    'add_realm_member',
-    ['accounts:provision-scoped'],
-    {
-      title: 'Add Sub-Realm Member',
-      description:
-        'Grants an existing `guardian-realm-member` account access to a sub-realm.',
-      inputSchema: {
-        realmId: UUID.describe('Sub-realm UUID'),
-        subject: UUID.describe('Keycloak user subject UUID'),
-        access: z
-          .enum(['viewer', 'operator'])
-          .optional()
-          .describe('Sub-realm access level (default: operator)'),
+  if (caller.realmScope === 'all') {
+    register(
+      'add_realm_member',
+      ['accounts:provision-scoped'],
+      {
+        title: 'Add Sub-Realm Member',
+        description:
+          'Grants an existing `guardian-realm-member` account access to a sub-realm (requires realmScope="all").',
+        inputSchema: {
+          realmId: UUID.describe('Sub-realm UUID'),
+          subject: UUID.describe('Keycloak user subject UUID'),
+          access: z
+            .enum(['viewer', 'operator'])
+            .optional()
+            .describe('Sub-realm access level (default: operator)'),
+        },
+        annotations: MUTATING,
       },
-      annotations: MUTATING,
-    },
-    ({ realmId, subject, access }) =>
-      api.post(`/realms/${encodeURIComponent(realmId)}/members`, ctx, {
-        subject,
-        ...(access !== undefined ? { access } : {}),
-      }),
-  );
+      ({ realmId, subject, access }) =>
+        api.post(`/realms/${encodeURIComponent(realmId)}/members`, ctx, {
+          subject,
+          ...(access !== undefined ? { access } : {}),
+        }),
+    );
+  }
 
   register(
     'update_realm_member',

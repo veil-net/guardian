@@ -161,5 +161,62 @@ run_case "direct + own with non-CA leaf cert in GUARDIAN_TLS_CA is refused" \
   "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$WORK/certs/server.crt")" \
   direct "" "" "CA:TRUE"
 
+# Verify backup-restore preservation and explicit clearing of GUARDIAN_TLS_CA
+run_ca_lifecycle() {
+  local tree="$WORK/tree-lifecycle"
+  rm -rf "$tree"
+  mkdir -p "$tree/secrets"
+  cp "$ROOT/setup.sh" "$ROOT/.env.example" "$tree/"
+  ln -s "$ROOT/profiles" "$tree/profiles"
+  cp "$ROOT/ci/tree/guardian.credentials" "$tree/secrets/guardian_credential"
+  cp "$ROOT/docker-compose.yml" "$tree/"
+  local ca_copy="$WORK/certs/ephemeral-ca.crt"
+  cp "$WORK/certs/ca.crt" "$ca_copy"
+
+  python3 - "$tree/.env.example" "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$ca_copy")" <<'PY'
+import sys
+path, extra = sys.argv[1], sys.argv[2]
+overrides = dict(line.split("=", 1) for line in extra.splitlines() if "=" in line)
+lines = open(path, encoding="utf-8").read().splitlines()
+out, seen = [], set()
+for line in lines:
+    k = line.split("=", 1)[0] if "=" in line else ""
+    if k in overrides:
+        out.append(f"{k}={overrides[k]}")
+        seen.add(k)
+    else:
+        out.append(line)
+for k, v in overrides.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+  PATH="$WORK/bin:$PATH" bash "$tree/setup.sh" --no-start --conflux "$ROOT/ci/setup-channel.sh" >/dev/null 2>&1 || true
+  rm -f "$ca_copy"
+
+  # Re-run after source file is gone (backup-restore): edge-ca.crt stays installed
+  PATH="$WORK/bin:$PATH" bash "$tree/setup.sh" --no-start --conflux "$ROOT/ci/setup-channel.sh" >/dev/null 2>&1 || true
+  local got_ca
+  got_ca="$(sed -n 's/^GUARDIAN_OTLP_CA_FILE=//p' "$tree/secrets/.env" | tail -n 1)"
+  if [ "$got_ca" = "/srv/app/tls/edge-ca.crt" ] && [ -s "$tree/secrets/tls/ca-public/edge-ca.crt" ]; then
+    echo "ok    direct + own backup-restore preserves existing edge-ca.crt when source file is absent"
+  else
+    echo "FAIL  direct + own backup-restore: got ca='${got_ca}'"
+    failed=1
+  fi
+
+  # Re-run with explicit GUARDIAN_TLS_CA= in secrets/.env: removes edge-ca.crt and clears GUARDIAN_OTLP_CA_FILE
+  sed -i 's|^GUARDIAN_TLS_CA=.*|GUARDIAN_TLS_CA=|' "$tree/secrets/.env"
+  PATH="$WORK/bin:$PATH" bash "$tree/setup.sh" --no-start --conflux "$ROOT/ci/setup-channel.sh" >/dev/null 2>&1 || true
+  got_ca="$(sed -n 's/^GUARDIAN_OTLP_CA_FILE=//p' "$tree/secrets/.env" | tail -n 1)"
+  if [ -z "$got_ca" ] && [ ! -e "$tree/secrets/tls/ca-public/edge-ca.crt" ]; then
+    echo "ok    direct + own explicit empty GUARDIAN_TLS_CA removes edge-ca.crt and clears CA"
+  else
+    echo "FAIL  direct + own explicit clear: got ca='${got_ca}', exists=$(test -e "$tree/secrets/tls/ca-public/edge-ca.crt" && echo yes || echo no)"
+    failed=1
+  fi
+}
+run_ca_lifecycle
+
 [ "$failed" -eq 0 ] || { echo "setup-otel: failed" >&2; exit 1; }
 echo "setup-otel: all OTEL ingress and TLS combinations verified"

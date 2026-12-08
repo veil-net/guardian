@@ -62,7 +62,11 @@ export class RealmAccessService {
     user: GuardianPrincipal,
     message = 'Deployment-wide access requires realmScope "all".',
   ): void {
-    if (this.isServiceAccount(user) && user.realmScope !== 'all') {
+    if (this.isServiceAccount(user)) {
+      if (user.realmScope !== 'all') throw new ForbiddenException(message);
+      return;
+    }
+    if (!onTheLadder(user.roles)) {
       throw new ForbiddenException(message);
     }
   }
@@ -84,6 +88,7 @@ export class RealmAccessService {
             and(
               eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
               gt(realms.depth, 0),
+              eq(realms.status, 'active'),
             ),
           );
         return rows.map((r) => r.realmId);
@@ -92,7 +97,13 @@ export class RealmAccessService {
         const rows = await this.db
           .select({ id: realms.id })
           .from(realms)
-          .where(and(eq(realms.createdBy, user.subject), gt(realms.depth, 0)));
+          .where(
+            and(
+              eq(realms.createdBy, user.subject),
+              gt(realms.depth, 0),
+              eq(realms.status, 'active'),
+            ),
+          );
         return rows.map((r) => r.id);
       }
       return [];
@@ -110,6 +121,7 @@ export class RealmAccessService {
             eq(realmMembers.subject, user.subject),
             isNull(realmMembers.removedAt),
             gt(realms.depth, 0),
+            eq(realms.status, 'active'),
           ),
         );
       return rows.map((r) => r.realmId);
@@ -144,6 +156,7 @@ export class RealmAccessService {
               eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
               eq(serviceAccountRealms.realmId, realmId),
               gt(realms.depth, 0),
+              eq(realms.status, 'active'),
             ),
           )
           .limit(1);
@@ -159,6 +172,7 @@ export class RealmAccessService {
               eq(realms.id, realmId),
               eq(realms.createdBy, user.subject),
               gt(realms.depth, 0),
+              eq(realms.status, 'active'),
             ),
           )
           .limit(1);
@@ -181,6 +195,7 @@ export class RealmAccessService {
             eq(realmMembers.subject, user.subject),
             isNull(realmMembers.removedAt),
             gt(realms.depth, 0),
+            eq(realms.status, 'active'),
           ),
         )
         .limit(1);
@@ -211,6 +226,7 @@ export class RealmAccessService {
           eq(realmMembers.subject, subject),
           isNull(realmMembers.removedAt),
           gt(realms.depth, 0),
+          eq(realms.status, 'active'),
         ),
       )
       .orderBy(realms.name);

@@ -359,6 +359,8 @@ function AddExistingMemberForm({
       </DialogHeader>
       {accounts.isPending ? (
         <Loading label="Loading eligible accounts…" />
+      ) : accounts.isError ? (
+        <ReadError title="Could not load accounts" error={accounts.error} retry={accounts} />
       ) : eligible.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No unassigned <span className="font-mono">guardian-realm-member</span> accounts are available.

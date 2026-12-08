@@ -180,7 +180,11 @@ function ServiceAccountsPanel() {
                       <span className="text-muted-foreground">·</span>
                       <span className="tabular-nums">{sa.scopes.length} scopes</span>
                       <span className="text-muted-foreground">·</span>
-                      <span className="text-muted-foreground tabular-nums">Expires {fdate(sa.expiresAt)}</span>
+                      <span className="text-muted-foreground tabular-nums">
+                        {sa.revoked && sa.revokedAt
+                          ? `Revoked ${fdate(sa.revokedAt)}`
+                          : `Expires ${fdate(sa.expiresAt)}`}
+                      </span>
                     </div>
                   </li>
                 )

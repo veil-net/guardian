@@ -458,10 +458,10 @@ SHOW_HOST="${HOST_KIND:+${HOST}}"
 SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
 
 # A second address for the same caddy: this host's IP, named on the edge
-# certificate beside GUARDIAN_HOST and answered on. Optional with direct ingress;
-# required with cloudflare, below, where telemetry has no other way in. EDGE_IP
-# is it once it passes, so that a refused one is not checked against a
-# certificate as well.
+# certificate beside GUARDIAN_HOST and answered on. Optional with both direct
+# and cloudflare ingress (OTLP always targets GUARDIAN_HOST:443). EDGE_IP is it
+# once it passes, so that a refused one is not checked against a certificate as
+# well.
 HOST_IP="${CONF[GUARDIAN_HOST_IP]:-}"
 EDGE_IP=""
 if [ -n "$HOST_IP" ]; then

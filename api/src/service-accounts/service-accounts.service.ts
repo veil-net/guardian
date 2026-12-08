@@ -167,7 +167,7 @@ export class ServiceAccountsService {
           body.description ?? '',
         );
       } catch (error) {
-        await this.finishEvent(evtId, 'failed', String(error));
+        await this.failEvent(evtId, error);
         throw error;
       }
 
@@ -210,7 +210,7 @@ export class ServiceAccountsService {
               `Rollback failed deleting Keycloak client ${kc.clientId}: ${String(e)}`,
             ),
           );
-        await this.finishEvent(evtId, 'failed', String(error));
+        await this.failEvent(evtId, error);
         throw error;
       }
 
@@ -268,17 +268,17 @@ export class ServiceAccountsService {
       }
 
       const action: ServiceAccountEventAction =
-        body.enabled !== undefined &&
-        body.enabled !== existing.enabled &&
-        body.description === undefined &&
-        body.scopes === undefined &&
-        body.realmScope === undefined &&
-        body.realmIds === undefined &&
-        body.expiresInDays === undefined
-          ? body.enabled
+        body.enabled === false && existing.enabled
+          ? 'disabled'
+          : body.enabled === true &&
+              !existing.enabled &&
+              body.description === undefined &&
+              body.scopes === undefined &&
+              body.realmScope === undefined &&
+              body.realmIds === undefined &&
+              body.expiresInDays === undefined
             ? 'enabled'
-            : 'disabled'
-          : 'updated';
+            : 'updated';
 
       const evtId = await this.recordPending(actor, {
         serviceAccountId: existing.id,
@@ -296,6 +296,7 @@ export class ServiceAccountsService {
         },
       });
 
+      let toggledKeycloak = false;
       try {
         if (body.enabled !== undefined && body.enabled !== existing.enabled) {
           await this.keycloak.setEnabled(
@@ -303,6 +304,7 @@ export class ServiceAccountsService {
             existing.keycloakClientUuid,
             body.enabled,
           );
+          toggledKeycloak = true;
         }
 
         const nextExpiresAt =
@@ -346,7 +348,20 @@ export class ServiceAccountsService {
         await this.finishEvent(evtId, 'done', null);
         return toServiceAccountView(updated, nextRealmIds);
       } catch (error) {
-        await this.finishEvent(evtId, 'failed', String(error));
+        if (toggledKeycloak) {
+          await this.keycloak
+            .setEnabled(
+              existing.clientId,
+              existing.keycloakClientUuid,
+              existing.enabled,
+            )
+            .catch((e: unknown) =>
+              this.logger.error(
+                `Rollback failed restoring Keycloak enabled=${String(existing.enabled)} for ${existing.clientId}: ${String(e)}`,
+              ),
+            );
+        }
+        await this.failEvent(evtId, error);
         throw error;
       }
     });
@@ -382,7 +397,7 @@ export class ServiceAccountsService {
           clientSecret,
         };
       } catch (error) {
-        await this.finishEvent(evtId, 'failed', String(error));
+        await this.failEvent(evtId, error);
         throw error;
       }
     });
@@ -427,7 +442,7 @@ export class ServiceAccountsService {
         this.revocations.revoke(existing.subject);
         await this.finishEvent(evtId, 'done', null);
       } catch (error) {
-        await this.finishEvent(evtId, 'failed', String(error));
+        await this.failEvent(evtId, error);
         throw error;
       }
     });
@@ -453,10 +468,16 @@ export class ServiceAccountsService {
     const rows = await this.db
       .select({ id: realms.id })
       .from(realms)
-      .where(and(inArray(realms.id, realmIds), gt(realms.depth, 0)));
+      .where(
+        and(
+          inArray(realms.id, realmIds),
+          gt(realms.depth, 0),
+          eq(realms.status, 'active'),
+        ),
+      );
     if (rows.length !== realmIds.length) {
       throw new BadRequestException(
-        'Every realmId must reference an existing sub-realm (depth > 0).',
+        'Every realmId must reference an active sub-realm (depth > 0).',
       );
     }
   }
@@ -527,8 +548,20 @@ export class ServiceAccountsService {
       .set({
         outcome,
         error,
+        // Record completion time on success so restart-seeded token revocations
+        // cover any JWT minted during the Keycloak call window.
+        ...(outcome === 'done' ? { at: new Date() } : {}),
         ...(serviceAccountId ? { serviceAccountId } : {}),
       })
       .where(eq(serviceAccountEvents.id, eventId));
+  }
+
+  private async failEvent(eventId: string, error: unknown): Promise<void> {
+    await this.finishEvent(eventId, 'failed', String(error)).catch(
+      (e: unknown) =>
+        this.logger.warn(
+          `Failed to record failed service account event ${eventId}: ${String(e)}`,
+        ),
+    );
   }
 }

@@ -58,6 +58,10 @@ export class RealmMembersController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<RealmMemberView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'Attaching an existing account by subject requires realmScope "all"; use /members/provision for scoped service accounts.',
+    );
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.members.add(
       realmId,

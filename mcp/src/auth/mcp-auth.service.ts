@@ -3,6 +3,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
@@ -204,10 +205,20 @@ export class McpAuthService {
       this.logger.warn(
         `Keycloak token exchange failed for ${clientId}: ${detail}`,
       );
-      throw new UnauthorizedException('Unable to reach identity provider');
+      throw new ServiceUnavailableException(
+        'Unable to reach identity provider',
+      );
     }
 
     if (!response.ok) {
+      if (response.status >= 500) {
+        this.logger.warn(
+          `Keycloak token endpoint returned ${response.status} for ${clientId}`,
+        );
+        throw new ServiceUnavailableException(
+          'Identity provider temporarily unavailable',
+        );
+      }
       throw new UnauthorizedException(
         'Invalid service account client credentials',
       );
@@ -223,7 +234,9 @@ export class McpAuthService {
       this.logger.warn(
         `Keycloak returned non-JSON token response for ${clientId}`,
       );
-      throw new UnauthorizedException('Invalid identity provider response');
+      throw new ServiceUnavailableException(
+        'Invalid identity provider response',
+      );
     }
     if (typeof body.access_token !== 'string' || !body.access_token) {
       throw new UnauthorizedException(

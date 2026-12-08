@@ -1,4 +1,8 @@
-import { UnauthorizedException, type INestApplication } from '@nestjs/common';
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+  type INestApplication,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
@@ -293,6 +297,8 @@ describe('McpController (Streamable HTTP)', () => {
       listRes.text,
     ).result.tools.map((t) => t.name);
     expect(names).not.toContain('create_sub_realm');
+    expect(names).not.toContain('add_realm_member');
+    expect(names).not.toContain('get_deployment_status');
     expect(names).toContain('get_realm');
     expect(names).toContain('provision_scoped_account');
 
@@ -404,7 +410,34 @@ describe('McpController (Streamable HTTP)', () => {
     );
   });
 
-  it('maps upstream 5xx auth/identity errors to 503 without leaking internal details', async () => {
+  it('rejects dot-segment path traversal in SAFE_SEGMENT tool arguments', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-all',
+      subject: 'sub-all',
+      username: 'service-account-guardian-sa-all',
+      clientId: 'guardian-sa-all',
+      serviceAccountId: '00000000-0000-4000-8000-000000000004',
+      scopes: new Set(['inventory:read', 'audit:read']),
+      realmScope: 'all',
+    });
+
+    const dotRes = await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 39,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm_inventory_service',
+          arguments: { realmId: REALM_ID, serviceId: '..' },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(dotRes.text).toContain('error');
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it('maps upstream 5xx and ServiceUnavailableException auth errors to 503 without leaking details', async () => {
     auth.authenticate.mockRejectedValueOnce(
       new GuardianApiError(500, 'postgres relation missing'),
     );
@@ -415,5 +448,15 @@ describe('McpController (Streamable HTTP)', () => {
     );
     expect(res.status).toBe(503);
     expect(res.text).not.toContain('postgres');
+
+    auth.authenticate.mockRejectedValueOnce(
+      new ServiceUnavailableException('Keycloak timeout'),
+    );
+    const kcRes = await rpc(
+      { jsonrpc: '2.0', id: 41, method: 'tools/list' },
+      'Basic dGVzdDpzZWNyZXQ=',
+    );
+    expect(kcRes.status).toBe(503);
+    expect(kcRes.text).not.toContain('Keycloak timeout');
   });
 });
