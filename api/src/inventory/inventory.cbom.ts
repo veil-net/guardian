@@ -65,6 +65,18 @@ function protocolOf(
 ): { ref: string; name: string; type: string; version?: string } | null {
   if (!row.protocol || row.keyExchange === 'none') return null;
   const p = row.protocol;
+  if (
+    p === 'tls' &&
+    row.tlsVersion &&
+    /^(3(\.0)?|ssl.*|0x0300)$/i.test(row.tlsVersion.trim())
+  ) {
+    return {
+      ref: 'crypto/protocol/ssl@3',
+      name: 'SSL 3',
+      type: PROTOCOL_TYPES.tls,
+      version: '3',
+    };
+  }
   const version =
     p === 'ssh' || p === 'ikev2'
       ? '2'

@@ -102,6 +102,7 @@ export const EVIDENCE = [
   `${P}payload`,
   `${P}incomplete`,
   `${P}joined`,
+  'tls.protocol.name',
   'tls.protocol.version',
   'tls.cipher',
   'tls.curve',

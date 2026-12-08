@@ -149,10 +149,13 @@ export const tlsVersionNumber = (v: string | null) => (v ? v.replace(/^d?tls\s*v
 export const protocolFamily = (s: Pick<ApiInventoryService, "protocol" | "transport">) =>
   s.protocol ? (PROTOCOL[s.protocol] ?? s.protocol.toUpperCase()) : transportLabel(s.transport)
 
-/** "TLS 1.3", "QUIC", "SSH", "UDP". */
+/** "TLS 1.3", "SSL 3.0", "QUIC", "SSH", "UDP". */
 export function protocolLabel(s: Pick<ApiInventoryService, "protocol" | "transport" | "tlsVersion">) {
   const family = protocolFamily(s)
   const version = tlsVersionNumber(s.tlsVersion)
+  if (s.protocol === "tls" && version && /^(3(\.0)?|ssl.*)$/i.test(version.trim())) {
+    return "SSL 3.0"
+  }
   return (s.protocol === "tls" || s.protocol === "dtls") && version ? `${family} ${version}` : family
 }
 
