@@ -1,0 +1,279 @@
+import {
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { ConfigType } from '@nestjs/config';
+import { createHash } from 'node:crypto';
+import { mcpConfig } from '../config/mcp.config';
+import {
+  GuardianApiClient,
+  GuardianApiError,
+} from '../guardian/guardian-api.client';
+
+export type RealmScope = 'all' | 'specific' | 'own-created';
+
+export interface AuthenticatedCaller {
+  accessToken: string;
+  subject: string;
+  username: string;
+  clientId: string;
+  serviceAccountId: string;
+  scopes: Set<string>;
+  realmScope: RealmScope;
+  sourceAddr?: string;
+}
+
+interface AuthMeResponse {
+  subject: string;
+  username?: string;
+  kind?: 'human' | 'service';
+  clientId?: string;
+  serviceAccountId?: string;
+  scopes?: string[];
+  realmScope?: RealmScope;
+}
+
+interface TokenCacheEntry {
+  accessToken: string;
+  expiresAtMs: number;
+}
+
+const TOKEN_EXPIRY_SKEW_MS = 30_000;
+const MAX_TOKEN_CACHE_ENTRIES = 512;
+
+/**
+ * Authenticates external MCP callers using either:
+ *   1. `Authorization: Bearer <keycloak-jwt>` (forwarded directly to the API), or
+ *   2. `Authorization: Basic <base64(client_id:client_secret)>` (exchanged
+ *      internally against Keycloak's OIDC token endpoint via `client_credentials`
+ *      and cached until 30 s before expiry).
+ *
+ * Every request then resolves live capability scopes and realm limits via
+ * `GET /auth/me` on `http://api:3001`, ensuring revoked or edited service
+ * accounts take effect immediately and only service accounts may use MCP.
+ */
+@Injectable()
+export class McpAuthService {
+  private readonly logger = new Logger(McpAuthService.name);
+  private readonly tokenCache = new Map<string, TokenCacheEntry>();
+
+  constructor(
+    @Inject(mcpConfig.KEY)
+    private readonly config: ConfigType<typeof mcpConfig>,
+    private readonly api: GuardianApiClient,
+  ) {}
+
+  async authenticate(
+    authorizationHeader: string | undefined,
+    sourceAddr?: string,
+  ): Promise<AuthenticatedCaller> {
+    if (!authorizationHeader || !authorizationHeader.trim()) {
+      throw new UnauthorizedException(
+        'Missing Authorization header (expected Bearer JWT or Basic client credentials)',
+      );
+    }
+
+    const trimmed = authorizationHeader.trim();
+    const space = trimmed.indexOf(' ');
+    if (space <= 0) {
+      throw new UnauthorizedException('Malformed Authorization header');
+    }
+
+    const scheme = trimmed.slice(0, space).toLowerCase();
+    const credential = trimmed.slice(space + 1).trim();
+    if (!credential) {
+      throw new UnauthorizedException('Empty Authorization credential');
+    }
+
+    if (scheme === 'bearer') {
+      return this.resolveCaller(credential, sourceAddr);
+    }
+
+    if (scheme === 'basic') {
+      const { clientId, clientSecret } = decodeBasicCredential(credential);
+      const cacheKey = hashCredentials(clientId, clientSecret);
+      const cached = this.getCachedToken(cacheKey);
+      const token =
+        cached ??
+        (await this.exchangeClientCredentials(
+          clientId,
+          clientSecret,
+          cacheKey,
+        ));
+
+      try {
+        return await this.resolveCaller(token, sourceAddr);
+      } catch (error) {
+        // If a cached token was rejected (e.g. rotated or expired early), evict
+        // and exchange once more before failing closed.
+        if (cached && error instanceof UnauthorizedException) {
+          this.tokenCache.delete(cacheKey);
+          const fresh = await this.exchangeClientCredentials(
+            clientId,
+            clientSecret,
+            cacheKey,
+          );
+          return this.resolveCaller(fresh, sourceAddr);
+        }
+        throw error;
+      }
+    }
+
+    throw new UnauthorizedException(
+      'Unsupported Authorization scheme (expected Bearer or Basic)',
+    );
+  }
+
+  private async resolveCaller(
+    accessToken: string,
+    sourceAddr?: string,
+  ): Promise<AuthenticatedCaller> {
+    let me: AuthMeResponse;
+    try {
+      me = await this.api.get<AuthMeResponse>('/auth/me', {
+        accessToken,
+        sourceAddr,
+      });
+    } catch (error) {
+      if (error instanceof GuardianApiError) {
+        if (error.status === 401) {
+          throw new UnauthorizedException(error.message);
+        }
+        if (error.status === 403) {
+          throw new ForbiddenException(error.message);
+        }
+      }
+      throw error;
+    }
+
+    if (me.kind !== 'service' || !me.clientId || !me.serviceAccountId) {
+      throw new ForbiddenException(
+        'MCP access requires a Guardian service account',
+      );
+    }
+
+    return {
+      accessToken,
+      subject: me.subject,
+      username: me.username ?? me.clientId,
+      clientId: me.clientId,
+      serviceAccountId: me.serviceAccountId,
+      scopes: new Set(Array.isArray(me.scopes) ? me.scopes : []),
+      realmScope: me.realmScope ?? 'specific',
+      sourceAddr,
+    };
+  }
+
+  private getCachedToken(cacheKey: string): string | null {
+    const entry = this.tokenCache.get(cacheKey);
+    if (!entry) return null;
+    if (Date.now() >= entry.expiresAtMs) {
+      this.tokenCache.delete(cacheKey);
+      return null;
+    }
+    return entry.accessToken;
+  }
+
+  private async exchangeClientCredentials(
+    clientId: string,
+    clientSecret: string,
+    cacheKey: string,
+  ): Promise<string> {
+    const form = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+    });
+
+    let response: Response;
+    try {
+      response = await fetch(this.config.keycloakTokenUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: form.toString(),
+        signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Keycloak token exchange failed for ${clientId}: ${detail}`,
+      );
+      throw new UnauthorizedException('Unable to reach identity provider');
+    }
+
+    if (!response.ok) {
+      throw new UnauthorizedException(
+        'Invalid service account client credentials',
+      );
+    }
+
+    const body = (await response.json()) as {
+      access_token?: unknown;
+      expires_in?: unknown;
+    };
+    if (typeof body.access_token !== 'string' || !body.access_token) {
+      throw new UnauthorizedException(
+        'Identity provider returned no access token',
+      );
+    }
+
+    const expiresInSec =
+      typeof body.expires_in === 'number' && Number.isFinite(body.expires_in)
+        ? body.expires_in
+        : 300;
+    const ttlMs = Math.max(0, expiresInSec * 1_000 - TOKEN_EXPIRY_SKEW_MS);
+
+    if (ttlMs > 0) {
+      if (this.tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
+        const oldestKey = this.tokenCache.keys().next().value;
+        if (oldestKey !== undefined) this.tokenCache.delete(oldestKey);
+      }
+      this.tokenCache.set(cacheKey, {
+        accessToken: body.access_token,
+        expiresAtMs: Date.now() + ttlMs,
+      });
+    }
+
+    return body.access_token;
+  }
+}
+
+function decodeBasicCredential(encoded: string): {
+  clientId: string;
+  clientSecret: string;
+} {
+  let decoded: string;
+  try {
+    decoded = Buffer.from(encoded, 'base64').toString('utf8');
+  } catch {
+    throw new UnauthorizedException('Malformed Basic Authorization header');
+  }
+  const sep = decoded.indexOf(':');
+  if (sep <= 0) {
+    throw new UnauthorizedException(
+      'Basic Authorization header must contain client_id:client_secret',
+    );
+  }
+  const clientId = decoded.slice(0, sep);
+  const clientSecret = decoded.slice(sep + 1);
+  if (!clientId || !clientSecret) {
+    throw new UnauthorizedException(
+      'Basic Authorization header must contain non-empty client_id and client_secret',
+    );
+  }
+  return { clientId, clientSecret };
+}
+
+function hashCredentials(clientId: string, clientSecret: string): string {
+  return createHash('sha256')
+    .update(clientId)
+    .update('\0')
+    .update(clientSecret)
+    .digest('hex');
+}

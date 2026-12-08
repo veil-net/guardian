@@ -3,6 +3,7 @@
 # brings (the second site, at the end).
 #
 #   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
+#   /mcp, /mcp/*                   Guardian MCP server: Streamable HTTP for scoped service accounts
 #   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
 #   GET /ca/<authority>/<file>     each certificate authority's revocation lists and CA
 #                                  certificates, which relying parties fetch: public by design
@@ -132,6 +133,13 @@
 	@otlp path /opentelemetry.proto.collector.*
 	handle @otlp {
 		reverse_proxy h2c://collector:4317 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		reverse_proxy http://mcp:3002 {
 			header_up X-Forwarded-For {client_ip}
 		}
 	}

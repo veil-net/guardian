@@ -214,6 +214,18 @@ jobs:
       - name: Typecheck, the specs and the e2e suite included, then the unit tests
         run: ci/run.sh "$NODE_IMAGE" api sh -c 'pnpm exec tsc --noEmit -p tsconfig.json && pnpm test'
 
+  mcp:
+    name: MCP · unit
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, Docker]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Typecheck and unit tests
+        run: ci/run.sh "$NODE_IMAGE" mcp sh -c 'pnpm exec tsc --noEmit -p tsconfig.json && pnpm test'
+
   app:
     name: App · typecheck
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -386,7 +398,7 @@ jobs:
       fail-fast: false
       matrix:
         # Each service's build context is the directory of the same name.
-        service: [app, caddy, keycloak, collector, prometheus, postgres]
+        service: [app, mcp, caddy, keycloak, collector, prometheus, postgres]
     env:
       TAG: guardian-ci/${{ matrix.service }}:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
