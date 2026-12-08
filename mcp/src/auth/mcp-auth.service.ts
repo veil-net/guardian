@@ -27,6 +27,18 @@ export interface AuthenticatedCaller {
   sourceAddr?: string;
 }
 
+export function hasPermission(
+  held: ReadonlySet<string>,
+  required: string,
+): boolean {
+  if (held.has(required)) return true;
+  if (required.endsWith(':read')) {
+    const resource = required.slice(0, -':read'.length);
+    if (held.has(`${resource}:write`)) return true;
+  }
+  return false;
+}
+
 interface AuthMeResponse {
   subject: string;
   username?: string;
@@ -34,6 +46,7 @@ interface AuthMeResponse {
   clientId?: string;
   serviceAccountId?: string;
   scopes?: string[];
+  permissions?: string[];
   realmScope?: RealmScope;
 }
 
@@ -163,13 +176,18 @@ export class McpAuthService {
       );
     }
 
+    const raw = Array.isArray(me.permissions)
+      ? me.permissions
+      : Array.isArray(me.scopes)
+        ? me.scopes
+        : [];
     return {
       accessToken,
       subject: me.subject,
       username: me.username ?? me.clientId,
       clientId: me.clientId,
       serviceAccountId: me.serviceAccountId,
-      scopes: new Set(Array.isArray(me.scopes) ? me.scopes : []),
+      scopes: new Set(raw),
       realmScope: me.realmScope ?? 'specific',
       sourceAddr,
     };

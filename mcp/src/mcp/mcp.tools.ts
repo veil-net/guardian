@@ -4,7 +4,10 @@ import type {
   ToolAnnotations,
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { AuthenticatedCaller } from '../auth/mcp-auth.service';
+import {
+  hasPermission,
+  type AuthenticatedCaller,
+} from '../auth/mcp-auth.service';
 import {
   GuardianApiClient,
   GuardianApiError,
@@ -50,7 +53,7 @@ function hasAnyScope(
   caller: AuthenticatedCaller,
   ...required: string[]
 ): boolean {
-  return required.some((scope) => caller.scopes.has(scope));
+  return required.some((scope) => hasPermission(caller.scopes, scope));
 }
 
 function toRequestContext(caller: AuthenticatedCaller): RequestContext {
@@ -192,7 +195,7 @@ export function registerGuardianTools(
 
   register(
     'get_conflux_release',
-    ['realms:read', 'nodes:read', 'nodes:manage'],
+    ['realms:read', 'nodes:read'],
     {
       title: 'Get Conflux Release',
       description:
@@ -206,7 +209,7 @@ export function registerGuardianTools(
 
   register(
     'list_realms',
-    ['realms:read', 'realms:manage'],
+    ['realms:read'],
     {
       title: 'List Realms',
       description:
@@ -224,7 +227,7 @@ export function registerGuardianTools(
 
   register(
     'get_realm',
-    ['realms:read', 'realms:manage'],
+    ['realms:read'],
     {
       title: 'Get Realm',
       description: 'Gets details of a single Guardian realm by UUID.',
@@ -239,7 +242,7 @@ export function registerGuardianTools(
   if (caller.realmScope !== 'specific') {
     register(
       'create_sub_realm',
-      ['realms:manage'],
+      ['realms:write'],
       {
         title: 'Create Sub-Realm',
         description:
@@ -274,7 +277,7 @@ export function registerGuardianTools(
 
   register(
     'update_realm',
-    ['realms:manage'],
+    ['realms:write'],
     {
       title: 'Update Realm',
       description:
@@ -299,7 +302,7 @@ export function registerGuardianTools(
 
   register(
     'archive_sub_realm',
-    ['realms:manage'],
+    ['realms:write'],
     {
       title: 'Archive Sub-Realm',
       description: 'Archives a sub-realm (cannot archive the root realm).',
@@ -315,7 +318,7 @@ export function registerGuardianTools(
 
   register(
     'list_realm_members',
-    ['accounts:read', 'accounts:provision-scoped'],
+    ['realm-members:read'],
     {
       title: 'List Sub-Realm Members',
       description:
@@ -331,7 +334,7 @@ export function registerGuardianTools(
 
   register(
     'provision_scoped_account',
-    ['accounts:provision-scoped'],
+    ['realm-members:write'],
     {
       title: 'Provision Scoped Sub-Realm Account',
       description:
@@ -370,7 +373,7 @@ export function registerGuardianTools(
   if (caller.realmScope === 'all') {
     register(
       'add_realm_member',
-      ['accounts:provision-scoped'],
+      ['realm-members:write'],
       {
         title: 'Add Sub-Realm Member',
         description:
@@ -395,7 +398,7 @@ export function registerGuardianTools(
 
   register(
     'update_realm_member',
-    ['accounts:provision-scoped'],
+    ['realm-members:write'],
     {
       title: 'Update Sub-Realm Member Access',
       description:
@@ -417,7 +420,7 @@ export function registerGuardianTools(
 
   register(
     'remove_realm_member',
-    ['accounts:provision-scoped'],
+    ['realm-members:write'],
     {
       title: 'Remove Sub-Realm Member',
       description:
@@ -437,7 +440,7 @@ export function registerGuardianTools(
 
   register(
     'reset_scoped_account_password',
-    ['accounts:provision-scoped'],
+    ['realm-members:write'],
     {
       title: 'Reset Scoped Account Password',
       description:
@@ -457,7 +460,7 @@ export function registerGuardianTools(
 
   register(
     'set_scoped_account_enabled',
-    ['accounts:provision-scoped'],
+    ['realm-members:write'],
     {
       title: 'Enable or Disable Scoped Account',
       description:
@@ -479,7 +482,7 @@ export function registerGuardianTools(
 
   register(
     'delete_scoped_account',
-    ['accounts:provision-scoped'],
+    ['realm-members:write'],
     {
       title: 'Delete Scoped Account',
       description:
@@ -501,7 +504,7 @@ export function registerGuardianTools(
 
   register(
     'list_nodes',
-    ['nodes:read', 'nodes:manage', 'nodes:control'],
+    ['nodes:read', 'node-control:write'],
     {
       title: 'List Realm Nodes',
       description: 'Lists commissioned Conflux nodes in a realm.',
@@ -526,7 +529,7 @@ export function registerGuardianTools(
 
   register(
     'get_node',
-    ['nodes:read', 'nodes:manage', 'nodes:control'],
+    ['nodes:read', 'node-control:write'],
     {
       title: 'Get Node',
       description: 'Returns details for a single node in a realm.',
@@ -545,7 +548,7 @@ export function registerGuardianTools(
 
   register(
     'commission_node',
-    ['nodes:manage'],
+    ['nodes:write'],
     {
       title: 'Commission Node',
       description:
@@ -609,7 +612,7 @@ export function registerGuardianTools(
 
   register(
     'get_node_manifest',
-    ['nodes:manage'],
+    ['nodes:write'],
     {
       title: 'Get Node Enrolment Manifest',
       description:
@@ -629,7 +632,7 @@ export function registerGuardianTools(
 
   register(
     'revoke_node',
-    ['nodes:manage'],
+    ['nodes:write'],
     {
       title: 'Revoke Node',
       description:
@@ -649,7 +652,7 @@ export function registerGuardianTools(
 
   register(
     'delete_node',
-    ['nodes:manage'],
+    ['nodes:write'],
     {
       title: 'Permanently Delete Revoked Node',
       description: 'Permanently removes a previously revoked node record.',
@@ -670,7 +673,7 @@ export function registerGuardianTools(
 
   register(
     'list_blocks',
-    ['nodes:read', 'nodes:control', 'telemetry:read'],
+    ['node-control:read', 'nodes:read', 'telemetry:read'],
     {
       title: 'List Realm Blocks',
       description: 'Lists active peer blocks enforced across a realm.',
@@ -685,7 +688,7 @@ export function registerGuardianTools(
 
   register(
     'block_node',
-    ['nodes:control'],
+    ['node-control:write'],
     {
       title: 'Block Node',
       description:
@@ -718,7 +721,7 @@ export function registerGuardianTools(
 
   register(
     'unblock_node',
-    ['nodes:control'],
+    ['node-control:write'],
     {
       title: 'Unblock Node',
       description: 'Lifts an active peer block on a node.',
@@ -737,7 +740,7 @@ export function registerGuardianTools(
 
   register(
     'get_realm_compartments',
-    ['nodes:control'],
+    ['node-control:write'],
     {
       title: 'Get Realm Compartments',
       description:
@@ -753,7 +756,7 @@ export function registerGuardianTools(
 
   register(
     'get_node_taints',
-    ['nodes:control'],
+    ['node-control:write'],
     {
       title: 'Get Node Taints',
       description:
@@ -773,7 +776,7 @@ export function registerGuardianTools(
 
   register(
     'set_node_taints',
-    ['nodes:control'],
+    ['node-control:write'],
     {
       title: 'Set Node Taints',
       description:
@@ -800,7 +803,7 @@ export function registerGuardianTools(
 
   register(
     'get_node_subnets',
-    ['nodes:manage', 'nodes:control'],
+    ['nodes:write', 'node-control:write'],
     {
       title: 'Get Node Served Subnets',
       description: 'Queries the subnets currently served by a node.',
@@ -819,7 +822,7 @@ export function registerGuardianTools(
 
   register(
     'set_node_subnets',
-    ['nodes:manage', 'nodes:control'],
+    ['nodes:write', 'node-control:write'],
     {
       title: 'Set Node Served Subnets',
       description: 'Updates the subnets served by a node.',
@@ -991,7 +994,7 @@ export function registerGuardianTools(
 
   register(
     'get_realm_renewals',
-    ['telemetry:read', 'audit:read'],
+    ['telemetry:read', 'audit-logs:read'],
     {
       title: 'Get Realm Credential Renewals',
       description:
@@ -1007,7 +1010,7 @@ export function registerGuardianTools(
 
   register(
     'get_realm_renewal_history',
-    ['telemetry:read', 'audit:read'],
+    ['telemetry:read', 'audit-logs:read'],
     {
       title: 'Get Realm Renewal History',
       description: 'Returns paginated credential renewal history for a realm.',
@@ -1187,7 +1190,7 @@ export function registerGuardianTools(
 
   register(
     'get_realm_control_events',
-    ['audit:read'],
+    ['node-control:read', 'audit-logs:read'],
     {
       title: 'Get Realm Control Events',
       description:
@@ -1215,7 +1218,7 @@ export function registerGuardianTools(
   if (caller.realmScope === 'all') {
     register(
       'get_all_control_events',
-      ['audit:read'],
+      ['audit-logs:read'],
       {
         title: 'Get All Control Events',
         description:
@@ -1234,7 +1237,7 @@ export function registerGuardianTools(
 
     register(
       'get_audit_catalogue',
-      ['audit:read'],
+      ['compliance:read'],
       {
         title: 'Get Compliance Check Catalogue',
         description:
@@ -1246,7 +1249,7 @@ export function registerGuardianTools(
 
     register(
       'list_audit_tests',
-      ['audit:read'],
+      ['compliance:read'],
       {
         title: 'List Compliance Test Runs',
         description: 'Lists recent compliance verification runs.',
@@ -1257,7 +1260,7 @@ export function registerGuardianTools(
 
     register(
       'get_audit_test',
-      ['audit:read'],
+      ['compliance:read'],
       {
         title: 'Get Compliance Test Detail',
         description:
@@ -1275,7 +1278,7 @@ export function registerGuardianTools(
 
     register(
       'get_sign_ins',
-      ['audit:read'],
+      ['audit-logs:read'],
       {
         title: 'Get Sign-In Audit Log',
         description: 'Returns paginated Keycloak sign-in audit events.',
@@ -1302,7 +1305,7 @@ export function registerGuardianTools(
 
     register(
       'get_keycloak_changes',
-      ['audit:read'],
+      ['audit-logs:read'],
       {
         title: 'Get Keycloak Admin Changes',
         description: 'Returns paginated Keycloak administrative change events.',
@@ -1317,6 +1320,17 @@ export function registerGuardianTools(
       ({ from, to, limit, cursor }) =>
         api.get('/audit/keycloak-changes', ctx, { from, to, limit, cursor }),
     );
+    register(
+      'run_compliance_tests',
+      ['compliance:write'],
+      {
+        title: 'Run Compliance Tests',
+        description:
+          'Runs all automated Guardian compliance checks and returns the updated test results.',
+        annotations: MUTATING,
+      },
+      () => api.post('/audit/tests/run', ctx),
+    );
   }
 
   // --- PKI ------------------------------------------------------------------
@@ -1324,7 +1338,7 @@ export function registerGuardianTools(
   if (caller.realmScope === 'all') {
     register(
       'get_pki_toolkit',
-      ['pki:read', 'pki:manage'],
+      ['pki-authorities:read', 'pki-certificates:read'],
       {
         title: 'Get PKI Toolkit Status',
         description:
@@ -1336,7 +1350,7 @@ export function registerGuardianTools(
 
     register(
       'list_pki_authorities',
-      ['pki:read', 'pki:manage'],
+      ['pki-authorities:read', 'pki-certificates:read'],
       {
         title: 'List PKI Authorities',
         description: 'Lists Guardian-managed certificate authorities.',
@@ -1347,7 +1361,7 @@ export function registerGuardianTools(
 
     register(
       'get_pki_authority',
-      ['pki:read', 'pki:manage'],
+      ['pki-authorities:read', 'pki-certificates:read'],
       {
         title: 'Get PKI Authority',
         description: 'Returns details for a single certificate authority.',
@@ -1361,8 +1375,27 @@ export function registerGuardianTools(
     );
 
     register(
+      'publish_pki_crl',
+      ['pki-authorities:write'],
+      {
+        title: 'Publish Authority CRL',
+        description:
+          'Publishes fresh certificate revocation lists for a Guardian authority.',
+        inputSchema: {
+          authorityId: UUID.describe('Authority UUID'),
+        },
+        annotations: MUTATING,
+      },
+      ({ authorityId }) =>
+        api.post(
+          `/pki/authorities/${encodeURIComponent(authorityId)}/crl`,
+          ctx,
+        ),
+    );
+
+    register(
       'list_pki_certificates',
-      ['pki:read', 'pki:manage'],
+      ['pki-certificates:read'],
       {
         title: 'List PKI Certificates',
         description:
@@ -1388,7 +1421,7 @@ export function registerGuardianTools(
 
     register(
       'get_pki_certificate',
-      ['pki:read', 'pki:manage'],
+      ['pki-certificates:read'],
       {
         title: 'Get PKI Certificate',
         description:
@@ -1404,7 +1437,7 @@ export function registerGuardianTools(
 
     register(
       'list_pki_endpoints',
-      ['pki:read', 'pki:manage'],
+      ['endpoints:read'],
       {
         title: 'List Watched TLS Endpoints',
         description:
@@ -1416,7 +1449,7 @@ export function registerGuardianTools(
 
     register(
       'get_pki_events',
-      ['pki:read', 'pki:manage', 'audit:read'],
+      ['audit-logs:read'],
       {
         title: 'Get PKI Audit Events',
         description:
@@ -1435,7 +1468,7 @@ export function registerGuardianTools(
 
     register(
       'inspect_pki_request',
-      ['pki:manage'],
+      ['pki-certificates:write'],
       {
         title: 'Inspect PKCS#10 CSR',
         description:
@@ -1450,7 +1483,7 @@ export function registerGuardianTools(
 
     register(
       'issue_pki_certificate',
-      ['pki:manage'],
+      ['pki-certificates:write'],
       {
         title: 'Issue PKI Certificate',
         description:
@@ -1487,7 +1520,7 @@ export function registerGuardianTools(
 
     register(
       'renew_pki_certificate',
-      ['pki:manage'],
+      ['pki-certificates:write'],
       {
         title: 'Renew PKI Certificate',
         description:
@@ -1507,8 +1540,40 @@ export function registerGuardianTools(
     );
 
     register(
+      'revoke_pki_certificate',
+      ['pki-authorities:write'],
+      {
+        title: 'Revoke PKI Certificate',
+        description:
+          'Revokes an issued certificate by hex serial number and publishes an updated CRL.',
+        inputSchema: {
+          serial: CERT_SERIAL.describe('Certificate serial number'),
+          reason: z
+            .enum([
+              'unspecified',
+              'keyCompromise',
+              'cACompromise',
+              'affiliationChanged',
+              'superseded',
+              'cessationOfOperation',
+            ])
+            .describe('RFC 5280 revocation reason'),
+        },
+        annotations: DESTRUCTIVE,
+      },
+      ({ serial, reason }) =>
+        api.post(
+          `/pki/certificates/${encodeURIComponent(serial)}/revoke`,
+          ctx,
+          {
+            reason,
+          },
+        ),
+    );
+
+    register(
       'watch_pki_endpoint',
-      ['pki:manage'],
+      ['endpoints:write'],
       {
         title: 'Watch TLS Endpoint',
         description:
@@ -1535,7 +1600,7 @@ export function registerGuardianTools(
 
     register(
       'probe_pki_endpoints',
-      ['pki:manage'],
+      ['endpoints:write'],
       {
         title: 'Probe All Watched TLS Endpoints',
         description:
@@ -1547,7 +1612,7 @@ export function registerGuardianTools(
 
     register(
       'probe_pki_endpoint',
-      ['pki:manage'],
+      ['endpoints:write'],
       {
         title: 'Probe Watched TLS Endpoint',
         description: 'Triggers an immediate TLS probe of one watched endpoint.',
@@ -1562,7 +1627,7 @@ export function registerGuardianTools(
 
     register(
       'remove_pki_endpoint',
-      ['pki:manage'],
+      ['endpoints:write'],
       {
         title: 'Remove Watched TLS Endpoint',
         description: 'Removes a TLS endpoint from PKI monitoring.',

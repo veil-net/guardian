@@ -1,6 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { AuthenticatedCaller } from '../auth/mcp-auth.service';
+import {
+  hasPermission,
+  type AuthenticatedCaller,
+} from '../auth/mcp-auth.service';
 
 const ARCHITECTURE_GUIDE = `# Guardian Architecture Reference
 
@@ -13,7 +16,7 @@ Guardian is the control plane for VeilNet post-quantum overlays built on Anchor 
 ## Identity & Access Control
 - **Global operators**: Hold a tier on the Guardian role ladder (\`guardian-user\`, \`guardian-auditor\`, \`guardian-manager\`, \`guardian-admin\`).
 - **Scoped sub-realm managers (\`guardian-manager\` with \`realmScope: "specific"\`)**: Manager accounts allocated to one or more sub-realms (\`viewer\` or \`operator\`). They see only their allocated sub-realm(s) and cannot access global settings, audit, Manage, PKI, or other realms.
-- **Service accounts (\`guardian-service-account\`)**: Confidential Keycloak OIDC \`client_credentials\` clients bound to explicit capability scopes (\`realms:read\`, \`telemetry:read\`, \`nodes:control\`, \`accounts:provision-scoped\`, etc.) and a realm scope (\`all\`, \`specific\`, or \`own-created\`).
+- **Service accounts (\`guardian-service-account\`)**: Confidential Keycloak OIDC \`client_credentials\` clients bound to RBAC resource privileges (\`realms:read\`, \`realms:write\`, \`telemetry:read\`, \`node-control:write\`, \`realm-members:write\`, etc., where \`write\` implies \`read\`) and a realm scope (\`all\`, \`specific\`, or \`own-created\`).
 `;
 
 const ENROLMENT_GUIDE = `# Node Enrolment Reference
@@ -102,8 +105,8 @@ export function registerGuardianResourcesAndPrompts(
   );
 
   if (
-    caller.scopes.has('telemetry:read') ||
-    caller.scopes.has('inventory:read')
+    hasPermission(caller.scopes, 'telemetry:read') ||
+    hasPermission(caller.scopes, 'inventory:read')
   ) {
     server.registerPrompt(
       'investigate_realm_flows',
@@ -130,7 +133,7 @@ export function registerGuardianResourcesAndPrompts(
                 '1. Call `get_realm` and `list_nodes` (if permitted) to establish realm context.',
                 '2. Call `get_realm_flows` (window: 15m, 1h, or 24h) and `list_blocks` to inspect active traffic patterns, unexpected destinations, and existing containment.',
                 '3. If `inventory:read` is available, call `get_realm_inventory` and `get_realm_migration_plan` (window: 24h, 7d, 30d, or 90d) to identify classical/non-PQC or vulnerable services.',
-                '4. Summarize anomalies, risk findings, and concrete remediation steps (such as `block_node` or `set_node_taints` if `nodes:control` is held). Never apply destructive containment without explicit operator confirmation.',
+                '4. Summarize anomalies, risk findings, and concrete remediation steps (such as `block_node` or `set_node_taints` if `node-control:write` is held). Never apply destructive containment without explicit operator confirmation.',
               ].join('\n'),
             },
           },
@@ -141,8 +144,8 @@ export function registerGuardianResourcesAndPrompts(
 
   if (
     caller.realmScope !== 'specific' &&
-    caller.scopes.has('realms:manage') &&
-    caller.scopes.has('accounts:provision-scoped')
+    hasPermission(caller.scopes, 'realms:write') &&
+    hasPermission(caller.scopes, 'realm-members:write')
   ) {
     server.registerPrompt(
       'provision_scoped_realm',

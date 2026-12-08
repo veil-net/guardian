@@ -68,6 +68,23 @@ describe('McpAuthService', () => {
     expect(caller.realmScope).toBe('all');
   });
 
+  it('prefers resolved permissions from /auth/me when present', async () => {
+    const { service, api } = makeService();
+    api.get.mockResolvedValue({
+      subject: 'sub-sa-w',
+      username: 'service-account-guardian-sa-w',
+      kind: 'service',
+      clientId: 'guardian-sa-w',
+      serviceAccountId: '00000000-0000-4000-8000-000000000009',
+      scopes: ['realms:write'],
+      permissions: ['realms:read', 'realms:write'],
+      realmScope: 'all',
+    });
+
+    const caller = await service.authenticate('Bearer jwt-token-w');
+    expect([...caller.scopes]).toEqual(['realms:read', 'realms:write']);
+  });
+
   it('rejects human JWTs on MCP with 403 Forbidden', async () => {
     const { service, api } = makeService();
     api.get.mockResolvedValue({
@@ -104,7 +121,13 @@ describe('McpAuthService', () => {
       kind: 'service',
       clientId: 'guardian-sa-edu',
       serviceAccountId: '00000000-0000-4000-8000-000000000002',
-      scopes: ['realms:manage', 'accounts:provision-scoped'],
+      scopes: ['realms:write', 'realm-members:write'],
+      permissions: [
+        'realms:read',
+        'realms:write',
+        'realm-members:read',
+        'realm-members:write',
+      ],
       realmScope: 'own-created',
     };
 

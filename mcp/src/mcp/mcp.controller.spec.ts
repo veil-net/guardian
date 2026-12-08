@@ -108,7 +108,7 @@ describe('McpController (Streamable HTTP)', () => {
         'realms:read',
         'telemetry:read',
         'inventory:read',
-        'nodes:control',
+        'node-control:write',
       ]),
       realmScope: 'all',
     });
@@ -149,11 +149,7 @@ describe('McpController (Streamable HTTP)', () => {
       username: 'service-account-guardian-sa-prov',
       clientId: 'guardian-sa-prov',
       serviceAccountId: '00000000-0000-4000-8000-000000000002',
-      scopes: new Set([
-        'realms:manage',
-        'accounts:provision-scoped',
-        'nodes:manage',
-      ]),
+      scopes: new Set(['realms:write', 'realm-members:write', 'nodes:write']),
       realmScope: 'own-created',
     });
 
@@ -182,7 +178,7 @@ describe('McpController (Streamable HTTP)', () => {
       username: 'service-account-guardian-sa-prov',
       clientId: 'guardian-sa-prov',
       serviceAccountId: '00000000-0000-4000-8000-000000000002',
-      scopes: new Set(['realms:manage', 'accounts:provision-scoped']),
+      scopes: new Set(['realms:write', 'realm-members:write']),
       realmScope: 'own-created',
       sourceAddr: '198.51.100.9',
     });
@@ -281,11 +277,7 @@ describe('McpController (Streamable HTTP)', () => {
       username: 'service-account-guardian-sa-spec',
       clientId: 'guardian-sa-spec',
       serviceAccountId: '00000000-0000-4000-8000-000000000003',
-      scopes: new Set([
-        'realms:manage',
-        'accounts:provision-scoped',
-        'nodes:manage',
-      ]),
+      scopes: new Set(['realms:write', 'realm-members:write', 'nodes:write']),
       realmScope: 'specific',
     });
 
@@ -321,8 +313,8 @@ describe('McpController (Streamable HTTP)', () => {
       serviceAccountId: '00000000-0000-4000-8000-000000000004',
       scopes: new Set([
         'telemetry:read',
-        'audit:read',
-        'pki:read',
+        'audit-logs:read',
+        'pki-certificates:read',
         'nodes:read',
       ]),
       realmScope: 'all',
@@ -417,7 +409,7 @@ describe('McpController (Streamable HTTP)', () => {
       username: 'service-account-guardian-sa-all',
       clientId: 'guardian-sa-all',
       serviceAccountId: '00000000-0000-4000-8000-000000000004',
-      scopes: new Set(['inventory:read', 'audit:read']),
+      scopes: new Set(['inventory:read', 'audit-logs:read']),
       realmScope: 'all',
     });
 
@@ -458,5 +450,31 @@ describe('McpController (Streamable HTTP)', () => {
     );
     expect(kcRes.status).toBe(503);
     expect(kcRes.text).not.toContain('Keycloak timeout');
+  });
+
+  it('treats <resource>:write as implying <resource>:read and exposes authority/compliance write tools', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-w',
+      subject: 'sub-w',
+      username: 'service-account-guardian-sa-w',
+      clientId: 'guardian-sa-w',
+      serviceAccountId: '00000000-0000-4000-8000-000000000005',
+      scopes: new Set(['pki-authorities:write', 'compliance:write']),
+      realmScope: 'all',
+    });
+
+    const listRes = await rpc(
+      { jsonrpc: '2.0', id: 50, method: 'tools/list' },
+      'Bearer tok-w',
+    ).expect(200);
+    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+      listRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(names).toContain('list_pki_authorities');
+    expect(names).toContain('publish_pki_crl');
+    expect(names).toContain('revoke_pki_certificate');
+    expect(names).toContain('list_audit_tests');
+    expect(names).toContain('run_compliance_tests');
+    expect(names).not.toContain('issue_pki_certificate');
   });
 });
