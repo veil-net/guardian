@@ -97,7 +97,7 @@ function countsOf(flows: ApiFlow[], key: (f: ApiFlow) => string) {
 export function FlowsTab({ n }: { n: NodeView }) {
   const g = useConsole()
   const [window, setWindow] = React.useState<FlowWindow>("1h")
-  const q = useNodeFlows(n.realm, n.id, window, { enabled: g.can.audit, poll: g.live })
+  const q = useNodeFlows(n.realm, n.id, window, { enabled: g.can.realmAudit, poll: g.live })
   const refresh = useRefreshNodeFlows(n.realm, n.id, window)
 
   const windowControl = <Segmented label="Flow window" value={window} onValueChange={setWindow} items={WINDOWS} />

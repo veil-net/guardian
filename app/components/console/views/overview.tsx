@@ -65,7 +65,11 @@ function Overview() {
     <Page>
       <PageHeader
         title="Overview"
-        description={`Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`}
+        description={
+          realms === 0
+            ? "Security posture for your account."
+            : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
+        }
       >
         {g.can.discoverGlobal && (
           // The whole fleet's CBOM: a link, the browser saves what the API names. The phone keeps the one main action.

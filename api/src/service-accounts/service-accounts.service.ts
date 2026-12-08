@@ -214,7 +214,7 @@ export class ServiceAccountsService {
         throw error;
       }
 
-      await this.finishEvent(evtId, 'done', null, row.id);
+      await this.settleEvent(evtId, row.id);
       const { mcpUrl, tokenUrl } = this.endpoints();
       this.logger.log(
         `Service account created: ${row.name} (${row.clientId}) by ${actor.username ?? actor.subject}`,
@@ -348,7 +348,7 @@ export class ServiceAccountsService {
         if (body.enabled === false) {
           this.revocations.revoke(existing.subject);
         }
-        await this.finishEvent(evtId, 'done', null);
+        await this.settleEvent(evtId);
         return toServiceAccountView(updated, nextRealmIds);
       } catch (error) {
         if (toggledKeycloak) {
@@ -393,7 +393,7 @@ export class ServiceAccountsService {
           existing.keycloakClientUuid,
         );
         this.revocations.revoke(existing.subject);
-        await this.finishEvent(evtId, 'done', null);
+        await this.settleEvent(evtId);
         return {
           id: existing.id,
           clientId: existing.clientId,
@@ -445,7 +445,7 @@ export class ServiceAccountsService {
             updatedAt: new Date(),
           })
           .where(eq(serviceAccounts.id, existing.id));
-        await this.finishEvent(evtId, 'done', null);
+        await this.settleEvent(evtId);
       } catch (error) {
         await this.failEvent(evtId, error);
         throw error;
@@ -559,6 +559,23 @@ export class ServiceAccountsService {
         ...(serviceAccountId ? { serviceAccountId } : {}),
       })
       .where(eq(serviceAccountEvents.id, eventId));
+  }
+
+  /**
+   * Post-commit settle: Keycloak and the primary Postgres write already
+   * succeeded, so a transient error updating the audit row must never throw
+   * away a one-time secret response or mark the event failed.
+   */
+  private async settleEvent(
+    eventId: string,
+    serviceAccountId?: string,
+  ): Promise<void> {
+    await this.finishEvent(eventId, 'done', null, serviceAccountId).catch(
+      (e: unknown) =>
+        this.logger.warn(
+          `Failed to settle completed service account event ${eventId}: ${String(e)}`,
+        ),
+    );
   }
 
   private async failEvent(eventId: string, error: unknown): Promise<void> {

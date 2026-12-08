@@ -232,7 +232,7 @@
     }
   ],
 
-  "_comment_users": "Only the two service accounts: guardian-accounts', holding exactly the four realm-management roles it needs, and guardian-audit's, holding view-events alone; setup.sh puts both back to exactly these on every run. People are made in the console's Accounts page, or by setup.sh --first-admin -- never in this file.",
+  "_comment_users": "Only the three internal service accounts: guardian-accounts' (view-users, query-users, manage-users, view-clients), guardian-audit's (view-events), and guardian-service-accounts' (manage-clients, view-users, manage-users); setup.sh puts all three back to exactly these on every run. People are made in the console's People page, or by setup.sh --first-admin -- never in this file.",
   "users": [
     {
       "username": "service-account-guardian-accounts",

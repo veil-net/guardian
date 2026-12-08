@@ -20,9 +20,10 @@ does no X.509 of its own; the console's **Certificates** page is where operators
 
 ## Who may do what
 
-| | user | auditor | manager | admin |
+| | user | auditor | manager (all) | admin |
 |---|---|---|---|---|
-| Read certificates, authorities, endpoints, the record, the files | | ✓ | ✓ | ✓ |
+| Read certificates, authorities, endpoints, the files | | ✓ | ✓ | ✓ |
+| Read the PKI event record (`GET /pki/events`, `.csv`) | | ✓ | | ✓ |
 | Read a signing request, issue, renew | | | ✓ | ✓ |
 | Watch, probe and stop watching an endpoint | | | ✓ | ✓ |
 | Revoke a certificate | | | | ✓ |
@@ -108,15 +109,15 @@ All under `/pki`, through the console's BFF (`app/app/api/guardian/[...path]`):
 
 | Route | Role |
 |---|---|
-| `GET /pki/toolkit` | auditor |
-| `GET /pki/authorities`, `GET /pki/authorities/:id`, `GET /pki/authorities/:id/files/{chain,root,crl,root-crl}` | auditor |
+| `GET /pki/toolkit` | auditor / manager (all) / admin |
+| `GET /pki/authorities`, `GET /pki/authorities/:id`, `GET /pki/authorities/:id/files/{chain,root,crl,root-crl}` | auditor / manager (all) / admin |
 | `POST /pki/authorities`, `PATCH /pki/authorities/:id`, `POST /pki/authorities/:id/crl` | admin |
-| `GET /pki/certificates`, `GET /pki/certificates/export.csv`, `GET /pki/certificates/:serial`, `GET /pki/certificates/:serial/files/{pem,chain,der,ca}` | auditor |
-| `POST /pki/requests`, `POST /pki/certificates`, `POST /pki/certificates/:serial/renew` | manager |
+| `GET /pki/certificates`, `GET /pki/certificates/export.csv`, `GET /pki/certificates/:serial`, `GET /pki/certificates/:serial/files/{pem,chain,der,ca}` | auditor / manager (all) / admin |
+| `POST /pki/requests`, `POST /pki/certificates`, `POST /pki/certificates/:serial/renew` | manager (all) / admin |
 | `POST /pki/certificates/:serial/revoke` | admin |
-| `GET /pki/endpoints` | auditor |
-| `POST /pki/endpoints`, `POST /pki/endpoints/probe`, `POST /pki/endpoints/:id/probe`, `DELETE /pki/endpoints/:id` | manager |
-| `GET /pki/events`, `GET /pki/events.csv` -- any period, a page at a time ([architecture](architecture.md#records-any-period-a-page-at-a-time)) | auditor |
+| `GET /pki/endpoints` | auditor / manager (all) / admin |
+| `POST /pki/endpoints`, `POST /pki/endpoints/probe`, `POST /pki/endpoints/:id/probe`, `DELETE /pki/endpoints/:id` | manager (all) / admin |
+| `GET /pki/events`, `GET /pki/events.csv` -- any period, a page at a time ([architecture](architecture.md#records-any-period-a-page-at-a-time)) | auditor / admin |
 
 A serial is written with or without its colons. The code is `api/src/pki/`: `pki.tool.ts`
 (conflux, as a process), `pki.workspace.ts` (the directory one command runs in),

@@ -73,7 +73,7 @@ export function AuditReviewsView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Access review records are available to the Auditor, Manager and Admin roles."
+        text="Access review records are available to the Auditor and Admin roles."
       />
     )
   return (

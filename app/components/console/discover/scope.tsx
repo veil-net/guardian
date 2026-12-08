@@ -161,6 +161,7 @@ export function ExportMenu({ scope, label = "Export" }: { scope: DiscoverScope; 
   const g = useConsole()
   const words = useScopeWords()
   const filters = { window: scope.window, source: scope.source, policy: scope.policy }
+  if (g.realms.length === 0 && !g.can.discoverGlobal) return null
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="outline" />}>

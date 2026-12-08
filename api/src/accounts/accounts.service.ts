@@ -342,10 +342,22 @@ export class AccountsService {
       const currentRole: AssignableRole | null = inspected.role;
       const nextRole = body.role !== undefined ? body.role : currentRole;
 
-      // Validate realmScope BEFORE mutating Keycloak so a 400 never leaves partial state.
+      // Validate realmScope and brokered-mode rules BEFORE mutating Keycloak or
+      // Postgres so a 400/409 never leaves partial state.
       if (body.realmScope !== undefined && nextRole !== GuardianRole.Manager) {
         throw new BadRequestException(
           'realmScope applies only to guardian-manager accounts.',
+        );
+      }
+      if (
+        body.enabled !== undefined &&
+        body.enabled !== user.enabled &&
+        this.mode === 'brokered' &&
+        !inspected.federated
+      ) {
+        throw new ConflictException(
+          `${user.username} is a local account in a brokered deployment (typically ` +
+            'the break-glass account) and can only be changed in Keycloak.',
         );
       }
 

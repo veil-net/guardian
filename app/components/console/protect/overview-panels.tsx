@@ -390,6 +390,8 @@ export function HourCard({
           <SeriesChart chart={chart} start={hour.start} end={hour.end} className="h-44" />
         ) : pending ? (
           <Loading label="Querying Prometheus…" lines={3} />
+        ) : hour?.prometheus === "ok" ? (
+          <p className="text-xs text-muted-foreground">No traffic data yet.</p>
         ) : (
           <p className="text-xs text-muted-foreground">
             {hour?.prometheus === "none"

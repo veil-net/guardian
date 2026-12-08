@@ -121,6 +121,9 @@ const HOUR_STEP = 30
  * state is the worst any realm reported.
  */
 function combineHours(results: UseQueryResult<ApiRealmHour>[]) {
+  if (results.length === 0) {
+    return { data: { prometheus: "ok" as const }, pending: false, error: null }
+  }
   const ok = results.flatMap((r) => (r.data?.prometheus === "ok" ? [r.data] : []))
   const sum = (key: "connections" | "relay") => {
     const slots = new Map<number, number>()

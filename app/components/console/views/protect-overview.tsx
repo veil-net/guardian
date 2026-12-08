@@ -158,7 +158,11 @@ function ProtectOverview() {
     <Page>
       <PageHeader
         title="Protect"
-        description={`Nodes, realms and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`}
+        description={
+          g.realms.length === 0
+            ? "Nodes, realms and overlay traffic for your account."
+            : `Nodes, realms and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
+        }
       >
         {g.can.commission && commissionRealm && (
           <Button onClick={openCommission}>

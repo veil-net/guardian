@@ -122,21 +122,19 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
   const tabs: { value: NodeTab; label: string; count?: number | string; body: React.ReactNode }[] = [
     { value: "overview", label: "Overview", body: <OverviewTab n={n} /> },
     { value: "telemetry", label: "Telemetry", body: <MetricsTab n={n} /> },
-    // Who it talks to, and the record of what was done to it: an auditor's and up, or a sub-realm member for their realm.
+    // Who it talks to, what was done to it, and its renewal record: managers (for their realms) and admins.
     ...(g.can.realmAudit
       ? [
           { value: "flows" as const, label: "Flows", body: <FlowsTab n={n} /> },
           { value: "access" as const, label: "Access", body: <AccessTab n={n} /> },
+          {
+            value: "renewals" as const,
+            label: "Renewals",
+            count: renewalsCounted(g.renewalCountOf(n.id)),
+            body: <RenewalsTab n={n} />,
+          },
         ]
       : []),
-    // How many it has asked for, for those who may read the record: past the
-    // API's cap the count says only that it is at least that many.
-    {
-      value: "renewals",
-      label: "Renewals",
-      count: g.can.realmAudit ? renewalsCounted(g.renewalCountOf(n.id)) : undefined,
-      body: <RenewalsTab n={n} />,
-    },
   ]
   const tab = tabs.some((x) => x.value === g.state.drawerTab) ? g.state.drawerTab : "overview"
 
@@ -351,7 +349,7 @@ function OverviewTab({ n }: { n: NodeView }) {
         />
       </SheetSection>
 
-      {g.can.audit && <ClientCertificate n={n} />}
+      {g.can.manage && <ClientCertificate n={n} />}
     </div>
   )
 }
@@ -359,7 +357,7 @@ function OverviewTab({ n }: { n: NodeView }) {
 /** The client certificate this guardian issued in its name, if any: the newest one still live. */
 function ClientCertificate({ n }: { n: NodeView }) {
   const g = useConsole()
-  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const cert = Object.values(certificates.data ?? {})
     .filter((c) => c.commonName === n.name && c.profile !== "server" && c.status !== "revoked")
     .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))[0]

@@ -6,10 +6,15 @@ it, check it against the controllers (`grep -rn "@Roles" api/src --include=*.con
 and the hooks in `app/hooks/`: a route without a hook needs the hook first, and
 a value with neither stays read-only.
 
-Roles rank user < auditor < manager < admin; in the app they read as
-`g.can.audit` (auditor+), `g.can.commission` (manager+) and `g.can.realm`
-(admin). "Console control" means `!g.cliControl`: with it off, block, move and
-serve are done from conflux, and those edits disappear from the console.
+Two-branch Keycloak role hierarchy under `guardian-admin`: `admin ⊃ manager ⊃ user`
+and `admin ⊃ auditor` (where `auditor` is standalone for auditing and compliance,
+and `manager` is scoped to `all` realms or `specific` active allocated sub-realms).
+In the app these read as `g.can.audit` (auditor + admin), `g.can.manage` (all-realm
+manager + auditor + admin), `g.can.discover` / `g.can.realmAudit` (manager + auditor
++ admin), `g.can.protect` (user + manager + admin), `g.can.commission` (manager +
+admin), and `g.can.realm` (admin). "Console control" means `!g.cliControl`: with it
+off, block, move and serve are done from conflux, and those edits disappear from the
+console.
 
 ## Editable
 
@@ -19,20 +24,23 @@ serve are done from conflux, and those edits disappear from the console.
 | Realm page, under the title | sub-realm description | `PATCH /realms/:id` | `useRenameRealm` | admin, sub-realm only | inline textarea, beside it |
 | Realm page, its last section | archive a sub-realm | `DELETE /realms/:id` | `useArchiveRealm` | admin; no active node (disabled with the reason until then, as the API refuses it) | `EndSection`, destructive, confirm dialog |
 | Realms page | new sub-realm (Create sub-realm) | `POST /realms` | `useMintRealm` | admin, pathLen > 0 | `StepsForm` dialog |
-| Node sheet (Overview), Nodes and realm tables, a person's Nodes, Owner | who answers for the node | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled person from `useAccounts`; a revoked node keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
+| Node sheet (Overview), Nodes and realm tables, a person's Nodes, Owner | who answers for the node | `PATCH /realms/:r/nodes/:id { owner }` | `useSetNodeOwner` | manager; an enabled internal person from `useOwnerDirectory` (`GET /accounts/owners`); a revoked node keeps its owner (pencil disabled, reason in its tooltip) | inline select, Hand over |
 | Node sheet (Overview), Stream fallback | genesis stream-fallback listener settings | `PATCH /realms/:r/nodes/:id { fallback }` | `useSetNodeFallback` | manager; active genesis nodes only | inline form (carriers, TLS, port, ACME domain, HTTPS path), one Save |
 | Node sheet (Overview), Compartments; Access, each node's row of the reach grid | the node's taints | `PUT /realms/:r/nodes/:id/taints` | `useMoveTaints` | admin, console control | inline chip group, one Save |
 | Node sheet (Overview), Networks | the networks it serves | `PUT /realms/:r/nodes/:id/subnets` | `useSetSubnets` | manager, console control | inline list, one Save; read (`useNodeSubnets`) only on edit, as each read is an order to the node |
 | Node sheet (Access tab), Access; Access and realm page, Blocks | block / unblock | `POST` / `DELETE /realms/:r/nodes/:id/block` | `useBlockNode`, `useUnblockNode` | admin, console control | block: destructive, confirm with reason and length |
 | Node sheet, footer | revoke | `DELETE /realms/:r/nodes/:id` | `useRevokeNode` | manager, active nodes | destructive, confirm |
 | Node sheet, footer (revoked) | delete permanently | `DELETE /realms/:r/nodes/:id/permanent` | `useDeleteNode` | manager, revoked nodes | destructive, confirm typing the node's name |
-| Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager, active nodes | outline button |
+| Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager (in permitted realms), admin, and `guardian-user` (for owned active nodes only) | outline button |
 | Nodes, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
 | Access header and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
-| People table and a person's Profile, Role | role | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; password mode | inline select of the role's words, Save (on the person's page with what the role may do, and Remove role after its consequences) |
+| People table and a person's Profile, Role & Realm scope | role and manager realm scope (`all` / `specific`) | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; role in password mode, realmScope for `guardian-manager` | inline select of the role's words / realm scope, Save |
 | People table, State; a person's Account actions | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, or among the account's actions, then a confirm with its consequences |
 | People table, State; Manage overview, Accounts needing attention; a person's Needs attention and Sign-in, Lockout | unlock a lockout | `POST /accounts/:id/unlock` | `useUnlockAccount` | admin; not self, not protected; brokered too; only while `lockedOut` | Unlock beside "Locked out", no confirm: it takes nothing away |
 | People table, row menu; a person's Account actions | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu, or the account's actions (an end section); reset and delete confirm with their consequences |
+| Sub-realm page, Members | allocate, provision, update, or remove scoped `guardian-manager` accounts | `POST/PATCH/DELETE /realms/:id/members*` | `useAddRealmMember`, `useProvisionScopedAccount`, `useUpdateRealmMember`, `useRemoveRealmMember` | admin, active sub-realms (`depth > 0`) | dialog & row actions |
+| Manage, Service accounts | create, edit, rotate secret, revoke MCP `guardian-sa-*` service accounts | `POST/PATCH/DELETE /service-accounts*`, `POST …/rotate` | `useCreateServiceAccount`, `useUpdateServiceAccount`, `useRotateServiceAccount`, `useRevokeServiceAccount` | admin | dialog & row actions |
+| Stack & compliance | replace `bootstrap-admin` with break-glass admin; attest/clear post-install & IdP outage drill records | `POST /guardian/checklist/bootstrap-admin/replace`, `POST/DELETE /guardian/checklist/:key*` | `useReplaceBootstrapAdmin`, `useAttestChecklist`, `useClearChecklist` | admin | dialog |
 | People page, Manage overview | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `StepsForm` dialog |
 | Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `StepsForm` dialog; a key made here handed over once |
 | Certificate sheet, footer; Certificates, row menu; Manage overview, Certificates to renew; a person's Certificates and Needs attention | renew | `POST /pki/certificates/:serial/renew` | `useRenewCertificate` | manager, not revoked | dialog |
@@ -44,7 +52,7 @@ serve are done from conflux, and those edits disappear from the console.
 | Discover, TLS endpoints | watch, probe, probe all, stop watching | `POST /pki/endpoints`, `POST …/:id/probe`, `POST …/probe`, `DELETE …/:id` | `useWatchEndpoint`, `useProbeEndpoint`, `useProbeAll`, `useUnwatchEndpoint` | manager | dialog; ghost button; row menu |
 | Tests page and a test's sheet, Owner | who answers for a test | `PATCH /audit/tests/:id { owner }` | `useConfigureAuditTest` | admin; an enabled account, or nobody | inline select of the enabled people, Save |
 | Tests page and a test's sheet, Deadline | the days it may stay wrong, past which it reads overdue | `PATCH /audit/tests/:id { deadlineDays }` | `useConfigureAuditTest` | admin; 1 to 365 days, or none | inline number, empty for none, Save |
-| Tests page header | run every test now | `POST /audit/tests/run` | `useRunAuditTests` | manager | primary button, no confirm: it takes nothing away |
+| Tests page header | run every test now | `POST /audit/tests/run` | `useRunAuditTests` | admin | primary button, no confirm: it takes nothing away |
 | Evidence page, Audit overview, Controls and a requirement's sheet, the palette; an aborted pack's Build again (Evidence, the overview) | build a signed pack | `GET /audit/packs/new?from&to&frameworks&realms` | `packHref` (a link, never a fetch) | auditor | `StepsForm` dialog whose last action, Build and download pack, is the link; Build again opens it on the aborted pack's frameworks, period and realms |
 | Evidence page, Signing keys | rotate the keys | `POST /audit/signing-keys/rotate` | `useRotateSigningKeys` | admin | outline button; a confirm whose `ConsequenceList` says the active keys are retired, the old keys stay listed and earlier packs still check, and a retired key is not made active again |
 | Reviews page, the palette | start an access review | `POST /audit/reviews` | `useStartReview` | admin | dialog: an optional title and period |
@@ -54,7 +62,7 @@ serve are done from conflux, and those edits disappear from the console.
 | An audit, Members | admit an outside auditor; remove one | `POST /audit/audits/:id/members`, `DELETE …/members/:subject` | `useAuditMember` | admin; an enabled account holding guardian-external-auditor; an open audit | a select of those accounts and Admit (disabled with the reason beside it when there is none); Remove, destructive, with a confirm whose `ConsequenceList` says what removing does |
 | An audit, its last section | close it | `POST /audit/audits/:id/close` | `useCloseAudit` | admin; an open audit | `EndSection` (Close audit, destructive); a confirm that says how many requests stay unsettled and, as a `ConsequenceList`, that nothing more is written, what stays readable, and that it is not opened again |
 | An audit, its requests | raise one; accept or reject an answer | `POST /audit/audits/:id/requests`, `…/requests/:r/decision` | `useAuditRequest` | the audit's own outside auditors; accept or reject only an answered request | dialog (title and what is asked); Accept and Reject on the request, disabled with the reason until it is answered |
-| An audit, its requests | answer, pointing at evidence; comment | `POST …/requests/:r/answer`, `…/comments` | `useAuditRequest` | answer: manager; comment: manager or the audit's own auditors; an open audit | inline answer with the evidence it points at (the audit's own items, as the API accepts no other), Send answer; inline comment |
+| An audit, its requests | answer, pointing at evidence; comment | `POST …/requests/:r/answer`, `…/comments` | `useAuditRequest` | answer: admin; comment: admin or the audit's own auditors; an open audit | inline answer with the evidence it points at (the audit's own items, as the API accepts no other), Send answer; inline comment |
 
 Brokered identity (`identityMode === "brokered"`): the agency IdP owns
 accounts, so only "disable" and "sign out everywhere" on a federated account
@@ -65,8 +73,10 @@ remain, and "unlock" on any account, a lockout being Keycloak's.
 - A node's name, description, overlay address, public address and realm: set
   at commissioning. Changing one is a re-commission.
 - A realm's range (`cidr`): nodes already hold addresses from it.
-- Everything on Settings and Stack & compliance: the API has no settings
-  routes; each value names where on the host it is set.
+- Settings and the configuration values on Stack & compliance: the API has no
+  settings mutation routes (only `/guardian/checklist/*` for admin post-install
+  and compliance records); each configuration value names where on the host it
+  is set.
 - Renewals, telemetry, flows, control, account and certificate events, and
   sign-ins: records. Their exports are the API's `.csv` links (control
   activity, Manage's Activity) or the rows on screen (Nodes, Renewals).

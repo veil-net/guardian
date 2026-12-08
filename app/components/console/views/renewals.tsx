@@ -146,6 +146,7 @@ function Renewals() {
 /** The whole record as a file, every outcome: the realm's one, or one file a realm. */
 function ExportRecord({ realm }: { realm: string }) {
   const g = useConsole()
+  if (g.realms.length === 0) return null
   const one = realm || (g.realms.length === 1 ? g.realms[0].id : "")
   if (one)
     return (

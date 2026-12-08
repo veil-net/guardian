@@ -26,7 +26,14 @@ export async function signedIn(
   if (storage) {
     const me = await page.request.get("/api/guardian/auth/me")
     if (me.ok()) {
-      await page.goto("/overview")
+      const body = (await me.json().catch(() => ({}))) as { roles?: string[] }
+      const roles = Array.isArray(body.roles) ? body.roles : []
+      const auditorOnly =
+        roles.includes("guardian-auditor") &&
+        !roles.includes("guardian-admin") &&
+        !roles.includes("guardian-manager") &&
+        !roles.includes("guardian-user")
+      await page.goto(auditorOnly ? "/audit" : "/overview")
       return { context, page }
     }
     await context.close()

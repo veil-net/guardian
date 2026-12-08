@@ -1045,6 +1045,9 @@ function createFixtureBackend(): FixtureBackend {
         powers.some((p) => !["block", "taint", "subnets"].includes(p as string))
       )
         throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets")
+      if (fixtureRole(caller.role) !== "admin" && powers.some((p) => p === "block" || p === "taint")) {
+        throw new Refusal(403, "Only guardian-admin may request block or taint powers.")
+      }
       const hours = ask.hours ?? 1
       if (typeof hours !== "number" || !Number.isInteger(hours) || hours < 1 || hours > 24)
         throw new Refusal(400, "hours must not be greater than 24")
@@ -1322,7 +1325,12 @@ function createFixtureBackend(): FixtureBackend {
         nodes = nodes.filter((n) => n.id !== nodeId)
         return null
       }
-      if (c === "manifest" && method === "GET") return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
+      if (c === "manifest" && method === "GET") {
+        if (node.status !== "active") {
+          throw new Refusal(409, "Cannot download manifest for a revoked node.")
+        }
+        return { manifest: fixtureManifest(asConflux(node), DEPLOYMENT, realmOf(id).cidr) }
+      }
       const record = (action: ApiControlEvent["action"], details: Record<string, unknown>) =>
         controlEvents.unshift({
           id: `c${controlEvents.length + 1}`,

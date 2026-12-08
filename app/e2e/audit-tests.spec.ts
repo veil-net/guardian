@@ -5,8 +5,8 @@ import { asRole, expect, isMobile, test, toast } from "./fixtures"
 /**
  * Guardian's tests of its own records over the fixture deployment: sixteen,
  * three failing and five needing attention, as they last ran; on a phone,
- * grouped by status with passing folded away. A manager runs them now; an
- * admin names who answers for one and how long it may stay wrong, in place,
+ * grouped by status with passing folded away. An admin runs them now and
+ * names who answers for one and how long it may stay wrong, in place,
  * and past that it reads overdue -- on the Overview too.
  */
 const sheet = (page: Page) => page.locator("[data-slot=sheet-content]")

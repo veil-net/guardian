@@ -165,7 +165,7 @@ attempts -- is read the same way (`api/src/common/paging.ts`, `csv.ts`):
   `database.module.ts`). A read that fails before the first byte answers 503, with none of
   the file's headers.
   A field that a spreadsheet would run as a formula is quoted with a leading `'`.
-- **The last day at a glance.** `GET /realms/:realmId/renewals` (auditor) is not a log but
+- **The last day at a glance.** `GET /realms/:realmId/renewals` (manager / auditor / admin) is not a log but
   one object: `hours`, the last 24 hours an hour at a time, oldest first, each with how many
   renewals were `renewed` and `refused`, counted in Postgres over the realm's index, so a
   revoked node retrying every minute counts as every attempt it made; `lastRefusal`, the

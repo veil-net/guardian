@@ -151,13 +151,19 @@ function ReadinessCard({
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted px-4 py-3">
           <span className="text-sm text-foreground/60">
-            {words(scope)} · to {fdate(new Date(getNow()).toISOString())}
+            {words(!g.can.discoverGlobal && scope.realm === ALL_REALMS && g.realms[0] ? { ...scope, realm: g.realms[0].id } : scope)} · to {fdate(new Date(getNow()).toISOString())}
             {scope.source === "all" ? " · all traffic" : ""}
           </span>
           <div className="flex flex-wrap items-center gap-3 max-sm:w-full">
             <span className="text-xs text-foreground/60">Opening one is recorded under your name.</span>
             {g.can.discoverGlobal || g.realms.length > 0 ? (
-              <Link href={discoverHref("/discover/reports/readiness", scope)} className={cn(buttonVariants(), "max-sm:w-full")}>
+              <Link
+                href={discoverHref(
+                  "/discover/reports/readiness",
+                  !g.can.discoverGlobal && scope.realm === ALL_REALMS && g.realms[0] ? { ...scope, realm: g.realms[0].id } : scope
+                )}
+                className={cn(buttonVariants(), "max-sm:w-full")}
+              >
                 <FileTextIcon data-icon="inline-start" />
                 Open report
               </Link>
@@ -243,6 +249,7 @@ function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: I
     }),
   ]
   const silent = sum.machines - sum.reporting
+  if (rows.length === 0) return null
   return (
     <ExportMatrix
       className="print:hidden"

@@ -81,9 +81,11 @@ decides what that means here, via `identityProviderMappers` that translate
 upstream group membership into `guardian-admin`, `guardian-manager`,
 `guardian-auditor` and `guardian-user`.
 
-Put each person in **one** group. The roles are composites, so
-`GUARDIAN-MANAGERS` confers manager, auditor and user together; two groups is
-redundant rather than wrong, but it says something the model does not mean.
+Put each person in **one** group (or both `GUARDIAN-MANAGERS` and
+`GUARDIAN-AUDITORS` only if somebody genuinely holds both duties). Under the
+two-branch hierarchy, `GUARDIAN-ADMINS` confers manager and auditor together
+and `GUARDIAN-MANAGERS` confers user with it, while `GUARDIAN-AUDITORS` is
+standalone for auditing and compliance only.
 
 Keep it that way. Pushing Guardian's authorisation model into the agency's
 directory couples your release cycle to their change process.
@@ -127,10 +129,10 @@ tier with no required actions at all:
 
 | Account | Keycloak realm role | Reaches |
 |---|---|---|
-| `test-admin` | `guardian-admin` | everything |
-| `test-manager` | `guardian-manager` | the fleet; no overlay realm writes |
-| `test-auditor` | `guardian-auditor` | every read, including renewals |
-| `test-user` | `guardian-user` | reads, and nothing else |
+| `test-admin` | `guardian-admin` | everything, including Stack & compliance and Settings |
+| `test-manager` | `guardian-manager` | fleet operations, Discover and certificates; no Audit, Stack & compliance, or Settings |
+| `test-auditor` | `guardian-auditor` | read-only Audit, Discover and Manage records; no Protect, Stack & compliance, or Settings |
+| `test-user` | `guardian-user` | read-only status, telemetry, blocks and manifest download for nodes assigned to them |
 
 Each holds **one** role — the composites supply the tiers below, which is the
 part worth checking by hand. Passwords are generated into
@@ -551,12 +553,17 @@ documented as such — not the primary mechanism.
 
 ### The bootstrap admin is not the break-glass account
 
-`setup.sh` generates a bootstrap admin so you can reach Keycloak's admin
-console on first run. It is a **setup artefact**. After first login:
+`setup.sh` generates a temporary `bootstrap-admin` account with its password in
+`./secrets/keycloak_bootstrap_password`. It is a **setup artefact**. After
+signing in to Guardian as a `guardian-admin`:
 
-1. Create the real break-glass administrator, in the master realm.
-2. Verify you can sign in as it.
-3. Disable the bootstrap account.
+1. Open **Stack & compliance** (`/deployment`) and click **Replace bootstrap-admin**.
+2. Enter the one-time `bootstrap-admin` password and choose the permanent
+   break-glass administrator username and password.
+3. Guardian creates the permanent break-glass administrator in Keycloak's
+   `master` realm (with `CONFIGURE_TOTP` required on first sign-in), disables
+   `bootstrap-admin`, and records the completion in Postgres — without pushing
+   admins out to Keycloak's admin console.
 
 Leaving `bootstrap-admin` enabled with a setup-generated password is the most
 likely finding in a first assessment of this stack.

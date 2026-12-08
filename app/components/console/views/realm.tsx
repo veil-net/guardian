@@ -115,7 +115,10 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
   const refused = renewals.byHour.reduce((sum, h) => sum + h.refused, 0)
   // Name and description only: the range is fixed, as nodes already hold addresses from it.
   const editable = g.can.realm && !r.isRoot
-  const delegation = r.isRoot ? g.credential.days : r.days
+  const hasRootCred = r.isRoot && !!g.credential.notAfter
+  const delegation = hasRootCred ? g.credential.days : r.days
+  const delegationPct = hasRootCred ? g.credential.pct : r.pct
+  const delegationUntil = hasRootCred ? g.credential.notAfterLabel : r.notAfterLabel
   const level = timeLeftTone(delegation)
 
   const tiles: Tile[] = [
@@ -165,15 +168,19 @@ function RealmDetail({ r }: { r: OverlayRealmView }) {
       label: "Left",
       action: { href: "/protect/realms", label: "Realms" },
       figure: delegation < 0 ? "Expired" : `${delegation} d`,
-      context: `until ${r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}`,
+      context: `until ${delegationUntil}`,
       bar: {
         label: `${r.label} ${r.isRoot ? "realm credential" : "delegation"} remaining`,
         parts: [
-          { key: "left", value: r.isRoot ? g.credential.pct : r.pct, tone: meterTone(level) },
-          { key: "gone", value: 100 - (r.isRoot ? g.credential.pct : r.pct), tone: "muted" },
+          { key: "left", value: delegationPct, tone: meterTone(level) },
+          { key: "gone", value: 100 - delegationPct, tone: "muted" },
         ],
       },
-      counts: [{ key: "renews", n: r.isRoot ? `Renews with ${g.renewal.with}` : "Renews here", word: r.isRoot ? "as the realm credential" : "with the root key on this guardian" }],
+      counts: [
+        hasRootCred
+          ? { key: "renews", n: `Renews with ${g.renewal.with}`, word: "as the realm credential" }
+          : { key: "renews", n: r.isRoot ? "Guardian realm" : "Renews here", word: r.isRoot ? "root delegation" : "with the root key on this guardian" },
+      ],
     },
     // The renewal record is an auditor's (and scoped sub-realm members' for their own realms): a user sees no figure from it.
     ...(g.can.realmAudit
@@ -451,13 +458,17 @@ function RealmFacts({ r }: { r: OverlayRealmView }) {
               </>
             ),
           },
-          { k: "Parent", v: <span className="font-sans">{parent ? g.realmView(parent).title : r.isRoot ? g.deployment.parent : "—"}</span> },
+          { k: "Parent", v: <span className="font-sans">{parent ? g.realmView(parent).title : r.isRoot && g.deployment.parent ? g.deployment.parent : "—"}</span> },
           {
             k: "Not after",
             v: (
               <>
-                {r.isRoot ? g.credential.notAfterLabel : r.notAfterLabel}
-                <span className="font-sans"> · {r.isRoot ? `renews with ${g.renewal.with}` : "renews here"}</span>
+                {r.isRoot && g.credential.notAfter ? g.credential.notAfterLabel : r.notAfterLabel}
+                {r.isRoot ? (
+                  g.credential.notAfter ? <span className="font-sans"> · renews with {g.renewal.with}</span> : null
+                ) : (
+                  <span className="font-sans"> · renews here</span>
+                )}
               </>
             ),
           },

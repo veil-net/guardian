@@ -547,7 +547,7 @@ export function EditServiceAccountDialog() {
 function EditServiceAccountForm({ target }: { target: ApiServiceAccount }) {
   const g = useConsole()
   const update = useUpdateServiceAccount()
-  const subRealms = g.realms.filter(
+  const subRealms = g.allRealms.filter(
     (r) => r.depth > 0 && (r.status !== "archived" || target.realmIds.includes(r.id)),
   )
   const [description, setDescription] = React.useState(target.description)

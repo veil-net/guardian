@@ -562,7 +562,7 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
     try {
       await request.mutateAsync({ id: audit.id, raise: { title: title.trim(), body: body.trim() } })
       done()
-      op.flash("Request raised. A manager will answer it here.")
+      op.flash("Request raised. An admin will answer it here.")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -571,7 +571,7 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
     <form onSubmit={submit} className="contents">
       <DialogHeader>
         <DialogTitle>Raise request</DialogTitle>
-        <DialogDescription>A manager answers with supporting evidence. You then accept or reject the answer.</DialogDescription>
+        <DialogDescription>An admin answers with supporting evidence. You then accept or reject the answer.</DialogDescription>
       </DialogHeader>
       <FieldGroup>
         <Field>
@@ -597,9 +597,9 @@ function RaiseForm({ audit, done }: { audit: ApiAuditDetail; done: () => void })
 
 /** What a request waits on next, while its audit is open. */
 const WAITING: Partial<Record<ApiAuditRequest["status"], string>> = {
-  open: "Awaiting an answer from a manager",
+  open: "Awaiting an answer from an admin",
   answered: "Awaiting a decision by the audit's external auditors",
-  rejected: "Awaiting an answer from a manager",
+  rejected: "Awaiting an answer from an admin",
 }
 
 /**
@@ -640,7 +640,7 @@ export function RequestItem({ audit, request: r, addressed = false }: { audit: A
     act.mutate(
       { id: audit.id, request: r.id, decision },
       {
-        onSuccess: () => op.flash(decision === "accepted" ? `“${r.title}” accepted.` : `“${r.title}” rejected. A manager can answer again.`),
+        onSuccess: () => op.flash(decision === "accepted" ? `“${r.title}” accepted.` : `“${r.title}” rejected. An admin can answer again.`),
         onError: (err) => op.flash(err.message),
       }
     )
@@ -726,7 +726,7 @@ export function RequestItem({ audit, request: r, addressed = false }: { audit: A
                 r.status !== "accepted" &&
                 r.status !== "rejected" &&
                 (r.status !== "answered" || closed ? (
-                  <Blocked reason={closed ?? "Available once a manager has answered."}>
+                  <Blocked reason={closed ?? "Available once an admin has answered."}>
                     <Button size="sm" disabled>
                       Accept
                     </Button>

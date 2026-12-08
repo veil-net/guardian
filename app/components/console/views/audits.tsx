@@ -55,7 +55,7 @@ const head = tableHead
 const cell = tableCell
 
 /** Why a role below auditor reads no audit. */
-const NEEDS_ROLE = "Audits are available to the Auditor, Manager and Admin roles, and to admitted external auditors."
+const NEEDS_ROLE = "Audits are available to the Auditor and Admin roles, and to admitted external auditors."
 
 type StatusFilter = "all" | ApiAudit["status"]
 

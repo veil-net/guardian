@@ -237,12 +237,9 @@ export class McpAuthService {
       );
     }
 
-    let body: { access_token?: unknown; expires_in?: unknown };
+    let body: unknown;
     try {
-      body = (await response.json()) as {
-        access_token?: unknown;
-        expires_in?: unknown;
-      };
+      body = await response.json();
     } catch {
       this.logger.warn(
         `Keycloak returned non-JSON token response for ${clientId}`,
@@ -251,15 +248,25 @@ export class McpAuthService {
         'Invalid identity provider response',
       );
     }
-    if (typeof body.access_token !== 'string' || !body.access_token) {
+    if (!body || typeof body !== 'object') {
+      this.logger.warn(
+        `Keycloak returned non-object token response for ${clientId}`,
+      );
+      throw new ServiceUnavailableException(
+        'Invalid identity provider response',
+      );
+    }
+    const payload = body as { access_token?: unknown; expires_in?: unknown };
+    if (typeof payload.access_token !== 'string' || !payload.access_token) {
       throw new UnauthorizedException(
         'Identity provider returned no access token',
       );
     }
 
     const expiresInSec =
-      typeof body.expires_in === 'number' && Number.isFinite(body.expires_in)
-        ? body.expires_in
+      typeof payload.expires_in === 'number' &&
+      Number.isFinite(payload.expires_in)
+        ? payload.expires_in
         : 300;
     const ttlMs = Math.max(0, expiresInSec * 1_000 - TOKEN_EXPIRY_SKEW_MS);
 
@@ -269,12 +276,12 @@ export class McpAuthService {
         if (oldestKey !== undefined) this.tokenCache.delete(oldestKey);
       }
       this.tokenCache.set(cacheKey, {
-        accessToken: body.access_token,
+        accessToken: payload.access_token,
         expiresAtMs: Date.now() + ttlMs,
       });
     }
 
-    return body.access_token;
+    return payload.access_token;
   }
 }
 

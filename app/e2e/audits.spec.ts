@@ -7,7 +7,7 @@ import { asRole, dialog, expect, expectRefusal, holdAnswers, isMobile, sidebar, 
  * one outside auditor admitted (Eve Marsh, e.marsh) and one removed, its
  * requests accepted, answered and open; ISO 27001's, with nobody admitted. An
  * admin opens audits, admits and removes their auditors and closes them;
- * managers answer, pointing at evidence; the audit's own auditors raise
+ * admins answer, pointing at evidence; the audit's own auditors raise
  * requests and accept or reject the answers, each request's activity a thread.
  * An outside auditor's console is its audits alone.
  */
@@ -256,7 +256,7 @@ test("an outside auditor's console is its audits alone, and asks for nothing els
   await raise.getByLabel("Title").fill("Nodes in the period")
   await raise.getByLabel("Description").fill("Every node commissioned or revoked in the audit period.")
   await raise.getByRole("button", { name: "Raise request" }).click()
-  await expect(toast(page, "Request raised. A manager will answer it here.")).toBeVisible()
+  await expect(toast(page, "Request raised. An admin will answer it here.")).toBeVisible()
   await expect(request(page, "Nodes in the period")).toContainText(/Raised by e\.marsh.*Open/)
 
   // Every item the audit's frameworks call on, by the name the catalogue gives it, not only those an answer cited.

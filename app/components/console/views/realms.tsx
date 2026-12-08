@@ -54,9 +54,6 @@ export function RealmsView() {
   )
 }
 
-/** A realm's delegation on the time-left scale: the guardian realm's credential, or a sub-realm's delegation. */
-const delegationTone = (r: RealmView, credentialDays: number): Tone => timeLeftTone(r.isRoot ? credentialDays : r.days)
-
 function Realms() {
   const g = useConsole()
   const views = g.realms.map(g.realmView)
@@ -65,8 +62,9 @@ function Realms() {
   const levelsLeft = Math.max(0, g.pathLen - levelsUsed)
   const scopedView = g.scopedManager || g.isUserOnly
   const noDelegation = !scopedView && g.pathLen === 0
-  const credentialDays = g.credential.days
-  const daysOf = (r: RealmView) => (r.isRoot ? credentialDays : r.days)
+  const credentialDays = g.credential.notAfter ? g.credential.days : null
+  const daysOf = (r: RealmView) => (r.isRoot && credentialDays !== null ? credentialDays : r.days)
+  const notAfterOf = (r: RealmView) => (r.isRoot && g.credential.notAfter ? g.credential.notAfterLabel : r.notAfterLabel)
 
   // Who is connected, realm by realm.
   const activeIn = (r: RealmView) => g.active.filter((n) => n.realm === r.id)
@@ -76,7 +74,7 @@ function Realms() {
 
   // The delegation that ends first, and every realm's on the time-left scale.
   const soonest = [...views].sort((a, b) => daysOf(a) - daysOf(b))[0]
-  const tones = views.map((r) => delegationTone(r, credentialDays))
+  const tones = views.map((r) => timeLeftTone(daysOf(r)))
   const tally = (t: Tone) => tones.filter((x) => x === t).length
 
   const tiles: Tile[] = [
@@ -119,7 +117,7 @@ function Realms() {
             label: "Soonest to end",
             action: { href: realmHref(soonest.id), label: `Open ${soonest.isRoot ? "guardian realm" : soonest.name}` },
             figure: daysOf(soonest) < 0 ? "Expired" : `${daysOf(soonest)} d`,
-            context: `${soonest.label}, until ${soonest.isRoot ? g.credential.notAfterLabel : soonest.notAfterLabel}`,
+            context: `${soonest.label}, until ${notAfterOf(soonest)}`,
             bar: {
               label: `${tally("bad") + tally("warn")} within 7 days, ${tally("default")} within 30 days, ${tally("ok")} longer`,
               parts: [
@@ -281,14 +279,15 @@ function RealmTree({
   const facts = (r: RealmView) => {
     const of = activeIn(r).length
     const heard = heardIn(r)
-    const days = r.isRoot ? g.credential.days : r.days
+    const hasRootCred = r.isRoot && !!g.credential.notAfter
+    const days = hasRootCred ? g.credential.days : r.days
     return {
       of,
       heard,
       days,
       tone: timeLeftTone(days),
-      until: r.isRoot ? `${g.credential.notAfterLabel} · ${g.renewal.source}` : r.notAfterLabel,
-      pct: r.isRoot ? g.credential.pct : r.pct,
+      until: hasRootCred ? `${g.credential.notAfterLabel} · ${g.renewal.source}` : r.notAfterLabel,
+      pct: hasRootCred ? g.credential.pct : r.pct,
       connected: of ? `of ${of}${of - heard ? ` · ${of - heard} not reporting` : ""}` : "No nodes",
     }
   }

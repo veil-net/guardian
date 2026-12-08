@@ -158,6 +158,11 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
         `/users/${encodeURIComponent(saUser.id)}/role-mappings/realm`,
         [saRole],
       );
+      await this.call(
+        'POST',
+        `/clients/${encodeURIComponent(keycloakClientUuid)}/scope-mappings/realm`,
+        [saRole],
+      );
 
       const secretRes = await this.call<{ value?: string }>(
         'GET',

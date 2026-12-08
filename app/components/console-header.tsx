@@ -34,8 +34,10 @@ export function ConsoleHeader() {
   const g = useConsole()
   useRealmScopeSync()
   const pathname = usePathname()
-  const { name, products } = useNavPages()
+  const { name, products, deployment } = useNavPages()
   const { product, page } = name(pathname)
+  const allowedProducts = deployment ? [...products, deployment] : products
+  const canVisitProduct = !!product && allowedProducts.some((p) => p.id === product.id)
 
   // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Audits.
   const realmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
@@ -76,14 +78,18 @@ export function ConsoleHeader() {
         className="flex size-7 shrink-0 items-center justify-center bg-sidebar-primary text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden dark:bg-primary"
       >
         <ShieldIcon className="size-4" />
-        <span className="sr-only">{g.deployment.name}: overview</span>
+        <span className="sr-only">{g.deployment.name}: home</span>
       </Link>
       <Breadcrumb className="min-w-0 max-md:flex-1">
         <BreadcrumbList className="flex-nowrap">
           {grouped && (
             <>
               <BreadcrumbItem>
-                <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
+                {canVisitProduct ? (
+                  <BreadcrumbLink render={<Link href={product.href} />}>{product.title}</BreadcrumbLink>
+                ) : (
+                  <BreadcrumbPage>{product.title}</BreadcrumbPage>
+                )}
               </BreadcrumbItem>
               <BreadcrumbSeparator />
             </>

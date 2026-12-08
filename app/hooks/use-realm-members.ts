@@ -34,6 +34,7 @@ export function useAddRealmMember(realmId: string) {
       read<ApiRealmMember>(await fetch(`/api/guardian/realms/${enc(realmId)}/members`, { method: "POST", ...jsonBody(body) })),
     onSuccess: (_res, _vars, _ctx, { client }) => {
       void client.invalidateQueries({ queryKey: realmMemberKeys.forRealm(realmId) })
+      void client.invalidateQueries({ queryKey: accountKeys.accounts })
     },
   })
 }
@@ -63,6 +64,7 @@ export function useUpdateRealmMember(realmId: string) {
       ),
     onSuccess: (_res, _vars, _ctx, { client }) => {
       void client.invalidateQueries({ queryKey: realmMemberKeys.forRealm(realmId) })
+      void client.invalidateQueries({ queryKey: accountKeys.accounts })
     },
   })
 }
@@ -74,6 +76,7 @@ export function useRemoveRealmMember(realmId: string) {
     },
     onSuccess: (_res, _vars, _ctx, { client }) => {
       void client.invalidateQueries({ queryKey: realmMemberKeys.forRealm(realmId) })
+      void client.invalidateQueries({ queryKey: accountKeys.accounts })
     },
   })
 }
