@@ -82,7 +82,7 @@ export const SERVICE_ACCOUNT_SCOPE_CATALOG: readonly ScopeMeta[] = [
     scope: "accounts:provision-scoped",
     label: "Provision scoped accounts",
     group: "Realms & Accounts",
-    detail: "Create and manage sub-realm-locked user accounts (`guardian-realm-member`).",
+    detail: "Create and manage sub-realm-locked user accounts (guardian-realm-member).",
   },
   { scope: "nodes:read", label: "Read nodes", group: "Nodes & Control", detail: "List and inspect nodes in scoped realms." },
   { scope: "nodes:manage", label: "Manage nodes", group: "Nodes & Control", detail: "Commission, fetch manifests, revoke, and delete nodes." },

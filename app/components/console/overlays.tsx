@@ -32,6 +32,7 @@ import {
   NewServiceAccountDialog,
   RotateServiceAccountDialog,
   ServiceAccountSecretDialog,
+  ToggleServiceAccountDialog,
 } from "@/components/console/service-account-dialogs"
 
 /** Every sheet and dialog the console opens, mounted once and driven by the store. */
@@ -65,6 +66,7 @@ export function ConsoleOverlays() {
       <NewAuditDialog />
       <NewServiceAccountDialog />
       <EditServiceAccountDialog />
+      <ToggleServiceAccountDialog />
       <RotateServiceAccountDialog />
       <DeleteServiceAccountDialog />
       <ServiceAccountSecretDialog />

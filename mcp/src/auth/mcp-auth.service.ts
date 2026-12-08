@@ -213,10 +213,18 @@ export class McpAuthService {
       );
     }
 
-    const body = (await response.json()) as {
-      access_token?: unknown;
-      expires_in?: unknown;
-    };
+    let body: { access_token?: unknown; expires_in?: unknown };
+    try {
+      body = (await response.json()) as {
+        access_token?: unknown;
+        expires_in?: unknown;
+      };
+    } catch {
+      this.logger.warn(
+        `Keycloak returned non-JSON token response for ${clientId}`,
+      );
+      throw new UnauthorizedException('Invalid identity provider response');
+    }
     if (typeof body.access_token !== 'string' || !body.access_token) {
       throw new UnauthorizedException(
         'Identity provider returned no access token',
@@ -244,16 +252,16 @@ export class McpAuthService {
   }
 }
 
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
 function decodeBasicCredential(encoded: string): {
   clientId: string;
   clientSecret: string;
 } {
-  let decoded: string;
-  try {
-    decoded = Buffer.from(encoded, 'base64').toString('utf8');
-  } catch {
+  if (!encoded || encoded.length % 4 !== 0 || !BASE64_PATTERN.test(encoded)) {
     throw new UnauthorizedException('Malformed Basic Authorization header');
   }
+  const decoded = Buffer.from(encoded, 'base64').toString('utf8');
   const sep = decoded.indexOf(':');
   if (sep <= 0) {
     throw new UnauthorizedException(
@@ -271,9 +279,12 @@ function decodeBasicCredential(encoded: string): {
 }
 
 function hashCredentials(clientId: string, clientSecret: string): string {
+  const idBuf = Buffer.from(clientId, 'utf8');
   return createHash('sha256')
-    .update(clientId)
-    .update('\0')
-    .update(clientSecret)
+    .update(String(idBuf.length))
+    .update(':')
+    .update(idBuf)
+    .update(':')
+    .update(clientSecret, 'utf8')
     .digest('hex');
 }

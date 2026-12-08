@@ -1,10 +1,4 @@
-import {
-  Controller,
-  ForbiddenException,
-  Get,
-  Query,
-  StreamableFile,
-} from '@nestjs/common';
+import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 
 import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
@@ -37,11 +31,10 @@ export class ControlEventsController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<RealmControlEventView>> {
-    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
-      throw new ForbiddenException(
-        'Cross-realm control events require realmScope "all".',
-      );
-    }
+    this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm control events require realmScope "all".',
+    );
     return this.events.listAll(toRange(query));
   }
 
@@ -53,11 +46,10 @@ export class ControlEventsController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): StreamableFile {
-    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
-      throw new ForbiddenException(
-        'Cross-realm control events require realmScope "all".',
-      );
-    }
+    this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm control events require realmScope "all".',
+    );
     const range = toRange(query);
     return streamedAttachment(
       this.events.csvAll(range),

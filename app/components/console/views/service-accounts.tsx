@@ -34,21 +34,24 @@ import {
 } from "@/components/console/primitives"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
-import {
-  useRefreshServiceAccounts,
-  useServiceAccounts,
-  useUpdateServiceAccount,
-} from "@/hooks/use-service-accounts"
+import { useRefreshServiceAccounts, useServiceAccounts } from "@/hooks/use-service-accounts"
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
-import { ago } from "@/lib/guardian/format"
-import { toneBadge } from "@/lib/guardian/tone"
+import { ago, fdate } from "@/lib/guardian/format"
+import { toneBadge, type Tone } from "@/lib/guardian/tone"
 
-type Filter = "all" | "enabled" | "disabled"
+type Filter = "all" | "active" | "inactive"
 
 const REALM_SCOPE_WORD: Record<ApiServiceAccount["realmScope"], string> = {
   all: "All realms",
   specific: "Specific sub-realms",
   "own-created": "Own sub-realms",
+}
+
+function statusOf(sa: ApiServiceAccount): { label: string; tone: Tone; active: boolean } {
+  if (sa.revoked) return { label: "Revoked", tone: "muted", active: false }
+  if (!sa.enabled) return { label: "Disabled", tone: "muted", active: false }
+  if (sa.expired) return { label: "Expired", tone: "warn", active: false }
+  return { label: "Active", tone: "ok", active: true }
 }
 
 export function ServiceAccountsView() {
@@ -93,30 +96,24 @@ function ServiceAccountsPanel() {
   const g = useConsole()
   const list = useServiceAccounts(g.can.audit)
   const refresh = useRefreshServiceAccounts()
-  const update = useUpdateServiceAccount()
   const [query, setQuery] = React.useState("")
   const [filter, setFilter] = React.useState<Filter>("all")
 
-  const all = list.data ?? []
+  const all = list.data?.serviceAccounts ?? []
   const q = query.trim().toLowerCase()
   const rows = all
-    .filter((sa) => (filter === "all" ? true : filter === "enabled" ? sa.enabled : !sa.enabled))
+    .filter((sa) => {
+      if (filter === "all") return true
+      const active = statusOf(sa).active
+      return filter === "active" ? active : !active
+    })
     .filter(
       (sa) =>
         !q ||
         `${sa.name} ${sa.description} ${sa.clientId} ${sa.scopes.join(" ")}`.toLowerCase().includes(q)
     )
   const { pageRows, pager } = usePager(rows, 20, `${filter}|${q}`)
-  const mcpUrl = `${g.deployment.appUrl.replace(/\/+$/, "")}/mcp`
-
-  async function toggleEnabled(sa: ApiServiceAccount) {
-    try {
-      await update.mutateAsync({ id: sa.id, enabled: !sa.enabled })
-      g.flash(`${sa.name} ${sa.enabled ? "disabled" : "enabled"}.`)
-    } catch (err) {
-      g.flash(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const mcpUrl = list.data?.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
 
   return (
     <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
@@ -132,8 +129,8 @@ function ServiceAccountsPanel() {
           onValueChange={(v) => setFilter(v as Filter)}
           items={[
             { value: "all", label: "All", count: all.length },
-            { value: "enabled", label: "Enabled", count: all.filter((s) => s.enabled).length },
-            { value: "disabled", label: "Disabled", count: all.filter((s) => !s.enabled).length },
+            { value: "active", label: "Active", count: all.filter((s) => statusOf(s).active).length },
+            { value: "inactive", label: "Inactive", count: all.filter((s) => !statusOf(s).active).length },
           ]}
         />
         <TableRefresh refresh={refresh} label="Refresh service accounts" />
@@ -141,7 +138,7 @@ function ServiceAccountsPanel() {
 
       <div className={cn("flex-1", dataPanelBody)}>
         {list.isPending ? (
-          <Loading label="Loading service accounts…" />
+          <Loading shape="rows" label="Loading service accounts…" />
         ) : list.isError ? (
           <ReadError title="Could not load service accounts" error={list.error} retry={list} />
         ) : all.length === 0 ? (
@@ -162,27 +159,32 @@ function ServiceAccountsPanel() {
         ) : (
           <>
             <ul aria-label="Service accounts" className="divide-y md:hidden">
-              {pageRows.map((sa) => (
-                <li key={sa.id} className="flex flex-col gap-2 px-4 py-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{sa.name}</div>
-                      <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
+              {pageRows.map((sa) => {
+                const st = statusOf(sa)
+                return (
+                  <li key={sa.id} className="flex flex-col gap-2 px-4 py-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono font-medium">{sa.name}</div>
+                        <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
+                      </div>
+                      <ServiceAccountMenu sa={sa} canEdit={g.can.realm && !sa.revoked} />
                     </div>
-                    <ServiceAccountMenu sa={sa} canEdit={g.can.realm} onToggle={() => void toggleEnabled(sa)} />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="inline-flex items-center gap-1.5">
-                      <StatusDot tone={sa.enabled ? "ok" : "muted"} className="size-2" />
-                      {sa.enabled ? "Enabled" : "Disabled"}
-                    </span>
-                    <span className="text-muted-foreground">·</span>
-                    <span>{REALM_SCOPE_WORD[sa.realmScope]}</span>
-                    <span className="text-muted-foreground">·</span>
-                    <span className="tabular-nums">{sa.scopes.length} scopes</span>
-                  </div>
-                </li>
-              ))}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="inline-flex items-center gap-1.5">
+                        <StatusDot tone={st.tone} className="size-2" />
+                        {st.label}
+                      </span>
+                      <span className="text-muted-foreground">·</span>
+                      <span>{REALM_SCOPE_WORD[sa.realmScope]}</span>
+                      <span className="text-muted-foreground">·</span>
+                      <span className="tabular-nums">{sa.scopes.length} scopes</span>
+                      <span className="text-muted-foreground">·</span>
+                      <span className="text-muted-foreground tabular-nums">Expires {fdate(sa.expiresAt)}</span>
+                    </div>
+                  </li>
+                )
+              })}
             </ul>
 
             <Table className="min-w-220 text-sm max-md:hidden">
@@ -190,62 +192,69 @@ function ServiceAccountsPanel() {
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Service account</TableHead>
                   <TableHead className={cn(tableHead, "w-56")}>Capabilities</TableHead>
-                  <TableHead className={cn(tableHead, "w-40")}>Realm scope</TableHead>
+                  <TableHead className={cn(tableHead, "w-36")}>Realm scope</TableHead>
                   <TableHead className={cn(tableHead, "w-28")}>Status</TableHead>
-                  <TableHead className={cn(tableHead, "w-32")}>Last used</TableHead>
+                  <TableHead className={cn(tableHead, "w-32")}>Expires</TableHead>
+                  <TableHead className={cn(tableHead, "w-28")}>Last used</TableHead>
                   <TableHead className={cn(tableHead, "w-14")}>
                     <span className="sr-only">Actions</span>
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableRows animateKey={`${filter}|${pager.page}|${pager.size}`}>
-                {pageRows.map((sa) => (
-                  <TableRow key={sa.id} className={cn(!sa.enabled && "text-muted-foreground")}>
-                    <TableCell className={tableCell}>
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{sa.name}</div>
-                        <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
-                        {sa.description && (
-                          <div className="max-w-72 truncate text-xs text-muted-foreground">{sa.description}</div>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      <div className="flex flex-wrap gap-1">
-                        {sa.scopes.slice(0, 3).map((s) => (
-                          <Badge key={s} variant="outline" className="font-mono text-[11px]">
-                            {s}
-                          </Badge>
-                        ))}
-                        {sa.scopes.length > 3 && (
-                          <Badge variant="outline" className={cn(toneBadge.muted, "tabular-nums text-[11px]")}>
-                            +{sa.scopes.length - 3}
-                          </Badge>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "text-xs")}>
-                      <div>{REALM_SCOPE_WORD[sa.realmScope]}</div>
-                      {sa.realmScope === "specific" && (
-                        <div className="text-muted-foreground tabular-nums">
-                          {sa.realmIds.length} sub-realm{sa.realmIds.length === 1 ? "" : "s"}
+                {pageRows.map((sa) => {
+                  const st = statusOf(sa)
+                  return (
+                    <TableRow key={sa.id} className={cn(!st.active && "text-muted-foreground")}>
+                      <TableCell className={tableCell}>
+                        <div className="min-w-0">
+                          <div className="truncate font-mono font-medium">{sa.name}</div>
+                          <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
+                          {sa.description && (
+                            <div className="max-w-72 truncate text-xs text-muted-foreground">{sa.description}</div>
+                          )}
                         </div>
-                      )}
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "text-xs")}>
-                      <span className="inline-flex items-center gap-1.5">
-                        <StatusDot tone={sa.enabled ? "ok" : "muted"} className="size-2" />
-                        {sa.enabled ? "Enabled" : "Disabled"}
-                      </span>
-                    </TableCell>
-                    <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>
-                      {sa.lastUsedAt ? ago(sa.lastUsedAt) : "Never"}
-                    </TableCell>
-                    <TableCell className={tableCell}>
-                      <ServiceAccountMenu sa={sa} canEdit={g.can.realm} onToggle={() => void toggleEnabled(sa)} />
-                    </TableCell>
-                  </TableRow>
-                ))}
+                      </TableCell>
+                      <TableCell className={tableCell}>
+                        <div className="flex flex-wrap gap-1">
+                          {sa.scopes.slice(0, 3).map((s) => (
+                            <Badge key={s} variant="outline" className="font-mono text-xs">
+                              {s}
+                            </Badge>
+                          ))}
+                          {sa.scopes.length > 3 && (
+                            <Badge variant="outline" className={cn(toneBadge.muted, "text-xs tabular-nums")}>
+                              +{sa.scopes.length - 3}
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "text-xs")}>
+                        <div>{REALM_SCOPE_WORD[sa.realmScope]}</div>
+                        {sa.realmScope === "specific" && (
+                          <div className="text-muted-foreground tabular-nums">
+                            {sa.realmIds.length} sub-realm{sa.realmIds.length === 1 ? "" : "s"}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "text-xs")}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <StatusDot tone={st.tone} className="size-2" />
+                          {st.label}
+                        </span>
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>
+                        {sa.revoked && sa.revokedAt ? `Revoked ${fdate(sa.revokedAt)}` : fdate(sa.expiresAt)}
+                      </TableCell>
+                      <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>
+                        {sa.lastUsedAt ? ago(sa.lastUsedAt) : "Never"}
+                      </TableCell>
+                      <TableCell className={tableCell}>
+                        <ServiceAccountMenu sa={sa} canEdit={g.can.realm && !sa.revoked} />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
               </TableRows>
             </Table>
 
@@ -267,15 +276,7 @@ function ServiceAccountsPanel() {
   )
 }
 
-function ServiceAccountMenu({
-  sa,
-  canEdit,
-  onToggle,
-}: {
-  sa: ApiServiceAccount
-  canEdit: boolean
-  onToggle: () => void
-}) {
+function ServiceAccountMenu({ sa, canEdit }: { sa: ApiServiceAccount; canEdit: boolean }) {
   const g = useConsole()
   if (!canEdit) return null
   return (
@@ -292,7 +293,7 @@ function ServiceAccountMenu({
           <KeyRoundIcon />
           Rotate secret
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={onToggle}>
+        <DropdownMenuItem onClick={() => g.openModal({ kind: "toggle-service-account", serviceAccountId: sa.id })}>
           <PowerIcon />
           {sa.enabled ? "Disable" : "Enable"}
         </DropdownMenuItem>
@@ -302,7 +303,7 @@ function ServiceAccountMenu({
           onClick={() => g.openModal({ kind: "delete-service-account", serviceAccountId: sa.id })}
         >
           <Trash2Icon />
-          Delete
+          Revoke
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

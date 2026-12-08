@@ -14,8 +14,9 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { Roles, ServiceScope } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
   attachment,
@@ -68,13 +69,18 @@ export class PkiController {
   constructor(
     private readonly pki: PkiService,
     private readonly endpoints: EndpointsService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   /** Whether this guardian's conflux can make certificates. */
   @Get('toolkit')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage')
-  toolkit(): Promise<ToolkitView> {
+  toolkit(@CurrentUser() user: GuardianPrincipal): Promise<ToolkitView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.toolkit();
   }
 
@@ -83,7 +89,13 @@ export class PkiController {
   @Get('authorities')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage')
-  authorities(): Promise<AuthorityView[]> {
+  authorities(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuthorityView[]> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.authorities();
   }
 
@@ -99,7 +111,14 @@ export class PkiController {
   @Get('authorities/:id')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage')
-  authority(@Param('id', uuid) id: string): Promise<AuthorityView> {
+  authority(
+    @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<AuthorityView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.authority(id);
   }
 
@@ -143,7 +162,13 @@ export class PkiController {
   @Get('certificates')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage')
-  certificates(): Promise<CertificateView[]> {
+  certificates(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<CertificateView[]> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.certificates();
   }
 
@@ -164,8 +189,13 @@ export class PkiController {
   @ServiceScope('pki:manage')
   issue(
     @Body() body: IssueDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.issue(body, actor);
   }
 
@@ -174,14 +204,28 @@ export class PkiController {
   @HttpCode(HttpStatus.OK)
   @Roles(GuardianRole.Manager)
   @ServiceScope('pki:manage')
-  inspect(@Body() body: InspectRequestDto): Promise<RequestView> {
+  inspect(
+    @Body() body: InspectRequestDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<RequestView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.inspectRequest(body.request);
   }
 
   @Get('certificates/:serial')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage')
-  certificate(@Param('serial') serial: string): Promise<CertificateDetail> {
+  certificate(
+    @Param('serial') serial: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<CertificateDetail> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.certificate(serialOf(serial));
   }
 
@@ -208,8 +252,13 @@ export class PkiController {
   renew(
     @Param('serial') serial: string,
     @Body() body: RenewDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.pki.renew(serialOf(serial), body, actor);
   }
 
@@ -228,7 +277,14 @@ export class PkiController {
   @Get('events')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage', 'audit:read')
-  events(@Query() query: RangeQueryDto): Promise<Page<PkiEventView>> {
+  events(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Page<PkiEventView>> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI events require realmScope "all".',
+    );
     return this.pki.events(toRange(query));
   }
 
@@ -249,7 +305,13 @@ export class PkiController {
   @Get('endpoints')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('pki:read', 'pki:manage')
-  endpointList(): Promise<EndpointView[]> {
+  endpointList(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<EndpointView[]> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.endpoints.list();
   }
 
@@ -259,8 +321,13 @@ export class PkiController {
   @ServiceScope('pki:manage')
   watch(
     @Body() body: WatchEndpointDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<EndpointView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.endpoints.watch(body, actor);
   }
 
@@ -268,7 +335,11 @@ export class PkiController {
   @HttpCode(HttpStatus.OK)
   @Roles(GuardianRole.Manager)
   @ServiceScope('pki:manage')
-  probeAll(): Promise<EndpointView[]> {
+  probeAll(@CurrentUser() user: GuardianPrincipal): Promise<EndpointView[]> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.endpoints.probeAll();
   }
 
@@ -276,7 +347,14 @@ export class PkiController {
   @HttpCode(HttpStatus.OK)
   @Roles(GuardianRole.Manager)
   @ServiceScope('pki:manage')
-  probe(@Param('id', uuid) id: string): Promise<EndpointView> {
+  probe(
+    @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<EndpointView> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.endpoints.probe(id);
   }
 
@@ -286,8 +364,13 @@ export class PkiController {
   @ServiceScope('pki:manage')
   unwatch(
     @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires realmScope "all".',
+    );
     return this.endpoints.unwatch(id, actor);
   }
 }

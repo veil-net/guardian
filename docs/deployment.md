@@ -292,6 +292,7 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
 | keycloak | 768M | 2G |
 | api *(plus `anchord` and one admin node `anchord` per realm)* | 512M | 2G |
 | app | 256M | 1G |
+| mcp | 128M | 512M |
 | collector | 128M | 1G |
 | prometheus | 512M | 2G |
 | caddy | 64M | 256M |
@@ -299,8 +300,8 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
 
 The limits are a control (SC-6, see [compliance.md](compliance.md)) rather than a
 budget: they are set well above each service's working set, so they contain a
-fault in one container rather than slow any of them. Roughly 2.7 GB reserved,
-10 GB ceiling, plus host overhead. Keycloak in strict
+fault in one container rather than slow any of them. Roughly 2.9 GB reserved,
+10.5 GB ceiling, plus host overhead. Keycloak in strict
 FIPS is noticeably heavier at startup than in default mode, and the API now
 carries a Go daemon beside Node — and one more per overlay realm for the
 admin nodes, around 50 MB each, which the 2G limit covers for any realm count a
@@ -339,7 +340,7 @@ from the host there, beside the credential:
 |---|---|
 | `guardian_credential` | the realm credential — yours, validated and never rewritten |
 | `.env` | the settings: `.env.example` as you filled it in, with what setup derives from it (the three URLs, the OTLP endpoint, the realm template to import, the `node` uid, the conflux channel this deployment runs, whether the sign-in pages show the use notice) in a block at the bottom. compose reads it through `./.env`, a link setup makes |
-| `postgres_superuser_password` … `inventory_token` | eleven generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
+| `postgres_superuser_password` … `inventory_token` | twelve generated secrets and the database URL, mounted as docker secrets, each into the services that use it and no other |
 | `inventory_token` | among them, the bearer the collector presents when it hands observed flows to the API for the post-quantum inventory (`POST /otlp/v1/logs`, which caddy does not forward); mounted into those two alone |
 | `tls/` | the internal CA, the service certificates and Keycloak's BCFKS keystores; staged from here into named volumes, because Postgres will not take a key a bind mount could give it |
 | `realms/` | the Keycloak realm rendered for the profile and mode |
@@ -472,7 +473,7 @@ both, when that copy is gone.
    `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`, and `GUARDIAN_LOGIN_BANNER`
    from `GUARDIAN_LOGIN_BANNER_ENABLED` ([below](#the-login-banner)). Links
    `./.env` to it for compose
-3. Generates eleven secrets under `./secrets/`, and from one of them the API's
+3. Generates twelve secrets under `./secrets/`, and from one of them the API's
    database URL (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
@@ -522,8 +523,11 @@ both, when that copy is gone.
    one-time code at first sign-in, under guardian's TOTP policy; the
    `guardian-audit` client exists with the secret in
    `./secrets/`, its service account holding exactly `view-events` and its
-   client exactly `kc-admin-api`; and the `guardian-external-auditor` role
-   exists, holding no role and held by none. Each is changed only when it
+   client exactly `kc-admin-api`; the `guardian-service-accounts` client exists
+   with the secret in `./secrets/`, holding `manage-clients`, `view-users`,
+   `manage-users` and `kc-admin-api`; and the `guardian-external-auditor`,
+   `guardian-realm-member`, and `guardian-service-account` roles exist outside
+   the operator ladder. Each is changed only when it
    differs, and each step stands alone: one that fails is named with what
    Keycloak said and what to set by hand, and the rest still run. With
    `--first-admin <name>` it also creates that guardian admin, if there is no
@@ -662,6 +666,7 @@ docker save \
   guardian/postgres:18.7 \
   guardian/api:0.1.0 \
   guardian/app:0.1.0 \
+  guardian/mcp:0.1.0 \
   guardian/caddy:0.1.0 \
   guardian/collector:0.166.0 \
   guardian/prometheus:3.16.0 \
@@ -669,8 +674,8 @@ docker save \
 ```
 
 `guardian/node-fips` is not among them even where the deployment opts into FIPS:
-it is the base `guardian/api` and `guardian/app` are built on, so it travels inside
-them, and nothing is built on the target.
+it is the base `guardian/api`, `guardian/app`, and `guardian/mcp` are built on,
+so it travels inside them, and nothing is built on the target.
 
 On the target, with `--skip-build`, setup checks every one of these is loaded before
 it changes anything, stages the TLS volumes with the loaded

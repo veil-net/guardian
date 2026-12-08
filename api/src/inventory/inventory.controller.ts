@@ -1,6 +1,5 @@
 import {
   Controller,
-  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -116,11 +115,14 @@ export class InventoryController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const includeGlobal =
+      !this.realmAccess.isServiceAccount(user) || user.realmScope === 'all';
     return this.reports.report(
       realmId,
       withDefaults(query),
       actor,
       highest(user.roles),
+      { includeGlobal },
     );
   }
 
@@ -190,11 +192,10 @@ export class AllRealmsInventoryController {
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
-    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
-      throw new ForbiddenException(
-        'Cross-realm inventory requires realmScope "all".',
-      );
-    }
+    this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm inventory requires realmScope "all".',
+    );
     return this.reports.report(
       null,
       withDefaults(query),
@@ -210,11 +211,10 @@ export class AllRealmsInventoryController {
     @Query() query: InventoryQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
-      throw new ForbiddenException(
-        'Cross-realm CBOM requires realmScope "all".',
-      );
-    }
+    this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm CBOM requires realmScope "all".',
+    );
     const bom = await this.inventory.allRealmsCbom(withDefaults(query));
     return attachment({
       body: JSON.stringify(bom, null, 2),

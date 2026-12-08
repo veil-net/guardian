@@ -12,7 +12,7 @@ import { CheckIcon, CopyIcon, KeyRoundIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { useConsole } from "@/hooks/use-console"
+import { toast } from "@/components/ui/toast"
 
 /** The warning, as the wording guide has it for a secret that cannot be fetched again. */
 export const SHOWN_ONCE = "Shown once. Copy it now; it cannot be retrieved later."
@@ -54,7 +54,6 @@ export function ShownOnce({
 
 /** The secret under its label, selectable whole, with Copy beside it. */
 function Secret({ label, value }: { label: string; value: string }) {
-  const g = useConsole()
   const id = React.useId()
   const [copied, setCopied] = React.useState(false)
 
@@ -63,7 +62,7 @@ function Secret({ label, value }: { label: string; value: string }) {
       await navigator.clipboard.writeText(value)
       setCopied(true)
     } catch {
-      g.flash("Clipboard access was denied. Copy the value manually.")
+      toast.add({ title: "Clipboard access was denied. Copy the value manually." })
     }
   }
 

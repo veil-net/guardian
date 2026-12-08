@@ -32,6 +32,7 @@ import {
   useServiceAccounts,
   useUpdateServiceAccount,
 } from "@/hooks/use-service-accounts"
+import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import {
   SERVICE_ACCOUNT_SCOPE_CATALOG,
   type RealmScope,
@@ -40,6 +41,8 @@ import {
 } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
 
+const SA_NAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
+
 const NEW_SA_STEPS: Step[] = [
   { id: "identity", label: "Identity" },
   { id: "capabilities", label: "Capabilities" },
@@ -47,11 +50,11 @@ const NEW_SA_STEPS: Step[] = [
   { id: "review", label: "Review" },
 ]
 
-const SCOPE_GROUPS: ScopeMeta["group"][] = [
-  "Realms & Accounts",
-  "Nodes & Control",
-  "Observability & Audit",
-  "PKI",
+const SCOPE_GROUPS: { key: ScopeMeta["group"]; heading: string }[] = [
+  { key: "Realms & Accounts", heading: "Realms and accounts" },
+  { key: "Nodes & Control", heading: "Nodes and control" },
+  { key: "Observability & Audit", heading: "Observability and audit" },
+  { key: "PKI", heading: "Certificate authorities and PKI" },
 ]
 
 const REALM_SCOPE_LABEL: Record<RealmScope, string> = {
@@ -60,24 +63,47 @@ const REALM_SCOPE_LABEL: Record<RealmScope, string> = {
   "own-created": "Own created sub-realms",
 }
 
+function toBase64Utf8(value: string): string {
+  if (typeof window === "undefined") return ""
+  try {
+    const bytes = new TextEncoder().encode(value)
+    let binary = ""
+    for (const b of bytes) binary += String.fromCharCode(b)
+    return window.btoa(binary)
+  } catch {
+    return ""
+  }
+}
+
+function parseExpiryDays(raw: string): number | null {
+  if (!/^\d+$/.test(raw.trim())) return null
+  const n = Number.parseInt(raw.trim(), 10)
+  return Number.isInteger(n) && n >= 1 && n <= 365 ? n : null
+}
+
 function ScopePicker({
+  prefix,
   selected,
+  realmScope,
   onToggle,
 }: {
+  prefix: string
   selected: ServiceAccountScope[]
+  realmScope?: RealmScope
   onToggle: (scope: ServiceAccountScope) => void
 }) {
   return (
     <div className="flex flex-col gap-4">
-      {SCOPE_GROUPS.map((group) => {
-        const items = SERVICE_ACCOUNT_SCOPE_CATALOG.filter((s) => s.group === group)
+      {SCOPE_GROUPS.map(({ key, heading }) => {
+        const items = SERVICE_ACCOUNT_SCOPE_CATALOG.filter((s) => s.group === key)
         return (
-          <fieldset key={group} className="flex flex-col gap-2">
-            <legend className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{group}</legend>
+          <fieldset key={key} className="flex flex-col gap-2">
+            <legend className="mb-1 text-xs font-medium text-muted-foreground">{heading}</legend>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {items.map((item) => {
                 const checked = selected.includes(item.scope)
-                const id = `sa-scope-${item.scope}`
+                const id = `${prefix}-${item.scope}`
+                const needsAll = !!item.globalOnly && realmScope !== undefined && realmScope !== "all"
                 return (
                   <label
                     key={item.scope}
@@ -93,11 +119,19 @@ function ScopePicker({
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5 font-medium">
                         <span>{item.label}</span>
-                        <Badge variant="outline" className="font-mono text-[10px]">
+                        <Badge variant="outline" className="font-mono text-xs">
                           {item.scope}
                         </Badge>
+                        {item.globalOnly && (
+                          <Badge variant="outline" className="text-xs text-muted-foreground">
+                            All realms
+                          </Badge>
+                        )}
                       </span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">{item.detail}</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        {item.detail}
+                        {needsAll ? " Requires realm scope set to All realms." : ""}
+                      </span>
                     </span>
                   </label>
                 )
@@ -112,11 +146,10 @@ function ScopePicker({
 
 export function NewServiceAccountDialog() {
   const g = useConsole()
+  const open = g.state.modal?.kind === "new-service-account"
   return (
-    <Dialog open={g.state.modal?.kind === "new-service-account"} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className={stepsDialog}>
-        <NewServiceAccountForm />
-      </DialogContent>
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
+      <DialogContent className={stepsDialog}>{open && <NewServiceAccountForm />}</DialogContent>
     </Dialog>
   )
 }
@@ -125,14 +158,17 @@ function NewServiceAccountForm() {
   const g = useConsole()
   const steps = useSteps(NEW_SA_STEPS.length)
   const create = useCreateServiceAccount()
-  const subRealms = g.realms.filter((r) => r.depth > 0)
+  const subRealms = g.realms.filter((r) => r.depth > 0 && r.status !== "archived")
   const [name, setName] = React.useState("")
   const [description, setDescription] = React.useState("")
+  const [expiresInDays, setExpiresInDays] = React.useState("90")
   const [scopes, setScopes] = React.useState<ServiceAccountScope[]>(["realms:read", "telemetry:read"])
   const [realmScope, setRealmScope] = React.useState<RealmScope>("all")
   const [realmIds, setRealmIds] = React.useState<string[]>([])
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+
+  const cleanName = name.trim().toLowerCase()
 
   const toggleScope = (scope: ServiceAccountScope) => {
     setScopes((prev) => (prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]))
@@ -147,9 +183,18 @@ function NewServiceAccountForm() {
   }
 
   function identityProblem(): FieldProblem | null {
-    const trimmed = name.trim()
-    if (!trimmed) return { field: "sa-name", message: "Enter a name for the service account." }
-    if (trimmed.length > 64) return { field: "sa-name", message: "Name must be 64 characters or fewer." }
+    if (!SA_NAME.test(cleanName)) {
+      return {
+        field: "sa-name",
+        message: "Use 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit.",
+      }
+    }
+    if (description.trim().length > 240) {
+      return { field: "sa-desc", message: "Description must be 240 characters or fewer." }
+    }
+    if (parseExpiryDays(expiresInDays) === null) {
+      return { field: "sa-expiry", message: "Enter a whole number of days between 1 and 365." }
+    }
     return null
   }
 
@@ -182,14 +227,16 @@ function NewServiceAccountForm() {
       return setProblem(p2)
     }
 
+    const days = parseExpiryDays(expiresInDays)!
     const asked = g.state.modal
     try {
-      const { serviceAccount, clientSecret } = await create.mutateAsync({
-        name: name.trim(),
+      const { serviceAccount, clientSecret, mcpUrl } = await create.mutateAsync({
+        name: cleanName,
         ...(description.trim() ? { description: description.trim() } : {}),
         scopes,
         realmScope,
         ...(realmScope === "specific" ? { realmIds } : {}),
+        expiresInDays: days,
       })
       if (
         !g.replaceModalIf(asked, {
@@ -198,6 +245,7 @@ function NewServiceAccountForm() {
           clientId: serviceAccount.clientId,
           clientSecret,
           rotated: false,
+          mcpUrl,
         })
       ) {
         g.flash(`${serviceAccount.name} created. Rotate its secret to obtain a new client secret.`)
@@ -224,29 +272,60 @@ function NewServiceAccountForm() {
     >
       {steps.at === 0 && (
         <FieldGroup>
-          <FormField id="sa-name" label="Name" hint="Human-readable label shown in audit logs and the console." problem={problemOf(problem, "sa-name")}>
+          <FormField
+            id="sa-name"
+            label="Name"
+            hint="Lowercase slug (2–63 characters, letters, digits, dots, hyphens or underscores)."
+            problem={problemOf(problem, "sa-name")}
+          >
             {(aria) => (
               <Input
                 {...aria}
+                className="font-mono"
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value)
                   setProblem(null)
                   setError("")
                 }}
-                placeholder="SOC Flow Analyst"
+                placeholder="soc-flow-analyst"
                 autoComplete="off"
                 autoFocus
               />
             )}
           </FormField>
-          <FormField id="sa-desc" label="Description" optional>
+          <FormField id="sa-desc" label="Description" optional problem={problemOf(problem, "sa-desc")}>
             {(aria) => (
               <Input
                 {...aria}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  setDescription(e.target.value)
+                  setProblem(null)
+                  setError("")
+                }}
                 placeholder="What this agent or integration is authorised to do."
+                autoComplete="off"
+              />
+            )}
+          </FormField>
+          <FormField
+            id="sa-expiry"
+            label="Expires in (days)"
+            hint="Between 1 and 365 days. Can be extended later."
+            problem={problemOf(problem, "sa-expiry")}
+          >
+            {(aria) => (
+              <Input
+                {...aria}
+                inputMode="numeric"
+                className="w-36 font-mono tabular-nums"
+                value={expiresInDays}
+                onChange={(e) => {
+                  setExpiresInDays(e.target.value)
+                  setProblem(null)
+                  setError("")
+                }}
                 autoComplete="off"
               />
             )}
@@ -256,7 +335,7 @@ function NewServiceAccountForm() {
 
       {steps.at === 1 && (
         <div className="flex flex-col gap-3">
-          <ScopePicker selected={scopes} onToggle={toggleScope} />
+          <ScopePicker prefix="sa-create" selected={scopes} onToggle={toggleScope} />
           {problem?.field === "sa-scopes" && <ProblemText>{problem.message}</ProblemText>}
         </div>
       )}
@@ -270,6 +349,7 @@ function NewServiceAccountForm() {
             onChange={(v) => {
               setRealmScope(v as RealmScope)
               setProblem(null)
+              setError("")
             }}
             choices={[
               {
@@ -293,7 +373,9 @@ function NewServiceAccountForm() {
             <fieldset className="flex flex-col gap-2">
               <legend className="text-sm font-medium">Allowed sub-realms</legend>
               {subRealms.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No active sub-realms exist yet. Choose &ldquo;Own created sub-realms&rdquo; or mint a sub-realm first.</p>
+                <p className="text-sm text-muted-foreground">
+                  No active sub-realms exist yet. Choose &ldquo;Own created sub-realms&rdquo; or mint a sub-realm first.
+                </p>
               ) : (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {subRealms.map((r) => {
@@ -327,8 +409,9 @@ function NewServiceAccountForm() {
             steps.go(i)
           }}
           rows={[
-            ["Name", name.trim(), 0],
+            ["Name", cleanName, 0],
             ["Description", description.trim() || "—", 0],
+            ["Expires in", `${expiresInDays.trim()} days`, 0],
             ["Capabilities", `${scopes.length} scope${scopes.length === 1 ? "" : "s"} (${scopes.join(", ")})`, 1],
             [
               "Realm scope",
@@ -361,7 +444,7 @@ export function ServiceAccountSecretDialog() {
       onOpenChange={(o) => !o && g.closeModal()}
       onOpenChangeComplete={(o) => !o && forget()}
     >
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="grid max-h-[90svh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
         {shown && <ServiceAccountSecretContent shown={shown} />}
       </DialogContent>
     </Dialog>
@@ -370,9 +453,9 @@ export function ServiceAccountSecretDialog() {
 
 function ServiceAccountSecretContent({ shown }: { shown: SecretOverlay }) {
   const g = useConsole()
-  const mcpUrl = `${g.deployment.appUrl.replace(/\/+$/, "")}/mcp`
+  const mcpUrl = shown.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
   const [copiedSnippet, setCopiedSnippet] = React.useState(false)
-  const basic = typeof window !== "undefined" ? window.btoa(`${shown.clientId}:${shown.clientSecret}`) : ""
+  const basic = toBase64Utf8(`${shown.clientId}:${shown.clientSecret}`)
   const snippet = JSON.stringify(
     {
       mcpServers: {
@@ -406,11 +489,11 @@ function ServiceAccountSecretContent({ shown }: { shown: SecretOverlay }) {
           <span className="font-mono"> client_credentials</span> Bearer JWT.
         </DialogDescription>
       </DialogHeader>
-      <div className="flex flex-col gap-4">
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-1">
         <FactList
           facts={[
             { k: "Client ID", v: <span className="font-mono select-all">{shown.clientId}</span> },
-            { k: "MCP Endpoint", v: <span className="font-mono select-all">{mcpUrl}</span> },
+            { k: "MCP endpoint", v: <span className="font-mono select-all">{mcpUrl}</span> },
           ]}
         />
         <ShownOnce secret={{ label: "Client secret", value: shown.clientSecret }}>
@@ -446,108 +529,242 @@ export function EditServiceAccountDialog() {
   const modal = g.state.modal
   const saId = modal?.kind === "edit-service-account" ? modal.serviceAccountId : null
   const list = useServiceAccounts(!!saId)
-  const target = list.data?.find((s) => s.id === saId) ?? null
+  const found = list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
+  const [target, forget] = useLatest(found)
   return (
-    <Dialog open={!!saId} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
+    <Dialog
+      open={!!saId}
+      onOpenChange={(o) => !o && g.closeModal()}
+      onOpenChangeComplete={(o) => !o && forget()}
+    >
+      <DialogContent className="grid max-h-[90svh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-2xl">
         {target && <EditServiceAccountForm key={target.id} target={target} />}
       </DialogContent>
     </Dialog>
   )
 }
 
-function EditServiceAccountForm({
-  target,
-}: {
-  target: NonNullable<ReturnType<typeof useServiceAccounts>["data"]>[number]
-}) {
+function EditServiceAccountForm({ target }: { target: ApiServiceAccount }) {
   const g = useConsole()
   const update = useUpdateServiceAccount()
-  const subRealms = g.realms.filter((r) => r.depth > 0)
-  const [name, setName] = React.useState(target.name)
+  const subRealms = g.realms.filter((r) => r.depth > 0 && r.status !== "archived")
   const [description, setDescription] = React.useState(target.description)
+  const [expiresInDays, setExpiresInDays] = React.useState("")
   const [scopes, setScopes] = React.useState<ServiceAccountScope[]>(target.scopes)
   const [realmScope, setRealmScope] = React.useState<RealmScope>(target.realmScope)
   const [realmIds, setRealmIds] = React.useState<string[]>(target.realmIds)
   const [error, setError] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
 
   const toggleScope = (scope: ServiceAccountScope) => {
     setScopes((prev) => (prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]))
+    setProblem(null)
     setError("")
   }
 
   async function save(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim()) return setError("Name is required.")
+    if (description.trim().length > 240) {
+      return setProblem({ field: "sa-edit-desc", message: "Description must be 240 characters or fewer." })
+    }
+    let parsedDays: number | undefined
+    if (expiresInDays.trim()) {
+      const n = parseExpiryDays(expiresInDays)
+      if (n === null) {
+        return setProblem({ field: "sa-edit-expiry", message: "Enter a whole number of days between 1 and 365." })
+      }
+      parsedDays = n
+    }
     if (scopes.length === 0) return setError("Select at least one capability scope.")
     if (realmScope === "specific" && realmIds.length === 0) return setError("Select at least one sub-realm.")
+
+    const asked = g.state.modal
     try {
       await update.mutateAsync({
         id: target.id,
-        name: name.trim(),
         description: description.trim(),
         scopes,
         realmScope,
         ...(realmScope === "specific" ? { realmIds } : { realmIds: [] }),
+        ...(parsedDays !== undefined ? { expiresInDays: parsedDays } : {}),
       })
-      g.closeModal()
-      g.flash(`Updated ${name.trim()}.`)
+      g.closeModalIf(asked)
+      g.flash(`Updated ${target.name}.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   return (
-    <form onSubmit={(e) => void save(e)} className="flex flex-col gap-4">
+    <form onSubmit={(e) => void save(e)} className="contents">
       <DialogHeader>
         <DialogTitle>Edit {target.name}</DialogTitle>
         <DialogDescription>
-          Changes apply immediately on the service account&apos;s next request (<span className="font-mono">{target.clientId}</span>).
+          Changes apply immediately on the next request (<span className="font-mono">{target.clientId}</span>). Service
+          account names are immutable.
         </DialogDescription>
       </DialogHeader>
-      <FieldGroup>
-        <FormField id="sa-edit-name" label="Name">
-          {(aria) => <Input {...aria} value={name} onChange={(e) => setName(e.target.value)} />}
-        </FormField>
-        <FormField id="sa-edit-desc" label="Description" optional>
-          {(aria) => <Input {...aria} value={description} onChange={(e) => setDescription(e.target.value)} />}
-        </FormField>
-      </FieldGroup>
-      <ScopePicker selected={scopes} onToggle={toggleScope} />
-      <ChoiceList
-        name="sa-edit-realm-scope"
-        legend="Realm boundary"
-        value={realmScope}
-        onChange={(v) => setRealmScope(v as RealmScope)}
-        choices={[
-          { value: "all", title: "All realms", detail: "Accesses all realms and global endpoints permitted by scopes." },
-          { value: "own-created", title: "Own created sub-realms", detail: "Restricted to sub-realms minted by this service account." },
-          { value: "specific", title: "Specific sub-realms", detail: "Restricted strictly to the selected sub-realms." },
-        ]}
-      />
-      {realmScope === "specific" && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {subRealms.map((r) => (
-            <label key={r.id} className="flex cursor-pointer items-center gap-2 border p-2 text-sm">
-              <Checkbox
-                checked={realmIds.includes(r.id)}
-                onCheckedChange={() =>
-                  setRealmIds((prev) => (prev.includes(r.id) ? prev.filter((x) => x !== r.id) : [...prev, r.id]))
-                }
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-1">
+        <FieldGroup>
+          <FormField id="sa-edit-desc" label="Description" optional problem={problemOf(problem, "sa-edit-desc")}>
+            {(aria) => (
+              <Input
+                {...aria}
+                value={description}
+                onChange={(e) => {
+                  setDescription(e.target.value)
+                  setProblem(null)
+                  setError("")
+                }}
               />
-              <span className="truncate font-medium">{r.name}</span>
-            </label>
-          ))}
-        </div>
-      )}
-      {error && <ProblemText>{error}</ProblemText>}
+            )}
+          </FormField>
+          <FormField
+            id="sa-edit-expiry"
+            label="Reset expiry (days from now)"
+            optional
+            hint="Leave blank to keep the current expiry date."
+            problem={problemOf(problem, "sa-edit-expiry")}
+          >
+            {(aria) => (
+              <Input
+                {...aria}
+                inputMode="numeric"
+                className="w-36 font-mono tabular-nums"
+                placeholder="90"
+                value={expiresInDays}
+                onChange={(e) => {
+                  setExpiresInDays(e.target.value)
+                  setProblem(null)
+                  setError("")
+                }}
+              />
+            )}
+          </FormField>
+        </FieldGroup>
+        <ScopePicker prefix="sa-edit" selected={scopes} realmScope={realmScope} onToggle={toggleScope} />
+        <ChoiceList
+          name="sa-edit-realm-scope"
+          legend="Realm boundary"
+          value={realmScope}
+          onChange={(v) => {
+            setRealmScope(v as RealmScope)
+            setError("")
+          }}
+          choices={[
+            { value: "all", title: "All realms", detail: "Accesses all realms and global endpoints permitted by scopes." },
+            { value: "own-created", title: "Own created sub-realms", detail: "Restricted to sub-realms minted by this service account." },
+            { value: "specific", title: "Specific sub-realms", detail: "Restricted strictly to the selected sub-realms." },
+          ]}
+        />
+        {realmScope === "specific" && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="text-sm font-medium">Allowed sub-realms</legend>
+            {subRealms.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No active sub-realms exist yet.</p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {subRealms.map((r) => {
+                  const id = `sa-edit-realm-${r.id}`
+                  return (
+                    <label key={r.id} htmlFor={id} className="flex cursor-pointer items-center gap-2 border p-2 text-sm">
+                      <Checkbox
+                        id={id}
+                        checked={realmIds.includes(r.id)}
+                        onCheckedChange={() => {
+                          setRealmIds((prev) => (prev.includes(r.id) ? prev.filter((x) => x !== r.id) : [...prev, r.id]))
+                          setError("")
+                        }}
+                      />
+                      <span className="truncate font-medium">{r.name}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+          </fieldset>
+        )}
+        {error && <ProblemText>{error}</ProblemText>}
+      </div>
       <DialogFooter>
         <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={update.isPending}>
+        <Button type="submit" disabled={update.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
           {update.isPending ? "Saving…" : "Save changes"}
         </Button>
       </DialogFooter>
     </form>
+  )
+}
+
+export function ToggleServiceAccountDialog() {
+  const g = useConsole()
+  const modal = g.state.modal
+  const saId = modal?.kind === "toggle-service-account" ? modal.serviceAccountId : null
+  const list = useServiceAccounts(!!saId)
+  const found = list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
+  const [target, forget] = useLatest(found)
+  return (
+    <Dialog
+      open={!!saId}
+      onOpenChange={(o) => !o && g.closeModal()}
+      onOpenChangeComplete={(o) => !o && forget()}
+    >
+      <DialogContent>{target && <ToggleServiceAccountForm key={target.id} target={target} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
+  const g = useConsole()
+  const update = useUpdateServiceAccount()
+  const [error, setError] = React.useState("")
+  const disabling = target.enabled
+
+  async function confirm() {
+    const asked = g.state.modal
+    setError("")
+    try {
+      await update.mutateAsync({ id: target.id, enabled: !disabling })
+      g.closeModalIf(asked)
+      g.flash(`${target.name} ${disabling ? "disabled" : "enabled"}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{disabling ? `Disable ${target.name}?` : `Enable ${target.name}?`}</DialogTitle>
+        <DialogDescription>
+          {disabling
+            ? `Suspends ${target.clientId} in Keycloak and rejects active tokens immediately.`
+            : `Re-enables ${target.clientId} so it can authenticate to /mcp again.`}
+        </DialogDescription>
+      </DialogHeader>
+      {disabling && (
+        <ConsequenceList
+          items={[
+            { key: "now", when: "Now", what: "Active tokens and new token exchanges are rejected immediately." },
+            { key: "kept", when: "Kept", what: "Scopes, realm limits, and the client secret remain intact." },
+            { key: "undo", when: "Undo", what: "Enable this service account again at any time." },
+          ]}
+        />
+      )}
+      {error && <ProblemText>{error}</ProblemText>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button
+          variant={disabling ? "destructive" : "default"}
+          disabled={update.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+          onClick={() => void confirm()}
+        >
+          {update.isPending ? (disabling ? "Disabling…" : "Enabling…") : disabling ? "Disable" : "Enable"}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }
 
@@ -556,25 +773,42 @@ export function RotateServiceAccountDialog() {
   const modal = g.state.modal
   const saId = modal?.kind === "rotate-service-account" ? modal.serviceAccountId : null
   const list = useServiceAccounts(!!saId)
-  const target = list.data?.find((s) => s.id === saId) ?? null
+  const found = list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
+  const [target, forget] = useLatest(found)
+  return (
+    <Dialog
+      open={!!saId}
+      onOpenChange={(o) => !o && g.closeModal()}
+      onOpenChangeComplete={(o) => !o && forget()}
+    >
+      <DialogContent>
+        {target && <RotateServiceAccountForm key={target.id} target={target} mcpUrl={list.data?.mcpUrl} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RotateServiceAccountForm({ target, mcpUrl }: { target: ApiServiceAccount; mcpUrl?: string }) {
+  const g = useConsole()
   const rotate = useRotateServiceAccountSecret()
   const [error, setError] = React.useState("")
 
   async function confirm() {
-    if (!target) return
     const asked = g.state.modal
+    setError("")
     try {
-      const { serviceAccount, clientSecret } = await rotate.mutateAsync(target.id)
+      const rotated = await rotate.mutateAsync(target.id)
       if (
         !g.replaceModalIf(asked, {
           kind: "service-account-secret",
-          name: serviceAccount.name,
-          clientId: serviceAccount.clientId,
-          clientSecret,
+          name: target.name,
+          clientId: rotated.clientId,
+          clientSecret: rotated.clientSecret,
           rotated: true,
+          mcpUrl,
         })
       ) {
-        g.flash(`Rotated secret for ${serviceAccount.name}.`)
+        g.flash(`Rotated secret for ${target.name}.`)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -582,30 +816,34 @@ export function RotateServiceAccountDialog() {
   }
 
   return (
-    <Dialog open={!!saId} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Rotate client secret?</DialogTitle>
-          <DialogDescription>
-            Generates a new client secret for <span className="font-medium text-foreground">{target?.name}</span> (
-            <span className="font-mono">{target?.clientId}</span>).
-          </DialogDescription>
-        </DialogHeader>
-        <ConsequenceList
-          items={[
-            { key: "now", when: "Now", what: "The existing client secret is invalidated in Keycloak immediately." },
-            { key: "next", when: "Next", what: "A new secret is shown once; update every agent using this account." },
-          ]}
-        />
-        {error && <ProblemText>{error}</ProblemText>}
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button variant="destructive" disabled={rotate.isPending} onClick={() => void confirm()}>
-            {rotate.isPending ? "Rotating…" : "Rotate secret"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <>
+      <DialogHeader>
+        <DialogTitle>Rotate client secret?</DialogTitle>
+        <DialogDescription>
+          Generates a new client secret for <span className="font-mono text-foreground">{target.name}</span> (
+          <span className="font-mono">{target.clientId}</span>).
+        </DialogDescription>
+      </DialogHeader>
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: "The existing client secret and previously minted tokens are invalidated immediately." },
+          { key: "next", when: "Next", what: "A new secret is shown once; update every agent using this account." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button
+          variant="destructive"
+          disabled={rotate.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+          onClick={() => void confirm()}
+        >
+          {rotate.isPending ? "Rotating…" : "Rotate secret"}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }
 
@@ -614,44 +852,64 @@ export function DeleteServiceAccountDialog() {
   const modal = g.state.modal
   const saId = modal?.kind === "delete-service-account" ? modal.serviceAccountId : null
   const list = useServiceAccounts(!!saId)
-  const target = list.data?.find((s) => s.id === saId) ?? null
+  const found = list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
+  const [target, forget] = useLatest(found)
+  return (
+    <Dialog
+      open={!!saId}
+      onOpenChange={(o) => !o && g.closeModal()}
+      onOpenChangeComplete={(o) => !o && forget()}
+    >
+      <DialogContent>{target && <DeleteServiceAccountForm key={target.id} target={target} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function DeleteServiceAccountForm({ target }: { target: ApiServiceAccount }) {
+  const g = useConsole()
   const del = useDeleteServiceAccount()
   const [error, setError] = React.useState("")
 
   async function confirm() {
-    if (!target) return
+    const asked = g.state.modal
+    setError("")
     try {
       await del.mutateAsync(target.id)
-      g.closeModal()
-      g.flash(`Deleted service account ${target.name}.`)
+      g.closeModalIf(asked)
+      g.flash(`Revoked service account ${target.name}.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   return (
-    <Dialog open={!!saId} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Delete {target?.name}?</DialogTitle>
-          <DialogDescription>
-            Removes <span className="font-mono">{target?.clientId}</span> from Keycloak and revokes all access.
-          </DialogDescription>
-        </DialogHeader>
-        <ConsequenceList
-          items={[
-            { key: "now", when: "Now", what: "The Keycloak OIDC client is deleted and active tokens are rejected immediately." },
-            { key: "kept", when: "Retained", what: "Sub-realms, nodes, and audit events previously created by this account remain." },
-          ]}
-        />
-        {error && <ProblemText>{error}</ProblemText>}
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button variant="destructive" disabled={del.isPending} onClick={() => void confirm()}>
-            {del.isPending ? "Deleting…" : "Delete service account"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <>
+      <DialogHeader>
+        <DialogTitle>Revoke {target.name}?</DialogTitle>
+        <DialogDescription>
+          Deletes <span className="font-mono">{target.clientId}</span> from Keycloak and permanently revokes all access.
+        </DialogDescription>
+      </DialogHeader>
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: "The Keycloak OIDC client is deleted and active tokens are rejected immediately." },
+          { key: "kept", when: "Retained", what: "Sub-realms, nodes, and audit events previously created by this account remain." },
+          { key: "undo", when: "Permanent", what: "Revoked service accounts cannot be re-enabled; create a new one if needed." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button
+          variant="destructive"
+          disabled={del.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+          onClick={() => void confirm()}
+        >
+          {del.isPending ? "Revoking…" : "Revoke service account"}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }

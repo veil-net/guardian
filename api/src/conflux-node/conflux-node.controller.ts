@@ -151,9 +151,13 @@ export class ConfluxNodeController {
     @CurrentActor() actor: Actor,
   ): Promise<NodeView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    if (body.owner !== undefined && this.realmAccess.isScopedMember(user)) {
+    if (
+      body.owner !== undefined &&
+      (this.realmAccess.isScopedMember(user) ||
+        (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all'))
+    ) {
       throw new ForbiddenException(
-        'Scoped realm members cannot reassign node owners.',
+        'Scoped accounts cannot reassign node owners.',
       );
     }
     if (body.owner === undefined && body.fallback === undefined) {

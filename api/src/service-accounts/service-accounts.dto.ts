@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   ArrayNotEmpty,
   ArrayUnique,
@@ -19,7 +18,7 @@ import {
   SERVICE_ACCOUNT_SCOPES,
   type ServiceAccountScope,
 } from '../auth/roles';
-import { trim } from '../common/dto';
+import { trim, trimLower } from '../common/dto';
 import type {
   ServiceAccountEventRow,
   ServiceAccountRealmScope,
@@ -32,11 +31,6 @@ const REALM_SCOPES: readonly ServiceAccountRealmScope[] = [
   'specific',
   'own-created',
 ];
-
-const trimLower = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toLowerCase() : value,
-  );
 
 export class CreateServiceAccountDto {
   @IsString()

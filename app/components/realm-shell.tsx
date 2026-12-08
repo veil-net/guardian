@@ -7,6 +7,7 @@ import { CircleAlertIcon, LogOutIcon, MoonIcon, ShieldIcon, SunIcon, UserIcon } 
 import { cn } from "cn"
 
 import { NoRole } from "@/components/console/no-role"
+import { ReadError } from "@/components/console/states"
 import { useTheme } from "@/components/theme"
 import {
   Breadcrumb,
@@ -31,6 +32,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useOperator } from "@/hooks/use-console"
 import { useMe } from "@/hooks/use-me"
 import { useRealms } from "@/hooks/use-realms"
+import { decodeSegment } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
 import { useSessionStore } from "@/stores/session"
 
@@ -46,9 +48,11 @@ export function RealmShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const op = useOperator()
-  useMe(true, { poll: op.live })
+  // Live polling for identity/role changes; initial read already runs via useOperator().
+  useMe(op.live, { poll: op.live })
   const realms = useRealms({ enabled: true })
-  const realmId = pathname.match(/^\/realm\/([^/]+)$/)?.[1]
+  const rawRealmId = pathname.match(/^\/realm\/([^/]+)$/)?.[1]
+  const realmId = rawRealmId ? decodeSegment(rawRealmId) : undefined
   const granted = op.live && !!op.me.data && op.role !== null
 
   React.useEffect(() => {
@@ -59,7 +63,14 @@ export function RealmShell({ children }: { children: React.ReactNode }) {
   const ended = [op.me.error, realms.error].some((e) => e instanceof ApiError && e.status === 401)
   if (ended) return <Ended />
   if (op.live && op.me.data && !op.role && !op.realmMember) return <NoRole username={op.session.username} />
-  if (realms.isPending) return <RealmShellSkeleton />
+  if (realms.isPending || op.me.isPending) return <RealmShellSkeleton />
+  if (op.me.isError) {
+    return (
+      <div className="mx-auto flex min-h-svh w-full max-w-2xl items-center justify-center p-4">
+        <ReadError title="Could not load account permissions" error={op.me.error} retry={op.me} />
+      </div>
+    )
+  }
 
   const currentRealm = realmId ? realms.data?.[realmId] : undefined
 

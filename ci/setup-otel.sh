@@ -157,5 +157,9 @@ run_case "direct + own with invalid GUARDIAN_TLS_CA is refused" \
   "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$WORK/certs/bad.pem")" \
   direct "" "" "GUARDIAN_TLS_CA"
 
+run_case "direct + own with non-CA leaf cert in GUARDIAN_TLS_CA is refused" \
+  "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$WORK/certs/server.crt")" \
+  direct "" "" "CA:TRUE"
+
 [ "$failed" -eq 0 ] || { echo "setup-otel: failed" >&2; exit 1; }
 echo "setup-otel: all OTEL ingress and TLS combinations verified"

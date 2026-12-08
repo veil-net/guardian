@@ -1,11 +1,19 @@
 import type { Database } from '../database/database.module';
 import { TokenRevocations } from './token-revocations';
 
-/** The one query the boot seed makes, answering `rows`. */
-const dbAnswering = (rows: { subject: string; at: Date | null }[]) =>
+/** Boot seed queries: account_events first, service_account_events second. */
+const dbAnswering = (
+  rows: { subject: string; at: Date | null }[],
+  saRows: { subject: string; at: Date | null }[] = [],
+) =>
   ({
     select: () => ({
-      from: () => ({ where: () => ({ groupBy: () => Promise.resolve(rows) }) }),
+      from: () => ({
+        where: () => ({ groupBy: () => Promise.resolve(rows) }),
+        innerJoin: () => ({
+          where: () => ({ groupBy: () => Promise.resolve(saRows) }),
+        }),
+      }),
     }),
   }) as unknown as Database;
 

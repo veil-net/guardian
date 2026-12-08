@@ -455,28 +455,37 @@ function createFixtureBackend(): FixtureBackend {
           })),
         }
       }
-      if (a === "health" && id === "ready") {
-        // allowed
-      } else if (a === "conflux" && method === "GET") {
-        // allowed
-      } else if (a === "realms") {
-        if (id) {
+      const allowedGlobal = (a === "health" && id === "ready") || (a === "conflux" && method === "GET")
+      if (!allowedGlobal) {
+        if (a !== "realms") throw new Refusal(403, "Forbidden resource")
+        if (!id) {
+          if (method !== "GET") throw new Refusal(403, "Forbidden resource")
+        } else {
           const membership = myMemberships.find((m) => m.realmId === id)
           if (!membership) throw new Refusal(404, "Realm not found")
-          if (b === "members" || b === "renewals" || b === "inventory" || b === "control-events" || b === "compartments") {
-            throw new Refusal(403, "Forbidden resource")
-          }
-          if (method !== "GET" && membership.access !== "operator") {
-            throw new Refusal(403, "Forbidden resource")
-          }
-          if (b === "nodes" && nodeId && c === "manifest" && membership.access !== "operator") {
-            throw new Refusal(403, "Forbidden resource")
-          }
-        } else if (method !== "GET") {
-          throw new Refusal(403, "Forbidden resource")
+          const isOperator = membership.access === "operator"
+          const isAllowedRead =
+            method === "GET" &&
+            (!b ||
+              b === "blocks" ||
+              b === "telemetry" ||
+              (b === "nodes" &&
+                (!nodeId ||
+                  !c ||
+                  c === "telemetry" ||
+                  c === "in-band" ||
+                  c === "metrics" ||
+                  (c === "manifest" && isOperator) ||
+                  (c === "subnets" && isOperator))))
+          const isAllowedWrite =
+            isOperator &&
+            b === "nodes" &&
+            ((method === "POST" && !nodeId) ||
+              (method === "DELETE" && !!nodeId && (!c || c === "permanent")) ||
+              (method === "PUT" && !!nodeId && c === "subnets") ||
+              (method === "PATCH" && !!nodeId && !c && !(body as { owner?: unknown })?.owner))
+          if (!isAllowedRead && !isAllowedWrite) throw new Refusal(403, "Forbidden resource")
         }
-      } else {
-        throw new Refusal(403, "Forbidden resource")
       }
     } else {
       // A role of the ladder, refused below the least its route asks, as the API's roles guard refuses it.
@@ -556,37 +565,83 @@ function createFixtureBackend(): FixtureBackend {
     if (a === "accounts") return accountsRoute(method, id, b, query, body)
 
     if (a === "service-accounts") {
-      if (!id && method === "GET") return serviceAccounts
+      const mcpUrl = `${DEPLOYMENT.apiUrl.replace(/\/+$/, "")}/mcp`
+      const tokenUrl = `${DEPLOYMENT.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`
+      const availableScopes = [
+        "realms:read",
+        "realms:manage",
+        "accounts:read",
+        "accounts:provision-scoped",
+        "nodes:read",
+        "nodes:manage",
+        "nodes:control",
+        "telemetry:read",
+        "inventory:read",
+        "audit:read",
+        "pki:read",
+        "pki:manage",
+      ] as const
+      const SA_NAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
+      if (!id && method === "GET") {
+        return { mcpUrl, tokenUrl, availableScopes, serviceAccounts }
+      }
+      if (id === "events" && !b && method === "GET") {
+        return fixturePage([], query)
+      }
       if (!id && method === "POST") {
         const input = body as CreateServiceAccountBody
+        const cleanName = typeof input.name === "string" ? input.name.trim().toLowerCase() : ""
+        if (!SA_NAME.test(cleanName)) {
+          throw new Refusal(400, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
+        }
+        if (typeof input.expiresInDays !== "number" || !Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365) {
+          throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
+        }
+        if ((input.description ?? "").length > 240) {
+          throw new Refusal(400, "description must be 240 characters or fewer")
+        }
+        if (serviceAccounts.some((s) => !s.revoked && s.name === cleanName)) {
+          throw new Refusal(409, `An active service account named "${cleanName}" already exists.`)
+        }
         const now = stamp()
         const saId = `5f1c0a2e-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`
         const sa: ApiServiceAccount = {
           id: saId,
-          name: input.name.trim(),
+          name: cleanName,
           description: input.description?.trim() ?? "",
-          clientId: `guardian-sa-${hex(input.name + now, 12)}`,
+          clientId: `guardian-sa-${hex(cleanName + now, 12)}`,
+          subject: `5f1c0a2e-0000-4000-8000-${hex(saId, 12)}`,
           scopes: [...input.scopes],
           realmScope: input.realmScope,
           realmIds: input.realmScope === "specific" ? [...(input.realmIds ?? [])] : [],
           enabled: true,
+          expired: false,
+          revoked: false,
+          expiresAt: new Date(getNow() + input.expiresInDays * DAY).toISOString(),
           createdBy: me.username,
           createdAt: now,
           updatedAt: now,
           lastUsedAt: null,
-          secretRotatedAt: null,
+          revokedBy: null,
+          revokedAt: null,
         }
         serviceAccounts = [sa, ...serviceAccounts]
-        return new Answer(201, { serviceAccount: sa, clientSecret: `gsec_${hex(saId, 32)}` })
+        return new Answer(201, { serviceAccount: sa, clientSecret: `gsec_${hex(saId, 32)}`, mcpUrl, tokenUrl })
       }
       const existing = serviceAccounts.find((s) => s.id === id)
       if (!existing) throw new Refusal(404, "Service account not found")
       if (id && !b && method === "GET") return existing
       if (id && !b && method === "PATCH") {
+        if (existing.revoked) throw new Refusal(409, "Cannot modify a revoked service account.")
+        const raw = body as Record<string, unknown>
+        if ("name" in raw) throw new Refusal(400, "property name should not exist")
         const input = body as UpdateServiceAccountBody
+        if (input.expiresInDays !== undefined && (!Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365)) {
+          throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
+        }
+        const now = stamp()
         const updated: ApiServiceAccount = {
           ...existing,
-          name: input.name !== undefined ? input.name.trim() : existing.name,
           description: input.description !== undefined ? input.description.trim() : existing.description,
           scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
           realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
@@ -599,19 +654,27 @@ function createFixtureBackend(): FixtureBackend {
                 ? [...input.realmIds]
                 : existing.realmIds,
           enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
-          updatedAt: stamp(),
+          expiresAt:
+            input.expiresInDays !== undefined
+              ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
+              : existing.expiresAt,
+          expired: input.expiresInDays !== undefined ? false : existing.expired,
+          updatedAt: now,
         }
         serviceAccounts = serviceAccounts.map((s) => (s.id === id ? updated : s))
         return updated
       }
       if (id && b === "rotate" && method === "POST") {
+        if (existing.revoked) throw new Refusal(409, "Cannot rotate secret for a revoked service account.")
         const now = stamp()
-        const updated: ApiServiceAccount = { ...existing, secretRotatedAt: now, updatedAt: now }
-        serviceAccounts = serviceAccounts.map((s) => (s.id === id ? updated : s))
-        return { serviceAccount: updated, clientSecret: `gsec_${hex(id + now, 32)}` }
+        return { id: existing.id, clientId: existing.clientId, clientSecret: `gsec_${hex(id + now, 32)}` }
       }
       if (id && !b && method === "DELETE") {
-        serviceAccounts = serviceAccounts.filter((s) => s.id !== id)
+        if (existing.revoked) throw new Refusal(409, "Service account is already revoked.")
+        const now = stamp()
+        serviceAccounts = serviceAccounts.map((s) =>
+          s.id === id ? { ...s, enabled: false, revoked: true, revokedAt: now, revokedBy: me.username, updatedAt: now } : s
+        )
         return new Answer(204, null)
       }
       throw new Refusal(404, `No fixture for ${method} /service-accounts.`)
@@ -708,7 +771,11 @@ function createFixtureBackend(): FixtureBackend {
       if (realm.depth === 0) throw new Refusal(400, "Members can only be assigned to sub-realms")
       if (!nodeId && method === "GET") return realmMembers.filter((m) => m.realmId === id)
       if (!nodeId && method === "POST") {
+        if (realm.status !== "active") throw new Refusal(409, "Cannot modify members on an archived sub-realm.")
         const input = body as { subject: string; access?: "viewer" | "operator" }
+        if (realmMembers.some((m) => m.realmId === id && m.subject === input.subject)) {
+          throw new Refusal(409, "Account is already a member of this sub-realm.")
+        }
         const acct = accounts.find((x) => x.id === input.subject)
         const member: ApiRealmMember = {
           id: `5f1c0a2e-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`,
@@ -719,17 +786,42 @@ function createFixtureBackend(): FixtureBackend {
           addedBy: me.username,
           addedAt: stamp(),
         }
-        realmMembers = [...realmMembers.filter((m) => !(m.realmId === id && m.subject === input.subject)), member]
+        realmMembers = [...realmMembers, member]
         return new Answer(201, member)
       }
       if (nodeId === "provision" && method === "POST") {
+        if (realm.status !== "active") throw new Refusal(409, "Cannot modify members on an archived sub-realm.")
         const input = body as ProvisionScopedAccountBody
+        const username = input.username.trim().toLowerCase()
+        if (accounts.some((x) => x.username === username)) {
+          throw new Refusal(409, `An account named ${username} already exists.`)
+        }
         const sub = `0b0f1c55-1a51-4d7e-9a0b-${String(Date.now()).slice(-12).padStart(12, "0")}`
+        accounts.push({
+          id: sub,
+          username,
+          firstName: input.firstName.trim(),
+          lastName: input.lastName.trim(),
+          email: input.email?.trim() || null,
+          enabled: true,
+          role: null,
+          createdAt: stamp(),
+          pending: ["CONFIGURE_TOTP", "UPDATE_PASSWORD"],
+          federated: false,
+          protected: null,
+          self: false,
+          lastSignInAt: null,
+          lockedOut: false,
+          externalAuditor: false,
+          realmMember: true,
+          disabledAt: null,
+          disabledBy: null,
+        })
         const member: ApiRealmMember = {
           id: `5f1c0a2e-0000-4000-8000-${String(Date.now() + 1).slice(-12).padStart(12, "0")}`,
           realmId: id,
           subject: sub,
-          username: input.username.trim().toLowerCase(),
+          username,
           access: input.access ?? "operator",
           addedBy: me.username,
           addedAt: stamp(),
@@ -738,6 +830,7 @@ function createFixtureBackend(): FixtureBackend {
         return new Answer(201, { member, temporaryPassword: FIXTURE_TEMPORARY_PASSWORD })
       }
       if (nodeId && !c && method === "PATCH") {
+        if (realm.status !== "active") throw new Refusal(409, "Cannot modify members on an archived sub-realm.")
         const input = body as { access: "viewer" | "operator" }
         const existing = realmMembers.find((m) => m.realmId === id && m.subject === nodeId)
         if (!existing) throw new Refusal(404, "Member not found")
@@ -746,14 +839,24 @@ function createFixtureBackend(): FixtureBackend {
         return updated
       }
       if (nodeId && !c && method === "DELETE") {
-        realmMembers = realmMembers.filter((m) => !(m.realmId === id && m.subject === nodeId))
+        const existing = realmMembers.find((m) => m.realmId === id && m.subject === nodeId)
+        if (!existing) throw new Refusal(404, "Member not found")
+        realmMembers = realmMembers.filter((m) => m.id !== existing.id)
         return new Answer(204, null)
       }
       if (nodeId && c === "password" && method === "POST") {
         return { temporaryPassword: FIXTURE_TEMPORARY_PASSWORD }
       }
+      if (nodeId && c === "account" && method === "PATCH") {
+        const input = body as { enabled: boolean }
+        const acct = accounts.find((x) => x.id === nodeId)
+        if (acct) acct.enabled = input.enabled
+        return { subject: nodeId, enabled: input.enabled }
+      }
       if (nodeId && c === "account" && method === "DELETE") {
-        realmMembers = realmMembers.filter((m) => !(m.realmId === id && m.subject === nodeId))
+        const existing = realmMembers.find((m) => m.realmId === id && m.subject === nodeId)
+        if (!existing) throw new Refusal(404, "Member not found")
+        realmMembers = realmMembers.filter((m) => m.id !== existing.id)
         return new Answer(204, null)
       }
       throw new Refusal(404, `No fixture for ${method} /realms/${id}/members.`)

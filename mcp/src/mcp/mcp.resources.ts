@@ -114,9 +114,9 @@ export function registerGuardianResourcesAndPrompts(
         argsSchema: {
           realmId: z.string().uuid().describe('Target realm UUID'),
           window: z
-            .string()
+            .enum(['15m', '1h', '24h'])
             .optional()
-            .describe('Lookback window such as 1h, 24h, or 7d'),
+            .describe('Flow lookback window: 15m, 1h, or 24h'),
         },
       },
       ({ realmId, window }) => ({
@@ -126,10 +126,10 @@ export function registerGuardianResourcesAndPrompts(
             content: {
               type: 'text',
               text: [
-                `Investigate network flows and cryptographic posture for Guardian realm ${realmId}${window ? ` over window ${window}` : ''}.`,
+                `Investigate network flows and cryptographic posture for Guardian realm ${realmId}${window ? ` over flow window ${window}` : ''}.`,
                 '1. Call `get_realm` and `list_nodes` (if permitted) to establish realm context.',
-                '2. Call `get_realm_flows` and `list_blocks` to inspect active traffic patterns, unexpected destinations, and existing containment.',
-                '3. If `inventory:read` is available, call `get_realm_inventory` and `get_realm_migration_plan` to identify classical/non-PQC or vulnerable services.',
+                '2. Call `get_realm_flows` (window: 15m, 1h, or 24h) and `list_blocks` to inspect active traffic patterns, unexpected destinations, and existing containment.',
+                '3. If `inventory:read` is available, call `get_realm_inventory` and `get_realm_migration_plan` (window: 24h, 7d, 30d, or 90d) to identify classical/non-PQC or vulnerable services.',
                 '4. Summarize anomalies, risk findings, and concrete remediation steps (such as `block_node` or `set_node_taints` if `nodes:control` is held). Never apply destructive containment without explicit operator confirmation.',
               ].join('\n'),
             },
@@ -140,6 +140,7 @@ export function registerGuardianResourcesAndPrompts(
   }
 
   if (
+    caller.realmScope !== 'specific' &&
     caller.scopes.has('realms:manage') &&
     caller.scopes.has('accounts:provision-scoped')
   ) {

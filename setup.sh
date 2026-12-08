@@ -537,14 +537,21 @@ case "$TLS_MODE" in
     fi
     if [ -n "$TLS_CA" ]; then
       if [ ! -r "$TLS_CA" ]; then
-        problem "GUARDIAN_TLS_CA ${TLS_CA} cannot be read"
+        if [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
+          warn "cannot read GUARDIAN_TLS_CA ${TLS_CA}; keeping the CA certificate an earlier run installed"
+          HAVE_EDGE_CA=1
+        else
+          problem "GUARDIAN_TLS_CA ${TLS_CA} cannot be read"
+        fi
       elif ! openssl x509 -in "$TLS_CA" -noout >/dev/null 2>&1; then
         problem "GUARDIAN_TLS_CA ${TLS_CA} is not a PEM certificate"
+      elif ! openssl x509 -in "$TLS_CA" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE'; then
+        problem "GUARDIAN_TLS_CA ${TLS_CA} must be a CA certificate (basicConstraints CA:TRUE)"
       else
         INSTALL_EDGE_CA=1
         HAVE_EDGE_CA=1
       fi
-    elif [ "$INSTALL_EDGE" -eq 0 ] && [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
+    elif [ "$INSTALL_EDGE" -eq 0 ] && [ -z "${CONF[GUARDIAN_TLS_CA]+set}" ] && [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
       HAVE_EDGE_CA=1
     fi ;;
   acme)
@@ -2118,7 +2125,7 @@ BANNER
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e APP_IDLE \
-         -e ACCOUNTS_SECRET -e AUDIT_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
+         -e ACCOUNTS_SECRET -e AUDIT_SECRET -e SA_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
 # No errexit here: each step below has its own (run), and a failure costs that

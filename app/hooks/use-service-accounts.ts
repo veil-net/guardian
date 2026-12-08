@@ -7,6 +7,7 @@ import type {
   ApiCreatedServiceAccount,
   ApiRotatedServiceAccount,
   ApiServiceAccount,
+  ApiServiceAccountsList,
   CreateServiceAccountBody,
   UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
@@ -21,7 +22,8 @@ const enc = encodeURIComponent
 export const serviceAccountsQuery = () =>
   queryOptions({
     queryKey: serviceAccountKeys.all,
-    queryFn: async (): Promise<ApiServiceAccount[]> => read<ApiServiceAccount[]>(await fetch("/api/guardian/service-accounts")),
+    queryFn: async (): Promise<ApiServiceAccountsList> =>
+      read<ApiServiceAccountsList>(await fetch("/api/guardian/service-accounts")),
     retry: retryUnlessAnswered,
   })
 

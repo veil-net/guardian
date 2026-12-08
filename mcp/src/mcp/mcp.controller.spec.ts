@@ -269,4 +269,151 @@ describe('McpController (Streamable HTTP)', () => {
       .expect(405);
     expect(delRes.headers.allow).toBe('POST');
   });
+
+  it('hides create_sub_realm and provision_scoped_realm when realmScope is specific', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-spec',
+      subject: 'sub-spec',
+      username: 'service-account-guardian-sa-spec',
+      clientId: 'guardian-sa-spec',
+      serviceAccountId: '00000000-0000-4000-8000-000000000003',
+      scopes: new Set([
+        'realms:manage',
+        'accounts:provision-scoped',
+        'nodes:manage',
+      ]),
+      realmScope: 'specific',
+    });
+
+    const listRes = await rpc(
+      { jsonrpc: '2.0', id: 20, method: 'tools/list' },
+      'Bearer tok-spec',
+    ).expect(200);
+    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+      listRes.text,
+    ).result.tools.map((t) => t.name);
+    expect(names).not.toContain('create_sub_realm');
+    expect(names).toContain('get_realm');
+    expect(names).toContain('provision_scoped_account');
+
+    const promptRes = await rpc(
+      { jsonrpc: '2.0', id: 21, method: 'prompts/list' },
+      'Bearer tok-spec',
+    ).expect(200);
+    const promptNames = parseSseOrJson<{ prompts: Array<{ name: string }> }>(
+      promptRes.text,
+    ).result.prompts.map((p) => p.name);
+    expect(promptNames).not.toContain('provision_scoped_realm');
+  });
+
+  it('forwards exact Guardian API query params and colon-formatted PKI serials', async () => {
+    auth.authenticate.mockResolvedValue({
+      accessToken: 'tok-all',
+      subject: 'sub-all',
+      username: 'service-account-guardian-sa-all',
+      clientId: 'guardian-sa-all',
+      serviceAccountId: '00000000-0000-4000-8000-000000000004',
+      scopes: new Set([
+        'telemetry:read',
+        'audit:read',
+        'pki:read',
+        'nodes:read',
+      ]),
+      realmScope: 'all',
+    });
+
+    api.get.mockResolvedValue({ ok: true });
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 30,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm_flows',
+          arguments: { realmId: REALM_ID, window: '15m', top: 25 },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      `/realms/${REALM_ID}/flows`,
+      { accessToken: 'tok-all', sourceAddr: undefined },
+      { window: '15m', top: 25 },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 31,
+        method: 'tools/call',
+        params: {
+          name: 'get_realm_telemetry_series',
+          arguments: { realmId: REALM_ID, range: '6h' },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      `/realms/${REALM_ID}/telemetry/series`,
+      { accessToken: 'tok-all', sourceAddr: undefined },
+      { range: '6h' },
+    );
+
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 32,
+        method: 'tools/call',
+        params: {
+          name: 'get_pki_certificate',
+          arguments: { serial: 'aa:bb:cc:dd:01' },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      `/pki/certificates/${encodeURIComponent('aa:bb:cc:dd:01')}`,
+      { accessToken: 'tok-all', sourceAddr: undefined },
+    );
+
+    const userSub = '22222222-2222-4222-8222-222222222222';
+    await rpc(
+      {
+        jsonrpc: '2.0',
+        id: 33,
+        method: 'tools/call',
+        params: {
+          name: 'get_sign_ins',
+          arguments: { userId: userSub, limit: 20 },
+        },
+      },
+      'Bearer tok-all',
+    ).expect(200);
+    expect(api.get).toHaveBeenLastCalledWith(
+      '/audit/sign-ins',
+      { accessToken: 'tok-all', sourceAddr: undefined },
+      {
+        from: undefined,
+        to: undefined,
+        type: undefined,
+        user: userSub,
+        limit: 20,
+        cursor: undefined,
+      },
+    );
+  });
+
+  it('maps upstream 5xx auth/identity errors to 503 without leaking internal details', async () => {
+    auth.authenticate.mockRejectedValueOnce(
+      new GuardianApiError(500, 'postgres relation missing'),
+    );
+
+    const res = await rpc(
+      { jsonrpc: '2.0', id: 40, method: 'tools/list' },
+      'Bearer tok-err',
+    );
+    expect(res.status).toBe(503);
+    expect(res.text).not.toContain('postgres');
+  });
 });

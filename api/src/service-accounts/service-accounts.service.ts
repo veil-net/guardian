@@ -174,32 +174,34 @@ export class ServiceAccountsService {
       const expiresAt = new Date(Date.now() + body.expiresInDays * DAY_MS);
       let row: ServiceAccountRow;
       try {
-        const [inserted] = await this.db
-          .insert(serviceAccounts)
-          .values({
-            name: body.name,
-            description: body.description ?? '',
-            clientId: kc.clientId,
-            keycloakClientUuid: kc.keycloakClientUuid,
-            subject: kc.subject,
-            scopes: [...body.scopes],
-            realmScope: body.realmScope,
-            enabled: true,
-            expiresAt,
-            createdBySubject: actor.subject,
-            createdByUsername: actor.username,
-          })
-          .returning();
-        row = inserted;
+        row = await this.db.transaction(async (tx) => {
+          const [inserted] = await tx
+            .insert(serviceAccounts)
+            .values({
+              name: body.name,
+              description: body.description ?? '',
+              clientId: kc.clientId,
+              keycloakClientUuid: kc.keycloakClientUuid,
+              subject: kc.subject,
+              scopes: [...body.scopes],
+              realmScope: body.realmScope,
+              enabled: true,
+              expiresAt,
+              createdBySubject: actor.subject,
+              createdByUsername: actor.username,
+            })
+            .returning();
 
-        if (realmIds.length > 0) {
-          await this.db.insert(serviceAccountRealms).values(
-            realmIds.map((realmId) => ({
-              serviceAccountId: row.id,
-              realmId,
-            })),
-          );
-        }
+          if (realmIds.length > 0) {
+            await tx.insert(serviceAccountRealms).values(
+              realmIds.map((realmId) => ({
+                serviceAccountId: inserted.id,
+                realmId,
+              })),
+            );
+          }
+          return inserted;
+        });
       } catch (error) {
         await this.keycloak
           .deleteServiceAccountClient(kc.clientId, kc.keycloakClientUuid)
@@ -308,32 +310,35 @@ export class ServiceAccountsService {
             ? new Date(Date.now() + body.expiresInDays * DAY_MS)
             : existing.expiresAt;
 
-        const [updated] = await this.db
-          .update(serviceAccounts)
-          .set({
-            description: body.description ?? existing.description,
-            scopes: body.scopes ? [...body.scopes] : existing.scopes,
-            realmScope: nextRealmScope,
-            enabled: body.enabled ?? existing.enabled,
-            expiresAt: nextExpiresAt,
-            updatedAt: new Date(),
-          })
-          .where(eq(serviceAccounts.id, existing.id))
-          .returning();
+        const updated = await this.db.transaction(async (tx) => {
+          const [nextRow] = await tx
+            .update(serviceAccounts)
+            .set({
+              description: body.description ?? existing.description,
+              scopes: body.scopes ? [...body.scopes] : existing.scopes,
+              realmScope: nextRealmScope,
+              enabled: body.enabled ?? existing.enabled,
+              expiresAt: nextExpiresAt,
+              updatedAt: new Date(),
+            })
+            .where(eq(serviceAccounts.id, existing.id))
+            .returning();
 
-        if (body.realmScope !== undefined || body.realmIds !== undefined) {
-          await this.db
-            .delete(serviceAccountRealms)
-            .where(eq(serviceAccountRealms.serviceAccountId, existing.id));
-          if (nextRealmIds.length > 0) {
-            await this.db.insert(serviceAccountRealms).values(
-              nextRealmIds.map((realmId) => ({
-                serviceAccountId: existing.id,
-                realmId,
-              })),
-            );
+          if (body.realmScope !== undefined || body.realmIds !== undefined) {
+            await tx
+              .delete(serviceAccountRealms)
+              .where(eq(serviceAccountRealms.serviceAccountId, existing.id));
+            if (nextRealmIds.length > 0) {
+              await tx.insert(serviceAccountRealms).values(
+                nextRealmIds.map((realmId) => ({
+                  serviceAccountId: existing.id,
+                  realmId,
+                })),
+              );
+            }
           }
-        }
+          return nextRow;
+        });
 
         if (body.enabled === false) {
           this.revocations.revoke(existing.subject);
@@ -399,10 +404,16 @@ export class ServiceAccountsService {
       });
 
       try {
-        await this.keycloak.deleteServiceAccountClient(
-          existing.clientId,
-          existing.keycloakClientUuid,
-        );
+        try {
+          await this.keycloak.deleteServiceAccountClient(
+            existing.clientId,
+            existing.keycloakClientUuid,
+          );
+        } catch (err) {
+          // If the Keycloak client was already removed out-of-band or on an
+          // earlier partial retry, proceed to mark the DB row revoked.
+          if (!(err instanceof NotFoundException)) throw err;
+        }
         await this.db
           .update(serviceAccounts)
           .set({

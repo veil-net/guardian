@@ -10,7 +10,13 @@ import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { AccountsService } from '../accounts/accounts.service';
 import { REALM_MEMBER } from '../auth/roles';
 import type { Actor } from '../common/actor';
-import { DRIZZLE, type Database } from '../database/database.module';
+import { Turns } from '../common/turns';
+import {
+  DRIZZLE,
+  pgErrorCode,
+  UNIQUE_VIOLATION,
+  type Database,
+} from '../database/database.module';
 import {
   realmMembers,
   realms,
@@ -33,6 +39,8 @@ import {
  */
 @Injectable()
 export class RealmMembersService {
+  private readonly changes = new Turns();
+
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly accounts: AccountsService,
@@ -55,45 +63,61 @@ export class RealmMembersService {
     input: { subject: string; access: RealmMemberAccess },
     actor: Actor,
   ): Promise<RealmMemberView> {
-    await this.requireSubRealm(realmId, true);
+    return this.changes.run(async () => {
+      await this.requireSubRealm(realmId, true);
 
-    const account = await this.accounts.one(input.subject, actor.subject);
-    if (!account.realmMember || account.role !== null) {
-      throw new ConflictException(
-        `${account.username} must hold only the ${REALM_MEMBER} role (and no ladder role) to be assigned as a scoped realm member.`,
-      );
-    }
+      const account = await this.accounts.one(input.subject, actor.subject);
+      if (
+        !account.realmMember ||
+        account.role !== null ||
+        account.externalAuditor ||
+        account.protected !== null
+      ) {
+        throw new ConflictException(
+          `Target account must hold only the ${REALM_MEMBER} role (and no ladder, external-auditor, or protected role) to be assigned as a scoped realm member.`,
+        );
+      }
 
-    const [existing] = await this.db
-      .select({ id: realmMembers.id })
-      .from(realmMembers)
-      .where(
-        and(
-          eq(realmMembers.realmId, realmId),
-          eq(realmMembers.subject, input.subject),
-          isNull(realmMembers.removedAt),
-        ),
-      )
-      .limit(1);
-    if (existing) {
-      throw new ConflictException(
-        `${account.username} is already a member of this sub-realm.`,
-      );
-    }
+      const [existing] = await this.db
+        .select({ id: realmMembers.id })
+        .from(realmMembers)
+        .where(
+          and(
+            eq(realmMembers.realmId, realmId),
+            eq(realmMembers.subject, input.subject),
+            isNull(realmMembers.removedAt),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        throw new ConflictException(
+          `${account.username} is already a member of this sub-realm.`,
+        );
+      }
 
-    const [row] = await this.db
-      .insert(realmMembers)
-      .values({
-        realmId,
-        subject: account.id,
-        username: account.username,
-        access: input.access,
-        addedBySubject: actor.subject,
-        addedByUsername: actor.username,
-      })
-      .returning();
+      try {
+        const [row] = await this.db
+          .insert(realmMembers)
+          .values({
+            realmId,
+            subject: account.id,
+            username: account.username,
+            access: input.access,
+            addedBySubject: actor.subject,
+            addedByUsername: actor.username,
+          })
+          .returning();
 
-    return toRealmMemberView(row);
+        return toRealmMemberView(row);
+      } catch (error) {
+        if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+          throw new ConflictException(
+            `${account.username} is already a member of this sub-realm.`,
+          );
+        }
+        throw error;
+      }
+    });
   }
 
   async updateAccess(
@@ -216,9 +240,13 @@ export class RealmMembersService {
     subject: string,
     actor: Actor,
   ): Promise<void> {
-    await this.requireExclusiveScopedAccount(realmId, subject, actor);
-    await this.remove(realmId, subject, actor);
-    await this.accounts.remove(subject, actor);
+    await this.changes.run(async () => {
+      await this.requireExclusiveScopedAccount(realmId, subject, actor);
+      // Delete in Keycloak first so a refusal (e.g. active nodes owned,
+      // brokered mode, or Keycloak outage) leaves membership intact for retry.
+      await this.accounts.remove(subject, actor);
+      await this.remove(realmId, subject, actor);
+    });
   }
 
   private async requireSubRealm(
@@ -291,9 +319,14 @@ export class RealmMembersService {
     }
 
     const account = await this.accounts.one(subject, actor.subject);
-    if (!account.realmMember || account.role !== null) {
+    if (
+      !account.realmMember ||
+      account.role !== null ||
+      account.externalAuditor ||
+      account.protected !== null
+    ) {
       throw new ConflictException(
-        `${account.username} is not a pure ${REALM_MEMBER} account.`,
+        `Target account is not an exclusive unmanaged ${REALM_MEMBER} account.`,
       );
     }
 

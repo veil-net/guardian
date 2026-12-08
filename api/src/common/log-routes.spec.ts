@@ -83,6 +83,7 @@ describe('the paged records', () => {
           provide: RealmAccessService,
           useValue: {
             assertGlobalAccess: jest.fn(),
+            assertAllRealms: jest.fn(),
             assertRealmAccess: jest.fn(),
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),

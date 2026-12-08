@@ -1,4 +1,3 @@
-import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
@@ -10,16 +9,11 @@ import {
   Matches,
 } from 'class-validator';
 
-import { trim } from '../common/dto';
+import { trim, trimLower } from '../common/dto';
 import type { RealmMemberAccess, RealmMemberRow } from '../database/schema';
 
 const ACCESS_LEVELS: readonly RealmMemberAccess[] = ['viewer', 'operator'];
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/;
-
-const trimLower = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toLowerCase() : value,
-  );
 
 export class AddRealmMemberDto {
   @IsUUID()

@@ -117,7 +117,7 @@ const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !=
 export function useOperator() {
   const { mode, session } = useSessionStore(useShallow((s) => ({ mode: s.mode, session: s.session })))
   const live = mode === "live"
-  const me = useMe(live, { poll: false })
+  const me = useMe(live || !!session.realmMember, { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
   const rank = roleRank(role)
   return {

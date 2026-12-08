@@ -1,6 +1,7 @@
 import {
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpStatus,
   Logger,
@@ -12,6 +13,7 @@ import {
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Request, Response } from 'express';
 import { McpAuthService } from '../auth/mcp-auth.service';
+import { GuardianApiError } from '../guardian/guardian-api.client';
 import { McpServerFactory } from './mcp.factory';
 
 const WWW_AUTHENTICATE = 'Bearer realm="guardian", Basic realm="guardian"';
@@ -112,15 +114,28 @@ export class McpController {
         });
         return null;
       }
-      const status =
-        typeof (error as { getStatus?: () => number })?.getStatus === 'function'
-          ? (error as { getStatus: () => number }).getStatus()
-          : HttpStatus.INTERNAL_SERVER_ERROR;
-      const message =
-        error instanceof Error ? error.message : 'Authentication error';
-      res.status(status).json({
-        error: status === 403 ? 'forbidden' : 'error',
-        message,
+      if (error instanceof ForbiddenException) {
+        res.status(HttpStatus.FORBIDDEN).json({
+          error: 'forbidden',
+          message: error.message,
+        });
+        return null;
+      }
+      if (error instanceof GuardianApiError && error.status >= 500) {
+        this.logger.warn(
+          `Upstream Guardian API unavailable during MCP auth (${error.status}): ${error.message}`,
+        );
+        res.status(HttpStatus.SERVICE_UNAVAILABLE).json({
+          error: 'service_unavailable',
+          message: 'Authentication service unavailable',
+        });
+        return null;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Unexpected MCP authentication error: ${detail}`);
+      res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
+        error: 'internal_error',
+        message: 'Authentication error',
       });
       return null;
     }

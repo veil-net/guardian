@@ -44,12 +44,15 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
     return obj;
   };
 
-  return {
+  const db = {
     select: () => selectChain(),
     insert: () => writeChain(),
     update: () => writeChain(),
     delete: () => writeChain(),
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
+      fn(db),
   };
+  return db;
 }
 
 describe('ServiceAccountsService & prefix fence', () => {

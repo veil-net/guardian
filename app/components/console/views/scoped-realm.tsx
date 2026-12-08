@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import Link from "next/link"
 import { BoxIcon, ChevronRightIcon, DownloadIcon, KeyRoundIcon, PlusIcon, ServerIcon, Trash2Icon } from "lucide-react"
 import { cn } from "cn"
 
@@ -19,11 +18,14 @@ import {
 } from "@/components/ui/dialog"
 import { FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, ProblemText } from "@/components/console/form-field"
 import {
   FactList,
+  LiftLink,
   Loading,
   Page,
   PageHeader,
@@ -36,9 +38,10 @@ import {
 } from "@/components/console/primitives"
 import { ShownOnce } from "@/components/console/shown-once"
 import { EmptyState, ReadError } from "@/components/console/states"
-import { useConflux } from "@/hooks/use-conflux"
+import { confluxDownloadHref, useConflux } from "@/hooks/use-conflux"
 import { useOperator } from "@/hooks/use-console"
 import { useRealmBlocks } from "@/hooks/use-control"
+import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode, useFetchNodeManifest, useRealmNodes, useRevokeNode } from "@/hooks/use-nodes"
 import { useRealms } from "@/hooks/use-realms"
 import { useRealmTelemetry } from "@/hooks/use-telemetry"
@@ -82,8 +85,12 @@ export function ScopedRealmsIndexView() {
         {realms.map((r) => {
           const membership = op.memberships.find((m) => m.realmId === r.id)
           return (
-            <Link key={r.id} href={`/realm/${encodeURIComponent(r.id)}`} className="group block">
-              <Card className="flex flex-col gap-3 p-4 transition-colors group-hover:bg-muted/50">
+            <LiftLink
+              key={r.id}
+              href={`/realm/${encodeURIComponent(r.id)}`}
+              className="block outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Card className="flex flex-col gap-3 p-4 transition-colors hover:bg-muted/50">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <h2 className="truncate text-base font-semibold">{r.name}</h2>
@@ -95,11 +102,11 @@ export function ScopedRealmsIndexView() {
                 </div>
                 {r.desc && <p className="line-clamp-2 text-sm text-muted-foreground">{r.desc}</p>}
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Expires {fdate(r.notAfter)}</span>
-                  <ChevronRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
+                  <span className="tabular-nums">Expires {fdate(r.notAfter)}</span>
+                  <ChevronRightIcon className="size-4" />
                 </div>
               </Card>
-            </Link>
+            </LiftLink>
           )
         })}
       </div>
@@ -113,7 +120,7 @@ export function ScopedRealmDetailView({ realmId }: { realmId: string }) {
   if (realmsQ.isPending) return <Loading label="Loading realm…" />
   if (realmsQ.isError) return <ReadError title="Could not load sub-realm" error={realmsQ.error} retry={realmsQ} />
   const realm = realmsQ.data?.[realmId]
-  if (!realm) {
+  if (!realm || realm.status === "archived") {
     return (
       <Page>
         <EmptyState icon={<BoxIcon />} title="Sub-realm not found" heading={1}>
@@ -135,33 +142,27 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
   const confluxQ = useConflux()
 
   const [commissionOpen, setCommissionOpen] = React.useState(false)
-  const [manifestModal, setManifestModal] = React.useState<{ nodeName: string; manifest: string } | null>(null)
-  const [revoking, setRevoking] = React.useState<ConfluxNode | null>(null)
+  const [manifestState, setManifestState] = React.useState<{ nodeName: string; manifest: string } | null>(null)
+  const [manifestModal, forgetManifest] = useLatest(manifestState)
+  const [fetchingNodeId, setFetchingNodeId] = React.useState<string | null>(null)
+  const [revokingState, setRevokingState] = React.useState<ConfluxNode | null>(null)
+  const [revoking, forgetRevoking] = useLatest(revokingState)
 
   const manifestMut = useFetchNodeManifest()
-  const revokeMut = useRevokeNode()
 
   const nodes = nodesQ.data.filter((n) => n.realm === realm.id)
   const activeNodes = nodes.filter((n) => n.status === "active")
   const blocks = blocksQ.byRealm[realm.id] ?? []
 
   async function fetchManifest(node: ConfluxNode) {
+    setFetchingNodeId(node.id)
     try {
       const manifest = await manifestMut.mutateAsync(node)
-      setManifestModal({ nodeName: node.name, manifest })
+      setManifestState({ nodeName: node.name, manifest })
     } catch (err) {
       op.flash(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  async function confirmRevoke() {
-    if (!revoking) return
-    try {
-      await revokeMut.mutateAsync(revoking)
-      op.flash(`Revoked ${revoking.name}.`)
-      setRevoking(null)
-    } catch (err) {
-      op.flash(err instanceof Error ? err.message : String(err))
+    } finally {
+      setFetchingNodeId(null)
     }
   }
 
@@ -170,10 +171,12 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
       <PageHeader
         title={realm.name}
         description={realm.desc || `Scoped sub-realm workspace (${realm.cidr}).`}
+        status={
+          <Badge variant="outline" className={isOperator ? toneBadge.ok : toneBadge.muted}>
+            {isOperator ? "Operator" : "Viewer"}
+          </Badge>
+        }
       >
-        <Badge variant="outline" className={isOperator ? toneBadge.ok : toneBadge.muted}>
-          {isOperator ? "Operator" : "Viewer"}
-        </Badge>
         {isOperator && (
           <Button onClick={() => setCommissionOpen(true)}>
             <PlusIcon data-icon="inline-start" />
@@ -184,12 +187,13 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="gap-0 py-0 lg:col-span-2">
-          <PanelHeader
-            title="Nodes"
-            meta={`${activeNodes.length} active · ${nodes.length} total`}
-          />
+          <PanelHeader title="Nodes" meta={`${activeNodes.length} active · ${nodes.length} total`} />
           {nodesQ.pending ? (
-            <Loading label="Loading nodes…" />
+            <Loading shape="rows" label="Loading nodes…" />
+          ) : nodesQ.error ? (
+            <div className="p-4">
+              <ReadError title="Could not load nodes" error={nodesQ.error} />
+            </div>
           ) : nodes.length === 0 ? (
             <EmptyState
               icon={<ServerIcon />}
@@ -213,6 +217,7 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
                 {nodes.map((n) => {
                   const t = telemetryQ.data[n.id]
                   const reporting = t && !t.silent
+                  const busy = fetchingNodeId === n.id
                   return (
                     <li key={n.id} className="flex flex-col gap-2 px-4 py-3">
                       <div className="flex items-center justify-between gap-2">
@@ -225,11 +230,18 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
                       <div className="font-mono text-xs text-muted-foreground">{n.address ?? "Gateway"}</div>
                       {isOperator && n.status === "active" && (
                         <div className="flex gap-2">
-                          <Button variant="outline" size="sm" onClick={() => void fetchManifest(n)}>
-                            <KeyRoundIcon data-icon="inline-start" />
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={busy}
+                            focusableWhenDisabled
+                            className="data-disabled:opacity-50"
+                            onClick={() => void fetchManifest(n)}
+                          >
+                            {busy ? <Spinner data-icon="inline-start" /> : <KeyRoundIcon data-icon="inline-start" />}
                             Manifest
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => setRevoking(n)}>
+                          <Button variant="destructive" size="sm" onClick={() => setRevokingState(n)}>
                             Revoke
                           </Button>
                         </div>
@@ -248,11 +260,12 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
                     {isOperator && <TableHead className={cn(tableHead, "w-44 text-right")}>Actions</TableHead>}
                   </TableRow>
                 </TableHeader>
-                <TableRows animateKey={`${realm.id}|${nodes.length}`}>
+                <TableRows animateKey={realm.id}>
                   {nodes.map((n) => {
                     const t = telemetryQ.data[n.id]
                     const reporting = t && !t.silent
                     const d = daysLeft(n.notAfter)
+                    const busy = fetchingNodeId === n.id
                     return (
                       <TableRow key={n.id} className={cn(n.status === "revoked" && "text-muted-foreground")}>
                         <TableCell className={tableCell}>
@@ -276,19 +289,29 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  disabled={manifestMut.isPending}
+                                  disabled={busy}
+                                  focusableWhenDisabled
+                                  className="data-disabled:opacity-50"
                                   onClick={() => void fetchManifest(n)}
                                 >
+                                  {busy && <Spinner data-icon="inline-start" />}
                                   Manifest
                                 </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label={`Revoke ${n.name}`}
-                                  onClick={() => setRevoking(n)}
-                                >
-                                  <Trash2Icon className="size-3.5" />
-                                </Button>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    render={
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        aria-label={`Revoke ${n.name}`}
+                                        onClick={() => setRevokingState(n)}
+                                      />
+                                    }
+                                  >
+                                    <Trash2Icon className="size-3.5" />
+                                  </TooltipTrigger>
+                                  <TooltipContent>Revoke node</TooltipContent>
+                                </Tooltip>
                               </div>
                             )}
                           </TableCell>
@@ -319,17 +342,30 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
           <Card className="gap-0 py-0">
             <PanelHeader title="Conflux downloads" meta={confluxQ.data?.tag ?? undefined} />
             <div className="flex flex-col gap-2 p-4">
-              {confluxQ.data?.binaries?.length ? (
-                confluxQ.data.binaries.slice(0, 6).map((b) => (
+              {confluxQ.isPending ? (
+                <Loading label="Loading builds…" />
+              ) : confluxQ.data?.binaries?.length ? (
+                <>
+                  {confluxQ.data.binaries.map((b) => (
+                    <a
+                      key={b.name}
+                      href={confluxDownloadHref(b.name)}
+                      download={b.name}
+                      className="flex items-center justify-between gap-2 border px-3 py-2 text-xs hover:bg-muted/60"
+                    >
+                      <span className="truncate font-mono">{b.name}</span>
+                      <DownloadIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    </a>
+                  ))}
                   <a
-                    key={b.name}
-                    href={`/api/guardian/conflux/${encodeURIComponent(b.name)}`}
-                    className="flex items-center justify-between gap-2 border px-3 py-2 text-xs hover:bg-muted/60"
+                    href={confluxDownloadHref("SHA256SUMS")}
+                    download="SHA256SUMS"
+                    className="flex items-center justify-between gap-2 border px-3 py-2 text-xs text-muted-foreground hover:bg-muted/60"
                   >
-                    <span className="truncate font-mono">{b.name}</span>
-                    <DownloadIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate font-mono">SHA256SUMS</span>
+                    <DownloadIcon aria-hidden className="size-3.5 shrink-0" />
                   </a>
-                ))
+                </>
               ) : (
                 <p className="text-xs text-muted-foreground">No Conflux binaries staged.</p>
               )}
@@ -344,51 +380,114 @@ function ScopedRealmWorkspace({ realm }: { realm: OverlayRealm }) {
         onOpenChange={setCommissionOpen}
         onCommissioned={(nodeName, manifest) => {
           setCommissionOpen(false)
-          setManifestModal({ nodeName, manifest })
+          setManifestState({ nodeName, manifest })
         }}
       />
 
-      <Dialog open={!!manifestModal} onOpenChange={(o) => !o && setManifestModal(null)}>
-        <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>Enrolment manifest for {manifestModal?.nodeName}</DialogTitle>
-            <DialogDescription>Run `conflux enrol --manifest &lt;token&gt;` on your machine to join {realm.name}.</DialogDescription>
-          </DialogHeader>
+      <Dialog
+        open={!!manifestState}
+        onOpenChange={(o) => !o && setManifestState(null)}
+        onOpenChangeComplete={(o) => !o && forgetManifest()}
+      >
+        <DialogContent className="grid max-h-[90svh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl">
           {manifestModal && (
-            <ShownOnce
-              className="[&_output]:max-h-40 [&_output]:overflow-y-auto [&_output]:text-xs"
-              secret={{ label: "Enrolment manifest", value: manifestModal.manifest }}
-            >
-              This manifest carries the node&apos;s private identity seed. Handle it as a secret.
-            </ShownOnce>
+            <>
+              <DialogHeader>
+                <DialogTitle>Enrolment manifest for {manifestModal.nodeName}</DialogTitle>
+                <DialogDescription>
+                  Run <span className="font-mono">conflux enrol --manifest &lt;token&gt;</span> on your machine to join{" "}
+                  {realm.name}.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="min-h-0 overflow-y-auto pr-1">
+                <ShownOnce
+                  title="Handle as a secret."
+                  className="[&_output]:max-h-40 [&_output]:overflow-y-auto [&_output]:text-xs"
+                  secret={{ label: "Enrolment manifest", value: manifestModal.manifest }}
+                >
+                  This manifest carries the node&apos;s private identity seed. You can retrieve it again while the node
+                  remains active.
+                </ShownOnce>
+              </div>
+              <DialogFooter>
+                <DialogClose render={<Button />}>Done</DialogClose>
+              </DialogFooter>
+            </>
           )}
-          <DialogFooter>
-            <DialogClose render={<Button />}>Done</DialogClose>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!revoking} onOpenChange={(o) => !o && setRevoking(null)}>
+      <Dialog
+        open={!!revokingState}
+        onOpenChange={(o) => !o && setRevokingState(null)}
+        onOpenChangeComplete={(o) => !o && forgetRevoking()}
+      >
         <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Revoke {revoking?.name}?</DialogTitle>
-            <DialogDescription>Stops credential renewal for this node in {realm.name}.</DialogDescription>
-          </DialogHeader>
-          <ConsequenceList
-            items={[
-              { key: "now", when: "Now", what: "The node can no longer renew its overlay credential." },
-              { key: "ip", when: "Address", what: "Its overlay IPv4 address is released for reuse." },
-            ]}
-          />
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-            <Button variant="destructive" disabled={revokeMut.isPending} onClick={() => void confirmRevoke()}>
-              {revokeMut.isPending ? "Revoking…" : "Revoke node"}
-            </Button>
-          </DialogFooter>
+          {revoking && (
+            <ScopedRevokeForm
+              key={revoking.id}
+              realm={realm}
+              node={revoking}
+              onDone={() => {
+                setRevokingState(null)
+                op.flash(`Revoked ${revoking.name}.`)
+              }}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </Page>
+  )
+}
+
+function ScopedRevokeForm({
+  realm,
+  node,
+  onDone,
+}: {
+  realm: OverlayRealm
+  node: ConfluxNode
+  onDone: () => void
+}) {
+  const revokeMut = useRevokeNode()
+  const [error, setError] = React.useState("")
+
+  async function confirm() {
+    setError("")
+    try {
+      await revokeMut.mutateAsync(node)
+      onDone()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Revoke {node.name}?</DialogTitle>
+        <DialogDescription>Stops credential renewal for this node in {realm.name}.</DialogDescription>
+      </DialogHeader>
+      <ConsequenceList
+        items={[
+          { key: "now", when: "Now", what: "The node can no longer renew its overlay credential." },
+          { key: "ip", when: "Address", what: "Its overlay IPv4 address is released for reuse." },
+        ]}
+      />
+      {error && <ProblemText>{error}</ProblemText>}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button
+          variant="destructive"
+          disabled={revokeMut.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+          onClick={() => void confirm()}
+        >
+          {revokeMut.isPending ? "Revoking…" : "Revoke node"}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }
 
@@ -405,9 +504,7 @@ function ScopedCommissionDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        {open && <ScopedCommissionForm realm={realm} onCommissioned={onCommissioned} />}
-      </DialogContent>
+      <DialogContent>{open && <ScopedCommissionForm realm={realm} onCommissioned={onCommissioned} />}</DialogContent>
     </Dialog>
   )
 }
@@ -470,7 +567,7 @@ function ScopedCommissionForm({
       {error && <ProblemText>{error}</ProblemText>}
       <DialogFooter>
         <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-        <Button type="submit" disabled={commission.isPending}>
+        <Button type="submit" disabled={commission.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
           {commission.isPending ? "Commissioning…" : "Commission node"}
         </Button>
       </DialogFooter>

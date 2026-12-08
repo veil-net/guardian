@@ -1,10 +1,4 @@
-import {
-  Controller,
-  ForbiddenException,
-  Get,
-  Query,
-  StreamableFile,
-} from '@nestjs/common';
+import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 
 import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
@@ -37,11 +31,10 @@ export class AuditController {
   ) {}
 
   private assertAllRealms(user: GuardianPrincipal): void {
-    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
-      throw new ForbiddenException(
-        'Deployment-wide audit logs require realmScope "all".',
-      );
-    }
+    this.realmAccess.assertAllRealms(
+      user,
+      'Deployment-wide audit logs require realmScope "all".',
+    );
   }
 
   /** How far each record reaches here, and how the last read of Keycloak went. */

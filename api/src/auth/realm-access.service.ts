@@ -54,6 +54,20 @@ export class RealmAccessService {
   }
 
   /**
+   * Ensures deployment-wide routes (PKI, global audit, cross-realm reports)
+   * are reachable only by human operators on the ladder or service accounts
+   * explicitly granted `realmScope === 'all'`.
+   */
+  assertAllRealms(
+    user: GuardianPrincipal,
+    message = 'Deployment-wide access requires realmScope "all".',
+  ): void {
+    if (this.isServiceAccount(user) && user.realmScope !== 'all') {
+      throw new ForbiddenException(message);
+    }
+  }
+
+  /**
    * Returns `null` when the caller may list all realms, or the explicit list
    * of overlay realm UUIDs visible to them.
    */
@@ -65,8 +79,12 @@ export class RealmAccessService {
         const rows = await this.db
           .select({ realmId: serviceAccountRealms.realmId })
           .from(serviceAccountRealms)
+          .innerJoin(realms, eq(realms.id, serviceAccountRealms.realmId))
           .where(
-            eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
+            and(
+              eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
+              gt(realms.depth, 0),
+            ),
           );
         return rows.map((r) => r.realmId);
       }
@@ -120,10 +138,12 @@ export class RealmAccessService {
         const [row] = await this.db
           .select({ realmId: serviceAccountRealms.realmId })
           .from(serviceAccountRealms)
+          .innerJoin(realms, eq(realms.id, serviceAccountRealms.realmId))
           .where(
             and(
               eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
               eq(serviceAccountRealms.realmId, realmId),
+              gt(realms.depth, 0),
             ),
           )
           .limit(1);

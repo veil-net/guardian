@@ -17,6 +17,17 @@ const SAFE_SEGMENT = z
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9._-]+$/, 'must contain only letters, digits, ., _, or -');
+const CERT_SERIAL = z
+  .string()
+  .min(2)
+  .max(128)
+  .regex(
+    /^[0-9A-Fa-f:]+$/,
+    'must be a hex certificate serial (with or without colons)',
+  );
+const METRIC_RANGE = z.enum(['1h', '6h', '24h', '7d']);
+const FLOW_WINDOW = z.enum(['15m', '1h', '24h']);
+const INVENTORY_WINDOW = z.enum(['24h', '7d', '30d', '90d']);
 
 const READ_ONLY: ToolAnnotations = {
   readOnlyHint: true,
@@ -220,39 +231,41 @@ export function registerGuardianTools(
     ({ realmId }) => api.get(`/realms/${encodeURIComponent(realmId)}`, ctx),
   );
 
-  register(
-    'create_sub_realm',
-    ['realms:manage'],
-    {
-      title: 'Create Sub-Realm',
-      description:
-        'Mints a new delegated sub-realm beneath the Guardian root realm with an IPv4 CIDR.',
-      inputSchema: {
-        name: z
-          .string()
-          .min(1)
-          .max(64)
-          .describe(
-            'Realm name (letters, numbers, spaces, hyphens, underscores)',
-          ),
-        cidr: z
-          .string()
-          .min(7)
-          .max(32)
-          .describe(
-            'IPv4 network CIDR for node overlay addresses, e.g. 10.20.0.0/24',
-          ),
-        description: z
-          .string()
-          .max(256)
-          .optional()
-          .describe('Optional description'),
+  if (caller.realmScope !== 'specific') {
+    register(
+      'create_sub_realm',
+      ['realms:manage'],
+      {
+        title: 'Create Sub-Realm',
+        description:
+          'Mints a new delegated sub-realm beneath the Guardian root realm with an IPv4 CIDR.',
+        inputSchema: {
+          name: z
+            .string()
+            .min(1)
+            .max(64)
+            .describe(
+              'Realm name (letters, numbers, spaces, hyphens, underscores)',
+            ),
+          cidr: z
+            .string()
+            .min(7)
+            .max(32)
+            .describe(
+              'IPv4 network CIDR for node overlay addresses, e.g. 10.20.0.0/24',
+            ),
+          description: z
+            .string()
+            .max(256)
+            .optional()
+            .describe('Optional description'),
+        },
+        annotations: MUTATING,
       },
-      annotations: MUTATING,
-    },
-    ({ name, cidr, description }) =>
-      api.post('/realms', ctx, { name, cidr, description }),
-  );
+      ({ name, cidr, description }) =>
+        api.post('/realms', ctx, { name, cidr, description }),
+    );
+  }
 
   register(
     'update_realm',
@@ -888,18 +901,17 @@ export function registerGuardianTools(
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
         nodeId: UUID.describe('Node UUID'),
-        window: z
-          .string()
-          .optional()
-          .describe('Time window such as 15m, 1h, 6h, 24h, 7d'),
+        range: METRIC_RANGE.optional().describe(
+          'Time range: 1h, 6h, 24h, or 7d',
+        ),
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, nodeId, window }) =>
+    ({ realmId, nodeId, range }) =>
       api.get(
         `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/metrics`,
         ctx,
-        { window },
+        { range },
       ),
   );
 
@@ -912,18 +924,17 @@ export function registerGuardianTools(
         'Returns observed network flows across a realm (destinations, protocols, TLS/PQC posture, bytes, and counts) for cybersecurity, traffic, and anomaly analysis.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z
-          .string()
-          .optional()
-          .describe('Optional time window, e.g. 15m, 1h, 6h, 24h, 7d'),
-        limit: z.number().int().min(1).max(500).optional(),
+        window: FLOW_WINDOW.optional().describe(
+          'Optional lookback window: 15m, 1h, or 24h',
+        ),
+        top: z.number().int().min(1).max(500).optional(),
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, window, limit }) =>
+    ({ realmId, window, top }) =>
       api.get(`/realms/${encodeURIComponent(realmId)}/flows`, ctx, {
         window,
-        limit,
+        top,
       }),
   );
 
@@ -937,19 +948,17 @@ export function registerGuardianTools(
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
         nodeId: UUID.describe('Node UUID'),
-        window: z
-          .string()
-          .optional()
-          .describe('Optional time window, e.g. 15m, 1h, 6h, 24h, 7d'),
-        limit: z.number().int().min(1).max(500).optional(),
+        window: FLOW_WINDOW.optional().describe(
+          'Optional lookback window: 15m, 1h, or 24h',
+        ),
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, nodeId, window, limit }) =>
+    ({ realmId, nodeId, window }) =>
       api.get(
         `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/flows`,
         ctx,
-        { window, limit },
+        { window },
       ),
   );
 
@@ -961,13 +970,15 @@ export function registerGuardianTools(
       description: 'Returns aggregated realm telemetry time series.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z.string().optional(),
+        range: METRIC_RANGE.optional().describe(
+          'Time range: 1h, 6h, 24h, or 7d',
+        ),
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, window }) =>
+    ({ realmId, range }) =>
       api.get(`/realms/${encodeURIComponent(realmId)}/telemetry/series`, ctx, {
-        window,
+        range,
       }),
   );
 
@@ -1007,7 +1018,7 @@ export function registerGuardianTools(
       api.get(`/realms/${encodeURIComponent(realmId)}/renewals/history`, ctx, {
         from,
         to,
-        nodeId,
+        node: nodeId,
         limit,
         cursor,
       }),
@@ -1024,7 +1035,7 @@ export function registerGuardianTools(
         'Returns observed cryptographic services and post-quantum readiness in a realm.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z.string().optional(),
+        window: INVENTORY_WINDOW.optional(),
       },
       annotations: READ_ONLY,
     },
@@ -1043,7 +1054,7 @@ export function registerGuardianTools(
         'Returns per-machine cryptographic inventory summary for a realm.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z.string().optional(),
+        window: INVENTORY_WINDOW.optional(),
       },
       annotations: READ_ONLY,
     },
@@ -1064,7 +1075,7 @@ export function registerGuardianTools(
         'Returns prioritized post-quantum migration plan steps for a realm.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z.string().optional(),
+        window: INVENTORY_WINDOW.optional(),
       },
       annotations: READ_ONLY,
     },
@@ -1084,7 +1095,7 @@ export function registerGuardianTools(
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
         serviceId: SAFE_SEGMENT.describe('Observed service ID'),
-        window: z.string().optional(),
+        window: INVENTORY_WINDOW.optional(),
       },
       annotations: READ_ONLY,
     },
@@ -1105,7 +1116,7 @@ export function registerGuardianTools(
         'Returns the CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) for a realm.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z.string().optional(),
+        window: INVENTORY_WINDOW.optional(),
       },
       annotations: READ_ONLY,
     },
@@ -1123,7 +1134,7 @@ export function registerGuardianTools(
       description: 'Returns the PQC readiness report for a single realm.',
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
-        window: z.string().optional(),
+        window: INVENTORY_WINDOW.optional(),
       },
       annotations: READ_ONLY,
     },
@@ -1142,7 +1153,7 @@ export function registerGuardianTools(
         description:
           'Returns the combined CycloneDX 1.6 CBOM across all realms (requires realmScope=all).',
         inputSchema: {
-          window: z.string().optional(),
+          window: INVENTORY_WINDOW.optional(),
         },
         annotations: READ_ONLY,
       },
@@ -1157,7 +1168,7 @@ export function registerGuardianTools(
         description:
           'Returns the combined PQC readiness report across all realms (requires realmScope=all).',
         inputSchema: {
-          window: z.string().optional(),
+          window: INVENTORY_WINDOW.optional(),
         },
         annotations: READ_ONLY,
       },
@@ -1188,7 +1199,7 @@ export function registerGuardianTools(
       api.get(`/realms/${encodeURIComponent(realmId)}/control-events`, ctx, {
         from,
         to,
-        nodeId,
+        node: nodeId,
         limit,
         cursor,
       }),
@@ -1241,15 +1252,18 @@ export function registerGuardianTools(
       'get_audit_test',
       ['audit:read'],
       {
-        title: 'Get Compliance Test Run',
+        title: 'Get Compliance Test Detail',
         description:
-          'Returns detailed findings for a single compliance test run.',
+          'Returns detailed findings for a compliance catalogue test by its slug ID (e.g. no-weak-transport).',
         inputSchema: {
-          runId: UUID.describe('Compliance test run UUID'),
+          testId: SAFE_SEGMENT.describe(
+            'Compliance test slug ID (from list_audit_tests)',
+          ),
         },
         annotations: READ_ONLY,
       },
-      ({ runId }) => api.get(`/audit/tests/${encodeURIComponent(runId)}`, ctx),
+      ({ testId }) =>
+        api.get(`/audit/tests/${encodeURIComponent(testId)}`, ctx),
     );
 
     register(
@@ -1273,7 +1287,7 @@ export function registerGuardianTools(
           from,
           to,
           type,
-          userId,
+          user: userId,
           limit,
           cursor,
         }),
@@ -1344,15 +1358,25 @@ export function registerGuardianTools(
       ['pki:read', 'pki:manage'],
       {
         title: 'List PKI Certificates',
-        description: 'Lists issued X.509 certificates.',
+        description:
+          'Lists issued X.509 certificates, optionally filtered by authorityId or status.',
         inputSchema: {
           authorityId: UUID.optional(),
           status: z.string().optional(),
         },
         annotations: READ_ONLY,
       },
-      ({ authorityId, status }) =>
-        api.get('/pki/certificates', ctx, { authorityId, status }),
+      async ({ authorityId, status }) => {
+        const list = await api.get<
+          Array<{ authorityId?: string; status?: string }>
+        >('/pki/certificates', ctx);
+        if (!Array.isArray(list)) return list;
+        return list.filter(
+          (c) =>
+            (!authorityId || c.authorityId === authorityId) &&
+            (!status || c.status === status),
+        );
+      },
     );
 
     register(
@@ -1360,9 +1384,10 @@ export function registerGuardianTools(
       ['pki:read', 'pki:manage'],
       {
         title: 'Get PKI Certificate',
-        description: 'Returns metadata for a single certificate by serial.',
+        description:
+          'Returns metadata for a single certificate by hex serial (with or without colons).',
         inputSchema: {
-          serial: SAFE_SEGMENT.describe('Certificate serial number'),
+          serial: CERT_SERIAL.describe('Certificate serial number'),
         },
         annotations: READ_ONLY,
       },
@@ -1458,9 +1483,10 @@ export function registerGuardianTools(
       ['pki:manage'],
       {
         title: 'Renew PKI Certificate',
-        description: 'Renews an issued certificate by serial number.',
+        description:
+          'Renews an issued certificate by hex serial number (with or without colons).',
         inputSchema: {
-          serial: SAFE_SEGMENT.describe('Certificate serial number'),
+          serial: CERT_SERIAL.describe('Certificate serial number'),
           passphrase: z.string().min(8).max(256).optional(),
           days: z.number().int().min(1).max(825).optional(),
         },

@@ -63,7 +63,7 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
       clientId: sa.clientId,
       clientSecret: sa.clientSecret,
       purpose: 'Service account management',
-      docs: 'docs/mcp.md#service-accounts',
+      docs: 'docs/mcp.md',
       grants:
         'its service account to manage-clients, view-users and manage-users ' +
         'and its client to the kc-admin-api scope',
@@ -91,6 +91,7 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
       implicitFlowEnabled: false,
       directAccessGrantsEnabled: false,
       serviceAccountsEnabled: true,
+      fullScopeAllowed: false,
       attributes: {
         'access.token.lifespan': '300',
       },
@@ -187,6 +188,11 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
     keycloakClientUuid: string,
   ): Promise<string> {
     assertServiceAccountClientId(clientId);
+    const current = await this.call<KeycloakClientSummary>(
+      'GET',
+      `/clients/${encodeURIComponent(keycloakClientUuid)}`,
+    );
+    assertServiceAccountClientId(current.clientId);
     const res = await this.call<{ value?: string }>(
       'POST',
       `/clients/${encodeURIComponent(keycloakClientUuid)}/client-secret`,
@@ -223,6 +229,11 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
     keycloakClientUuid: string,
   ): Promise<void> {
     assertServiceAccountClientId(clientId);
+    const current = await this.call<KeycloakClientSummary>(
+      'GET',
+      `/clients/${encodeURIComponent(keycloakClientUuid)}`,
+    );
+    assertServiceAccountClientId(current.clientId);
     await this.call(
       'DELETE',
       `/clients/${encodeURIComponent(keycloakClientUuid)}`,

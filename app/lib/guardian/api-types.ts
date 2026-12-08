@@ -1341,21 +1341,34 @@ export interface ApiProvisionedScopedAccount {
   temporaryPassword: string
 }
 
-/** `GET /service-accounts`: one MCP / automation service account. */
+/** `GET /service-accounts`: one MCP / automation service account, matching `ServiceAccountView`. */
 export interface ApiServiceAccount {
   id: string
   name: string
   description: string
   clientId: string
+  subject: string
   scopes: ServiceAccountScope[]
   realmScope: RealmScope
   realmIds: string[]
   enabled: boolean
+  expired: boolean
+  revoked: boolean
+  expiresAt: string
+  lastUsedAt: string | null
   createdBy: string
   createdAt: string
   updatedAt: string
-  lastUsedAt: string | null
-  secretRotatedAt: string | null
+  revokedBy: string | null
+  revokedAt: string | null
+}
+
+/** `GET /service-accounts`: response envelope matching `ServiceAccountsListView`. */
+export interface ApiServiceAccountsList {
+  mcpUrl: string
+  tokenUrl: string
+  availableScopes: readonly ServiceAccountScope[]
+  serviceAccounts: ApiServiceAccount[]
 }
 
 export interface CreateServiceAccountBody {
@@ -1364,23 +1377,27 @@ export interface CreateServiceAccountBody {
   scopes: ServiceAccountScope[]
   realmScope: RealmScope
   realmIds?: string[]
+  expiresInDays: number
 }
 
 export interface UpdateServiceAccountBody {
-  name?: string
   description?: string
   scopes?: ServiceAccountScope[]
   realmScope?: RealmScope
   realmIds?: string[]
   enabled?: boolean
+  expiresInDays?: number
 }
 
 export interface ApiCreatedServiceAccount {
   serviceAccount: ApiServiceAccount
   clientSecret: string
+  mcpUrl: string
+  tokenUrl: string
 }
 
 export interface ApiRotatedServiceAccount {
-  serviceAccount: ApiServiceAccount
+  id: string
+  clientId: string
   clientSecret: string
 }

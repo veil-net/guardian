@@ -54,6 +54,7 @@ describe('InventoryController', () => {
           provide: RealmAccessService,
           useValue: {
             assertGlobalAccess: jest.fn(),
+            assertAllRealms: jest.fn(),
             assertRealmAccess: jest.fn(),
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),
@@ -155,6 +156,7 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
+      { includeGlobal: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);

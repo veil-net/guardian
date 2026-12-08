@@ -190,6 +190,9 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.realm && g.deployment.identityMode !== "brokered"
       ? [{ id: "new-account", title: "Create account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-account" })) }]
       : []),
+    ...(g.can.realm
+      ? [{ id: "new-service-account", title: "Create service account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-service-account" })) }]
+      : []),
     ...(g.can.audit
       ? [{ id: "evidence-pack", title: "Build evidence pack", group: "Actions" as const, run: then(() => g.openModal({ kind: "evidence-pack" })) }]
       : []),

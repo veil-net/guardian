@@ -439,12 +439,14 @@ own controller for that reason. See
 | `guardian-app` | confidential | authorization code + PKCE (S256) only |
 | `guardian-accounts` | confidential, service account | client credentials only — the API's, for [account management](#accounts-in-the-console) |
 | `guardian-audit` | confidential, service account | client credentials only — the API's, for [Keycloak's own records](#keycloaks-own-records) |
+| `guardian-service-accounts` | confidential, service account | client credentials only — the API's, prefix-fenced to `guardian-sa-*` clients ([mcp.md](mcp.md)) |
 
-Implicit flow and direct access grants are disabled on all four. `guardian-app`
+Implicit flow and direct access grants are disabled on all five. `guardian-app`
 gets an audience mapper so tokens it obtains are valid for `guardian-api`.
-`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret` and
-`guardian-audit`'s `./secrets/keycloak_audit_client_secret`, each mounted into
-the API alone.
+`guardian-accounts`' secret is `./secrets/keycloak_accounts_client_secret`,
+`guardian-audit`'s `./secrets/keycloak_audit_client_secret`, and
+`guardian-service-accounts`' `./secrets/keycloak_service_accounts_client_secret`,
+each mounted into the API alone.
 
 ### A console session
 

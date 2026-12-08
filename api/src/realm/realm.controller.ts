@@ -62,7 +62,8 @@ export class RealmController {
   ): Promise<RealmView> {
     if (
       this.realmAccess.isServiceAccount(user) &&
-      user.realmScope === 'specific'
+      user.realmScope !== 'all' &&
+      user.realmScope !== 'own-created'
     ) {
       throw new ForbiddenException(
         'Service accounts restricted to specific sub-realms cannot mint new sub-realms.',

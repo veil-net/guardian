@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 
 import { CurrentUser, Roles, ServiceScope } from '../../auth/decorators';
+import { RealmAccessService } from '../../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
 import { CATALOGUE, type Catalogue, type Control } from '../catalogue';
 import { controlStatus, type TestStatus } from './checks';
@@ -54,7 +55,10 @@ type ControlWithStatus = Control & { status: TestStatus | 'untested' };
  */
 @Controller('audit')
 export class TestsController {
-  constructor(private readonly tests: AuditTestsService) {}
+  constructor(
+    private readonly tests: AuditTestsService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   /**
    * What guardian can evidence, framework by framework: each requirement, the
@@ -64,9 +68,13 @@ export class TestsController {
   @Get('catalogue')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  async catalogue(): Promise<
-    Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }
-  > {
+  async catalogue(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'Compliance catalogue requires realmScope "all".',
+    );
     const latest = await this.tests.statuses();
     return {
       ...CATALOGUE,
@@ -83,7 +91,11 @@ export class TestsController {
   @Get('tests')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  list(): Promise<TestView[]> {
+  list(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'Compliance test list requires realmScope "all".',
+    );
     return this.tests.list();
   }
 
@@ -99,7 +111,14 @@ export class TestsController {
   @Get('tests/:id')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  detail(@Param('id') id: string): Promise<TestDetail> {
+  detail(
+    @Param('id') id: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<TestDetail> {
+    this.realmAccess.assertAllRealms(
+      user,
+      'Compliance test details require realmScope "all".',
+    );
     return this.tests.detail(id);
   }
 
