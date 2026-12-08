@@ -52,18 +52,23 @@ forks, and no paid tier anywhere.
       (`internal`/`own` modes), identity (standalone or an in-infra brokered
       IdP), and telemetry all stay inside the infrastructure.
     - Status reports renewal as offline rather than as an error.
-- **Expiry cuts, it never stops:**
+- **Expiry cuts and freezes new issuance:**
   - When guardian's own delegation passes `notAfter` (or the link above is
-    severed), guardian keeps working fully. It keeps issuing and renewing
-    sub-realm delegations and node credentials from its root key, commissioning,
-    revoking, and collecting telemetry. Every anchor beneath keeps exchanging
-    data.
-  - What it loses is its place in the genesis tree: the link above, traveller's
-    bootstrap nodes and relays, and peers outside its own subtree. It can't join
-    back until it gets a fresh credential, through online renewal or offline
-    re-issue, and then it rejoins without re-commissioning anything.
+    severed), existing nodes and sub-realms keep working inside their cut
+    subtree: every anchor already issued before the lapse keeps exchanging
+    data, revocation continues, and telemetry keeps collecting.
+  - Because `anchor` (`realm.CanIssue` and `CheckChain`) refuses new credentials
+    and delegations signed beneath an expired delegation, commissioning new
+    nodes, minting sub-realms, and renewing credentials beneath the expired link
+    are refused until a fresh delegation is adopted.
+  - What it also loses is its place in the genesis tree: the link above,
+    traveller's bootstrap nodes and relays, and peers outside its own subtree.
+    Once a fresh credential arrives (through online renewal or offline
+    re-issue), guardian rejoins and resumes issuing without re-commissioning
+    existing nodes.
   - An expired credential is still ingested and adopted, with a clear warning,
-    never refused for expiry alone.
+    never refused for expiry alone, so the stack remains inspectable and ready
+    to adopt a fresh credential.
 - **Who renews what:**
   - Guardian renews its own genesis node credentials, every sub-realm
     delegation, and every sub-realm node credential.

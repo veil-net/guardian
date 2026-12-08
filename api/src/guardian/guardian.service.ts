@@ -467,8 +467,9 @@ export class GuardianService
   }
 
   /**
-   * Adopted with a warning, never refused for expiry alone: a cut realm keeps
-   * issuing and renewing everything beneath it.
+   * Adopted with a warning, never refused for expiry alone: existing anchors
+   * keep communicating in their cut subtree, while new issuance and renewal
+   * beneath the expired link pause until a fresh delegation is adopted.
    */
   private warnIfCut(credential: GuardianCredential): void {
     const now = Date.now();
@@ -479,11 +480,12 @@ export class GuardianService
     if (lapsed || severed) {
       this.logger.warn(
         `This realm's delegation ${lapsed ? `expired at ${credential.notAfter}` : `was severed at ${credential.severedAt}`}, ` +
-          'so it is cut from the genesis tree: it keeps commissioning, issuing, ' +
-          'renewing and revoking everything beneath it, and has lost the link ' +
-          "above, the issuer's bootstrap and relays, and peers outside its own " +
-          'subtree. A fresh credential rejoins it without re-commissioning ' +
-          'anything.',
+          'so it is cut from the genesis tree: existing nodes keep exchanging ' +
+          'data within their sub-realms and revocation and telemetry continue, ' +
+          'while new commissioning, delegation and credential renewal beneath ' +
+          'the expired link pause and the link above (bootstrap, relays, ' +
+          'external peers) is lost. A fresh credential rejoins it and resumes ' +
+          'issuance without re-commissioning existing nodes.',
       );
     }
   }
@@ -736,10 +738,11 @@ export class GuardianService
       .where(eq(guardian.id, id));
 
     this.logger.warn(
-      `Could not renew this guardian's delegation: ${reason}. This does not ` +
-        'stop anything on this side: sub-realms and nodes go on being issued ' +
-        'and renewed with the realm root held here. What lapses is reachability ' +
-        "to the tree above — the issuer's bootstrap, relays and anchors as peers.",
+      `Could not renew this guardian's delegation: ${reason}. While the ` +
+        'current delegation remains valid, sub-realms and nodes continue ' +
+        'issuing and renewing locally; once it lapses, existing anchors keep ' +
+        'exchanging data within their cut subtree while new issuance and ' +
+        'reachability to the tree above pause until renewed.',
     );
 
     return { renewed: false, reason, retryable, retryAfterMs };

@@ -39,10 +39,13 @@ only when the user says so.
      existing deployment.
    - `setup.sh` still never overwrites `secrets/` without `--force`: it holds a
      realm credential that can't be re-derived.
-5. **Offline and expiry are first-class.** Never add a network dependency to
-   setup, boot, issuance, sub-realm delegation, node renewal, revocation, or
-   telemetry. Never make any of them stop, refuse, or degrade because guardian's
-   own delegation has expired, was severed, or can't be renewed.
+5. **Offline is first-class; expiry cuts without stopping existing nodes.** Never
+   add a network dependency to setup, boot, issuance, sub-realm delegation, node
+   renewal, revocation, or telemetry. An expired delegation freezes new issuance
+   and renewal beneath the lapsed link (`anchor` `realm.CanIssue`), while
+   existing anchors, telemetry, revocation, and ingestion of an expired
+   credential (with warning) must continue without failing or requiring
+   egress.
 6. **Other breaking changes:** Apart from Rules 3 and 5, breaking changes are
    allowed without shims or deprecation paths: guardian's own HTTP routes, DTOs,
    console behaviour, env variables, `setup.sh` flags, and its database (Rule 4). Mention them in the

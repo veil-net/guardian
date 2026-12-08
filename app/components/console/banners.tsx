@@ -72,14 +72,15 @@ export function ConsoleBanners() {
             ) : undefined
           }
         >
-          Realms and nodes are unaffected; at expiry only the link to the parent tree is lost.
+          Realms and nodes keep running; at expiry, reachability to the parent tree and new credential issuance pause until renewed.
         </Banner>
       )}
 
       {g.adopted && g.cut && onTree && (
-        <Banner title="This realm tree is disconnected from the genesis tree. Realms and nodes in it are unaffected.">
-          The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. A new realm credential
-          restores the link without re-commissioning.
+        <Banner title="This realm tree is disconnected from the genesis tree. Existing realms and nodes continue to work.">
+          The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. Existing nodes keep
+          exchanging data, while new commissioning and credential renewal pause until a fresh realm credential restores
+          the link.
         </Banner>
       )}
 

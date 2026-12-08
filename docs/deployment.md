@@ -200,11 +200,14 @@ commissions, issues, renews, revokes and collects telemetry.
   release every hour, each failed ask changing nothing. Setup warns when it
   sets up a credential with no renewal pair and updates on.
 - **Expired** — the delegation passed `notAfter`, or the link above was severed.
-  The status route reports the tree as **cut**: guardian keeps commissioning,
-  issuing, renewing and revoking everything beneath it, and every anchor in a
-  sub-realm keeps exchanging data. What is lost is the tree above — its link,
-  bootstrap nodes, relays and peers — until a fresh credential arrives. An
-  expired credential is still ingested, with a warning.
+  The status route reports the tree as **cut**: every anchor already issued
+  before the lapse keeps exchanging data within its sub-realm, and revocation
+  and telemetry continue. Because `anchor` (`realm.CanIssue`) freezes new
+  issuance beneath an expired delegation, commissioning new nodes, minting
+  sub-realms, and renewing credentials pause — along with reachability to the
+  tree above (its link, bootstrap nodes, relays and external peers) — until a
+  fresh credential arrives. An expired credential is still ingested, with a
+  warning.
 
 **A fresh credential** for the same realm — renewed, or re-issued for an offline
 deployment — replaces `secrets/guardian_credential`; `./setup.sh` checks it as it

@@ -101,16 +101,11 @@ const DAY_MS = 86_400_000;
  * which is why this guardian's genesis nodes are the bootstrap list in every
  * manifest it writes, and why none of them points upward.
  *
- * So a chain issued here may legitimately outlive the link above it. anchor
- * signs it, verifiers accept it, and the only consequence is a `cutDepth` that
- * says the branch is running on its own. That is a supported state with a name.
- *
- * anchor agrees in one more way worth citing, because it is the strongest form
- * of the argument: an expiry rule of exactly this kind — refuse a delegation
- * signed after its parent had lapsed — **was tried in anchor and removed**,
- * because "signed while its parent was live" is not a property of a chain but of
- * a chain read at an instant, so the same bytes flipped between accepted and
- * refused as links above them expired.
+ * So a chain issued while the link above was live may legitimately outlive
+ * that link. Verifiers accept it with a `cutDepth` that says the branch is
+ * running on its own; once a delegation actually lapses, `anchor`
+ * (`realm.CanIssue` and `CheckChain`) freezes *new* issuance and renewal
+ * beneath that expired link until a fresh delegation is adopted.
  *
  * ## `severedAt` is not a third clamp either
  *

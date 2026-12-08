@@ -52,7 +52,7 @@ import { ConfluxNodeService } from './conflux-node.service';
  *
  * The request and response shapes are `docs/contracts/guardian-node.md`, which
  * conflux implements on the other side. `{"anchorId": "anchor…", "taints": […]}`
- * in, `{"chain": "<base64>", "notAfter": "<timestamp>", "bootstrap": […]}` out.
+ * in, `{"chain": "<base64>", "notAfter": "<timestamp>", "bootstrap": […], "fallbackPeers": […]}` out.
  *
  * **Throttled, and not because the secret is guessable.** It is 256 bits of
  * CSPRNG output compared in constant time, so a brute force is not the threat.
