@@ -107,16 +107,16 @@ function Plan() {
   const filters = { window: params.window, source: params.source, policy: params.policy }
   const other: InventoryPolicy = params.policy === "nist" ? "cnsa" : "nist"
   // The inventory for its figures, trend and changes; the plan for its steps and the other policy.
-  const inv = useScopedInventory(realms, filters, { enabled: g.can.audit, poll: g.live })
-  const planned = useScopedPlan(realms, filters, { enabled: g.can.audit, poll: g.live })
+  const inv = useScopedInventory(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
+  const planned = useScopedPlan(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
 
   const header = (
     <PageHeader
       title="Migration plan"
       description="Changes to make, in order: exposed now first, then by at-risk traffic."
-      scope={g.can.audit && <ScopeSheet scope={params} set={set} />}
+      scope={g.can.realmAudit && <ScopeSheet scope={params} set={set} />}
     >
-      {g.can.audit && (
+      {g.can.realmAudit && (
         <>
           <ScopeControls className="max-md:hidden">
             <PolicyChoice value={params.policy} onChange={(policy) => set({ policy })} />
@@ -128,7 +128,7 @@ function Plan() {
     </PageHeader>
   )
 
-  if (!g.can.audit)
+  if (!g.can.realmAudit)
     return (
       <NeedsAuditor
         header={header}

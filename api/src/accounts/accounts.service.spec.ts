@@ -182,12 +182,8 @@ const role = (name: string): KeycloakRole => ({ id: `role-${name}`, name });
 
 const COMPOSITES: Record<string, string[]> = {
   [GuardianRole.Admin]: Object.values(GuardianRole),
-  [GuardianRole.Manager]: [
-    GuardianRole.Manager,
-    GuardianRole.Auditor,
-    GuardianRole.User,
-  ],
-  [GuardianRole.Auditor]: [GuardianRole.Auditor, GuardianRole.User],
+  [GuardianRole.Manager]: [GuardianRole.Manager, GuardianRole.User],
+  [GuardianRole.Auditor]: [GuardianRole.Auditor],
   [GuardianRole.User]: [GuardianRole.User],
 };
 
@@ -234,16 +230,22 @@ function setup(
       });
     },
     select: () => ({
-      from: () => ({
-        where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
-          const asked = dialect
-            .sqlToQuery(cond)
-            .params.find(
-              (p): p is string => typeof p === 'string' && p in machines,
-            );
-          return Promise.resolve([{ owned: asked ? machines[asked] : 0 }]);
-        },
-      }),
+      from: () => {
+        const res = Promise.resolve([]);
+        return Object.assign(res, {
+          where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+            const asked = dialect
+              .sqlToQuery(cond)
+              .params.find(
+                (p): p is string => typeof p === 'string' && p in machines,
+              );
+            return Promise.resolve([{ owned: asked ? machines[asked] : 0 }]);
+          },
+        });
+      },
+    }),
+    delete: () => ({
+      where: () => Promise.resolve(),
     }),
     insert: () => ({
       values: (row: Record<string, unknown>) => {

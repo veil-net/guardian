@@ -9,7 +9,6 @@ import {
 import {
   EXTERNAL_AUDITOR,
   GuardianRole,
-  REALM_MEMBER,
   SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
   type PrincipalRole,
@@ -46,8 +45,8 @@ function context(
 describe('RolesGuard', () => {
   const guard = new RolesGuard(new Reflector());
   const external: PrincipalRole[] = [EXTERNAL_AUDITOR];
-  const realmMember: PrincipalRole[] = [REALM_MEMBER];
-  const auditor: PrincipalRole[] = [GuardianRole.Auditor, GuardianRole.User];
+  const auditor: PrincipalRole[] = [GuardianRole.Auditor];
+  const manager: PrincipalRole[] = [GuardianRole.Manager, GuardianRole.User];
 
   it('admits an outside auditor only where a route names its role', () => {
     expect(
@@ -77,38 +76,27 @@ describe('RolesGuard', () => {
     expect(
       guard.canActivate(context({ anyAccount: true }, { roles: external })),
     ).toBe(true);
-    // Anyone on the ladder reaches a route that names no role, as before.
+    // Anyone on the human role branches reaches a route that names no role.
     expect(guard.canActivate(context({}, { roles: auditor }))).toBe(true);
+    expect(guard.canActivate(context({}, { roles: manager }))).toBe(true);
   });
 
-  it('gives the outside auditor nothing of the ladder', () => {
+  it('keeps guardian-auditor decoupled from guardian-manager and guardian-user', () => {
+    expect(() =>
+      guard.canActivate(
+        context({ roles: [GuardianRole.Manager] }, { roles: auditor }),
+      ),
+    ).toThrow(ForbiddenException);
+    expect(() =>
+      guard.canActivate(
+        context({ roles: [GuardianRole.Auditor] }, { roles: manager }),
+      ),
+    ).toThrow(ForbiddenException);
     expect(() =>
       guard.canActivate(
         context({ roles: [EXTERNAL_AUDITOR] }, { roles: auditor }),
       ),
     ).toThrow(ForbiddenException);
-  });
-
-  it('keeps guardian-realm-member off the ladder and admits it only where opted in', () => {
-    expect(() =>
-      guard.canActivate(context({}, { roles: realmMember })),
-    ).toThrow(ForbiddenException);
-    expect(() =>
-      guard.canActivate(
-        context({ roles: [GuardianRole.User] }, { roles: realmMember }),
-      ),
-    ).toThrow(ForbiddenException);
-    expect(
-      guard.canActivate(
-        context(
-          { roles: [GuardianRole.User, REALM_MEMBER] },
-          { roles: realmMember },
-        ),
-      ),
-    ).toBe(true);
-    expect(
-      guard.canActivate(context({ anyAccount: true }, { roles: realmMember })),
-    ).toBe(true);
   });
 
   it('authorises service accounts strictly via @ServiceScope and fails closed otherwise', () => {

@@ -3,7 +3,7 @@ import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole, REALM_MEMBER } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import type { RealmService } from '../realm/realm.service';
@@ -113,7 +113,7 @@ describe('deleting a retired (revoked) node', () => {
     expect(recorded).toEqual([]);
   });
 
-  it('is guarded by Manager role (or scoped realm operator via RealmAccessService)', () => {
+  it('is guarded by Manager role (scoped to allocated sub-realms via RealmAccessService)', () => {
     const roles = Reflect.getMetadata(
       REQUIRED_ROLES_KEY,
       Object.getOwnPropertyDescriptor(
@@ -122,6 +122,6 @@ describe('deleting a retired (revoked) node', () => {
       )!.value as object,
     ) as string[];
 
-    expect(roles).toEqual([GuardianRole.Manager, REALM_MEMBER]);
+    expect(roles).toEqual([GuardianRole.Manager]);
   });
 });

@@ -1,5 +1,5 @@
 {
-  "id": "38c85aac-396c-40d0-b3fe-46749beaced4",
+  "id": "862c359b-4dbf-4148-a7cb-50fcb29b7418",
   "prevId": "48dd4cb1-72f4-4b43-91a7-a7786ed95bbd",
   "version": "7",
   "dialect": "postgresql",
@@ -409,6 +409,56 @@
         "account_events_action_valid": {
           "name": "account_events_action_valid",
           "value": "\"account_events\".\"action\" IN ('created', 'role-changed', 'disabled', 'enabled', 'password-reset', 'deleted', 'signed-out', 'unlocked')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.account_realm_scopes": {
+      "name": "account_realm_scopes",
+      "schema": "",
+      "columns": {
+        "subject": {
+          "name": "subject",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "realm_scope": {
+          "name": "realm_scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'all'"
+        },
+        "updated_by_subject": {
+          "name": "updated_by_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_by_username": {
+          "name": "updated_by_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "account_realm_scopes_valid": {
+          "name": "account_realm_scopes_valid",
+          "value": "\"account_realm_scopes\".\"realm_scope\" IN ('all', 'specific')"
         }
       },
       "isRLSEnabled": false
@@ -3091,6 +3141,21 @@
           "method": "btree",
           "with": {}
         },
+        "nodes_owner_subject": {
+          "name": "nodes_owner_subject",
+          "columns": [
+            {
+              "expression": "owner_subject",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "nodes_active_genesis": {
           "name": "nodes_active_genesis",
           "columns": [
@@ -3782,6 +3847,12 @@
               "isExpression": false,
               "asc": false,
               "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
             }
           ],
           "isUnique": false,
@@ -4182,6 +4253,56 @@
         "signing_keys_algorithm_valid": {
           "name": "signing_keys_algorithm_valid",
           "value": "\"signing_keys\".\"algorithm\" IN ('ES384', 'ML-DSA-87')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.stack_checklist_records": {
+      "name": "stack_checklist_records",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "note": {
+          "name": "note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "completed_by_subject": {
+          "name": "completed_by_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "completed_by_username": {
+          "name": "completed_by_username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp (3) with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "stack_checklist_key_valid": {
+          "name": "stack_checklist_key_valid",
+          "value": "\"stack_checklist_records\".\"key\" IN ('bootstrap-admin', 'idp-outage')"
         }
       },
       "isRLSEnabled": false

@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
-import { GuardianRole, REALM_MEMBER } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { RealmMembersService } from './realm-members.service';
 
@@ -26,17 +26,27 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
   const writeChain = (): Record<string, unknown> => {
     const obj: Record<string, unknown> = {
       values: () => obj,
+      onConflictDoUpdate: () => obj,
       set: () => obj,
       where: () => obj,
       returning: () => nextWrite(),
+      then: (
+        onFulfilled: (v: unknown) => unknown,
+        onRejected?: (e: unknown) => unknown,
+      ) => Promise.resolve(undefined).then(onFulfilled, onRejected),
     };
     return obj;
   };
 
-  return {
+  const tx = {
     select: () => selectChain(),
     insert: () => writeChain(),
     update: () => writeChain(),
+  };
+
+  return {
+    ...tx,
+    transaction: <T>(fn: (t: typeof tx) => Promise<T>) => fn(tx),
   };
 }
 
@@ -47,7 +57,7 @@ describe('RealmMembersService', () => {
     sourceAddr: '127.0.0.1',
   };
 
-  it('refuses assigning scoped members to the depth-0 root guardian realm', async () => {
+  it('refuses assigning scoped managers to the depth-0 root guardian realm', async () => {
     const db = fakeDb([[{ id: 'root-id', depth: 0, status: 'active' }]]);
     const accounts = { one: jest.fn() };
     const svc = new RealmMembersService(db as never, accounts as never);
@@ -58,24 +68,24 @@ describe('RealmMembersService', () => {
     expect(accounts.one).not.toHaveBeenCalled();
   });
 
-  it('refuses adding a ladder account as a scoped realm member', async () => {
+  it('refuses allocating a non-manager account to a sub-realm', async () => {
     const db = fakeDb([[{ id: 'sub-1', depth: 1, status: 'active' }]]);
     const accounts = {
       one: jest.fn().mockResolvedValue({
-        id: 'u-mgr',
-        username: 'ops-mgr',
-        role: GuardianRole.Manager,
-        realmMember: false,
+        id: 'u-aud',
+        username: 'ops-aud',
+        role: GuardianRole.Auditor,
+        externalAuditor: false,
       }),
     };
     const svc = new RealmMembersService(db as never, accounts as never);
 
     await expect(
-      svc.add('sub-1', { subject: 'u-mgr', access: 'operator' }, actor),
+      svc.add('sub-1', { subject: 'u-aud', access: 'operator' }, actor),
     ).rejects.toThrow(ConflictException);
   });
 
-  it('provisions a standalone guardian-realm-member account bound to the sub-realm', async () => {
+  it('provisions a standalone scoped guardian-manager bound to the sub-realm', async () => {
     const now = new Date('2026-12-08T05:00:00Z');
     const db = fakeDb(
       [[{ id: 'sub-1', depth: 1, status: 'active' }]],
@@ -102,8 +112,8 @@ describe('RealmMembersService', () => {
         account: {
           id: 'u-alice',
           username: 'alice',
-          role: null,
-          realmMember: true,
+          role: GuardianRole.Manager,
+          realmScope: 'specific',
         },
         temporaryPassword: 'TempPassword123!',
       }),
@@ -125,7 +135,7 @@ describe('RealmMembersService', () => {
     expect(accounts.create).toHaveBeenCalledWith(
       expect.objectContaining({
         username: 'alice',
-        role: REALM_MEMBER,
+        role: GuardianRole.Manager,
       }),
       actor,
     );
@@ -134,7 +144,7 @@ describe('RealmMembersService', () => {
     expect(res.temporaryPassword).toBe('TempPassword123!');
   });
 
-  it('refuses deleting a scoped account that belongs to another sub-realm too', async () => {
+  it('refuses deleting a scoped manager that belongs to another sub-realm too', async () => {
     const db = fakeDb([
       [{ id: 'sub-1', depth: 1, status: 'active' }],
       [
@@ -165,5 +175,42 @@ describe('RealmMembersService', () => {
     await expect(svc.remove('sub-1', 'u-missing', actor)).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it('deleteScopedAccount succeeds cleanly when accounts.remove already closed the membership', async () => {
+    const db = fakeDb(
+      [
+        [{ id: 'sub-1', depth: 1, status: 'active' }],
+        [
+          {
+            id: 'mem-1',
+            realmId: 'sub-1',
+            subject: 'u-only',
+            username: 'learner-01',
+            access: 'operator',
+          },
+        ],
+        [],
+        [{ id: 'sub-1', depth: 1, status: 'active' }],
+      ],
+      [[]],
+    );
+    const accounts = {
+      one: jest.fn().mockResolvedValue({
+        id: 'u-only',
+        username: 'learner-01',
+        role: GuardianRole.Manager,
+        realmScope: 'specific',
+        externalAuditor: false,
+        protected: null,
+      }),
+      remove: jest.fn().mockResolvedValue(undefined),
+    };
+    const svc = new RealmMembersService(db as never, accounts as never);
+
+    await expect(
+      svc.deleteScopedAccount('sub-1', 'u-only', actor),
+    ).resolves.toBeUndefined();
+    expect(accounts.remove).toHaveBeenCalledWith('u-only', actor);
   });
 });

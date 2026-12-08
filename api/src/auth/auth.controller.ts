@@ -1,7 +1,7 @@
 import { Controller, Get } from '@nestjs/common';
 import { CurrentUser, Roles, AnyAccount } from './decorators';
 import { RealmAccessService } from './realm-access.service';
-import { GuardianRole, REALM_MEMBER, type GuardianPrincipal } from './roles';
+import { GuardianRole, type GuardianPrincipal } from './roles';
 
 @Controller('auth')
 export class AuthController {
@@ -10,34 +10,42 @@ export class AuthController {
   /**
    * The authenticated principal, as this service understands it.
    *
-   * Useful operationally -- it answers "which roles did my token actually carry"
-   * without decoding a JWT by hand, which is the first question whenever a
-   * brokered role mapping misbehaves. Also returns active sub-realm memberships
-   * for `guardian-realm-member` accounts and scopes for service accounts.
-   *
-   * Requires authentication (the global guard) but no particular role.
+   * Returns roles, effective realm scope (`all` | `specific` | `owned-nodes` |
+   * `none`), active sub-realm allocations for scoped managers, and capability
+   * scopes for MCP service accounts.
    */
   @Get('me')
   @AnyAccount()
   async me(@CurrentUser() user: GuardianPrincipal) {
-    const memberships = user.roles.includes(REALM_MEMBER)
-      ? await this.realmAccess.membershipsForSubject(user.subject)
-      : undefined;
+    if (user.kind === 'service') {
+      return {
+        subject: user.subject,
+        username: user.username,
+        email: user.email,
+        roles: user.roles,
+        kind: 'service' as const,
+        clientId: user.clientId,
+        serviceAccountId: user.serviceAccountId,
+        scopes: user.scopes ?? [],
+        realmScope: user.realmScope,
+        sessionId: user.sessionId,
+        expiresAt: user.expiresAt?.toISOString(),
+      };
+    }
+
+    const realmScope = await this.realmAccess.humanRealmScope(user);
+    const memberships =
+      realmScope === 'specific'
+        ? await this.realmAccess.membershipsForSubject(user.subject)
+        : undefined;
 
     return {
       subject: user.subject,
       username: user.username,
       email: user.email,
       roles: user.roles,
-      kind: user.kind ?? 'human',
-      ...(user.kind === 'service'
-        ? {
-            clientId: user.clientId,
-            serviceAccountId: user.serviceAccountId,
-            scopes: user.scopes ?? [],
-            realmScope: user.realmScope,
-          }
-        : {}),
+      kind: 'human' as const,
+      realmScope,
       ...(memberships ? { memberships } : {}),
       sessionId: user.sessionId,
       expiresAt: user.expiresAt?.toISOString(),

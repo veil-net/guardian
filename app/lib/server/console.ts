@@ -3,9 +3,9 @@ import { redirect } from "next/navigation"
 import { connection } from "next/server"
 
 import type { SessionInit } from "@/components/console/session-hydrator"
-import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, REALM_MEMBER_SESSION, SESSION } from "@/lib/guardian/fixtures"
+import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
 import { highestRole } from "@/lib/guardian/map"
-import { EXTERNAL_AUDITOR, REALM_MEMBER } from "@/lib/guardian/types"
+import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
 import { currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
 import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
@@ -13,8 +13,8 @@ import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
 const FIXTURE_ROLE = "guardian_fixture_role"
 /** The fixture console as an outside auditor sees it: its audits, and nothing else. */
 const FIXTURE_OUTSIDER = "external-auditor"
-/** The fixture console as a sub-realm-scoped member sees it: its assigned sub-realms alone. */
-const FIXTURE_REALM_MEMBER = "realm-member"
+/** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
+const FIXTURE_SCOPED_MANAGER = "scoped-manager"
 
 const initials = (name: string) =>
   name
@@ -47,8 +47,8 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
       session:
         asked === FIXTURE_OUTSIDER
           ? { ...OUTSIDE_AUDITOR }
-          : asked === FIXTURE_REALM_MEMBER
-            ? { ...REALM_MEMBER_SESSION }
+          : asked === FIXTURE_SCOPED_MANAGER
+            ? { ...SCOPED_MANAGER_SESSION }
             : { ...SESSION, role },
       settings: {
         appUrl: DEPLOYMENT.appUrl,
@@ -81,7 +81,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
   // finds none asks afresh first. A refresh Keycloak refuses ends the session
   // as any does; one it cannot answer leaves things as they are. An outside
   // auditor's account holds a role of its own, so is not asked afresh at every page.
-  const ranked = (roles: string[]) => !!highestRole(roles) || roles.includes(EXTERNAL_AUDITOR) || roles.includes(REALM_MEMBER)
+  const ranked = (roles: string[]) => !!highestRole(roles) || roles.includes(EXTERNAL_AUDITOR)
   if (!ranked(current.session.user.roles)) {
     try {
       const fresh = await currentSession({ refuse: current.session.tokens.accessToken })
@@ -94,8 +94,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
   const { user, idleSeconds } = current.session
   const role = highestRole(user.roles) ?? null
   const outsider = !role && user.roles.includes(EXTERNAL_AUDITOR)
-  const realmMember = !role && !outsider && user.roles.includes(REALM_MEMBER)
-  if (!role && !outsider && !realmMember) return { noRole: user }
+  if (!role && !outsider) return { noRole: user }
 
   const c = liveConfig()
   return {
@@ -103,7 +102,6 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
     session: {
       role,
       ...(outsider ? { externalAuditor: true } : {}),
-      ...(realmMember ? { realmMember: true } : {}),
       subject: user.subject,
       name: user.username,
       username: user.username,

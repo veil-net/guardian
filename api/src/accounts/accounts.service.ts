@@ -21,7 +21,6 @@ import {
   EXTERNAL_AUDITOR,
   GuardianRole,
   highest,
-  REALM_MEMBER,
 } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
@@ -46,9 +45,11 @@ import {
 } from '../database/database.module';
 import {
   accountEvents,
+  accountRealmScopes,
   nodes,
   realmMembers,
   type AccountAction,
+  type AccountRealmScope,
 } from '../database/schema';
 import type { AccountsConfig } from './accounts.config';
 import {
@@ -58,6 +59,7 @@ import {
   type AccountsView,
   type CreateAccountDto,
   type CreatedAccountView,
+  type OwnerDirectoryEntry,
   type UpdateAccountDto,
 } from './accounts.dto';
 import {
@@ -78,8 +80,6 @@ interface Inspected {
   protected: string | null;
   /** Holds guardian-external-auditor, which guardian neither grants nor takes away. */
   externalAuditor: boolean;
-  /** Holds guardian-realm-member: scoped to sub-realms in `realm_members`. */
-  realmMember: boolean;
 }
 
 /**
@@ -149,19 +149,59 @@ export class AccountsService {
     return view;
   }
 
+  /** Minimal person directory for node-ownership assignment (no role/audit metadata). */
+  async owners(): Promise<OwnerDirectoryEntry[]> {
+    const users = await this.keycloak.listUsers();
+    return users
+      .filter((u) => !isServiceAccount(u))
+      .map((u) => ({
+        id: u.id,
+        username: u.username,
+        firstName: u.firstName ?? '',
+        lastName: u.lastName ?? '',
+        enabled: u.enabled,
+      }))
+      .sort((a, b) => a.username.localeCompare(b.username));
+  }
+
   /** The list's view of each of these accounts: one pipeline for many or one. */
   private async views(
     users: KeycloakUser[],
     caller: string,
   ): Promise<AccountView[]> {
-    const [inspected, signIns, disables] = await Promise.all([
+    const ids = users.map((user) => user.id);
+    const [inspected, signIns, disables, scopes] = await Promise.all([
       inBatches(users, CONCURRENCY, (user) => this.inspect(user)),
-      this.signIns(users.map((user) => user.id)),
+      this.signIns(ids),
       this.disables(users),
+      this.realmScopes(ids),
     ]);
     return users.map((user, i) =>
-      toView(user, inspected[i], caller, signIns, disables),
+      toView(
+        user,
+        inspected[i],
+        caller,
+        signIns,
+        disables,
+        scopes.get(user.id) ?? 'all',
+      ),
     );
+  }
+
+  private async realmScopes(
+    subjects: string[],
+  ): Promise<Map<string, AccountRealmScope>> {
+    const map = new Map<string, AccountRealmScope>();
+    if (subjects.length === 0) return map;
+    const rows = await this.db
+      .select({
+        subject: accountRealmScopes.subject,
+        realmScope: accountRealmScopes.realmScope,
+      })
+      .from(accountRealmScopes)
+      .where(inArray(accountRealmScopes.subject, subjects));
+    for (const row of rows) map.set(row.subject, row.realmScope);
+    return map;
   }
 
   /**
@@ -254,17 +294,20 @@ export class AccountsService {
     body: UpdateAccountDto,
     actor: Actor,
   ): Promise<AccountView> {
-    if (body.role === undefined && body.enabled === undefined) {
+    if (
+      body.role === undefined &&
+      body.enabled === undefined &&
+      body.realmScope === undefined
+    ) {
       throw new BadRequestException(
-        'Specify a change: role, enabled, or both.',
+        'Specify a change: role, enabled, realmScope, or a combination.',
       );
     }
 
     return this.changes.run(async () => {
       const { user, inspected } = await this.target(id, actor);
 
-      const currentRole: AssignableRole | null =
-        inspected.role ?? (inspected.realmMember ? REALM_MEMBER : null);
+      const currentRole: AssignableRole | null = inspected.role;
 
       if (body.role !== undefined && body.role !== currentRole) {
         this.standaloneOnly('assigned roles');
@@ -279,9 +322,40 @@ export class AccountsService {
           { from: currentRole, to },
           () => this.grant(id, to, inspected.direct),
         );
-        if (currentRole === REALM_MEMBER && to !== REALM_MEMBER) {
-          await this.closeRealmMemberships(id, actor);
+        if (
+          currentRole === GuardianRole.Manager &&
+          to !== GuardianRole.Manager
+        ) {
+          await this.clearManagerScope(id, actor);
         }
+      }
+
+      const nextRole = body.role !== undefined ? body.role : inspected.role;
+
+      if (body.realmScope !== undefined) {
+        if (nextRole !== GuardianRole.Manager) {
+          throw new BadRequestException(
+            'realmScope applies only to guardian-manager accounts.',
+          );
+        }
+        await this.db
+          .insert(accountRealmScopes)
+          .values({
+            subject: id,
+            realmScope: body.realmScope,
+            updatedBySubject: actor.subject,
+            updatedByUsername: actor.username,
+            updatedAt: new Date(),
+          })
+          .onConflictDoUpdate({
+            target: accountRealmScopes.subject,
+            set: {
+              realmScope: body.realmScope,
+              updatedBySubject: actor.subject,
+              updatedByUsername: actor.username,
+              updatedAt: new Date(),
+            },
+          });
       }
 
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
@@ -314,30 +388,18 @@ export class AccountsService {
         );
       }
 
-      // What it is now, from what was just written rather than asked again:
-      // the one guardian role it was given, and whether it is enabled -- and
-      // so, once disabled here, the disable just recorded.
       const now = { ...user, enabled: body.enabled ?? user.enabled };
-      const nextRole =
-        body.role !== undefined
-          ? body.role === REALM_MEMBER
-            ? null
-            : body.role
-          : inspected.role;
-      const nextRealmMember =
-        body.role !== undefined
-          ? body.role === REALM_MEMBER
-          : inspected.realmMember;
+      const scopes = await this.realmScopes([id]);
       return toView(
         now,
         {
           ...inspected,
           role: nextRole,
-          realmMember: nextRealmMember,
         },
         actor.subject,
         await this.signIns([id]),
         await this.disables([now]),
+        scopes.get(id) ?? 'all',
       );
     });
   }
@@ -372,13 +434,11 @@ export class AccountsService {
         await this.assertAnotherAdmin(id);
       }
 
-      const removedRole: AssignableRole | null =
-        inspected.role ?? (inspected.realmMember ? REALM_MEMBER : null);
       await this.change(
         actor,
         'deleted',
         user,
-        { role: removedRole },
+        { role: inspected.role },
         () => this.keycloak.deleteUser(id),
         // Counted and recorded under the account's lock, which a node's new
         // owner takes too (`holdOwner`): a hand-over that commits first is
@@ -388,14 +448,17 @@ export class AccountsService {
           await this.assertOwnsNoMachines(tx, id, user.username);
         },
       );
-      await this.closeRealmMemberships(id, actor);
+      await this.clearManagerScope(id, actor);
     });
   }
 
-  private async closeRealmMemberships(
+  private async clearManagerScope(
     subject: string,
     actor: Actor,
   ): Promise<void> {
+    await this.db
+      .delete(accountRealmScopes)
+      .where(eq(accountRealmScopes.subject, subject));
     await this.db
       .update(realmMembers)
       .set({
@@ -654,7 +717,6 @@ export class AccountsService {
       federated: federated.length > 0,
       protected: reason,
       externalAuditor: effective.some((role) => role.name === EXTERNAL_AUDITOR),
-      realmMember: effective.some((role) => role.name === REALM_MEMBER),
     };
   }
 
@@ -942,6 +1004,7 @@ function toView(
   caller: string,
   signIns: SignInsOf | null,
   disables: Map<string, Disable>,
+  realmScope: AccountRealmScope = 'all',
 ): AccountView {
   const last = signIns?.facts.get(user.id)?.lastSignInAt ?? null;
   const disable = user.enabled ? undefined : disables.get(user.id);
@@ -960,7 +1023,7 @@ function toView(
     federated: inspected.federated,
     protected: inspected.protected,
     externalAuditor: inspected.externalAuditor,
-    realmMember: inspected.realmMember,
+    realmScope: inspected.role === GuardianRole.Manager ? realmScope : null,
     self: user.id === caller,
     lastSignInAt: last?.toISOString() ?? null,
     lockedOut: signIns ? (signIns.locked.get(user.id) ?? false) : null,

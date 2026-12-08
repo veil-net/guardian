@@ -46,9 +46,8 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
   const { deployment: pages } = useNavPages()
   const router = useRouter()
   const { session, deployment } = g
-  // Their own page, where the people are theirs to read: an auditor and up. It
-  // is under the id the session carries, so no page reads the people for it.
-  const self = g.can.audit && session.subject ? personHref(session.subject) : null
+  // Their own page, where the people are theirs to read: roles with Manage access.
+  const self = g.can.manage && session.subject ? personHref(session.subject) : null
   // Signing out is a POST, so a link on another site cannot do it; it ends the
   // Keycloak session too. It only leaves: the sign-in page forgets the session.
   const logout = React.useRef<HTMLFormElement>(null)
@@ -97,7 +96,7 @@ export function AccountMenu({ place }: { place: "rail" | "header" }) {
             </DropdownMenuLabel>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
-          {place === "header" && (
+          {place === "header" && pages && (
             <>
               <DropdownMenuGroup>
                 {pages.pages.map((p) => (

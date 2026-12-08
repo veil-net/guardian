@@ -193,7 +193,7 @@ export function Overdue({ className }: { className?: string }) {
 export function RunTestsButton({ size = "default" }: { size?: "default" | "sm" }) {
   const op = useOperator()
   const run = useRunAuditTests()
-  if (!op.can.commission) return null
+  if (!op.can.realm) return null
   return (
     <Button
       size={size}

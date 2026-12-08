@@ -12,7 +12,7 @@ Guardian is the control plane for VeilNet post-quantum overlays built on Anchor 
 
 ## Identity & Access Control
 - **Global operators**: Hold a tier on the Guardian role ladder (\`guardian-user\`, \`guardian-auditor\`, \`guardian-manager\`, \`guardian-admin\`).
-- **Sub-realm members (\`guardian-realm-member\`)**: Standalone accounts locked to one or more sub-realms (\`viewer\` or \`operator\`). They see only their assigned sub-realm(s) and cannot access global settings, audit, PKI, or other realms.
+- **Scoped sub-realm managers (\`guardian-manager\` with \`realmScope: "specific"\`)**: Manager accounts allocated to one or more sub-realms (\`viewer\` or \`operator\`). They see only their allocated sub-realm(s) and cannot access global settings, audit, Manage, PKI, or other realms.
 - **Service accounts (\`guardian-service-account\`)**: Confidential Keycloak OIDC \`client_credentials\` clients bound to explicit capability scopes (\`realms:read\`, \`telemetry:read\`, \`nodes:control\`, \`accounts:provision-scoped\`, etc.) and a realm scope (\`all\`, \`specific\`, or \`own-created\`).
 `;
 
@@ -175,7 +175,7 @@ export function registerGuardianResourcesAndPrompts(
               text: [
                 `Provision an isolated sub-realm "${realmName}" (${cidr}) and a scoped account for ${firstName} ${lastName} (${username}, access=${access ?? 'operator'}).`,
                 '1. Call `create_sub_realm` with the requested name and CIDR.',
-                '2. Call `provision_scoped_account` in the new sub-realm to create the `guardian-realm-member` account and capture its one-time temporary password.',
+                '2. Call `provision_scoped_account` in the new sub-realm to create a sub-realm-scoped `guardian-manager` account and capture its one-time temporary password.',
                 '3. Return the sub-realm ID, username, temporary password, and first-sign-in instructions (password update + TOTP setup). Never log or repeat the temporary password unnecessarily.',
               ].join('\n'),
             },

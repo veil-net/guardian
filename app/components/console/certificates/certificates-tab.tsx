@@ -297,7 +297,7 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
         <DropdownMenuItem onClick={() => g.openCertificate(c.serial)}>Open</DropdownMenuItem>
         <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "pem")} download />}>Download PEM</DropdownMenuItem>
         <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "chain")} download />}>Download PEM with chain</DropdownMenuItem>
-        {g.can.commission && live && (
+        {g.can.pkiManage && live && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>Renew…</DropdownMenuItem>

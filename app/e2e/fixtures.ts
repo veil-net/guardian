@@ -26,7 +26,7 @@ export async function guardianAs(page: Page, change: Record<string, unknown>) {
  */
 export async function asRole(
   page: Page,
-  role: "user" | "auditor" | "manager" | "admin" | "external-auditor" | "realm-member"
+  role: "user" | "auditor" | "manager" | "admin" | "external-auditor" | "scoped-manager"
 ) {
   const url = base.info().project.use.baseURL ?? "http://localhost:3210"
   await page.context().addCookies([{ name: "guardian_fixture_role", value: role, url }])

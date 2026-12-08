@@ -95,6 +95,16 @@ interface RealmLog {
 }
 
 export function RenewalsView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Renewals" description="Every node credential renewal attempt, renewed or refused." />
+        <RoleRequired title="Manager role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Renewals />
@@ -109,24 +119,24 @@ function Renewals() {
     <Page className="flex-1">
       <PageHeader
         title="Renewals"
-        scope={g.can.audit && <RealmScope place="page" />}
+        scope={g.can.realmAudit && <RealmScope place="page" />}
         description="Every node credential renewal attempt, renewed or refused."
         info={{
           label: "About renewals",
           text: "Nodes renew automatically with their bearer token (<nodeId>.<secret>), without a user session. A refused node is not told why; the reason is recorded here.",
         }}
       >
-        {g.can.audit && <ExportRecord realm={params.realm} />}
+        {g.can.realmAudit && <ExportRecord realm={params.realm} />}
       </PageHeader>
-      {g.can.audit ? (
+      {g.can.realmAudit ? (
         <>
           <RenewalFigures onRefused={() => set({ outcome: "refused" })} />
           <RenewalRecordCard params={params} set={set} />
         </>
       ) : (
-        <RoleRequired>
-          The renewal record contains refusal reasons and source addresses, and is available to the Auditor, Manager and
-          Admin roles. Each node&apos;s last renewal is shown in its details.
+        <RoleRequired title="Manager role required">
+          The renewal record contains refusal reasons and source addresses, and is available to the Manager and Admin
+          roles. Each node&apos;s last renewal is shown in its details.
         </RoleRequired>
       )}
     </Page>
@@ -173,7 +183,7 @@ function RenewalFigures({ onRefused }: { onRefused: () => void }) {
   const g = useConsole()
   const { lastRefusal: refused } = useRenewals(
     g.realms.map((r) => r.id),
-    g.can.audit
+    g.can.realmAudit
   )
   const node = refused ? g.nodeById(refused.nodeId) : undefined
   const hours = g.renewalsByHour

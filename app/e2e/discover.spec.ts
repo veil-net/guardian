@@ -144,7 +144,7 @@ test("a user is told it is not theirs, and nothing is asked", async ({ page }) =
     if (/\/api\/guardian\/(realms\/[^/]+\/inventory|inventory|pki)\b/.test(r.url())) asked.push(r.url())
   })
   await page.goto("/discover")
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await expect(page.getByText("Discover is available to the Auditor, Manager and Admin roles.")).toBeVisible()
   await expect(page.getByRole("link", { name: "Export CBOM" })).toHaveCount(0)
   expect(asked).toEqual([])

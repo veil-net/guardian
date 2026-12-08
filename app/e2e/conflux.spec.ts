@@ -42,12 +42,11 @@ test("an admin checks the channel now; nobody else is offered it", async ({ page
   await expect(toast(page, "Up to date: this is the latest conflux release on the channel.")).toBeVisible()
 })
 
-test("a user reads the builds, with no check to make", async ({ page }) => {
+test("non-admin roles cannot access Stack & compliance", async ({ page }) => {
   await asRole(page, "user")
   await page.goto("/deployment")
-  const panel = page.locator("#conflux")
-  await expect(panel.getByRole("link", { name: "Download Linux amd64" })).toBeVisible()
-  await expect(panel.getByRole("button", { name: "Check now" })).toHaveCount(0)
+  await expect(page.getByText("Admin role required")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Check now" })).toHaveCount(0)
 })
 
 test("the commissioned dialog offers the machine's build, and the commands follow it", async ({ page }) => {

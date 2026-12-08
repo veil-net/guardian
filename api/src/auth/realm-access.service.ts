@@ -8,14 +8,21 @@ import { and, eq, gt, isNull } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  accountRealmScopes,
+  nodes,
   realmMembers,
   realms,
   serviceAccountRealms,
+  type AccountRealmScope,
   type RealmMemberAccess,
 } from '../database/schema';
 import {
+  GuardianRole,
+  isAdminRole,
+  isAuditorOnlyRole,
+  isManagerRole,
+  isUserOnlyRole,
   onTheLadder,
-  REALM_MEMBER,
   SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
 } from './roles';
@@ -26,16 +33,25 @@ export interface UserRealmMembership {
   access: RealmMemberAccess;
 }
 
+export type HumanRealmScope = 'all' | 'specific' | 'owned-nodes' | 'none';
+
 /**
- * Single enforcement point for overlay realm visibility and access across:
- *   1. Human operators on the four-tier ladder (unrestricted across all realms)
- *   2. Scoped `guardian-realm-member` humans (active `realm_members` rows on
- *      sub-realms `depth > 0` only, enforcing `viewer` vs `operator`)
- *   3. Service accounts (`all` | `specific` via `service_account_realms` |
- *      `own-created` via `realms.createdBy === user.subject && depth > 0`)
+ * Single authoritative resource-scoping engine for overlay realms and nodes.
  *
- * Out-of-scope realm IDs always answer `404 NotFoundException` (matching
- * `WorkspaceService`), preventing UUID enumeration of other realms.
+ * Resolves every principal onto two orthogonal boundaries:
+ *   - **Realm scope**:
+ *     - `guardian-admin`, `guardian-auditor`, `guardian-manager (scope=all)`,
+ *       and `service-account (realmScope=all)` -> all realms (`null`)
+ *     - `guardian-manager (scope=specific)` -> active allocated sub-realms
+ *       (`depth > 0`, `status = 'active'`) in `realm_members` (404 outside)
+ *     - `guardian-user` -> active realms where the user owns >= 1 node
+ *       (`nodes.owner_subject = subject`) (404 outside)
+ *     - `service-account (specific | own-created)` -> active sub-realms in
+ *       `service_account_realms` or minted by `subject` (404 outside)
+ *   - **Node scope**:
+ *     - `guardian-user` -> strictly `nodes.owner_subject = subject` (404 on
+ *       unowned nodes)
+ *     - all other authorized principals -> all nodes in their accessible realms
  */
 @Injectable()
 export class RealmAccessService {
@@ -45,28 +61,72 @@ export class RealmAccessService {
     return user.kind === 'service' || user.roles.includes(SERVICE_ACCOUNT_ROLE);
   }
 
-  isScopedMember(user: GuardianPrincipal): boolean {
-    return (
-      !this.isServiceAccount(user) &&
-      !onTheLadder(user.roles) &&
-      user.roles.includes(REALM_MEMBER)
-    );
+  isAdmin(user: GuardianPrincipal): boolean {
+    return !this.isServiceAccount(user) && isAdminRole(user.roles);
+  }
+
+  isAuditorOnly(user: GuardianPrincipal): boolean {
+    return !this.isServiceAccount(user) && isAuditorOnlyRole(user.roles);
+  }
+
+  isUserOnly(user: GuardianPrincipal): boolean {
+    return !this.isServiceAccount(user) && isUserOnlyRole(user.roles);
   }
 
   /**
-   * Ensures deployment-wide routes (PKI, global audit, cross-realm reports)
-   * are reachable only by human operators on the ladder or service accounts
-   * explicitly granted `realmScope === 'all'`.
+   * Returns `'specific'` when a non-admin `guardian-manager` has been explicitly
+   * locked to allocated sub-realms in `account_realm_scopes`; `'all'` otherwise.
    */
-  assertAllRealms(
+  async managerRealmScope(user: GuardianPrincipal): Promise<AccountRealmScope> {
+    if (this.isServiceAccount(user) || this.isAdmin(user)) return 'all';
+    if (!isManagerRole(user.roles)) return 'all';
+    const [row] = await this.db
+      .select({ realmScope: accountRealmScopes.realmScope })
+      .from(accountRealmScopes)
+      .where(eq(accountRealmScopes.subject, user.subject))
+      .limit(1);
+    return row?.realmScope === 'specific' ? 'specific' : 'all';
+  }
+
+  async isScopedManager(user: GuardianPrincipal): Promise<boolean> {
+    if (this.isServiceAccount(user) || this.isAdmin(user)) return false;
+    if (!isManagerRole(user.roles)) return false;
+    return (await this.managerRealmScope(user)) === 'specific';
+  }
+
+  /** Effective realm-scope descriptor for `/auth/me` on human accounts. */
+  async humanRealmScope(user: GuardianPrincipal): Promise<HumanRealmScope> {
+    if (this.isAdmin(user) || this.isAuditorOnly(user)) return 'all';
+    if (isManagerRole(user.roles)) return this.managerRealmScope(user);
+    if (this.isUserOnly(user)) return 'owned-nodes';
+    return 'none';
+  }
+
+  /**
+   * Returns `user.subject` when the caller is a `guardian-user` restricted to
+   * owned nodes only, or `null` when all nodes in accessible realms are visible.
+   */
+  ownedNodeFilter(user: GuardianPrincipal): string | null {
+    return this.isUserOnly(user) ? user.subject : null;
+  }
+
+  /**
+   * Ensures deployment-wide routes (PKI, global audit, cross-realm reports,
+   * global accounts) are reachable only by principals with all-realms access
+   * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
+   */
+  async assertAllRealms(
     user: GuardianPrincipal,
-    message = 'Deployment-wide access requires realmScope "all".',
-  ): void {
+    message = 'Deployment-wide access requires access to all realms.',
+  ): Promise<void> {
     if (this.isServiceAccount(user)) {
       if (user.realmScope !== 'all') throw new ForbiddenException(message);
       return;
     }
-    if (!onTheLadder(user.roles)) {
+    if (!onTheLadder(user.roles) || this.isUserOnly(user)) {
+      throw new ForbiddenException(message);
+    }
+    if (await this.isScopedManager(user)) {
       throw new ForbiddenException(message);
     }
   }
@@ -109,9 +169,10 @@ export class RealmAccessService {
       return [];
     }
 
-    if (onTheLadder(user.roles)) return null;
+    if (this.isAdmin(user) || this.isAuditorOnly(user)) return null;
 
-    if (user.roles.includes(REALM_MEMBER)) {
+    if (isManagerRole(user.roles)) {
+      if ((await this.managerRealmScope(user)) === 'all') return null;
       const rows = await this.db
         .select({ realmId: realmMembers.realmId })
         .from(realmMembers)
@@ -127,14 +188,28 @@ export class RealmAccessService {
       return rows.map((r) => r.realmId);
     }
 
+    if (this.isUserOnly(user)) {
+      const rows = await this.db
+        .selectDistinct({ realmId: nodes.realmId })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            eq(nodes.ownerSubject, user.subject),
+            eq(realms.status, 'active'),
+          ),
+        );
+      return rows.map((r) => r.realmId);
+    }
+
     return [];
   }
 
   /**
    * Verifies `user` may reach `realmId` at the requested access level.
    * Throws `NotFoundException` (404) when the realm is outside the caller's
-   * boundary, or `ForbiddenException` (403) when a `viewer` realm member
-   * attempts an `operator` action on a realm they can see.
+   * boundary, or `ForbiddenException` (403) when a read-only viewer attempts
+   * an operator action on a realm they can see.
    */
   async assertRealmAccess(
     realmId: string,
@@ -182,9 +257,17 @@ export class RealmAccessService {
       throw new NotFoundException('Realm not found.');
     }
 
-    if (onTheLadder(user.roles)) return;
+    if (this.isAdmin(user)) return;
 
-    if (user.roles.includes(REALM_MEMBER)) {
+    if (this.isAuditorOnly(user)) {
+      if (requiredAccess === 'operator') {
+        throw new ForbiddenException('Auditor access is read-only.');
+      }
+      return;
+    }
+
+    if (isManagerRole(user.roles)) {
+      if ((await this.managerRealmScope(user)) === 'all') return;
       const [row] = await this.db
         .select({ access: realmMembers.access })
         .from(realmMembers)
@@ -208,10 +291,59 @@ export class RealmAccessService {
       return;
     }
 
+    if (this.isUserOnly(user)) {
+      if (requiredAccess === 'operator') {
+        throw new ForbiddenException(
+          'Manager access is required for this action.',
+        );
+      }
+      const [owned] = await this.db
+        .select({ id: nodes.id })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            eq(nodes.realmId, realmId),
+            eq(nodes.ownerSubject, user.subject),
+            eq(realms.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!owned) throw new NotFoundException('Realm not found.');
+      return;
+    }
+
     throw new ForbiddenException();
   }
 
-  /** Active sub-realm memberships for a person (used by `/auth/me` and People views). */
+  /**
+   * Verifies `user` may read `nodeId` in `realmId`.
+   * For `guardian-user`, enforces `nodes.owner_subject = user.subject` (404
+   * otherwise); for all other roles, delegates to `assertRealmAccess`.
+   */
+  async assertNodeAccess(
+    realmId: string,
+    nodeId: string,
+    user: GuardianPrincipal,
+    requiredAccess: RealmMemberAccess = 'viewer',
+  ): Promise<void> {
+    await this.assertRealmAccess(realmId, user, requiredAccess);
+    if (!this.isUserOnly(user)) return;
+    const [owned] = await this.db
+      .select({ id: nodes.id })
+      .from(nodes)
+      .where(
+        and(
+          eq(nodes.id, nodeId),
+          eq(nodes.realmId, realmId),
+          eq(nodes.ownerSubject, user.subject),
+        ),
+      )
+      .limit(1);
+    if (!owned) throw new NotFoundException('Node not found.');
+  }
+
+  /** Active sub-realm allocations for a scoped manager (used by `/auth/me` and People views). */
   async membershipsForSubject(subject: string): Promise<UserRealmMembership[]> {
     const rows = await this.db
       .select({
@@ -231,5 +363,14 @@ export class RealmAccessService {
       )
       .orderBy(realms.name);
     return rows;
+  }
+
+  /** Whether a principal has global `guardian-admin` or `guardian-auditor` access (no realm restriction). */
+  hasGlobalAuditRole(user: GuardianPrincipal): boolean {
+    return (
+      !this.isServiceAccount(user) &&
+      (user.roles.includes(GuardianRole.Admin) ||
+        user.roles.includes(GuardianRole.Auditor))
+    );
   }
 }

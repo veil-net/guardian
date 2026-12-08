@@ -81,10 +81,12 @@ test.describe("service accounts", () => {
     await expect(listView.getByRole("button", { name: "Actions for cyber-defense-bot" })).toHaveCount(0)
   })
 
-  test("enforces auditor read-only and blocks user role", async ({ page }) => {
-    await asRole(page, "user")
-    await page.goto("/manage/service-accounts")
-    await expect(page.getByText("Auditor role required")).toBeVisible()
+  test("enforces auditor read-only and blocks user and manager roles", async ({ page }) => {
+    for (const denied of ["user", "manager"] as const) {
+      await asRole(page, denied)
+      await page.goto("/manage/service-accounts")
+      await expect(page.getByText("Auditor role required")).toBeVisible()
+    }
 
     await asRole(page, "auditor")
     await page.goto("/manage/service-accounts")
@@ -94,8 +96,8 @@ test.describe("service accounts", () => {
   })
 })
 
-test.describe("sub-realm members and scoped shell", () => {
-  test("manages sub-realm members and provisions a standalone scoped account via StepsForm", async ({
+test.describe("unified resource scoping", () => {
+  test("manages sub-realm manager allocations and provisions a scoped guardian-manager via StepsForm", async ({
     page,
     expectAccessible,
   }) => {
@@ -104,7 +106,7 @@ test.describe("sub-realm members and scoped shell", () => {
     await expect(page.getByText("t.chen")).toBeVisible()
     await expectAccessible()
 
-    // Provision a new scoped account (3-step wizard)
+    // Provision a new scoped guardian-manager (3-step wizard)
     await page.getByRole("button", { name: "Provision account" }).click()
     const d = dialog(page, "Provision scoped account")
     await expect(d).toBeVisible()
@@ -135,39 +137,108 @@ test.describe("sub-realm members and scoped shell", () => {
     await expect(membersList.getByText("learner-01")).toHaveCount(0)
   })
 
-  test("renders stripped RealmShell for guardian-realm-member and isolates assigned sub-realm", async ({
+  test("renders the standard Guardian console for a scoped guardian-manager, strictly limited to allocated sub-realms", async ({
     page,
     expectAccessible,
   }) => {
-    await asRole(page, "realm-member")
+    await asRole(page, "scoped-manager")
     await page.goto("/overview")
-    await expect(page).toHaveURL(/\/realm$/)
-    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
-    await expect(page.getByText("Operator")).toBeVisible()
+    await expect(page).toHaveURL(/\/overview$/)
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
+    await expect(page.getByText("Security posture across 1 realm.")).toBeVisible()
 
-    for (const forbidden of ["Discover", "Manage", "Audit", "Settings"]) {
+    // Manage, Audit, Stack & compliance, and Settings are absent from navigation.
+    for (const forbidden of ["Manage", "Audit", "Stack & compliance", "Settings"]) {
       await expect(page.getByRole("link", { name: forbidden, exact: true })).toHaveCount(0)
     }
 
     await settle(page)
     await expectAccessible()
 
-    // Operator can commission a node in their assigned sub-realm and get a manifest
+    // Realms page shows ONLY allocated sub-realm (`lab`) — never `office`, `field`, or `guardian`.
+    await page.goto("/protect/realms")
+    await expect(page.getByRole("heading", { level: 1, name: "Realms" })).toBeVisible()
+    await expect(page.getByRole("link", { name: /^lab\b/ }).first()).toBeVisible()
+    await expect(page.getByRole("link", { name: /^office\b/ })).toHaveCount(0)
+    await expect(page.getByRole("link", { name: /^field\b/ })).toHaveCount(0)
+    await expectAccessible()
+
+    // Visiting another sub-realm directly does not reveal it.
+    await page.goto("/protect/realms/office")
+    await expect(page.getByText("office")).toHaveCount(0)
+
+    // Allocated sub-realm page shows standard Guardian UI and Commission node button (no Members admin panel).
+    await page.goto("/protect/realms/lab")
+    await expect(page.getByRole("heading", { level: 1, name: "lab" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Commission node" })).toBeVisible()
+    await expect(page.getByText("Sub-realm members")).toHaveCount(0)
+
+    // Scoped manager can commission a node and assign ownership to any enabled user via GET /accounts/owners.
     await page.getByRole("button", { name: "Commission node" }).click()
-    const c = dialog(page, /Commission node in lab/)
+    const c = dialog(page, "Commission node")
     await expect(c).toBeVisible()
-    await c.getByLabel("Node name").fill("student-box-01")
-    await c.getByRole("button", { name: "Commission node" }).click()
+    await c.getByRole("button", { name: "Next" }).click()
+    await c.getByLabel("Name").fill("student-box-01")
+    await c.getByRole("button", { name: "Next" }).click()
+    await c.getByRole("button", { name: "Next" }).click()
+    await c.getByRole("button", { name: "Commission and sign" }).click()
 
-    const m = dialog(page, /Enrolment manifest for student-box-01/)
+    const m = dialog(page, "student-box-01 commissioned")
     await expect(m).toBeVisible()
-    await expect(m.getByText(/Handle as a secret/)).toBeVisible()
     await m.getByRole("button", { name: "Done" }).click()
+    await expect(page.getByRole("button", { name: "Open student-box-01" })).toBeVisible()
 
-    if (isMobile(page)) {
-      await expect(page.getByText("student-box-01").first()).toBeVisible()
-    } else {
-      await expect(page.getByRole("cell", { name: /^student-box-01 / })).toBeVisible()
+    // Scoped manager can transfer node ownership to any enabled user via GET /accounts/owners.
+    await page.getByRole("button", { name: "Open student-box-01" }).click()
+    await page.getByRole("button", { name: "Edit owner of student-box-01" }).click()
+    await expect(page.getByRole("combobox", { name: "Owner" })).toBeVisible()
+    await page.getByRole("combobox", { name: "Owner" }).selectOption("0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0004")
+    await page.getByRole("button", { name: "Transfer" }).click()
+    await expect(page.getByText(/Thi Nguyen|t\.nguyen/).first()).toBeVisible()
+
+    // Discover works for allocated sub-realm without global PKI/endpoints.
+    await page.goto("/discover")
+    await expect(page.getByRole("heading", { level: 1, name: "Discover" })).toBeVisible()
+    await expect(page.getByText("TLS endpoints")).toHaveCount(0)
+    await expectAccessible()
+
+    // Global Manage/Audit/Stack routes refuse access.
+    await page.goto("/manage/service-accounts")
+    await expect(page.getByText(/Auditor role required/i)).toBeVisible()
+    await page.goto("/deployment")
+    await expect(page.getByText("Admin role required")).toBeVisible()
+  })
+
+  test("restricts guardian-auditor to Audit, Discover, and Manage read-only without Protect or Stack", async ({
+    page,
+  }) => {
+    await asRole(page, "auditor")
+    await page.goto("/overview")
+    await expect(page).toHaveURL(/\/audit$/)
+    await expect(page.getByRole("heading", { level: 1, name: "Audit" })).toBeVisible()
+    for (const forbidden of ["Protect", "Stack & compliance", "Settings"]) {
+      await expect(page.getByRole("link", { name: forbidden, exact: true })).toHaveCount(0)
     }
+    await page.goto("/protect")
+    await expect(page.getByText("Manager or User role required")).toBeVisible()
+    await page.goto("/protect/nodes")
+    await expect(page.getByText("Manager or User role required")).toBeVisible()
+  })
+
+  test("restricts guardian-user to owned nodes only and allows enrolment manifest download", async ({ page }) => {
+    await asRole(page, "user")
+    await page.goto("/protect/nodes")
+    await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible()
+    // Owns gateway-1 (r.okafor); does NOT own gateway-2 (m.hale) or bench-1 (lab/m.hale).
+    await expect(page.getByRole("button", { name: "Open gateway-1" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Open gateway-2" })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Open bench-1" })).toHaveCount(0)
+    // Open owned node sheet: Download manifest is available, Revoke is not.
+    await page.getByRole("button", { name: "Open gateway-1" }).click()
+    await expect(page.getByRole("button", { name: "Download manifest" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Revoke node" })).toHaveCount(0)
+    // Unowned realm is absent.
+    await page.goto("/protect/realms/lab")
+    await expect(page.getByText("Realm not found")).toBeVisible()
   })
 })

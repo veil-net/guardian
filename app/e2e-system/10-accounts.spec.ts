@@ -225,7 +225,7 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   await expect(rail(usr).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
   await expect(rail(usr).getByRole("link", { name: "Manage", exact: true })).toHaveCount(0)
   await usr.goto("/manage/people")
-  await expect(usr.getByText("Auditor role required")).toBeVisible()
+  await expect(usr.getByText(/Auditor or Manager role required|Auditor role required/)).toBeVisible()
   await evidence(usr, "08-accounts-user-locked")
   expect((await call(usr, "GET", "/accounts")).status).toBe(403)
 })

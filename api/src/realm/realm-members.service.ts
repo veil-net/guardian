@@ -8,7 +8,7 @@ import {
 import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 
 import { AccountsService } from '../accounts/accounts.service';
-import { REALM_MEMBER } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { Turns } from '../common/turns';
 import {
@@ -18,6 +18,7 @@ import {
   type Database,
 } from '../database/database.module';
 import {
+  accountRealmScopes,
   realmMembers,
   realms,
   type RealmMemberAccess,
@@ -68,13 +69,12 @@ export class RealmMembersService {
 
       const account = await this.accounts.one(input.subject, actor.subject);
       if (
-        !account.realmMember ||
-        account.role !== null ||
+        account.role !== GuardianRole.Manager ||
         account.externalAuditor ||
         account.protected !== null
       ) {
         throw new ConflictException(
-          `Target account must hold only the ${REALM_MEMBER} role (and no ladder, external-auditor, or protected role) to be assigned as a scoped realm member.`,
+          'Target account must be an unmanaged guardian-manager account (no admin, external-auditor, or protected role) to be allocated to a sub-realm.',
         );
       }
 
@@ -91,28 +91,49 @@ export class RealmMembersService {
         .limit(1);
       if (existing) {
         throw new ConflictException(
-          `${account.username} is already a member of this sub-realm.`,
+          `${account.username} is already allocated to this sub-realm.`,
         );
       }
 
       try {
-        const [row] = await this.db
-          .insert(realmMembers)
-          .values({
-            realmId,
-            subject: account.id,
-            username: account.username,
-            access: input.access,
-            addedBySubject: actor.subject,
-            addedByUsername: actor.username,
-          })
-          .returning();
+        const row = await this.db.transaction(async (tx) => {
+          await tx
+            .insert(accountRealmScopes)
+            .values({
+              subject: account.id,
+              realmScope: 'specific',
+              updatedBySubject: actor.subject,
+              updatedByUsername: actor.username,
+              updatedAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: accountRealmScopes.subject,
+              set: {
+                realmScope: 'specific',
+                updatedBySubject: actor.subject,
+                updatedByUsername: actor.username,
+                updatedAt: new Date(),
+              },
+            });
+          const [inserted] = await tx
+            .insert(realmMembers)
+            .values({
+              realmId,
+              subject: account.id,
+              username: account.username,
+              access: input.access,
+              addedBySubject: actor.subject,
+              addedByUsername: actor.username,
+            })
+            .returning();
+          return inserted;
+        });
 
         return toRealmMemberView(row);
       } catch (error) {
         if (pgErrorCode(error) === UNIQUE_VIOLATION) {
           throw new ConflictException(
-            `${account.username} is already a member of this sub-realm.`,
+            `${account.username} is already allocated to this sub-realm.`,
           );
         }
         throw error;
@@ -155,6 +176,7 @@ export class RealmMembersService {
     realmId: string,
     subject: string,
     actor: Actor,
+    allowAlreadyRemoved = false,
   ): Promise<void> {
     await this.requireSubRealm(realmId, false);
 
@@ -174,15 +196,16 @@ export class RealmMembersService {
       )
       .returning({ id: realmMembers.id });
 
-    if (!updated) {
+    if (!updated && !allowAlreadyRemoved) {
       throw new NotFoundException('Realm member not found.');
     }
   }
 
   /**
-   * Atomically creates a standalone `guardian-realm-member` Keycloak user and
-   * binds them to `realmId`. If the DB insert fails, removes the freshly
-   * created Keycloak user so no orphan account is left behind.
+   * Atomically creates a standalone `guardian-manager` Keycloak user locked to
+   * `realmScope = 'specific'` and allocates them to `realmId`. If the DB insert
+   * fails, removes the freshly created Keycloak user so no orphan account is
+   * left behind.
    */
   async provisionAccount(
     realmId: string,
@@ -198,23 +221,44 @@ export class RealmMembersService {
           firstName: body.firstName,
           lastName: body.lastName,
           email: body.email,
-          role: REALM_MEMBER,
+          role: GuardianRole.Manager,
         },
         actor,
       );
 
       try {
-        const [row] = await this.db
-          .insert(realmMembers)
-          .values({
-            realmId,
-            subject: created.account.id,
-            username: created.account.username,
-            access: body.access ?? 'operator',
-            addedBySubject: actor.subject,
-            addedByUsername: actor.username,
-          })
-          .returning();
+        const row = await this.db.transaction(async (tx) => {
+          await tx
+            .insert(accountRealmScopes)
+            .values({
+              subject: created.account.id,
+              realmScope: 'specific',
+              updatedBySubject: actor.subject,
+              updatedByUsername: actor.username,
+              updatedAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: accountRealmScopes.subject,
+              set: {
+                realmScope: 'specific',
+                updatedBySubject: actor.subject,
+                updatedByUsername: actor.username,
+                updatedAt: new Date(),
+              },
+            });
+          const [inserted] = await tx
+            .insert(realmMembers)
+            .values({
+              realmId,
+              subject: created.account.id,
+              username: created.account.username,
+              access: body.access ?? 'operator',
+              addedBySubject: actor.subject,
+              addedByUsername: actor.username,
+            })
+            .returning();
+          return inserted;
+        });
 
         return {
           member: toRealmMemberView(row),
@@ -260,8 +304,10 @@ export class RealmMembersService {
       await this.requireExclusiveScopedAccount(realmId, subject, actor);
       // Delete in Keycloak first so a refusal (e.g. active nodes owned,
       // brokered mode, or Keycloak outage) leaves membership intact for retry.
+      // AccountsService.remove() closes active realm_members rows as well, so
+      // tolerate the membership already being marked removed here.
       await this.accounts.remove(subject, actor);
-      await this.removeUnlocked(realmId, subject, actor);
+      await this.removeUnlocked(realmId, subject, actor, true);
     });
   }
 
@@ -336,13 +382,13 @@ export class RealmMembersService {
 
     const account = await this.accounts.one(subject, actor.subject);
     if (
-      !account.realmMember ||
-      account.role !== null ||
+      account.role !== GuardianRole.Manager ||
+      account.realmScope !== 'specific' ||
       account.externalAuditor ||
       account.protected !== null
     ) {
       throw new ConflictException(
-        `Target account is not an exclusive unmanaged ${REALM_MEMBER} account.`,
+        'Target account is not an exclusive sub-realm-scoped guardian-manager account.',
       );
     }
 

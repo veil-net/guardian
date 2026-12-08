@@ -58,7 +58,7 @@ describe('InventoryController', () => {
             assertRealmAccess: jest.fn(),
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),
-            isRealmMember: jest.fn().mockReturnValue(false),
+            isScopedManager: jest.fn().mockResolvedValue(false),
           },
         },
         { provide: APP_GUARD, useClass: RolesGuard },
@@ -131,7 +131,10 @@ describe('InventoryController', () => {
       'csv',
       'report',
     ] as const) {
-      expect(roles(method)).toEqual([GuardianRole.Auditor]);
+      expect(roles(method)).toEqual([
+        GuardianRole.Auditor,
+        GuardianRole.Manager,
+      ]);
     }
     expect(
       Reflect.getMetadata(
@@ -141,7 +144,7 @@ describe('InventoryController', () => {
           'report',
         )!.value as object,
       ),
-    ).toEqual([GuardianRole.Auditor]);
+    ).toEqual([GuardianRole.Auditor, GuardianRole.Manager]);
   });
 
   it('reads a realm’s report over the inventory’s query, as who asked and in their highest role', async () => {

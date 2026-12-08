@@ -109,13 +109,13 @@ export const OUTSIDE_AUDITOR: Session = {
 }
 
 /**
- * A sub-realm-scoped member, as the fixture console signs one in (the
- * `guardian_fixture_role` cookie set to `realm-member`): assigned `operator`
- * access to the `lab` sub-realm alone.
+ * A sub-realm-scoped manager, as the fixture console signs one in (the
+ * `guardian_fixture_role` cookie set to `scoped-manager`): `guardian-manager`
+ * with `realmScope: "specific"` allocated `operator` access to `lab` alone.
  */
-export const REALM_MEMBER_SESSION: Session = {
-  role: null,
-  realmMember: true,
+export const SCOPED_MANAGER_SESSION: Session = {
+  role: "manager",
+  realmScope: "specific",
   subject: "0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0008",
   name: "Toby Chen",
   username: "t.chen",
@@ -170,8 +170,8 @@ export const REALM_MEMBERS: ApiRealmMember[] = [
   {
     id: "5f1c0a2e-0000-4000-8000-000000009001",
     realmId: "lab",
-    subject: REALM_MEMBER_SESSION.subject,
-    username: REALM_MEMBER_SESSION.username,
+    subject: SCOPED_MANAGER_SESSION.subject,
+    username: SCOPED_MANAGER_SESSION.username,
     access: "operator",
     addedBy: "r.okafor",
     addedAt: "2026-09-04T11:20:00Z",

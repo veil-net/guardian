@@ -176,7 +176,7 @@ function CertificateBody({ c, tabRef }: { c: ApiCertificateDetail; tabRef: React
         )}
         <span className="ml-auto flex flex-wrap gap-2">
           <DownloadMenu serial={c.serial} />
-          {g.can.commission && !revoked && (
+          {g.can.pkiManage && !revoked && (
             <Button onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>
               <RotateCwIcon data-icon="inline-start" />
               Renew
@@ -502,7 +502,7 @@ function Endpoints({ c }: { c: ApiCertificateDetail }) {
         {c.endpoints.map((e) => (
           <EndpointCard key={e.id} e={e} />
         ))}
-        {g.can.commission && (
+        {g.can.pkiManage && (
           <div>
             <Button size="sm" variant="outline" onClick={() => g.openModal({ kind: "watch-endpoint" })}>
               <EyeIcon data-icon="inline-start" />
@@ -537,7 +537,7 @@ function EndpointCard({ e }: { e: ApiEndpoint }) {
         <Link href={endpointsHref(e)} onClick={() => g.closeCertificate()} className={cn(linkText, "text-xs font-medium")}>
           TLS endpoints
         </Link>
-        {g.can.commission && (
+        {g.can.pkiManage && (
           <Button
             size="sm"
             variant="ghost"

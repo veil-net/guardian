@@ -30,10 +30,10 @@ export class AuditController {
     private readonly realmAccess: RealmAccessService,
   ) {}
 
-  private assertAllRealms(user: GuardianPrincipal): void {
-    this.realmAccess.assertAllRealms(
+  private assertAllRealms(user: GuardianPrincipal): Promise<void> {
+    return this.realmAccess.assertAllRealms(
       user,
-      'Deployment-wide audit logs require realmScope "all".',
+      'Deployment-wide audit logs require access to all realms.',
     );
   }
 
@@ -41,10 +41,10 @@ export class AuditController {
   @Get('keycloak')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  records(
+  async records(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<KeycloakRecordsView> {
-    this.assertAllRealms(user);
+    await this.assertAllRealms(user);
     return this.audit.records();
   }
 
@@ -52,11 +52,11 @@ export class AuditController {
   @Get('sign-ins')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  signIns(
+  async signIns(
     @Query() query: SignInQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<SignInView>> {
-    this.assertAllRealms(user);
+    await this.assertAllRealms(user);
     return this.audit.signIns(toRange(query), signInFilter(query));
   }
 
@@ -67,7 +67,7 @@ export class AuditController {
     @Query() query: SignInQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    this.assertAllRealms(user);
+    await this.assertAllRealms(user);
     const range = toRange(query);
     return streamedAttachment(
       await this.audit.signInsCsv(range, signInFilter(query)),
@@ -80,11 +80,11 @@ export class AuditController {
   @Get('keycloak-changes')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  keycloakChanges(
+  async keycloakChanges(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<KeycloakChangeView>> {
-    this.assertAllRealms(user);
+    await this.assertAllRealms(user);
     return this.audit.keycloakChanges(toRange(query));
   }
 
@@ -95,7 +95,7 @@ export class AuditController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    this.assertAllRealms(user);
+    await this.assertAllRealms(user);
     const range = toRange(query);
     return streamedAttachment(
       await this.audit.keycloakChangesCsv(range),

@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures"
+import { asRole, dialog, expect, test } from "./fixtures"
 
 test.describe("settings", () => {
   test.beforeEach(async ({ page }) => {
@@ -41,12 +41,12 @@ test.describe("settings", () => {
     await expect(sections.getByRole("tab", { name: "Identity" })).toHaveAttribute("aria-selected", "true")
   })
 
-  test("identity opens the Keycloak admin console in a new tab", async ({ page }) => {
+  test("identity manages accounts directly in Guardian without linking out to Keycloak", async ({ page }) => {
     await page.getByRole("tab", { name: "Identity" }).click()
     await expect(page.getByRole("row", { name: /^Idle sign-out/ })).toContainText("15 min")
-    const link = page.getByRole("link", { name: /Open Keycloak admin console/ })
-    await expect(link).toHaveAttribute("target", "_blank")
-    await expect(link).toHaveAttribute("href", "https://guardian.example.gov/auth/admin/guardian/console")
+    const link = page.getByRole("link", { name: /Manage people/ })
+    await expect(link).toHaveAttribute("href", "/manage/people")
+    await expect(page.getByRole("link", { name: /Keycloak/i })).toHaveCount(0)
     // Group mapping is a brokered-mode concern.
     await expect(page.getByText("Group mapping")).toHaveCount(0)
   })
@@ -57,21 +57,42 @@ test.describe("stack & compliance", () => {
     await page.goto("/deployment")
   })
 
-  test("the checklist separates what the API verified from what is yours", async ({ page }) => {
-    await expect(page.getByRole("img", { name: "Complete", exact: true })).toHaveCount(3)
-    await expect(page.getByRole("img", { name: "Not verified", exact: true })).toHaveCount(3)
-    await expect(page.getByText("Verified by the API", { exact: true })).toHaveCount(3)
-    await expect(page.getByText("Manual check · the stack cannot verify this step")).toHaveCount(3)
+  test("the checklist verifies steps automatically and completes bootstrap-admin directly inside Guardian", async ({ page }) => {
+    // 4 API-verified steps complete in fixtures (credential, genesis, telemetry, user accounts > 1);
+    // 2 remaining (bootstrap-admin, FIPS Node.js base image).
+    await expect(page.getByRole("img", { name: "Complete", exact: true })).toHaveCount(4)
+    await expect(page.getByRole("img", { name: "Not verified", exact: true })).toHaveCount(2)
     const setup = page.getByRole("region", { name: "Stack status" }).getByRole("group", { name: "Setup · Post-install" })
-    await expect(setup).toContainText("3of 6 steps verified")
-    // Standalone: there is no upstream identity provider to lose.
+    await expect(setup).toContainText("4of 6 steps complete")
+    // Standalone: there is no upstream identity provider to lose, and zero external Keycloak links.
     await expect(page.getByText("Test the IdP outage procedure")).toHaveCount(0)
+    await expect(page.getByRole("link", { name: /Open Keycloak/i })).toHaveCount(0)
+
+    // Complete bootstrap-admin replacement right inside Guardian UI.
+    await page.getByRole("button", { name: "Replace bootstrap admin" }).click()
+    const d = dialog(page, "Replace bootstrap admin")
+    await expect(d).toBeVisible()
+    await d.getByLabel("Current bootstrap password").fill("setup-bootstrap-pass")
+    await d.getByLabel("Permanent break-glass username").fill("secops-bg")
+    await d.getByLabel("Permanent break-glass password").fill("Permanent-Break-Glass-Pass-1!")
+    await d.getByRole("button", { name: /Create break-glass/ }).click()
+
+    await expect(page.getByRole("img", { name: "Complete", exact: true })).toHaveCount(5)
+    await expect(setup).toContainText("5of 6 steps complete")
+
+    // Settings → Identity reflects the configured break-glass admin.
+    await page.goto("/settings?section=identity")
+    await expect(page.getByRole("row", { name: /^Break-glass account/ })).toContainText("Configured")
   })
 
-  test("Keycloak steps link out; the genesis step stays in the console", async ({ page }) => {
-    const users = page.getByRole("link", { name: /Open Keycloak users/ })
-    await expect(users).toHaveAttribute("target", "_blank")
-    await expect(users).toHaveAttribute("href", /\/admin\/master\/console\/#\/master\/users$/)
+  test("non-admin roles cannot access Stack & compliance or Settings", async ({ page }) => {
+    for (const role of ["manager", "auditor", "user"] as const) {
+      await asRole(page, role)
+      await page.goto("/deployment")
+      await expect(page.getByText("Admin role required")).toBeVisible()
+      await page.goto("/settings")
+      await expect(page.getByText("Admin role required")).toBeVisible()
+    }
   })
 
   test("one published port, and the known gap, are stated", async ({ page }) => {

@@ -335,7 +335,7 @@ export function registerGuardianTools(
     {
       title: 'Provision Scoped Sub-Realm Account',
       description:
-        'Creates a new standalone `guardian-realm-member` account locked to this sub-realm and returns its one-time temporary password. The user must set a new password and configure TOTP on first sign-in.',
+        'Creates a new standalone `guardian-manager` account scoped strictly to this sub-realm and returns its one-time temporary password. The user must set a new password and configure TOTP on first sign-in.',
       inputSchema: {
         realmId: UUID.describe('Sub-realm UUID'),
         username: z
@@ -374,7 +374,7 @@ export function registerGuardianTools(
       {
         title: 'Add Sub-Realm Member',
         description:
-          'Grants an existing `guardian-realm-member` account access to a sub-realm (requires realmScope="all").',
+          'Allocates an existing `guardian-manager` account to a sub-realm (requires realmScope="all").',
         inputSchema: {
           realmId: UUID.describe('Sub-realm UUID'),
           subject: UUID.describe('Keycloak user subject UUID'),

@@ -7,7 +7,7 @@ import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole, REALM_MEMBER } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import { ConfluxController } from './conflux.controller';
 import { ConfluxService } from './conflux.service';
 import { ConfluxUpdater } from './conflux.updater';
@@ -100,9 +100,12 @@ describe('ConfluxController roles', () => {
         .value as object,
     ) as GuardianRole[];
 
-  it('lets anybody (including scoped realm members) read and download, and only an admin check now', () => {
-    expect(roles('view')).toEqual([GuardianRole.User, REALM_MEMBER]);
-    expect(roles('download')).toEqual([GuardianRole.User, REALM_MEMBER]);
+  it('lets users and auditors read and download, and only an admin check now', () => {
+    expect(roles('view')).toEqual([GuardianRole.User, GuardianRole.Auditor]);
+    expect(roles('download')).toEqual([
+      GuardianRole.User,
+      GuardianRole.Auditor,
+    ]);
     expect(roles('check')).toEqual([GuardianRole.Admin]);
   });
 });

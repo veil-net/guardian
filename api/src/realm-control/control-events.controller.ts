@@ -27,13 +27,13 @@ export class ControlEventsController {
   @Get('control-events')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  list(
+  async list(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<RealmControlEventView>> {
-    this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertAllRealms(
       user,
-      'Cross-realm control events require realmScope "all".',
+      'Cross-realm control events require access to all realms.',
     );
     return this.events.listAll(toRange(query));
   }
@@ -42,13 +42,13 @@ export class ControlEventsController {
   @Get('control-events.csv')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  csv(
+  async csv(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
-  ): StreamableFile {
-    this.realmAccess.assertAllRealms(
+  ): Promise<StreamableFile> {
+    await this.realmAccess.assertAllRealms(
       user,
-      'Cross-realm control events require realmScope "all".',
+      'Cross-realm control events require access to all realms.',
     );
     const range = toRange(query);
     return streamedAttachment(

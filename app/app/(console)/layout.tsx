@@ -9,7 +9,6 @@ import { NoRole } from "@/components/console/no-role"
 import { ConsoleOverlays } from "@/components/console/overlays"
 import { SessionHydrator } from "@/components/console/session-hydrator"
 import { OutsideShell } from "@/components/outside-shell"
-import { RealmShell } from "@/components/realm-shell"
 import { TabBar } from "@/components/tab-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { consoleInit } from "@/lib/server/console"
@@ -24,16 +23,6 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         <ConsoleMotion>
           <IdleSignOut />
           <OutsideShell>{children}</OutsideShell>
-        </ConsoleMotion>
-      </SessionHydrator>
-    )
-  // A sub-realm-scoped member's console is its assigned sub-realms alone.
-  if (init.session.realmMember)
-    return (
-      <SessionHydrator init={init}>
-        <ConsoleMotion>
-          <IdleSignOut />
-          <RealmShell>{children}</RealmShell>
         </ConsoleMotion>
       </SessionHydrator>
     )

@@ -7,7 +7,7 @@ import {
   type Sample,
 } from '../anchor/gen/anchor/v1/node';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole, REALM_MEMBER } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { RealmService } from '../realm/realm.service';
 import type { AdminNodeService } from './admin-node.service';
@@ -182,13 +182,25 @@ describe('who may read what', () => {
       )!.value as object,
     ) as GuardianRole[];
 
-  it('gives flows to auditors and above, and the rest to every user', () => {
+  it('gives flows to auditors and managers, and node telemetry to users and auditors', () => {
     // Who talks to whom, on what port and how much: the class of record a
     // renewal's source address already is.
-    expect(rolesOf('flows')).toEqual([GuardianRole.Auditor]);
-    expect(rolesOf('answer')).toEqual([GuardianRole.User, REALM_MEMBER]);
-    expect(rolesOf('history')).toEqual([GuardianRole.User, REALM_MEMBER]);
-    expect(rolesOf('series')).toEqual([GuardianRole.User, REALM_MEMBER]);
+    expect(rolesOf('flows')).toEqual([
+      GuardianRole.Auditor,
+      GuardianRole.Manager,
+    ]);
+    expect(rolesOf('answer')).toEqual([
+      GuardianRole.User,
+      GuardianRole.Auditor,
+    ]);
+    expect(rolesOf('history')).toEqual([
+      GuardianRole.User,
+      GuardianRole.Auditor,
+    ]);
+    expect(rolesOf('series')).toEqual([
+      GuardianRole.User,
+      GuardianRole.Auditor,
+    ]);
   });
 });
 
@@ -216,6 +228,7 @@ describe('a realm’s series', () => {
     };
     const realmAccess = {
       assertRealmAccess: jest.fn(() => Promise.resolve()),
+      ownedNodeFilter: jest.fn(() => null),
     };
     const controller = new NodeTelemetryController(
       realms as unknown as RealmService,

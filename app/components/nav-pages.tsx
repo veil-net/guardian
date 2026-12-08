@@ -58,10 +58,10 @@ function locateIn(products: NavProduct[], pathname: string): Located {
  * it may use; the rest are absent, not disabled.
  */
 export function useNavPages(): {
-  /** The products this role may use, in the rail's order: Overview first. */
+  /** The products this role may use, in the rail's order. */
   products: NavProduct[]
-  /** Stack & compliance and Settings: the rail's foot, and the phone's account menu. */
-  deployment: NavProduct
+  /** Stack & compliance and Settings: Admin-only, at the rail's foot and phone account menu. */
+  deployment: NavProduct | null
   /** Where a path sits among the products this role may use. */
   locate: (pathname: string) => Located
   /** Where a path sits among every product, for its name: the header's breadcrumb. */
@@ -109,7 +109,7 @@ export function useNavPages(): {
       {
         title: "Renewals",
         href: "/protect/renewals",
-        badge: g.can.audit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
+        badge: g.can.realmAudit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
     ],
   }
@@ -156,13 +156,41 @@ export function useNavPages(): {
   }
 
   const every = [overview, discover, protect, manage, audit, deployment]
-  // Discover, Manage and Audit read records a user may not: inventory, accounts,
-  // certificates and evidence are auditors' and up.
-  const products = g.can.audit ? [overview, discover, protect, manage, audit] : [overview, protect]
+  // Each role sees ONLY the products and pages it may access — absent, never disabled:
+  // - Admin: Overview, Discover, Protect, Manage, Audit + Stack & compliance / Settings
+  // - Manager (all realms): Overview, Discover, Protect, Manage
+  // - Manager (allocated sub-realms): Overview, Discover (per-realm only), Protect
+  // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
+  // - User: Overview, Protect (owned nodes only, without Renewals)
+  const discoverForRole: NavProduct = g.can.discoverGlobal
+    ? discover
+    : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
+  const protectForRole: NavProduct = g.can.realmAudit
+    ? protect
+    : { ...protect, pages: protect.pages.filter((p) => p.href !== "/protect/renewals") }
+  const manageForRole: NavProduct = g.can.audit
+    ? manage
+    : {
+        ...manage,
+        pages: manage.pages.filter(
+          (p) => p.href !== "/manage/service-accounts" && p.href !== "/manage/activity"
+        ),
+      }
+
+  const products: NavProduct[] = g.isAuditorOnly
+    ? [audit, discoverForRole, manageForRole]
+    : [
+        overview,
+        ...(g.can.discover ? [discoverForRole] : []),
+        ...(g.can.protect ? [protectForRole] : []),
+        ...(g.can.manage ? [manageForRole] : []),
+        ...(g.can.audit ? [audit] : []),
+      ]
+  const adminDeployment = g.can.realm ? deployment : null
   return {
     products,
-    deployment,
-    locate: (pathname) => locateIn([...products, deployment], pathname),
+    deployment: adminDeployment,
+    locate: (pathname) => locateIn(adminDeployment ? [...products, adminDeployment] : products, pathname),
     name: (pathname) => locateIn(every, pathname),
   }
 }

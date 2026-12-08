@@ -76,10 +76,10 @@ test("a revoked machine is refused its next renewal, and the record says why", a
     const { body } = await call(aud, "GET", `/realms/${client.realmId}/renewals/history?node=${client.id}`)
     return (body.items as { outcome: string; reason: string | null }[]).some((r) => r.outcome === "refused" && /revoked/.test(r.reason ?? ""))
   }, 60_000)
-  await aud.goto("/protect/renewals")
-  await aud.getByRole("tab", { name: "Refused" }).click()
-  await expect(aud.locator("table tbody tr").filter({ hasText: "client" }).first()).toContainText("revoked")
-  await evidence(aud, "30-renewal-refused")
+  await mgr.goto("/protect/renewals")
+  await mgr.getByRole("tab", { name: "Refused" }).click()
+  await expect(mgr.locator("table tbody tr").filter({ hasText: "client" }).first()).toContainText("revoked")
+  await evidence(mgr, "30-renewal-refused")
 
   // No longer asked in-band, and no longer listed as active.
   const nodes = (await call(aud, "GET", `/realms/${client.realmId}/nodes?status=active`)).body as { name: string }[]

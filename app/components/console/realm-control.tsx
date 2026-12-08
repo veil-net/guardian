@@ -155,7 +155,7 @@ const ACTION_FILTERS: { value: string; label: string; actions: ApiControlAction[
  */
 export function ControlActivity({ r }: { r: RealmView }) {
   const g = useConsole()
-  const events = useControlEvents(r.id, g.can.audit)
+  const events = useControlEvents(r.id, g.can.realmAudit)
   const refresh = useRefreshControl(r.id)
   const [query, setQuery] = React.useState("")
   const [kind, setKind] = React.useState("all")

@@ -129,9 +129,9 @@ export function PlacementRows({ n }: { n: NodeView }) {
         </ControlRow>
         {n.genesis && <FallbackRow n={n} />}
         <CompartmentsRow n={n} />
-        {g.can.commission && !n.revoked && !g.cliControl && <NetworksRow n={n} />}
+        {g.canOperateRealm(n.realm) && !n.revoked && !g.cliControl && <NetworksRow n={n} />}
       </dl>
-      {g.cliControl && g.can.commission && (
+      {g.cliControl && g.canOperateRealm(n.realm) && (
         <p className="pt-2.5 text-xs/relaxed text-foreground/60">
           Console control is off on this guardian. Block {n.name}, move its compartments and set its networks from
           the conflux CLI, with a control credential from Access or the realm page.
@@ -406,7 +406,7 @@ function ServeForm({ n, s, onDone }: { n: NodeView; s: ApiSubnets; onDone: (offe
  */
 function FallbackRow({ n }: { n: NodeView }) {
   const g = useConsole()
-  const canEdit = g.can.commission && !n.revoked
+  const canEdit = g.canOperateRealm(n.realm) && !n.revoked
   const { editing, pencil, open, close } = useEditing()
   const current = n.fallback ?? DEFAULT_GENESIS_FALLBACK
   const endpoints = previewFallbackEndpoints(n.publicAddr, current)

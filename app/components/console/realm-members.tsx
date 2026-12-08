@@ -51,15 +51,15 @@ const PROVISION_STEPS: Step[] = [
 ]
 
 /**
- * Sub-realm membership panel (`depth > 0` only): lists `guardian-realm-member`
- * accounts scoped to this sub-realm (`viewer` or `operator`), lets admins
- * provision a new standalone scoped account (with TOTP + password reset at
- * first sign-in), add an existing `guardian-realm-member` account (works in
- * both standalone and brokered modes), adjust access, or remove membership.
+ * Sub-realm allocation panel (`depth > 0` only): lists scoped `guardian-manager`
+ * accounts allocated to this sub-realm (`viewer` or `operator`), lets admins
+ * provision a new standalone scoped manager (with TOTP + password reset at
+ * first sign-in), allocate an existing `guardian-manager` account (works in
+ * both standalone and brokered modes), adjust access, or remove allocation.
  */
 export function RealmMembersPanel({ r }: { r: RealmView }) {
   const g = useConsole()
-  const members = useRealmMembers(r.id, !r.isRoot && g.can.audit)
+  const members = useRealmMembers(r.id, !r.isRoot && g.can.manage)
   const update = useUpdateRealmMember(r.id)
   const brokered = g.deployment.identityMode === "brokered"
   const writable = g.can.realm && r.status !== "archived"
@@ -89,8 +89,8 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
             <span className="flex items-center gap-1.5">
               Members
               <InfoTip label="About sub-realm members">
-                Scoped user accounts (guardian-realm-member) see only their assigned sub-realms and cannot view other
-                realms, global settings, or audit logs.
+                Scoped manager accounts (guardian-manager with allocated sub-realm scope) see only their assigned
+                sub-realms and cannot view other realms, Manage, Audit, or stack settings.
               </InfoTip>
             </span>
           }
@@ -324,11 +324,11 @@ function AddExistingMemberForm({
   onClose: () => void
 }) {
   const g = useConsole()
-  const accounts = useAccounts(g.can.audit)
+  const accounts = useAccounts(g.can.manage)
   const add = useAddRealmMember(realm.id)
   const existingSubjects = new Set(existing.map((m) => m.subject))
   const eligible = Object.values(accounts.data ?? {}).filter(
-    (a) => a.realmMember && a.role === null && !a.externalAuditor && !a.protected && !existingSubjects.has(a.id)
+    (a) => a.role === "guardian-manager" && !a.externalAuditor && !a.protected && !existingSubjects.has(a.id)
   )
   const [subject, setSubject] = React.useState("")
   const [access, setAccess] = React.useState<"viewer" | "operator">("operator")
@@ -354,7 +354,8 @@ function AddExistingMemberForm({
       <DialogHeader>
         <DialogTitle>Add member to {realm.name}</DialogTitle>
         <DialogDescription>
-          Assigns an existing <span className="font-mono">guardian-realm-member</span> account to this sub-realm.
+          Allocates an existing <span className="font-mono">guardian-manager</span> account to this sub-realm and sets
+          its realm scope to allocated sub-realms.
         </DialogDescription>
       </DialogHeader>
       {accounts.isPending ? (
@@ -363,7 +364,7 @@ function AddExistingMemberForm({
         <ReadError title="Could not load accounts" error={accounts.error} retry={accounts} />
       ) : eligible.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No unassigned <span className="font-mono">guardian-realm-member</span> accounts are available.
+          No unassigned <span className="font-mono">guardian-manager</span> accounts are available.
         </p>
       ) : (
         <FieldGroup>
@@ -484,7 +485,7 @@ function ProvisionScopedAccountForm({
   return (
     <StepsForm
       title="Provision scoped account"
-      description={`Creates a standalone guardian-realm-member user locked to ${realm.name}.`}
+      description={`Creates a standalone guardian-manager user scoped exclusively to ${realm.name}.`}
       steps={PROVISION_STEPS}
       flow={steps}
       check={(at) => (at === 0 ? personProblem() : null)}

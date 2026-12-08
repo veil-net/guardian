@@ -283,6 +283,6 @@ test.describe("who sees what", () => {
   test("a user is told the people are not theirs", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("/manage/people")
-    await expect(page.getByText("Auditor role required")).toBeVisible()
+    await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   })
 })

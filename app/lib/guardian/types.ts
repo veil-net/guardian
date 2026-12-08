@@ -20,10 +20,10 @@
  * and what the fixtures let it reach -- as the API's roles guard ranks them.
  */
 export const ROLE_LADDER = [
-  { role: "admin", id: "guardian-admin", what: "Manages realms, accounts and certificate authorities." },
-  { role: "manager", id: "guardian-manager", what: "Commissions and revokes nodes, and issues certificates." },
-  { role: "auditor", id: "guardian-auditor", what: "Read-only access to all records." },
-  { role: "user", id: "guardian-user", what: "Deploys nodes with the credentials issued to them." },
+  { role: "admin", id: "guardian-admin", what: "Manages realms, accounts, stack settings and compliance." },
+  { role: "manager", id: "guardian-manager", what: "Operates all realms or allocated sub-realms, commissions nodes and assigns owners." },
+  { role: "auditor", id: "guardian-auditor", what: "Internal auditing, compliance evidence, discovery and read-only records." },
+  { role: "user", id: "guardian-user", what: "Read-only access to assigned nodes and enrolment manifest download." },
 ] as const
 
 /** A role of the ladder, as the console names it. */
@@ -44,11 +44,11 @@ export function roleRank(role: string | null | undefined): number {
  */
 export const EXTERNAL_AUDITOR = "guardian-external-auditor"
 
-/**
- * The role a sub-realm-scoped user account holds, apart from the ladder: it
- * reaches only the sub-realms an admin or scoped service account admits it to.
- */
-export const REALM_MEMBER = "guardian-realm-member"
+/** Human principal resource scope reported by `GET /auth/me`. */
+export type HumanRealmScope = "all" | "specific" | "owned-nodes" | "none"
+
+/** Manager-level realm scope stored on `account_realm_scopes`. */
+export type AccountRealmScope = "all" | "specific"
 
 export type ServiceAccountScope =
   | "realms:read"
@@ -82,7 +82,7 @@ export const SERVICE_ACCOUNT_SCOPE_CATALOG: readonly ScopeMeta[] = [
     scope: "accounts:provision-scoped",
     label: "Provision scoped accounts",
     group: "Realms & Accounts",
-    detail: "Create and manage sub-realm-locked user accounts (guardian-realm-member).",
+    detail: "Create and manage sub-realm-scoped guardian-manager accounts.",
   },
   { scope: "nodes:read", label: "Read nodes", group: "Nodes & Control", detail: "List and inspect nodes in scoped realms." },
   { scope: "nodes:manage", label: "Manage nodes", group: "Nodes & Control", detail: "Commission, fetch manifests, revoke, and delete nodes." },
@@ -176,12 +176,12 @@ export interface Deployment {
 
 /** The signed-in person, as the token says. */
 export interface Session {
-  /** The highest role of the ladder held; none for an outside auditor or sub-realm member. */
+  /** The highest role held; none for an outside auditor. */
   role: Role | null
-  /** Holds guardian-external-auditor and no role of the ladder: the console is its audits alone. */
+  /** Holds guardian-external-auditor and no internal role: the console is its audits alone. */
   externalAuditor?: boolean
-  /** Holds guardian-realm-member and no role of the ladder: the console is its assigned sub-realms alone. */
-  realmMember?: boolean
+  /** Fixture/initial manager scope hint before `GET /auth/me` answers (`all` | `specific`). */
+  realmScope?: AccountRealmScope
   /** Their Keycloak id, as `GET /auth/me` names it: their page in Manage is under it. */
   subject: string
   name: string

@@ -4,7 +4,16 @@
  * Keycloak realm.
  */
 
-import type { CredentialRefusal, NodeFallback, Powers, RealmScope, RoleId, ServiceAccountScope } from "./types"
+import type {
+  AccountRealmScope,
+  CredentialRefusal,
+  HumanRealmScope,
+  NodeFallback,
+  Powers,
+  RealmScope,
+  RoleId,
+  ServiceAccountScope,
+} from "./types"
 
 export interface ApiGuardian {
   adopted: boolean
@@ -40,7 +49,7 @@ export interface ApiGuardian {
   powers?: Powers | null
 }
 
-/** Active sub-realm membership returned for `guardian-realm-member` principals on `GET /auth/me`. */
+/** Active sub-realm allocation returned for scoped `guardian-manager` principals on `GET /auth/me`. */
 export interface ApiRealmMembership {
   realmId: string
   realmName: string
@@ -54,8 +63,32 @@ export interface ApiMe {
   email?: string | null
   roles: string[]
   kind?: "human" | "service"
+  realmScope?: HumanRealmScope | RealmScope
   memberships?: ApiRealmMembership[]
   expiresAt?: string
+}
+
+/** Minimal user directory entry returned by `GET /accounts/owners` for node ownership assignment. */
+export interface ApiOwnerEntry {
+  id: string
+  username: string
+  firstName: string
+  lastName: string
+  enabled: boolean
+}
+
+export type StackChecklistKey = "bootstrap-admin" | "idp-outage"
+
+export interface ApiStackChecklistRecord {
+  key: StackChecklistKey
+  note: string
+  completedByUsername: string | null
+  completedAt: string
+}
+
+export interface ApiReplaceBootstrapAdminResult extends ApiStackChecklistRecord {
+  breakGlassUsername: string
+  bootstrapDisabled: boolean
 }
 
 /** One account, as `GET /accounts` lists it. People live in Keycloak; this is the API's reading. */
@@ -81,8 +114,8 @@ export interface ApiAccount {
   lockedOut: boolean | null
   /** Holds guardian-external-auditor: reaches the audits they are a member of, and nothing else. */
   externalAuditor: boolean
-  /** Holds guardian-realm-member: scoped exclusively to assigned sub-realms. */
-  realmMember?: boolean
+  /** For `guardian-manager` accounts, whether they reach all realms or only allocated sub-realms. */
+  realmScope?: AccountRealmScope | null
   /**
    * When it was disabled and by whom (a username, or a Keycloak id when the
    * admin's token carried none), from guardian's record of the disable: set

@@ -92,8 +92,8 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
   const g = useConsole()
   const router = useRouter()
   const { products, deployment } = useNavPages()
-  // The people and the audits are an auditor's to read: a user's palette lists none.
-  const accounts = useAccounts(g.can.audit)
+  // People are readable by roles with Manage access; Audits by roles with Audit access.
+  const accounts = useAccounts(g.can.manage)
   const audits = useAudits(g.can.audit)
   const [query, setQuery] = React.useState("")
   const [active, setActive] = React.useState(0)
@@ -107,12 +107,14 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     close()
     fn()
   }
-  const commissionRealm = (g.realms.find((r) => r.depth > 0) ?? g.realms[0])?.id
+  const commissionRealm = (
+    g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
+  )?.id
   const scope = useScopeStore((s) => s.realm)
 
   const all: Entry[] = [
-    // Each product's pages, its overview by the product's name and the rest under it; then the deployment's.
-    ...[...products, deployment].flatMap((product) =>
+    // Each product's pages, its overview by the product's name and the rest under it; then deployment's (Admin-only).
+    ...[...products, ...(deployment ? [deployment] : [])].flatMap((product) =>
       product.pages.map((p) => {
         const overview = p.href === product.href && product.id !== "deployment"
         return {
@@ -125,7 +127,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       })
     ),
     // The readiness report over the realm in scope: Discover's page that no list names.
-    ...(g.can.audit
+    ...(g.can.discover
       ? [
           {
             id: "readiness-report",
@@ -136,7 +138,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           },
         ]
       : []),
-    ...(g.adopted
+    ...(g.can.protect && g.adopted
       ? g.realms.map((r) => ({
           id: `realm:${r.id}`,
           title: g.realmLabel(r),
@@ -146,16 +148,18 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           run: go(`/protect/realms/${encodeURIComponent(r.id)}`),
         }))
       : []),
-    ...g.nodes.map(g.nodeView).map((n) => ({
-      id: `node:${n.id}`,
-      title: n.name,
-      meta: n.realmName,
-      sub: n.addrShown ?? undefined,
-      status: n.revoked ? "Revoked" : undefined,
-      mono: true,
-      group: "Nodes" as const,
-      run: then(() => g.openNode(n.id)),
-    })),
+    ...(g.can.protect
+      ? g.nodes.map(g.nodeView).map((n) => ({
+          id: `node:${n.id}`,
+          title: n.name,
+          meta: n.realmName,
+          sub: n.addrShown ?? undefined,
+          status: n.revoked ? "Revoked" : undefined,
+          mono: true,
+          group: "Nodes" as const,
+          run: then(() => g.openNode(n.id)),
+        }))
+      : []),
     ...Object.values(accounts.data ?? {}).map((a) => ({
       id: `person:${a.id}`,
       title: personName(a),
@@ -178,13 +182,13 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.realm && g.adopted && g.pathLen > 0
       ? [{ id: "new-realm", title: "New sub-realm", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-realm" })) }]
       : []),
-    ...(g.can.commission
+    ...(g.can.pkiManage
       ? [{ id: "issue-certificate", title: "Issue certificate", group: "Actions" as const, run: then(() => g.openModal({ kind: "issue-certificate" })) }]
       : []),
     ...(g.can.realm
       ? [{ id: "new-authority", title: "New authority", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-authority" })) }]
       : []),
-    ...(g.can.commission
+    ...(g.can.pkiManage
       ? [{ id: "watch-endpoint", title: "Watch endpoint", group: "Actions" as const, run: then(() => g.openModal({ kind: "watch-endpoint" })) }]
       : []),
     ...(g.can.realm && g.deployment.identityMode !== "brokered"

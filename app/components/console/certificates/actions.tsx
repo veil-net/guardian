@@ -18,8 +18,8 @@ import { useConsole } from "@/hooks/use-console"
 /** Why nothing can be made here just now, or null: conflux cannot, or (to issue) no authority exists yet. */
 export function useCertBlock() {
   const g = useConsole()
-  const toolkit = useCertToolkit({ enabled: g.can.audit })
-  const authorities = useAuthorities({ enabled: g.can.audit, poll: false })
+  const toolkit = useCertToolkit({ enabled: g.can.manage })
+  const authorities = useAuthorities({ enabled: g.can.manage, poll: false })
   // Without a closing full stop: a banner goes on to say what it stops.
   const unavailable =
     toolkit.data && !toolkit.data.available
@@ -32,7 +32,7 @@ export function useCertBlock() {
 export function IssueCertificateButton({ variant = "default" }: { variant?: "default" | "outline" }) {
   const g = useConsole()
   const block = useCertBlock()
-  if (!g.can.commission) return null
+  if (!g.can.pkiManage) return null
   return (
     <Blocked reason={block.issue}>
       <Button variant={variant} disabled={!!block.issue} onClick={() => g.openModal({ kind: "issue-certificate" })}>

@@ -1,35 +1,58 @@
 "use client"
 
+import * as React from "react"
 import Link from "next/link"
-import { ArrowRightIcon, CheckIcon, ExternalLinkIcon, SettingsIcon } from "lucide-react"
+import { ArrowRightIcon, CheckIcon, SettingsIcon, ShieldCheckIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { buttonVariants } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { FieldGroup } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ConfluxPanel } from "@/components/console/conflux"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
+import { FormField, ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
-import { linkText, Page, PageHeader, PanelHeader, StatusDot, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import { linkText, Page, PageHeader, PanelHeader, Segmented, StatusDot, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
 import { useHealthServices } from "@/components/console/protect/overview-panels"
+import { RoleRequired } from "@/components/console/states"
 import { settingsHref } from "@/components/console/views/settings"
+import { useAccounts } from "@/hooks/use-accounts"
+import {
+  useAttestChecklist,
+  useClearChecklist,
+  useReplaceBootstrapAdmin,
+  useStackChecklist,
+} from "@/hooks/use-checklist"
 import { useConflux } from "@/hooks/use-conflux"
 import { useConsole } from "@/hooks/use-console"
-import { plural } from "@/lib/guardian/format"
+import { ftime, plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 
 interface Check {
   title: string
   note: string
   done: boolean
-  /** Whether the API can see the step, or only the operator can confirm it. */
+  /** Whether the API detects the step automatically, or an admin completes/attests it in Guardian. */
   by: "api" | "you"
-  link?: { label: string; href: string; external: boolean }
+  completedMeta?: string
+  link?: { label: string; href: string }
+  action?: { label: string; onClick: () => void }
 }
 
 const PORTS = [
-  { svc: "caddy", port: "443", who: "Only published port: console, sign-in (/auth), node renewal, OTLP", net: "host" },
-  { svc: "Console, API, Keycloak, collector", port: "—", who: "Reachable through caddy only", net: "guardian-edge" },
+  { svc: "caddy", port: "443", who: "Only published port: console, sign-in (/auth), MCP (/mcp), node renewal, OTLP", net: "host" },
+  { svc: "Console, API, MCP, Keycloak, collector", port: "—", who: "Reachable through caddy only", net: "guardian-edge" },
   { svc: "Postgres, Prometheus", port: "—", who: "Not reachable from outside the stack", net: "guardian-internal" },
   { svc: "Admin nodes (API container)", port: "UDP out", who: "Outbound to this guardian’s genesis nodes only; no inbound connections", net: "guardian-edge" },
 ]
@@ -37,24 +60,48 @@ const PORTS = [
 const panelLink = cn(linkText, "text-xs font-medium")
 
 /**
- * What this stack can check about itself after setup, and what it runs: its
- * figures (services, the conflux release served, telemetry export, the
- * post-install steps), the checklist beside the services and the compliance
- * profile, the conflux it serves, the telemetry pipeline and what is exposed.
- * Host prerequisites are the operator's, and the page says so.
+ * Stack & compliance (Admin-only). Every post-install step that an admin can
+ * act on is completed directly inside Guardian without leaving for Keycloak's
+ * admin console.
  */
 export function DeploymentView() {
   const g = useConsole()
+  if (!g.can.realm) {
+    return (
+      <Page>
+        <PageHeader
+          title="Stack & compliance"
+          description="Service health, the conflux release served, telemetry and post-install steps."
+        />
+        <RoleRequired title="Admin role required">
+          Stack health, compliance controls, and post-install configuration are restricted to Admins.
+        </RoleRequired>
+      </Page>
+    )
+  }
+  return <DeploymentAdminView />
+}
+
+function DeploymentAdminView() {
+  const g = useConsole()
   const { deployment } = g
   const conflux = useConflux()
+  const accounts = useAccounts(g.can.realm)
+  const checklistQ = useStackChecklist(g.can.realm)
   const c = conflux.data
   const { services, answered } = useHealthServices()
+  const [bootstrapOpen, setBootstrapOpen] = React.useState(false)
+  const [outageOpen, setOutageOpen] = React.useState(false)
+
   const genesisUp = g.active.some(g.isGenesis)
-  const admin = `${g.deployment.keycloakUrl}/admin/`
   const fips = /node-fips/.test(deployment.nodeBase)
   const exporting = g.active.filter((n) => n.exports)
   const exportOff = g.active.filter((n) => !n.exports)
   const realmsAnswering = g.realms.filter((r) => g.inBandOf(r.id).state === "running").length
+  const accountCount = Object.keys(accounts.data ?? {}).length
+  const records = checklistQ.data ?? ({} as Partial<NonNullable<typeof checklistQ.data>>)
+  const bootstrapRec = records["bootstrap-admin"]
+  const outageRec = records["idp-outage"]
 
   const checklist: Check[] = [
     {
@@ -68,7 +115,7 @@ export function DeploymentView() {
       note: "Publicly reachable nodes in the guardian realm, listed as bootstrap peers in every manifest.",
       done: g.adopted && genesisUp,
       by: "api",
-      link: { label: "Open guardian realm", href: `/protect/realms/${g.rootRealm?.id ?? ""}`, external: false },
+      link: { label: "Open guardian realm", href: `/protect/realms/${g.rootRealm?.id ?? ""}` },
     },
     {
       title: "Collect telemetry",
@@ -81,41 +128,56 @@ export function DeploymentView() {
       : [
           {
             title: "Create user accounts",
-            note: "setup.sh --first-admin creates the first admin; create every other account on the People page.",
-            done: false,
-            by: "you" as const,
-            link: { label: "Open People", href: "/manage/people", external: false },
+            note: "setup.sh --first-admin creates the first admin; create and manage all operator accounts on the People page.",
+            done: accountCount > 1,
+            by: "api" as const,
+            link: { label: "Open People", href: "/manage/people" },
           },
         ]),
     {
       title: "Replace the bootstrap admin",
-      note: "Create a permanent break-glass admin in Keycloak’s master realm, verify that it can sign in, then disable bootstrap-admin.",
-      done: false,
+      note: bootstrapRec
+        ? bootstrapRec.note || "Bootstrap admin replaced and disabled."
+        : "Create a permanent break-glass administrator (with TOTP required) and disable bootstrap-admin directly from Guardian.",
+      done: !!bootstrapRec,
       by: "you",
-      link: { label: "Open Keycloak users", href: `${admin}master/console/#/master/users`, external: true },
+      completedMeta: bootstrapRec
+        ? `Completed ${ftime(bootstrapRec.completedAt)}${bootstrapRec.completedByUsername ? ` by ${bootstrapRec.completedByUsername}` : ""}`
+        : undefined,
+      action: {
+        label: bootstrapRec ? "Manage" : "Replace bootstrap admin",
+        onClick: () => setBootstrapOpen(true),
+      },
     },
-    // Brokered only: standalone has no upstream IdP to lose, and Keycloak's own
-    // users are the ones that sign in.
+    // Brokered only: standalone has no upstream IdP to lose.
     ...(deployment.identityMode === "brokered"
       ? [
           {
             title: "Test the IdP outage procedure",
-            note: "Make the upstream IdP unreachable and confirm the break-glass account can still sign in to the console.",
-            done: false,
+            note: outageRec
+              ? outageRec.note || "Break-glass sign-in drill recorded."
+              : "Confirm the break-glass account signs in to Guardian while the upstream IdP is unreachable, then record the drill here.",
+            done: !!outageRec,
             by: "you" as const,
-            link: { label: "Open Keycloak identity providers", href: `${admin}master/console/#/guardian/identity-providers`, external: true },
+            completedMeta: outageRec
+              ? `Recorded ${ftime(outageRec.completedAt)}${outageRec.completedByUsername ? ` by ${outageRec.completedByUsername}` : ""}`
+              : undefined,
+            action: {
+              label: outageRec ? "Update drill" : "Record outage drill",
+              onClick: () => setOutageOpen(true),
+            },
           },
         ]
       : []),
     {
       title: "Build the FIPS Node.js base image",
       note: "build-node-fips.sh · NODE_BASE=guardian/node-fips:24.22.3 · 30–60 min build.",
-      done: false,
-      by: "you",
+      done: fips,
+      by: "api",
     },
   ]
-  const verified = checklist.filter((x) => x.by === "api" && x.done).length
-  const manual = checklist.filter((x) => x.by === "you").length
+  const completed = checklist.filter((x) => x.done).length
+  const remaining = checklist.length - completed
 
   const up = services.filter((s) => s.tone === "ok").length
   const down = services.filter((s) => s.tone === "bad").length
@@ -136,7 +198,12 @@ export function DeploymentView() {
       },
       counts: services
         .filter((s) => s.name !== "metrics")
-        .map((s) => ({ key: s.name, tone: s.tone, n: s.latency ?? s.status, word: s.name === "postgres" ? "database" : s.name === "keycloak" ? "Keycloak keys" : "signer" })),
+        .map((s) => ({
+          key: s.name,
+          tone: s.tone,
+          n: s.latency ?? s.status,
+          word: s.name === "postgres" ? "database" : s.name === "keycloak" ? "Keycloak keys" : "signer",
+        })),
     },
     {
       key: "conflux",
@@ -177,18 +244,18 @@ export function DeploymentView() {
       key: "setup",
       area: "Setup",
       label: "Post-install",
-      figure: verified,
-      context: `of ${checklist.length} steps verified`,
+      figure: completed,
+      context: `of ${checklist.length} steps complete`,
       bar: {
-        label: `${verified} verified by the API, ${checklist.length - verified} not verified`,
+        label: `${completed} complete, ${remaining} remaining`,
         parts: [
-          { key: "verified", value: verified, tone: "ok" },
-          { key: "rest", value: checklist.length - verified, tone: "muted" },
+          { key: "completed", value: completed, tone: "ok" },
+          { key: "remaining", value: remaining, tone: "muted" },
         ],
       },
       counts: [
-        { key: "verified", tone: "ok", n: verified, word: "verified by the API" },
-        { key: "manual", tone: "muted", n: manual, word: manual === 1 ? "manual check" : "manual checks" },
+        { key: "completed", tone: "ok", n: completed, word: "complete" },
+        { key: "remaining", tone: remaining ? "warn" : "muted", n: remaining, word: "remaining" },
       ],
     },
   ]
@@ -239,7 +306,7 @@ export function DeploymentView() {
 
       <div className="flex flex-wrap items-start gap-4">
         <Card className="min-w-0 grow-999 basis-140 gap-0 py-0">
-          <PanelHeader title="Post-install checklist" meta={`${verified} verified by the API · ${plural(manual, "manual check")}`} />
+          <PanelHeader title="Post-install checklist" meta={`${completed} of ${checklist.length} complete`} />
           <ol>
             {checklist.map((x) => (
               <ChecklistItem key={x.title} c={x} />
@@ -319,7 +386,7 @@ export function DeploymentView() {
                 <b className="font-semibold">SC-8</b>
                 TLS terminates at caddy
                 <InfoTip label="About the SC-8 gap">
-                  Traffic from caddy to the console, API and collector, and from the console to the API, uses HTTP on the
+                  Traffic from caddy to the console, API, MCP server and collector, and from the console to the API, uses HTTP on the
                   internal Docker network. Service-to-service mTLS is not implemented.
                 </InfoTip>
               </dd>
@@ -386,7 +453,6 @@ export function DeploymentView() {
           <TableBody>
             {PORTS.map((p) => (
               <TableRow key={p.svc} className="hover:bg-transparent [&>td]:align-top">
-                {/* The service names wrap, leaving the exposure column the room to read in a line or two. */}
                 <TableCell className="w-28 pl-4 font-medium whitespace-normal sm:w-60">{p.svc}</TableCell>
                 <TableCell className="w-16 font-mono">{p.port}</TableCell>
                 <TableCell className="hidden w-36 font-mono text-muted-foreground sm:table-cell">{p.net}</TableCell>
@@ -399,18 +465,34 @@ export function DeploymentView() {
           </TableBody>
         </Table>
       </Card>
+
+      <ReplaceBootstrapAdminDialog
+        open={bootstrapOpen}
+        onOpenChange={setBootstrapOpen}
+        existingNote={bootstrapRec?.note}
+        isDone={!!bootstrapRec}
+      />
+
+      <RecordOutageDrillDialog
+        open={outageOpen}
+        onOpenChange={setOutageOpen}
+        existingNote={outageRec?.note}
+        isDone={!!outageRec}
+      />
     </Page>
   )
 }
 
-/** A step after setup: its mark, what it is, its note, who verifies it, and the link to where it is done. */
+/** A step after setup: its mark, what it is, its note, who verified it, and its in-Guardian action or link. */
 function ChecklistItem({ c }: { c: Check }) {
   const who: { tone: Tone; word: string } =
     c.by === "api"
       ? c.done
         ? { tone: "ok", word: "Verified by the API" }
         : { tone: "warn", word: "Not yet detected by the API" }
-      : { tone: "muted", word: "Manual check · the stack cannot verify this step" }
+      : c.done
+        ? { tone: "ok", word: c.completedMeta ?? "Completed in Guardian" }
+        : { tone: "warn", word: "Action required · complete directly in Guardian" }
   const link = c.done ? undefined : c.link
   const linkClass = buttonVariants({ variant: "outline", size: "sm" })
 
@@ -434,22 +516,359 @@ function ChecklistItem({ c }: { c: Check }) {
           {who.word}
         </span>
       </div>
-      {link && (
+      {(link || c.action) && (
         <span className="max-sm:col-start-2">
-          {link.external ? (
-            <a href={link.href} target="_blank" rel="noreferrer" className={linkClass}>
-              {link.label}
-              <ExternalLinkIcon data-icon="inline-end" aria-hidden />
-              <span className="sr-only">(opens in a new tab)</span>
-            </a>
+          {c.action ? (
+            <Button variant="outline" size="sm" onClick={c.action.onClick}>
+              <ShieldCheckIcon data-icon="inline-start" aria-hidden />
+              {c.action.label}
+            </Button>
           ) : (
-            <Link href={link.href} className={linkClass}>
-              {link.label}
-              <ArrowRightIcon data-icon="inline-end" aria-hidden />
-            </Link>
+            link && (
+              <Link href={link.href} className={linkClass}>
+                {link.label}
+                <ArrowRightIcon data-icon="inline-end" aria-hidden />
+              </Link>
+            )
           )}
         </span>
       )}
     </li>
+  )
+}
+
+/**
+ * Completes bootstrap-admin replacement directly inside Guardian: either creates
+ * a permanent break-glass administrator (with TOTP required) and disables
+ * `bootstrap-admin` via a one-time API call, or records an admin attestation
+ * when `bootstrap-admin` was already disabled.
+ */
+function ReplaceBootstrapAdminDialog({
+  open,
+  onOpenChange,
+  existingNote,
+  isDone,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  existingNote?: string
+  isDone: boolean
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        {open && (
+          <ReplaceBootstrapAdminForm
+            existingNote={existingNote}
+            isDone={isDone}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ReplaceBootstrapAdminForm({
+  existingNote,
+  isDone,
+  onClose,
+}: {
+  existingNote?: string
+  isDone: boolean
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const replace = useReplaceBootstrapAdmin()
+  const attest = useAttestChecklist()
+  const clear = useClearChecklist()
+  const [mode, setMode] = React.useState<"replace" | "attest">(isDone ? "attest" : "replace")
+  const [bootstrapUsername, setBootstrapUsername] = React.useState("bootstrap-admin")
+  const [bootstrapPassword, setBootstrapPassword] = React.useState("")
+  const [username, setUsername] = React.useState("")
+  const [password, setPassword] = React.useState("")
+  const [firstName, setFirstName] = React.useState("")
+  const [lastName, setLastName] = React.useState("")
+  const [email, setEmail] = React.useState("")
+  const [note, setNote] = React.useState(existingNote ?? "")
+  const [error, setError] = React.useState("")
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setError("")
+    try {
+      if (mode === "replace") {
+        if (!bootstrapPassword) return setError("Enter the current bootstrap-admin password.")
+        if (username.trim().length < 3) return setError("Enter a break-glass username (at least 3 characters).")
+        if (password.length < 15) return setError("Break-glass password must be at least 15 characters.")
+        const res = await replace.mutateAsync({
+          bootstrapUsername: bootstrapUsername.trim() || "bootstrap-admin",
+          bootstrapPassword,
+          username: username.trim(),
+          password,
+          ...(firstName.trim() ? { firstName: firstName.trim() } : {}),
+          ...(lastName.trim() ? { lastName: lastName.trim() } : {}),
+          ...(email.trim() ? { email: email.trim() } : {}),
+        })
+        g.flash(`Break-glass admin ${res.breakGlassUsername} created and bootstrap-admin disabled.`)
+        onClose()
+      } else {
+        await attest.mutateAsync({
+          key: "bootstrap-admin",
+          note: note.trim() || "Confirmed bootstrap-admin is disabled and replaced by a permanent break-glass administrator.",
+        })
+        g.flash("Bootstrap admin replacement recorded.")
+        onClose()
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const pending = replace.isPending || attest.isPending || clear.isPending
+
+  return (
+    <form onSubmit={(e) => void onSubmit(e)} className="flex flex-col gap-4">
+          <DialogHeader>
+            <DialogTitle>Replace bootstrap admin</DialogTitle>
+            <DialogDescription>
+              Create a permanent break-glass administrator (with TOTP required) and disable{" "}
+              <span className="font-mono">bootstrap-admin</span> without leaving Guardian. Passwords are used once and never stored.
+            </DialogDescription>
+          </DialogHeader>
+
+          <Segmented
+            label="Completion method"
+            value={mode}
+            onValueChange={(v) => {
+              setMode(v)
+              setError("")
+            }}
+            items={[
+              { value: "replace", label: "Replace now" },
+              { value: "attest", label: "Record already disabled" },
+            ]}
+          />
+
+          {mode === "replace" ? (
+            <FieldGroup>
+              <FormField id="ba-boot-user" label="Bootstrap username">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={bootstrapUsername}
+                    onChange={(e) => setBootstrapUsername(e.target.value)}
+                    autoComplete="off"
+                  />
+                )}
+              </FormField>
+              <FormField
+                id="ba-boot-pw"
+                label="Current bootstrap password"
+                hint="From secrets/keycloak_bootstrap_password on the stack host."
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    type="password"
+                    value={bootstrapPassword}
+                    onChange={(e) => setBootstrapPassword(e.target.value)}
+                    autoComplete="off"
+                  />
+                )}
+              </FormField>
+              <FormField id="ba-new-user" label="Permanent break-glass username">
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    placeholder="secops-break-glass"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    autoComplete="off"
+                  />
+                )}
+              </FormField>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <FormField id="ba-first" label="First name (optional)">
+                  {(aria) => <Input {...aria} value={firstName} onChange={(e) => setFirstName(e.target.value)} />}
+                </FormField>
+                <FormField id="ba-last" label="Last name (optional)">
+                  {(aria) => <Input {...aria} value={lastName} onChange={(e) => setLastName(e.target.value)} />}
+                </FormField>
+              </div>
+              <FormField id="ba-email" label="Email (optional)">
+                {(aria) => <Input {...aria} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />}
+              </FormField>
+              <FormField
+                id="ba-new-pw"
+                label="Permanent break-glass password"
+                hint="Minimum 15 characters. TOTP will be required on first sign-in."
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                )}
+              </FormField>
+            </FieldGroup>
+          ) : (
+            <FieldGroup>
+              <FormField
+                id="ba-note"
+                label="Verification note"
+                hint="Record the permanent break-glass username or change ticket for audit."
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    placeholder="Replaced bootstrap-admin with secops-break-glass and verified sign-in"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                  />
+                )}
+              </FormField>
+            </FieldGroup>
+          )}
+
+          {error && <ProblemText>{error}</ProblemText>}
+
+          <DialogFooter>
+            {isDone && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="mr-auto text-destructive"
+                disabled={pending}
+                onClick={async () => {
+                  try {
+                    await clear.mutateAsync("bootstrap-admin")
+                    g.flash("Bootstrap admin verification cleared.")
+                    onClose()
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err))
+                  }
+                }}
+              >
+                Clear record
+              </Button>
+            )}
+            <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+            <Button type="submit" disabled={pending}>
+              {pending ? "Saving…" : mode === "replace" ? "Create break-glass & disable bootstrap" : "Save confirmation"}
+            </Button>
+          </DialogFooter>
+        </form>
+  )
+}
+
+function RecordOutageDrillDialog({
+  open,
+  onOpenChange,
+  existingNote,
+  isDone,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  existingNote?: string
+  isDone: boolean
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        {open && (
+          <RecordOutageDrillForm
+            existingNote={existingNote}
+            isDone={isDone}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RecordOutageDrillForm({
+  existingNote,
+  isDone,
+  onClose,
+}: {
+  existingNote?: string
+  isDone: boolean
+  onClose: () => void
+}) {
+  const g = useConsole()
+  const attest = useAttestChecklist()
+  const clear = useClearChecklist()
+  const [note, setNote] = React.useState(existingNote ?? "")
+  const [error, setError] = React.useState("")
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setError("")
+    try {
+      await attest.mutateAsync({
+        key: "idp-outage",
+        note: note.trim() || "Verified break-glass sign-in to Guardian while upstream IdP was unreachable.",
+      })
+      g.flash("IdP outage drill recorded.")
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form onSubmit={(e) => void onSubmit(e)} className="flex flex-col gap-4">
+      <DialogHeader>
+        <DialogTitle>Record IdP outage drill</DialogTitle>
+        <DialogDescription>
+          Confirm the local break-glass admin account signs in to Guardian while the upstream IdP is unreachable, and record the drill result here.
+        </DialogDescription>
+      </DialogHeader>
+      <FieldGroup>
+        <FormField id="outage-note" label="Drill notes" hint="Date, operator, and observed result.">
+          {(aria) => (
+            <Input
+              {...aria}
+              placeholder="Simulated IdP outage; break-glass sign-in with TOTP succeeded"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          )}
+        </FormField>
+      </FieldGroup>
+      {error && <ProblemText>{error}</ProblemText>}
+      <DialogFooter>
+        {isDone && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="mr-auto text-destructive"
+            disabled={attest.isPending || clear.isPending}
+            onClick={async () => {
+              try {
+                await clear.mutateAsync("idp-outage")
+                g.flash("IdP outage drill record cleared.")
+                onClose()
+              } catch (err) {
+                setError(err instanceof Error ? err.message : String(err))
+              }
+            }}
+          >
+            Clear record
+          </Button>
+        )}
+        <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
+        <Button type="submit" disabled={attest.isPending || clear.isPending}>
+          {attest.isPending ? "Saving…" : "Record drill"}
+        </Button>
+      </DialogFooter>
+    </form>
   )
 }

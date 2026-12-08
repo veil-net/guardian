@@ -2,7 +2,6 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 
 import {
   GuardianRole,
-  REALM_MEMBER,
   SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
 } from './roles';
@@ -32,6 +31,7 @@ function fakeDb(results: unknown[][]) {
   };
   return {
     select: () => chain(),
+    selectDistinct: () => chain(),
   };
 }
 
@@ -46,10 +46,22 @@ describe('RealmAccessService', () => {
     ],
   };
 
-  const member: GuardianPrincipal = {
-    subject: 'u-student-1',
+  const auditor: GuardianPrincipal = {
+    subject: 'u-auditor',
+    username: 'aud',
+    roles: [GuardianRole.Auditor],
+  };
+
+  const manager: GuardianPrincipal = {
+    subject: 'u-manager',
+    username: 'mgr',
+    roles: [GuardianRole.Manager, GuardianRole.User],
+  };
+
+  const nodeUser: GuardianPrincipal = {
+    subject: 'u-user-1',
     username: 'alice',
-    roles: [REALM_MEMBER],
+    roles: [GuardianRole.User],
   };
 
   const saAll: GuardianPrincipal = {
@@ -82,54 +94,117 @@ describe('RealmAccessService', () => {
     realmScope: 'own-created',
   };
 
-  it('grants unrestricted realm visibility to ladder roles and all-scope service accounts', async () => {
-    const svc = new RealmAccessService(fakeDb([]) as never);
+  it('grants unrestricted realm visibility to admin, auditor, all-scope managers, and all-scope SAs', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [], // managerRealmScope lookup -> no row -> defaults to 'all'
+        [], // assertRealmAccess -> managerRealmScope -> 'all'
+      ]) as never,
+    );
     await expect(svc.readableRealmIds(admin)).resolves.toBeNull();
+    await expect(svc.readableRealmIds(auditor)).resolves.toBeNull();
     await expect(svc.readableRealmIds(saAll)).resolves.toBeNull();
+    await expect(svc.readableRealmIds(manager)).resolves.toBeNull();
     await expect(
       svc.assertRealmAccess('any-realm', admin, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('any-realm', manager, 'operator'),
     ).resolves.toBeUndefined();
     await expect(
       svc.assertRealmAccess('any-realm', saAll, 'operator'),
     ).resolves.toBeUndefined();
   });
 
-  it('returns only active assigned sub-realms for a realm member', async () => {
+  it('restricts a scoped guardian-manager (realm_scope=specific) strictly to active allocated sub-realms', async () => {
     const svc = new RealmAccessService(
-      fakeDb([[{ realmId: 'sub-1' }, { realmId: 'sub-2' }]]) as never,
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ realmId: 'sub-1' }, { realmId: 'sub-2' }],
+        [{ realmScope: 'specific' }],
+        [{ access: 'operator' }],
+        [{ realmScope: 'specific' }],
+        [],
+      ]) as never,
     );
-    await expect(svc.readableRealmIds(member)).resolves.toEqual([
+    await expect(svc.readableRealmIds(manager)).resolves.toEqual([
       'sub-1',
       'sub-2',
     ]);
-  });
-
-  it('throws 404 when a realm member probes an unassigned sub-realm or root realm', async () => {
-    const svc = new RealmAccessService(fakeDb([[]]) as never);
     await expect(
-      svc.assertRealmAccess('other-student-realm', member, 'viewer'),
+      svc.assertRealmAccess('sub-1', manager, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('other-realm', manager, 'viewer'),
     ).rejects.toThrow(NotFoundException);
   });
 
-  it('allows viewer reads and rejects operator writes for a viewer realm member', async () => {
-    const svcViewer = new RealmAccessService(
-      fakeDb([[{ access: 'viewer' }], [{ access: 'viewer' }]]) as never,
+  it('fails closed (0 realms) when a scoped manager has no active realm_members rows', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([[{ realmScope: 'specific' }], []]) as never,
+    );
+    await expect(svc.readableRealmIds(manager)).resolves.toEqual([]);
+  });
+
+  it('enforces viewer vs operator access for a scoped manager', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ access: 'viewer' }],
+        [{ realmScope: 'specific' }],
+        [{ access: 'viewer' }],
+      ]) as never,
     );
     await expect(
-      svcViewer.assertRealmAccess('sub-1', member, 'viewer'),
+      svc.assertRealmAccess('sub-1', manager, 'viewer'),
     ).resolves.toBeUndefined();
     await expect(
-      svcViewer.assertRealmAccess('sub-1', member, 'operator'),
+      svc.assertRealmAccess('sub-1', manager, 'operator'),
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('allows operator writes for an operator realm member', async () => {
-    const svcOp = new RealmAccessService(
-      fakeDb([[{ access: 'operator' }]]) as never,
+  it('scopes guardian-user strictly to realms containing owned nodes and rejects operator writes', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmId: 'sub-a' }, { realmId: 'sub-b' }],
+        [{ id: 'node-1' }],
+        [],
+      ]) as never,
+    );
+    expect(svc.ownedNodeFilter(nodeUser)).toBe(nodeUser.subject);
+    expect(svc.ownedNodeFilter(manager)).toBeNull();
+    expect(svc.ownedNodeFilter(auditor)).toBeNull();
+
+    await expect(svc.readableRealmIds(nodeUser)).resolves.toEqual([
+      'sub-a',
+      'sub-b',
+    ]);
+    await expect(
+      svc.assertRealmAccess('sub-a', nodeUser, 'viewer'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('sub-other', nodeUser, 'viewer'),
+    ).rejects.toThrow(NotFoundException);
+    await expect(
+      svc.assertRealmAccess('sub-a', nodeUser, 'operator'),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('assertNodeAccess allows guardian-user on owned nodes and throws 404 on unowned nodes', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
+        [{ id: 'n-mine' }], // assertNodeAccess -> node is owned
+        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
+        [], // assertNodeAccess -> target node is NOT owned
+      ]) as never,
     );
     await expect(
-      svcOp.assertRealmAccess('sub-1', member, 'operator'),
+      svc.assertNodeAccess('sub-a', 'n-mine', nodeUser),
     ).resolves.toBeUndefined();
+    await expect(
+      svc.assertNodeAccess('sub-a', 'n-theirs', nodeUser),
+    ).rejects.toThrow(NotFoundException);
   });
 
   it('restricts specific-scope service accounts to service_account_realms rows (404 outside)', async () => {
@@ -164,12 +239,25 @@ describe('RealmAccessService', () => {
     ).rejects.toThrow(NotFoundException);
   });
 
-  it('assertAllRealms allows ladder humans and realmScope=all SAs, blocks scoped SAs and realm members', () => {
-    const svc = new RealmAccessService(fakeDb([]) as never);
-    expect(() => svc.assertAllRealms(admin)).not.toThrow();
-    expect(() => svc.assertAllRealms(saAll)).not.toThrow();
-    expect(() => svc.assertAllRealms(saSpecific)).toThrow(ForbiddenException);
-    expect(() => svc.assertAllRealms(saOwn)).toThrow(ForbiddenException);
-    expect(() => svc.assertAllRealms(member)).toThrow(ForbiddenException);
+  it('assertAllRealms allows admin, auditor, all-scope manager, and all-scope SA; blocks scoped manager, user, and scoped SAs', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([[], [{ realmScope: 'specific' }]]) as never,
+    );
+    await expect(svc.assertAllRealms(admin)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(auditor)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(saAll)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(manager)).resolves.toBeUndefined();
+    await expect(svc.assertAllRealms(manager)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertAllRealms(nodeUser)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertAllRealms(saSpecific)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertAllRealms(saOwn)).rejects.toThrow(
+      ForbiddenException,
+    );
   });
 });

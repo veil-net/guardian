@@ -122,8 +122,8 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
   const tabs: { value: NodeTab; label: string; count?: number | string; body: React.ReactNode }[] = [
     { value: "overview", label: "Overview", body: <OverviewTab n={n} /> },
     { value: "telemetry", label: "Telemetry", body: <MetricsTab n={n} /> },
-    // Who it talks to, and the record of what was done to it: an auditor's and up.
-    ...(g.can.audit
+    // Who it talks to, and the record of what was done to it: an auditor's and up, or a sub-realm member for their realm.
+    ...(g.can.realmAudit
       ? [
           { value: "flows" as const, label: "Flows", body: <FlowsTab n={n} /> },
           { value: "access" as const, label: "Access", body: <AccessTab n={n} /> },
@@ -134,7 +134,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
     {
       value: "renewals",
       label: "Renewals",
-      count: g.can.audit ? renewalsCounted(g.renewalCountOf(n.id)) : undefined,
+      count: g.can.realmAudit ? renewalsCounted(g.renewalCountOf(n.id)) : undefined,
       body: <RenewalsTab n={n} />,
     },
   ]
@@ -210,22 +210,29 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
         ))}
       />
 
-      {g.can.commission && (
+      {(g.canOperateRealm(n.realm) || (g.isUserOnly && !n.revoked)) && (
         <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3 sm:px-5">
-          {n.revoked ? (
-            <Button variant="destructive" onClick={() => g.openModal({ kind: "delete-node", nodeId: n.id })}>
-              Delete node
-            </Button>
+          {g.canOperateRealm(n.realm) ? (
+            n.revoked ? (
+              <Button variant="destructive" onClick={() => g.openModal({ kind: "delete-node", nodeId: n.id })}>
+                Delete node
+              </Button>
+            ) : (
+              <>
+                <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
+                  Revoke node
+                </Button>
+                <Button variant="outline" className="ml-auto" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
+                  <DownloadIcon data-icon="inline-start" />
+                  Download manifest again
+                </Button>
+              </>
+            )
           ) : (
-            <>
-              <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke", nodeId: n.id })}>
-                Revoke node
-              </Button>
-              <Button variant="outline" className="ml-auto" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
-                <DownloadIcon data-icon="inline-start" />
-                Download manifest again
-              </Button>
-            </>
+            <Button variant="outline" className="ml-auto" onClick={() => g.openModal({ kind: "manifest", nodeId: n.id, reissue: true })}>
+              <DownloadIcon data-icon="inline-start" />
+              Download manifest
+            </Button>
           )}
         </SheetFooter>
       )}
@@ -380,7 +387,7 @@ function ClientCertificate({ n }: { n: NodeView }) {
 /** Whether its realm lets it in, and every action taken on it there. An auditor's and up. */
 function AccessTab({ n }: { n: NodeView }) {
   const g = useConsole()
-  const events = useNodeControlEvents(n, g.can.audit)
+  const events = useNodeControlEvents(n, g.can.realmAudit)
   const mine = events.data ?? []
 
   return (
@@ -430,7 +437,7 @@ function RenewalsTab({ n }: { n: NodeView }) {
       title="Renewals"
       meta="Newest first"
       action={
-        g.can.audit && (
+        g.can.realmAudit && (
           <a href={renewalsCsvHref(n.realm, { node: n.id })} download className={cn(linkText, "flex items-center gap-1.5 text-xs font-medium")}>
             <DownloadIcon aria-hidden className="size-3.5" />
             Export CSV
@@ -438,7 +445,7 @@ function RenewalsTab({ n }: { n: NodeView }) {
         )
       }
     >
-      {g.can.audit ? (
+      {g.can.realmAudit ? (
         <RenewalRecordOf n={n} />
       ) : (
         <p className="text-sm text-foreground/60">
@@ -452,7 +459,7 @@ function RenewalsTab({ n }: { n: NodeView }) {
 /** Its last renewal, and every one before it on its realm's record, newest first, a page at a time. */
 function RenewalRecordOf({ n }: { n: NodeView }) {
   const g = useConsole()
-  const record = useRenewalHistory(n.realm, { node: n.id }, g.can.audit)
+  const record = useRenewalHistory(n.realm, { node: n.id }, g.can.realmAudit)
   const renewals = record.data ?? []
   const line = (r: RenewalRecord) => (r.outcome === "renewed" ? `Renewed · ${g.credDays} days` : `Refused · ${r.reason}`)
 

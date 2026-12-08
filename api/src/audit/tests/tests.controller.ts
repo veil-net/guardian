@@ -71,9 +71,9 @@ export class TestsController {
   async catalogue(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }> {
-    this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertAllRealms(
       user,
-      'Compliance catalogue requires realmScope "all".',
+      'Compliance catalogue requires access to all realms.',
     );
     const latest = await this.tests.statuses();
     return {
@@ -91,10 +91,10 @@ export class TestsController {
   @Get('tests')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  list(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
-    this.realmAccess.assertAllRealms(
+  async list(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
+    await this.realmAccess.assertAllRealms(
       user,
-      'Compliance test list requires realmScope "all".',
+      'Compliance test list requires access to all realms.',
     );
     return this.tests.list();
   }
@@ -102,7 +102,7 @@ export class TestsController {
   /** Runs every test now; answers them as they stand after. */
   @Post('tests/run')
   @HttpCode(200)
-  @Roles(GuardianRole.Manager)
+  @Roles(GuardianRole.Admin)
   async run(): Promise<TestView[]> {
     await this.tests.run();
     return this.tests.list();
@@ -111,13 +111,13 @@ export class TestsController {
   @Get('tests/:id')
   @Roles(GuardianRole.Auditor)
   @ServiceScope('audit:read')
-  detail(
+  async detail(
     @Param('id') id: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<TestDetail> {
-    this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertAllRealms(
       user,
-      'Compliance test details require realmScope "all".',
+      'Compliance test details require access to all realms.',
     );
     return this.tests.detail(id);
   }

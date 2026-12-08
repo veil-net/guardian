@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { InfoTip } from "@/components/console/info-tip"
 import { collapse } from "@/components/console/motion"
 import { Banner, BannerSlot, bannerLink } from "@/components/console/states"
+import { useStackChecklist } from "@/hooks/use-checklist"
 import { useConsole } from "@/hooks/use-console"
 import { plural } from "@/lib/guardian/format"
 
@@ -33,6 +34,8 @@ export function ConsoleBanners() {
   const onHome = pathname === "/overview"
   const onTree = onHome || pathname === "/protect" || pathname === "/protect/realms"
   const days = g.credential.days
+  const checklist = useStackChecklist(onHome && g.can.realm)
+  const bootstrapReplaced = !!checklist.data?.["bootstrap-admin"]
 
   return (
     <>
@@ -80,7 +83,7 @@ export function ConsoleBanners() {
 
       {/* A question, not a fault: it folds away when dismissed. A phone keeps it to one line, which leads to the steps. */}
       <AnimatePresence initial={false}>
-        {onHome && g.can.realm && !g.state.bannerDismissed && (
+        {onHome && g.can.realm && !g.state.bannerDismissed && !bootstrapReplaced && (
           <motion.div key="bootstrap-admin" {...collapse} className="print:hidden">
             <Banner
               className="max-md:hidden"
@@ -88,8 +91,8 @@ export function ConsoleBanners() {
                 <span className="inline-flex items-center gap-1.5">
                   Confirm bootstrap-admin is disabled.
                   <InfoTip label="About bootstrap-admin">
-                    A setup account with a generated password, in Keycloak&apos;s master realm, which this stack cannot read.
-                    Console accounts are created on the People page.
+                    A temporary setup account with a generated password. Replace it with a permanent break-glass
+                    administrator directly on Stack &amp; compliance without leaving Guardian.
                   </InfoTip>
                 </span>
               }
@@ -104,7 +107,7 @@ export function ConsoleBanners() {
                 </>
               }
             >
-              Create a permanent break-glass admin in Keycloak, then disable bootstrap-admin.
+              Replace bootstrap-admin with a permanent break-glass administrator on Stack &amp; compliance.
             </Banner>
             <div role="status" className="flex items-center bg-foreground/24 md:hidden dark:bg-foreground/16">
               <Link

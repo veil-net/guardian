@@ -44,7 +44,7 @@ test("a person's account, their nodes, their certificates and what they did", as
 
   const profile = region(page, "Profile")
   await expect(profile).toContainText("Manager")
-  await expect(profile).toContainText("Commissions and revokes nodes, and issues certificates.")
+  await expect(profile).toContainText("Operates all realms or allocated sub-realms, commissions nodes and assigns owners.")
   await expect(profile).toContainText("Local (Keycloak)")
   await profile.getByRole("button", { name: "About the Manager role" }).click()
   await expect(page.getByText("Each role includes the permissions of the roles below it.")).toBeVisible()
@@ -106,7 +106,7 @@ test("an admin changes the person where each value shows", async ({ page }) => {
   // The role in place says what the role chosen may do before Save.
   await profile.getByRole("button", { name: "Edit s.ibarra’s role" }).click()
   await profile.getByLabel("Role for s.ibarra").selectOption("guardian-manager")
-  await expect(profile.getByRole("form", { name: "Edit s.ibarra’s role" })).toContainText("Commissions and revokes nodes, and issues certificates.")
+  await expect(profile.getByRole("form", { name: "Edit s.ibarra’s role" })).toContainText("Operates all realms or allocated sub-realms, commissions nodes and assigns owners.")
   await profile.getByRole("button", { name: "Save" }).click()
   await expect(toast(page, "s.ibarra is now a manager. Takes effect on their next request.")).toBeVisible()
   await expect(profile.getByRole("button", { name: "About the Manager role" })).toBeVisible()
@@ -225,7 +225,7 @@ test("the account menu leads to one's own page without reading the people, on a 
 test("a user has no page of people, and no menu item to one", async ({ page }) => {
   await asRole(page, "user")
   await page.goto(`/manage/people/${HALE}`)
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await expect((await accountMenu(page)).getByRole("menuitem", { name: "Your profile" })).toHaveCount(0)
 })
 

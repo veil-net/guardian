@@ -32,10 +32,21 @@ import {
 import { realmHref } from "@/components/console/protect/vocabulary"
 import { TreeCell, treeIndent, treeRows } from "@/components/console/tree-table"
 import { fdate, plural, tierLabel } from "@/lib/guardian/format"
+import { RoleRequired } from "@/components/console/states"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import { meterTone, timeLeftTone, toneBadge, type Tone } from "@/lib/guardian/tone"
 
 export function RealmsView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Realms />
@@ -75,7 +86,7 @@ function Realms() {
       figure: views.length,
       context: `${views.length === 1 ? "realm" : "realms"} · ${plural(g.active.length, "active node")}`,
       counts: [
-        { key: "root", n: 1, word: "guardian realm" },
+        ...(g.rootRealm ? [{ key: "root", n: 1, word: "guardian realm" }] : []),
         { key: "subs", n: subs.length, word: subs.length === 1 ? "sub-realm" : "sub-realms" },
         ...(shared ? [{ key: "shared", n: shared, word: shared === 1 ? "shared range" : "shared ranges" }] : []),
       ],

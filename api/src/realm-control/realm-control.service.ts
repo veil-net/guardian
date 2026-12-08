@@ -141,7 +141,7 @@ export class RealmControlService {
    * anchor this guardian did not commission — one issued with the CLI, of a
    * member nobody here knows — is listed with no node.
    */
-  async blocks(realmId: string): Promise<BlockView[]> {
+  async blocks(realmId: string, ownerSubject?: string): Promise<BlockView[]> {
     const found = this.realms.findOne(realmId);
 
     const client = this.adminNodes.adminNodeFor(realmId);
@@ -166,11 +166,16 @@ export class RealmControlService {
       client.listBlocks().catch((error: unknown) => {
         throw controlError(error);
       }),
-      this.nodes.roster(realmId),
+      ownerSubject
+        ? this.nodes.findAll(realmId, undefined, ownerSubject)
+        : this.nodes.roster(realmId),
     ]);
     const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
+    const visible = ownerSubject
+      ? blocks.filter((block) => byAnchor.has(block.peer))
+      : blocks;
 
-    return blocks.map((block) => toBlockView(block, byAnchor.get(block.peer)));
+    return visible.map((block) => toBlockView(block, byAnchor.get(block.peer)));
   }
 
   /**

@@ -34,16 +34,16 @@ export function EndpointsView() {
   // A link may open it narrowed: the certificates' "Endpoints failing post-quantum" does.
   const asked = sp.get("filter") as EndpointFilter
   const [filter, setFilter] = React.useState<EndpointFilter>(ENDPOINT_FILTERS.includes(asked) ? asked : "all")
-  const toolkit = useCertToolkit({ enabled: g.can.audit })
-  const endpoints = useEndpoints({ enabled: g.can.audit, poll: g.live })
-  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const toolkit = useCertToolkit({ enabled: g.can.discoverGlobal })
+  const endpoints = useEndpoints({ enabled: g.can.discoverGlobal, poll: g.live })
+  const certificates = useCertificates({ enabled: g.can.discoverGlobal, poll: false })
   const people = usePeople()
   const probeAll = useProbeAll()
   const list = Object.values(endpoints.data ?? {})
   const unavailable =
     toolkit.data && !toolkit.data.available ? (toolkit.data.reason ?? "This guardian's conflux cannot issue certificates").replace(/\.$/, "") : null
 
-  const watch = g.can.commission && (
+  const watch = g.can.pkiManage && (
     <Button disabled={!!unavailable} onClick={() => g.openModal({ kind: "watch-endpoint" })}>
       <PlusIcon data-icon="inline-start" />
       Watch endpoint
@@ -51,7 +51,7 @@ export function EndpointsView() {
   )
   const header = (
     <PageHeader title="TLS endpoints" description="Post-quantum key exchange status of each endpoint this guardian probes.">
-      {g.can.commission && g.can.audit && (
+      {g.can.pkiManage && (
         <Button
           variant="outline"
           disabled={probeAll.isPending || list.length === 0}
@@ -71,12 +71,12 @@ export function EndpointsView() {
     </PageHeader>
   )
 
-  if (!g.can.audit)
+  if (!g.can.discoverGlobal)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
-        text="TLS endpoints are available to the Auditor, Manager and Admin roles."
+        title="Auditor or Manager role required"
+        text="TLS endpoints are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
 

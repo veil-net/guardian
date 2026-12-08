@@ -52,13 +52,13 @@ function Inventory() {
 
   const realms = useScopeRealms(params.realm)
   const filters = { window: params.window, source: params.source, policy: params.policy }
-  const report = useScopedInventory(realms, filters, { enabled: g.can.audit, poll: g.live })
+  const report = useScopedInventory(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
   // The source facet counts every source; the default, so usually read already.
   const everySource = useScopedInventory(realms, { ...filters, source: "all" }, {
-    enabled: g.can.audit && params.tab === "connections" && params.source !== "all",
+    enabled: g.can.realmAudit && params.tab === "connections" && params.source !== "all",
   })
   const machines = useRealmInventoryMachines(realms, params.window, {
-    enabled: g.can.audit && params.tab === "observers",
+    enabled: g.can.realmAudit && params.tab === "observers",
     poll: g.live,
   })
   const refresh = useRefreshInventories(realms, filters)
@@ -66,7 +66,7 @@ function Inventory() {
 
   const data = report.data
   // In the page's header, so they stay as the table scrolls beneath; on a phone the coverage line folds away once it has.
-  const tabs = g.can.audit && (
+  const tabs = g.can.realmAudit && (
     <div className="flex flex-col">
       <UnderlineTabs
         label="View"
@@ -106,7 +106,7 @@ function Inventory() {
   const header = (
     <PageHeader
       title="Inventory"
-      scope={g.can.audit && <ScopeSheet scope={params} set={set} />}
+      scope={g.can.realmAudit && <ScopeSheet scope={params} set={set} />}
       description="Every key exchange observed in the fleet's traffic, with its quantum risk."
       info={{
         label: "About the PQC inventory",
@@ -114,11 +114,11 @@ function Inventory() {
       }}
       below={tabs}
     >
-      {g.can.audit && <ExportMenu scope={params} />}
+      {g.can.realmAudit && <ExportMenu scope={params} />}
     </PageHeader>
   )
 
-  if (!g.can.audit)
+  if (!g.can.realmAudit)
     return (
       <NeedsAuditor
         header={header}

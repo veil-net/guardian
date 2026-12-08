@@ -723,6 +723,9 @@ export const nodes = pgTable(
 
     index('nodes_realm_issued_at').on(table.realmId, table.issuedAt.desc()),
 
+    // Fast lookup of nodes allocated to a `guardian-user` across realms.
+    index('nodes_owner_subject').on(table.ownerSubject),
+
     // The genesis tier in the order every manifest lists it: read at each
     // node's renewal and each admin-node round, so not a scan of the fleet.
     index('nodes_active_genesis')
@@ -2070,9 +2073,42 @@ export const auditRequestComments = pgTable(
 );
 
 /**
- * Who is admitted to a sub-realm as a scoped `guardian-realm-member`, and when
- * they stopped being: only grows. A member removed keeps their row with who
- * removed them, giving an audit trail identical to `audit_members`.
+ * Explicit realm scope for `guardian-manager` accounts.
+ *
+ * No row (or `'all'`) means the manager has access to all realms (the
+ * backwards-compatible default for existing managers). `'specific'` locks the
+ * manager strictly to active sub-realms allocated in `realm_members` (if all
+ * allocations are removed, they see 0 realms — fail closed, never escalating
+ * back to `'all'`).
+ */
+export type AccountRealmScope = 'all' | 'specific';
+
+export const accountRealmScopes = pgTable(
+  'account_realm_scopes',
+  {
+    subject: text('subject').primaryKey(),
+    realmScope: text('realm_scope')
+      .$type<AccountRealmScope>()
+      .notNull()
+      .default('all'),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByUsername: text('updated_by_username'),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'account_realm_scopes_valid',
+      sql`${table.realmScope} IN ('all', 'specific')`,
+    ),
+  ],
+);
+
+/**
+ * Who is allocated to a sub-realm as a scoped `guardian-manager`, and when
+ * that allocation ended: only grows. A manager removed keeps their row with
+ * who removed them, giving an audit trail identical to `audit_members`.
  */
 export type RealmMemberAccess = 'viewer' | 'operator';
 
@@ -2227,7 +2263,7 @@ export const serviceAccountEvents = pgTable(
       'service_account_events_outcome_valid',
       sql`${table.outcome} IN ('pending', 'done', 'failed')`,
     ),
-    index('service_account_events_at').on(table.at.desc()),
+    index('service_account_events_at').on(table.at.desc(), table.id.desc()),
     index('service_account_events_sa').on(
       table.serviceAccountId,
       table.at.desc(),
@@ -2235,6 +2271,34 @@ export const serviceAccountEvents = pgTable(
   ],
 );
 
+export type StackChecklistKey = 'bootstrap-admin' | 'idp-outage';
+
+/**
+ * Operator-completed post-install and compliance steps recorded directly in
+ * Guardian (e.g. replacing Keycloak's `bootstrap-admin` with a permanent
+ * break-glass admin, or completing a brokered IdP outage drill).
+ */
+export const stackChecklistRecords = pgTable(
+  'stack_checklist_records',
+  {
+    key: text('key').$type<StackChecklistKey>().primaryKey(),
+    note: text('note').notNull().default(''),
+    completedBySubject: text('completed_by_subject').notNull(),
+    completedByUsername: text('completed_by_username'),
+    completedAt: timestamp('completed_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'stack_checklist_key_valid',
+      sql`${table.key} IN ('bootstrap-admin', 'idp-outage')`,
+    ),
+  ],
+);
+
+export type StackChecklistRow = typeof stackChecklistRecords.$inferSelect;
+export type AccountRealmScopeRow = typeof accountRealmScopes.$inferSelect;
 export type RealmMemberRow = typeof realmMembers.$inferSelect;
 export type ServiceAccountRow = typeof serviceAccounts.$inferSelect;
 export type ServiceAccountEventRow = typeof serviceAccountEvents.$inferSelect;

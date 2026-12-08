@@ -241,7 +241,14 @@ function CommissionForm({ overlay }: { overlay: CommissionOverlay }) {
       setError={setError}
       setProblem={setProblem}
     >
-      {stepId === "realm" && <RealmStep realms={g.realms} value={f.realm} onChange={set("realm")} label={g.realmLabel} />}
+      {stepId === "realm" && (
+        <RealmStep
+          realms={g.realms.filter((r) => g.canOperateRealm(r.id))}
+          value={f.realm}
+          onChange={set("realm")}
+          label={g.realmLabel}
+        />
+      )}
 
       {stepId === "identity" && (
         <FieldGroup>

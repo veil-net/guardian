@@ -21,12 +21,12 @@ import { Card } from "@/components/ui/card"
  */
 export function CertificatesView() {
   const g = useConsole()
-  if (!g.can.audit)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={<CertificatesHeader />}
-        title="Auditor role required"
-        text="Certificates and the endpoints that serve them are available to the Auditor, Manager and Admin roles."
+        title="Auditor or Manager role required"
+        text="Certificates and the endpoints that serve them are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
   return <Certificates />
@@ -44,13 +44,13 @@ function CertificatesHeader({ summary }: { summary?: string }) {
         text: "Generated, signed and verified by conflux cert in FIPS 140-3 mode. ML-DSA is used from root to leaf unless another algorithm is chosen.",
       }}
     >
-      {g.can.audit && (
+      {g.can.manage && (
         <a href={certificatesCsvHref} download className={buttonVariants({ variant: "outline" })}>
           <DownloadIcon data-icon="inline-start" />
           Export CSV
         </a>
       )}
-      {g.can.audit && <IssueCertificateButton />}
+      {g.can.pkiManage && <IssueCertificateButton />}
     </PageHeader>
   )
 }
@@ -58,9 +58,9 @@ function CertificatesHeader({ summary }: { summary?: string }) {
 function Certificates() {
   const g = useConsole()
   const block = useCertBlock()
-  const authorities = useAuthorities({ enabled: g.can.audit, poll: g.live })
-  const certs = useCertificates({ enabled: g.can.audit, poll: g.live })
-  const endpoints = useEndpoints({ enabled: g.can.audit, poll: g.live })
+  const authorities = useAuthorities({ enabled: g.can.manage, poll: g.live })
+  const certs = useCertificates({ enabled: g.can.manage, poll: g.live })
+  const endpoints = useEndpoints({ enabled: g.can.manage, poll: g.live })
 
   const authorityList = Object.values(authorities.data ?? {}).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const certList = Object.values(certs.data ?? {}).sort((a, b) => a.notAfter.localeCompare(b.notAfter))

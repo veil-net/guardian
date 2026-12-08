@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
@@ -170,7 +171,7 @@ export class WorkspaceController {
   }
 
   @Post(':id/requests/:requestId/comments')
-  @Roles(GuardianRole.Manager, EXTERNAL_AUDITOR)
+  @Roles(GuardianRole.Admin, EXTERNAL_AUDITOR)
   comment(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
@@ -181,8 +182,8 @@ export class WorkspaceController {
   }
 
   @Post(':id/requests/:requestId/answer')
-  @HttpCode(200)
-  @Roles(GuardianRole.Manager)
+  @HttpCode(HttpStatus.OK)
+  @Roles(GuardianRole.Admin)
   answer(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('requestId', new ParseUUIDPipe()) requestId: string,

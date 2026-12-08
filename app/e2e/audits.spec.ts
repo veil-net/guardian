@@ -167,17 +167,18 @@ test("an admin closes an audit after a confirm that says what it means; from the
   } else await expect(page.getByRole("list", { name: "Audits" }).getByRole("link").last()).toContainText(/SOC 2 Type II · FY2026.*Closed/)
 })
 
-test("an auditor and a manager close no audit", async ({ page }) => {
-  for (const role of ["auditor", "manager"] as const) {
-    await asRole(page, role)
-    await page.goto(`/audit/audits/${C001}`)
-    await expect(page.getByRole("heading", { level: 1, name: SOC2, exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Close audit" })).toHaveCount(0)
-  }
+test("an auditor closes no audit, and a manager has no Audit access", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto(`/audit/audits/${C001}`)
+  await expect(page.getByRole("heading", { level: 1, name: SOC2, exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Close audit" })).toHaveCount(0)
+
+  await asRole(page, "manager")
+  await page.goto(`/audit/audits/${C001}`)
+  await expect(page.getByText("Auditor role required")).toBeVisible()
 })
 
-test("a manager answers a request, pointing at evidence, and comments; an auditor reads", async ({ page }) => {
-  await asRole(page, "manager")
+test("an admin answers a request, pointing at evidence, and comments; an auditor reads", async ({ page }) => {
   await page.goto(`/audit/audits/${C001}`)
   const open = request(page, "Break-glass account")
   await expect(open).toContainText("Open")
@@ -206,8 +207,8 @@ test("a manager answers a request, pointing at evidence, and comments; an audito
   await open.getByRole("textbox", { name: "Comment on Break-glass account" }).fill("The holders' names are in the pack.")
   await open.getByRole("button", { name: "Comment", exact: true }).click()
   await expect(open.getByRole("list", { name: "Activity on Break-glass account" })).toContainText(/Comment\s*by r\.okafor, .* UTC\s*The holders' names are in the pack\./)
-  // Admitting and removing are an admin's; accepting, the audit's own auditors'.
-  await expect(page.getByRole("button", { name: /^(Remove|Admit|Accept|Reject|Raise request)/ })).toHaveCount(0)
+  // Accepting and raising requests are the external auditors' alone.
+  await expect(page.getByRole("button", { name: /^(Accept|Reject|Raise request)/ })).toHaveCount(0)
 
   await asRole(page, "auditor")
   await page.reload()

@@ -13,11 +13,7 @@ import {
 
 import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import {
-  GuardianRole,
-  REALM_MEMBER,
-  type GuardianPrincipal,
-} from '../auth/roles';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import {
   ListRealmsDto,
   MintRealmDto,
@@ -80,7 +76,7 @@ export class RealmController {
   }
 
   @Get()
-  @Roles(GuardianRole.User, REALM_MEMBER)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
   @ServiceScope('realms:read', 'realms:manage')
   async list(
     @Query() query: ListRealmsDto,
@@ -96,7 +92,7 @@ export class RealmController {
   }
 
   @Get(':id')
-  @Roles(GuardianRole.User, REALM_MEMBER)
+  @Roles(GuardianRole.User, GuardianRole.Auditor)
   @ServiceScope('realms:read', 'realms:manage')
   async findOne(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

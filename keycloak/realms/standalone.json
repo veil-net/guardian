@@ -71,46 +71,38 @@
   "adminEventsEnabled": true,
   "adminEventsDetailsEnabled": true,
 
-  "_comment_roles": "Four tiers, as composites: admin contains manager, manager contains auditor, auditor contains user. Granting one grants everything below it, which is why a route names only the lowest tier that may reach it rather than enumerating three. Composites also mean an agency grants ONE upstream group per person in brokered mode. These are Keycloak realm roles held by people; they have nothing to do with the overlay realms those people administer -- see docs/identity.md.",
+  "_comment_roles": "Four human roles in a two-branch hierarchy under guardian-admin: admin contains manager and auditor; manager contains user (scoped to all realms or specific allocated sub-realms); auditor is standalone for auditing and compliance only; user is scoped to nodes allocated to them. guardian-external-auditor (invited audit workspaces) and guardian-service-account (MCP/automation) sit outside. See docs/identity.md.",
   "roles": {
     "realm": [
       {
         "name": "guardian-admin",
-        "description": "Shapes the deployment: the overlay realm tree, and anything irreversible. Contains guardian-manager.",
+        "description": "Full platform control: all realms, all nodes, stack & settings, accounts, service accounts, PKI and audits. Contains guardian-manager and guardian-auditor.",
         "composite": true,
         "composites": {
-          "realm": ["guardian-manager"]
+          "realm": ["guardian-manager", "guardian-auditor"]
         }
       },
       {
         "name": "guardian-manager",
-        "description": "Runs the fleet: commissions, re-issues and revokes node credentials. No overlay realm changes at all. Contains guardian-auditor.",
-        "composite": true,
-        "composites": {
-          "realm": ["guardian-auditor"]
-        }
-      },
-      {
-        "name": "guardian-auditor",
-        "description": "Reads everything, including the renewal record. Acts on nothing. Contains guardian-user.",
+        "description": "Runs fleet operations for all realms or specific allocated sub-realms: commissions, re-issues, allocates and revokes node credentials, views telemetry, flows, renewals and Discover inventory for their realms. Contains guardian-user.",
         "composite": true,
         "composites": {
           "realm": ["guardian-user"]
         }
       },
       {
+        "name": "guardian-auditor",
+        "description": "Internal auditor: read-only access to Audit, Discover, and audit activity across the deployment. Acts on nothing.",
+        "composite": false
+      },
+      {
         "name": "guardian-user",
-        "description": "Deploys machines with credentials handed to them, and reads enough to see whether it worked",
+        "description": "Node member: read-only status, telemetry, blocks and enrolment manifest download for nodes allocated to them.",
         "composite": false
       },
       {
         "name": "guardian-external-auditor",
         "description": "An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian",
-        "composite": false
-      },
-      {
-        "name": "guardian-realm-member",
-        "description": "Scoped member of one or more overlay sub-realms (depth > 0): outside the ladder, reaches only sub-realms assigned in realm_members and conflux downloads",
         "composite": false
       },
       {

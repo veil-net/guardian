@@ -47,7 +47,7 @@ export class InventoryController {
 
   /** Coverage, the summary, the services worst first, changes and the trend. */
   @Get()
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async view(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -60,7 +60,7 @@ export class InventoryController {
 
   /** Every active node: whether it observes, and what it reported. */
   @Get('machines')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async machines(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -76,7 +76,7 @@ export class InventoryController {
    * order, each with its pairs' ids, and what the other policy would move.
    */
   @Get('plan')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async plan(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -89,7 +89,7 @@ export class InventoryController {
 
   /** One service pair in full: why, the evidence, and who saw it. 404 out of scope. */
   @Get('services/:id')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async service(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -106,7 +106,7 @@ export class InventoryController {
    * it carries, before it is answered.
    */
   @Get('report')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async report(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -116,7 +116,8 @@ export class InventoryController {
   ): Promise<ReadinessReport> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     const includeGlobal =
-      !this.realmAccess.isServiceAccount(user) || user.realmScope === 'all';
+      !(await this.realmAccess.isScopedManager(user)) &&
+      (!this.realmAccess.isServiceAccount(user) || user.realmScope === 'all');
     return this.reports.report(
       realmId,
       withDefaults(query),
@@ -128,7 +129,7 @@ export class InventoryController {
 
   /** The inventory as a CycloneDX 1.6 CBOM, to save. */
   @Get('cbom')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async cbom(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -150,7 +151,7 @@ export class InventoryController {
 
   /** The inventory as CSV, one line per service pair, to save. */
   @Get('csv')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async csv(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
@@ -185,16 +186,16 @@ export class AllRealmsInventoryController {
   ) {}
 
   @Get('report')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
-  report(
+  async report(
     @Query() query: InventoryQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
-    this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertAllRealms(
       user,
-      'Cross-realm inventory requires realmScope "all".',
+      'Cross-realm inventory requires access to all realms.',
     );
     return this.reports.report(
       null,
@@ -205,15 +206,15 @@ export class AllRealmsInventoryController {
   }
 
   @Get('cbom')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('inventory:read')
   async cbom(
     @Query() query: InventoryQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertAllRealms(
       user,
-      'Cross-realm CBOM requires realmScope "all".',
+      'Cross-realm CBOM requires access to all realms.',
     );
     const bom = await this.inventory.allRealmsCbom(withDefaults(query));
     return attachment({

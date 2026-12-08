@@ -41,7 +41,7 @@ import type { ApiRealmFlow } from "@/lib/guardian/api-types"
 import { plural, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
-import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
+import { emptyCard, EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 
 type HeardFilter = "all" | "reporting" | "silent"
 
@@ -62,6 +62,16 @@ const head = tableHead
 const cell = tableCell
 
 export function TelemetryView() {
+  const g = useConsole()
+  if (!g.can.protect)
+    return (
+      <Page>
+        <PageHeader title="Telemetry" description="Live node connectivity and overlay traffic." />
+        <RoleRequired title="Manager or User role required">
+          Protect fleet operations are not part of the Auditor role.
+        </RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Telemetry />
@@ -87,11 +97,11 @@ function Telemetry() {
       return `/protect/telemetry${s ? `?${s}` : ""}`
     }
   )
-  const realmId = params.realm || (g.rootRealm?.id ?? g.realms[0].id)
-  const realm = g.realmById(realmId)
+  const realmId = params.realm || (g.rootRealm?.id ?? g.realms[0]?.id ?? "")
+  const realm = realmId ? g.realmById(realmId) : undefined
   const realmName = realm ? g.realmLabel(realm) : realmId
 
-  const hour = useRealmHour(realmId, { enabled: true, poll: g.live })
+  const hour = useRealmHour(realmId, { enabled: !!realmId, poll: g.live })
   const nodes = g.active.filter((n) => n.realm === realmId).map(g.nodeView)
   const readings = nodes.map((n) => ({ n, t: g.telemetryOf(n) }))
   const live = readings.flatMap(({ n, t }) => (t.silent ? [] : [{ n, t }]))
@@ -240,7 +250,7 @@ function Telemetry() {
         />
       )}
 
-      {g.can.audit && (
+      {g.can.realmAudit && (
         <LargestFlows realmId={realmId} realmName={realmName} window={params.window} top={params.top} onTop={(top) => set({ top })} />
       )}
     </Page>
@@ -510,7 +520,7 @@ function LargestFlows({
   onTop: (t: number) => void
 }) {
   const g = useConsole()
-  const flows = useRealmFlows(realmId, { window, top, enabled: g.can.audit })
+  const flows = useRealmFlows(realmId, { window, top, enabled: g.can.realmAudit })
   const refresh = useRefreshRealmFlows(realmId, window, top)
   const [query, setQuery] = React.useState("")
   const q = query.trim().toLowerCase()

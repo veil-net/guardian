@@ -2413,10 +2413,33 @@ step_external_role() {
     external_role
 }
 
-step_realm_member_role() {
-  ensure_isolated_role guardian-realm-member \
-    'Scoped member of one or more overlay sub-realms (depth > 0): outside the ladder, reaches only sub-realms assigned in realm_members and conflux downloads' \
-    realm_member_role
+step_role_hierarchy() {
+  local changed=0 members
+  # guardian-admin holds guardian-manager and guardian-auditor
+  members="$(kc get roles/guardian-admin/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  for want in guardian-manager guardian-auditor; do
+    case " $members " in *" $want "*) ;; *)
+      kc add-roles -r guardian --rname guardian-admin --rolename "$want"
+      changed=1 ;;
+    esac
+  done
+  # guardian-manager holds guardian-user and NOT guardian-auditor
+  members="$(kc get roles/guardian-manager/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  case " $members " in *" guardian-auditor "*)
+    kc remove-roles -r guardian --rname guardian-manager --rolename guardian-auditor
+    changed=1 ;;
+  esac
+  case " $members " in *" guardian-user "*) ;; *)
+    kc add-roles -r guardian --rname guardian-manager --rolename guardian-user
+    changed=1 ;;
+  esac
+  # guardian-auditor is standalone (no guardian-user composite)
+  members="$(kc get roles/guardian-auditor/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  case " $members " in *" guardian-user "*)
+    kc remove-roles -r guardian --rname guardian-auditor --rolename guardian-user
+    changed=1 ;;
+  esac
+  [ "$changed" -eq 1 ] && echo "role_hierarchy=set" || echo "role_hierarchy=unchanged"
 }
 
 step_service_account_role() {
@@ -2439,7 +2462,7 @@ fi
 run audit step_audit
 run service_accounts step_service_accounts
 run external_role step_external_role
-run realm_member_role step_realm_member_role
+run role_hierarchy step_role_hierarchy
 run service_account_role step_service_account_role
 KCADM
 }
@@ -2503,9 +2526,8 @@ report_reconciled() {
   got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
   got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
   got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"
-  got realm_member_role=created && info "created Keycloak's guardian-realm-member role, for sub-realm-scoped accounts"
-  got realm_member_role=set && info "put Keycloak's guardian-realm-member role back outside the ladder"
-  got realm_member_role=failed && warn "could not make sure Keycloak has the guardian-realm-member role ($(said realm_member_role))"
+  got role_hierarchy=set && info "reconciled Keycloak role hierarchy (admin -> manager + auditor; manager -> user; auditor standalone)"
+  got role_hierarchy=failed && warn "could not reconcile Keycloak role composites ($(said role_hierarchy))"
   got service_account_role=created && info "created Keycloak's guardian-service-account role, for MCP/automation service accounts"
   got service_account_role=set && info "put Keycloak's guardian-service-account role back outside the ladder"
   got service_account_role=failed && warn "could not make sure Keycloak has the guardian-service-account role ($(said service_account_role))"

@@ -51,8 +51,8 @@ Service accounts are managed by Guardian admins under **Manage › Service accou
 |---|---|
 | `realms:read` | List and inspect overlay realms within realm scope; read Conflux release info |
 | `realms:manage` | Mint, rename, and archive sub-realms |
-| `accounts:read` | List scoped sub-realm members (`guardian-realm-member`) |
-| `accounts:provision-scoped` | Provision, update, reset password, enable/disable, and delete sub-realm-locked user accounts |
+| `accounts:read` | List scoped sub-realm manager allocations (`realm_members`) |
+| `accounts:provision-scoped` | Provision, update, reset password, enable/disable, and delete sub-realm-scoped `guardian-manager` accounts |
 | `nodes:read` | List and inspect nodes and active blocks in scoped realms |
 | `nodes:manage` | Commission nodes, retrieve enrolment manifests, revoke and delete nodes, manage served subnets |
 | `nodes:control` | Block/unblock nodes, inspect and move compartment taints, manage served subnets |
@@ -82,5 +82,5 @@ Every service account also carries a **realm scope** enforced by `RealmAccessSer
 - **Realm scope:** `own-created`
 - **Typical workflow:**
   1. `create_sub_realm` mints a fresh isolated sub-realm with its own overlay CIDR.
-  2. `provision_scoped_account` creates a standalone `guardian-realm-member` user locked strictly to that sub-realm (`operator` or `viewer`) and returns a one-time temporary password. At first sign-in the user updates their password and configures TOTP, then enters the stripped **RealmShell** where they see only their own sub-realm, nodes, telemetry, blocks, and Conflux downloads.
+  2. `provision_scoped_account` creates a standalone `guardian-manager` user with `realmScope = 'specific'` allocated strictly to that sub-realm (`operator` or `viewer`) and returns a one-time temporary password. At first sign-in the user updates their password and configures TOTP, then uses the standard Guardian Console (Overview, Protect, and per-realm Discover) scoped exclusively to their allocated sub-realm(s), with Manage, Audit, Stack & compliance, Settings, and all other realms hidden and blocked (`404`/`403`).
   3. Optionally `commission_node` and `get_node_manifest` pre-seed starter machines in that sub-realm.

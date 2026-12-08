@@ -62,14 +62,14 @@ function Reports() {
   // The realm is the scope's; the rest are this page's own.
   const [scope, set] = useScopedParams((sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm }), (p) => discoverHref("/discover/reports", p))
   const filters: InventoryFilters = { window: scope.window, source: scope.source, policy: scope.policy }
-  const certificates = useCertificates({ enabled: g.can.audit, poll: false })
+  const certificates = useCertificates({ enabled: g.can.discoverGlobal, poll: false })
 
   const header = <PageHeader title="Reports" description="The readiness report, and the inventory as files to keep." />
-  if (!g.can.audit)
+  if (!g.can.discover)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
+        title="Auditor or Manager role required"
         text="Reports are available to the Auditor, Manager and Admin roles."
       />
     )
@@ -79,7 +79,9 @@ function Reports() {
       {header}
       <ReadinessCard scope={scope} set={set} />
       <InventoryExports scope={scope} filters={filters} />
-      <CertificatesExport certs={certificates.data} pending={certificates.isPending} error={certificates.error} />
+      {g.can.discoverGlobal && (
+        <CertificatesExport certs={certificates.data} pending={certificates.isPending} error={certificates.error} />
+      )}
     </Page>
   )
 }
@@ -124,8 +126,8 @@ function ReadinessCard({
               <label htmlFor={`${id}-realm`} className={label}>
                 Realm
               </label>
-              <NativeSelect id={`${id}-realm`} aria-label="Realm of the report" value={realm} onChange={(e) => choose(e.target.value)} className="w-full">
-                <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>
+              <NativeSelect id={`${id}-realm`} aria-label="Realm of the report" value={g.can.discoverGlobal ? realm : realm === ALL_REALMS ? (g.realms[0]?.id ?? "") : realm} onChange={(e) => choose(e.target.value)} className="w-full">
+                {g.can.discoverGlobal && <NativeSelectOption value={ALL_REALMS}>All realms</NativeSelectOption>}
                 {g.realms.map((r) => (
                   <NativeSelectOption key={r.id} value={r.id}>
                     {`${g.realmLabel(r)} · ${r.cidr}`}
@@ -196,19 +198,23 @@ function InventoryExports({ scope, filters }: { scope: DiscoverScope; filters: I
   })
 
   const rows: ExportRow[] = [
-    {
-      key: ALL_REALMS,
-      name: "All realms",
-      meta: `${plural(sum.recorded, "realm")} with records · ${sum.reporting} of ${plural(sum.machines, "node")} reporting`,
-      current: all,
-      figures: { pairs: <span className="font-mono">{sum.pairs}</span>, safe: share(sum.safe, cryptographicPairs(sum)) },
-      files: sum.pairs
-        ? {
-            cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${inventoryExportName("all realms")}-cbom.json` },
-            csv: "Per realm, below",
-          }
-        : {},
-    },
+    ...(g.can.discoverGlobal
+      ? [
+          {
+            key: ALL_REALMS,
+            name: "All realms",
+            meta: `${plural(sum.recorded, "realm")} with records · ${sum.reporting} of ${plural(sum.machines, "node")} reporting`,
+            current: all,
+            figures: { pairs: <span className="font-mono">{sum.pairs}</span>, safe: share(sum.safe, cryptographicPairs(sum)) },
+            files: sum.pairs
+              ? {
+                  cbom: { href: allRealmsCbomHref(filters), label: "CBOM", name: "Download all realms CBOM", file: `${inventoryExportName("all realms")}-cbom.json` },
+                  csv: "Per realm, below",
+                }
+              : {},
+          },
+        ]
+      : []),
     ...g.realms.map((r, i): ExportRow => {
       const rep = each.reports[i]
       const name = g.realmLabel(r)

@@ -19,7 +19,6 @@ import { serviceAccounts } from '../database/schema';
 import {
   EXTERNAL_AUDITOR,
   GuardianRole,
-  REALM_MEMBER,
   SERVICE_ACCOUNT_ROLE,
   SERVICE_ACCOUNT_SCOPES,
   type GuardianPrincipal,
@@ -52,7 +51,6 @@ interface KeycloakClaims {
 const KNOWN_ROLES = new Set<string>([
   ...Object.values(GuardianRole),
   EXTERNAL_AUDITOR,
-  REALM_MEMBER,
   SERVICE_ACCOUNT_ROLE,
 ]);
 

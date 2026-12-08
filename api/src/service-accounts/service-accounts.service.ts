@@ -263,7 +263,7 @@ export class ServiceAccountsService {
             ? currentRealms
             : [];
       this.validateRealmScope(nextRealmScope, nextRealmIds);
-      if (nextRealmIds.length > 0) {
+      if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
       }
 
@@ -341,6 +341,9 @@ export class ServiceAccountsService {
           }
           return nextRow;
         });
+        // Postgres has committed; do not roll back Keycloak if post-commit
+        // event logging fails.
+        toggledKeycloak = false;
 
         if (body.enabled === false) {
           this.revocations.revoke(existing.subject);

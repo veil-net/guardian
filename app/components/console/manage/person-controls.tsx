@@ -13,6 +13,7 @@ import { LockOpenIcon, MoreHorizontalIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +32,85 @@ import { StatusDot } from "@/components/console/primitives"
 import { useSignOutAccount, useUnlockAccount, useUpdateAccount } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount } from "@/lib/guardian/api-types"
+import type { AccountRealmScope } from "@/lib/guardian/types"
+
+/** Inline editor for a `guardian-manager`'s realm scope (`all` vs `specific` allocated sub-realms). */
+export function RealmScopeEdit({ account: a, editable }: { account: ApiAccount; editable: boolean }) {
+  const g = useConsole()
+  const update = useUpdateAccount()
+  const { editing, pencil, open, close } = useEditing()
+  const current: AccountRealmScope = a.realmScope ?? "all"
+  const [scope, setScope] = React.useState<AccountRealmScope>(current)
+  const [error, setError] = React.useState("")
+
+  const cancel = () => {
+    setError("")
+    close()
+  }
+  async function save() {
+    if (scope === current) return cancel()
+    try {
+      await update.mutateAsync({ id: a.id, realmScope: scope })
+      g.flash(
+        scope === "specific"
+          ? `${a.username} is now scoped to allocated sub-realms.`
+          : `${a.username} now has access to all realms.`
+      )
+      cancel()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {editing ? (
+        <EditForm
+          key="edit"
+          label={`${a.username}’s realm scope`}
+          onSubmit={save}
+          onCancel={cancel}
+          pending={update.isPending}
+          error={error}
+          saveLabel="Save"
+          pendingLabel="Saving…"
+        >
+          <NativeSelect
+            aria-label={`Realm scope for ${a.username}`}
+            value={scope}
+            onChange={(e) => {
+              setScope(e.target.value as AccountRealmScope)
+              setError("")
+            }}
+            autoFocus
+          >
+            <NativeSelectOption value="all">All realms</NativeSelectOption>
+            <NativeSelectOption value="specific">Allocated sub-realms only</NativeSelectOption>
+          </NativeSelect>
+          <p className="text-xs text-foreground/60">
+            {scope === "specific"
+              ? "Sees only active sub-realms allocated on each sub-realm’s Members panel."
+              : "Operates all overlay realms and issues certificates."}
+          </p>
+        </EditForm>
+      ) : (
+        <motion.span key="view" {...swap} className="flex min-h-6 items-center gap-1.5">
+          <span>{current === "specific" ? "Allocated sub-realms" : "All realms"}</span>
+          {editable && (
+            <EditButton
+              ref={pencil}
+              label={`${a.username}’s realm scope`}
+              onClick={() => {
+                setScope(current)
+                open()
+              }}
+            />
+          )}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  )
+}
 
 /** What a role may do, in its words. */
 const roleWhat = (role: string) => ROLE_WHAT[role as RoleId | typeof NO_ROLE] ?? ROLE_WHAT[NO_ROLE]

@@ -108,12 +108,22 @@ test("a role sees only the products it may use", async ({ page }) => {
   await page.goto("/overview")
   const products = isMobile(page) ? tabBar(page) : rail(page)
   for (const name of ["Overview", "Protect"]) await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
-  for (const name of ["Discover", "Manage", "Audit"]) await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
+  for (const name of ["Discover", "Manage", "Audit", "Stack & compliance", "Settings"])
+    await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 
   await asRole(page, "auditor")
-  await page.reload()
-  for (const name of ["Overview", "Discover", "Protect", "Manage", "Audit"])
+  await page.goto("/audit")
+  for (const name of ["Audit", "Discover", "Manage"])
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
+  for (const name of ["Overview", "Protect", "Stack & compliance", "Settings"])
+    await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
+
+  await asRole(page, "manager")
+  await page.goto("/overview")
+  for (const name of ["Overview", "Discover", "Protect", "Manage"])
+    await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
+  for (const name of ["Audit", "Stack & compliance", "Settings"])
+    await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 })
 
 test("the sidebar counts what needs attention", async ({ page }) => {

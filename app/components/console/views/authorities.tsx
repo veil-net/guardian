@@ -32,7 +32,7 @@ function authoritiesSummary(list: ApiAuthority[]) {
  */
 export function AuthoritiesView() {
   const g = useConsole()
-  const authorities = useAuthorities({ enabled: g.can.audit, poll: g.live })
+  const authorities = useAuthorities({ enabled: g.can.manage, poll: g.live })
   const list = Object.values(authorities.data ?? {}).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const header = (
     <PageHeader
@@ -45,15 +45,15 @@ export function AuthoritiesView() {
         text: "CA private keys are sealed in guardian's database, like a realm's root key, and are never exported. Keys are generated, and certificates signed and verified, by conflux cert in FIPS 140-3 mode.",
       }}
     >
-      {g.can.audit && <NewAuthorityButton />}
+      {g.can.realm && <NewAuthorityButton />}
     </PageHeader>
   )
-  if (!g.can.audit)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
-        text="Certificate authorities are available to the Auditor, Manager and Admin roles."
+        title="Auditor or Manager role required"
+        text="Certificate authorities are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
   return <Authorities header={header} list={list} pending={authorities.isPending} error={authorities.error} />

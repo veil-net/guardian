@@ -525,9 +525,11 @@ both, when that copy is gone.
    `./secrets/`, its service account holding exactly `view-events` and its
    client exactly `kc-admin-api`; the `guardian-service-accounts` client exists
    with the secret in `./secrets/`, holding `manage-clients`, `view-users`,
-   `manage-users` and `kc-admin-api`; and the `guardian-external-auditor`,
-   `guardian-realm-member`, and `guardian-service-account` roles exist outside
-   the operator ladder. Each is changed only when it
+   `manage-users` and `kc-admin-api`; the two-branch role composites
+   (`guardian-admin` → `guardian-manager` + `guardian-auditor`;
+   `guardian-manager` → `guardian-user`; `guardian-auditor` standalone) are
+   reconciled; and `guardian-external-auditor` and `guardian-service-account`
+   exist alongside them. Each is changed only when it
    differs, and each step stands alone: one that fails is named with what
    Keycloak said and what to set by hand, and the rest still run. With
    `--first-admin <name>` it also creates that guardian admin, if there is no
@@ -785,8 +787,8 @@ recreates the roles and databases the first start already made, so psql's
 > the lockout, password, session and event settings of both realms, master and
 > guardian, the one-time code master asks of each administrator created in it,
 > the `guardian-audit` client, the `guardian-service-accounts` client, and the
-> `guardian-external-auditor`, `guardian-realm-member`, and
-> `guardian-service-account` roles. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
+> `guardian-external-auditor` and `guardian-service-account` roles, plus the
+> two-branch composite role hierarchy. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
 > each of these that this run changed — the address, a secret it drew, the
 > banner, each profile setting with its new value — for a Keycloak administrator
 > to set by hand, and on a run that draws `guardian-audit`'s or

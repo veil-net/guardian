@@ -8,7 +8,7 @@ import { Metadata, status, type ServiceError } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
 
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole, REALM_MEMBER } from '../auth/roles';
+import { GuardianRole } from '../auth/roles';
 import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { AdminNodeService } from '../observability/admin-node.service';
@@ -794,19 +794,22 @@ describe('RealmControlController roles', () => {
         .value as object,
     ) as GuardianRole[];
 
-  it('lets anybody (including scoped realm members) read the blocks, an auditor the record, and only an admin block', () => {
-    expect(roles('blocks')).toEqual([GuardianRole.User, REALM_MEMBER]);
-    expect(roles('controlEvents')).toEqual([GuardianRole.Auditor]);
+  it('lets users and auditors read the blocks, auditors and managers the control record, and only an admin block', () => {
+    expect(roles('blocks')).toEqual([GuardianRole.User, GuardianRole.Auditor]);
+    expect(roles('controlEvents')).toEqual([
+      GuardianRole.Auditor,
+      GuardianRole.Manager,
+    ]);
     expect(roles('block')).toEqual([GuardianRole.Admin]);
     expect(roles('unblock')).toEqual([GuardianRole.Admin]);
   });
 
-  it('keeps compartments an admin’s and networks served a manager’s (or scoped realm operator’s)', () => {
+  it('keeps compartments an admin’s and networks served a manager’s', () => {
     expect(roles('compartments')).toEqual([GuardianRole.Admin]);
     expect(roles('realmCompartments')).toEqual([GuardianRole.Admin]);
     expect(roles('moveTaints')).toEqual([GuardianRole.Admin]);
-    expect(roles('subnets')).toEqual([GuardianRole.Manager, REALM_MEMBER]);
-    expect(roles('setSubnets')).toEqual([GuardianRole.Manager, REALM_MEMBER]);
+    expect(roles('subnets')).toEqual([GuardianRole.Manager]);
+    expect(roles('setSubnets')).toEqual([GuardianRole.Manager]);
   });
 
   it('opens control credentials to a manager, block and taint left to the service', () => {

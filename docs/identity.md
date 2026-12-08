@@ -559,23 +559,15 @@ app, and the master realm's administrator to Keycloak's admin console at
 `/auth/admin`, each with its one-time code. Do this before the deployment is
 accredited, not during the first real outage.
 
-## Out-of-ladder roles: sub-realm members & service accounts
+## Role hierarchy, resource scoping & service accounts
 
-Alongside the four operator tiers (`guardian-admin`, `guardian-manager`,
-`guardian-auditor`, `guardian-user`) and `guardian-external-auditor`, the
-Keycloak realm defines two additional out-of-ladder roles:
+Guardian uses a **two-branch Keycloak role hierarchy** under `guardian-admin`, plus `guardian-external-auditor` and `guardian-service-account` (the only machine role):
 
-- **`guardian-realm-member`** — a standalone user account scoped strictly to
-  one or more delegated sub-realms (`depth > 0`) as `viewer` or `operator` via
-  the `realm_members` table. Accounts provisioned via
-  `POST /realms/:realmId/members/provision` (or the sub-realm **Members** panel)
-  require `UPDATE_PASSWORD` and `CONFIGURE_TOTP` at first sign-in. In the
-  console they land in the stripped **RealmShell** (`/realm`) and receive `404`
-  for any unassigned overlay realm and `403` for global routes.
-- **`guardian-service-account`** — assigned to confidential Keycloak OIDC
-  `client_credentials` clients (`guardian-sa-*`) minted by the API through the
-  dedicated internal `guardian-service-accounts` client (`manage-clients`,
-  `view-users`, `manage-users`, strictly prefix-fenced to `guardian-sa-*`).
-  Service accounts issue 300-second tokens, hold explicit capability scopes and
-  a realm boundary (`all`, `specific`, or `own-created`), and are the sole
-  principals accepted by the MCP server ([mcp.md](mcp.md)).
+- **`guardian-admin`** (composites: `guardian-manager`, `guardian-auditor`, transitively `guardian-user`) — full access to all realms, nodes, people, PKI, audit, **Stack & compliance** (`/deployment`), and **Settings** (`/settings`). Post-install steps (including replacing Keycloak's temporary `bootstrap-admin` with a permanent break-glass administrator) are completed directly inside Guardian's admin UI.
+- **`guardian-manager`** (composite: `guardian-user`, NOT `guardian-auditor`) — per-manager realm scope stored in Postgres (`account_realm_scopes` + `realm_members`):
+  - **All realms** (`realm_scope = 'all'`, default): operates all overlay realms, manages nodes and certificates/TLS endpoints, and assigns node ownership to any enabled user via `GET /accounts/owners`. Does not access Audit, Stack & compliance, or Settings.
+  - **Allocated sub-realms** (`realm_scope = 'specific'`): restricted strictly to active allocated sub-realms (`depth > 0`, `status = 'active'`) in `realm_members` as `viewer` or `operator` (fail-closed: zero allocations means zero realms). Accounts provisioned via `POST /realms/:realmId/members/provision` (or the sub-realm **Members** panel) are standalone `guardian-manager` accounts with `realm_scope = 'specific'` requiring `UPDATE_PASSWORD` and `CONFIGURE_TOTP` at first sign-in. They use the standard Guardian Console (Overview, Protect, and per-realm Discover) with Manage, Audit, Stack & compliance, Settings, and global PKI hidden; the API returns `404` for unassigned realms and `403` for global routes.
+- **`guardian-auditor`** (standalone branch under `guardian-admin`, NOT included in `guardian-manager`, does NOT include `guardian-user`) — internal auditing & compliance read-only: sees **Audit** (landing), **Discover** (read-only), and **Manage** (read-only audit views: People, Service accounts, Certificates, Authorities, Activity). Protect, Stack & compliance, Settings, and all mutations are hidden and blocked.
+- **`guardian-user`** (node member) — strictly scoped to nodes where `nodes.owner_subject = user.subject` across whatever realm(s) those nodes live in. Read-only on status, telemetry, metrics, in-band, and blocks for owned nodes, **plus** enrolment manifest download (`GET /realms/:id/nodes/:nodeId/manifest`) for owned active nodes. Unowned nodes and realms return `404`; Discover, Manage, Audit, Renewals, Stack & compliance, and Settings are hidden and blocked.
+- **`guardian-external-auditor`** — outside-auditor accounts restricted to invited audit workspaces (`OutsideShell`).
+- **`guardian-service-account`** — assigned to confidential Keycloak OIDC `client_credentials` clients (`guardian-sa-*`) minted by the API through the dedicated internal `guardian-service-accounts` client (`manage-clients`, `view-users`, `manage-users`, strictly prefix-fenced to `guardian-sa-*`). Service accounts issue 300-second tokens, hold explicit capability scopes and a realm boundary (`all`, `specific`, or `own-created`), and are the sole principals accepted by the MCP server ([mcp.md](mcp.md)).

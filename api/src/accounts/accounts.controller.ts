@@ -12,10 +12,11 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { CurrentUser, Roles } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
-import { GuardianRole } from '../auth/roles';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import {
   CreateAccountDto,
   UpdateAccountDto,
@@ -23,6 +24,7 @@ import {
   type AccountView,
   type AccountsView,
   type CreatedAccountView,
+  type OwnerDirectoryEntry,
 } from './accounts.dto';
 import { AccountsService } from './accounts.service';
 
@@ -41,12 +43,30 @@ import { AccountsService } from './accounts.service';
  */
 @Controller('accounts')
 export class AccountsController {
-  constructor(private readonly accounts: AccountsService) {}
+  constructor(
+    private readonly accounts: AccountsService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor)
-  list(@CurrentUser('subject') subject: string): Promise<AccountsView> {
-    return this.accounts.list(subject);
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  async list(@CurrentUser() user: GuardianPrincipal): Promise<AccountsView> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Global account listing requires access to all realms; use GET /accounts/owners to assign node ownership.',
+    );
+    return this.accounts.list(user.subject);
+  }
+
+  /**
+   * Minimal user directory (`id`, `username`, `firstName`, `lastName`, `enabled`)
+   * so any manager — including sub-realm-scoped managers — can assign node
+   * ownership to any enabled user without reading global audit/role metadata.
+   */
+  @Get('owners')
+  @Roles(GuardianRole.Manager)
+  owners(): Promise<OwnerDirectoryEntry[]> {
+    return this.accounts.owners();
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */

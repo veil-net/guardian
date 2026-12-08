@@ -43,7 +43,7 @@ export class ConfluxNodeRenewalsController {
   ) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('telemetry:read', 'audit:read')
   async summary(
     @Param('realmId', uuid) realmId: string,
@@ -55,7 +55,7 @@ export class ConfluxNodeRenewalsController {
 
   /** `?from&to&limit&cursor`, and `node` for one node's. */
   @Get('history')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('telemetry:read', 'audit:read')
   async history(
     @Param('realmId', uuid) realmId: string,
@@ -68,7 +68,7 @@ export class ConfluxNodeRenewalsController {
 
   /** `?from&to`, and `node` for one node's. */
   @Get('history.csv')
-  @Roles(GuardianRole.Auditor)
+  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
   @ServiceScope('telemetry:read', 'audit:read')
   async historyCsv(
     @Param('realmId', uuid) realmId: string,
