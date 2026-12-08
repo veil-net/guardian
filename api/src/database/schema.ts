@@ -379,6 +379,7 @@ export const realms = pgTable(
       .where(sql`${table.status} = 'active'`),
 
     index('realms_parent').on(table.parentRealmId),
+    index('realms_created_by').on(table.createdBy),
   ],
 );
 
@@ -2067,6 +2068,176 @@ export const auditRequestComments = pgTable(
     index('audit_request_comments_request').on(table.requestId, table.at),
   ],
 );
+
+/**
+ * Who is admitted to a sub-realm as a scoped `guardian-realm-member`, and when
+ * they stopped being: only grows. A member removed keeps their row with who
+ * removed them, giving an audit trail identical to `audit_members`.
+ */
+export type RealmMemberAccess = 'viewer' | 'operator';
+
+export const realmMembers = pgTable(
+  'realm_members',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    subject: text('subject').notNull(),
+    username: text('username').notNull(),
+    access: text('access')
+      .$type<RealmMemberAccess>()
+      .notNull()
+      .default('viewer'),
+    addedBySubject: text('added_by_subject').notNull(),
+    addedByUsername: text('added_by_username'),
+    addedAt: timestamp('added_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    removedBySubject: text('removed_by_subject'),
+    removedByUsername: text('removed_by_username'),
+    removedAt: timestamp('removed_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check(
+      'realm_members_access_valid',
+      sql`${table.access} IN ('viewer', 'operator')`,
+    ),
+    // One current membership per person per sub-realm.
+    uniqueIndex('realm_members_current')
+      .on(table.realmId, table.subject)
+      .where(sql`${table.removedAt} IS NULL`),
+    // Fast lookup of every active sub-realm a scoped member can reach.
+    index('realm_members_subject')
+      .on(table.subject)
+      .where(sql`${table.removedAt} IS NULL`),
+  ],
+);
+
+/**
+ * Policy & lifecycle registry for confidential Keycloak `client_credentials`
+ * service accounts used by MCP and external automation.
+ *
+ * Keycloak owns the client secret and signs short-lived RS256/ES256 JWTs
+ * (strict BC-FIPS); this table owns the capability scopes, realm boundary,
+ * mandatory expiry, and instant revocation state Guardian enforces on every
+ * request.
+ */
+export type ServiceAccountRealmScope = 'all' | 'specific' | 'own-created';
+
+export const serviceAccounts = pgTable(
+  'service_accounts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    clientId: text('client_id').notNull(),
+    keycloakClientUuid: text('keycloak_client_uuid').notNull(),
+    subject: text('subject').notNull(),
+    scopes: jsonb('scopes').$type<string[]>().notNull(),
+    realmScope: text('realm_scope').$type<ServiceAccountRealmScope>().notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    expiresAt: timestamp('expires_at', {
+      withTimezone: true,
+      precision: 3,
+    }).notNull(),
+    lastUsedAt: timestamp('last_used_at', {
+      withTimezone: true,
+      precision: 3,
+    }),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByUsername: text('created_by_username'),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    revokedBySubject: text('revoked_by_subject'),
+    revokedByUsername: text('revoked_by_username'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, precision: 3 }),
+  },
+  (table) => [
+    check(
+      'service_accounts_realm_scope_valid',
+      sql`${table.realmScope} IN ('all', 'specific', 'own-created')`,
+    ),
+    uniqueIndex('service_accounts_client_id').on(table.clientId),
+    uniqueIndex('service_accounts_subject').on(table.subject),
+    uniqueIndex('service_accounts_active_name')
+      .on(sql`lower(${table.name})`)
+      .where(sql`${table.revokedAt} IS NULL`),
+  ],
+);
+
+/** Explicit sub-realm allowlist for a service account with `realmScope = 'specific'`. */
+export const serviceAccountRealms = pgTable(
+  'service_account_realms',
+  {
+    serviceAccountId: uuid('service_account_id')
+      .notNull()
+      .references(() => serviceAccounts.id, { onDelete: 'cascade' }),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+  },
+  (table) => [
+    uniqueIndex('service_account_realms_pk').on(
+      table.serviceAccountId,
+      table.realmId,
+    ),
+    index('service_account_realms_realm').on(table.realmId),
+  ],
+);
+
+export type ServiceAccountEventAction =
+  'created' | 'updated' | 'secret-rotated' | 'enabled' | 'disabled' | 'revoked';
+
+/** Write-ahead audit log of every service-account lifecycle change. Only grows. */
+export const serviceAccountEvents = pgTable(
+  'service_account_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    actorSubject: text('actor_subject').notNull(),
+    actorUsername: text('actor_username'),
+    sourceAddr: text('source_addr'),
+    serviceAccountId: uuid('service_account_id').references(
+      () => serviceAccounts.id,
+      { onDelete: 'set null' },
+    ),
+    clientId: text('client_id').notNull(),
+    name: text('name').notNull(),
+    action: text('action').$type<ServiceAccountEventAction>().notNull(),
+    outcome: text('outcome')
+      .$type<'pending' | 'done' | 'failed'>()
+      .notNull()
+      .default('pending'),
+    detail: jsonb('detail').$type<Record<string, unknown>>(),
+    error: text('error'),
+  },
+  (table) => [
+    check(
+      'service_account_events_action_valid',
+      sql`${table.action} IN ('created', 'updated', 'secret-rotated', 'enabled', 'disabled', 'revoked')`,
+    ),
+    check(
+      'service_account_events_outcome_valid',
+      sql`${table.outcome} IN ('pending', 'done', 'failed')`,
+    ),
+    index('service_account_events_at').on(table.at.desc()),
+    index('service_account_events_sa').on(
+      table.serviceAccountId,
+      table.at.desc(),
+    ),
+  ],
+);
+
+export type RealmMemberRow = typeof realmMembers.$inferSelect;
+export type ServiceAccountRow = typeof serviceAccounts.$inferSelect;
+export type ServiceAccountEventRow = typeof serviceAccountEvents.$inferSelect;
 
 export type AuditRow = typeof audits.$inferSelect;
 export type AuditMemberRow = typeof auditMembers.$inferSelect;

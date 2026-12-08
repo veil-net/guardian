@@ -15,6 +15,13 @@
       "when": 1796451682873,
       "tag": "0001_fallback_gateway",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796709635086,
+      "tag": "0002_service_accounts_and_realm_members",
+      "breakpoints": true
     }
   ]
 }
