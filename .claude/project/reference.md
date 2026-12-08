@@ -222,7 +222,7 @@ parse" and the Caddyfile `adapt`. ShellCheck, `caddy fmt`, actionlint and the
 published-port check run only here.
 
 ```bash
-git ls-files -z '*.sh' | xargs -0 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0 --severity=warning
+git ls-files -z '*.sh' | xargs -0 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 --severity=warning
 bash -n setup.sh && bash ./setup.sh --help >/dev/null
 bash ci/setup-channel.sh                       # no docker, no network: setup.sh's preflight in a scratch copy
 env="$S/guardian.env"

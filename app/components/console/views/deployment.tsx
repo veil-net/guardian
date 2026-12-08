@@ -171,7 +171,7 @@ function DeploymentAdminView() {
       : []),
     {
       title: "Build the FIPS Node.js base image",
-      note: "build-node-fips.sh · NODE_BASE=guardian/node-fips:24.22.3 · 30–60 min build.",
+      note: "build-node-fips.sh · NODE_BASE=guardian/node-fips:24.23.0 · 30–60 min build.",
       done: fips,
       by: "api",
     },

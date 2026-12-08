@@ -84,8 +84,8 @@ takes 30–60 minutes — then name it in `.env.example`, or in `secrets/.env` o
 setup has run:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # your registry
-# NODE_BASE=registry.example/node-fips:24.22.3
+./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push   # your registry
+# NODE_BASE=registry.example/node-fips:24.23.0
 ```
 
 Keycloak runs in strict FIPS either way; what the base changes is whether the

@@ -31,7 +31,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The corepack an image without one gets from npm (Node 25 and later ship none),
 # here and in the system suite's runner, whose image ci/system/run.sh builds
 # with this line's value.
-COREPACK=corepack@0.36.0
+COREPACK=corepack@0.37.0
 [ -f "${REPO}/${PKG}/package.json" ] || { echo "ci/run.sh: no package ${PKG}/ in ${REPO}" >&2; exit 2; }
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"

@@ -12,8 +12,8 @@ by accident, and one that would stop the stack building at all on a host without
 a route to the sources.
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # release job, your registry
-# NODE_BASE=registry.example/node-fips:24.22.3                          # in secrets/.env
+./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push   # release job, your registry
+# NODE_BASE=registry.example/node-fips:24.23.0                          # in secrets/.env
 ```
 
 `setup.sh` checks the image is present or pullable and stops if it is not. It
@@ -69,7 +69,7 @@ at the top so nobody "helpfully" bumps it to a 3.0.x provider.
 `node-fips/Dockerfile` builds two OpenSSL trees, which looks redundant and is
 not:
 
-- **3.5.9** provides `libcrypto`/`libssl` — the current, patched library Node
+- **3.5.10** provides `libcrypto`/`libssl` — the current, patched library Node
   links against.
 - **3.1.2** provides `fips.so` — the module NIST actually certified. Nothing
   else from that build is kept.
