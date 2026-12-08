@@ -105,6 +105,7 @@ is set, and routes by path:
 | Path | To | Reached by |
 |---|---|---|
 | `/auth/*` | Keycloak | operators' browsers — sign-in, and the admin console |
+| `/mcp`, `/mcp/*` | mcp | AI agents and external automation using scoped Guardian service accounts ([mcp.md](mcp.md)) |
 | `POST /nodes/<id>/credential` | api | every node, to renew — including one whose credential has already expired, which has no other way in: anchor will not start on an expired credential, so the node has no overlay to come over |
 | `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | api, with no session | anyone relying on a certificate this guardian issued: each authority's revocation lists and CA certificates, public by design ([certificates.md](certificates.md)) |
 | `/opentelemetry.proto.collector.*` | collector | nodes that export telemetry |
@@ -127,12 +128,13 @@ means the internet or one private network is the host firewall's decision.
 published 443, the default; or `cloudflare`, through a Cloudflare tunnel —
 [below](#through-a-cloudflare-tunnel).
 
-`GUARDIAN_HOST_IP` is this host's IP as nodes reach it: a second address caddy
-answers on, named on its certificate beside `GUARDIAN_HOST`. It is optional with
-`direct`, and required with `cloudflare`, where nodes export telemetry to it.
-Browsers and renewal still use `GUARDIAN_HOST`. Keycloak's redirects are built
-from the name, so a browser that starts at the IP ends up at the name when it
-signs in.
+`GUARDIAN_HOST_IP` is an optional second IPv4 address caddy answers on beside
+`GUARDIAN_HOST` (named on its certificate under `internal` or `own` TLS). It is
+optional in both `direct` and `cloudflare` modes: OTLP/gRPC telemetry exports to
+`GUARDIAN_HOST:443` in both modes (via Caddy's `:8444` HTTP/2 tunnel listener
+when deployed with `cloudflared`). Browsers and renewal always use
+`GUARDIAN_HOST`. Keycloak's redirects are built from the name, so a browser that
+starts at the IP ends up at the name when it signs in.
 
 **The address need not be public, or even in DNS.** Sign-in redirects happen in
 the browser, never between servers, so only the operators' browsers and the

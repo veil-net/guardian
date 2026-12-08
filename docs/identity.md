@@ -556,3 +556,24 @@ Then confirm the guardian realm's break-glass account still signs in to the
 app, and the master realm's administrator to Keycloak's admin console at
 `/auth/admin`, each with its one-time code. Do this before the deployment is
 accredited, not during the first real outage.
+
+## Out-of-ladder roles: sub-realm members & service accounts
+
+Alongside the four operator tiers (`guardian-admin`, `guardian-manager`,
+`guardian-auditor`, `guardian-user`) and `guardian-external-auditor`, the
+Keycloak realm defines two additional out-of-ladder roles:
+
+- **`guardian-realm-member`** — a standalone user account scoped strictly to
+  one or more delegated sub-realms (`depth > 0`) as `viewer` or `operator` via
+  the `realm_members` table. Accounts provisioned via
+  `POST /realms/:realmId/members/provision` (or the sub-realm **Members** panel)
+  require `UPDATE_PASSWORD` and `CONFIGURE_TOTP` at first sign-in. In the
+  console they land in the stripped **RealmShell** (`/realm`) and receive `404`
+  for any unassigned overlay realm and `403` for global routes.
+- **`guardian-service-account`** — assigned to confidential Keycloak OIDC
+  `client_credentials` clients (`guardian-sa-*`) minted by the API through the
+  dedicated internal `guardian-service-accounts` client (`manage-clients`,
+  `view-users`, `manage-users`, strictly prefix-fenced to `guardian-sa-*`).
+  Service accounts issue 300-second tokens, hold explicit capability scopes and
+  a realm boundary (`all`, `specific`, or `own-created`), and are the sole
+  principals accepted by the MCP server ([mcp.md](mcp.md)).

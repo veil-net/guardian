@@ -92,22 +92,31 @@ forks, and no paid tier anywhere.
   renewal bearer. Prometheus uses anchor's own `anchor_*` metric names.
 - **Components:**
   - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone,
-    four operator roles, and an outside auditor's role apart from them. It owns
-    every credential. The API never stores or logs a password; in standalone
-    mode the console's People page (Manage) may set a temporary one in
-    Keycloak, generated server-side, answered once to the admin who asked, and
-    changed at the first sign-in.
+    four operator roles, plus three out-of-ladder roles: `guardian-external-auditor`
+    (outside audits), `guardian-realm-member` (sub-realm-scoped users in `viewer`
+    or `operator` mode), and `guardian-service-account` (confidential OIDC
+    `client_credentials` service accounts `guardian-sa-*` with explicit capability
+    scopes and realm boundaries, provisioned by the prefix-fenced internal
+    `guardian-service-accounts` client). Keycloak owns every credential. The API
+    never stores or logs a password; in standalone mode the console's People page
+    (Manage) or sub-realm Members panel may set a temporary one in Keycloak,
+    generated server-side, answered once to the admin who asked, and changed at
+    the first sign-in alongside TOTP.
   - **Postgres:** stock upstream with pgaudit and pgcrypto, TLS enforced,
     least-privilege roles.
-  - **API:** NestJS 12, an OIDC resource server with `JwtAuthGuard` and
-    `RolesGuard`. It supervises `anchord` as a child over gRPC on a `0600`
-    socket. That `anchord` signs only: no listener, no membership, no peers.
-    One more `anchord` per realm, Credentials off, hosts the realm's admin node:
-    it orders each member's report in-band and acts on members for operators.
+  - **API:** NestJS 12, an OIDC resource server with `JwtAuthGuard`, `RolesGuard`,
+    and `RealmAccessService`. It supervises `anchord` as a child over gRPC on a
+    `0600` socket. That `anchord` signs only: no listener, no membership, no
+    peers. One more `anchord` per realm, Credentials off, hosts the realm's admin
+    node: it orders each member's report in-band and acts on members for operators.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
-  - **Collector:** OpenTelemetry. Both direct Caddy ingress (`GUARDIAN_INGRESS=direct`)
-    and Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`, with Zone gRPC and
-    HTTP/2 origin enabled on `caddy:8444`) carry OTLP/gRPC at `GUARDIAN_HOST:443`.
+  - **MCP:** an always-on NestJS 12 Streamable HTTP MCP server (`mcp/`) on
+    `guardian-edge` only (zero access to `guardian-internal`, Postgres, seal keys,
+    or `anchord`), routed by Caddy at `/mcp` for scoped service accounts.
+  - **Collector:** OpenTelemetry. Both direct Caddy ingress (`GUARDIAN_INGRESS=direct`,
+    with optional `GUARDIAN_TLS_CA` PEM support under `GUARDIAN_TLS=own`) and
+    Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`, with Zone gRPC and HTTP/2
+    origin enabled on `caddy:8444`) carry OTLP/gRPC at `GUARDIAN_HOST:443`.
   - **Caddy:** on 443, the only published port (plus unpublished `:8444` for `cloudflared`).
 - **Crypto:** PBKDF2, not argon2. FIPS 140-3 (OpenSSL 3.1.2 provider) for the
   Node layer, when opted in. Containers don't inherit host crypto. `anchord`'s
