@@ -31,7 +31,6 @@ type Overlay =
   | { kind: "start-review" }
   | { kind: "new-audit" }
   | { kind: "new-service-account" }
-  | { kind: "edit-service-account"; serviceAccountId: string }
   | { kind: "toggle-service-account"; serviceAccountId: string }
   | { kind: "rotate-service-account"; serviceAccountId: string }
   | { kind: "delete-service-account"; serviceAccountId: string }
@@ -52,6 +51,10 @@ interface UiState {
   certificate: string | null
   openCertificate: (serial: string) => void
   closeCertificate: () => void
+  /** The service account whose sheet is open, by id. */
+  serviceAccount: string | null
+  openServiceAccount: (id: string) => void
+  closeServiceAccount: () => void
   openNode: (nodeId: string, tab?: NodeTab) => void
   setDrawerTab: (tab: NodeTab) => void
   closeNode: () => void
@@ -81,6 +84,9 @@ const useUiStore = create<UiState>()((set, get) => ({
   certificate: null,
   openCertificate: (serial) => set({ certificate: serial }),
   closeCertificate: () => set({ certificate: null }),
+  serviceAccount: null,
+  openServiceAccount: (id) => set({ serviceAccount: id }),
+  closeServiceAccount: () => set({ serviceAccount: null }),
   openNode: (nodeId, tab = "overview") => set({ drawer: nodeId, drawerTab: tab }),
   setDrawerTab: (drawerTab) => set({ drawerTab }),
   closeNode: () => set({ drawer: null }),
@@ -97,7 +103,15 @@ const useUiStore = create<UiState>()((set, get) => ({
     return true
   },
   dismissBanner: () => set({ bannerDismissed: true }),
-  reset: () => set({ drawer: null, drawerTab: "overview", modal: null, bannerDismissed: false, certificate: null }),
+  reset: () =>
+    set({
+      drawer: null,
+      drawerTab: "overview",
+      modal: null,
+      bannerDismissed: false,
+      certificate: null,
+      serviceAccount: null,
+    }),
 }))
 
 export { useUiStore, type NodeTab, type Overlay }

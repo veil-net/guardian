@@ -9,8 +9,10 @@ import type {
   CredentialRefusal,
   HumanRealmScope,
   NodeFallback,
+  Permission,
   Powers,
   RealmScope,
+  ResourceCatalogueEntry,
   RoleId,
   ServiceAccountScope,
 } from "./types"
@@ -62,6 +64,7 @@ export interface ApiMe {
   username: string
   email?: string | null
   roles: string[]
+  permissions?: Permission[]
   kind?: "human" | "service"
   realmScope?: HumanRealmScope | RealmScope
   memberships?: ApiRealmMembership[]
@@ -1401,7 +1404,25 @@ export interface ApiServiceAccountsList {
   mcpUrl: string
   tokenUrl: string
   availableScopes: readonly ServiceAccountScope[]
+  catalogue: ResourceCatalogueEntry[]
   serviceAccounts: ApiServiceAccount[]
+}
+
+export type ApiServiceAccountAction = "created" | "updated" | "secret-rotated" | "disabled" | "enabled" | "revoked"
+
+/** `GET /service-accounts/events`: one service account lifecycle event, matching `ServiceAccountEventView`. */
+export interface ApiServiceAccountEvent {
+  id: string
+  at: string
+  actor: string
+  serviceAccountId: string | null
+  clientId: string
+  name: string
+  action: ApiServiceAccountAction
+  outcome: "pending" | "done" | "failed"
+  detail: Record<string, unknown> | null
+  error: string | null
+  sourceAddr: string | null
 }
 
 export interface CreateServiceAccountBody {

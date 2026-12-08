@@ -50,49 +50,240 @@ export type HumanRealmScope = "all" | "specific" | "owned-nodes" | "none"
 /** Manager-level realm scope stored on `account_realm_scopes`. */
 export type AccountRealmScope = "all" | "specific"
 
+/** Shared lowercase slug pattern for usernames and service account names. */
+export const SLUG_ID = /^[a-z0-9][a-z0-9._-]{1,62}$/
+
+export type PermissionAction = "read" | "write"
+export type ResourceGroup = "Protect" | "Discover" | "Manage" | "Audit" | "Stack"
+export type ResourceScope = "realm" | "global"
+
 export type ServiceAccountScope =
   | "realms:read"
-  | "realms:manage"
-  | "accounts:read"
-  | "accounts:provision-scoped"
+  | "realms:write"
   | "nodes:read"
-  | "nodes:manage"
-  | "nodes:control"
+  | "nodes:write"
+  | "node-control:read"
+  | "node-control:write"
+  | "realm-members:read"
+  | "realm-members:write"
   | "telemetry:read"
   | "inventory:read"
-  | "audit:read"
-  | "pki:read"
-  | "pki:manage"
+  | "endpoints:read"
+  | "endpoints:write"
+  | "pki-authorities:read"
+  | "pki-authorities:write"
+  | "pki-certificates:read"
+  | "pki-certificates:write"
+  | "audit-logs:read"
+  | "compliance:read"
+  | "compliance:write"
+
+export type Permission =
+  | ServiceAccountScope
+  | "accounts:read"
+  | "accounts:write"
+  | "service-accounts:read"
+  | "service-accounts:write"
+  | "audit-workspaces:read"
+  | "audit-workspaces:write"
+  | "stack:read"
+  | "stack:write"
 
 export type RealmScope = "all" | "specific" | "own-created"
 
-export interface ScopeMeta {
-  scope: ServiceAccountScope
+/** One resource entry from the API's authoritative RBAC resource catalogue. */
+export interface ResourceCatalogueEntry {
+  id: string
   label: string
-  group: "Realms & Accounts" | "Nodes & Control" | "Observability & Audit" | "PKI"
-  detail: string
-  globalOnly?: boolean
+  group: ResourceGroup
+  description: string
+  scope: ResourceScope
+  privileges: readonly PermissionAction[]
+  serviceAccount: readonly PermissionAction[]
+  readDetail: string
+  writeDetail?: string
 }
 
-export const SERVICE_ACCOUNT_SCOPE_CATALOG: readonly ScopeMeta[] = [
-  { scope: "realms:read", label: "Read realms", group: "Realms & Accounts", detail: "List and inspect realms within scope." },
-  { scope: "realms:manage", label: "Manage sub-realms", group: "Realms & Accounts", detail: "Mint, rename, and archive sub-realms." },
-  { scope: "accounts:read", label: "Read realm members", group: "Realms & Accounts", detail: "List scoped accounts assigned to sub-realms." },
+/**
+ * Default service-account resource catalogue matching `api/src/auth/permissions.ts`.
+ * Used as fallback until `GET /service-accounts` delivers the live catalogue.
+ */
+export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry[] = [
   {
-    scope: "accounts:provision-scoped",
-    label: "Provision scoped accounts",
-    group: "Realms & Accounts",
-    detail: "Create and manage sub-realm-scoped guardian-manager accounts.",
+    id: "realms",
+    label: "Realms",
+    group: "Protect",
+    description: "Overlay realms, sub-realm hierarchy, and Conflux release catalogue.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List and inspect realms and Conflux releases within scope.",
+    writeDetail: "Mint, rename, and archive sub-realms.",
   },
-  { scope: "nodes:read", label: "Read nodes", group: "Nodes & Control", detail: "List and inspect nodes in scoped realms." },
-  { scope: "nodes:manage", label: "Manage nodes", group: "Nodes & Control", detail: "Commission, fetch manifests, revoke, and delete nodes." },
-  { scope: "nodes:control", label: "Control nodes", group: "Nodes & Control", detail: "Block/unblock peers, move compartment taints, edit subnets." },
-  { scope: "telemetry:read", label: "Read telemetry & flows", group: "Observability & Audit", detail: "Read node health, live in-band metrics, and network flows." },
-  { scope: "inventory:read", label: "Read PQC inventory & CBOM", group: "Observability & Audit", detail: "Read cryptographic inventory, migration plans, and CBOM." },
-  { scope: "audit:read", label: "Read audit logs", group: "Observability & Audit", detail: "Read control events, sign-ins, and compliance checks." },
-  { scope: "pki:read", label: "Read PKI", group: "PKI", detail: "List authorities, certificates, and watched TLS endpoints.", globalOnly: true },
-  { scope: "pki:manage", label: "Manage PKI", group: "PKI", detail: "Issue/renew certificates and probe watched endpoints.", globalOnly: true },
+  {
+    id: "nodes",
+    label: "Nodes",
+    group: "Protect",
+    description: "Fleet nodes, commissioning, owners, manifests, fallback, and subnets.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List and inspect nodes within scope.",
+    writeDetail: "Commission, update owners/fallback/subnets, fetch manifests, revoke, and delete nodes.",
+  },
+  {
+    id: "node-control",
+    label: "Node control",
+    group: "Protect",
+    description: "Peer blocks, compartment taints, and realm-scoped control events.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "Read active peer blocks and realm-scoped control events.",
+    writeDetail: "Block/unblock peers, inspect and move compartment taints, and issue control orders.",
+  },
+  {
+    id: "realm-members",
+    label: "Sub-realm members",
+    group: "Protect",
+    description: "Scoped sub-realm manager accounts and realm allocations.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List scoped accounts allocated to sub-realms.",
+    writeDetail: "Provision, allocate, update, reset passwords for, and remove sub-realm members.",
+  },
+  {
+    id: "telemetry",
+    label: "Telemetry & flows",
+    group: "Discover",
+    description: "Node health, in-band metrics, network flows, and renewals.",
+    scope: "realm",
+    privileges: ["read"],
+    serviceAccount: ["read"],
+    readDetail: "Read node health, live in-band metrics, Prometheus series, flows, and renewal history.",
+  },
+  {
+    id: "inventory",
+    label: "PQC inventory",
+    group: "Discover",
+    description: "Cryptographic inventory, migration plans, readiness reports, and CycloneDX CBOM.",
+    scope: "realm",
+    privileges: ["read"],
+    serviceAccount: ["read"],
+    readDetail: "Read cryptographic inventory, migration plans, readiness reports, CBOM, and CSV exports.",
+  },
+  {
+    id: "endpoints",
+    label: "TLS endpoints",
+    group: "Discover",
+    description: "Watched external TLS endpoints and on-demand probes.",
+    scope: "global",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List watched TLS endpoints and probe results.",
+    writeDetail: "Watch new endpoints, trigger probes, and stop watching.",
+  },
+  {
+    id: "pki-authorities",
+    label: "Authorities",
+    group: "Manage",
+    description: "Certificate authorities, chains, and revocation lists.",
+    scope: "global",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "Inspect PKI toolkit, certificate authorities, and download CA chains and CRLs.",
+    writeDetail: "Create authorities, update defaults, publish CRLs, and revoke certificates.",
+  },
+  {
+    id: "pki-certificates",
+    label: "Certificates",
+    group: "Manage",
+    description: "X.509 and post-quantum certificates, CSR signing, and renewals.",
+    scope: "global",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List, inspect, export certificates, and read PKI events.",
+    writeDetail: "Issue certificates, sign CSRs, and renew certificates.",
+  },
+  {
+    id: "audit-logs",
+    label: "Audit logs",
+    group: "Audit",
+    description: "Global control events, Keycloak sign-ins, and Keycloak admin changes.",
+    scope: "global",
+    privileges: ["read"],
+    serviceAccount: ["read"],
+    readDetail: "Read global control events, sign-ins, Keycloak admin changes, and CSV exports.",
+  },
+  {
+    id: "compliance",
+    label: "Compliance",
+    group: "Audit",
+    description: "Compliance framework catalogue, automated tests, evidence packs, signing keys, and access reviews.",
+    scope: "global",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "Read compliance catalogue, test results, evidence items, packs, signing keys, and access reviews.",
+    writeDetail: "Run compliance tests, configure owners/deadlines, rotate signing keys, and conduct access reviews.",
+  },
 ] as const
+
+export const SERVICE_ACCOUNT_SCOPES: readonly ServiceAccountScope[] = SERVICE_ACCOUNT_RESOURCE_CATALOGUE.flatMap((r) =>
+  r.serviceAccount.map((a) => `${r.id}:${a}` as ServiceAccountScope)
+)
+
+/** Checks whether `held` satisfies `required`, with `<resource>:write` implying `<resource>:read`. */
+export function hasPermission(held: Iterable<string>, required: string): boolean {
+  const set = held instanceof Set ? held : new Set(held)
+  if (set.has(required)) return true
+  if (required.endsWith(":read")) {
+    const resource = required.slice(0, -":read".length)
+    if (set.has(`${resource}:write`)) return true
+  }
+  return false
+}
+
+export interface ResourceCapabilitySummary {
+  id: string
+  label: string
+  mode: "R" | "RW"
+}
+
+/** Groups raw `<resource>:read|write` scopes by resource for scannable table/sheet display. */
+export function summarizeCapabilities(
+  scopes: readonly string[],
+  catalogue: readonly ResourceCatalogueEntry[] = SERVICE_ACCOUNT_RESOURCE_CATALOGUE
+): { items: ResourceCapabilitySummary[]; readCount: number; writeCount: number } {
+  const set = new Set(scopes)
+  const items: ResourceCapabilitySummary[] = []
+  let readCount = 0
+  let writeCount = 0
+  const known = new Set<string>()
+  for (const r of catalogue) {
+    known.add(r.id)
+    const hasW = set.has(`${r.id}:write`)
+    const hasR = hasW || set.has(`${r.id}:read`)
+    if (hasR) {
+      readCount++
+      if (hasW) writeCount++
+      items.push({ id: r.id, label: r.label, mode: hasW ? "RW" : "R" })
+    }
+  }
+  // Surface any newer catalogue resource returned by a future API even if not in fallback.
+  for (const s of set) {
+    const sep = s.lastIndexOf(":")
+    if (sep <= 0) continue
+    const id = s.slice(0, sep)
+    if (known.has(id)) continue
+    known.add(id)
+    const hasW = set.has(`${id}:write`)
+    readCount++
+    if (hasW) writeCount++
+    items.push({ id, label: id, mode: hasW ? "RW" : "R" })
+  }
+  return { items, readCount, writeCount }
+}
 
 /** traveller's tiers. tier0 is unpaid: its delegation is signed already expired. */
 export type Tier = "tier0" | "tier1" | "tier2" | "tier3"

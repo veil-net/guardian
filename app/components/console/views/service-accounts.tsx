@@ -1,23 +1,18 @@
 "use client"
 
 import * as React from "react"
-import { BotIcon, KeyRoundIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, PowerIcon, Trash2Icon } from "lucide-react"
+import { BotIcon, ChevronRightIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { CopyButton } from "@/components/console/copy-button"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
-import { NeedsAuditor } from "@/components/console/discover/scope"
+import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import {
   dataPanel,
   dataPanelBody,
@@ -25,6 +20,8 @@ import {
   Note,
   Page,
   PageHeader,
+  RowOpenButton,
+  rowOpenProps,
   Segmented,
   StatusDot,
   TableRows,
@@ -38,8 +35,23 @@ import { useRefreshServiceAccounts, useServiceAccounts } from "@/hooks/use-servi
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import { ago, fdate } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
+import {
+  SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
+  summarizeCapabilities,
+  type ResourceCatalogueEntry,
+} from "@/lib/guardian/types"
 
 type Filter = "all" | "active" | "inactive"
+
+const FILTERS: readonly Filter[] = ["all", "active", "inactive"]
+
+const parse = (sp: URLSearchParams): { filter: Filter } => {
+  const f = sp.get("filter")
+  return { filter: FILTERS.includes(f as Filter) ? (f as Filter) : "all" }
+}
+
+const href = ({ filter }: { filter: Filter }) =>
+  filter === "all" ? "/manage/service-accounts" : `/manage/service-accounts?filter=${filter}`
 
 const REALM_SCOPE_WORD: Record<ApiServiceAccount["realmScope"], string> = {
   all: "All realms",
@@ -62,7 +74,7 @@ export function ServiceAccountsView() {
       description="Keycloak client_credentials accounts scoped for MCP agents and external automation."
       info={{
         label: "About service accounts",
-        text: "Each service account is a confidential Keycloak client with explicit capability scopes and a realm boundary. Every request to /mcp is authorised against live policy.",
+        text: "Each service account is a confidential Keycloak client with RBAC resource privileges and a realm boundary. Select any row to inspect or configure it in the side panel.",
       }}
     >
       {g.can.realm && (
@@ -79,7 +91,7 @@ export function ServiceAccountsView() {
       <NeedsAuditor
         header={header}
         title="Auditor role required"
-        text="Service accounts are visible to the Auditor and Admin roles. Admins can create, rotate, and revoke them."
+        text="Service accounts are visible to the Auditor and Admin roles. Admins can create, configure, rotate, and revoke them."
       />
     )
   }
@@ -92,14 +104,65 @@ export function ServiceAccountsView() {
   )
 }
 
+function CapabilityBadges({
+  scopes,
+  catalogue,
+}: {
+  scopes: readonly string[]
+  catalogue: readonly ResourceCatalogueEntry[]
+}) {
+  const cap = summarizeCapabilities(scopes, catalogue)
+  if (cap.items.length === 0) {
+    return <span className="text-xs text-muted-foreground">No privileges</span>
+  }
+  const rest = cap.items.slice(3)
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-1">
+        {cap.items.slice(0, 3).map((item) => (
+          <Badge
+            key={item.id}
+            variant="outline"
+            className={cn("gap-1 text-xs", item.mode === "RW" && toneBadge.ok)}
+          >
+            <span>{item.label}</span>
+            <span className="font-mono text-xs font-semibold opacity-80">{item.mode}</span>
+          </Badge>
+        ))}
+        {rest.length > 0 && (
+          <Tooltip>
+            <TooltipTrigger
+              render={<Badge variant="outline" className="text-xs text-muted-foreground tabular-nums" />}
+            >
+              +{rest.length}
+            </TooltipTrigger>
+            <TooltipContent>{rest.map((x) => `${x.label} (${x.mode})`).join(", ")}</TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+      <div className="text-xs text-muted-foreground tabular-nums">
+        {cap.writeCount === 0
+          ? `Read-only · ${cap.readCount} ${cap.readCount === 1 ? "resource" : "resources"}`
+          : `${cap.items.length} ${cap.items.length === 1 ? "resource" : "resources"} · ${cap.readCount} read, ${cap.writeCount} write`}
+      </div>
+    </div>
+  )
+}
+
 function ServiceAccountsPanel() {
   const g = useConsole()
   const list = useServiceAccounts(g.can.audit)
   const refresh = useRefreshServiceAccounts()
+  const [params, setParams] = useAddressParams(parse, href)
   const [query, setQuery] = React.useState("")
-  const [filter, setFilter] = React.useState<Filter>("all")
+  const { filter } = params
 
+  const catalogue = list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE
   const all = list.data?.serviceAccounts ?? []
+  const realmNames = React.useMemo(
+    () => new Map(g.allRealms.map((r) => [r.id, r.name])),
+    [g.allRealms]
+  )
   const q = query.trim().toLowerCase()
   const rows = all
     .filter((sa) => {
@@ -107,32 +170,61 @@ function ServiceAccountsPanel() {
       const active = statusOf(sa).active
       return filter === "active" ? active : !active
     })
-    .filter(
-      (sa) =>
-        !q ||
-        `${sa.name} ${sa.description} ${sa.clientId} ${sa.scopes.join(" ")}`.toLowerCase().includes(q)
-    )
+    .filter((sa) => {
+      if (!q) return true
+      const cap = summarizeCapabilities(sa.scopes, catalogue)
+      const labels = cap.items.map((x) => x.label).join(" ")
+      return `${sa.name} ${sa.description} ${sa.clientId} ${sa.scopes.join(" ")} ${labels}`.toLowerCase().includes(q)
+    })
   const { pageRows, pager } = usePager(rows, 20, `${filter}|${q}`)
+  const narrowed = filter !== "all" || q !== ""
+  const clear = () => {
+    setParams({ filter: "all" })
+    setQuery("")
+  }
   const mcpUrl = list.data?.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
+  const tokenUrl =
+    list.data?.tokenUrl ?? `${g.deployment.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`
+
+  const realmListLabel = (sa: ApiServiceAccount) =>
+    sa.realmIds.map((id) => realmNames.get(id) ?? id).join(", ")
 
   return (
     <Card className={cn("min-h-70 gap-0 py-0", dataPanel)}>
-      <Note className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b">
-        <span>MCP Streamable HTTP endpoint:</span>
-        <span className="font-mono text-foreground select-all">{mcpUrl}</span>
+      <Note className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span>MCP endpoint:</span>
+          <span className="font-mono break-all text-foreground select-all">{mcpUrl}</span>
+          <CopyButton value={mcpUrl} label="Copy MCP endpoint" />
+        </span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span>Token URL:</span>
+          <span className="font-mono break-all text-foreground select-all">{tokenUrl}</span>
+          <CopyButton value={tokenUrl} label="Copy token URL" />
+        </span>
       </Note>
       <DataToolbar>
-        <TableSearch value={query} onChange={setQuery} placeholder="Name, client ID or scope" label="Search service accounts" />
+        <TableSearch
+          value={query}
+          onChange={setQuery}
+          placeholder="Name, client ID or resource"
+          label="Search service accounts"
+        />
         <Segmented
           label="Filter service accounts"
           value={filter}
-          onValueChange={(v) => setFilter(v as Filter)}
+          onValueChange={(v) => setParams({ filter: v as Filter })}
           items={[
             { value: "all", label: "All", count: all.length },
             { value: "active", label: "Active", count: all.filter((s) => statusOf(s).active).length },
             { value: "inactive", label: "Inactive", count: all.filter((s) => !statusOf(s).active).length },
           ]}
         />
+        {narrowed && (
+          <Button variant="ghost" size="sm" onClick={clear}>
+            Clear filters
+          </Button>
+        )}
         <TableRefresh refresh={refresh} label="Refresh service accounts" />
       </DataToolbar>
 
@@ -162,30 +254,37 @@ function ServiceAccountsPanel() {
               {pageRows.map((sa) => {
                 const st = statusOf(sa)
                 return (
-                  <li key={sa.id} className="flex flex-col gap-2 px-4 py-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate font-mono font-medium">{sa.name}</div>
-                        <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
+                  <li key={sa.id} className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => g.openServiceAccount(sa.id)}
+                      className="flex w-full flex-col gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-mono font-medium">{sa.name}</div>
+                          <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
+                        </div>
+                        <ChevronRightIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                       </div>
-                      <ServiceAccountMenu sa={sa} canEdit={g.can.realm && !sa.revoked} />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="inline-flex items-center gap-1.5">
-                        <StatusDot tone={st.tone} className="size-2" />
-                        {st.label}
-                      </span>
-                      <span className="text-muted-foreground">·</span>
-                      <span>{REALM_SCOPE_WORD[sa.realmScope]}</span>
-                      <span className="text-muted-foreground">·</span>
-                      <span className="tabular-nums">{sa.scopes.length} scopes</span>
-                      <span className="text-muted-foreground">·</span>
-                      <span className="text-muted-foreground tabular-nums">
-                        {sa.revoked && sa.revokedAt
-                          ? `Revoked ${fdate(sa.revokedAt)}`
-                          : `Expires ${fdate(sa.expiresAt)}`}
-                      </span>
-                    </div>
+                      <CapabilityBadges scopes={sa.scopes} catalogue={catalogue} />
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="inline-flex items-center gap-1.5">
+                          <StatusDot tone={st.tone} className="size-2" />
+                          {st.label}
+                        </span>
+                        <span className="text-muted-foreground">·</span>
+                        <span>
+                          {sa.realmScope === "specific" && sa.realmIds.length > 0
+                            ? realmListLabel(sa)
+                            : REALM_SCOPE_WORD[sa.realmScope]}
+                        </span>
+                        <span className="text-muted-foreground">·</span>
+                        <span className="font-mono text-muted-foreground tabular-nums">
+                          {sa.revoked && sa.revokedAt ? `Revoked ${fdate(sa.revokedAt)}` : `Expires ${fdate(sa.expiresAt)}`}
+                        </span>
+                      </div>
+                    </button>
                   </li>
                 )
               })}
@@ -195,13 +294,13 @@ function ServiceAccountsPanel() {
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={tableHead}>Service account</TableHead>
-                  <TableHead className={cn(tableHead, "w-56")}>Capabilities</TableHead>
-                  <TableHead className={cn(tableHead, "w-36")}>Realm scope</TableHead>
+                  <TableHead className={cn(tableHead, "w-76")}>Capabilities</TableHead>
+                  <TableHead className={cn(tableHead, "w-40")}>Realm scope</TableHead>
                   <TableHead className={cn(tableHead, "w-28")}>Status</TableHead>
                   <TableHead className={cn(tableHead, "w-32")}>Expires</TableHead>
                   <TableHead className={cn(tableHead, "w-28")}>Last used</TableHead>
-                  <TableHead className={cn(tableHead, "w-14")}>
-                    <span className="sr-only">Actions</span>
+                  <TableHead className={cn(tableHead, "w-10")}>
+                    <span className="sr-only">Open</span>
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -209,10 +308,14 @@ function ServiceAccountsPanel() {
                 {pageRows.map((sa) => {
                   const st = statusOf(sa)
                   return (
-                    <TableRow key={sa.id} className={cn(!st.active && "text-muted-foreground")}>
+                    <TableRow
+                      key={sa.id}
+                      {...rowOpenProps(() => g.openServiceAccount(sa.id))}
+                      className={cn(!st.active && "text-muted-foreground")}
+                    >
                       <TableCell className={tableCell}>
                         <div className="min-w-0">
-                          <div className="truncate font-mono font-medium">{sa.name}</div>
+                          <div className="truncate font-mono font-medium text-foreground">{sa.name}</div>
                           <div className="truncate font-mono text-xs text-muted-foreground">{sa.clientId}</div>
                           {sa.description && (
                             <div className="max-w-72 truncate text-xs text-muted-foreground">{sa.description}</div>
@@ -220,41 +323,30 @@ function ServiceAccountsPanel() {
                         </div>
                       </TableCell>
                       <TableCell className={tableCell}>
-                        <div className="flex flex-wrap gap-1">
-                          {sa.scopes.slice(0, 3).map((s) => (
-                            <Badge key={s} variant="outline" className="font-mono text-xs">
-                              {s}
-                            </Badge>
-                          ))}
-                          {sa.scopes.length > 3 && (
-                            <Badge variant="outline" className={cn(toneBadge.muted, "text-xs tabular-nums")}>
-                              +{sa.scopes.length - 3}
-                            </Badge>
-                          )}
-                        </div>
+                        <CapabilityBadges scopes={sa.scopes} catalogue={catalogue} />
                       </TableCell>
                       <TableCell className={cn(tableCell, "text-xs")}>
                         <div>{REALM_SCOPE_WORD[sa.realmScope]}</div>
-                        {sa.realmScope === "specific" && (
-                          <div className="text-muted-foreground tabular-nums">
-                            {sa.realmIds.length} sub-realm{sa.realmIds.length === 1 ? "" : "s"}
-                          </div>
+                        {sa.realmScope === "specific" && sa.realmIds.length > 0 && (
+                          <div className="max-w-36 truncate font-mono text-muted-foreground">{realmListLabel(sa)}</div>
                         )}
                       </TableCell>
                       <TableCell className={cn(tableCell, "text-xs")}>
-                        <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-foreground">
                           <StatusDot tone={st.tone} className="size-2" />
                           {st.label}
                         </span>
                       </TableCell>
-                      <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>
+                      <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground tabular-nums")}>
                         {sa.revoked && sa.revokedAt ? `Revoked ${fdate(sa.revokedAt)}` : fdate(sa.expiresAt)}
                       </TableCell>
-                      <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>
+                      <TableCell className={cn(tableCell, "font-mono text-xs text-muted-foreground tabular-nums")}>
                         {sa.lastUsedAt ? ago(sa.lastUsedAt) : "Never"}
                       </TableCell>
                       <TableCell className={tableCell}>
-                        <ServiceAccountMenu sa={sa} canEdit={g.can.realm && !sa.revoked} />
+                        <RowOpenButton name={`Open ${sa.name}`} onOpen={() => g.openServiceAccount(sa.id)}>
+                          <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground" />
+                        </RowOpenButton>
                       </TableCell>
                     </TableRow>
                   )
@@ -263,53 +355,12 @@ function ServiceAccountsPanel() {
             </Table>
 
             {rows.length === 0 && (
-              <NoMatch
-                onClear={() => {
-                  setQuery("")
-                  setFilter("all")
-                }}
-              >
-                No service account matches.
-              </NoMatch>
+              <NoMatch onClear={clear}>No service account matches.</NoMatch>
             )}
           </>
         )}
       </div>
       {rows.length > 0 && <DataPager pager={pager} />}
     </Card>
-  )
-}
-
-function ServiceAccountMenu({ sa, canEdit }: { sa: ApiServiceAccount; canEdit: boolean }) {
-  const g = useConsole()
-  if (!canEdit) return null
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${sa.name}`} />}>
-        <MoreHorizontalIcon className="size-4" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onClick={() => g.openModal({ kind: "edit-service-account", serviceAccountId: sa.id })}>
-          <PencilIcon />
-          Edit scopes &amp; realms
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => g.openModal({ kind: "rotate-service-account", serviceAccountId: sa.id })}>
-          <KeyRoundIcon />
-          Rotate secret
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => g.openModal({ kind: "toggle-service-account", serviceAccountId: sa.id })}>
-          <PowerIcon />
-          {sa.enabled ? "Disable" : "Enable"}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          variant="destructive"
-          onClick={() => g.openModal({ kind: "delete-service-account", serviceAccountId: sa.id })}
-        >
-          <Trash2Icon />
-          Revoke
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   )
 }

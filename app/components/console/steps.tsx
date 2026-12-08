@@ -85,7 +85,7 @@ export function StepsHeader({ steps, at, onGo }: { steps: Step[]; at: number; on
 export function StepBody({ at, dir, children, className }: { at: number; dir: 1 | -1; children: React.ReactNode; className?: string }) {
   return (
     <AnimatePresence mode="wait" initial={false} custom={dir}>
-      <motion.div key={at} custom={dir} {...stepMotion} className={cn("flex flex-col gap-5", className)}>
+      <motion.div key={at} custom={dir} {...stepMotion} className={cn("flex min-w-0 flex-col gap-5", className)}>
         {children}
       </motion.div>
     </AnimatePresence>
@@ -193,7 +193,7 @@ export function StepsForm({
 
       <StepsHeader steps={steps} at={flow.at} onGo={go} />
 
-      <div className="-mx-4 overflow-y-auto px-4 py-1">
+      <div className="-mx-4 min-w-0 overflow-y-auto px-4 py-1">
         {blocked && (
           <div role="alert" className="mb-4 flex gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26">
             <StatusDot tone="bad" className="mt-1.5 size-2" />

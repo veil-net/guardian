@@ -28,12 +28,12 @@ import { ArchiveRealmDialog, NewRealmDialog } from "@/components/console/realm-d
 import { RevokeDialog } from "@/components/console/revoke-dialog"
 import {
   DeleteServiceAccountDialog,
-  EditServiceAccountDialog,
   NewServiceAccountDialog,
   RotateServiceAccountDialog,
   ServiceAccountSecretDialog,
   ToggleServiceAccountDialog,
 } from "@/components/console/service-account-dialogs"
+import { ServiceAccountSheet } from "@/components/console/service-account-sheet"
 
 /** Every sheet and dialog the console opens, mounted once and driven by the store. */
 export function ConsoleOverlays() {
@@ -64,8 +64,8 @@ export function ConsoleOverlays() {
       <RotateKeysDialog />
       <StartReviewDialog />
       <NewAuditDialog />
+      <ServiceAccountSheet />
       <NewServiceAccountDialog />
-      <EditServiceAccountDialog />
       <ToggleServiceAccountDialog />
       <RotateServiceAccountDialog />
       <DeleteServiceAccountDialog />

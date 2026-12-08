@@ -32,7 +32,13 @@ import type {
   UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
 import { DEFAULT_GENESIS_FALLBACK, strictFallbackProblem } from "@/lib/guardian/fallback"
-import type { AccountRealmScope, NodeFallback } from "@/lib/guardian/types"
+import {
+  SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
+  SERVICE_ACCOUNT_SCOPES,
+  SLUG_ID,
+  type AccountRealmScope,
+  type NodeFallback,
+} from "@/lib/guardian/types"
 import {
   ACCOUNT_EVENTS,
   ACCOUNTS,
@@ -256,7 +262,7 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["PATCH", pathOf("accounts/:id"), ["admin"]],
   ["DELETE", pathOf("accounts/:id"), ["admin"]],
 
-  ["GET", pathOf("service-accounts(/:id)?"), ["auditor"]],
+  ["GET", pathOf("service-accounts(/(events|events\\.csv|:id))?"), ["auditor"]],
   ["POST", pathOf("service-accounts(/:id/rotate)?"), ["admin"]],
   ["PATCH", pathOf("service-accounts/:id"), ["admin"]],
   ["DELETE", pathOf("service-accounts/:id"), ["admin"]],
@@ -707,31 +713,30 @@ function createFixtureBackend(): FixtureBackend {
     if (a === "service-accounts") {
       const mcpUrl = `${DEPLOYMENT.apiUrl.replace(/\/+$/, "")}/mcp`
       const tokenUrl = `${DEPLOYMENT.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`
-      const availableScopes = [
-        "realms:read",
-        "realms:manage",
-        "accounts:read",
-        "accounts:provision-scoped",
-        "nodes:read",
-        "nodes:manage",
-        "nodes:control",
-        "telemetry:read",
-        "inventory:read",
-        "audit:read",
-        "pki:read",
-        "pki:manage",
-      ] as const
-      const SA_NAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
+      const availableScopes = SERVICE_ACCOUNT_SCOPES
+      const catalogue = [...SERVICE_ACCOUNT_RESOURCE_CATALOGUE]
       if (!id && method === "GET") {
-        return { mcpUrl, tokenUrl, availableScopes, serviceAccounts }
+        return { mcpUrl, tokenUrl, availableScopes, catalogue, serviceAccounts }
       }
       if (id === "events" && !b && method === "GET") {
         return fixturePage([], query)
       }
+      if (id === "events.csv" && !b && method === "GET") {
+        return new Download({
+          type: "text/csv; charset=utf-8",
+          filename: fixtureCsvName("service-account-events", query),
+          text: fixtureCsv(
+            ["at", "actor", "action", "name", "client_id", "outcome", "detail", "error", "source_addr"],
+            [],
+            query,
+            () => []
+          ),
+        })
+      }
       if (!id && method === "POST") {
         const input = body as CreateServiceAccountBody
         const cleanName = typeof input.name === "string" ? input.name.trim().toLowerCase() : ""
-        if (!SA_NAME.test(cleanName)) {
+        if (!SLUG_ID.test(cleanName)) {
           throw new Refusal(400, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
         }
         if (typeof input.expiresInDays !== "number" || !Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365) {

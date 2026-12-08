@@ -22,12 +22,18 @@ test.describe("service accounts", () => {
     await d.getByLabel("Expires in (days)").fill("60")
     await d.getByRole("button", { name: "Next" }).click()
 
-    // Step 2: Capabilities
-    await d.getByRole("checkbox", { name: /Read PQC inventory/ }).click()
+    // Step 2: Resource privileges (shadcn Switch matrix — Write implies Read)
+    await d.getByRole("switch", { name: "PQC inventory read" }).click()
+    await d.getByRole("switch", { name: "Authorities write" }).click()
+    await expect(d.getByRole("switch", { name: "Authorities read" })).toBeChecked()
     await d.getByRole("button", { name: "Next" }).click()
 
-    // Step 3: Realm scope
-    await d.getByText("Own created sub-realms").click()
+    // Step 3: Realm scope (Specific sub-realms via searchable multi-select Combobox)
+    await d.getByText("Specific sub-realms").click()
+    const realmInput = d.getByLabel("Search sub-realms")
+    await realmInput.click()
+    await realmInput.fill("lab")
+    await page.getByRole("option", { name: /lab/ }).click()
     await d.getByRole("button", { name: "Next" }).click()
 
     // Step 4: Review & Submit
@@ -43,24 +49,21 @@ test.describe("service accounts", () => {
 
     await expect(listView.getByText("cyber-defense-bot")).toBeVisible()
 
-    // Edit scopes & description (name is immutable, never sent in PATCH)
-    await listView.getByRole("button", { name: "Actions for cyber-defense-bot" }).click()
-    await page.getByRole("menuitem", { name: /Edit scopes/ }).click()
-    const editDialog = dialog(page, "Edit cyber-defense-bot")
-    await expect(editDialog).toBeVisible()
-    await editDialog.getByLabel("Description").fill("Updated SOC bot description.")
-    await editDialog.getByRole("button", { name: "Save changes" }).click()
+    // Open ServiceAccountSheet side panel to edit description, disable, rotate secret, and revoke
+    await listView.getByRole("button", { name: /cyber-defense-bot/ }).click()
+    const sheet = page.getByRole("dialog", { name: "cyber-defense-bot", exact: true })
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel("Description").fill("Updated SOC bot description.")
+    await sheet.getByRole("button", { name: "Save changes" }).click()
 
-    // Disable confirmation dialog
-    await listView.getByRole("button", { name: "Actions for cyber-defense-bot" }).click()
-    await page.getByRole("menuitem", { name: "Disable" }).click()
+    // Disable confirmation dialog from side panel header
+    await sheet.getByRole("button", { name: "Disable" }).click()
     const disableDialog = dialog(page, /Disable cyber-defense-bot/)
     await expect(disableDialog).toBeVisible()
     await disableDialog.getByRole("button", { name: "Disable" }).click()
 
-    // Rotate secret
-    await listView.getByRole("button", { name: "Actions for cyber-defense-bot" }).click()
-    await page.getByRole("menuitem", { name: "Rotate secret" }).click()
+    // Rotate secret from side panel footer
+    await sheet.getByRole("button", { name: "Rotate secret" }).click()
     const rotateDialog = dialog(page, "Rotate client secret?")
     await expect(rotateDialog).toBeVisible()
     await rotateDialog.getByRole("button", { name: "Rotate secret" }).click()
@@ -69,16 +72,18 @@ test.describe("service accounts", () => {
     await expect(rotatedDialog).toBeVisible()
     await rotatedDialog.getByRole("button", { name: "Done" }).click()
 
-    // Soft-revoke
-    await listView.getByRole("button", { name: "Actions for cyber-defense-bot" }).click()
-    await page.getByRole("menuitem", { name: "Revoke" }).click()
+    // Soft-revoke from side panel footer
+    await sheet.getByRole("button", { name: "Revoke" }).click()
     const delDialog = dialog(page, /Revoke cyber-defense-bot/)
     await expect(delDialog).toBeVisible()
     await delDialog.getByRole("button", { name: "Revoke service account" }).click()
 
-    // Revoked row stays visible with Revoked status and no Actions menu
+    // Revoked row stays visible with Revoked status and opens read-only in side panel
     await expect(listView.getByText("cyber-defense-bot")).toBeVisible()
-    await expect(listView.getByRole("button", { name: "Actions for cyber-defense-bot" })).toHaveCount(0)
+    await listView.getByRole("button", { name: /cyber-defense-bot/ }).click()
+    const revokedSheet = page.getByRole("dialog", { name: "cyber-defense-bot", exact: true })
+    await expect(revokedSheet).toBeVisible()
+    await expect(revokedSheet.getByRole("button", { name: "Save changes" })).toHaveCount(0)
   })
 
   test("enforces auditor read-only and blocks user and manager roles", async ({ page }) => {
