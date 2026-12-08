@@ -249,7 +249,7 @@ export enum Reason {
    */
   REASON_HOLE_PUNCH_DISABLED = 24,
   /**
-   * REASON_EXPORT_NO_SIGNAL - Export was enabled with none of metrics, traces and logs chosen: nothing to export.
+   * REASON_EXPORT_NO_SIGNAL - Export was enabled with none of metrics, traces, logs and flows chosen: nothing to export.
    * Refused rather than taken as "off", so an enabled export always sends something and a
    * configuration that names nothing says so. INVALID_ARGUMENT.
    */
@@ -567,6 +567,78 @@ export function reasonToJSON(object: Reason): string {
 }
 
 /**
+ * RealmRelation is where another anchor's realm stands to this anchor's.
+ *
+ * UNSPECIFIED is the daemon not having filled the field in; UNESTABLISHED is a peer
+ * nothing has authenticated, which is a real answer. See Reachability for why the two
+ * are kept apart.
+ */
+export enum RealmRelation {
+  REALM_RELATION_UNSPECIFIED = 0,
+  /** REALM_RELATION_UNESTABLISHED - Nothing has established where the peer sits, or where this anchor does. */
+  REALM_RELATION_UNESTABLISHED = 1,
+  /** REALM_RELATION_SAME - The same realm: the only relation that permits data. */
+  REALM_RELATION_SAME = 2,
+  /** REALM_RELATION_ANCESTOR - The peer's realm is above this anchor's, and may carry for it. */
+  REALM_RELATION_ANCESTOR = 3,
+  /**
+   * REALM_RELATION_DESCENDANT - The peer's realm is below this anchor's. This anchor may carry for it, not the
+   * reverse.
+   */
+  REALM_RELATION_DESCENDANT = 4,
+  /** REALM_RELATION_UNRELATED - The realms sit on different branches of the tree and do not deal with each other. */
+  REALM_RELATION_UNRELATED = 5,
+  UNRECOGNIZED = -1,
+}
+
+export function realmRelationFromJSON(object: any): RealmRelation {
+  switch (object) {
+    case 0:
+    case "REALM_RELATION_UNSPECIFIED":
+      return RealmRelation.REALM_RELATION_UNSPECIFIED;
+    case 1:
+    case "REALM_RELATION_UNESTABLISHED":
+      return RealmRelation.REALM_RELATION_UNESTABLISHED;
+    case 2:
+    case "REALM_RELATION_SAME":
+      return RealmRelation.REALM_RELATION_SAME;
+    case 3:
+    case "REALM_RELATION_ANCESTOR":
+      return RealmRelation.REALM_RELATION_ANCESTOR;
+    case 4:
+    case "REALM_RELATION_DESCENDANT":
+      return RealmRelation.REALM_RELATION_DESCENDANT;
+    case 5:
+    case "REALM_RELATION_UNRELATED":
+      return RealmRelation.REALM_RELATION_UNRELATED;
+    case -1:
+    case "UNRECOGNIZED":
+    default:
+      return RealmRelation.UNRECOGNIZED;
+  }
+}
+
+export function realmRelationToJSON(object: RealmRelation): string {
+  switch (object) {
+    case RealmRelation.REALM_RELATION_UNSPECIFIED:
+      return "REALM_RELATION_UNSPECIFIED";
+    case RealmRelation.REALM_RELATION_UNESTABLISHED:
+      return "REALM_RELATION_UNESTABLISHED";
+    case RealmRelation.REALM_RELATION_SAME:
+      return "REALM_RELATION_SAME";
+    case RealmRelation.REALM_RELATION_ANCESTOR:
+      return "REALM_RELATION_ANCESTOR";
+    case RealmRelation.REALM_RELATION_DESCENDANT:
+      return "REALM_RELATION_DESCENDANT";
+    case RealmRelation.REALM_RELATION_UNRELATED:
+      return "REALM_RELATION_UNRELATED";
+    case RealmRelation.UNRECOGNIZED:
+    default:
+      return "UNRECOGNIZED";
+  }
+}
+
+/**
  * Secret is key material supplied to the daemon.
  *
  * Two ways in, because both are legitimate and which is right depends on how the parent
@@ -664,7 +736,31 @@ export interface Peer {
    * carries traffic; `sending` says which one this anchor sends on.
    */
   outbound?: Connection | undefined;
-  inbound?: Connection | undefined;
+  inbound?:
+    | Connection
+    | undefined;
+  /**
+   * Relation is where this peer's realm stands to this anchor's, from the peer's side:
+   * an ancestor is a realm above this anchor's. UNESTABLISHED for a peer that has not
+   * been authenticated, and for every peer while this anchor's own place in the tree is
+   * not established.
+   */
+  relation: RealmRelation;
+  /**
+   * OffersRelay reports whether the peer has advertised that it carries traffic for
+   * others, the bit every relayed path is gated on. Its own claim, not a local
+   * decision: whether it would carry for this anchor also takes can_engage and a
+   * relation of SAME or ANCESTOR.
+   */
+  offersRelay: boolean;
+  /**
+   * DataRefused reports whether the data gate refuses this peer on facts it already
+   * holds: a block, a realm, or compartments it has decided against. False both for a peer
+   * can_exchange_data allows and for one not decided yet, so the two read apart. Read it
+   * for a peer whose relation is SAME: for one in another realm, which data never
+   * reaches, it can stay false while the facts it would judge never arrive.
+   */
+  dataRefused: boolean;
 }
 
 /** Connection is one of the connections an anchor holds to a peer. */
@@ -882,6 +978,9 @@ function createBasePeer(): Peer {
     canEngage: false,
     outbound: undefined,
     inbound: undefined,
+    relation: 0,
+    offersRelay: false,
+    dataRefused: false,
   };
 }
 
@@ -943,6 +1042,15 @@ export const Peer: MessageFns<Peer> = {
     }
     if (message.inbound !== undefined) {
       Connection.encode(message.inbound, writer.uint32(138).fork()).join();
+    }
+    if (message.relation !== 0) {
+      writer.uint32(144).int32(message.relation);
+    }
+    if (message.offersRelay !== false) {
+      writer.uint32(152).bool(message.offersRelay);
+    }
+    if (message.dataRefused !== false) {
+      writer.uint32(160).bool(message.dataRefused);
     }
     return writer;
   },
@@ -1096,6 +1204,30 @@ export const Peer: MessageFns<Peer> = {
             message.inbound = Connection.decode(reader, reader.uint32());
             continue;
           }
+          case 18: {
+            if (tag !== 144) {
+              break;
+            }
+
+            message.relation = reader.int32() as any;
+            continue;
+          }
+          case 19: {
+            if (tag !== 152) {
+              break;
+            }
+
+            message.offersRelay = reader.bool();
+            continue;
+          }
+          case 20: {
+            if (tag !== 160) {
+              break;
+            }
+
+            message.dataRefused = reader.bool();
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -1163,6 +1295,17 @@ export const Peer: MessageFns<Peer> = {
         : false,
       outbound: isSet(object.outbound) ? Connection.fromJSON(object.outbound) : undefined,
       inbound: isSet(object.inbound) ? Connection.fromJSON(object.inbound) : undefined,
+      relation: isSet(object.relation) ? realmRelationFromJSON(object.relation) : 0,
+      offersRelay: isSet(object.offersRelay)
+        ? globalThis.Boolean(object.offersRelay)
+        : isSet(object.offers_relay)
+        ? globalThis.Boolean(object.offers_relay)
+        : false,
+      dataRefused: isSet(object.dataRefused)
+        ? globalThis.Boolean(object.dataRefused)
+        : isSet(object.data_refused)
+        ? globalThis.Boolean(object.data_refused)
+        : false,
     };
   },
 
@@ -1219,6 +1362,15 @@ export const Peer: MessageFns<Peer> = {
     if (message.inbound !== undefined) {
       obj.inbound = Connection.toJSON(message.inbound);
     }
+    if (message.relation !== 0) {
+      obj.relation = realmRelationToJSON(message.relation);
+    }
+    if (message.offersRelay !== false) {
+      obj.offersRelay = message.offersRelay;
+    }
+    if (message.dataRefused !== false) {
+      obj.dataRefused = message.dataRefused;
+    }
     return obj;
   },
 
@@ -1250,6 +1402,9 @@ export const Peer: MessageFns<Peer> = {
     message.inbound = (object.inbound !== undefined && object.inbound !== null)
       ? Connection.fromPartial(object.inbound)
       : undefined;
+    message.relation = object.relation ?? 0;
+    message.offersRelay = object.offersRelay ?? false;
+    message.dataRefused = object.dataRefused ?? false;
     return message;
   },
 };
