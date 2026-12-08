@@ -223,29 +223,33 @@ outbound. See [overlay.md](overlay.md#ports).
 #### Through a Cloudflare tunnel
 
 `GUARDIAN_INGRESS=cloudflare` is the second ingress mode, for a `GUARDIAN_HOST`
-that is a Cloudflare hostname. A `cloudflared` service then carries the app,
-sign-in and renewal, while telemetry comes in on the published 443 at
-`GUARDIAN_HOST_IP`. That service dials out to Cloudflare and publishes nothing.
-With `direct`, the default, it is not started:
+that is a Cloudflare hostname. A `cloudflared` service carries the app,
+sign-in, node renewal, MCP, and OTLP/gRPC telemetry over `GUARDIAN_HOST:443`.
+That service dials out to Cloudflare and publishes nothing, so no host port
+needs to be exposed (`GUARDIAN_BIND_ADDR=127.0.0.1` is supported and
+`GUARDIAN_HOST_IP` is optional). With `direct`, the default, it is not started:
 
 1. Put the tunnel's token at `secrets/cloudflared_token`: the one string after
    `--token` on the dashboard's connector page.
-2. Set `GUARDIAN_INGRESS=cloudflare`, `GUARDIAN_HOST` to the tunnel's public DNS
-   name and `GUARDIAN_HOST_IP` to this host's IP — in `.env.example` before the
-   first run, in `secrets/.env` after — and run `./setup.sh`. It derives
-   `COMPOSE_PROFILES=tunnel`, which is what starts the service. It refuses a
-   missing or malformed token, a `GUARDIAN_HOST` that is an address, no
-   `GUARDIAN_HOST_IP`, a loopback `GUARDIAN_BIND_ADDR`, and `GUARDIAN_TLS=acme`:
-   TLS-ALPN would reach Cloudflare's edge, never caddy. Setting `direct` again
-   and re-running removes the tunnel.
-3. In the dashboard, give the tunnel one public hostname, `GUARDIAN_HOST`, to
-   the service `https://caddy:8444` -- caddy's door for the tunnel, which no
-   port publishes -- with these TLS settings:
+2. Set `GUARDIAN_INGRESS=cloudflare` and `GUARDIAN_HOST` to the tunnel's public
+   DNS name — in `.env.example` before the first run, in `secrets/.env` after —
+   and run `./setup.sh`. It derives `COMPOSE_PROFILES=tunnel`, which is what
+   starts the service, sets `GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and
+   leaves `GUARDIAN_OTLP_CA_FILE` empty (so nodes verify Cloudflare's public
+   edge certificate with their OS trust store). It refuses a missing or
+   malformed token, a `GUARDIAN_HOST` that is an address, and
+   `GUARDIAN_TLS=acme`: TLS-ALPN would reach Cloudflare's edge, never caddy.
+   Setting `direct` again and re-running removes the tunnel.
+3. In the Cloudflare dashboard, enable **Network → gRPC** on the zone, and give
+   the tunnel one public hostname, `GUARDIAN_HOST`, to the service
+   `https://caddy:8444` — caddy's door for the tunnel, which no port publishes —
+   with these Origin Request settings:
 
 | Setting | Value | Why |
 |---|---|---|
 | Origin Server Name | `GUARDIAN_HOST` | caddy holds a certificate for that one name; without it the tunnel asks for `caddy` and the handshake fails |
 | CA Pool | `/etc/cloudflared/ca/ca.crt` | the stack's CA, mounted into the tunnel for `GUARDIAN_TLS=internal`. Empty for `own`, whose certificate the system roots verify |
+| HTTP2 connection | **On** (`http2Origin: true`) | OTLP telemetry is gRPC, which requires HTTP/2 end-to-end; `cloudflared` defaults to HTTP/1.1 to the origin unless enabled, while caddy's `:8444` listener already serves `h2` |
 
 Leave No TLS Verify off. The hop is inside the host, but it is the one that
 would then take any certificate at all.
@@ -253,21 +257,20 @@ would then take any certificate at all.
 The route lives in the dashboard, not in this repository, so no edit here fixes
 it if it stops pointing at `https://caddy:8444`. What changes behind it:
 
-- **TLS for browsers and renewal ends at Cloudflare's edge.** It presents
-  Cloudflare's certificate, and sees each request unencrypted before the
-  tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
+- **TLS for browsers, renewal, MCP, and telemetry ends at Cloudflare's edge.**
+  It presents Cloudflare's certificate, and sees each request unencrypted before
+  the tunnel re-encrypts it to caddy. Where a deployment has to assert that TLS
   ends inside its own boundary (SC-8, see [compliance.md](compliance.md)),
   Cloudflare is now inside it.
-- **Telemetry does not use the tunnel.** OTLP is gRPC, which the tunnel does not
-  carry, so every manifest's export endpoint is `GUARDIAN_HOST_IP:443`, straight
-  to caddy. There nodes meet caddy's own certificate, and with `internal` the
-  export block carries the stack's CA as `caCert`, so a node verifies it with
-  nothing installed. Behind the tunnel that is the whole of it: renewal and the
-  console present Cloudflare's certificate, so no node or workstation needs
-  `ca-public/ca.crt` at all. conflux copies the block, endpoint and CA, into
-  `conflux.json` at enrolment and never reads it again. A node enrolled before
-  `GUARDIAN_HOST_IP` changed keeps what it had until that file is edited or the
-  node is re-enrolled. setup.sh warns when the endpoint changes.
+- **Telemetry travels over the tunnel at `GUARDIAN_HOST:443`.** Every manifest's
+  export endpoint is `GUARDIAN_HOST:443` with no embedded `caCert`, so nodes
+  verify Cloudflare's public edge certificate against their OS root store and
+  need no `ca-public/ca.crt` installed (even when `GUARDIAN_TLS=internal` is
+  used on the internal `cloudflared → caddy:8444` hop). conflux copies the
+  export block into `conflux.json` at enrolment and never reads it again: a node
+  enrolled before switching ingress keeps its previous endpoint until
+  `conflux.json` is edited or the node is re-enrolled. `setup.sh` warns when the
+  endpoint changes.
 - **Every request arrives from the tunnel**, and the client's address with it,
   in the `CF-Connecting-IP` header Cloudflare's edge writes. caddy believes that
   header on 8444 alone, the listener only containers on the stack's networks
@@ -276,9 +279,8 @@ it if it stops pointing at `https://caddy:8444`. What changes behind it:
   client's address. On the published 443, where anybody can send that header,
   it is ignored. The API counts each operator's requests by their own token,
   so operators behind the tunnel do not share a throttle either.
-- **443 stays published** on `GUARDIAN_BIND_ADDR`, and has to be reachable at
-  `GUARDIAN_HOST_IP` — through a port forward, where the host is behind NAT.
-  setup.sh refuses a loopback one.
+- **No public port 443 is required.** You may set `GUARDIAN_BIND_ADDR=127.0.0.1`
+  and leave `GUARDIAN_HOST_IP` empty when all traffic enters through the tunnel.
 
 ### Resource minimums
 

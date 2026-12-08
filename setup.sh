@@ -485,11 +485,15 @@ fi
 TLS_MODE="${CONF[GUARDIAN_TLS]:-}"
 TLS_CERT="${CONF[GUARDIAN_TLS_CERT]:-}"
 TLS_KEY="${CONF[GUARDIAN_TLS_KEY]:-}"
+TLS_CA="${CONF[GUARDIAN_TLS_CA]:-}"
 ACME_EMAIL="${CONF[GUARDIAN_ACME_EMAIL]:-}"
 # Relative to this directory, wherever setup was run from.
 case "$TLS_CERT" in ""|/*) ;; *) TLS_CERT="${ROOT}/${TLS_CERT}" ;; esac
 case "$TLS_KEY" in ""|/*) ;; *) TLS_KEY="${ROOT}/${TLS_KEY}" ;; esac
+case "$TLS_CA" in ""|/*) ;; *) TLS_CA="${ROOT}/${TLS_CA}" ;; esac
 INSTALL_EDGE=0
+INSTALL_EDGE_CA=0
+HAVE_EDGE_CA=0
 # own_cert_problem CERT NAME -- why CERT cannot be caddy's for GUARDIAN_HOST (and
 # GUARDIAN_HOST_IP), or nothing; and a warning when it expires within 30 days.
 # The same checks for a certificate named now and for one an earlier run
@@ -530,6 +534,18 @@ case "$TLS_MODE" in
       [ -z "$why" ] || problem "${why}. Name the current one in GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY."
     else
       problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
+    fi
+    if [ -n "$TLS_CA" ]; then
+      if [ ! -r "$TLS_CA" ]; then
+        problem "GUARDIAN_TLS_CA ${TLS_CA} cannot be read"
+      elif ! openssl x509 -in "$TLS_CA" -noout >/dev/null 2>&1; then
+        problem "GUARDIAN_TLS_CA ${TLS_CA} is not a PEM certificate"
+      else
+        INSTALL_EDGE_CA=1
+        HAVE_EDGE_CA=1
+      fi
+    elif [ "$INSTALL_EDGE" -eq 0 ] && [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
+      HAVE_EDGE_CA=1
     fi ;;
   acme)
     case "$HOST_KIND" in
@@ -575,15 +591,6 @@ PYEOF
     # The tunnel routes a hostname in a Cloudflare zone, and nothing else.
     [ "$HOST_KIND" != ip ] && [ "$HOST_KIND" != local ] \
       || problem "GUARDIAN_INGRESS=cloudflare wants GUARDIAN_HOST to be the tunnel's public DNS name; ${HOST} is not a name Cloudflare can route. This host's IP goes in GUARDIAN_HOST_IP."
-    # Telemetry is OTLP/gRPC, which the tunnel does not carry, so every manifest
-    # sends nodes to caddy at this IP instead -- on the 443 published beside the
-    # tunnel, which therefore has to be reachable.
-    [ -n "$HOST_IP" ] \
-      || problem "GUARDIAN_INGRESS=cloudflare needs GUARDIAN_HOST_IP: nodes export telemetry over OTLP/gRPC, which the tunnel does not carry, so they reach caddy on 443 at this host's IP instead -- $(detect_host), if that is an address they can reach."
-    case "${CONF[GUARDIAN_BIND_ADDR]:-}" in
-      127.*|localhost)
-        problem "GUARDIAN_BIND_ADDR=${CONF[GUARDIAN_BIND_ADDR]} is loopback, and with GUARDIAN_INGRESS=cloudflare nodes export to GUARDIAN_HOST_IP on that published 443: none would reach it. Use 0.0.0.0, or the address GUARDIAN_HOST_IP reaches." ;;
-    esac
     # TLS-ALPN is answered by whoever terminates TLS for the name, and behind the
     # tunnel that is Cloudflare's edge, never caddy: every attempt would fail.
     [ "$TLS_MODE" != acme ] \
@@ -592,20 +599,28 @@ PYEOF
 esac
 
 # Every manifest carries an export block: the collector is part of the stack,
-# so there is nothing to turn off. It is gRPC, which the tunnel does not carry,
-# so behind one nodes export to this host's IP rather than to the name.
+# so there is nothing to turn off. Both direct Caddy ingress and Cloudflare
+# Tunnel (with Zone gRPC and HTTP/2 origin enabled on https://caddy:8444)
+# carry OTLP/gRPC on GUARDIAN_HOST:443.
+OTLP_ENDPOINT="${HOST}:443"
+# And the CA nodes verify the edge certificate with, carried in that block, so
+# a machine needs nothing installed to export. Behind a Cloudflare tunnel nodes
+# meet Cloudflare's public edge certificate, so caCert MUST stay empty (setting
+# it replaces anchor's system root pool and would reject Cloudflare's cert).
 if [ "$INGRESS" = cloudflare ]; then
-  OTLP_ENDPOINT="${HOST_IP}:443"
+  OTLP_CA_FILE=""
 else
-  OTLP_ENDPOINT="${HOST}:443"
+  case "$TLS_MODE" in
+    ""|internal) OTLP_CA_FILE=/srv/app/tls/ca.crt ;;
+    own)
+      if [ "$HAVE_EDGE_CA" -eq 1 ]; then
+        OTLP_CA_FILE=/srv/app/tls/edge-ca.crt
+      else
+        OTLP_CA_FILE=""
+      fi ;;
+    *) OTLP_CA_FILE="" ;;
+  esac
 fi
-# And the CA nodes verify caddy there with, carried in that block, so a machine
-# needs nothing installed to export. The stack's own, as the API container has
-# it mounted; none for a certificate the system roots verify.
-case "$TLS_MODE" in
-  ""|internal) OTLP_CA_FILE=/srv/app/tls/ca.crt ;;
-  *)           OTLP_CA_FILE="" ;;
-esac
 
 
 # The windows and intervals, each optional, in the ranges the API takes. It
@@ -941,11 +956,11 @@ info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
 [ -z "$HOST_IP" ] || info "also at      ${HOST_IP}:443 -- named on caddy's certificate beside ${HOST}"
 info "certificate  ${TLS_MODE}"
 if [ "$INGRESS" = cloudflare ]; then
-  info "ingress      a Cloudflare tunnel to caddy, as ${HOST} (its route is set in the dashboard); 443 also published on ${CONF[GUARDIAN_BIND_ADDR]:-}, for telemetry at ${HOST_IP}"
+  info "ingress      a Cloudflare tunnel to caddy:8444, as ${HOST} (enable Zone gRPC + HTTP/2 origin in the dashboard); local 443 on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
 else
-  info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-}"
+  info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
 fi
-info "telemetry    every manifest exports to ${OTLP_ENDPOINT}${OTLP_CA_FILE:+, carrying the stack CA to verify it with}"
+info "telemetry    every manifest exports to ${OTLP_ENDPOINT}${OTLP_CA_FILE:+, carrying ${OTLP_CA_FILE##*/} to verify it with}"
 [ "${IMAGE_NAMESPACE}${VOLUME_PREFIX}" = guardianguardian ] \
   || info "names        images ${IMAGE_NAMESPACE}/*, TLS volumes ${VOLUME_PREFIX}_*"
 
@@ -1540,6 +1555,14 @@ copy_ca "${TLS}/keycloak/ca.crt"
 mkdir -p "${TLS}/ca-public"
 copy_ca "${TLS}/ca-public/ca.crt"
 chmod 444 "${TLS}/ca-public/ca.crt"
+if [ "$INSTALL_EDGE_CA" -eq 1 ]; then
+  if ! cmp -s "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"; then
+    install -m 444 "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"
+    info "installed edge CA certificate for OTLP export (edge-ca.crt)"
+  fi
+elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
+  rm -f "${TLS}/ca-public/edge-ca.crt"
+fi
 
 # uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
 # image. These are properties of the upstream images, not choices made here.
@@ -2560,7 +2583,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
 ${B}Next${N}
 $([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d --build --wait\n')
   1. Open https://${HOST} -- the app. Keycloak is at /auth on the same address.
-$([ "$TLS_MODE" = internal ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
+$([ "$TLS_MODE" = internal ] && [ "$INGRESS" != cloudflare ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to the app as the first guardian admin$([ -n "$FIRST_ADMIN" ] && printf ', %s, with the\n     temporary password in ./secrets/first-admin.env' "$FIRST_ADMIN" || printf ' -- ./setup.sh\n     --first-admin <name> makes one, with a temporary password in\n     ./secrets/first-admin.env'). Passwords are not
      printed here, because terminal scrollback, session recordings and CI logs
      all keep them. Everyone after it is made on the console's People page.

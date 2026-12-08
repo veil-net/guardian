@@ -19,11 +19,12 @@
 # all. Genesis-node UDP is not this stack's: those listeners are on the
 # operators' own machines.
 #
-# GUARDIAN_HOST is the one name (or address) operators and nodes both use, and
-# GUARDIAN_HOST_IP, when it is set, this host's IP beside it: the address nodes
-# export telemetry to behind a Cloudflare tunnel, which carries no gRPC. Requests
-# for any other name get no certificate, because Keycloak's redirect URIs, its
-# issuer and every manifest's renewalUrl are built from GUARDIAN_HOST.
+# GUARDIAN_HOST is the one name (or address) operators and nodes both use
+# (including OTLP/gRPC telemetry on both direct Caddy ingress and Cloudflare
+# Tunnel with HTTP/2 origin enabled), and GUARDIAN_HOST_IP, when it is set, is
+# an optional second IPv4 address beside it. Requests for any other name get no
+# certificate, because Keycloak's redirect URIs, its issuer and every manifest's
+# renewalUrl are built from GUARDIAN_HOST.
 {
 	# Unprivileged on a high port; compose publishes the host's 443 onto it.
 	# CADDY_HTTPS_PORT is for a stack with nothing published, whose clients share

@@ -267,6 +267,8 @@ jobs:
       # (ci/setup-channel.sh). The wrong channel is an API that refuses to boot.
       - name: setup.sh parses, answers --help and chooses the conflux channel as documented
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash -n setup.sh && bash ./setup.sh --help >/dev/null && bash ci/setup-channel.sh'
+      - name: setup.sh derives OTLP endpoint and CA across direct and Cloudflare ingress
+        run: bash ci/setup-otel.sh
       # Against what setup.sh would write into secrets/.env: the template with an
       # address filled in, and the block setup derives from it. A variable that
       # neither sets is a failure here, not a warning -- compose would start the

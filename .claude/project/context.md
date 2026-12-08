@@ -105,8 +105,10 @@ forks, and no paid tier anywhere.
     One more `anchord` per realm, Credentials off, hosts the realm's admin node:
     it orders each member's report in-band and acts on members for operators.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
-  - **Collector:** OpenTelemetry.
-  - **Caddy:** on 443, the only published port.
+  - **Collector:** OpenTelemetry. Both direct Caddy ingress (`GUARDIAN_INGRESS=direct`)
+    and Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`, with Zone gRPC and
+    HTTP/2 origin enabled on `caddy:8444`) carry OTLP/gRPC at `GUARDIAN_HOST:443`.
+  - **Caddy:** on 443, the only published port (plus unpublished `:8444` for `cloudflared`).
 - **Crypto:** PBKDF2, not argon2. FIPS 140-3 (OpenSSL 3.1.2 provider) for the
   Node layer, when opted in. Containers don't inherit host crypto. `anchord`'s
   ML-DSA signing is outside the validated module, and that is documented.
