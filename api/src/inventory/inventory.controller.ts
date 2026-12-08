@@ -7,9 +7,9 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, highest, type GuardianPrincipal } from '../auth/roles';
+import { highest, type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import { attachment } from '../common/files';
 import {
@@ -47,8 +47,7 @@ export class InventoryController {
 
   /** Coverage, the summary, the services worst first, changes and the trend. */
   @Get()
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async view(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
@@ -60,8 +59,7 @@ export class InventoryController {
 
   /** Every active node: whether it observes, and what it reported. */
   @Get('machines')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async machines(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
@@ -76,8 +74,7 @@ export class InventoryController {
    * order, each with its pairs' ids, and what the other policy would move.
    */
   @Get('plan')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async plan(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
@@ -89,8 +86,7 @@ export class InventoryController {
 
   /** One service pair in full: why, the evidence, and who saw it. 404 out of scope. */
   @Get('services/:id')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async service(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id') id: string,
@@ -106,8 +102,7 @@ export class InventoryController {
    * it carries, before it is answered.
    */
   @Get('report')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async report(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
@@ -129,8 +124,7 @@ export class InventoryController {
 
   /** The inventory as a CycloneDX 1.6 CBOM, to save. */
   @Get('cbom')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async cbom(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
@@ -151,8 +145,7 @@ export class InventoryController {
 
   /** The inventory as CSV, one line per service pair, to save. */
   @Get('csv')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async csv(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: InventoryQueryDto,
@@ -186,8 +179,7 @@ export class AllRealmsInventoryController {
   ) {}
 
   @Get('report')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async report(
     @Query() query: InventoryQueryDto,
     @CurrentActor() actor: Actor,
@@ -206,8 +198,7 @@ export class AllRealmsInventoryController {
   }
 
   @Get('cbom')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('inventory:read')
+  @RequirePermission('inventory:read')
   async cbom(
     @Query() query: InventoryQueryDto,
     @CurrentUser() user: GuardianPrincipal,

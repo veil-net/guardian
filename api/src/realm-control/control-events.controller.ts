@@ -1,8 +1,8 @@
 import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { ControlEventsService } from './control-events.service';
@@ -25,8 +25,7 @@ export class ControlEventsController {
 
   /** `?from&to&limit&cursor`; each action names its realm. */
   @Get('control-events')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async list(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -40,8 +39,7 @@ export class ControlEventsController {
 
   /** The record over a period as CSV, whole, each row's realm by name: `?from&to`. */
   @Get('control-events.csv')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async csv(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,

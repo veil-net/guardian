@@ -9,9 +9,10 @@ import {
   Post,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
+import { ALL_PERMISSIONS } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
   AttestChecklistDto,
@@ -49,21 +50,7 @@ export class GuardianController {
    * the normal first boot indistinguishable from a fault.
    */
   @Get()
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope(
-    'realms:read',
-    'realms:manage',
-    'nodes:read',
-    'nodes:manage',
-    'nodes:control',
-    'telemetry:read',
-    'inventory:read',
-    'audit:read',
-    'pki:read',
-    'pki:manage',
-    'accounts:read',
-    'accounts:provision-scoped',
-  )
+  @RequirePermission(...ALL_PERMISSIONS)
   async status(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<GuardianStatus> {
@@ -119,7 +106,7 @@ export class GuardianController {
    * inside Guardian's admin UI. Admin-only, human-only.
    */
   @Get('checklist')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('stack:read')
   async listChecklist(): Promise<{ items: StackChecklistRecordView[] }> {
     const items = await this.checklist.list();
     return { items };
@@ -132,7 +119,7 @@ export class GuardianController {
    * master-realm credentials on the API.
    */
   @Post('checklist/bootstrap-admin/replace')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('stack:write')
   @HttpCode(HttpStatus.OK)
   replaceBootstrapAdmin(
     @Body() body: ReplaceBootstrapAdminDto,
@@ -143,7 +130,7 @@ export class GuardianController {
 
   /** Records an admin's verification/attestation for a post-install check. */
   @Post('checklist/:key/attest')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('stack:write')
   @HttpCode(HttpStatus.OK)
   attestChecklist(
     @Param('key') key: string,
@@ -155,7 +142,7 @@ export class GuardianController {
 
   /** Clears a recorded post-install attestation so a check can be re-run. */
   @Delete('checklist/:key')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('stack:write')
   @HttpCode(HttpStatus.NO_CONTENT)
   clearChecklist(
     @Param('key') key: string,

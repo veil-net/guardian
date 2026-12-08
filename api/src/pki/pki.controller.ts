@@ -14,9 +14,9 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, HumanOnly, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
   attachment,
@@ -74,8 +74,7 @@ export class PkiController {
 
   /** Whether this guardian's conflux can make certificates. */
   @Get('toolkit')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('pki:read', 'pki:manage')
+  @RequirePermission('pki-authorities:read', 'pki-certificates:read')
   async toolkit(@CurrentUser() user: GuardianPrincipal): Promise<ToolkitView> {
     await this.realmAccess.assertAllRealms(
       user,
@@ -87,8 +86,7 @@ export class PkiController {
   // --- authorities ---------------------------------------------------------
 
   @Get('authorities')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('pki:read', 'pki:manage')
+  @RequirePermission('pki-authorities:read', 'pki-certificates:read')
   async authorities(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<AuthorityView[]> {
@@ -100,17 +98,21 @@ export class PkiController {
   }
 
   @Post('authorities')
-  @Roles(GuardianRole.Admin)
-  createAuthority(
+  @RequirePermission('pki-authorities:write')
+  async createAuthority(
     @Body() body: CreateAuthorityDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires access to all realms.',
+    );
     return this.pki.createAuthority(body, actor);
   }
 
   @Get('authorities/:id')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('pki:read', 'pki:manage')
+  @RequirePermission('pki-authorities:read', 'pki-certificates:read')
   async authority(
     @Param('id', uuid) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -123,28 +125,39 @@ export class PkiController {
   }
 
   @Patch('authorities/:id')
-  @Roles(GuardianRole.Admin)
-  updateAuthority(
+  @RequirePermission('pki-authorities:write')
+  async updateAuthority(
     @Param('id', uuid) id: string,
     @Body() body: UpdateAuthorityDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires access to all realms.',
+    );
     return this.pki.updateAuthority(id, body, actor);
   }
 
   /** Publishes its lists again now, numbered on, as the daily run does. */
   @Post('authorities/:id/crl')
-  @Roles(GuardianRole.Admin)
-  publishCrl(
+  @RequirePermission('pki-authorities:write')
+  async publishCrl(
     @Param('id', uuid) id: string,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires access to all realms.',
+    );
     return this.pki.publishCrl(id, actor);
   }
 
   /** `chain`, `root`, `crl` or `root-crl`, to download. */
   @Get('authorities/:id/files/:file')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @RequirePermission('pki-authorities:read')
+  @HumanOnly()
   async authorityFile(
     @Param('id', uuid) id: string,
     @Param('file') file: string,
@@ -165,8 +178,7 @@ export class PkiController {
   // --- certificates --------------------------------------------------------
 
   @Get('certificates')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('pki:read', 'pki:manage')
+  @RequirePermission('pki-certificates:read')
   async certificates(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateView[]> {
@@ -178,7 +190,8 @@ export class PkiController {
   }
 
   @Get('certificates/export.csv')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @RequirePermission('pki-certificates:read')
+  @HumanOnly()
   async csv(@CurrentUser() user: GuardianPrincipal): Promise<StreamableFile> {
     await this.realmAccess.assertAllRealms(
       user,
@@ -194,8 +207,7 @@ export class PkiController {
 
   /** Issues a certificate: for a request, or for a key made here and handed over once. */
   @Post('certificates')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('pki-certificates:write')
   async issue(
     @Body() body: IssueDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -211,8 +223,7 @@ export class PkiController {
   /** What a signing request asks for, before anything is issued for it. */
   @Post('requests')
   @HttpCode(HttpStatus.OK)
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('pki-certificates:write')
   async inspect(
     @Body() body: InspectRequestDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -225,8 +236,7 @@ export class PkiController {
   }
 
   @Get('certificates/:serial')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('pki:read', 'pki:manage')
+  @RequirePermission('pki-certificates:read')
   async certificate(
     @Param('serial') serial: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -240,7 +250,8 @@ export class PkiController {
 
   /** `pem`, `chain` (as a server presents it), `der`, or `ca` (the authority's chain). */
   @Get('certificates/:serial/files/:form')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @RequirePermission('pki-certificates:read')
+  @HumanOnly()
   async download(
     @Param('serial') serial: string,
     @Param('form') form: string,
@@ -261,8 +272,7 @@ export class PkiController {
   }
 
   @Post('certificates/:serial/renew')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('pki-certificates:write')
   async renew(
     @Param('serial') serial: string,
     @Body() body: RenewDto,
@@ -278,19 +288,23 @@ export class PkiController {
 
   @Post('certificates/:serial/revoke')
   @HttpCode(HttpStatus.OK)
-  @Roles(GuardianRole.Admin)
-  revoke(
+  @RequirePermission('pki-authorities:write')
+  async revoke(
     @Param('serial') serial: string,
     @Body() body: RevokeDto,
+    @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<CertificateView> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'PKI access requires access to all realms.',
+    );
     return this.pki.revoke(serialOf(serial), body.reason, actor);
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
   @Get('events')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('pki:read', 'pki:manage', 'audit:read')
+  @RequirePermission('audit-logs:read')
   async events(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -304,7 +318,8 @@ export class PkiController {
 
   /** The record over a period as CSV, whole: `?from&to`. */
   @Get('events.csv')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('audit-logs:read')
+  @HumanOnly()
   eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
     const range = toRange(query);
     return streamedAttachment(
@@ -317,8 +332,7 @@ export class PkiController {
   // --- endpoints -----------------------------------------------------------
 
   @Get('endpoints')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('pki:read', 'pki:manage')
+  @RequirePermission('endpoints:read')
   async endpointList(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<EndpointView[]> {
@@ -331,8 +345,7 @@ export class PkiController {
 
   /** Watches an endpoint, and probes it now. */
   @Post('endpoints')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('endpoints:write')
   async watch(
     @Body() body: WatchEndpointDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -347,8 +360,7 @@ export class PkiController {
 
   @Post('endpoints/probe')
   @HttpCode(HttpStatus.OK)
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('endpoints:write')
   async probeAll(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<EndpointView[]> {
@@ -361,8 +373,7 @@ export class PkiController {
 
   @Post('endpoints/:id/probe')
   @HttpCode(HttpStatus.OK)
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('endpoints:write')
   async probe(
     @Param('id', uuid) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -376,8 +387,7 @@ export class PkiController {
 
   @Delete('endpoints/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('pki:manage')
+  @RequirePermission('endpoints:write')
   async unwatch(
     @Param('id', uuid) id: string,
     @CurrentUser() user: GuardianPrincipal,

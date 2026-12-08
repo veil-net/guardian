@@ -2,9 +2,13 @@ import { Controller, Get, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import {
+  CurrentUser,
+  DenyUserOnly,
+  RequirePermission,
+} from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -72,8 +76,7 @@ export class NodeTelemetryController {
 
   /** The admin node's last answer from this node, whole. */
   @Get('nodes/:id/in-band')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
   async answer(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -101,8 +104,7 @@ export class NodeTelemetryController {
 
   /** Every chart in the catalogue, over one range. */
   @Get('nodes/:id/metrics')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
   async history(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -126,8 +128,8 @@ export class NodeTelemetryController {
 
   /** The node's flows, and the circuits it relayed. Auditor and Manager (for their realms). */
   @Get('nodes/:id/flows')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
+  @DenyUserOnly()
   async flows(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -161,8 +163,8 @@ export class NodeTelemetryController {
    * counted once. Auditor and above, as a node's flows are.
    */
   @Get('flows')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
+  @DenyUserOnly()
   async realmFlows(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: RealmFlowsQueryDto,
@@ -188,8 +190,7 @@ export class NodeTelemetryController {
 
   /** A realm's last hour, summed across its nodes, for the live card. */
   @Get('telemetry/hour')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
   async hour(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -216,8 +217,7 @@ export class NodeTelemetryController {
    * a node.
    */
   @Get('telemetry/series')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
   async series(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: HistoryQueryDto,

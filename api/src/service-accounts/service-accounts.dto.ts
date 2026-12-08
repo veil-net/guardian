@@ -14,6 +14,7 @@ import {
   Min,
 } from 'class-validator';
 
+import type { ResourceCatalogueView } from '../auth/permissions';
 import {
   SERVICE_ACCOUNT_SCOPES,
   type ServiceAccountScope,
@@ -129,6 +130,7 @@ export interface ServiceAccountsListView {
   mcpUrl: string;
   tokenUrl: string;
   availableScopes: readonly ServiceAccountScope[];
+  catalogue: ResourceCatalogueView[];
   serviceAccounts: ServiceAccountView[];
 }
 

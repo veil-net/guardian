@@ -1,8 +1,8 @@
 import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import {
@@ -39,8 +39,7 @@ export class AuditController {
 
   /** How far each record reaches here, and how the last read of Keycloak went. */
   @Get('keycloak')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async records(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<KeycloakRecordsView> {
@@ -50,8 +49,7 @@ export class AuditController {
 
   /** Sign-ins and their failures over a period, a page at a time: everyone's, or one person's. */
   @Get('sign-ins')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async signIns(
     @Query() query: SignInQueryDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -61,8 +59,7 @@ export class AuditController {
   }
 
   @Get('sign-ins.csv')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async signInsCsv(
     @Query() query: SignInQueryDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -78,8 +75,7 @@ export class AuditController {
 
   /** Changes made through Keycloak's admin API over a period, a page at a time. */
   @Get('keycloak-changes')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async keycloakChanges(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -89,8 +85,7 @@ export class AuditController {
   }
 
   @Get('keycloak-changes.csv')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('audit-logs:read')
   async keycloakChangesCsv(
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,

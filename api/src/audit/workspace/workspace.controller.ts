@@ -23,12 +23,13 @@ import {
   MinLength,
 } from 'class-validator';
 
-import { CurrentUser, Roles } from '../../auth/decorators';
 import {
-  EXTERNAL_AUDITOR,
-  GuardianRole,
-  type GuardianPrincipal,
-} from '../../auth/roles';
+  AllowRoles,
+  CurrentUser,
+  RequirePermission,
+  Roles,
+} from '../../auth/decorators';
+import { EXTERNAL_AUDITOR, type GuardianPrincipal } from '../../auth/roles';
 import { CurrentActor, type Actor } from '../../common/actor';
 import { trim } from '../../common/dto';
 import { rangeFilename, streamedAttachment } from '../../common/files';
@@ -82,13 +83,11 @@ export class DecisionDto {
   @IsIn(['accepted', 'rejected']) decision!: 'accepted' | 'rejected';
 }
 
-const READERS = [GuardianRole.Auditor, EXTERNAL_AUDITOR] as const;
-
 /**
  * The auditor workspace. Opening an audit, admitting its auditors, and
- * answering requests are `admin`; reading is `auditor` (and `admin`), or a
- * current member holding `guardian-external-auditor`; members raise and decide
- * requests.
+ * answering requests require `audit-workspaces:write`; reading requires
+ * `audit-workspaces:read` or membership holding `guardian-external-auditor`;
+ * members raise and decide requests.
  */
 @Controller('audit/audits')
 export class WorkspaceController {
@@ -98,7 +97,7 @@ export class WorkspaceController {
   ) {}
 
   @Post()
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('audit-workspaces:write')
   create(
     @Body() body: CreateAuditDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -116,13 +115,15 @@ export class WorkspaceController {
 
   /** Every audit, or an outside auditor's own: who is admitted, and its requests by status. */
   @Get()
-  @Roles(...READERS)
+  @RequirePermission('audit-workspaces:read')
+  @AllowRoles(EXTERNAL_AUDITOR)
   list(@CurrentUser() user: GuardianPrincipal): Promise<AuditSummary[]> {
     return this.workspace.list(user);
   }
 
   @Get(':id')
-  @Roles(...READERS)
+  @RequirePermission('audit-workspaces:read')
+  @AllowRoles(EXTERNAL_AUDITOR)
   detail(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -131,7 +132,7 @@ export class WorkspaceController {
   }
 
   @Post(':id/members')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('audit-workspaces:write')
   add(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: AddMemberDto,
@@ -141,7 +142,7 @@ export class WorkspaceController {
   }
 
   @Delete(':id/members/:subject')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('audit-workspaces:write')
   remove(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('subject', new ParseUUIDPipe()) subject: string,
@@ -152,7 +153,7 @@ export class WorkspaceController {
 
   @Post(':id/close')
   @HttpCode(200)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('audit-workspaces:write')
   close(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -171,7 +172,8 @@ export class WorkspaceController {
   }
 
   @Post(':id/requests/:requestId/comments')
-  @Roles(GuardianRole.Admin, EXTERNAL_AUDITOR)
+  @RequirePermission('audit-workspaces:write')
+  @AllowRoles(EXTERNAL_AUDITOR)
   comment(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
@@ -183,7 +185,7 @@ export class WorkspaceController {
 
   @Post(':id/requests/:requestId/answer')
   @HttpCode(HttpStatus.OK)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('audit-workspaces:write')
   answer(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
@@ -211,7 +213,8 @@ export class WorkspaceController {
    * this is how it knows them.
    */
   @Get(':id/evidence')
-  @Roles(...READERS)
+  @RequirePermission('audit-workspaces:read')
+  @AllowRoles(EXTERNAL_AUDITOR)
   evidenceItems(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -221,7 +224,8 @@ export class WorkspaceController {
 
   /** One evidence item, for the audit's period. */
   @Get(':id/evidence/:item')
-  @Roles(...READERS)
+  @RequirePermission('audit-workspaces:read')
+  @AllowRoles(EXTERNAL_AUDITOR)
   async evidence(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('item') item: string,
@@ -245,7 +249,8 @@ export class WorkspaceController {
    * auditor's route (`GET /audit/signing-keys`) is the ladder's.
    */
   @Get(':id/signing-keys')
-  @Roles(...READERS)
+  @RequirePermission('audit-workspaces:read')
+  @AllowRoles(EXTERNAL_AUDITOR)
   async signingKeys(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -256,7 +261,8 @@ export class WorkspaceController {
 
   /** A pack for the audit's frameworks and period. */
   @Get(':id/packs/new')
-  @Roles(...READERS)
+  @RequirePermission('audit-workspaces:read')
+  @AllowRoles(EXTERNAL_AUDITOR)
   async pack(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: GuardianPrincipal,

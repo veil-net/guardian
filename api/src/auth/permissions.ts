@@ -153,7 +153,7 @@ export const RESOURCE_CATALOGUE = [
     description: 'Certificate authorities, chains, and revocation lists.',
     scope: 'global',
     privileges: ['read', 'write'],
-    serviceAccount: ['read'],
+    serviceAccount: ['read', 'write'],
     readDetail:
       'Inspect PKI toolkit, certificate authorities, and download CA chains and CRLs.',
     writeDetail:
@@ -191,7 +191,7 @@ export const RESOURCE_CATALOGUE = [
       'Compliance framework catalogue, automated tests, evidence packs, signing keys, and access reviews.',
     scope: 'global',
     privileges: ['read', 'write'],
-    serviceAccount: ['read'],
+    serviceAccount: ['read', 'write'],
     readDetail:
       'Read compliance catalogue, test results, evidence items, packs, signing keys, and access reviews.',
     writeDetail:
@@ -341,12 +341,7 @@ export const ROLE_PERMISSIONS: Readonly<
     'compliance:read',
     'audit-workspaces:read',
   ],
-  'guardian-user': [
-    'realms:read',
-    'nodes:read',
-    'node-control:read',
-    'telemetry:read',
-  ],
+  'guardian-user': ['realms:read', 'nodes:read', 'telemetry:read'],
 };
 
 /** Resolves all effective catalogue permissions for a human's Keycloak roles. */

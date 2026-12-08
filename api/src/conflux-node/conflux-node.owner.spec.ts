@@ -14,8 +14,7 @@ import {
 } from '../accounts/accounts.service';
 import type { KeycloakAdmin } from '../accounts/keycloak-admin.client';
 import type { AnchorClient } from '../anchor/anchor.client';
-import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import { accountEvents, type RealmRow } from '../database/schema';
@@ -277,16 +276,16 @@ describe('a node’s owner', () => {
     ).toEqual([]);
   });
 
-  it('is a manager’s to change', () => {
-    const roles = Reflect.getMetadata(
-      REQUIRED_ROLES_KEY,
+  it('requires nodes:write to change', () => {
+    const perms = Reflect.getMetadata(
+      REQUIRED_PERMISSIONS_KEY,
       Object.getOwnPropertyDescriptor(
         ConfluxNodeController.prototype,
         'update',
       )!.value as object,
     ) as string[];
 
-    expect(roles).toEqual([GuardianRole.Manager]);
+    expect(perms).toEqual(['nodes:write']);
   });
 
   describe('the account it is handed to', () => {

@@ -10,8 +10,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { Roles } from '../../auth/decorators';
-import { GuardianRole } from '../../auth/roles';
+import { HumanOnly, RequirePermission } from '../../auth/decorators';
 import { CurrentActor, type Actor } from '../../common/actor';
 import { attachment, slug } from '../../common/files';
 import { toPeriod } from '../../common/paging';
@@ -33,7 +32,8 @@ export class ReviewsController {
   constructor(private readonly reviews: ReviewsService) {}
 
   @Post()
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('compliance:write')
+  @HumanOnly()
   start(
     @Body() body: StartReviewDto,
     @CurrentActor() actor: Actor,
@@ -45,19 +45,22 @@ export class ReviewsController {
   }
 
   @Get()
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   list(): Promise<ReviewView[]> {
     return this.reviews.list();
   }
 
   @Get(':id')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   detail(@Param('id', new ParseUUIDPipe()) id: string): Promise<ReviewDetail> {
     return this.reviews.detail(id);
   }
 
   @Get(':id/review.csv')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   async csv(
     @Param('id', new ParseUUIDPipe()) id: string,
   ): Promise<StreamableFile> {
@@ -70,7 +73,8 @@ export class ReviewsController {
   }
 
   @Patch(':id/items/:accountId')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('compliance:write')
+  @HumanOnly()
   decide(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('accountId', new ParseUUIDPipe()) accountId: string,
@@ -82,7 +86,8 @@ export class ReviewsController {
 
   @Post(':id/close')
   @HttpCode(200)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('compliance:write')
+  @HumanOnly()
   close(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: CloseReviewDto,

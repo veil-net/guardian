@@ -3,15 +3,16 @@ import {
   createParamDecorator,
   type ExecutionContext,
 } from '@nestjs/common';
-import type {
-  GuardianPrincipal,
-  PrincipalRole,
-  ServiceAccountScope,
-} from './roles';
+import type { Permission } from './permissions';
+import type { GuardianPrincipal, PrincipalRole } from './roles';
 
 export const IS_PUBLIC_KEY = 'guardian:isPublic';
+export const REQUIRED_PERMISSIONS_KEY = 'guardian:requiredPermissions';
 export const REQUIRED_ROLES_KEY = 'guardian:requiredRoles';
-export const REQUIRED_SCOPES_KEY = 'guardian:requiredScopes';
+export const ALLOW_ROLES_KEY = 'guardian:allowRoles';
+export const HUMAN_ONLY_KEY = 'guardian:humanOnly';
+export const DENY_USER_ONLY_KEY = 'guardian:denyUserOnly';
+export const ANY_ACCOUNT_KEY = 'guardian:anyAccount';
 
 /**
  * Exempts a route from authentication.
@@ -24,36 +25,47 @@ export const REQUIRED_SCOPES_KEY = 'guardian:requiredScopes';
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
 
 /**
- * Requires the caller to hold at least one of the given Keycloak realm roles.
+ * Requires at least one permission from the RBAC resource catalogue
+ * (`<resource>:read` or `<resource>:write`; `write` implies `read`).
  *
- * The roles form a two-branch Keycloak composite hierarchy under
- * `guardian-admin`: `admin ⊃ manager ⊃ user` and `admin ⊃ auditor` (where
- * `auditor` is standalone and NOT contained in `manager`). Name the lowest
- * role on each branch that may reach the route — e.g. `@Roles(Auditor, Manager)`
- * for routes open to both branches, or `@Roles(Auditor)` for audit-only routes.
+ * Applies uniformly to human roles (resolved through `ROLE_PERMISSIONS`) and
+ * service accounts (checked against `SERVICE_ACCOUNT_PERMISSIONS` + live
+ * scopes). Combine with `@HumanOnly()` when a route on a shared resource is
+ * restricted to human operators, or `@AllowRoles(...)` for explicit role
+ * exceptions (e.g. `EXTERNAL_AUDITOR` workspace reads or `User` owned-node
+ * manifests).
+ */
+export const RequirePermission = (...permissions: Permission[]) =>
+  SetMetadata(REQUIRED_PERMISSIONS_KEY, permissions);
+
+/**
+ * Requires one of the named Keycloak realm roles directly (human-only).
  *
- * Any-of rather than all-of where more than one is given. A handler needing a
- * conjunction should say so in the handler.
+ * Used only for role-specific routes outside the resource catalogue such as
+ * external-auditor-only workspace actions and `/auth/admin-check`.
  */
 export const Roles = (...roles: PrincipalRole[]) =>
   SetMetadata(REQUIRED_ROLES_KEY, roles);
 
-export const ANY_ACCOUNT_KEY = 'guardian:anyAccount';
+/**
+ * Additive role allowance on a `@RequirePermission(...)` route (human-only),
+ * e.g. admitting `EXTERNAL_AUDITOR` on workspace reads or `GuardianRole.User`
+ * on owned-node manifests and blocks.
+ */
+export const AllowRoles = (...roles: PrincipalRole[]) =>
+  SetMetadata(ALLOW_ROLES_KEY, roles);
+
+/** Denies service accounts on a `@RequirePermission(...)` route. */
+export const HumanOnly = () => SetMetadata(HUMAN_ONLY_KEY, true);
+
+/** Denies human accounts that hold only `guardian-user` (no manager/auditor/admin). */
+export const DenyUserOnly = () => SetMetadata(DENY_USER_ONLY_KEY, true);
 
 /**
- * A route any signed-in account reaches, the external auditor's included:
- * `/auth/me`, which the console asks first. Every other route with no
- * `@Roles()` is refused to an account holding no tier of the ladder.
+ * A route any signed-in account reaches, external auditors and service accounts
+ * included: `/auth/me`, which the console and MCP ask first.
  */
 export const AnyAccount = () => SetMetadata(ANY_ACCOUNT_KEY, true);
-
-/**
- * Capability scope(s) that admit a `guardian-service-account` principal to this
- * route (any-of). A route without `@ServiceScope(...)` (and without `@AnyAccount()`)
- * always refuses service accounts with 403.
- */
-export const ServiceScope = (...scopes: ServiceAccountScope[]) =>
-  SetMetadata(REQUIRED_SCOPES_KEY, scopes);
 
 /** Injects the authenticated principal, or a single field from it. */
 export const CurrentUser = createParamDecorator(

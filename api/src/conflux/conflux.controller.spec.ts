@@ -6,8 +6,7 @@ import { join } from 'node:path';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
-import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
 import { ConfluxController } from './conflux.controller';
 import { ConfluxService } from './conflux.service';
 import { ConfluxUpdater } from './conflux.updater';
@@ -92,20 +91,17 @@ describe('ConfluxController', () => {
   });
 });
 
-describe('ConfluxController roles', () => {
-  const roles = (method: keyof ConfluxController) =>
+describe('ConfluxController permissions', () => {
+  const perms = (method: keyof ConfluxController) =>
     Reflect.getMetadata(
-      REQUIRED_ROLES_KEY,
+      REQUIRED_PERMISSIONS_KEY,
       Object.getOwnPropertyDescriptor(ConfluxController.prototype, method)!
         .value as object,
-    ) as GuardianRole[];
+    ) as string[];
 
-  it('lets users and auditors read and download, and only an admin check now', () => {
-    expect(roles('view')).toEqual([GuardianRole.User, GuardianRole.Auditor]);
-    expect(roles('download')).toEqual([
-      GuardianRole.User,
-      GuardianRole.Auditor,
-    ]);
-    expect(roles('check')).toEqual([GuardianRole.Admin]);
+  it('lets users and auditors read and download, and only admins trigger checks', () => {
+    expect(perms('view')).toEqual(['realms:read', 'nodes:read']);
+    expect(perms('download')).toEqual(['realms:read', 'nodes:read']);
+    expect(perms('check')).toEqual(['stack:write']);
   });
 });

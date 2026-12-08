@@ -80,7 +80,7 @@ describe('RealmAccessService', () => {
     roles: [SERVICE_ACCOUNT_ROLE],
     kind: 'service',
     serviceAccountId: 'sa-2',
-    scopes: ['realms:read', 'nodes:manage'],
+    scopes: ['realms:read', 'nodes:write'],
     realmScope: 'specific',
   };
 
@@ -90,7 +90,7 @@ describe('RealmAccessService', () => {
     roles: [SERVICE_ACCOUNT_ROLE],
     kind: 'service',
     serviceAccountId: 'sa-3',
-    scopes: ['realms:manage', 'nodes:manage'],
+    scopes: ['realms:write', 'nodes:write'],
     realmScope: 'own-created',
   };
 

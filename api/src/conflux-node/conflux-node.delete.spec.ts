@@ -2,8 +2,7 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 
 import type { AnchorClient } from '../anchor/anchor.client';
-import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
 import type { SealService } from '../crypto/seal.service';
 import type { Database } from '../database/database.module';
 import type { RealmService } from '../realm/realm.service';
@@ -113,15 +112,15 @@ describe('deleting a retired (revoked) node', () => {
     expect(recorded).toEqual([]);
   });
 
-  it('is guarded by Manager role (scoped to allocated sub-realms via RealmAccessService)', () => {
-    const roles = Reflect.getMetadata(
-      REQUIRED_ROLES_KEY,
+  it('requires nodes:write (scoped to allocated sub-realms via RealmAccessService)', () => {
+    const perms = Reflect.getMetadata(
+      REQUIRED_PERMISSIONS_KEY,
       Object.getOwnPropertyDescriptor(
         ConfluxNodeController.prototype,
         'remove',
       )!.value as object,
     ) as string[];
 
-    expect(roles).toEqual([GuardianRole.Manager]);
+    expect(perms).toEqual(['nodes:write']);
   });
 });

@@ -1,8 +1,8 @@
 import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import { toNodeView, type NodeView } from '../conflux-node/conflux-node.dto';
 import { RealmService } from '../realm/realm.service';
@@ -70,8 +70,7 @@ export class TelemetryController {
    * source would contain exactly the machines that are fine.
    */
   @Get('telemetry')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
   async realm(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -102,8 +101,7 @@ export class TelemetryController {
   }
 
   @Get('nodes/:id/telemetry')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('telemetry:read')
+  @RequirePermission('telemetry:read')
   async node(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

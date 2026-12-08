@@ -11,9 +11,9 @@ import {
   Query,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import {
   ListRealmsDto,
   MintRealmDto,
@@ -50,8 +50,7 @@ export class RealmController {
   ) {}
 
   @Post()
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('realms:manage')
+  @RequirePermission('realms:write')
   async mint(
     @Body() body: MintRealmDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -76,8 +75,7 @@ export class RealmController {
   }
 
   @Get()
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('realms:read', 'realms:manage')
+  @RequirePermission('realms:read')
   async list(
     @Query() query: ListRealmsDto,
     @CurrentUser() user: GuardianPrincipal,
@@ -92,8 +90,7 @@ export class RealmController {
   }
 
   @Get(':id')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('realms:read', 'realms:manage')
+  @RequirePermission('realms:read')
   async findOne(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -103,8 +100,7 @@ export class RealmController {
   }
 
   @Patch(':id')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('realms:manage')
+  @RequirePermission('realms:write')
   async update(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() body: UpdateRealmDto,
@@ -115,8 +111,7 @@ export class RealmController {
   }
 
   @Delete(':id')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('realms:manage')
+  @RequirePermission('realms:write')
   async archive(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser() user: GuardianPrincipal,

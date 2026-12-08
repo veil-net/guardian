@@ -8,11 +8,14 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
+import { serviceAccountCatalogue } from '../auth/permissions';
 import { SERVICE_ACCOUNT_SCOPES } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Actor } from '../common/actor';
+import { streamCsv } from '../common/csv';
 import {
   newestFirst,
   rangeWhere,
@@ -88,6 +91,7 @@ export class ServiceAccountsService {
       mcpUrl,
       tokenUrl,
       availableScopes: SERVICE_ACCOUNT_SCOPES,
+      catalogue: serviceAccountCatalogue(),
       serviceAccounts: rows.map((row) =>
         toServiceAccountView(row, realmMap.get(row.id) ?? [], now),
       ),
@@ -100,19 +104,59 @@ export class ServiceAccountsService {
     return toServiceAccountView(row, realmMap.get(row.id) ?? []);
   }
 
-  async events(range: Range): Promise<Page<ServiceAccountEventView>> {
+  private readEvents(
+    db: Pick<Database, 'select'>,
+    range: Pick<Range, 'from' | 'to' | 'cursor'>,
+    limit: number,
+  ) {
     const conditions = rangeWhere(
       serviceAccountEvents.at,
       serviceAccountEvents.id,
       range,
     );
-    const rows = await this.db
+    return db
       .select()
       .from(serviceAccountEvents)
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(...newestFirst(serviceAccountEvents.at, serviceAccountEvents.id))
-      .limit(range.limit + 1);
+      .limit(limit);
+  }
+
+  async events(range: Range): Promise<Page<ServiceAccountEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1);
     return toPage(rows, range.limit, toServiceAccountEventView);
+  }
+
+  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+    return streamCsv(this.db, {
+      header: [
+        'at',
+        'actor',
+        'action',
+        'name',
+        'client_id',
+        'outcome',
+        'detail',
+        'error',
+        'source_addr',
+      ],
+      read: (tx, cursor, limit) =>
+        this.readEvents(tx, { ...range, cursor }, limit),
+      cells: (row) => {
+        const e = toServiceAccountEventView(row);
+        return [
+          e.at,
+          e.actor,
+          e.action,
+          e.name,
+          e.clientId,
+          e.outcome,
+          e.detail ? JSON.stringify(e.detail) : '',
+          e.error ?? '',
+          e.sourceAddr ?? '',
+        ];
+      },
+    });
   }
 
   async create(

@@ -15,7 +15,7 @@ import {
 } from '@nestjs/common';
 
 import { AccountsService } from '../accounts/accounts.service';
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { AllowRoles, CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
@@ -58,8 +58,7 @@ export class ConfluxNodeController {
   ) {}
 
   @Post()
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('nodes:manage')
+  @RequirePermission('nodes:write')
   async commission(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Body() body: CommissionNodeDto,
@@ -97,8 +96,7 @@ export class ConfluxNodeController {
   }
 
   @Get()
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('nodes:read', 'nodes:manage', 'nodes:control')
+  @RequirePermission('nodes:read', 'node-control:write')
   async list(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Query() query: ListNodesDto,
@@ -118,8 +116,7 @@ export class ConfluxNodeController {
   }
 
   @Get(':id')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('nodes:read', 'nodes:manage', 'nodes:control')
+  @RequirePermission('nodes:read', 'node-control:write')
   async findOne(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -139,8 +136,7 @@ export class ConfluxNodeController {
    * no power over it that their role does not already give them.
    */
   @Patch(':id')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('nodes:manage')
+  @RequirePermission('nodes:write')
   async update(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -199,8 +195,8 @@ export class ConfluxNodeController {
    * renewal design works to avoid.
    */
   @Get(':id/manifest')
-  @Roles(GuardianRole.Manager, GuardianRole.User)
-  @ServiceScope('nodes:manage')
+  @RequirePermission('nodes:write')
+  @AllowRoles(GuardianRole.User)
   async manifest(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -215,8 +211,7 @@ export class ConfluxNodeController {
   }
 
   @Delete(':id')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('nodes:manage')
+  @RequirePermission('nodes:write')
   async revoke(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -239,8 +234,7 @@ export class ConfluxNodeController {
    */
   @Delete(':id/permanent')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('nodes:manage')
+  @RequirePermission('nodes:write')
   async remove(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,

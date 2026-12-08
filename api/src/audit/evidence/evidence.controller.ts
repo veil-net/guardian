@@ -10,8 +10,12 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles } from '../../auth/decorators';
-import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
+import {
+  CurrentUser,
+  HumanOnly,
+  RequirePermission,
+} from '../../auth/decorators';
+import type { GuardianPrincipal } from '../../auth/roles';
 import { CurrentActor, type Actor } from '../../common/actor';
 import {
   attachment,
@@ -51,14 +55,16 @@ export class EvidenceController {
 
   /** Every evidence item, and whether this guardian makes it. */
   @Get('evidence')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   items() {
     return this.evidence.items();
   }
 
   /** One item, for a period and realms; recorded. A CSV, a document, or a zip of its files. */
   @Get('evidence/:item')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   async item(
     @Param('item') item: string,
     @Query() query: EvidenceQueryDto,
@@ -74,7 +80,8 @@ export class EvidenceController {
    * a manifest of every file's SHA-256, and signatures over it.
    */
   @Get('packs/new')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   async build(
     @Query() query: PackQueryDto,
     @CurrentActor() actor: Actor,
@@ -93,20 +100,23 @@ export class EvidenceController {
   }
 
   @Get('packs')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   list(): Promise<PackView[]> {
     return this.packs.list();
   }
 
   @Get('packs/:id')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   async one(@Param('id', new ParseUUIDPipe()) id: string): Promise<PackView> {
     return this.packs.view(await this.packs.one(id));
   }
 
   /** The manifest exactly as it was signed. */
   @Get('packs/:id/manifest.json')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   async manifest(
     @Param('id', new ParseUUIDPipe()) id: string,
   ): Promise<StreamableFile> {
@@ -124,7 +134,8 @@ export class EvidenceController {
 
   /** A signature over that manifest: `es384` or `ml-dsa-87`. */
   @Get('packs/:id/signatures/:algorithm')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   async signature(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('algorithm') algorithm: string,
@@ -144,7 +155,8 @@ export class EvidenceController {
 
   /** Every signing key, retired ones included: what a pack's key is checked against. */
   @Get('signing-keys')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('compliance:read')
+  @HumanOnly()
   keys(): Promise<SigningKeyView[]> {
     return this.signing.keys();
   }
@@ -152,7 +164,8 @@ export class EvidenceController {
   /** Retires the keys in use and makes new ones. */
   @Post('signing-keys/rotate')
   @HttpCode(200)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('compliance:write')
+  @HumanOnly()
   rotate(@CurrentUser() user: GuardianPrincipal): Promise<SigningKeyView[]> {
     return this.signing.rotate(user);
   }

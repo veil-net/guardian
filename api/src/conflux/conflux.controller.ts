@@ -13,8 +13,7 @@ import {
 import type { Request, Response } from 'express';
 import { createReadStream } from 'node:fs';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import type { ConfluxCheck, ConfluxView } from './conflux.dto';
 import { ConfluxService } from './conflux.service';
 import { ConfluxUpdater } from './conflux.updater';
@@ -48,8 +47,7 @@ export class ConfluxController {
    * and where the updater stands (last check, last error, last refusal).
    */
   @Get()
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('realms:read', 'nodes:read', 'nodes:manage')
+  @RequirePermission('realms:read', 'nodes:read')
   view(): ConfluxView {
     return this.conflux.view();
   }
@@ -69,7 +67,7 @@ export class ConfluxController {
    * the order is for the reader.
    */
   @Post('check')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('stack:write')
   @HttpCode(HttpStatus.OK)
   check(@CurrentUser('subject') subject: string): Promise<ConfluxCheck> {
     this.logger.log(`A conflux check, asked for by ${subject}`);
@@ -84,8 +82,7 @@ export class ConfluxController {
    * sends it is a 304.
    */
   @Get(':name')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('realms:read', 'nodes:read', 'nodes:manage')
+  @RequirePermission('realms:read', 'nodes:read')
   download(
     @Param('name') name: string,
     @Req() req: Request,

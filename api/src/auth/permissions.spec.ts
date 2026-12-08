@@ -10,7 +10,12 @@ import {
   resolvePrincipalPermissions,
   type Permission,
 } from './permissions';
-import { EXTERNAL_AUDITOR, GuardianRole, SERVICE_ACCOUNT_ROLE } from './roles';
+import {
+  EXTERNAL_AUDITOR,
+  GuardianRole,
+  SERVICE_ACCOUNT_ROLE,
+  SERVICE_ACCOUNT_SCOPES,
+} from './roles';
 
 describe('RBAC resource catalogue', () => {
   it('defines unique resources with read/write privileges only', () => {
@@ -63,7 +68,7 @@ describe('RBAC resource catalogue', () => {
       expect(isPermission(legacy)).toBe(false);
       expect(isServiceAccountPermission(legacy)).toBe(false);
     }
-    expect(SERVICE_ACCOUNT_PERMISSIONS.length).toBeGreaterThan(0);
+    expect(SERVICE_ACCOUNT_SCOPES).toEqual(SERVICE_ACCOUNT_PERMISSIONS);
   });
 
   it('keeps human-only resources ungrantable to service accounts', () => {
@@ -72,8 +77,6 @@ describe('RBAC resource catalogue', () => {
       'accounts:write',
       'service-accounts:read',
       'service-accounts:write',
-      'pki-authorities:write',
-      'compliance:write',
       'audit-workspaces:read',
       'audit-workspaces:write',
       'stack:read',
@@ -83,6 +86,8 @@ describe('RBAC resource catalogue', () => {
       expect(SERVICE_ACCOUNT_PERMISSIONS).not.toContain(perm);
       expect(isServiceAccountPermission(perm)).toBe(false);
     }
+    expect(SERVICE_ACCOUNT_PERMISSIONS).toContain('pki-authorities:write');
+    expect(SERVICE_ACCOUNT_PERMISSIONS).toContain('compliance:write');
   });
 
   it('treats write as implying read on the same resource only', () => {
@@ -117,11 +122,10 @@ describe('RBAC resource catalogue', () => {
     expect(managerPerms).not.toContain('pki-authorities:write');
     expect(managerPerms).not.toContain('audit-logs:read');
 
-    // User reads realms, nodes, node-control (blocks), and telemetry.
+    // User reads realms, nodes, and telemetry (blocks are allowed explicitly).
     expect(ROLE_PERMISSIONS[GuardianRole.User]).toEqual([
       'realms:read',
       'nodes:read',
-      'node-control:read',
       'telemetry:read',
     ]);
 

@@ -17,9 +17,9 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { CurrentUser, Roles, ServiceScope } from '../../auth/decorators';
+import { CurrentUser, RequirePermission } from '../../auth/decorators';
 import { RealmAccessService } from '../../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
+import type { GuardianPrincipal } from '../../auth/roles';
 import { CATALOGUE, type Catalogue, type Control } from '../catalogue';
 import { controlStatus, type TestStatus } from './checks';
 import {
@@ -66,8 +66,7 @@ export class TestsController {
    * and the known gaps against it.
    */
   @Get('catalogue')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('compliance:read')
   async catalogue(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }> {
@@ -89,8 +88,7 @@ export class TestsController {
   }
 
   @Get('tests')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('compliance:read')
   async list(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
     await this.realmAccess.assertAllRealms(
       user,
@@ -102,15 +100,18 @@ export class TestsController {
   /** Runs every test now; answers them as they stand after. */
   @Post('tests/run')
   @HttpCode(200)
-  @Roles(GuardianRole.Admin)
-  async run(): Promise<TestView[]> {
+  @RequirePermission('compliance:write')
+  async run(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Running compliance tests requires access to all realms.',
+    );
     await this.tests.run();
     return this.tests.list();
   }
 
   @Get('tests/:id')
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('audit:read')
+  @RequirePermission('compliance:read')
   async detail(
     @Param('id') id: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -123,12 +124,16 @@ export class TestsController {
   }
 
   @Patch('tests/:id')
-  @Roles(GuardianRole.Admin)
-  configure(
+  @RequirePermission('compliance:write')
+  async configure(
     @Param('id') id: string,
     @Body() body: ConfigureTestDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<TestView> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Configuring compliance tests requires access to all realms.',
+    );
     return this.tests.configure(id, body, user.username ?? user.subject);
   }
 }
