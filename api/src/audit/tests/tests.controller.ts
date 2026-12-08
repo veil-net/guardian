@@ -17,7 +17,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { CurrentUser, Roles } from '../../auth/decorators';
+import { CurrentUser, Roles, ServiceScope } from '../../auth/decorators';
 import { GuardianRole, type GuardianPrincipal } from '../../auth/roles';
 import { CATALOGUE, type Catalogue, type Control } from '../catalogue';
 import { controlStatus, type TestStatus } from './checks';
@@ -63,6 +63,7 @@ export class TestsController {
    */
   @Get('catalogue')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('audit:read')
   async catalogue(): Promise<
     Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }
   > {
@@ -81,6 +82,7 @@ export class TestsController {
 
   @Get('tests')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('audit:read')
   list(): Promise<TestView[]> {
     return this.tests.list();
   }
@@ -96,6 +98,7 @@ export class TestsController {
 
   @Get('tests/:id')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('audit:read')
   detail(@Param('id') id: string): Promise<TestDetail> {
     return this.tests.detail(id);
   }

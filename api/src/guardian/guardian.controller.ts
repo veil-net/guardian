@@ -1,6 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
+import { Roles, ServiceScope } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { GuardianService, type GuardianStatus } from './guardian.service';
 
@@ -26,6 +26,20 @@ export class GuardianController {
    */
   @Get()
   @Roles(GuardianRole.User)
+  @ServiceScope(
+    'realms:read',
+    'realms:manage',
+    'nodes:read',
+    'nodes:manage',
+    'nodes:control',
+    'telemetry:read',
+    'inventory:read',
+    'audit:read',
+    'pki:read',
+    'pki:manage',
+    'accounts:read',
+    'accounts:provision-scoped',
+  )
   status(): Promise<GuardianStatus> {
     return this.guardian.status();
   }

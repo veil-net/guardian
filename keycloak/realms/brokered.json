@@ -278,6 +278,24 @@
       "attributes": {
         "access.token.lifespan": "300"
       }
+    },
+    {
+      "_comment": "The API's management of dynamic guardian-sa-* confidential clients for MCP and external automation. Strictly prefix-fenced in API code so system clients can never be touched.",
+      "clientId": "guardian-service-accounts",
+      "name": "Guardian API (service accounts)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_SERVICE_ACCOUNTS_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["kc-admin-api"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "300"
+      }
     }
   ],
 
@@ -297,6 +315,14 @@
       "serviceAccountClientId": "guardian-audit",
       "clientRoles": {
         "realm-management": ["view-events"]
+      }
+    },
+    {
+      "username": "service-account-guardian-service-accounts",
+      "enabled": true,
+      "serviceAccountClientId": "guardian-service-accounts",
+      "clientRoles": {
+        "realm-management": ["manage-clients", "view-users", "manage-users"]
       }
     }
   ],

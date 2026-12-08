@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 
 import { requestPipe } from '../common/dto';
 import { REQUIRED_ROLES_KEY } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
 import {
@@ -49,6 +50,16 @@ describe('InventoryController', () => {
       providers: [
         { provide: InventoryService, useValue: inventory },
         { provide: ReportService, useValue: reports },
+        {
+          provide: RealmAccessService,
+          useValue: {
+            assertGlobalAccess: jest.fn(),
+            assertRealmAccess: jest.fn(),
+            allowedRealmIds: jest.fn().mockResolvedValue(null),
+            isServiceAccount: jest.fn().mockReturnValue(false),
+            isRealmMember: jest.fn().mockReturnValue(false),
+          },
+        },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();

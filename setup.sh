@@ -1344,6 +1344,7 @@ for s in \
   keycloak_app_client_secret \
   keycloak_accounts_client_secret \
   keycloak_audit_client_secret \
+  keycloak_service_accounts_client_secret \
   guardian_seal_key \
   inventory_token
 do
@@ -1713,6 +1714,8 @@ KC_ACCOUNTS_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")"
 export KC_ACCOUNTS_CLIENT_SECRET
 KC_AUDIT_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")"
 export KC_AUDIT_CLIENT_SECRET
+KC_SERVICE_ACCOUNTS_CLIENT_SECRET="$(cat "${SECRETS}/keycloak_service_accounts_client_secret")"
+export KC_SERVICE_ACCOUNTS_CLIENT_SECRET
 
 # Rendered beside the current one and swapped in only if it differs, so an
 # unchanged realm is left exactly as it was.
@@ -2109,6 +2112,7 @@ BANNER
        APP_URL="$GUARDIAN_APP_URL" APP_IDLE="$APP_IDLE" \
        ACCOUNTS_SECRET="$(cat "${SECRETS}/keycloak_accounts_client_secret")" \
        AUDIT_SECRET="$(cat "${SECRETS}/keycloak_audit_client_secret")" \
+       SA_SECRET="$(cat "${SECRETS}/keycloak_service_accounts_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
@@ -2342,6 +2346,26 @@ step_audit() {
   admin_scope "$id" audit_scope
 }
 
+# guardian-service-accounts, the API's manager of dynamic guardian-sa-*
+# confidential clients for MCP and external automation.
+step_service_accounts() {
+  local id
+  id="$(kc get clients -r guardian -q clientId=guardian-service-accounts --fields id --format csv --noquotes)"
+  if [ -z "$id" ]; then
+    printf '{"clientId":"guardian-service-accounts","name":"Guardian API (service accounts)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
+      "$SA_SECRET" | kc create clients -r guardian -f - >/dev/null
+    id="$(client_id guardian-service-accounts)"
+    echo "sa_client=created"
+  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$SA_SECRET" ]; then
+    printf '{"secret":"%s"}' "$SA_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
+    echo "sa_client=secret"
+  else
+    echo "sa_client=unchanged"
+  fi
+  service_roles guardian-service-accounts "manage-clients view-users manage-users" sa_roles
+  admin_scope "$id" sa_scope
+}
+
 # Out-of-ladder realm roles: each holds no role, and no role holds it -- a
 # ladder role holding one would hand it to every holder of that tier. A realm
 # imported before one existed lacks it; one where it was given composites, or
@@ -2406,6 +2430,7 @@ if [ -n "$FIRST_ADMIN" ]; then
   run first_admin step_first_admin
 fi
 run audit step_audit
+run service_accounts step_service_accounts
 run external_role step_external_role
 run realm_member_role step_realm_member_role
 run service_account_role step_service_account_role
@@ -2463,6 +2488,11 @@ report_reconciled() {
   got audit_roles=set && info "set guardian-audit's service account to view-events alone"
   got audit_scope=set && info "set guardian-audit's client scope to kc-admin-api, which Keycloak's admin API requires"
   got audit=failed && warn "could not make sure Keycloak has the guardian-audit client with this run's secret ($(said audit)). ${AUDIT_BY_HAND}"
+  got sa_client=created && info "created Keycloak's guardian-service-accounts client, which manages guardian-sa-* clients"
+  got sa_client=secret && info "set guardian-service-accounts's secret to ./secrets/keycloak_service_accounts_client_secret"
+  got sa_roles=set && info "set guardian-service-accounts's service account to manage-clients, view-users and manage-users"
+  got sa_scope=set && info "set guardian-service-accounts's client scope to kc-admin-api"
+  got service_accounts=failed && warn "could not make sure Keycloak has the guardian-service-accounts client ($(said service_accounts))"
   got external_role=created && info "created Keycloak's guardian-external-auditor role, for auditors from outside the organisation"
   got external_role=set && info "put Keycloak's guardian-external-auditor role back outside the ladder: it holds no role, and no role holds it"
   got external_role=failed && warn "could not make sure Keycloak has the guardian-external-auditor role, outside the ladder ($(said external_role)). ${ROLE_BY_HAND}"

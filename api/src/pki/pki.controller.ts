@@ -14,7 +14,7 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
+import { Roles, ServiceScope } from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
@@ -73,6 +73,7 @@ export class PkiController {
   /** Whether this guardian's conflux can make certificates. */
   @Get('toolkit')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage')
   toolkit(): Promise<ToolkitView> {
     return this.pki.toolkit();
   }
@@ -81,6 +82,7 @@ export class PkiController {
 
   @Get('authorities')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage')
   authorities(): Promise<AuthorityView[]> {
     return this.pki.authorities();
   }
@@ -96,6 +98,7 @@ export class PkiController {
 
   @Get('authorities/:id')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage')
   authority(@Param('id', uuid) id: string): Promise<AuthorityView> {
     return this.pki.authority(id);
   }
@@ -139,6 +142,7 @@ export class PkiController {
 
   @Get('certificates')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage')
   certificates(): Promise<CertificateView[]> {
     return this.pki.certificates();
   }
@@ -157,6 +161,7 @@ export class PkiController {
   /** Issues a certificate: for a request, or for a key made here and handed over once. */
   @Post('certificates')
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   issue(
     @Body() body: IssueDto,
     @CurrentActor() actor: Actor,
@@ -168,12 +173,14 @@ export class PkiController {
   @Post('requests')
   @HttpCode(HttpStatus.OK)
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   inspect(@Body() body: InspectRequestDto): Promise<RequestView> {
     return this.pki.inspectRequest(body.request);
   }
 
   @Get('certificates/:serial')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage')
   certificate(@Param('serial') serial: string): Promise<CertificateDetail> {
     return this.pki.certificate(serialOf(serial));
   }
@@ -197,6 +204,7 @@ export class PkiController {
 
   @Post('certificates/:serial/renew')
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   renew(
     @Param('serial') serial: string,
     @Body() body: RenewDto,
@@ -219,6 +227,7 @@ export class PkiController {
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
   @Get('events')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage', 'audit:read')
   events(@Query() query: RangeQueryDto): Promise<Page<PkiEventView>> {
     return this.pki.events(toRange(query));
   }
@@ -239,6 +248,7 @@ export class PkiController {
 
   @Get('endpoints')
   @Roles(GuardianRole.Auditor)
+  @ServiceScope('pki:read', 'pki:manage')
   endpointList(): Promise<EndpointView[]> {
     return this.endpoints.list();
   }
@@ -246,6 +256,7 @@ export class PkiController {
   /** Watches an endpoint, and probes it now. */
   @Post('endpoints')
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   watch(
     @Body() body: WatchEndpointDto,
     @CurrentActor() actor: Actor,
@@ -256,6 +267,7 @@ export class PkiController {
   @Post('endpoints/probe')
   @HttpCode(HttpStatus.OK)
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   probeAll(): Promise<EndpointView[]> {
     return this.endpoints.probeAll();
   }
@@ -263,6 +275,7 @@ export class PkiController {
   @Post('endpoints/:id/probe')
   @HttpCode(HttpStatus.OK)
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   probe(@Param('id', uuid) id: string): Promise<EndpointView> {
     return this.endpoints.probe(id);
   }
@@ -270,6 +283,7 @@ export class PkiController {
   @Delete('endpoints/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Roles(GuardianRole.Manager)
+  @ServiceScope('pki:manage')
   unwatch(
     @Param('id', uuid) id: string,
     @CurrentActor() actor: Actor,

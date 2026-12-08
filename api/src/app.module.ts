@@ -27,6 +27,8 @@ import { PkiModule } from './pki/pki.module';
 import { RealmModule } from './realm/realm.module';
 import { RealmMembersModule } from './realm/realm-members.module';
 import { RealmControlModule } from './realm-control/realm-control.module';
+import serviceAccountsConfig from './service-accounts/service-accounts.config';
+import { ServiceAccountsModule } from './service-accounts/service-accounts.module';
 
 @Module({
   imports: [
@@ -41,6 +43,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
         accountsConfig,
         auditConfig,
         inventoryConfig,
+        serviceAccountsConfig,
       ],
       cache: true,
     }),
@@ -120,6 +123,7 @@ import { RealmControlModule } from './realm-control/realm-control.module';
     // Apart from the overlay entirely -- a Keycloak that is down costs the
     // Accounts page and nothing else.
     AccountsModule,
+    ServiceAccountsModule,
     RealmMembersModule,
     AuditModule,
     EvidenceModule,

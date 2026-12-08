@@ -9,6 +9,7 @@ import type { App } from 'supertest/types';
 import { requestPipe } from './dto';
 import { AccountsController } from '../accounts/accounts.controller';
 import { AccountsService } from '../accounts/accounts.service';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
 import { ConfluxNodeRenewalsController } from '../conflux-node/conflux-node.renewals.controller';
@@ -78,6 +79,16 @@ describe('the paged records', () => {
         { provide: RealmControlService, useValue: {} },
         { provide: RealmService, useValue: realms },
         { provide: ConfluxNodeService, useValue: nodes },
+        {
+          provide: RealmAccessService,
+          useValue: {
+            assertGlobalAccess: jest.fn(),
+            assertRealmAccess: jest.fn(),
+            allowedRealmIds: jest.fn().mockResolvedValue(null),
+            isServiceAccount: jest.fn().mockReturnValue(false),
+            isRealmMember: jest.fn().mockReturnValue(false),
+          },
+        },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();

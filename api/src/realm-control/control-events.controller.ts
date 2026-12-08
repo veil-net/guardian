@@ -1,7 +1,14 @@
-import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import { ControlEventsService } from './control-events.service';
@@ -17,19 +24,40 @@ import type { RealmControlEventView } from './realm-control.dto';
  */
 @Controller()
 export class ControlEventsController {
-  constructor(private readonly events: ControlEventsService) {}
+  constructor(
+    private readonly events: ControlEventsService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
 
   /** `?from&to&limit&cursor`; each action names its realm. */
   @Get('control-events')
   @Roles(GuardianRole.Auditor)
-  list(@Query() query: RangeQueryDto): Promise<Page<RealmControlEventView>> {
+  @ServiceScope('audit:read')
+  list(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Page<RealmControlEventView>> {
+    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
+      throw new ForbiddenException(
+        'Cross-realm control events require realmScope "all".',
+      );
+    }
     return this.events.listAll(toRange(query));
   }
 
   /** The record over a period as CSV, whole, each row's realm by name: `?from&to`. */
   @Get('control-events.csv')
   @Roles(GuardianRole.Auditor)
-  csv(@Query() query: RangeQueryDto): StreamableFile {
+  @ServiceScope('audit:read')
+  csv(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): StreamableFile {
+    if (this.realmAccess.isServiceAccount(user) && user.realmScope !== 'all') {
+      throw new ForbiddenException(
+        'Cross-realm control events require realmScope "all".',
+      );
+    }
     const range = toRange(query);
     return streamedAttachment(
       this.events.csvAll(range),

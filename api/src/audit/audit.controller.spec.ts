@@ -7,6 +7,7 @@ import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { requestPipe } from '../common/dto';
+import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuditController } from './audit.controller';
@@ -31,6 +32,16 @@ describe('the audit routes', () => {
       controllers: [AuditController],
       providers: [
         { provide: AuditService, useValue: audit },
+        {
+          provide: RealmAccessService,
+          useValue: {
+            assertGlobalAccess: jest.fn(),
+            assertRealmAccess: jest.fn(),
+            allowedRealmIds: jest.fn().mockResolvedValue(null),
+            isServiceAccount: jest.fn().mockReturnValue(false),
+            isRealmMember: jest.fn().mockReturnValue(false),
+          },
+        },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();
