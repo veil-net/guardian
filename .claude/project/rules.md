@@ -24,8 +24,9 @@ only when the user says so.
    Guardian follows anchor and traveller on these, and may add fields conflux
    ignores, but never a field conflux must read. A needed change is flagged as a
    coordinated release across the repositories involved. Accepting an absent
-   renewal pair (offline credentials) and an expired delegation are the only
-   relaxations guardian applies on its own.
+   renewal pair (offline credentials) is the only relaxation guardian applies on
+   its own; for expiry and chain validity, anchor is the leading project and
+   guardian adopts its behaviour directly with no backward compatibility.
 4. **Database upgrades in place; no other backward-compatibility shims unless asked.**
    - Keep `api/drizzle/0000_initial_schema.sql` intact and add incremental Drizzle
      migrations (`pnpm db:generate <name>`) whenever `schema.ts` changes so
@@ -39,13 +40,13 @@ only when the user says so.
      existing deployment.
    - `setup.sh` still never overwrites `secrets/` without `--force`: it holds a
      realm credential that can't be re-derived.
-5. **Offline is first-class; expiry cuts without stopping existing nodes.** Never
+5. **Offline is first-class; anchor leads on expiry semantics.** Never
    add a network dependency to setup, boot, issuance, sub-realm delegation, node
-   renewal, revocation, or telemetry. An expired delegation freezes new issuance
-   and renewal beneath the lapsed link (`anchor` `realm.CanIssue`), while
-   existing anchors, telemetry, revocation, and ingestion of an expired
-   credential (with warning) must continue without failing or requiring
-   egress.
+   renewal, revocation, or telemetry. Guardian adopts `anchor`'s expiry
+   behaviour directly with no backward compatibility: an expired delegation
+   freezes new issuance and renewal beneath the lapsed link (`anchor`
+   `realm.CanIssue`), while existing pre-lapse anchors, telemetry, and
+   revocation continue without failing or requiring egress.
 6. **Other breaking changes:** Apart from Rules 3 and 5, breaking changes are
    allowed without shims or deprecation paths: guardian's own HTTP routes, DTOs,
    console behaviour, env variables, `setup.sh` flags, and its database (Rule 4). Mention them in the

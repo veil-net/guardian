@@ -66,9 +66,11 @@ forks, and no paid tier anywhere.
     Once a fresh credential arrives (through online renewal or offline
     re-issue), guardian rejoins and resumes issuing without re-commissioning
     existing nodes.
-  - An expired credential is still ingested and adopted, with a clear warning,
-    never refused for expiry alone, so the stack remains inspectable and ready
-    to adopt a fresh credential.
+  - Because `anchor` is the leading project, guardian adopts `anchor`'s expiry
+    behaviour directly with no backward compatibility: fresh adoption requires a
+    live (un-expired) realm credential, and once a delegation passes `notAfter`,
+    new issuance and renewal beneath the lapsed link are refused until a fresh
+    delegation is adopted.
 - **Who renews what:**
   - Guardian renews its own genesis node credentials, every sub-realm
     delegation, and every sub-realm node credential.
@@ -96,17 +98,26 @@ forks, and no paid tier anywhere.
   never again. Each node gets its own collector credential, distinct from its
   renewal bearer. Prometheus uses anchor's own `anchor_*` metric names.
 - **Components:**
-  - **Keycloak:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone.
-    Four human roles in a two-branch hierarchy under `guardian-admin`
-    (`admin ⊃ manager ⊃ user` and `admin ⊃ auditor`; `manager` is scoped to
-    `all` realms or `specific` active allocated sub-realms in
-    `account_realm_scopes` + `realm_members`; `auditor` is standalone
-    read-only for auditing and compliance; `user` is strictly scoped to owned
-    nodes with read + enrolment manifest download), plus two out-of-ladder
-    roles: `guardian-external-auditor` (invited audit workspaces) and
+  - **Keycloak & RBAC:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone.
+    Authorisation is driven by one authoritative **RBAC resource catalogue**
+    (`api/src/auth/permissions.ts`) defining each protected resource (`realms`,
+    `nodes`, `node-control`, `realm-members`, `telemetry`, `inventory`,
+    `endpoints`, `accounts`, `service-accounts`, `pki-authorities`,
+    `pki-certificates`, `audit-logs`, `compliance`, `audit-workspaces`, `stack`)
+    with explicit `read` and (where applicable) `write` privileges (`write`
+    implies `read`). Four human roles in a two-branch hierarchy under
+    `guardian-admin` (`admin ⊃ manager ⊃ user` and `admin ⊃ auditor`; `manager`
+    is scoped to `all` realms or `specific` active allocated sub-realms in
+    `account_realm_scopes` + `realm_members`; `auditor` is standalone read-only
+    across the catalogue except `stack`; `user` is strictly scoped to owned
+    nodes with read + enrolment manifest download) resolve deterministically
+    through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
+    `guardian-external-auditor` (invited audit workspaces) and
     `guardian-service-account` (confidential OIDC `client_credentials` service
-    accounts `guardian-sa-*` with explicit capability scopes and realm
-    boundaries, provisioned by the prefix-fenced internal
+    accounts `guardian-sa-*` holding `<resource>:read` / `<resource>:write`
+    privileges from the grantable subset of the catalogue and a realm boundary,
+    never human-only resources like `service-accounts`, `accounts`,
+    `audit-workspaces`, or `stack`, provisioned by the prefix-fenced internal
     `guardian-service-accounts` client). Keycloak owns every credential. The API
     never stores or logs a password; in standalone mode the console's People page
     (Manage) or sub-realm Managers panel may set a temporary one in Keycloak,
