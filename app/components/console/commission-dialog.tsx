@@ -13,6 +13,7 @@ import { ChoiceList } from "@/components/console/choice-list"
 import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { LabelWithInfo } from "@/components/console/info-tip"
 import { softBadge, StatusDot } from "@/components/console/primitives"
+import { SIGNER_DOWN } from "@/components/console/protect/vocabulary"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useCommissionNode } from "@/hooks/use-nodes"
@@ -36,8 +37,6 @@ import type { Overlay } from "@/stores/ui"
 type CommissionOverlay = Extract<Overlay, { kind: "commission" }>
 
 const NAME = /^[A-Za-z0-9 _-]{1,64}$/
-
-const SIGNER_DOWN = "The signer is down, so nothing can be signed. Restart the api container."
 
 const toInt = (ip: string) => ip.split(".").reduce((a, o) => a * 256 + Number(o), 0)
 
@@ -66,11 +65,15 @@ const GENESIS_STEPS: Step[] = [
 export function CommissionDialog() {
   const g = useConsole()
   const modal = g.state.modal
-  const [shown] = useLatest(modal?.kind === "commission" ? modal : null)
+  const [shown, forget] = useLatest(modal?.kind === "commission" ? modal : null)
   return (
-    <Dialog open={modal?.kind === "commission"} onOpenChange={(open) => !open && g.closeModal()}>
+    <Dialog
+      open={modal?.kind === "commission"}
+      onOpenChange={(open) => !open && g.closeModal()}
+      onOpenChangeComplete={(open) => !open && forget()}
+    >
       <DialogContent className={stepsDialog}>
-        {shown && <CommissionForm overlay={shown} />}
+        {shown && <CommissionForm key={shown.realmId} overlay={shown} />}
       </DialogContent>
     </Dialog>
   )

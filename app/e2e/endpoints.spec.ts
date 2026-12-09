@@ -93,7 +93,10 @@ test("a manager probes one now, probes all, and stops watching one @desktop", as
   await expect(toast(page, "Probed 6 endpoints.")).toBeVisible()
 
   await page.getByRole("button", { name: "More actions for mail.example.gov:443" }).click()
-  await page.getByRole("menuitem", { name: "Stop watching" }).click()
+  await page.getByRole("menuitem", { name: "Stop watching…" }).click()
+  const confirmStop = dialog(page, "Stop watching mail.example.gov:443?")
+  await expect(confirmStop).toBeVisible()
+  await confirmStop.getByRole("button", { name: "Stop watching" }).click()
   await expect(toast(page, "Stopped watching mail.example.gov:443.")).toBeVisible()
   await expect(filter(page).getByRole("tab", { name: "All 5" })).toBeVisible()
 })

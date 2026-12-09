@@ -15,11 +15,12 @@ type Overlay =
   | { kind: "block" | "unblock"; nodeId: string }
   | { kind: "control-credential"; realmId: string }
   | { kind: "new-account" }
+  | { kind: "provision-member"; realmId: string }
   /**
    * A temporary password, held only while this dialog is open: answered once
    * by the API, shown once here, and gone when it closes.
    */
-  | { kind: "account-password"; username: string; password: string; created: boolean }
+  | { kind: "account-password"; username: string; password: string; created: boolean; realmName?: string }
   | { kind: "account-enable" | "account-reset" | "account-delete"; accountId: string }
   | { kind: "issue-certificate"; authorityId?: string }
   | { kind: "renew-certificate" | "revoke-certificate"; serial: string }

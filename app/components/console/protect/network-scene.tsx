@@ -2078,7 +2078,7 @@ function Inspector({
         </ul>
       )}
       <div className="border-t px-1 py-1">
-        <Button variant="link" size={phone ? "lg" : "sm"} onClick={() => onOpen(n.id)}>
+        <Button variant="link" size={phone ? "lg" : "sm"} className="dark:text-sidebar-primary" onClick={() => onOpen(n.id)}>
           Open node
         </Button>
       </div>

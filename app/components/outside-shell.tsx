@@ -73,7 +73,7 @@ export function OutsideShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-svh flex-col bg-background">
-      <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-3 border-b bg-background/80 px-4 backdrop-blur-md print:hidden">
+      <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-3 border-b bg-background px-4 md:bg-background/80 md:backdrop-blur-md print:hidden">
         {/* White on the accent in both themes. */}
         <Link
           href="/audit/audits"
@@ -127,7 +127,7 @@ function OutsideAccountMenu() {
           <span aria-hidden className="flex size-7 items-center justify-center bg-sidebar-accent text-xs font-semibold text-sidebar-accent-foreground">
             {initials}
           </span>
-          <span className="sr-only">{op.session.name}: account</span>
+          <span className="sr-only">Account menu, {op.session.name}</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-60" align="end" sideOffset={4}>
           <DropdownMenuGroup>
@@ -138,14 +138,14 @@ function OutsideAccountMenu() {
                   {op.session.username} · External auditor
                 </span>
               </div>
-              <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">Automatic sign-out after {Math.round(op.session.idleSeconds / 60)} min idle</p>
+              <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">Idle timeout {Math.round(op.session.idleSeconds / 60)} min</p>
             </DropdownMenuLabel>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuItem render={<a href={`${keycloakUrl}/realms/guardian/account`} target="_blank" rel="noreferrer" />}>
               <UserIcon />
-              Account in Keycloak
+              Keycloak account
             </DropdownMenuItem>
             <DropdownMenuItem onClick={toggle}>
               {theme === "dark" ? <SunIcon /> : <MoonIcon />}

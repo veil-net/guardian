@@ -156,7 +156,7 @@ test("a reset password that lands after its dialog was closed is never shown", a
   await page.getByRole("button", { name: "Reset password…" }).click()
   const confirm = dialog(page, "Reset j.wren’s password?")
   await confirm.getByRole("button", { name: "Reset password" }).click()
-  await expect(confirm.getByRole("button", { name: "Reset password" })).toBeDisabled()
+  await expect(confirm.getByRole("button", { name: "Resetting…" })).toBeDisabled()
   await page.keyboard.press("Escape")
   await expect(confirm).toBeHidden()
 

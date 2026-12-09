@@ -280,7 +280,7 @@ test("an outside auditor's console is its audits alone, and asks for nothing els
   await expect(page.getByRole("button", { name: /^(Answer|Remove|Admit)/ })).toHaveCount(0)
   await expect(page.getByRole("link", { name: "Download evidence pack" })).toBeVisible()
 
-  await page.getByRole("button", { name: "Eve Marsh: account" }).click()
+  await page.getByRole("button", { name: "Account menu, Eve Marsh" }).click()
   await expect(page.getByRole("menu")).toContainText("e.marsh · External auditor")
 })
 

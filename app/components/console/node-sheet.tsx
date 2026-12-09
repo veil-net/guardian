@@ -451,7 +451,7 @@ function RenewalsTab({ n }: { n: NodeView }) {
         <RenewalRecordOf n={n} />
       ) : (
         <p className="text-sm text-foreground/60">
-          Last renewed {n.renewedAgo}. Refusal reasons and source addresses require the Auditor role.
+          Last renewed {n.renewedAgo}. Refusal reasons and source addresses require the Manager or Admin role.
         </p>
       )}
     </SheetSection>
@@ -494,8 +494,11 @@ function RenewalRecordOf({ n }: { n: NodeView }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {renewals.map((r) => (
-            <TableRow key={r.at + r.outcome} className="hover:bg-transparent">
+          {renewals.map((r, i) => (
+            <TableRow
+              key={`${r.at}:${r.outcome}:${i}`}
+              className={cn("hover:bg-transparent", r.outcome === "refused" && "bg-destructive/4")}
+            >
               <TableCell className={cn(tableCell, "font-mono text-muted-foreground")}>{ftime(r.at)}</TableCell>
               <TableCell className={cn(tableCell, "whitespace-normal")}>
                 <span className="inline-flex items-center gap-1.5">

@@ -7,6 +7,7 @@ import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
+import { certificatesHref } from "@/components/console/certificates/certificates-tab"
 import { cnOf, PROFILE_KIND } from "@/components/console/certificates/vocabulary"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
@@ -184,32 +185,34 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   }
 
   // Protect: the fleet the console already holds, and what each node reports.
-  const protect = product("protect")!
-  const reporting = g.active.filter((n) => !g.telemetryOf(n).silent).length
+  const protect = product("protect")
   const views = g.active.map(g.nodeView).sort((a, b) => a.days - b.days)
   const expired = views.filter((n) => n.days < 0)
   const expiring = views.filter((n) => n.days >= 0 && n.days <= 7)
-  const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
-  tiles.push({
-    key: "protect",
-    area: protect.title,
-    label: "Fleet",
-    figure: reporting,
-    context: `of ${plural(g.active.length, "node")} reporting`,
-    bar: {
-      label: `${reporting} reporting, ${g.active.length - reporting} not reporting`,
-      parts: [
-        { key: "reporting", value: reporting, tone: "ok" },
-        { key: "silent", value: g.active.length - reporting, tone: "muted" },
+  if (protect) {
+    const reporting = g.active.filter((n) => !g.telemetryOf(n).silent).length
+    const blocks = g.realms.reduce((sum, r) => sum + g.blocksOf(r.id).blocks.length, 0)
+    tiles.push({
+      key: "protect",
+      area: protect.title,
+      label: "Fleet",
+      figure: reporting,
+      context: `of ${plural(g.active.length, "node")} reporting`,
+      bar: {
+        label: `${reporting} reporting, ${g.active.length - reporting} not reporting`,
+        parts: [
+          { key: "reporting", value: reporting, tone: "ok" },
+          { key: "silent", value: g.active.length - reporting, tone: "muted" },
+        ],
+      },
+      counts: [
+        { key: "expired", tone: "bad", n: expired.length, word: "expired" },
+        { key: "expiring", tone: "warn", n: expiring.length, word: expiring.length === 1 ? "expires within 7 days" : "expire within 7 days" },
+        { key: "blocked", tone: "muted", n: blocks, word: "blocked" },
       ],
-    },
-    counts: [
-      { key: "expired", tone: "bad", n: expired.length, word: "expired" },
-      { key: "expiring", tone: "warn", n: expiring.length, word: expiring.length === 1 ? "expires within 7 days" : "expire within 7 days" },
-      { key: "blocked", tone: "muted", n: blocks, word: "blocked" },
-    ],
-    action: { href: protect.href, label: "Open", name: protect.title },
-  })
+      action: { href: protect.href, label: "Open", name: protect.title },
+    })
+  }
 
   const nodeRows = (list: typeof views, level: AttentionLevel, one: (n: (typeof views)[number]) => AttentionItem, many: string) => {
     if (list.length > LISTED)
@@ -309,7 +312,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       title: `${plural(g.refused24, "renewal")} refused in the last 24 h`,
       sub: "Reasons are in the renewal record.",
       action: "View renewals",
-      href: "/protect/renewals",
+      href: "/protect/renewals?outcome=refused",
     })
 
   // Manage: what this guardian certified, and the people still to finish setting up.
@@ -319,7 +322,8 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
     const live = certs.filter((c) => c.status === "valid" || c.status === "expiring")
     const safe = live.filter((c) => c.keyClass === "pqc").length
     const soon = certs.filter((c) => c.status === "expiring").sort((a, b) => a.notAfter.localeCompare(b.notAfter))
-    const lapsed = certs.filter((c) => c.status === "expired").length
+    const lapsedCerts = certs.filter((c) => c.status === "expired").sort((a, b) => a.notAfter.localeCompare(b.notAfter))
+    const lapsed = lapsedCerts.length
     const revoked = certs.filter((c) => c.status === "revoked").length
     tiles.push({
       key: "manage",
@@ -344,6 +348,35 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       action: { href: manage.href, label: "Open", name: manage.title },
     })
 
+    if (lapsedCerts.length > LISTED)
+      attention.push({
+        key: "certificates-expired",
+        level: "critical",
+        area: "Manage",
+        title: `${lapsedCerts.length} expired certificates`,
+        due: "Overdue",
+        action: "View certificates",
+        href: certificatesHref({ status: "expired" }),
+      })
+    else
+      for (const c of lapsedCerts) {
+        attention.push({
+          key: `certificate:${c.serial}`,
+          level: "critical",
+          area: "Manage",
+          title: (
+            <>
+              <b className="font-mono font-medium">{c.commonName}</b> expired
+            </>
+          ),
+          sub: `${PROFILE_KIND[c.profile]} · ${cnOf(c.issuer)}`,
+          due: "Overdue",
+          action: "Open certificate",
+          name: c.commonName,
+          onOpen: () => g.openCertificate(c.serial),
+        })
+      }
+
     if (soon.length > LISTED)
       attention.push({
         key: "certificates",
@@ -352,7 +385,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
         title: `${soon.length} certificates expire within 30 days`,
         due: dueIn(daysLeft(soon[0].notAfter)),
         action: "View certificates",
-        href: "/manage/certificates",
+        href: certificatesHref({ status: "expiring" }),
       })
     else
       for (const c of soon) {

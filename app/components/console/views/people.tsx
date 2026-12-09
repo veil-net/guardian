@@ -229,7 +229,14 @@ function People() {
                     </div>
                   </TableCell>
                   <TableCell className={cell}>
-                    <RoleEdit account={a} editable={may.role} />
+                    <div className="flex flex-col gap-0.5">
+                      <RoleEdit account={a} editable={may.role} />
+                      {a.role === "guardian-manager" && (
+                        <span className="text-xs text-muted-foreground">
+                          {a.realmScope === "specific" ? "Allocated sub-realms" : "All realms"}
+                        </span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className={cell}>
                     <span className="flex min-h-7 items-center gap-2">
@@ -316,7 +323,9 @@ function PersonListItem({ a, machines }: { a: ApiAccount; machines: number }) {
         </span>
         <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">
-            {roleWord(a.role)} · <span className="font-mono">{a.username}</span>
+            {roleWord(a.role)}
+            {a.role === "guardian-manager" ? ` (${a.realmScope === "specific" ? "allocated sub-realms" : "all realms"})` : ""} ·{" "}
+            <span className="font-mono">{a.username}</span>
           </span>
           <span className="ml-auto shrink-0 tabular-nums">{plural(machines, "node")}</span>
         </span>

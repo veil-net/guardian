@@ -26,7 +26,7 @@ import {
   WHO_LABEL,
   WINDOW_WORDS,
 } from "@/components/console/inventory/vocabulary"
-import { Loading, StatusDot, tableCell, tableHead, tableHeadRow, UnderlineTabs } from "@/components/console/primitives"
+import { Loading, SheetSection, StatusDot, tableCell, tableHead, tableHeadRow, UnderlineTabs } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
 import { useInventoryService, useScopedPlan, type ScopedPlan } from "@/hooks/use-inventory"
 import { useLatest } from "@/hooks/use-latest"
@@ -252,15 +252,9 @@ const attribute = (key: string) => key.replace(/^anchor\.observed_flow\./, "")
 function Section({ title, meta, children }: { title: string; meta?: React.ReactNode; children: React.ReactNode }) {
   const id = React.useId()
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-baseline gap-x-2 border-b pb-2">
-        <h3 id={id} className="text-sm font-semibold">
-          {title}
-        </h3>
-        {meta && <span className="text-xs text-muted-foreground">{meta}</span>}
-      </div>
+    <SheetSection id={id} title={title} meta={typeof meta === "string" ? meta : undefined}>
       {children}
-    </section>
+    </SheetSection>
   )
 }
 
@@ -595,7 +589,7 @@ function ServiceBody({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t bg-muted/60 px-5 py-3">
-        <span className="text-xs text-muted-foreground">
+        <span className="text-xs text-foreground/60">
           {WINDOW_WORDS[window]} · {POLICY_LABEL[policy]}
         </span>
         <span className="ml-auto flex flex-wrap gap-2">

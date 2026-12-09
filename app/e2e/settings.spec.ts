@@ -68,14 +68,16 @@ test.describe("stack & compliance", () => {
     await expect(page.getByText("Test the IdP outage procedure")).toHaveCount(0)
     await expect(page.getByRole("link", { name: /Open Keycloak/i })).toHaveCount(0)
 
-    // Complete bootstrap-admin replacement right inside Guardian UI.
+    // Complete bootstrap-admin replacement right inside Guardian UI (3-step wizard).
     await page.getByRole("button", { name: "Replace bootstrap admin" }).click()
     const d = dialog(page, "Replace bootstrap admin")
     await expect(d).toBeVisible()
     await d.getByLabel("Current bootstrap password").fill("setup-bootstrap-pass")
+    await d.getByRole("button", { name: "Next" }).click()
     await d.getByLabel("Permanent break-glass username").fill("secops-bg")
     await d.getByLabel("Permanent break-glass password").fill("Permanent-Break-Glass-Pass-1!")
-    await d.getByRole("button", { name: /Create break-glass/ }).click()
+    await d.getByRole("button", { name: "Next" }).click()
+    await d.getByRole("button", { name: "Replace bootstrap admin" }).click()
 
     await expect(page.getByRole("img", { name: "Complete", exact: true })).toHaveCount(5)
     await expect(setup).toContainText("5of 6 steps complete")

@@ -23,8 +23,9 @@ test("one record of accounts, certificates and control, newest first, with each 
   await expect(line(page, "Disabled Jo Wren")).toContainText("Done")
   await expect(line(page, "Probed nexus.office.example.gov:8443: failed")).toContainText("guardian")
 
-  await expect(page.getByRole("link", { name: "Accounts CSV" })).toHaveAttribute("href", "/api/guardian/accounts/events.csv?")
-  await expect(page.getByRole("link", { name: "Certificates CSV" })).toHaveAttribute("href", "/api/guardian/pki/events.csv?")
+  await expect(page.getByRole("link", { name: "Accounts CSV", exact: true })).toHaveAttribute("href", "/api/guardian/accounts/events.csv?")
+  await expect(page.getByRole("link", { name: "Certificates CSV", exact: true })).toHaveAttribute("href", "/api/guardian/pki/events.csv?")
+  await expect(page.getByRole("link", { name: "Service accounts CSV", exact: true })).toHaveAttribute("href", "/api/guardian/service-accounts/events.csv?")
 
   // One record alone, in the address, with its own CSV.
   await pickFacet(page, "Accounts")
@@ -35,7 +36,7 @@ test("one record of accounts, certificates and control, newest first, with each 
   await page.goto("/manage/activity?record=certificates")
   await expect(await facet(page, "Certificates")).toBeChecked()
   await expect(page.getByText(/^Showing 1–20 of 34$/)).toBeVisible()
-  await expect(page.getByRole("link", { name: "Accounts CSV" })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Accounts CSV", exact: true })).toHaveCount(0)
 })
 
 test("the control record: each realm's action, its realm and what it reached, with every realm's CSV", async ({ page }) => {
@@ -198,7 +199,7 @@ test.describe("who sees what", () => {
     await asRole(page, "auditor")
     await page.goto("/manage/activity")
     await expect(page.getByText(/^Showing 1–20 of 39$/)).toBeVisible()
-    await expect(page.getByRole("link", { name: "Accounts CSV" })).toBeVisible()
+    await expect(page.getByRole("link", { name: "Accounts CSV", exact: true })).toBeVisible()
   })
 
   test("a user is told it is not theirs", async ({ page }) => {

@@ -163,6 +163,7 @@ export function changeable(a: Pick<ApiAccount, "self" | "protected" | "federated
   const federatedOrLocal = open && (!brokered || a.federated)
   return {
     role: open && !brokered,
+    realmScope: open,
     enabled: federatedOrLocal,
     reset: open && !brokered,
     signOut: federatedOrLocal,

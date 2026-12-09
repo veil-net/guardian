@@ -17,7 +17,7 @@ import {
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { CompactStrip, HourBars } from "@/components/console/compact-strip"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import {
@@ -28,6 +28,7 @@ import {
   LoadOlder,
   Page,
   PageHeader,
+  RowOpenButton,
   rowOpenProps,
   Segmented,
   StatusDot,
@@ -130,7 +131,7 @@ function Renewals() {
       </PageHeader>
       {g.can.realmAudit ? (
         <>
-          <RenewalFigures onRefused={() => set({ outcome: "refused" })} />
+          <RenewalFigures realm={params.realm} onRefused={() => set({ outcome: "refused" })} />
           <RenewalRecordCard params={params} set={set} />
         </>
       ) : (
@@ -180,28 +181,29 @@ function ExportRecord({ realm }: { realm: string }) {
  * The last day in one short strip over the record: how many renewed, how many
  * were refused (with the way to them), the latest refusal, and the day by hour.
  */
-function RenewalFigures({ onRefused }: { onRefused: () => void }) {
+function RenewalFigures({ realm, onRefused }: { realm: string; onRefused: () => void }) {
   const g = useConsole()
-  const { lastRefusal: refused } = useRenewals(
-    g.realms.map((r) => r.id),
-    g.can.realmAudit
-  )
+  const scopeIds = realm ? [realm] : g.realms.map((r) => r.id)
+  const scoped = useRenewals(scopeIds, g.can.realmAudit)
+  const refused = scoped.lastRefusal
+  const hours = realm ? scoped.byHour : g.renewalsByHour
+  const renewed24 = hours.reduce((a, b) => a + b.renewed, 0)
+  const refused24 = hours.reduce((a, b) => a + b.refused, 0)
   const node = refused ? g.nodeById(refused.nodeId) : undefined
-  const hours = g.renewalsByHour
   const peak = hours.reduce((best, h) => (h.renewed > best.renewed ? h : best), hours[0])
   const refusedAt = hours.filter((h) => h.refused > 0).map((h) => h.hour)
   return (
     <CompactStrip
       label="Last 24 hours"
       figures={[
-        { key: "renewed", label: "Renewed · 24 h", figure: g.renewed24, note: `${g.credDays} days each` },
+        { key: "renewed", label: "Renewed · 24 h", figure: renewed24, note: `${g.credDays} days each` },
         {
           key: "refused",
           label: "Refused · 24 h",
-          figure: g.refused24,
-          tone: g.refused24 ? "warn" : undefined,
-          note: g.refused24 ? undefined : "None refused",
-          action: g.refused24 > 0 && (
+          figure: refused24,
+          tone: refused24 ? "warn" : undefined,
+          note: refused24 ? undefined : "None refused",
+          action: refused24 > 0 && (
             <button type="button" onClick={onRefused} className={cn(linkText, "cursor-pointer text-xs font-medium")}>
               Show refused
             </button>
@@ -218,8 +220,8 @@ function RenewalFigures({ onRefused }: { onRefused: () => void }) {
     >
       <HourBars
         title="By hour"
-        label={`Renewals by hour over the last 24 hours: ${g.renewed24} renewed${peak ? `, peaking at ${peak.renewed} at ${peak.hour}` : ""}; ${
-          g.refused24 ? `${g.refused24} refused, at ${refusedAt.join(", ")}` : "none refused"
+        label={`Renewals by hour over the last 24 hours: ${renewed24} renewed${peak ? `, peaking at ${peak.renewed} at ${peak.hour}` : ""}; ${
+          refused24 ? `${refused24} refused, at ${refusedAt.join(", ")}` : "none refused"
         }`}
         legend={[
           { key: "renewed", label: "Renewed", tone: "ok" },
@@ -401,16 +403,13 @@ function RecordCard({
                     <TableCell className={cn(cell, "font-mono text-foreground/60 tabular-nums")}>{ftime(r.at)}</TableCell>
                     <TableCell className={cell}>
                       <span className="flex min-w-0 flex-col gap-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            g.openNode(r.nodeId)
-                          }}
-                          className="w-fit cursor-pointer truncate font-mono text-sm font-medium underline-offset-2 outline-none hover:underline focus-visible:underline"
+                        <RowOpenButton
+                          name={r.node}
+                          onOpen={() => g.openNode(r.nodeId)}
+                          className="block font-mono text-sm font-medium"
                         >
                           {r.node}
-                        </button>
+                        </RowOpenButton>
                         <span className="text-foreground/60">{r.realm}</span>
                       </span>
                     </TableCell>
@@ -436,6 +435,7 @@ function RecordCard({
           )}
           {!pending && !error && rows.length === 0 && (
             <NoMatch
+              detail={narrowedBy(query, [filter !== "all" && `Outcome: ${OUTCOME_WORD[filter]}`])}
               onClear={
                 filtered
                   ? () => {
@@ -445,7 +445,11 @@ function RecordCard({
                   : undefined
               }
             >
-              {narrowed ? "No renewal matches." : "No renewals recorded."}
+              {more
+                ? "No matching renewal in the pages loaded so far. Load older entries below."
+                : narrowed
+                  ? "No renewal matches."
+                  : "No renewals recorded."}
             </NoMatch>
           )}
         </div>

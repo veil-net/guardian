@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   CertExpiry,
   CertStatusMark,
@@ -288,11 +289,18 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
   const live = c.status !== "revoked"
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<Button variant="ghost" size="icon" aria-label={`More for ${c.commonName}`} onClick={(e) => e.stopPropagation()} />}
-      >
-        <MoreHorizontalIcon />
-      </DropdownMenuTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={<Button variant="ghost" size="icon" aria-label={`More for ${c.commonName}`} onClick={(e) => e.stopPropagation()} />}
+            />
+          }
+        >
+          <MoreHorizontalIcon />
+        </TooltipTrigger>
+        <TooltipContent>More for {c.commonName}</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
         <DropdownMenuItem onClick={() => g.openCertificate(c.serial)}>Open</DropdownMenuItem>
         <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "pem")} download />}>Download PEM</DropdownMenuItem>

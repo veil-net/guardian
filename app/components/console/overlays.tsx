@@ -25,6 +25,7 @@ import { DeleteNodeDialog } from "@/components/console/delete-node-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
 import { ArchiveRealmDialog, NewRealmDialog } from "@/components/console/realm-dialogs"
+import { ProvisionMemberDialog } from "@/components/console/realm-members"
 import { RevokeDialog } from "@/components/console/revoke-dialog"
 import {
   DeleteServiceAccountDialog,
@@ -50,6 +51,7 @@ export function ConsoleOverlays() {
       <UnblockDialog />
       <ControlCredentialDialog />
       <NewAccountDialog />
+      <ProvisionMemberDialog />
       <TemporaryPasswordDialog />
       <EnableAccountDialog />
       <ResetPasswordDialog />

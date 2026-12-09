@@ -3,7 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ChevronRightIcon, PackageIcon, PlusIcon } from "lucide-react"
+import { ChevronRightIcon, ClipboardCheckIcon, PackageIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -22,13 +22,12 @@ import {
 } from "@/components/console/audit/vocabulary"
 import { auditorOf, AuditEvidence, AuditMembers, closedReason, CloseAudit, RaiseRequestDialog, RequestItem } from "@/components/console/audit/workspace"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import {
   Blocked,
   dataPanel,
   dataPanelBody,
-  linkText,
   Loading,
   Page,
   PageHeader,
@@ -49,7 +48,7 @@ import { fdate } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
 import type { Tone } from "@/lib/guardian/tone"
 import { useUiStore } from "@/stores/ui"
-import { ReadError } from "@/components/console/states"
+import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
 
 const head = tableHead
 const cell = tableCell
@@ -128,6 +127,23 @@ function requestsOf(a: ApiAuditSummary) {
   }
 }
 
+const parseListParams = (sp: URLSearchParams) => {
+  const s = sp.get("status")
+  const fw = sp.get("framework") ?? ""
+  return {
+    status: (s === "open" || s === "closed" ? s : "all") as StatusFilter,
+    framework: FRAMEWORK_IDS.includes(fw as (typeof FRAMEWORK_IDS)[number]) ? fw : "",
+  }
+}
+
+const auditsListHref = ({ status, framework }: { status: StatusFilter; framework: string }) => {
+  const q = new URLSearchParams()
+  if (status !== "all") q.set("status", status)
+  if (framework) q.set("framework", framework)
+  const s = q.toString()
+  return `/audit/audits${s ? `?${s}` : ""}`
+}
+
 function AuditList() {
   const op = useOperator()
   const router = useRouter()
@@ -136,8 +152,9 @@ function AuditList() {
   const refresh = useRefreshAudits()
   const all = Object.values(audits.data ?? {}).sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open") || b.createdAt.localeCompare(a.createdAt))
   const [query, setQuery] = React.useState("")
-  const [status, setStatus] = React.useState<StatusFilter>("all")
-  const [framework, setFramework] = React.useState("")
+  const [{ status, framework }, setParams] = useAddressParams(parseListParams, auditsListHref)
+  const setStatus = (next: StatusFilter) => setParams({ status: next })
+  const setFramework = (next: string) => setParams({ framework: next })
   const q = query.trim().toLowerCase()
   const ofFramework = all.filter((a) => !framework || a.frameworks.includes(framework))
   const rows = ofFramework
@@ -150,8 +167,7 @@ function AuditList() {
   const { pageRows, pager } = usePager(rows, 10, `${status}|${framework}|${q}`)
   const narrowed = status !== "all" || framework !== "" || q !== ""
   const clear = () => {
-    setStatus("all")
-    setFramework("")
+    setParams({ status: "all", framework: "" })
     setQuery("")
   }
 
@@ -271,15 +287,24 @@ function AuditList() {
         </Table>
         {audits.isPending && <Loading label="Loading audits…" shape="rows" lines={3} />}
         {!audits.isPending && audits.error && <ReadError title="Audits could not be loaded" error={audits.error} retry={audits} />}
-        {!audits.isPending && !audits.error && rows.length === 0 && (
-          <NoMatch onClear={narrowed ? clear : undefined}>
-            {narrowed
-              ? "No audit matches. Closed audits stay listed here, read-only, with their requests and members."
-              : op.can.audit
-                ? "No audits. An admin can create one and admit external auditors."
+        {!audits.isPending && !audits.error && rows.length === 0 &&
+          (all.length === 0 ? (
+            <EmptyState icon={<ClipboardCheckIcon />} title="No audits" className="py-10">
+              {op.can.audit
+                ? "Create an audit to admit external auditors and collect scoped evidence."
                 : "You are not a member of any audit. An admin can admit your account."}
-          </NoMatch>
-        )}
+            </EmptyState>
+          ) : (
+            <NoMatch
+              detail={narrowedBy(query, [
+                status !== "all" && `Status: ${status === "open" ? "Open" : "Closed"}`,
+                framework && `Framework: ${frameworkWord(framework)}`,
+              ])}
+              onClear={narrowed ? clear : undefined}
+            >
+              No audit matches. Closed audits stay listed here, read-only, with their requests and members.
+            </NoMatch>
+          ))}
       </div>
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
@@ -314,12 +339,19 @@ export function AuditView({ id }: { id: string }) {
   if (audit.error instanceof ApiError && (audit.error.status === 404 || audit.error.status === 400))
     return (
       <Page className="flex-1">
-        <PageHeader title="Audit not found" description="This audit does not exist, or you do not have access to it." />
-        <p>
-          <Link href="/audit/audits" className={linkText}>
-            All audits
-          </Link>
-        </p>
+        <EmptyState
+          heading={1}
+          icon={<ClipboardCheckIcon />}
+          title="Audit not found"
+          className={emptyCard}
+          action={
+            <Link href="/audit/audits" className={buttonVariants({ variant: "outline" })}>
+              All audits
+            </Link>
+          }
+        >
+          This audit does not exist, or you do not have access to it.
+        </EmptyState>
       </Page>
     )
   if (!a)
@@ -361,7 +393,12 @@ export function AuditView({ id }: { id: string }) {
           </>
         }
       >
-        <a href={auditPackHref(a.id)} download className={cn(buttonVariants({ variant: "outline" }))} aria-label={`Download evidence pack for ${what}`}>
+        <a
+          href={auditPackHref(a.id)}
+          download
+          className={cn(buttonVariants({ variant: member ? "outline" : "default" }))}
+          aria-label={`Download evidence pack for ${what}`}
+        >
           <PackageIcon data-icon="inline-start" />
           Download evidence pack
         </a>

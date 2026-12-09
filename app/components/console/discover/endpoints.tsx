@@ -2,10 +2,19 @@
 
 import * as React from "react"
 import { cn } from "cn"
-import { MoreHorizontalIcon, RefreshCwIcon } from "lucide-react"
+import { GlobeIcon, MoreHorizontalIcon, RefreshCwIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,11 +26,26 @@ import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Algorithm } from "@/components/console/class-mark"
 import { cnOf, endpointName, OUTCOME_LABEL, OUTCOME_TONE, PROBE_RESULT } from "@/components/console/certificates/vocabulary"
+import { ConsequenceList } from "@/components/console/consequence-list"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { ProblemText } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
 import { personName } from "@/components/console/protect/vocabulary"
-import { dataPanel, dataPanelBody, Meter, Segmented, StatusDot, tableCell, tableHead, tableHeadRow, TableRows } from "@/components/console/primitives"
+import {
+  Blocked,
+  dataPanel,
+  dataPanelBody,
+  Meter,
+  Segmented,
+  StatusDot,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+  TableRows,
+} from "@/components/console/primitives"
+import { emptyCard, EmptyState } from "@/components/console/states"
+import { useLatest } from "@/hooks/use-latest"
 import { useProbeEndpoint, useRefreshEndpoints, useUnwatchEndpoint } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiCertificate, ApiEndpoint } from "@/lib/guardian/api-types"
@@ -103,6 +127,7 @@ export function EndpointTable({
   people,
   filter,
   onFilter,
+  unavailable,
 }: {
   endpoints: ApiEndpoint[]
   /** The certificates this guardian issued, by serial: what a served one's time left is read from, before the probe's. */
@@ -111,10 +136,13 @@ export function EndpointTable({
   people: Record<string, ApiAccount> | undefined
   filter: EndpointFilter
   onFilter: (filter: EndpointFilter) => void
+  unavailable?: string | null
 }) {
   const g = useConsole()
   const refresh = useRefreshEndpoints()
   const [query, setQuery] = React.useState("")
+  const [stoppingState, setStoppingState] = React.useState<ApiEndpoint | null>(null)
+  const [stopping, forgetStopping] = useLatest(stoppingState)
   const q = query.trim().toLowerCase()
   const pool = endpoints.filter(
     (e) =>
@@ -131,7 +159,16 @@ export function EndpointTable({
     return `Added by ${person ? personName(person) : e.addedBy}`
   }
 
+  if (endpoints.length === 0) {
+    return (
+      <EmptyState icon={<GlobeIcon />} title="No endpoints watched" className={emptyCard}>
+        Watch a TLS endpoint to probe its post-quantum key exchange and served certificate every 6 hours.
+      </EmptyState>
+    )
+  }
+
   return (
+    <>
     <Card className={cn("gap-0 py-0", dataPanel)}>
       <DataToolbar>
         <TableSearch value={query} onChange={setQuery} placeholder="Host or certificate" label="Search endpoints" />
@@ -162,8 +199,8 @@ export function EndpointTable({
           {pageRows.map((e) => {
             const st = endpointStatus(e)
             return (
-              <li key={e.id} className="flex flex-col gap-1 px-4 py-3 text-xs">
-                <span className="flex items-start gap-3">
+              <li key={e.id} className="flex flex-col gap-1.5 px-4 py-3 text-xs">
+                <span className="flex items-start gap-2">
                   <span className="min-w-0 flex-1 font-mono text-sm font-medium wrap-anywhere">{endpointName(e)}</span>
                   <span className="inline-flex shrink-0 items-center gap-1.5 font-medium">
                     <StatusDot tone={st.tone} className="size-2" />
@@ -175,6 +212,24 @@ export function EndpointTable({
                   {e.report?.group && <Algorithm name={e.report.group} cls={e.report.groupClass} />}
                   <span className="text-muted-foreground">· probed {ago(e.probedAt)}</span>
                 </span>
+                {(e.served || g.can.pkiManage) && (
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {e.served ? (
+                      <button
+                        type="button"
+                        className="min-w-0 truncate font-mono text-xs font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:underline dark:text-sidebar-primary"
+                        onClick={() => g.openCertificate(e.served!.serial)}
+                      >
+                        {e.served.commonName}
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    {g.can.pkiManage && (
+                      <EndpointActions e={e} unavailable={unavailable} onStop={() => setStoppingState(e)} touch />
+                    )}
+                  </div>
+                )}
               </li>
             )
           })}
@@ -257,7 +312,9 @@ export function EndpointTable({
                     {term ? <Expiry term={term} /> : <span className="text-xs text-muted-foreground">—</span>}
                   </TableCell>
                   <TableCell className={cn(tableCell, "text-xs text-muted-foreground tabular-nums")}>{ago(e.probedAt)}</TableCell>
-                  <TableCell className={tableCell}>{g.can.pkiManage && <EndpointActions e={e} />}</TableCell>
+                  <TableCell className={tableCell}>
+                    {g.can.pkiManage && <EndpointActions e={e} unavailable={unavailable} onStop={() => setStoppingState(e)} />}
+                  </TableCell>
                 </TableRow>
               )
             })}
@@ -265,6 +322,7 @@ export function EndpointTable({
         </Table>
         {rows.length === 0 && (
           <NoMatch
+            detail={narrowedBy(query, [filter !== "all" && `Status: ${sentence(filter)}`])}
             onClear={
               filter !== "all" || q
                 ? () => {
@@ -274,12 +332,28 @@ export function EndpointTable({
                 : undefined
             }
           >
-            {endpoints.length ? "No endpoint matches." : "No endpoint is watched yet."}
+            No endpoint matches.
           </NoMatch>
         )}
       </div>
       <DataPager pager={pager} />
     </Card>
+    <Dialog
+      open={stoppingState !== null}
+      onOpenChange={(o) => !o && setStoppingState(null)}
+      onOpenChangeComplete={(o) => !o && forgetStopping()}
+    >
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-md">
+        {stopping && (
+          <StopWatchingForm
+            key={stopping.id}
+            e={stopping}
+            onDone={() => setStoppingState((cur) => (cur?.id === stopping.id ? null : cur))}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+    </>
   )
 }
 
@@ -297,60 +371,130 @@ function Expiry({ term }: { term: ServedTerm }) {
       <span className="min-w-10 flex-1">
         <Meter value={(left / life) * 100} tone={timeLeftTone(d)} label={`${term.name} time left`} />
       </span>
-      <span className="w-10 shrink-0 text-right font-mono text-xs">{d < 0 ? "expired" : `${d} d`}</span>
+      <span className="w-12 shrink-0 text-right font-mono text-xs">{d < 0 ? "Expired" : `${d} d`}</span>
     </span>
   )
 }
 
-function EndpointActions({ e }: { e: ApiEndpoint }) {
+function EndpointActions({
+  e,
+  unavailable,
+  onStop,
+  touch = false,
+}: {
+  e: ApiEndpoint
+  unavailable?: string | null
+  onStop: () => void
+  touch?: boolean
+}) {
   const g = useConsole()
   const probe = useProbeEndpoint()
-  const unwatch = useUnwatchEndpoint()
+  const btnSize = touch ? "icon" : "icon-sm"
+  const probeBtn = (
+    <Button
+      size={btnSize}
+      variant="ghost"
+      disabled={probe.isPending || !!unavailable}
+      focusableWhenDisabled
+      className="data-disabled:opacity-50"
+      aria-label={`Probe ${endpointName(e)} now`}
+      onClick={() =>
+        probe.mutate(e.id, {
+          onSuccess: (x) =>
+            g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`),
+          onError: (err) => g.flash(err.message),
+        })
+      }
+    >
+      {probe.isPending ? <Spinner /> : <RefreshCwIcon />}
+    </Button>
+  )
   return (
     <div className="flex items-center justify-end gap-1">
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              disabled={probe.isPending}
-              focusableWhenDisabled
-              className="data-disabled:opacity-50"
-              aria-label={`Probe ${endpointName(e)} now`}
-              onClick={() =>
-                probe.mutate(e.id, {
-                  onSuccess: (x) =>
-                    g.flash(`${endpointName(x)} probed: ${x.outcome ? PROBE_RESULT[x.outcome] : "no result"}.`),
-                  onError: (err) => g.flash(err.message),
-                })
-              }
-            />
-          }
-        >
-          {probe.isPending ? <Spinner /> : <RefreshCwIcon />}
-        </TooltipTrigger>
-        <TooltipContent>Probe now</TooltipContent>
-      </Tooltip>
+      {unavailable ? (
+        <Blocked reason={unavailable}>{probeBtn}</Blocked>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger render={probeBtn} />
+          <TooltipContent>Probe now</TooltipContent>
+        </Tooltip>
+      )}
       <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`More actions for ${endpointName(e)}`} />}>
-          <MoreHorizontalIcon />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            variant="destructive"
-            onClick={() =>
-              // Its row goes with it, and a mutation's own callbacks go with the row: the promise says what happened.
-              unwatch.mutateAsync(e.id).then(
-                () => g.flash(`Stopped watching ${endpointName(e)}.`),
-                (err: Error) => g.flash(err.message)
-              )
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DropdownMenuTrigger
+                render={<Button variant="ghost" size={btnSize} aria-label={`More actions for ${endpointName(e)}`} />}
+              />
             }
           >
-            Stop watching
+            <MoreHorizontalIcon />
+          </TooltipTrigger>
+          <TooltipContent>More actions</TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem variant="destructive" onClick={onStop}>
+            Stop watching…
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  )
+}
+
+function StopWatchingForm({ e, onDone }: { e: ApiEndpoint; onDone: () => void }) {
+  const g = useConsole()
+  const unwatch = useUnwatchEndpoint()
+  const [error, setError] = React.useState("")
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  async function confirm() {
+    setError("")
+    try {
+      await unwatch.mutateAsync(e.id)
+      g.flash(`Stopped watching ${endpointName(e)}.`)
+      if (mounted.current) onDone()
+    } catch (err) {
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <>
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Stop watching {endpointName(e)}?</DialogTitle>
+        <DialogDescription>Removes this endpoint from periodic post-quantum TLS probing.</DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <ConsequenceList
+            items={[
+              { key: "now", when: "Now", what: `${endpointName(e)} is no longer probed and its probe history is removed.` },
+              { key: "kept", when: "Kept", what: "Any certificate issued by this guardian remains untouched in Manage." },
+              { key: "undo", when: "Undo", what: "Watch the endpoint again at any time from TLS endpoints." },
+            ]}
+          />
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button
+          variant="destructive"
+          disabled={unwatch.isPending}
+          focusableWhenDisabled
+          className="data-disabled:opacity-50"
+          onClick={() => void confirm()}
+        >
+          {unwatch.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+          {unwatch.isPending ? "Stopping…" : "Stop watching"}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }

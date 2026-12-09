@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ChevronRightIcon, DownloadIcon, PlusIcon } from "lucide-react"
+import { ChevronRightIcon, DownloadIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -15,6 +15,7 @@ import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { NodeListItem } from "@/components/console/node-list"
 import {
+  Blocked,
   dataPanel,
   dataPanelBody,
   Page,
@@ -41,7 +42,7 @@ import {
   reachedText,
   StateMark,
 } from "@/components/console/protect/vocabulary"
-import { RoleRequired } from "@/components/console/states"
+import { emptyCard, EmptyState, RoleRequired } from "@/components/console/states"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { today } from "@/lib/guardian/exports"
 import { plural } from "@/lib/guardian/format"
@@ -192,10 +193,12 @@ function Machines() {
           </NativeSelect>
           <div className="ml-auto flex items-center gap-2">
             <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
-            <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0}>
-              <DownloadIcon data-icon="inline-start" />
-              Export CSV
-            </Button>
+            <Blocked reason={rows.length === 0 ? "No nodes match the current filters." : null}>
+              <Button variant="outline" size="sm" onClick={exportCsv} disabled={rows.length === 0} focusableWhenDisabled className="data-disabled:opacity-50">
+                <DownloadIcon data-icon="inline-start" />
+                Export CSV
+              </Button>
+            </Blocked>
           </div>
         </DataToolbar>
 
@@ -273,17 +276,24 @@ function Machines() {
               })}
             </TableRows>
           </Table>
-          {rows.length === 0 && (
-            <NoMatch
-              onClear={narrowed ? clear : undefined}
-              detail={narrowedBy(query, [
-                filter !== "all" && `Status: ${FILTERS.find((f) => f.value === filter)?.label}`,
-                owner && `Owner: ${ownerName(counted.get(owner)?.owner ?? { subject: owner, username: owner }, people)}`,
-              ])}
-            >
-              No node matches.
-            </NoMatch>
-          )}
+          {rows.length === 0 &&
+            (all.length === 0 ? (
+              <EmptyState icon={<ServerIcon />} title="No nodes commissioned" className={emptyCard}>
+                {g.isUserOnly
+                  ? "No active nodes are assigned to you yet."
+                  : "Commission a node to join machines to your overlay realms."}
+              </EmptyState>
+            ) : (
+              <NoMatch
+                onClear={narrowed ? clear : undefined}
+                detail={narrowedBy(query, [
+                  filter !== "all" && `Status: ${FILTERS.find((f) => f.value === filter)?.label}`,
+                  owner && `Owner: ${ownerName(counted.get(owner)?.owner ?? { subject: owner, username: owner }, people)}`,
+                ])}
+              >
+                No node matches.
+              </NoMatch>
+            ))}
         </div>
 
         <DataPager pager={pager} />

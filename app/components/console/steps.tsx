@@ -14,6 +14,7 @@ import { cn } from "cn"
 
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Spinner } from "@/components/ui/spinner"
 import { ProblemText, type FieldProblem } from "@/components/console/form-field"
 import { StatusDot } from "@/components/console/primitives"
 import { stepMotion } from "@/components/console/motion"
@@ -228,6 +229,7 @@ export function StepsForm({
           </a>
         ) : flow.last ? (
           <Button type="submit" disabled={!!blocked || pending} focusableWhenDisabled className="data-disabled:opacity-50">
+            {pending && <Spinner data-icon="inline-start" aria-hidden />}
             {pending ? pendingLabel : submitLabel}
           </Button>
         ) : (

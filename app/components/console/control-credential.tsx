@@ -4,7 +4,6 @@ import * as React from "react"
 import { cn } from "cn"
 import { KeyRoundIcon } from "lucide-react"
 
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -23,6 +22,8 @@ import { CodeBlock } from "@/components/console/code-block"
 import { ManifestFile } from "@/components/console/manifest-file"
 import { InfoTip, LabelWithInfo } from "@/components/console/info-tip"
 import { Eyebrow, Note, PanelHeader } from "@/components/console/primitives"
+import { SIGNER_DOWN } from "@/components/console/protect/vocabulary"
+import { ShownOnce } from "@/components/console/shown-once"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useOnce } from "@/hooks/use-latest"
 import { useIssueControlCredential } from "@/hooks/use-control"
@@ -150,6 +151,7 @@ function Ask({
       submitLabel="Issue credential"
       pendingLabel="Signing…"
       pending={issue.isPending}
+      blocked={g.signerDown ? SIGNER_DOWN : undefined}
       error={error}
       setError={setError}
     >
@@ -255,13 +257,10 @@ function Issued({ c, realmName }: { c: ApiControlCredential; realmName: string }
       {/* min-w-0: the command lines are wider than the dialog, and scroll inside
           their block rather than widening the dialog's one column. */}
       <div className="-mx-4 flex min-w-0 flex-col gap-4 overflow-y-auto px-4">
-        <Alert className="bg-muted">
-          <KeyRoundIcon className="text-destructive" />
-          <AlertDescription className="text-foreground">
-            <b className="font-semibold">Shown once. Copy it now; it cannot be retrieved later.</b> It contains an
-            identity seed and a credential that can issue control orders to nodes in {realmName} until it expires.
-          </AlertDescription>
-        </Alert>
+        <ShownOnce>
+          It contains an identity seed and a credential that can issue control orders to nodes in {realmName} until it
+          expires.
+        </ShownOnce>
 
         <dl className="grid gap-1.5 bg-muted p-3 text-xs">
           {[

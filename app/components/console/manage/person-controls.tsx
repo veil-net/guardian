@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { RoleSelect, roleOf } from "@/components/console/account-dialogs"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { InfoTip } from "@/components/console/info-tip"
@@ -323,11 +324,18 @@ export function AccountActions({ account: a, may }: { account: ApiAccount; may: 
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<Button variant="ghost" size="icon" aria-label={`More for ${a.username}`} onClick={(e) => e.stopPropagation()} />}
-      >
-        <MoreHorizontalIcon />
-      </DropdownMenuTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={<Button variant="ghost" size="icon" aria-label={`More for ${a.username}`} onClick={(e) => e.stopPropagation()} />}
+            />
+          }
+        >
+          <MoreHorizontalIcon />
+        </TooltipTrigger>
+        <TooltipContent>More for {a.username}</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" className="w-52" onClick={(e) => e.stopPropagation()}>
         {may.reset && <DropdownMenuItem onClick={() => open("account-reset")}>Reset password…</DropdownMenuItem>}
         {may.signOut && <DropdownMenuItem onClick={signOut.run}>Sign out everywhere</DropdownMenuItem>}

@@ -82,6 +82,9 @@ export const REACH_SAID: Record<Reachability, string> = {
   unknown: "reachability unknown",
 }
 
+/** Shared message shown on signing dialogs when anchord is unavailable. */
+export const SIGNER_DOWN = "The signer is down, so nothing can be signed. Restart the api container."
+
 /** The order a breakdown lists them: reached directly first, relayed after, not known last. */
 export const REACH_ORDER: Reachability[] = ["public", "cone NAT", "symmetric NAT", "unknown"]
 

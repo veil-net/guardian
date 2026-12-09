@@ -209,8 +209,18 @@ function SettingsAdminView() {
     {
       k: "Break-glass account",
       d: "A permanent local admin account for IdP outages (PBKDF2-HMAC-SHA512, 210,000 iterations, TOTP required). Replace bootstrap-admin directly from Stack & compliance.",
-      st: bootstrapRec ? { tone: "ok", word: "Configured" } : { tone: "warn", word: "Pending" },
-      note: bootstrapRec ? bootstrapRec.note || "Bootstrap admin disabled" : "Replace bootstrap-admin on Stack & compliance",
+      st:
+        checklist.isPending || checklist.isError
+          ? { tone: "muted", word: "Unknown" }
+          : bootstrapRec
+            ? { tone: "ok", word: "Configured" }
+            : { tone: "warn", word: "Pending" },
+      note:
+        checklist.isPending || checklist.isError
+          ? "Checklist status could not be read"
+          : bootstrapRec
+            ? bootstrapRec.note || "Bootstrap admin disabled"
+            : "Replace bootstrap-admin on Stack & compliance",
       src: "Stack & compliance",
     },
   ]
@@ -366,7 +376,7 @@ function SettingsAdminView() {
                 foot={
                   mode === "brokered"
                     ? "Accounts come from the agency’s identity provider; break-glass setup and service accounts are managed directly in Guardian."
-                    : "Accounts, roles, and sub-realm scopes are managed on Manage › People; break-glass replacement is on Stack & compliance."
+                    : "Accounts, roles, and sub-realm scopes are managed on Manage / People; break-glass replacement is on Stack & compliance."
                 }
               >
                 {mode === "brokered" && <GroupMapping />}

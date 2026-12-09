@@ -9,7 +9,7 @@ import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { dataPanel, dataPanelBody, Loading, LoadOlder, PanelHeader, StatusDot, tableCell, tableHead, tableHeadRow, TableRows } from "@/components/console/primitives"
 import { controlEventsCsvHref, useControlEvents, useRefreshControl } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
@@ -34,7 +34,7 @@ export function BlocksCard({ r, title = "Blocks", className }: { r: RealmView; t
         <p className="p-4 text-xs/relaxed text-muted-foreground">{unreadable}</p>
       ) : blocks.length === 0 ? (
         pending ? (
-          <p className="p-4 text-xs/relaxed text-muted-foreground">Querying the realm&apos;s admin node…</p>
+          <Loading label="Loading blocks…" lines={2} className="p-4" />
         ) : (
           <div className="flex flex-col gap-1 p-4">
             <p className="flex items-center gap-2 text-sm">
@@ -201,31 +201,50 @@ export function ControlActivity({ r }: { r: RealmView }) {
         ) : events.error ? (
           <ReadError title="Control activity could not be loaded" error={events.error} retry={events} />
         ) : (
-          <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
-            <p className="text-sm font-medium">No control actions recorded in {r.label}</p>
-            <p className="max-w-xl text-xs text-muted-foreground">
-              Blocks, compartment moves, networks, ownership changes and control credentials are recorded here with their
-              outcome, and export as CSV.
-            </p>
-          </div>
+          <NoMatch className="py-6">
+            No control actions recorded in {r.label}.
+          </NoMatch>
         )
       ) : rows.length === 0 ? (
         <NoMatch
+          detail={narrowedBy(query, [kind !== "all" && `Action: ${ACTION_FILTERS.find((f) => f.value === kind)?.label}`])}
           onClear={() => {
             setQuery("")
             setKind("all")
           }}
         >
-          No action matches.
+          {events.hasNextPage ? "No matching action in the pages loaded so far. Load older entries below." : "No action matches."}
         </NoMatch>
       ) : (
         <>
-          {/* As the accounts activity: no minimum width, since nothing in it is
-              focusable and a table that scrolled sideways on a phone would be one
-              a keyboard could not scroll. From md up the rows scroll under the
-              header row inside the panel. */}
           <div className={cn("flex-1", dataPanelBody)}>
-            <Table className="text-xs">
+            <ul aria-label="Control activity" className="divide-y md:hidden">
+              {pageRows.map((e) => {
+                const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
+                return (
+                  <li key={e.id} className={cn("flex flex-col gap-1 px-4 py-3 text-xs", e.outcome !== "done" && "bg-destructive/4")}>
+                    <span className="flex items-start justify-between gap-2">
+                      <span className="min-w-0">
+                        <span className="font-mono font-medium">{e.actor}</span> {ACTION[e.action]}
+                        {node && (
+                          <>
+                            {" "}
+                            <span className="font-mono font-medium">{node.name}</span>
+                          </>
+                        )}
+                      </span>
+                      <ControlOutcome outcome={e.outcome} className="shrink-0" />
+                    </span>
+                    {detailOf(e) && <span className="wrap-anywhere text-muted-foreground">{detailOf(e)}</span>}
+                    <span className="font-mono text-muted-foreground">
+                      {ftime(e.at)}
+                      {e.sourceAddr ? ` · ${e.sourceAddr}` : ""}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+            <Table className="text-xs max-md:hidden">
               <TableHeader>
                 <TableRow className={tableHeadRow}>
                   <TableHead className={cn(head, "w-28")}>When (UTC)</TableHead>
@@ -238,7 +257,7 @@ export function ControlActivity({ r }: { r: RealmView }) {
                 {pageRows.map((e) => {
                   const node = e.nodeId ? g.nodeById(e.nodeId) : undefined
                   return (
-                    <TableRow key={e.id} className="hover:bg-muted">
+                    <TableRow key={e.id} className={cn("hover:bg-muted", e.outcome !== "done" && "bg-destructive/4")}>
                       <TableCell className={cn(cell, "font-mono text-muted-foreground")}>{ftime(e.at)}</TableCell>
                       <TableCell className={cn(cell, "whitespace-normal")}>
                         <span className="font-mono">{e.actor}</span> {ACTION[e.action]}

@@ -29,6 +29,7 @@ import type { ApiConflux, ApiConfluxBuild } from "@/lib/guardian/api-types"
 import { ago, fdate, ftime, short } from "@/lib/guardian/format"
 import { bytes } from "@/lib/guardian/metric-format"
 import { NoMatch } from "@/components/console/data-toolbar"
+import { ReadError } from "@/components/console/states"
 
 /**
  * conflux as this guardian serves it: the build for each platform of the
@@ -105,7 +106,7 @@ export function ConfluxPanel() {
       {q.isPending ? (
         <Loading label="Loading conflux release…" shape="rows" lines={4} />
       ) : q.error || !c ? (
-        <Note className="m-4">{q.error?.message ?? "The conflux release could not be loaded."}</Note>
+        <ReadError title="The conflux release could not be loaded" error={q.error ?? "The conflux release could not be loaded."} retry={q} />
       ) : (
         <div className="flex flex-col xl:flex-row xl:items-start">
           <div className="flex flex-col gap-3.5 border-b p-4 xl:w-90 xl:shrink-0 xl:border-b-0">
