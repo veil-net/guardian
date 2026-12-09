@@ -264,6 +264,7 @@ function ServiceAccountSheetBody({
             selected={scopes}
             realmScope={realmScope}
             disabled={!editable}
+            maxHeightClass="max-h-80"
             onChange={(next) => {
               setScopes(next)
               setError("")

@@ -1860,6 +1860,16 @@ for action in parsed.get("requiredActions", []):
               "realm would fail with a 500" % action.get("alias"), file=sys.stderr)
         sys.exit(1)
 
+# When a realm export declares any clientScopes, Keycloak skips creating its
+# built-in default client scopes (basic, profile, email, roles, kc-admin-api,
+# etc.) unless attributes.CreateDefaultClientScopes is "true". Without
+# kc-admin-api every internal API service client fails with 401/503; without
+# basic/profile logins and service-account tokens break.
+if parsed.get("clientScopes") and parsed.get("attributes", {}).get("CreateDefaultClientScopes") != "true":
+    print("rendered realm defines clientScopes without attributes.CreateDefaultClientScopes='true' -- "
+          "Keycloak would omit all built-in scopes (basic, profile, kc-admin-api, ...)", file=sys.stderr)
+    sys.exit(1)
+
 with open(dst, "w", encoding="utf-8") as fh:
     json.dump(parsed, fh, indent=2)
     fh.write("\n")
@@ -2148,9 +2158,24 @@ print("OWN_CHECK=%s" % shlex.quote("\n".join(
 # The console's client idle timeout, which the realm's import alone set.
 app = next((c for c in realm["clients"] if c.get("clientId") == "guardian-app"), {})
 print("APP_IDLE=%s" % shlex.quote(app.get("attributes", {}).get("client.session.idle.timeout", "")))
+# The pre-defined token-claim client scope attached to dynamic guardian-sa-* clients.
+sa_scope = next((s for s in realm.get("clientScopes", []) if s.get("name") == "guardian-sa-tokens"), None)
+if not sa_scope:
+    raise SystemExit("rendered realm is missing client scope guardian-sa-tokens")
+print("SA_TOKEN_SCOPE_JSON=%s" % shlex.quote(json.dumps(sa_scope)))
+cfg_keys = (
+    "claim.name", "claim.value", "included.client.audience", "jsonType.label",
+    "multivalued", "access.token.claim", "id.token.claim", "userinfo.token.claim",
+)
+mapper_rows = []
+for m in sa_scope.get("protocolMappers", []):
+    cfg = m.get("config", {})
+    sig = ",".join([m["name"], m["protocol"], m["protocolMapper"]] + [str(cfg.get(k, "")) for k in cfg_keys])
+    mapper_rows.append("%s\t%s\t%s" % (m["name"], sig, json.dumps(m)))
+print("SA_TOKEN_MAPPERS=%s" % shlex.quote("\n".join(mapper_rows)))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE_JSON BANNER_TEXT_JSON MASTER MASTER_CHECK OWN OWN_CHECK APP_IDLE
+  local BANNER BANNER_TITLE_JSON BANNER_TEXT_JSON MASTER MASTER_CHECK OWN OWN_CHECK APP_IDLE SA_TOKEN_SCOPE_JSON SA_TOKEN_MAPPERS
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -2164,10 +2189,11 @@ BANNER
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
        BANNER="$BANNER" BANNER_TITLE_JSON="$BANNER_TITLE_JSON" BANNER_TEXT_JSON="$BANNER_TEXT_JSON" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
+       SA_TOKEN_SCOPE_JSON="$SA_TOKEN_SCOPE_JSON" SA_TOKEN_MAPPERS="$SA_TOKEN_MAPPERS" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e APP_IDLE \
          -e ACCOUNTS_SECRET -e AUDIT_SECRET -e SA_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
          -e BANNER -e BANNER_TITLE_JSON -e BANNER_TEXT_JSON -e MASTER -e MASTER_CHECK \
-         -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
+         -e OWN -e OWN_CHECK -e SA_TOKEN_SCOPE_JSON -e SA_TOKEN_MAPPERS keycloak bash -s) <<'KCADM'
 # No errexit here: each step below has its own (run), and a failure costs that
 # step alone.
 set -uo pipefail
@@ -2241,6 +2267,7 @@ service_roles() {
 # image has no awk. KC_ADMIN_SCOPE_ID is resolved once below and inherited by
 # every step subshell.
 KC_ADMIN_SCOPE_ID=""
+SA_TOKEN_SCOPE_ID=""
 admin_scope() {
   local scopes have scope="$KC_ADMIN_SCOPE_ID" sid sname changed=0
   if [ -z "$scope" ]; then
@@ -2519,9 +2546,94 @@ step_service_account_role() {
     service_account_role
 }
 
-# Pre-cache kc-admin-api scope ID once for the three service-account clients.
+# Pre-defined client scope attached to every dynamic guardian-sa-* client.
+# Holds the three token claim mappers and the guardian-service-account realm
+# scope mapping so guardian-service-accounts never needs manage-realm.
+step_sa_token_scope() {
+  local sid="$SA_TOKEN_SCOPE_ID" scopes s_id s_name changed=0 meta have_mappers
+  local line mid sig mname msig mjson have_sm rid rname has_sa_role=0 role_json
+  if [ -z "$sid" ]; then
+    scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
+    while IFS=, read -r s_id s_name; do
+      [ "$s_name" = guardian-sa-tokens ] && sid="$s_id"
+    done <<< "$scopes"
+  fi
+  if [ -z "$sid" ]; then
+    sid="$(printf '%s' "$SA_TOKEN_SCOPE_JSON" | kc create client-scopes -r guardian -f - -i)"
+    role_json="$(kc get roles/guardian-service-account -r guardian)"
+    printf '[%s]' "$role_json" | kc create "client-scopes/${sid}/scope-mappings/realm" -r guardian -f - >/dev/null
+    echo "sa_token_scope=created"
+    return 0
+  fi
+
+  meta="$(kc get "client-scopes/${sid}" -r guardian --fields 'protocol,attributes(include.in.token.scope,display.on.consent.screen)' --format csv --noquotes)"
+  if [ "$meta" != "openid-connect,false,false" ]; then
+    kc update "client-scopes/${sid}" -r guardian \
+      -s protocol=openid-connect \
+      -s 'attributes."include.in.token.scope"=false' \
+      -s 'attributes."display.on.consent.screen"=false' >/dev/null
+    changed=1
+  fi
+
+  local -A want_sig=() have_id=() have_sig=()
+  while IFS=$'\t' read -r mname msig mjson; do
+    [ -n "$mname" ] || continue
+    want_sig["$mname"]="$msig"
+  done <<< "$SA_TOKEN_MAPPERS"
+
+  have_mappers="$(kc get "client-scopes/${sid}/protocol-mappers/models" -r guardian \
+    --fields 'id,name,protocol,protocolMapper,config(claim.name,claim.value,included.client.audience,jsonType.label,multivalued,access.token.claim,id.token.claim,userinfo.token.claim)' \
+    --format csv --noquotes)"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    mid="${line%%,*}"
+    sig="${line#*,}"
+    mname="${sig%%,*}"
+    if [ -z "$mname" ] || [ -z "${want_sig[$mname]+x}" ] || [ -n "${have_id[$mname]+x}" ]; then
+      kc delete "client-scopes/${sid}/protocol-mappers/models/${mid}" -r guardian
+      changed=1
+    else
+      have_id["$mname"]="$mid"
+      have_sig["$mname"]="$sig"
+    fi
+  done <<< "$have_mappers"
+
+  while IFS=$'\t' read -r mname msig mjson; do
+    [ -n "$mname" ] || continue
+    if [ -z "${have_id[$mname]+x}" ]; then
+      printf '%s' "$mjson" | kc create "client-scopes/${sid}/protocol-mappers/models" -r guardian -f - >/dev/null
+      changed=1
+    elif [ "${have_sig[$mname]}" != "$msig" ]; then
+      kc delete "client-scopes/${sid}/protocol-mappers/models/${have_id[$mname]}" -r guardian
+      printf '%s' "$mjson" | kc create "client-scopes/${sid}/protocol-mappers/models" -r guardian -f - >/dev/null
+      changed=1
+    fi
+  done <<< "$SA_TOKEN_MAPPERS"
+
+  have_sm="$(kc get "client-scopes/${sid}/scope-mappings/realm" -r guardian --fields id,name --format csv --noquotes)"
+  while IFS=, read -r rid rname; do
+    [ -n "$rid" ] || continue
+    if [ "$rname" = guardian-service-account ]; then
+      has_sa_role=1
+    else
+      printf '[{"id":"%s","name":"%s"}]' "$rid" "$rname" \
+        | kc delete "client-scopes/${sid}/scope-mappings/realm" -r guardian -f - >/dev/null
+      changed=1
+    fi
+  done <<< "$have_sm"
+  if [ "$has_sa_role" -eq 0 ]; then
+    role_json="$(kc get roles/guardian-service-account -r guardian)"
+    printf '[%s]' "$role_json" | kc create "client-scopes/${sid}/scope-mappings/realm" -r guardian -f - >/dev/null
+    changed=1
+  fi
+
+  [ "$changed" -eq 1 ] && echo "sa_token_scope=set" || echo "sa_token_scope=unchanged"
+}
+
+# Pre-cache kc-admin-api and guardian-sa-tokens scope IDs once for the steps below.
 while IFS=, read -r _sid _sname; do
   [ "$_sname" = kc-admin-api ] && KC_ADMIN_SCOPE_ID="$_sid"
+  [ "$_sname" = guardian-sa-tokens ] && SA_TOKEN_SCOPE_ID="$_sid"
 done < <(kc get client-scopes -r guardian --fields id,name --format csv --noquotes 2>/dev/null || true)
 
 run app step_app
@@ -2555,6 +2667,7 @@ fi
 run external_role step_external_role
 run role_hierarchy step_role_hierarchy
 run service_account_role step_service_account_role
+run sa_token_scope step_sa_token_scope
 KCADM
 }
 
@@ -2568,6 +2681,7 @@ AUDIT_BY_HAND="Until it is right, the console's sign-in and Keycloak change reco
 ROLE_BY_HAND="Until it exists no outside auditor can be admitted to an audit. In Keycloak's admin console, realm guardian, Realm roles: guardian-external-auditor, with no associated roles, and among no other role's -- not guardian-admin's, guardian-manager's, guardian-auditor's, guardian-user's or default-roles-guardian's. See docs/audit.md#the-auditor-workspace."
 SA_BY_HAND="Until it is right, managing MCP service accounts answers 503. In Keycloak's admin console, realm guardian: Clients, Create client, Client ID guardian-service-accounts, Client authentication on, Service accounts roles the only flow; then Credentials: the client secret is the contents of ./secrets/keycloak_service_accounts_client_secret; Service accounts roles: assign realm-management manage-clients, view-users and manage-users and nothing else; Client scopes: remove every default and add kc-admin-api as Default. See docs/mcp.md."
 SA_ROLE_BY_HAND="Until it exists no MCP service account can be created. In Keycloak's admin console, realm guardian, Realm roles: guardian-service-account, with no associated roles, and among no other role's. See docs/mcp.md."
+SA_TOKEN_SCOPE_BY_HAND="Until it exists with its three mappers and guardian-service-account scope mapping, creating MCP service accounts answers 503. In Keycloak's admin console, realm guardian, Client scopes: create guardian-sa-tokens (OpenID Connect, Type None, Include in token scope off, Display on consent screen off), add protocol mappers realm-roles-to-claim (claim guardian_roles), audience-guardian-api (included client audience guardian-api), and principal-type (hardcoded guardian_principal_type=service_account), and under Scope assign the guardian-service-account realm role. See docs/mcp.md."
 ROLE_HIERARCHY_BY_HAND="Until updated, guardian-manager still inherits guardian-auditor. In Keycloak's admin console, realm guardian, Realm roles: guardian-admin holds guardian-manager and guardian-auditor; guardian-manager holds guardian-user alone (remove guardian-auditor); guardian-auditor holds no associated roles (remove guardian-user). See docs/identity.md."
 
 # reconcile_keycloak's output, a line each: a step's result (app=updated), or
@@ -2625,6 +2739,9 @@ report_reconciled() {
   got service_account_role=created && info "created Keycloak's guardian-service-account role, for MCP/automation service accounts"
   got service_account_role=set && info "put Keycloak's guardian-service-account role back outside the ladder"
   got service_account_role=failed && warn "could not make sure Keycloak has the guardian-service-account role ($(said service_account_role)). ${SA_ROLE_BY_HAND}"
+  got sa_token_scope=created && info "created Keycloak's guardian-sa-tokens client scope for dynamic guardian-sa-* service accounts"
+  got sa_token_scope=set && info "reconciled Keycloak's guardian-sa-tokens client scope mappers and scope mapping"
+  got sa_token_scope=failed && warn "could not make sure Keycloak has the guardian-sa-tokens client scope ($(said sa_token_scope)). ${SA_TOKEN_SCOPE_BY_HAND}"
   # Written only when this run made the account; a file an earlier one wrote is
   # kept beside it, as --force keeps what it replaces.
   if got first_admin=created; then
@@ -2724,6 +2841,8 @@ if [ "$START" -eq 1 ]; then
         || warn "Keycloak may have no guardian-service-accounts client with this run's secret: ${NOT_SIGNED_IN}. ${SA_BY_HAND}"
       reported service_account_role \
         || warn "Keycloak may have no guardian-service-account role, outside the ladder: ${NOT_SIGNED_IN}. ${SA_ROLE_BY_HAND}"
+      reported sa_token_scope \
+        || warn "Keycloak may have no guardian-sa-tokens client scope for MCP service accounts: ${NOT_SIGNED_IN}. ${SA_TOKEN_SCOPE_BY_HAND}"
       reported role_hierarchy \
         || warn "Keycloak's role composites may still use the old linear hierarchy: ${NOT_SIGNED_IN}. ${ROLE_HIERARCHY_BY_HAND}"
     fi

@@ -17,7 +17,7 @@ caddy (:443 / :8444)  ──▶  /mcp  ──▶  mcp (NestJS, guardian-edge onl
 - **Separate edge-only container:** `mcp` runs exclusively on `guardian-edge` with a read-only root filesystem. It has zero access to `guardian-internal`, Postgres, `guardian_seal_key`, Prometheus, or `anchord`.
 - **Stateless per-request enforcement:** Every `POST /mcp` request resolves the caller's live policy from `GET /auth/me` on `http://api:3001` and builds a per-request `McpServer` exposing only the tools permitted by the caller's current scopes and realm scope. Disabling a service account, narrowing its scopes, or rotating its secret takes effect immediately.
 - **Service accounts only:** Human operator JWTs are rejected on `/mcp` (`403 Forbidden`), keeping AI agents strictly within explicit service-account capability and realm boundaries.
-- **Prefix-fenced Keycloak provisioning:** The API manages service-account OIDC clients in Keycloak via a dedicated internal client (`guardian-service-accounts`) strictly fenced in code to `guardian-sa-*` client IDs.
+- **Prefix-fenced Keycloak provisioning:** The API manages service-account OIDC clients in Keycloak via a dedicated internal client (`guardian-service-accounts`, holding `manage-clients`, `view-users`, and `manage-users` with `kc-admin-api` scope — never `manage-realm`), strictly fenced in code to `guardian-sa-*` client IDs. Dynamic clients attach the pre-defined `basic` and `guardian-sa-tokens` default client scopes rather than creating inline protocol mappers at runtime.
 
 ## Authentication
 
@@ -83,3 +83,21 @@ Every service account also carries a **realm scope** enforced by `RealmAccessSer
   1. `create_sub_realm` mints a fresh isolated sub-realm with its own overlay CIDR.
   2. `provision_scoped_account` creates a standalone `guardian-manager` user with `realmScope = 'specific'` allocated strictly to that sub-realm (`operator` or `viewer`) and returns a one-time temporary password. At first sign-in the user updates their password and configures TOTP, then uses the standard Guardian Console (Overview, Protect, and per-realm Discover) scoped exclusively to their allocated sub-realm(s), with Manage, Audit, Stack & compliance, Settings, and all other realms hidden and blocked (`404`/`403`).
   3. Optionally `commission_node` and `get_node_manifest` pre-seed starter machines in that sub-realm.
+
+## Keycloak Provisioning & Upgrades
+
+Since Keycloak 26.8.2, creating inline protocol mappers or client-level realm scope mappings via the Admin REST API requires `manage-realm`. Guardian deliberately withholds `manage-realm` from `guardian-service-accounts`; instead, every dynamic `guardian-sa-*` client attaches two pre-defined default client scopes:
+
+- `basic` (Keycloak built-in, provides the `sub` claim), and
+- `guardian-sa-tokens` (defined in `keycloak/realms/{standalone,brokered}.json` and reconciled by `./setup.sh`).
+
+If `guardian-sa-tokens` is missing, `POST /service-accounts` fails closed with HTTP `503`. Fresh deployments import it automatically, and running `./setup.sh` reconciles it on existing deployments while `bootstrap-admin` is enabled.
+
+For an existing deployment where `bootstrap-admin` has already been disabled, create the scope once in Keycloak's admin console (realm **`guardian`** → **Client scopes** → **Create client scope**):
+
+1. **Settings:** Name `guardian-sa-tokens`, Type `None`, Protocol `OpenID Connect`, **Include in token scope** `Off`, **Display on consent screen** `Off`.
+2. **Mappers** (**Add mapper → By configuration**):
+   - **`realm-roles-to-claim`** (`User Realm Role` / `oidc-usermodel-realm-role-mapper`): Token Claim Name `guardian_roles`, Claim JSON Type `String`, Multivalued `On`, Add to access token `On`, Add to ID token `Off`, Add to userinfo `Off`.
+   - **`audience-guardian-api`** (`Audience` / `oidc-audience-mapper`): Included Client Audience `guardian-api`, Add to access token `On`, Add to ID token `Off`.
+   - **`principal-type`** (`Hardcoded claim` / `oidc-hardcoded-claim-mapper`): Token Claim Name `guardian_principal_type`, Claim value `service_account`, Claim JSON Type `String`, Add to access token `On`, Add to ID token `Off`, Add to userinfo `Off`.
+3. **Scope** (**Assign role** → filter by realm roles): assign **`guardian-service-account`** and no other role.

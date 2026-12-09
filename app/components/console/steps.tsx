@@ -129,6 +129,7 @@ export function StepsForm({
   error,
   setError,
   setProblem,
+  scrollBody = true,
   children,
 }: {
   title: React.ReactNode
@@ -157,6 +158,8 @@ export function StepsForm({
   setError: (error: string) => void
   /** Sets the field-level problem the dialog holds and draws under its field (`FormField`). */
   setProblem?: (problem: FieldProblem | null) => void
+  /** Set `false` when the active step manages its own internal scroll region. */
+  scrollBody?: boolean
   /** The step at `flow.at`. */
   children: React.ReactNode
 }) {
@@ -194,14 +197,20 @@ export function StepsForm({
 
       <StepsHeader steps={steps} at={flow.at} onGo={go} />
 
-      <div className="-mx-4 min-w-0 overflow-y-auto px-4 py-1">
+      <div
+        data-slot="steps-body"
+        className={cn(
+          "-mx-4 min-h-0 min-w-0 px-4 py-1",
+          scrollBody ? "overflow-y-auto" : "flex flex-col overflow-hidden"
+        )}
+      >
         {blocked && (
-          <div role="alert" className="mb-4 flex gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26">
+          <div role="alert" className="mb-4 flex shrink-0 gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26">
             <StatusDot tone="bad" className="mt-1.5 size-2" />
             <b className="font-semibold">{blocked}</b>
           </div>
         )}
-        <StepBody at={flow.at} dir={flow.dir}>
+        <StepBody at={flow.at} dir={flow.dir} className={scrollBody ? undefined : "min-h-0 flex-1"}>
           {children}
           {error && <ProblemText>{error}</ProblemText>}
         </StepBody>

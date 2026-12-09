@@ -173,6 +173,69 @@
     }
   ],
 
+  "_comment_client_scopes": "Pre-defined token-claim scope attached to dynamic guardian-sa-* clients. Keycloak 26.8.2+ restricts inline protocolMappers on POST /clients to manage-realm callers, while guardian-service-accounts intentionally holds only manage-clients, view-users and manage-users. Defining the three mappers here lets dynamic service accounts attach this scope by name without granting manage-realm. CreateDefaultClientScopes below keeps Keycloak's built-in scopes (basic, profile, email, roles, kc-admin-api, etc.) alongside this custom one.",
+  "clientScopes": [
+    {
+      "name": "guardian-sa-tokens",
+      "description": "Token claim mappers for dynamic guardian-sa-* MCP service accounts",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm-roles-to-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "guardian_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "audience-guardian-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "guardian-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "principal-type",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "guardian_principal_type",
+            "claim.value": "service_account",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+
+  "_comment_scope_mappings": "Grants the guardian-sa-tokens scope permission to emit the guardian-service-account realm role on fullScopeAllowed=false dynamic clients without calling POST /clients/:id/scope-mappings/realm at runtime.",
+  "scopeMappings": [
+    {
+      "clientScope": "guardian-sa-tokens",
+      "roles": ["guardian-service-account"]
+    }
+  ],
+
   "clients": [
     {
       "clientId": "guardian-api",
@@ -329,6 +392,7 @@
   },
 
   "attributes": {
-    "acr.loa.map": "{\"password\":1,\"mfa\":2,\"smartcard\":3}"
+    "acr.loa.map": "{\"password\":1,\"mfa\":2,\"smartcard\":3}",
+    "CreateDefaultClientScopes": "true"
   }
 }

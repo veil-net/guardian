@@ -23,6 +23,21 @@ test.describe("service accounts", () => {
     await d.getByRole("button", { name: "Next" }).click()
 
     // Step 2: Resource privileges (shadcn Switch matrix — Write implies Read)
+    // Only the resource rows table scrolls — never the outer dialog body, on both desktop and mobile.
+    const rows = d.locator('[data-slot="permission-catalogue-rows"]')
+    await expect(rows).toBeVisible()
+    const scrollMetrics = await rows.evaluate((el) => {
+      const style = window.getComputedStyle(el)
+      const stepBody = el.closest('[data-slot="steps-body"]')
+      return {
+        overflowY: style.overflowY,
+        rowsOverflow: el.scrollHeight > el.clientHeight,
+        dialogStepOverflow: stepBody ? stepBody.scrollHeight > stepBody.clientHeight + 2 : false,
+      }
+    })
+    expect(scrollMetrics.overflowY).toBe("auto")
+    expect(scrollMetrics.rowsOverflow).toBe(true)
+    expect(scrollMetrics.dialogStepOverflow).toBe(false)
     await d.getByRole("switch", { name: "PQC inventory read" }).click()
     await d.getByRole("switch", { name: "Authorities write" }).click()
     await expect(d.getByRole("switch", { name: "Authorities read" })).toBeChecked()
@@ -53,6 +68,14 @@ test.describe("service accounts", () => {
     await listView.getByRole("button", { name: /cyber-defense-bot/ }).click()
     const sheet = page.getByRole("dialog", { name: "cyber-defense-bot", exact: true })
     await expect(sheet).toBeVisible()
+    const sheetRows = sheet.locator('[data-slot="permission-catalogue-rows"]')
+    await expect(sheetRows).toBeVisible()
+    const sheetScroll = await sheetRows.evaluate((el) => ({
+      overflowY: window.getComputedStyle(el).overflowY,
+      rowsOverflow: el.scrollHeight > el.clientHeight,
+    }))
+    expect(sheetScroll.overflowY).toBe("auto")
+    expect(sheetScroll.rowsOverflow).toBe(true)
     await sheet.getByLabel("Description").fill("Updated SOC bot description.")
     await sheet.getByRole("button", { name: "Save changes" }).click()
 
@@ -84,6 +107,7 @@ test.describe("service accounts", () => {
     const revokedSheet = page.getByRole("dialog", { name: "cyber-defense-bot", exact: true })
     await expect(revokedSheet).toBeVisible()
     await expect(revokedSheet.getByRole("button", { name: "Save changes" })).toHaveCount(0)
+    await expectAccessible()
   })
 
   test("enforces auditor read-only and blocks user and manager roles", async ({ page }) => {
