@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -662,7 +663,12 @@ export class RealmService {
               adminBuf.subarray(1, heldBuf.length).equals(heldBuf.subarray(1));
             if (!extendsHeld) throw verifyErr;
 
-            return this.verifier.read(adminBuf, guardianRow.genesis);
+            try {
+              return await this.verifier.read(adminBuf, guardianRow.genesis);
+            } catch (readErr) {
+              if (readErr instanceof HttpException) throw readErr;
+              throw verifyErr;
+            }
           }
         })
         .then((verified) => verified.grants);
