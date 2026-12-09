@@ -68,7 +68,7 @@ test("a machine renews, and the auditor's renewal record says so", async ({ as }
   // Loaded afresh in Protect UI as manager (Protect is hidden from auditor).
   const mgr = await as("mgr")
   await mgr.goto("/protect/renewals")
-  const record = mgr.locator("table tbody tr").filter({ has: mgr.getByRole("button", { name: "client", exact: true }) })
+  const record = mgr.locator("table tbody tr").filter({ has: mgr.getByRole("button", { name: "Open client", exact: true }) })
   await expect(record.first()).toContainText("Renewed")
   await evidence(mgr, "26-renewals")
 

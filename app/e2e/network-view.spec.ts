@@ -540,20 +540,27 @@ test("a flow is drawn as an arc over the floor, from one block's top to the othe
   test.skip(isMobile(page), "the same scene: its blocks are read from the desktop's view")
   // Two blocks level on the screen, a cell apart along it; the office's one flow between them, or none.
   const [from, to] = ["n-ws-ops-02", "n-ws-ops-03"]
-  const column = async (flow: boolean) => {
+  type FlowItem = {
+    node: string
+    nodeName: string
+    peer: string
+    peerName: string
+    transport: string
+    source: string
+    destination: string
+    port: string
+    bytes: number
+  }
+  const column = async (officeFlow: FlowItem | null) => {
     await page.unrouteAll()
     await page.route("**/api/guardian/realms/*/flows*", async (route) => {
-      const nodes = (await (await page.request.get("/api/guardian/realms/office/nodes")).json()) as { id: string; name: string; anchorId: string }[]
-      const [a, b] = [from, to].map((id) => nodes.find((n) => n.id === id)!)
-      const flows = flow && route.request().url().includes("/realms/office/")
-        ? [{ node: a.id, nodeName: a.name, peer: b.anchorId, peerName: b.name, transport: "tcp", source: "10.20.0.6", destination: "10.20.0.7", port: "443", bytes: 5e9 }]
-        : []
+      const flows = officeFlow && route.request().url().includes("/realms/office/") ? [officeFlow] : []
       await route.fulfill({ json: { prometheus: "ok", window: "1h", flows } })
     })
     await page.goto("/protect")
     const card = map(page)
     await expect(card).toHaveAttribute("data-state", "ready")
-    await expect(card).toHaveAttribute("data-flows", flow ? "1" : "0")
+    await expect(card).toHaveAttribute("data-flows", officeFlow ? "1" : "0")
     await picture(page).scrollIntoViewIfNeeded()
     const z = await inZone(page, "office")
     await page.mouse.click(z.x, z.y)
@@ -565,8 +572,24 @@ test("a flow is drawn as an arc over the floor, from one block's top to the othe
     const points = Array.from({ length: 30 }, (_, i) => ({ x: (a.x + b.x) / 2, y: a.y - 4 - i * 4 }))
     return (await drawn(page, points)).map(luma)
   }
-  const bare = await column(false)
-  const lit = await column(true)
+  const bare = await column(null)
+  const nodes = (await (await page.request.get("/api/guardian/realms/office/nodes")).json()) as {
+    id: string
+    name: string
+    anchorId: string
+  }[]
+  const [a, b] = [from, to].map((id) => nodes.find((n) => n.id === id)!)
+  const lit = await column({
+    node: a.id,
+    nodeName: a.name,
+    peer: b.anchorId,
+    peerName: b.name,
+    transport: "tcp",
+    source: "10.20.0.6",
+    destination: "10.20.0.7",
+    port: "443",
+    bytes: 5e9,
+  })
   expect(Math.max(...lit.map((l, i) => l - bare[i])), "the arc rises over the two tops").toBeGreaterThan(30)
 })
 

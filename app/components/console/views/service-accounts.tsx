@@ -332,7 +332,7 @@ function ServiceAccountsPanel() {
                         {sa.lastUsedAt ? ago(sa.lastUsedAt) : "Never"}
                       </TableCell>
                       <TableCell className={tableCell}>
-                        <RowOpenButton name={`Open ${sa.name}`} onOpen={() => g.openServiceAccount(sa.id)}>
+                        <RowOpenButton name={sa.name} onOpen={() => g.openServiceAccount(sa.id)}>
                           <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground" />
                         </RowOpenButton>
                       </TableCell>
