@@ -163,7 +163,9 @@ function combineReports<T>(results: UseQueryResult<T>[]) {
   return {
     reports: results.map((r) => r.data),
     pending: results.some((r) => r.isPending),
+    isFetching: results.some((r) => r.isFetching),
     error: results.find((r) => r.error)?.error ?? null,
+    refetch: () => Promise.all(results.map((r) => r.refetch())),
   }
 }
 
@@ -258,12 +260,12 @@ function useScopedInventory(
   filters: InventoryFilters,
   { enabled, poll = false }: { enabled: boolean; poll?: boolean }
 ) {
-  const { reports, pending, error } = useRealmInventories(realmIds, filters, { enabled, poll })
+  const { reports, pending, isFetching, error, refetch } = useRealmInventories(realmIds, filters, { enabled, poll })
   // By value: the caller's list is a new array each render.
   const ids = realmIds.join("\n")
   const data = React.useMemo(() => mergeInventories(ids ? ids.split("\n") : [], reports), [ids, reports])
   const shown = useKept(ids, data)
-  return { data: shown, pending: pending && !shown, error }
+  return { data: shown, pending: pending && !shown, isFetching, error, refetch }
 }
 
 /**
@@ -316,6 +318,15 @@ function mergePlans(realmIds: string[], plans: (ApiInventoryPlan | undefined)[])
     p.steps.map((s) => ({ ...s, realmId: realmIds[i], key: `${realmIds[i]}|${s.key}`, pairs: s.pairs.map(tagged(realmIds[i])) }))
   )
   if (all.length > 1) steps.sort(byPlanOrder)
+  const groupTotals = new Map<string, { group: string | null; keyExchange: string; pairs: number }>()
+  for (const p of all) {
+    for (const g of p.other.groups) {
+      const k = `${g.group ?? ""}\0${g.keyExchange}`
+      const cur = groupTotals.get(k)
+      if (cur) cur.pairs += g.pairs
+      else groupTotals.set(k, { ...g })
+    }
+  }
   return {
     realmIds,
     window: all[0].window,
@@ -328,7 +339,7 @@ function mergePlans(realmIds: string[], plans: (ApiInventoryPlan | undefined)[])
     other: {
       policy: all[0].other.policy,
       pairs: sum((p) => p.other.pairs),
-      groups: all.flatMap((p) => p.other.groups),
+      groups: [...groupTotals.values()],
     },
     // The deployment's, the same in every realm.
     deadlines: all[0].deadlines,
@@ -346,14 +357,14 @@ function useScopedPlan(
   filters: InventoryFilters,
   { enabled, poll = false }: { enabled: boolean; poll?: boolean }
 ) {
-  const { reports, pending, error } = useQueries({
+  const { reports, pending, isFetching, error, refetch } = useQueries({
     queries: enabled ? realmIds.map((id) => planQuery(id, filters, poll)) : [],
     combine: combineReports<ApiInventoryPlan>,
   })
   const ids = realmIds.join("\n")
   const data = React.useMemo(() => mergePlans(ids ? ids.split("\n") : [], reports), [ids, reports])
   const shown = useKept(ids, data)
-  return { data: shown, pending: pending && !shown, error }
+  return { data: shown, pending: pending && !shown, isFetching, error, refetch }
 }
 
 /**
@@ -407,7 +418,9 @@ function combineMachines(results: UseQueryResult<ById<ApiInventoryMachine>>[]) {
   return {
     machines: results.every((r) => r.data) ? results.flatMap((r) => Object.values(r.data!)) : undefined,
     pending: results.some((r) => r.isPending),
+    isFetching: results.some((r) => r.isFetching),
     error: results.find((r) => r.error)?.error ?? null,
+    refetch: () => Promise.all(results.map((r) => r.refetch())),
   }
 }
 

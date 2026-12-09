@@ -454,7 +454,10 @@ function createFixtureBackend(): FixtureBackend {
       endpoints: caller.role === "scoped-manager" ? [] : (list("endpoints") as ApiEndpoint[]),
       certificates: caller.role === "scoped-manager" ? [] : (list("certificates") as ApiCertificate[]),
       deployment: DEPLOYMENT.name,
-      preparedBy: { username: me.username, role: ROLE_LADDER.find((r) => r.role === fixtureRole(caller.role))?.id ?? null },
+      preparedBy:
+        caller.role === "scoped-manager"
+          ? { username: SCOPED_MANAGER_SESSION.username, role: "guardian-manager" }
+          : { username: me.username, role: ROLE_LADDER.find((r) => r.role === fixtureRole(caller.role))?.id ?? null },
     })
   }
   // Keycloak's own records, as guardian keeps them.
@@ -475,7 +478,11 @@ function createFixtureBackend(): FixtureBackend {
         }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
     } else if (caller.role === "scoped-manager") {
-      const myMemberships = realmMembers.filter((m) => m.subject === SCOPED_MANAGER_SESSION.subject)
+      const myMemberships = realmMembers.filter(
+        (m) =>
+          m.subject === SCOPED_MANAGER_SESSION.subject &&
+          realms.some((r) => r.id === m.realmId && r.status === "active" && r.depth > 0)
+      )
       if (method === "GET" && a === "auth" && id === "me") {
         return {
           subject: SCOPED_MANAGER_SESSION.subject,
@@ -1050,7 +1057,8 @@ function createFixtureBackend(): FixtureBackend {
         powers.some((p) => !["block", "taint", "subnets"].includes(p as string))
       )
         throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets")
-      if (fixtureRole(caller.role) !== "admin" && powers.some((p) => p === "block" || p === "taint")) {
+      const effectiveRole = caller.role === "scoped-manager" ? "manager" : fixtureRole(caller.role)
+      if (effectiveRole !== "admin" && powers.some((p) => p === "block" || p === "taint")) {
         throw new Refusal(403, "Only guardian-admin may request block or taint powers.")
       }
       const hours = ask.hours ?? 1
@@ -1313,7 +1321,6 @@ function createFixtureBackend(): FixtureBackend {
         return revoked
       }
       if (c === "permanent" && method === "DELETE") {
-        if (node.realmId !== id) throw new Refusal(404, "Node not found")
         if (node.status !== "revoked") throw new Refusal(409, "Node is active; revoke it before deleting.")
         controlEvents.unshift({
           id: `c${controlEvents.length + 1}`,
@@ -1352,7 +1359,6 @@ function createFixtureBackend(): FixtureBackend {
       // Held to the API's rules: an enabled person for owner, active genesis
       // node for fallback, and no-op writes record nothing.
       if (!c && method === "PATCH") {
-        if (node.realmId !== id) throw new Refusal(404, "Node not found")
         const patch = body as { owner?: unknown; fallback?: NodeFallback }
         if (patch.owner === undefined && patch.fallback === undefined) {
           throw new Refusal(400, "At least one of owner or fallback must be provided.")
@@ -1383,7 +1389,6 @@ function createFixtureBackend(): FixtureBackend {
         if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))
         return next
       }
-      if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
       // Moving and serving are for a machine in service: a revoked one is blocked.
       const inService = (what: string) => {
         if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`)

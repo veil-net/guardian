@@ -371,8 +371,12 @@ export interface Session {
   role: Role | null
   /** Holds guardian-external-auditor and no internal role: the console is its audits alone. */
   externalAuditor?: boolean
-  /** Fixture/initial manager scope hint before `GET /auth/me` answers (`all` | `specific`). */
-  realmScope?: AccountRealmScope
+  /** Initial realm scope from SSR `GET /auth/me` or fixture hint. */
+  realmScope?: HumanRealmScope
+  /** Initial sub-realm memberships from SSR `GET /auth/me`. */
+  memberships?: { realmId: string; realmName: string; access: "viewer" | "operator" }[]
+  /** Initial resolved permissions from SSR `GET /auth/me`. */
+  permissions?: string[]
   /** Their Keycloak id, as `GET /auth/me` names it: their page in Manage is under it. */
   subject: string
   name: string

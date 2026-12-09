@@ -172,12 +172,18 @@ function useRenewCertificate() {
     mutationFn: async ({ serial, ...ask }: { serial: string; passphrase?: string; days?: number }) =>
       read<ApiIssued>(await fetch(`${serialPath(serial)}/renew`, { method: "POST", ...jsonBody(ask) })),
     gcTime: 0,
-    onSuccess: ({ certificate }, _ask, _result, { client }) => putCertificate(client, certificate),
-    // The one it replaced now names its successor.
-    onSettled: (_res, _error, { serial }, _result, { client }) =>
+    onSuccess: ({ certificate }, { serial }, _result, { client }) => {
+      putCertificate(client, certificate)
+      client.setQueryData<ById<ApiCertificate>>(pkiKeys.certificates, (map) =>
+        map?.[serial] ? { ...map, [serial]: { ...map[serial], replacedBy: certificate.serial } } : map
+      )
+      client.setQueryData<ApiCertificate>(pkiKeys.certificate(serial), (old) =>
+        old ? { ...old, replacedBy: certificate.serial } : old
+      )
+    },
+    // Its authority's counts and the record.
+    onSettled: (_res, _error, _ask, _result, { client }) =>
       Promise.all([
-        client.invalidateQueries({ queryKey: pkiKeys.certificates, exact: true }),
-        client.invalidateQueries({ queryKey: pkiKeys.certificate(serial), exact: true }),
         client.invalidateQueries({ queryKey: pkiKeys.authorities, exact: true }),
         recorded(client),
       ]),

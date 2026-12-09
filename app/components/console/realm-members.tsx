@@ -59,7 +59,7 @@ const PROVISION_STEPS: Step[] = [
  */
 export function RealmMembersPanel({ r }: { r: RealmView }) {
   const g = useConsole()
-  const members = useRealmMembers(r.id, !r.isRoot && g.can.manage)
+  const members = useRealmMembers(r.id, !r.isRoot && g.can.audit)
   const update = useUpdateRealmMember(r.id)
   const brokered = g.deployment.identityMode === "brokered"
   const writable = g.can.realm && r.status !== "archived"
@@ -70,7 +70,7 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
   const [provisionedState, setProvisionedState] = React.useState<{ username: string; password: string } | null>(null)
   const [provisioned, forgetProvisioned] = useLatest(provisionedState)
 
-  const list = members.data ?? []
+  const list = Object.values(members.data ?? {})
 
   async function changeAccess(member: ApiRealmMember, access: "viewer" | "operator") {
     try {

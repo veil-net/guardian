@@ -72,7 +72,8 @@ export async function currentSession(
     // read at the last refresh stand until the next one.
     const user = await whoAmI(tokens.accessToken).catch(() => now.user)
     const next = { ...now, tokens, user }
-    if (readSession(id)) updateSession(id, next)
+    if (!readSession(id)) return undefined
+    updateSession(id, next)
     return next
   })
   return refreshed ? { id, session: refreshed } : undefined
@@ -99,8 +100,25 @@ export async function whoAmI(accessToken: string): Promise<SessionUser> {
   const res = await fetch(`${liveConfig().apiInternalUrl}/auth/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
   })
   if (!res.ok) throw new ApiError(res.status, await errorMessage(res))
-  const me = (await res.json()) as { subject: string; username: string; email?: string | null; roles: string[] }
-  return { subject: me.subject, username: me.username, email: me.email ?? null, roles: me.roles ?? [] }
+  const me = (await res.json()) as {
+    subject: string
+    username: string
+    email?: string | null
+    roles: string[]
+    realmScope?: SessionUser["realmScope"]
+    memberships?: SessionUser["memberships"]
+    permissions?: string[]
+  }
+  return {
+    subject: me.subject,
+    username: me.username,
+    email: me.email ?? null,
+    roles: me.roles ?? [],
+    ...(me.realmScope ? { realmScope: me.realmScope } : {}),
+    ...(me.memberships ? { memberships: me.memberships } : {}),
+    ...(me.permissions ? { permissions: me.permissions } : {}),
+  }
 }

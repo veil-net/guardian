@@ -68,6 +68,7 @@ async function tokenRequest(params: Record<string, string>): Promise<Tokens> {
     },
     body: new URLSearchParams(params),
     cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string }

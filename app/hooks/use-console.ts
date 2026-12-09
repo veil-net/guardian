@@ -136,7 +136,7 @@ export function useOperator() {
             ? "owned-nodes"
             : "none"
   const scopedManager = role === "manager" && realmScope === "specific"
-  const memberships = me.data?.memberships ?? []
+  const memberships = me.data?.memberships ?? session.memberships ?? []
   const canOperateAnyRealm =
     isAdmin || (role === "manager" && (!scopedManager || memberships.some((m) => m.access === "operator")))
   return {
@@ -432,7 +432,7 @@ export function useConsole() {
         nodesQ.pending ||
         renewalsQ.pending ||
         telemetryQ.pending ||
-        (role === "manager" && me.isPending),
+        (role === "manager" && session.realmScope === undefined && me.isPending),
       // Not health's: an API that is not ready answers 503 with what is down,
       // which the console shows rather than going away.
       error:
