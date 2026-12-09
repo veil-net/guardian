@@ -19,14 +19,13 @@ import {
   SERVICE_ACCOUNT_SCOPES,
   type ServiceAccountScope,
 } from '../auth/roles';
-import { trim, trimLower } from '../common/dto';
+import { SLUG_ID, trim, trimLower } from '../common/dto';
 import type {
   ServiceAccountEventRow,
   ServiceAccountRealmScope,
   ServiceAccountRow,
 } from '../database/schema';
 
-const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{1,62}$/;
 const REALM_SCOPES: readonly ServiceAccountRealmScope[] = [
   'all',
   'specific',
@@ -36,7 +35,7 @@ const REALM_SCOPES: readonly ServiceAccountRealmScope[] = [
 export class CreateServiceAccountDto {
   @IsString()
   @trimLower()
-  @Matches(NAME_PATTERN, {
+  @Matches(SLUG_ID, {
     message:
       'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
   })

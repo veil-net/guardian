@@ -240,7 +240,10 @@ export class ConfluxNodeService {
    * stream-fallback peers, oldest first, read in a single query so both lists
    * come from the same snapshot.
    */
-  async genesisPeers(): Promise<{ bootstrap: string[]; fallbackPeers: string[] }> {
+  async genesisPeers(): Promise<{
+    bootstrap: string[];
+    fallbackPeers: string[];
+  }> {
     const rows = await this.db
       .select({
         anchorId: nodes.anchorId,
@@ -268,7 +271,11 @@ export class ConfluxNodeService {
     bootstrap: string[];
     fallbackPeers: string[];
     genesis?: string;
-  }): Promise<{ bootstrap: string[]; fallbackPeers: string[]; genesis?: string }> {
+  }): Promise<{
+    bootstrap: string[];
+    fallbackPeers: string[];
+    genesis?: string;
+  }> {
     const [own, issuer] = await Promise.all([
       this.genesisPeers(),
       upstream ??
@@ -288,7 +295,9 @@ export class ConfluxNodeService {
     ]);
 
     return {
-      bootstrap: [...new Set([...own.bootstrap, ...issuer.bootstrap.filter(isPeer)])],
+      bootstrap: [
+        ...new Set([...own.bootstrap, ...issuer.bootstrap.filter(isPeer)]),
+      ],
       fallbackPeers: [
         ...new Set([
           ...own.fallbackPeers,

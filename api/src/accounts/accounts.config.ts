@@ -1,7 +1,9 @@
 import { registerAs } from '@nestjs/config';
 
-import { keycloakInternalUrl } from '../common/keycloak';
-import { readOptionalFile } from '../config/guardian.config';
+import {
+  keycloakClientConfig,
+  type KeycloakClientConfig,
+} from '../common/keycloak';
 
 /**
  * How the API reaches Keycloak's admin API for account management.
@@ -10,16 +12,7 @@ import { readOptionalFile } from '../config/guardian.config';
  * `guardian-accounts` secret; the accounts routes then answer 503 naming the
  * fix, and everything else runs as it does.
  */
-export interface AccountsConfig {
-  /** Keycloak's base, `https://keycloak:8443/auth`: the internal network. */
-  keycloakUrl: string | null;
-
-  /** The realm people sign in to. Always `guardian`; named so it is said once. */
-  realm: string;
-
-  clientId: string;
-  clientSecret: string | null;
-
+export interface AccountsConfig extends KeycloakClientConfig {
   /**
    * Who holds the accounts. Brokered: the agency IdP, whose groups grant the
    * roles at every sign-in -- so guardian creates, re-roles and deletes nobody
@@ -41,10 +34,12 @@ export function loadAccountsConfig(
   }
 
   return {
-    keycloakUrl: keycloakInternalUrl(env),
-    realm: 'guardian',
-    clientId: env.KEYCLOAK_ACCOUNTS_CLIENT_ID ?? 'guardian-accounts',
-    clientSecret: readOptionalFile(env, 'KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE'),
+    ...keycloakClientConfig(
+      env,
+      'KEYCLOAK_ACCOUNTS_CLIENT_ID',
+      'guardian-accounts',
+      'KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE',
+    ),
     mode,
   };
 }

@@ -263,9 +263,10 @@ export function planView(
   scope: Scope,
   q: InventoryQuery,
   profile: Profile,
+  precomputed?: ServiceRow[],
 ): PlanView {
   const other: Policy = q.policy === 'nist' ? 'cnsa' : 'nist';
-  const asked = serviceRows(scope, q);
+  const asked = precomputed ?? serviceRows(scope, q);
   const otherwise = serviceRows(scope, { ...q, policy: other });
   const [nist, cnsa] =
     q.policy === 'nist' ? [asked, otherwise] : [otherwise, asked];

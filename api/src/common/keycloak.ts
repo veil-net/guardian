@@ -5,6 +5,36 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 
+import { readOptionalFile } from '../config/guardian.config';
+
+/** A Keycloak realm/client role, as role-mapping endpoints take and return it. */
+export interface KeycloakRole {
+  id: string;
+  name: string;
+}
+
+/** Shared connection & service-client config across `accounts`, `audit`, and `service-accounts`. */
+export interface KeycloakClientConfig {
+  keycloakUrl: string | null;
+  realm: string;
+  clientId: string;
+  clientSecret: string | null;
+}
+
+export function keycloakClientConfig(
+  env: NodeJS.ProcessEnv,
+  clientIdEnv: string,
+  defaultClientId: string,
+  secretFileEnv: string,
+): KeycloakClientConfig {
+  return {
+    keycloakUrl: keycloakInternalUrl(env),
+    realm: 'guardian',
+    clientId: env[clientIdEnv] ?? defaultClientId,
+    clientSecret: readOptionalFile(env, secretFileEnv),
+  };
+}
+
 /**
  * Who a Keycloak service client is, and how its refusals read to an operator.
  *
@@ -118,7 +148,32 @@ export abstract class KeycloakServiceClient {
     }
 
     const text = await response.text();
-    return (text ? JSON.parse(text) : undefined) as T;
+    if (!text) return undefined as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ServiceUnavailableException(
+        `Keycloak returned malformed JSON while performing ${this.spec.purpose.toLowerCase()}.`,
+      );
+    }
+  }
+
+  /**
+   * Creates a Keycloak resource via `POST` and returns the trailing ID segment
+   * from its `Location` header, failing with 503 if Keycloak omits it.
+   */
+  protected async createAndReadId(
+    path: string,
+    body: unknown,
+    missingMessage: string,
+  ): Promise<string> {
+    const location = await this.call<unknown>('POST', path, body);
+    const id =
+      typeof location === 'string' ? location.split('/').pop() : undefined;
+    if (!id) {
+      throw new ServiceUnavailableException(missingMessage);
+    }
+    return decodeURIComponent(id);
   }
 
   private serviceToken(): Promise<string> {
@@ -158,15 +213,32 @@ export abstract class KeycloakServiceClient {
       );
     }
 
-    const answer = (await response.json()) as {
-      access_token: string;
-      expires_in?: number;
-    };
+    let answer: { access_token?: unknown; expires_in?: unknown };
+    try {
+      answer = (await response.json()) as {
+        access_token?: unknown;
+        expires_in?: unknown;
+      };
+    } catch {
+      throw new ServiceUnavailableException(
+        `Keycloak returned an unreadable token response for the ${clientId} client.`,
+      );
+    }
+    if (typeof answer.access_token !== 'string' || !answer.access_token) {
+      throw new ServiceUnavailableException(
+        `Keycloak did not return an access token for the ${clientId} client.`,
+      );
+    }
+    const expiresIn =
+      typeof answer.expires_in === 'number' &&
+      Number.isFinite(answer.expires_in)
+        ? answer.expires_in
+        : 60;
     // Renewed half a minute early, so a call never leaves with a token that
     // expires on the way.
     this.token = {
       value: answer.access_token,
-      until: Date.now() + Math.max(0, (answer.expires_in ?? 60) - 30) * 1000,
+      until: Date.now() + Math.max(0, expiresIn - 30) * 1000,
     };
     return answer.access_token;
   }
@@ -186,6 +258,7 @@ export abstract class KeycloakServiceClient {
     try {
       return await fetch(url, {
         ...init,
+        redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch {

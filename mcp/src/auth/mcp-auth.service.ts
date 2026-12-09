@@ -12,6 +12,7 @@ import { mcpConfig } from '../config/mcp.config';
 import {
   GuardianApiClient,
   GuardianApiError,
+  readBoundedText,
 } from '../guardian/guardian-api.client';
 
 export type RealmScope = 'all' | 'specific' | 'own-created';
@@ -229,6 +230,7 @@ export class McpAuthService {
         method: 'POST',
         headers,
         body: form.toString(),
+        redirect: 'error',
         signal: AbortSignal.timeout(this.config.requestTimeoutMs),
       });
     } catch (error) {
@@ -242,6 +244,7 @@ export class McpAuthService {
     }
 
     if (!response.ok) {
+      await response.body?.cancel();
       if (response.status >= 500) {
         this.logger.warn(
           `Keycloak token endpoint returned ${response.status} for ${clientId}`,
@@ -257,7 +260,8 @@ export class McpAuthService {
 
     let body: unknown;
     try {
-      body = await response.json();
+      const raw = await readBoundedText(response, 64 * 1024);
+      body = JSON.parse(raw);
     } catch {
       this.logger.warn(
         `Keycloak returned non-JSON token response for ${clientId}`,

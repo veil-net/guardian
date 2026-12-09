@@ -7,7 +7,6 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { Transform } from 'class-transformer';
 import {
   IsInt,
   IsOptional,
@@ -38,7 +37,6 @@ export class ConfigureTestDto {
   /** Days a test may stay wrong before it is overdue, or null for no deadline. */
   @IsOptional()
   @ValidateIf((_o, v) => v !== null)
-  @Transform(({ value }: { value: unknown }) => value)
   @IsInt()
   @Min(1)
   @Max(365)

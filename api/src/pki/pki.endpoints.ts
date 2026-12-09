@@ -64,7 +64,9 @@ export class EndpointsService
 {
   private readonly logger = new Logger(EndpointsService.name);
   private timer?: NodeJS.Timeout;
+  private readonly soonTimers = new Set<NodeJS.Timeout>();
   private running = new Map<string, Promise<EndpointView>>();
+  private stopping = false;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -85,8 +87,12 @@ export class EndpointsService
     this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
+  async onApplicationShutdown(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    for (const t of this.soonTimers) clearTimeout(t);
+    this.soonTimers.clear();
+    await Promise.allSettled(this.running.values());
   }
 
   async list(): Promise<EndpointView[]> {
@@ -98,14 +104,15 @@ export class EndpointsService
   }
 
   async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
-    const serverName =
-      dto.serverName && dto.serverName !== dto.host ? dto.serverName : '';
+    const host = dto.host.toLowerCase();
+    const rawSni = dto.serverName?.toLowerCase();
+    const serverName = rawSni && rawSni !== host ? rawSni : '';
     const [row] = await this.db
       .insert(certEndpoints)
       .values({
-        host: dto.host.toLowerCase(),
+        host,
         port: dto.port,
-        serverName: serverName.toLowerCase(),
+        serverName,
         origin: 'operator',
         addedBySubject: actor.subject,
         addedByUsername: actor.username,
@@ -113,9 +120,7 @@ export class EndpointsService
       .onConflictDoNothing()
       .returning();
     if (!row) {
-      throw new ConflictException(
-        `${dto.host}:${dto.port} is already watched.`,
-      );
+      throw new ConflictException(`${host}:${dto.port} is already watched.`);
     }
     await this.record('endpoint-added', actor, row, null, {});
     return (await this.tool.unavailable())
@@ -148,13 +153,18 @@ export class EndpointsService
 
   /** Probes it soon, and says nothing: for a certificate just issued. */
   probeSoon(id: string): void {
-    setTimeout(() => {
+    if (this.stopping) return;
+    const t = setTimeout(() => {
+      this.soonTimers.delete(t);
+      if (this.stopping) return;
       this.probe(id).catch((error: Error) =>
         this.logger.warn(
           `An endpoint just watched was not probed: ${error.message}`,
         ),
       );
-    }, 0).unref();
+    }, 0);
+    t.unref();
+    this.soonTimers.add(t);
   }
 
   async probeAll(): Promise<EndpointView[]> {

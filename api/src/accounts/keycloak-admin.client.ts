@@ -1,8 +1,10 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
-import { KeycloakServiceClient } from '../common/keycloak';
+import { KeycloakServiceClient, type KeycloakRole } from '../common/keycloak';
 import type { AccountsConfig } from './accounts.config';
+
+export type { KeycloakRole };
 
 /** A user as Keycloak's admin API answers it: only the fields read here. */
 export interface KeycloakUser {
@@ -28,12 +30,6 @@ export function isServiceAccount(
     !!user.serviceAccountClientId ||
     user.username.startsWith('service-account-')
   );
-}
-
-/** A realm role, as the role-mapping endpoints take and return it. */
-export interface KeycloakRole {
-  id: string;
-  name: string;
 }
 
 /** Every role a user holds directly: realm roles, and client roles by client. */
@@ -144,18 +140,12 @@ export class KeycloakAdmin extends KeycloakServiceClient {
   }
 
   /** Creates the user and returns its id, which Keycloak answers in `Location`. */
-  async createUser(user: NewKeycloakUser): Promise<string> {
-    const location = await this.call<string>('POST', '/users', {
-      ...user,
-      enabled: true,
-    });
-    const id = location.split('/').pop();
-    if (!id) {
-      throw new ServiceUnavailableException(
-        'Keycloak created the account but did not return its ID.',
-      );
-    }
-    return id;
+  createUser(user: NewKeycloakUser): Promise<string> {
+    return this.createAndReadId(
+      '/users',
+      { ...user, enabled: true },
+      'Keycloak created the account but did not return its ID.',
+    );
   }
 
   /** A temporary password: Keycloak asks for a new one at the next sign-in. */

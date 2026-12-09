@@ -7,7 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 
 import { SERVICE_ACCOUNT_ROLE } from '../auth/roles';
-import { KeycloakServiceClient } from '../common/keycloak';
+import { KeycloakServiceClient, type KeycloakRole } from '../common/keycloak';
 import type { ServiceAccountsConfig } from './service-accounts.config';
 
 /** Every dynamic AI/MCP service account client carries this mandatory prefix. */
@@ -37,11 +37,6 @@ interface KeycloakClientSummary {
   id: string;
   clientId: string;
   enabled?: boolean;
-}
-
-interface KeycloakRole {
-  id: string;
-  name: string;
 }
 
 /**
@@ -188,16 +183,29 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
     }
   }
 
-  async rotateSecret(
+  private async fetchVerifiedClient(
     clientId: string,
     keycloakClientUuid: string,
-  ): Promise<string> {
+  ): Promise<KeycloakClientSummary> {
     assertServiceAccountClientId(clientId);
     const current = await this.call<KeycloakClientSummary>(
       'GET',
       `/clients/${encodeURIComponent(keycloakClientUuid)}`,
     );
     assertServiceAccountClientId(current.clientId);
+    if (current.clientId !== clientId) {
+      throw new ConflictException(
+        `Keycloak client UUID ${keycloakClientUuid} belongs to "${current.clientId}", not "${clientId}".`,
+      );
+    }
+    return current;
+  }
+
+  async rotateSecret(
+    clientId: string,
+    keycloakClientUuid: string,
+  ): Promise<string> {
+    await this.fetchVerifiedClient(clientId, keycloakClientUuid);
     const res = await this.call<{ value?: string }>(
       'POST',
       `/clients/${encodeURIComponent(keycloakClientUuid)}/client-secret`,
@@ -216,12 +224,10 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
     keycloakClientUuid: string,
     enabled: boolean,
   ): Promise<void> {
-    assertServiceAccountClientId(clientId);
-    const current = await this.call<KeycloakClientSummary>(
-      'GET',
-      `/clients/${encodeURIComponent(keycloakClientUuid)}`,
+    const current = await this.fetchVerifiedClient(
+      clientId,
+      keycloakClientUuid,
     );
-    assertServiceAccountClientId(current.clientId);
     await this.call(
       'PUT',
       `/clients/${encodeURIComponent(keycloakClientUuid)}`,
@@ -233,28 +239,18 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
     clientId: string,
     keycloakClientUuid: string,
   ): Promise<void> {
-    assertServiceAccountClientId(clientId);
-    const current = await this.call<KeycloakClientSummary>(
-      'GET',
-      `/clients/${encodeURIComponent(keycloakClientUuid)}`,
-    );
-    assertServiceAccountClientId(current.clientId);
+    await this.fetchVerifiedClient(clientId, keycloakClientUuid);
     await this.call(
       'DELETE',
       `/clients/${encodeURIComponent(keycloakClientUuid)}`,
     );
   }
 
-  private async createClientRaw(
-    body: Record<string, unknown>,
-  ): Promise<string> {
-    const location = await this.call<string>('POST', '/clients', body);
-    const id = location.split('/').pop();
-    if (!id) {
-      throw new ServiceUnavailableException(
-        'Keycloak created the service account client without returning its id.',
-      );
-    }
-    return decodeURIComponent(id);
+  private createClientRaw(body: Record<string, unknown>): Promise<string> {
+    return this.createAndReadId(
+      '/clients',
+      body,
+      'Keycloak created the service account client without returning its id.',
+    );
   }
 }

@@ -274,7 +274,11 @@ describe('loadGuardianConfig', () => {
   });
 
   it('refuses GUARDIAN_OTLP_ENDPOINT with port 0 or above 65535', () => {
-    for (const bad of ['collector.example.gov:0', 'collector.example.gov:65536', 'collector.example.gov:99999']) {
+    for (const bad of [
+      'collector.example.gov:0',
+      'collector.example.gov:65536',
+      'collector.example.gov:99999',
+    ]) {
       expect(() =>
         loadGuardianConfig({ ...base(), GUARDIAN_OTLP_ENDPOINT: bad }),
       ).toThrow(/GUARDIAN_OTLP_ENDPOINT/);

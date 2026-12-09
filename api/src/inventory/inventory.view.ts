@@ -252,7 +252,30 @@ export function inventoryView(
     .map((pair) => serviceRow(pair, serverReady(pair, ready)))
     .sort(byUrgency);
 
-  const count = (risk: Risk) => services.filter((s) => s.risk === risk).length;
+  const summary = {
+    pairs: services.length,
+    safe: 0,
+    critical: 0,
+    high: 0,
+    medium: 0,
+    unassessed: 0,
+    none: 0,
+    blockedByServer: 0,
+    blockedByClient: 0,
+    blockedByProtocol: 0,
+    blockedUnclear: 0,
+    // Counted over every pair, not the `MAX_SERVICES` listed.
+    serverReady: 0,
+  };
+  for (const s of services) {
+    summary[s.risk] += 1;
+    if (s.blocker === 'server') summary.blockedByServer += 1;
+    else if (s.blocker === 'client') summary.blockedByClient += 1;
+    else if (s.blocker === 'replace') summary.blockedByProtocol += 1;
+    else if (s.blocker === 'unclear') summary.blockedUnclear += 1;
+    if (s.serverReady) summary.serverReady += 1;
+  }
+
   const reporting = new Set(scope.rows.map((r) => r.nodeId));
   const lastRecord = scope.nodes.reduce<Date | null>((t, n) => {
     const at = scope.lastRecord.get(n.id);
@@ -269,21 +292,7 @@ export function inventoryView(
       reporting: scope.nodes.filter((n) => reporting.has(n.id)).length,
       lastRecordAt: lastRecord?.toISOString() ?? null,
     },
-    summary: {
-      pairs: services.length,
-      safe: count('safe'),
-      critical: count('critical'),
-      high: count('high'),
-      medium: count('medium'),
-      unassessed: count('unassessed'),
-      none: count('none'),
-      blockedByServer: services.filter((s) => s.blocker === 'server').length,
-      blockedByClient: services.filter((s) => s.blocker === 'client').length,
-      blockedByProtocol: services.filter((s) => s.blocker === 'replace').length,
-      blockedUnclear: services.filter((s) => s.blocker === 'unclear').length,
-      // Counted over every pair, not the `MAX_SERVICES` listed.
-      serverReady: services.filter((s) => s.serverReady).length,
-    },
+    summary,
     services: services.slice(0, MAX_SERVICES),
     total: services.length,
     changes: changes(pairs, scope.now),

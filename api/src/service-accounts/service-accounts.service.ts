@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
@@ -340,6 +341,12 @@ export class ServiceAccountsService {
         },
       });
 
+      // Block in-flight JWTs immediately when disabling rather than waiting for
+      // Keycloak's round-trip (matches AccountsService.change + endsAccess).
+      if (body.enabled === false) {
+        this.revocations.revoke(existing.subject);
+      }
+
       let toggledKeycloak = false;
       try {
         if (body.enabled !== undefined && body.enabled !== existing.enabled) {
@@ -569,21 +576,27 @@ export class ServiceAccountsService {
       detail: Record<string, unknown>;
     },
   ): Promise<string> {
-    const [evt] = await this.db
-      .insert(serviceAccountEvents)
-      .values({
-        actorSubject: actor.subject,
-        actorUsername: actor.username,
-        sourceAddr: actor.sourceAddr,
-        serviceAccountId: input.serviceAccountId,
-        clientId: input.clientId,
-        name: input.name,
-        action: input.action,
-        outcome: 'pending',
-        detail: input.detail,
-      })
-      .returning({ id: serviceAccountEvents.id });
-    return evt.id;
+    try {
+      const [evt] = await this.db
+        .insert(serviceAccountEvents)
+        .values({
+          actorSubject: actor.subject,
+          actorUsername: actor.username,
+          sourceAddr: actor.sourceAddr,
+          serviceAccountId: input.serviceAccountId,
+          clientId: input.clientId,
+          name: input.name,
+          action: input.action,
+          outcome: 'pending',
+          detail: input.detail,
+        })
+        .returning({ id: serviceAccountEvents.id });
+      return evt.id;
+    } catch {
+      throw new ServiceUnavailableException(
+        'The change could not be recorded, so it was not made.',
+      );
+    }
   }
 
   private async finishEvent(

@@ -192,7 +192,9 @@ export class SigningService implements OnApplicationBootstrap {
     this.logger.warn(
       `Evidence signing keys rotated by ${by.username ?? by.subject}`,
     );
-    return (await this.keys()).filter((k) => !k.retiredAt);
+    return (await this.inUse())
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map(toView);
   }
 
   /** Every key in use: at most one an algorithm, as the unique index holds it. */

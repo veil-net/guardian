@@ -889,7 +889,7 @@ export class RealmService {
           .update(realms)
           .set({ chain, notAfter, pathLen, updatedAt: new Date() })
           .where(eq(realms.id, root.id));
-        await onWrite(tx as unknown as Database);
+        await onWrite(tx);
       });
     } else {
       await this.db

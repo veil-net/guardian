@@ -21,7 +21,11 @@ function store() {
   const db = {
     select: () => ({
       from: (table: unknown) => {
-        if (table === auditTestSettings) return Promise.resolve([]);
+        if (table === auditTestSettings) {
+          return Object.assign(Promise.resolve([]), {
+            where: () => ({ limit: () => Promise.resolve([]) }),
+          });
+        }
         return {
           where: () =>
             Promise.resolve(

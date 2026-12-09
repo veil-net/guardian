@@ -208,6 +208,10 @@ metrics, and flow records, nothing else — and exports to Prometheus, which is 
 on caddy's network at all, and the observed flows to the API's ingestion route,
 which caddy does not forward: the collector reaches it on the compose network,
 with a bearer only the two of them are given (`secrets/inventory_token`).
+Beside the renewal route and `/ca/`, caddy also forwards `/mcp` to the `mcp`
+service (`mcp:3002`), which enforces Keycloak `client_credentials` authentication
+and per-service-account RBAC/realm limits before calling the API on the internal
+network ([mcp.md](mcp.md)).
 **Against:** a strict reading of SC-7 — nodes on an untrusted network reach
 one route of the API and the collector, rather than nothing.
 **To close:** an allow-list of the deployment's own node addresses at caddy,
@@ -337,21 +341,14 @@ reached only by the collector, with its own bearer.
 for the inventory, of which process on a node talks to which outside server — suits
 the deployment, and whether the default should be off. Both are configuration.
 
-### 10. A schema change resets guardian's database
+### 10. A schema change resets guardian's database — closed
 
-Guardian is in development and keeps one migration, the initial schema,
-regenerated with every schema change. An upgrade that changes the schema starts the
-guardian database over: the realm root returns from the mounted credential and
-accounts are Keycloak's, but every sub-realm, node, renewal record, account and
-control event, the post-quantum inventory, the audit area's records and signing keys,
-and the telemetry secret are lost, and the fleet is commissioned again. A pack handed
-out before then checks only against the keys saved before the reset. See
-[deployment.md](deployment.md#upgrades).
-
-**Against:** CP-10 (recovery and reconstitution) and CM-3 (change control), for a
-deployment that must carry its records across a release.
-**To close:** data-preserving migrations, once the schema is no longer changing
-release to release.
+Guardian ships additive, incremental Drizzle SQL migrations under `api/drizzle/`
+(`0000_initial_schema.sql`, `0001_fallback_gateway.sql`,
+`0002_service_accounts_and_realm_scopes.sql`, ...) that run in place at API
+startup without resetting the database. Every sub-realm, node, renewal record,
+audit log, signing key, and telemetry secret persists across schema upgrades.
+See [deployment.md](deployment.md#upgrades).
 
 ### 11. Renewal history grows without a retention policy
 
@@ -416,8 +413,8 @@ secret's entropy and placement.
 role, with what a record may still change -- a pack settling, a review's
 decisions, a request's answer -- written as rows of its own;
 a shared revocation store if the API is ever scaled out; a caddy rule refusing
-`/auth/realms/guardian/protocol/openid-connect/token` for `guardian-accounts`
-and `guardian-audit` from outside the stack.
+`/auth/realms/guardian/protocol/openid-connect/token` for `guardian-accounts`,
+`guardian-audit`, and `guardian-service-accounts` from outside the stack.
 
 ### 14. Smartcard sign-in does not reach Keycloak behind caddy
 

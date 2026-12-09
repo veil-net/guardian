@@ -103,16 +103,18 @@ describe('McpAuthService', () => {
     const { service, api } = makeService();
     const fetchMock = jest
       .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () =>
-          Promise.resolve({ access_token: 'kc-token-1', expires_in: 300 }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: () =>
-          Promise.resolve({ access_token: 'kc-token-2', expires_in: 300 }),
-      });
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ access_token: 'kc-token-1', expires_in: 300 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ access_token: 'kc-token-2', expires_in: 300 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
     global.fetch = fetchMock as typeof fetch;
 
     const me = {

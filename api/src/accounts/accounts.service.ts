@@ -38,6 +38,7 @@ import {
   revokes,
   TokenRevocations,
 } from '../auth/token-revocations';
+import { setAccountRealmScope } from '../database/account-scope';
 import {
   DRIZZLE,
   lockUntilCommit,
@@ -307,15 +308,14 @@ export class AccountsService {
         role: body.role,
       });
       const user = await this.keycloak.getUser(id);
+      const [inspected, signIns, disables] = await Promise.all([
+        this.inspect(user),
+        this.signIns([id]),
+        this.disables([user]),
+      ]);
 
       return {
-        account: toView(
-          user,
-          await this.inspect(user),
-          actor.subject,
-          await this.signIns([id]),
-          await this.disables([user]),
-        ),
+        account: toView(user, inspected, actor.subject, signIns, disables),
         temporaryPassword: password,
       };
     });
@@ -387,24 +387,7 @@ export class AccountsService {
         const prevScope =
           (await this.realmScopes([id])).get(id) ?? ('all' as const);
         await this.db.transaction(async (tx) => {
-          await tx
-            .insert(accountRealmScopes)
-            .values({
-              subject: id,
-              realmScope: body.realmScope!,
-              updatedBySubject: actor.subject,
-              updatedByUsername: actor.username,
-              updatedAt: now,
-            })
-            .onConflictDoUpdate({
-              target: accountRealmScopes.subject,
-              set: {
-                realmScope: body.realmScope!,
-                updatedBySubject: actor.subject,
-                updatedByUsername: actor.username,
-                updatedAt: now,
-              },
-            });
+          await setAccountRealmScope(tx, id, body.realmScope!, actor, now);
           if (body.realmScope === 'all') {
             // Close active sub-realm allocations when promoting back to all-realms
             // so stale rows never appear on /members or resurrect old access later.
@@ -447,17 +430,8 @@ export class AccountsService {
       }
 
       if (body.enabled !== undefined && body.enabled !== user.enabled) {
-        if (this.mode === 'brokered' && !inspected.federated) {
-          throw new ConflictException(
-            `${user.username} is a local account in a brokered deployment (typically ` +
-              'the break-glass account) and can only be changed in Keycloak.',
-          );
-        }
         // The role as it now stands: one demoted above needs no second check.
-        if (
-          !body.enabled &&
-          (body.role ?? inspected.role) === GuardianRole.Admin
-        ) {
+        if (!body.enabled && nextRole === GuardianRole.Admin) {
           await this.assertAnotherAdmin(id);
         }
         const enabled = body.enabled;
@@ -477,7 +451,11 @@ export class AccountsService {
       }
 
       const now = { ...user, enabled: body.enabled ?? user.enabled };
-      const scopes = await this.realmScopes([id]);
+      const [scopes, signIns, disables] = await Promise.all([
+        this.realmScopes([id]),
+        this.signIns([id]),
+        this.disables([now]),
+      ]);
       return toView(
         now,
         {
@@ -485,8 +463,8 @@ export class AccountsService {
           role: nextRole,
         },
         actor.subject,
-        await this.signIns([id]),
-        await this.disables([now]),
+        signIns,
+        disables,
         scopes.get(id) ?? 'all',
       );
     });
@@ -544,19 +522,24 @@ export class AccountsService {
     subject: string,
     actor: Actor,
   ): Promise<void> {
-    await this.db
-      .delete(accountRealmScopes)
-      .where(eq(accountRealmScopes.subject, subject));
-    await this.db
-      .update(realmMembers)
-      .set({
-        removedAt: new Date(),
-        removedBySubject: actor.subject,
-        removedByUsername: actor.username,
-      })
-      .where(
-        and(eq(realmMembers.subject, subject), isNull(realmMembers.removedAt)),
-      );
+    await Promise.all([
+      this.db
+        .delete(accountRealmScopes)
+        .where(eq(accountRealmScopes.subject, subject)),
+      this.db
+        .update(realmMembers)
+        .set({
+          removedAt: new Date(),
+          removedBySubject: actor.subject,
+          removedByUsername: actor.username,
+        })
+        .where(
+          and(
+            eq(realmMembers.subject, subject),
+            isNull(realmMembers.removedAt),
+          ),
+        ),
+    ]);
   }
 
   /**
@@ -597,13 +580,17 @@ export class AccountsService {
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
       );
-      const scopes = await this.realmScopes([id]);
+      const [scopes, signIns, disables] = await Promise.all([
+        this.realmScopes([id]),
+        this.signIns([id]),
+        this.disables([user]),
+      ]);
       return toView(
         user,
         inspected,
         actor.subject,
-        await this.signIns([id]),
-        await this.disables([user]),
+        signIns,
+        disables,
         scopes.get(id) ?? 'all',
       );
     });
@@ -760,6 +747,9 @@ export class AccountsService {
     }
 
     const user = await this.keycloak.getUser(id);
+    if (isServiceAccount(user)) {
+      throw new NotFoundException('Account not found.');
+    }
     const inspected = await this.inspect(user);
     if (inspected.protected) {
       throw new ConflictException(

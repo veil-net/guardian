@@ -165,8 +165,8 @@ describe('the certificate service’s timers, against a database that fails', ()
     pki.onApplicationBootstrap();
     endpoints.onApplicationBootstrap();
     await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
-    pki.onApplicationShutdown();
-    endpoints.onApplicationShutdown();
+    await pki.onApplicationShutdown();
+    await endpoints.onApplicationShutdown();
     jest.useRealTimers();
     await new Promise((resolve) => setImmediate(resolve));
 
