@@ -139,8 +139,9 @@ describe('RealmControlService', () => {
         placements: jest.fn(() => Promise.resolve([node])),
         compartmentsOf,
         recordTaintMove,
-        bootstrap: jest.fn(() => Promise.resolve(['genesis-1:4700'])),
-        fallbackPeers: jest.fn(() => Promise.resolve([])),
+        fleetPeers: jest.fn(() =>
+          Promise.resolve({ bootstrap: ['genesis-1:4700'], fallbackPeers: [] }),
+        ),
       } as unknown as ConfluxNodeService,
       {
         withPower,

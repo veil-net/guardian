@@ -13,9 +13,9 @@ import { randomInt } from 'node:crypto';
  * rather than nearly every time. Characters that read alike (0/O, 1/l/I) are
  * left out: it is read off a screen and typed.
  */
-export function temporaryPassword(): string {
+export function temporaryPassword(length = LENGTH): string {
   const chars = CLASSES.map(pick);
-  while (chars.length < LENGTH) chars.push(pick(ALL));
+  while (chars.length < length) chars.push(pick(ALL));
 
   // Fisher-Yates, so the deliberate four are not always the first four.
   for (let i = chars.length - 1; i > 0; i--) {

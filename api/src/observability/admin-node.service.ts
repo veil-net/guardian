@@ -310,6 +310,15 @@ export class AdminNodeService
     }
 
     return this.locks.run(realmId, async () => {
+      // Re-check inside the per-realm lock: a retirement or daemon restart may
+      // have raced between the pre-lock check and acquiring the lock.
+      const current = this.running.get(realmId);
+      if (current !== running || current.state !== 'running') {
+        const reason = current?.reason ?? 'it has not started yet';
+        throw new ServiceUnavailableException(
+          `The admin node of this realm is not running: ${reason}.`,
+        );
+      }
       const standing = standingPowers(grants);
       const credential = await this.realms.issueAdminCred(running.realm, {
         anchorId: running.row.anchorId,
@@ -403,11 +412,11 @@ export class AdminNodeService
         }
       }
 
-      const [active, genesis, fallbackPeers] = await Promise.all([
+      const [active, peers] = await Promise.all([
         this.realms.findAll('active'),
-        this.nodes.genesisAddresses(),
-        this.nodes.genesisFallbackPeers(),
+        this.nodes.genesisPeers(),
       ]);
+      const { bootstrap: genesis, fallbackPeers } = peers;
       const wanted = new Map(active.map((realm) => [realm.id, realm]));
 
       // Every realm side by side: each has a daemon and a lock of its own, so
@@ -546,10 +555,9 @@ export class AdminNodeService
   private async startAnchor(running: Running): Promise<void> {
     if (this.stopping) return;
     try {
-      const guardianRow = await this.guardian.row();
-      const [bootstrap, fallbackPeers] = await Promise.all([
-        this.nodes.genesisAddresses(),
-        this.nodes.genesisFallbackPeers(),
+      const [guardianRow, { bootstrap, fallbackPeers }] = await Promise.all([
+        this.guardian.row(),
+        this.nodes.genesisPeers(),
       ]);
       running.bootstrap = bootstrap;
       running.fallbackPeers = fallbackPeers;

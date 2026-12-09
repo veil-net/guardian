@@ -221,6 +221,7 @@ describe('ConfluxPin.tree', () => {
       genesis: given.credential.genesis,
       chain: given.chain,
       rootSeed: given.key,
+      notAfter: new Date(given.credential.notAfter),
     });
     await expect(none.tree()).resolves.toBeNull();
   });

@@ -193,10 +193,8 @@ describe('RealmAccessService', () => {
   it('assertNodeAccess allows guardian-user on owned nodes and throws 404 on unowned nodes', async () => {
     const svc = new RealmAccessService(
       fakeDb([
-        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
-        [{ id: 'n-mine' }], // assertNodeAccess -> node is owned
-        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
-        [], // assertNodeAccess -> target node is NOT owned
+        [{ id: 'n-mine' }], // single query -> owned node in active realm
+        [], // single query -> target node is NOT owned
       ]) as never,
     );
     await expect(

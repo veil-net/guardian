@@ -37,13 +37,23 @@ export function parseMachineToken(
   const malformed = () =>
     new BadRequestException('Expected `Authorization: Bearer <id>.<secret>`');
 
-  const [scheme, value] = (header ?? '').split(' ');
-  if (!/^bearer$/i.test(scheme ?? '') || !value) throw malformed();
+  const parts = (header ?? '').split(' ');
+  const [scheme, value] = parts;
+  if (parts.length !== 2 || !/^bearer$/i.test(scheme ?? '') || !value) {
+    throw malformed();
+  }
 
-  // One dot. A node id is a UUID and the secret is base64url, so neither
-  // contains one; a second makes the bearer a JWT's shape, which is no node's.
+  // One dot, with a non-empty secret after it. A node id is a UUID and the
+  // secret is base64url, so neither contains a dot; a second makes the bearer
+  // a JWT's shape, which is no node's.
   const separator = value.indexOf('.');
-  if (separator <= 0 || value.includes('.', separator + 1)) throw malformed();
+  if (
+    separator <= 0 ||
+    separator >= value.length - 1 ||
+    value.includes('.', separator + 1)
+  ) {
+    throw malformed();
+  }
 
   // A node id is a UUID, and anything else is malformed here rather than a
   // query Postgres refuses with a 500.

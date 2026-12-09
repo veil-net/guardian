@@ -26,6 +26,7 @@ import {
 import { RealmMembersService } from './realm-members.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
+const anyUuid = new ParseUUIDPipe();
 
 /**
  * Manages scoped `guardian-manager` allocations on a sub-realm (`depth > 0`),
@@ -60,7 +61,6 @@ export class RealmMembersController {
       user,
       'Attaching an existing account by subject requires realmScope "all"; use /members/provision for scoped service accounts.',
     );
-    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.members.add(
       realmId,
       { subject: body.subject, access: body.access ?? 'operator' },
@@ -84,7 +84,7 @@ export class RealmMembersController {
   @RequirePermission('realm-members:write')
   async updateAccess(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @Body() body: UpdateRealmMemberDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmMemberView> {
@@ -97,7 +97,7 @@ export class RealmMembersController {
   @RequirePermission('realm-members:write')
   async remove(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
@@ -109,7 +109,7 @@ export class RealmMembersController {
   @RequirePermission('realm-members:write')
   async resetPassword(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
@@ -121,7 +121,7 @@ export class RealmMembersController {
   @RequirePermission('realm-members:write')
   async setEnabled(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @Body() body: SetScopedAccountEnabledDto,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
@@ -140,7 +140,7 @@ export class RealmMembersController {
   @RequirePermission('realm-members:write')
   async deleteAccount(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {

@@ -83,6 +83,7 @@ export class GuardianScheduler
   }
 
   private async run(): Promise<void> {
+    if (this.stopped) return;
     const delay = await this.tick();
     if (this.stopped) return;
 

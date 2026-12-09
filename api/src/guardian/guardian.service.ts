@@ -424,16 +424,16 @@ export class GuardianService
     }
 
     const verified = await this.realms.verifyCredential(credential);
-    await this.realms.readopt(credential, verified, root);
-
-    await this.db
-      .update(guardian)
-      .set({
-        ...this.fromCredential(credential),
-        guardianName: credential.guardianName ?? held.guardianName,
-        lastRenewalError: null,
-      })
-      .where(eq(guardian.id, held.id));
+    await this.realms.readopt(credential, verified, root, async (tx) => {
+      await tx
+        .update(guardian)
+        .set({
+          ...this.fromCredential(credential),
+          guardianName: credential.guardianName ?? held.guardianName,
+          lastRenewalError: null,
+        })
+        .where(eq(guardian.id, held.id));
+    });
 
     this.logger.log(
       `Adopted a fresh realm credential for ${verified.realmId}: delegation ` +

@@ -5,12 +5,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 
 import { AccountsService } from '../accounts/accounts.service';
 import { GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { Turns } from '../common/turns';
+import { setAccountRealmScope } from '../database/account-scope';
 import {
   DRIZZLE,
   pgErrorCode,
@@ -18,7 +19,6 @@ import {
   type Database,
 } from '../database/database.module';
 import {
-  accountRealmScopes,
   realmMembers,
   realms,
   type RealmMemberAccess,
@@ -78,43 +78,9 @@ export class RealmMembersService {
         );
       }
 
-      const [existing] = await this.db
-        .select({ id: realmMembers.id })
-        .from(realmMembers)
-        .where(
-          and(
-            eq(realmMembers.realmId, realmId),
-            eq(realmMembers.subject, input.subject),
-            isNull(realmMembers.removedAt),
-          ),
-        )
-        .limit(1);
-      if (existing) {
-        throw new ConflictException(
-          `${account.username} is already allocated to this sub-realm.`,
-        );
-      }
-
       try {
         const row = await this.db.transaction(async (tx) => {
-          await tx
-            .insert(accountRealmScopes)
-            .values({
-              subject: account.id,
-              realmScope: 'specific',
-              updatedBySubject: actor.subject,
-              updatedByUsername: actor.username,
-              updatedAt: new Date(),
-            })
-            .onConflictDoUpdate({
-              target: accountRealmScopes.subject,
-              set: {
-                realmScope: 'specific',
-                updatedBySubject: actor.subject,
-                updatedByUsername: actor.username,
-                updatedAt: new Date(),
-              },
-            });
+          await setAccountRealmScope(tx, account.id, 'specific', actor);
           const [inserted] = await tx
             .insert(realmMembers)
             .values({
@@ -176,7 +142,6 @@ export class RealmMembersService {
     realmId: string,
     subject: string,
     actor: Actor,
-    allowAlreadyRemoved = false,
   ): Promise<void> {
     await this.requireSubRealm(realmId, false);
 
@@ -196,7 +161,7 @@ export class RealmMembersService {
       )
       .returning({ id: realmMembers.id });
 
-    if (!updated && !allowAlreadyRemoved) {
+    if (!updated) {
       throw new NotFoundException('Realm member not found.');
     }
   }
@@ -228,24 +193,7 @@ export class RealmMembersService {
 
       try {
         const row = await this.db.transaction(async (tx) => {
-          await tx
-            .insert(accountRealmScopes)
-            .values({
-              subject: created.account.id,
-              realmScope: 'specific',
-              updatedBySubject: actor.subject,
-              updatedByUsername: actor.username,
-              updatedAt: new Date(),
-            })
-            .onConflictDoUpdate({
-              target: accountRealmScopes.subject,
-              set: {
-                realmScope: 'specific',
-                updatedBySubject: actor.subject,
-                updatedByUsername: actor.username,
-                updatedAt: new Date(),
-              },
-            });
+          await setAccountRealmScope(tx, created.account.id, 'specific', actor);
           const [inserted] = await tx
             .insert(realmMembers)
             .values({
@@ -302,12 +250,10 @@ export class RealmMembersService {
   ): Promise<void> {
     await this.changes.run(async () => {
       await this.requireExclusiveScopedAccount(realmId, subject, actor);
-      // Delete in Keycloak first so a refusal (e.g. active nodes owned,
-      // brokered mode, or Keycloak outage) leaves membership intact for retry.
-      // AccountsService.remove() closes active realm_members rows as well, so
-      // tolerate the membership already being marked removed here.
+      // AccountsService.remove() deletes in Keycloak first (leaving membership
+      // intact if Keycloak or node-ownership checks refuse) and then closes all
+      // active realm_members rows and deletes account_realm_scopes.
       await this.accounts.remove(subject, actor);
-      await this.removeUnlocked(realmId, subject, actor, true);
     });
   }
 
@@ -346,35 +292,25 @@ export class RealmMembersService {
     subject: string,
     actor: Actor,
   ): Promise<RealmMemberRow> {
-    await this.requireSubRealm(realmId, false);
-
-    const [membership] = await this.db
-      .select()
-      .from(realmMembers)
-      .where(
-        and(
-          eq(realmMembers.realmId, realmId),
-          eq(realmMembers.subject, subject),
-          isNull(realmMembers.removedAt),
+    const [, memberships] = await Promise.all([
+      this.requireSubRealm(realmId, false),
+      this.db
+        .select()
+        .from(realmMembers)
+        .where(
+          and(
+            eq(realmMembers.subject, subject),
+            isNull(realmMembers.removedAt),
+          ),
         ),
-      )
-      .limit(1);
+    ]);
+
+    const membership = memberships.find((m) => m.realmId === realmId);
     if (!membership) {
       throw new NotFoundException('Realm member not found.');
     }
 
-    const [other] = await this.db
-      .select({ id: realmMembers.id })
-      .from(realmMembers)
-      .where(
-        and(
-          eq(realmMembers.subject, subject),
-          ne(realmMembers.realmId, realmId),
-          isNull(realmMembers.removedAt),
-        ),
-      )
-      .limit(1);
-    if (other) {
+    if (memberships.some((m) => m.realmId !== realmId)) {
       throw new ConflictException(
         `${membership.username} belongs to other sub-realms as well; manage the account globally instead.`,
       );

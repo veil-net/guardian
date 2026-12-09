@@ -143,10 +143,10 @@ const setup = (
     sealer,
     { getOrThrow: () => 90 } as unknown as ConfigService,
   );
-  jest.spyOn(service, 'bootstrap').mockResolvedValue(['genesis-1:4700']);
-  jest
-    .spyOn(service, 'fallbackPeers')
-    .mockResolvedValue([`${ANCHOR}@tls://genesis-1:443`]);
+  jest.spyOn(service, 'fleetPeers').mockResolvedValue({
+    bootstrap: ['genesis-1:4700'],
+    fallbackPeers: [`${ANCHOR}@tls://genesis-1:443`],
+  });
 
   return {
     service,

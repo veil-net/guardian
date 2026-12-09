@@ -257,8 +257,9 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
     };
     let fallbackPeers: string[] = [];
     const nodesMock = {
-      genesisAddresses: jest.fn(() => Promise.resolve([])),
-      genesisFallbackPeers: jest.fn(() => Promise.resolve(fallbackPeers)),
+      genesisPeers: jest.fn(() =>
+        Promise.resolve({ bootstrap: [], fallbackPeers }),
+      ),
     };
     const service = new AdminNodeService(
       db as unknown as Database,

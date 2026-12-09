@@ -168,4 +168,18 @@ describe('RealmService delegation renewal', () => {
     );
     expect(resigned().sort()).toEqual(['a', 'b', 'c']);
   });
+
+  it('recovers from an expired delegation when reading held grants fails with ErrCredExpired', async () => {
+    const { service, root, resigned, signs } = setup();
+    const later = new Date(root.notAfter.getTime() + 30 * DAY);
+    signs(later);
+    jest
+      .spyOn(service, 'grants')
+      .mockRejectedValueOnce(new Error('credential expired'));
+
+    await expect(service.adoptRenewedChain('bmV3', later, null)).resolves.toBe(
+      true,
+    );
+    expect(resigned().sort()).toEqual(['a', 'b', 'c']);
+  });
 });

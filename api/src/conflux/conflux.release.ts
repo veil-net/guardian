@@ -251,6 +251,7 @@ function unreachable(error: unknown): boolean {
 
 /** The codes a failure carries, its own and its cause's, where undici puts a socket's. */
 function codesOf(error: unknown): string[] {
+  if (!error || typeof error !== 'object') return [];
   const { code, cause } = error as {
     code?: unknown;
     cause?: { code?: unknown };
@@ -1013,7 +1014,14 @@ async function download(
       res.body as unknown as WebReadableStream<Uint8Array>,
     );
     body.on('data', (chunk: Buffer) => hash.update(chunk));
-    await pipeline(body, createWriteStream(part, { mode: 0o644 }));
+    try {
+      await pipeline(body, createWriteStream(part, { mode: 0o644 }), {
+        signal: options.signal,
+      });
+    } catch (error) {
+      rmSync(part, { force: true });
+      throw error;
+    }
 
     const got = hash.digest('hex');
     if (got !== options.expect) {

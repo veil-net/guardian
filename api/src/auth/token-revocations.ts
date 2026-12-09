@@ -57,47 +57,48 @@ export class TokenRevocations implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     const since = new Date(Date.now() - SEED_WINDOW_MS);
-    const rows = await this.db
-      .select({
-        subject: accountEvents.targetSubject,
-        at: max(accountEvents.at),
-      })
-      .from(accountEvents)
-      .where(
-        and(
-          gt(accountEvents.at, since),
-          inArray(accountEvents.action, REVOKING),
-        ),
-      )
-      .groupBy(accountEvents.targetSubject);
+    const [rows, saRows] = await Promise.all([
+      this.db
+        .select({
+          subject: accountEvents.targetSubject,
+          at: max(accountEvents.at),
+        })
+        .from(accountEvents)
+        .where(
+          and(
+            gt(accountEvents.at, since),
+            inArray(accountEvents.action, REVOKING),
+          ),
+        )
+        .groupBy(accountEvents.targetSubject),
+      // Also seed recent service-account secret rotations / disables / revokes so
+      // pre-rotation JWTs stay refused across an API restart.
+      this.db
+        .select({
+          subject: serviceAccounts.subject,
+          at: max(serviceAccountEvents.at),
+        })
+        .from(serviceAccountEvents)
+        .innerJoin(
+          serviceAccounts,
+          eq(serviceAccounts.id, serviceAccountEvents.serviceAccountId),
+        )
+        .where(
+          and(
+            gt(serviceAccountEvents.at, since),
+            inArray(serviceAccountEvents.action, [
+              'secret-rotated',
+              'disabled',
+              'revoked',
+            ]),
+          ),
+        )
+        .groupBy(serviceAccounts.subject),
+    ]);
 
     for (const row of rows) {
       if (row.at) this.revoke(row.subject, row.at);
     }
-
-    // Also seed recent service-account secret rotations / disables / revokes so
-    // pre-rotation JWTs stay refused across an API restart.
-    const saRows = await this.db
-      .select({
-        subject: serviceAccounts.subject,
-        at: max(serviceAccountEvents.at),
-      })
-      .from(serviceAccountEvents)
-      .innerJoin(
-        serviceAccounts,
-        eq(serviceAccounts.id, serviceAccountEvents.serviceAccountId),
-      )
-      .where(
-        and(
-          gt(serviceAccountEvents.at, since),
-          inArray(serviceAccountEvents.action, [
-            'secret-rotated',
-            'disabled',
-            'revoked',
-          ]),
-        ),
-      )
-      .groupBy(serviceAccounts.subject);
 
     for (const row of saRows) {
       if (row.at) this.revoke(row.subject, row.at);
@@ -113,6 +114,7 @@ export class TokenRevocations implements OnModuleInit {
 
   /** Refuses the subject's tokens issued before `at`, and in its second once that is over. */
   revoke(subject: string, at: Date = new Date()): void {
+    this.pruneExpired();
     const second = Math.floor(at.getTime() / 1000);
     const line = this.settle(subject) ?? {};
     if (Date.now() >= (second + 1) * 1000) {
@@ -121,6 +123,17 @@ export class TokenRevocations implements OnModuleInit {
       line.pending = Math.max(line.pending ?? second, second);
     }
     this.lines.set(subject, line);
+  }
+
+  /** Lazy-prune revocation lines older than the maximum token lifetime window. */
+  private pruneExpired(): void {
+    const cutoffSec = Math.floor((Date.now() - SEED_WINDOW_MS) / 1000);
+    for (const [sub, entry] of this.lines) {
+      const latest = Math.max(entry.settled ?? 0, entry.pending ?? 0);
+      if (latest > 0 && latest < cutoffSec) {
+        this.lines.delete(sub);
+      }
+    }
   }
 
   /** Whether a token for `subject` issued at `iat` (epoch seconds) was revoked. */

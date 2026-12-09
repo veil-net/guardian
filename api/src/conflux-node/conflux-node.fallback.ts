@@ -3,6 +3,7 @@ import type {
   FallbackTls,
   NodeFallback,
 } from '../database/schema';
+import { PEER_ANCHOR_ID, parseDialAddr } from './conflux-node.manifest';
 
 export const FALLBACK_CARRIERS: readonly FallbackCarriers[] = [
   'none',
@@ -37,19 +38,13 @@ export const DISABLED_GENESIS_FALLBACK: NodeFallback = {
   path: '/anchor',
 };
 
-/** Same AnchorID pattern as `conflux-node.manifest.ts`, case-insensitive in peer URIs. */
-const PEER_ANCHOR_ID = /^anchor[a-z2-7]{51}[aq]$/i;
-
 /**
  * Extracts the host portion from a validated genesis `publicAddr` (`host:port`).
- * `dialPort` forbids IPv6 literals and colons in the host, so the last `:` is
+ * `parseDialAddr` forbids IPv6 literals and colons in the host, so the last `:` is
  * always the port separator.
  */
 export function dialHost(publicAddr: string): string | null {
-  const match = /^([^\s:,@]+):(\d{1,5})$/.exec(publicAddr);
-  if (!match) return null;
-  const port = Number(match[2]);
-  return port >= 1 && port <= 65_535 ? match[1] : null;
+  return parseDialAddr(publicAddr)?.host ?? null;
 }
 
 /**

@@ -1,19 +1,9 @@
-import {
-  IsBoolean,
-  IsEmail,
-  IsIn,
-  IsOptional,
-  IsString,
-  IsUUID,
-  Length,
-  Matches,
-} from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsUUID } from 'class-validator';
 
-import { trim, trimLower } from '../common/dto';
+import { AccountIdentityDto } from '../common/dto';
 import type { RealmMemberAccess, RealmMemberRow } from '../database/schema';
 
 const ACCESS_LEVELS: readonly RealmMemberAccess[] = ['viewer', 'operator'];
-const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/;
 
 export class AddRealmMemberDto {
   @IsUUID()
@@ -40,35 +30,7 @@ export class UpdateRealmMemberDto {
  * Always requires `CONFIGURE_TOTP` and `UPDATE_PASSWORD` on first sign-in so
  * scoped managers follow the same onboarding and MFA posture as every operator.
  */
-export class ProvisionScopedAccountDto {
-  @IsString()
-  @trimLower()
-  @Matches(USERNAME, {
-    message:
-      'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
-  })
-  @Matches(/^(?!service-account-)/, {
-    message:
-      'username must not start with "service-account-", which Keycloak reserves for client service accounts',
-  })
-  username!: string;
-
-  @IsString()
-  @trim()
-  @Length(1, 64)
-  firstName!: string;
-
-  @IsString()
-  @trim()
-  @Length(1, 64)
-  lastName!: string;
-
-  @IsOptional()
-  @trim()
-  @IsEmail()
-  @Length(3, 254)
-  email?: string;
-
+export class ProvisionScopedAccountDto extends AccountIdentityDto {
   @IsOptional()
   @IsIn(ACCESS_LEVELS, {
     message: `access must be one of ${ACCESS_LEVELS.join(', ')}`,

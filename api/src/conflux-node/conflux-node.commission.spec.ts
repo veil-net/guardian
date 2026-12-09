@@ -89,8 +89,10 @@ describe('commissioning a node', () => {
       fallbackPeers: [],
     });
     jest.spyOn(hidden, 'allocateAddress').mockResolvedValue('10.20.0.9');
-    jest.spyOn(service, 'bootstrap').mockResolvedValue(['genesis-1:4700']);
-    jest.spyOn(service, 'fallbackPeers').mockResolvedValue([]);
+    jest.spyOn(service, 'fleetPeers').mockResolvedValue({
+      bootstrap: ['genesis-1:4700'],
+      fallbackPeers: [],
+    });
 
     const commission = async (
       options: Partial<Parameters<ConfluxNodeService['commission']>[0]> = {},

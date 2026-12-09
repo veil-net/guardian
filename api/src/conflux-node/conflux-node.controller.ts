@@ -160,7 +160,9 @@ export class ConfluxNodeController {
       );
     }
     // The node's 404 before Keycloak is asked anything about the account.
-    await this.nodes.findOne(realmId, id);
+    if (body.owner) {
+      await this.nodes.findOne(realmId, id);
+    }
     const owner = body.owner
       ? await this.accounts.ownerFor(body.owner)
       : undefined;

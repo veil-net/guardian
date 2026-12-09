@@ -283,18 +283,23 @@ export class RealmService {
     credential: GuardianCredential,
     verified: Verified,
     root: RealmRow,
+    onWrite?: (tx: Database) => Promise<void>,
   ): Promise<void> {
     this.assertSameRealm(root, verified.realmId, credential.pub);
 
     // A fresh document can carry the chain already held -- a re-download -- and
     // then nothing beneath needs re-signing.
-    if (credential.chain === root.chain) return;
+    if (credential.chain === root.chain) {
+      await onWrite?.(this.db);
+      return;
+    }
 
     await this.replaceRootChain(
       root,
       credential.chain,
       verified.notAfter,
       verified.pathLen,
+      onWrite,
     );
   }
 
@@ -792,13 +797,21 @@ export class RealmService {
     chain: string,
     notAfter: Date,
     severedAt: Date | null,
+    onWrite?: (tx: Database) => Promise<void>,
   ): Promise<boolean> {
     const root = await this.root();
-    if (chain === root.chain) return false;
+    if (chain === root.chain) {
+      await onWrite?.(this.db);
+      return false;
+    }
 
+    // If the currently held chain has already expired (e.g. cold cache after
+    // API restart), `this.grants(root)` fails under anchor's `CanIssue` freeze.
+    // Treat `held === null` as a material change so a fresh valid chain always
+    // replaces an expired one.
     const [guardianRow, held] = await Promise.all([
       this.guardianRow(),
-      this.grants(root),
+      this.grants(root).catch(() => null),
     ]);
     const verified = await this.verifyOwn({
       chain,
@@ -816,12 +829,14 @@ export class RealmService {
     }
 
     const material =
+      held === null ||
       verified.notAfter.getTime() !== root.notAfter.getTime() ||
       verified.pathLen !== root.pathLen ||
       POWERS.some((power) => verified.grants[power] !== held[power]) ||
       (severedAt?.getTime() ?? null) !==
         (guardianRow.severedAt?.getTime() ?? null);
     if (!material) {
+      await onWrite?.(this.db);
       this.logger.log(
         'The renewal answered the delegation already held, in a new signature; ' +
           'nothing beneath it is re-signed.',
@@ -834,6 +849,7 @@ export class RealmService {
       chain,
       verified.notAfter,
       verified.pathLen,
+      onWrite,
     );
 
     return true;
@@ -859,6 +875,7 @@ export class RealmService {
     chain: string,
     notAfter: Date,
     pathLen: number,
+    onWrite?: (tx: Database) => Promise<void>,
   ): Promise<void> {
     if (pathLen < root.pathLen) {
       this.logger.warn(
@@ -866,10 +883,20 @@ export class RealmService {
       );
     }
 
-    await this.db
-      .update(realms)
-      .set({ chain, notAfter, pathLen, updatedAt: new Date() })
-      .where(eq(realms.id, root.id));
+    if (onWrite) {
+      await this.db.transaction(async (tx) => {
+        await tx
+          .update(realms)
+          .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+          .where(eq(realms.id, root.id));
+        await onWrite(tx as unknown as Database);
+      });
+    } else {
+      await this.db
+        .update(realms)
+        .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+        .where(eq(realms.id, root.id));
+    }
 
     // Adopted either way: a sub-realm that could not be re-signed now is due
     // on the next pass, signed under a chain since replaced.

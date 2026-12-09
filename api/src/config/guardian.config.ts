@@ -241,12 +241,13 @@ export function loadGuardianConfig(
   }
 
   const otlpEndpoint = env.GUARDIAN_OTLP_ENDPOINT ?? '';
-  if (
-    otlpEndpoint &&
-    !/^(?:\[[0-9A-Fa-f:.]+\]|[^\s/:[\]]+):\d{1,5}$/.test(otlpEndpoint)
-  ) {
+  const otlpMatch = otlpEndpoint.match(
+    /^(?:\[[0-9A-Fa-f:.]+\]|[^\s/:[\]]+):(\d{1,5})$/,
+  );
+  const otlpPort = otlpMatch ? Number.parseInt(otlpMatch[1], 10) : 0;
+  if (otlpEndpoint && (!otlpMatch || otlpPort < 1 || otlpPort > 65535)) {
     throw new Error(
-      `GUARDIAN_OTLP_ENDPOINT is ${otlpEndpoint} and wants a host:port, which ` +
+      `GUARDIAN_OTLP_ENDPOINT is ${otlpEndpoint} and wants a host:port (port 1-65535), which ` +
         'conflux refuses every manifest without. The scheme follows ' +
         'GUARDIAN_OTLP_INSECURE.',
     );

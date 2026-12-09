@@ -38,4 +38,13 @@ describe('parseMachineToken', () => {
     );
     expect(() => parseMachineToken(undefined, ID)).toThrow(BadRequestException);
   });
+
+  it('refuses trailing tokens after a second space and empty secrets', () => {
+    expect(() => parseMachineToken(`Bearer ${ID}.secret extra`, ID)).toThrow(
+      BadRequestException,
+    );
+    expect(() => parseMachineToken(`Bearer ${ID}.`, ID)).toThrow(
+      BadRequestException,
+    );
+  });
 });

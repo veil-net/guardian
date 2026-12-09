@@ -113,12 +113,21 @@ export class GuardianChecklistService {
       dto.bootstrapPassword,
     );
 
-    const bootstrapUsers = await this.masterCall<MasterUser[]>(
-      keycloakUrl,
-      token,
-      'GET',
-      `/users?username=${encodeURIComponent(bootstrapUsername)}&exact=true`,
-    );
+    const [bootstrapUsers, existing, adminRole] = await Promise.all([
+      this.masterCall<MasterUser[]>(
+        keycloakUrl,
+        token,
+        'GET',
+        `/users?username=${encodeURIComponent(bootstrapUsername)}&exact=true`,
+      ),
+      this.masterCall<MasterUser[]>(
+        keycloakUrl,
+        token,
+        'GET',
+        `/users?username=${encodeURIComponent(dto.username)}&exact=true`,
+      ),
+      this.masterCall<MasterRole>(keycloakUrl, token, 'GET', '/roles/admin'),
+    ]);
     const bootstrapUser = bootstrapUsers.find(
       (u) => u.username.toLowerCase() === bootstrapUsername.toLowerCase(),
     );
@@ -128,12 +137,6 @@ export class GuardianChecklistService {
       );
     }
 
-    const existing = await this.masterCall<MasterUser[]>(
-      keycloakUrl,
-      token,
-      'GET',
-      `/users?username=${encodeURIComponent(dto.username)}&exact=true`,
-    );
     if (
       existing.some(
         (u) => u.username.toLowerCase() === dto.username.toLowerCase(),
@@ -183,12 +186,6 @@ export class GuardianChecklistService {
     }
 
     try {
-      const adminRole = await this.masterCall<MasterRole>(
-        keycloakUrl,
-        token,
-        'GET',
-        '/roles/admin',
-      );
       await this.masterCall<void>(
         keycloakUrl,
         token,
@@ -221,7 +218,8 @@ export class GuardianChecklistService {
       throw error;
     }
 
-    // Disable bootstrap-admin only after the replacement is created and verified.
+    // Disable bootstrap-admin only after the replacement is created and verified,
+    // then revoke any active master-realm sessions it still holds (best-effort).
     await this.masterCall<void>(
       keycloakUrl,
       token,
@@ -229,6 +227,16 @@ export class GuardianChecklistService {
       `/users/${encodeURIComponent(bootstrapUser.id)}`,
       { ...bootstrapUser, enabled: false },
     );
+    await this.masterCall<void>(
+      keycloakUrl,
+      token,
+      'POST',
+      `/users/${encodeURIComponent(bootstrapUser.id)}/logout`,
+    ).catch((err: unknown) => {
+      this.logger.warn(
+        `Disabled '${bootstrapUsername}', but could not revoke its active Keycloak sessions: ${String(err)}`,
+      );
+    });
 
     const note = `Replaced ${bootstrapUsername} with break-glass administrator ${dto.username} (TOTP required at first sign-in).`;
     const row = await this.upsertRecord('bootstrap-admin', note, actor);
@@ -316,11 +324,13 @@ export class GuardianChecklistService {
     }
 
     if (response.status === 400 || response.status === 401) {
+      await response.body?.cancel();
       throw new BadRequestException(
         'Keycloak rejected the bootstrap admin credentials. Verify the username and password from secrets/keycloak_bootstrap_password (or attest below if bootstrap-admin is already disabled).',
       );
     }
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak returned HTTP ${response.status} while authenticating the bootstrap admin.`,
       );
@@ -366,6 +376,7 @@ export class GuardianChecklistService {
     }
 
     if (response.status === 409) {
+      await response.body?.cancel();
       throw new ConflictException(
         'A master-realm administrator with that username or email already exists.',
       );
@@ -379,11 +390,14 @@ export class GuardianChecklistService {
       );
     }
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak returned HTTP ${response.status} while creating the break-glass administrator.`,
       );
     }
-    return response.headers.get('location');
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    return location;
   }
 
   private async masterCall<T>(
@@ -412,11 +426,13 @@ export class GuardianChecklistService {
     }
 
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak returned HTTP ${response.status} on master realm operation.`,
       );
     }
     if (response.status === 204 || method === 'PUT' || method === 'DELETE') {
+      await response.body?.cancel();
       return undefined as T;
     }
     let text: string;

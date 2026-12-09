@@ -203,6 +203,11 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     const now = Date.now();
     const prev = this.lastUsedTouched.get(serviceAccountId) ?? 0;
     if (now - prev < LAST_USED_THROTTLE_MS) return;
+    for (const [id, touchedAt] of this.lastUsedTouched) {
+      if (now - touchedAt >= LAST_USED_THROTTLE_MS) {
+        this.lastUsedTouched.delete(id);
+      }
+    }
     this.lastUsedTouched.set(serviceAccountId, now);
     void this.db
       .update(serviceAccounts)

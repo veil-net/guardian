@@ -592,11 +592,18 @@ describe('node fallback DTOs and PATCH updates', () => {
       `${other}@tls://bad.example.com:0443`, // dropped (leading zero)
     ];
 
-    expect(await service.genesisFallbackPeers()).toEqual([
+    expect((await service.genesisPeers()).fallbackPeers).toEqual([
       `${ANCHOR}@tls://gen1.example.gov:443`,
       `${ANCHOR}@https://gen1.example.gov/anchor`,
     ]);
-    expect(await service.fallbackPeers(upstream)).toEqual([
+    expect(
+      (
+        await service.fleetPeers({
+          bootstrap: [],
+          fallbackPeers: upstream,
+        })
+      ).fallbackPeers,
+    ).toEqual([
       `${ANCHOR}@tls://gen1.example.gov:443`,
       `${ANCHOR}@https://gen1.example.gov/anchor`,
       `${other}@https://upstream.example.com/anchor`,

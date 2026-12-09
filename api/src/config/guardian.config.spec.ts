@@ -1,15 +1,25 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { loadGuardianConfig } from './guardian.config';
 
+const tempDirs: string[] = [];
+
 function file(contents: string): string {
-  const path = join(mkdtempSync(join(tmpdir(), 'guardian-config-')), 'secret');
+  const dir = mkdtempSync(join(tmpdir(), 'guardian-config-'));
+  tempDirs.push(dir);
+  const path = join(dir, 'secret');
   writeFileSync(path, contents);
 
   return path;
 }
+
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const KEY = Buffer.alloc(32, 7).toString('base64url');
 
@@ -261,6 +271,14 @@ describe('loadGuardianConfig', () => {
     expect(() =>
       loadGuardianConfig({ ...base(), SEAL_KEY_VERSION: 'x' }),
     ).toThrow(/SEAL_KEY_VERSION/);
+  });
+
+  it('refuses GUARDIAN_OTLP_ENDPOINT with port 0 or above 65535', () => {
+    for (const bad of ['collector.example.gov:0', 'collector.example.gov:65536', 'collector.example.gov:99999']) {
+      expect(() =>
+        loadGuardianConfig({ ...base(), GUARDIAN_OTLP_ENDPOINT: bad }),
+      ).toThrow(/GUARDIAN_OTLP_ENDPOINT/);
+    }
   });
 
   it("marks a report with the profile's own marking, us-dod's unless one is set", () => {

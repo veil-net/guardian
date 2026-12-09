@@ -123,19 +123,20 @@ describe('GuardianChecklistService', () => {
         { status: 200 },
       ),
       new Response(JSON.stringify([]), { status: 200 }),
+      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
+        status: 200,
+      }),
       new Response(null, {
         status: 201,
         headers: {
           location: 'https://keycloak:8443/auth/admin/realms/master/users/bg-1',
         },
       }),
-      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
-        status: 200,
-      }),
       new Response(null, { status: 204 }),
       new Response(JSON.stringify([{ id: 'role-admin', name: 'admin' }]), {
         status: 200,
       }),
+      new Response(null, { status: 204 }),
       new Response(null, { status: 204 }),
     ];
     global.fetch = jest.fn((input: string | URL | Request, init) => {
@@ -166,15 +167,25 @@ describe('GuardianChecklistService', () => {
 
     expect(result.breakGlassUsername).toBe('secops-bg');
     expect(result.bootstrapDisabled).toBe(true);
-    expect(calls[3].method).toBe('POST');
-    expect(JSON.parse(calls[3].body!)).toMatchObject({
+    const createCall = calls.find(
+      (c) => c.method === 'POST' && c.url.endsWith('/users'),
+    );
+    expect(createCall).toBeDefined();
+    expect(JSON.parse(createCall!.body!)).toMatchObject({
       username: 'secops-bg',
       enabled: true,
       requiredActions: ['CONFIGURE_TOTP'],
     });
-    expect(calls[7].url).toContain('/users/boot-id');
-    expect(calls[7].method).toBe('PUT');
-    expect(JSON.parse(calls[7].body!)).toMatchObject({ enabled: false });
+    const disableCall = calls.find(
+      (c) => c.method === 'PUT' && c.url.endsWith('/users/boot-id'),
+    );
+    expect(disableCall).toBeDefined();
+    expect(JSON.parse(disableCall!.body!)).toMatchObject({ enabled: false });
+    expect(
+      calls.some(
+        (c) => c.method === 'POST' && c.url.endsWith('/users/boot-id/logout'),
+      ),
+    ).toBe(true);
   });
 
   it('rolls back the newly created master user and keeps bootstrap-admin enabled if role grant fails', async () => {
@@ -191,6 +202,9 @@ describe('GuardianChecklistService', () => {
         { status: 200 },
       ),
       new Response(JSON.stringify([]), { status: 200 }),
+      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
+        status: 200,
+      }),
       new Response(null, {
         status: 201,
         headers: {
@@ -250,6 +264,9 @@ describe('GuardianChecklistService', () => {
         ]),
         { status: 200 },
       ),
+      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
+        status: 200,
+      }),
     ];
     global.fetch = jest.fn(() =>
       Promise.resolve(responses.shift()!),

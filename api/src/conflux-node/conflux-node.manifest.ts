@@ -431,10 +431,20 @@ export function controlManifest(
  * for every machine. The same port is the genesis node's `listenPort`, which
  * anchord refuses past 65535. No IPv6 literal: the host takes no `:`.
  */
-export function dialPort(publicAddr: string): number | null {
-  const port = Number(/^[^\s:,@]+:(\d{1,5})$/.exec(publicAddr)?.[1]);
+/**
+ * Splits a validated genesis `publicAddr` (`host:port`, no IPv6 literals, port 1..65535).
+ */
+export function parseDialAddr(
+  publicAddr: string,
+): { host: string; port: number } | null {
+  const match = /^([^\s:,@]+):(\d{1,5})$/.exec(publicAddr);
+  if (!match) return null;
+  const port = Number(match[2]);
+  return port >= 1 && port <= 65_535 ? { host: match[1], port } : null;
+}
 
-  return port >= 1 && port <= 65_535 ? port : null;
+export function dialPort(publicAddr: string): number | null {
+  return parseDialAddr(publicAddr)?.port ?? null;
 }
 
 /**
@@ -445,7 +455,7 @@ export function dialPort(publicAddr: string): number | null {
 export const ANCHOR_ID = /^anchor[a-z2-7]{51}[aq]$/;
 
 /** As conflux's `ValidateAnchorID` reads one in a bootstrap entry: any case. */
-const PEER_ANCHOR_ID = new RegExp(ANCHOR_ID.source, 'i');
+export const PEER_ANCHOR_ID = new RegExp(ANCHOR_ID.source, 'i');
 
 /**
  * Whether conflux keeps a bootstrap entry the issuer handed us: its
