@@ -528,7 +528,9 @@ both, when that copy is gone.
    `./secrets/`, its service account holding exactly `view-events` and its
    client exactly `kc-admin-api`; the `guardian-service-accounts` client exists
    with the secret in `./secrets/`, holding `manage-clients`, `view-users`,
-   `manage-users` and `kc-admin-api`; the two-branch role composites
+   `manage-users` and `kc-admin-api`; the `guardian-sa-tokens` client scope
+   exists with its three token mappers and `guardian-service-account` scope
+   mapping; the two-branch role composites
    (`guardian-admin` → `guardian-manager` + `guardian-auditor`;
    `guardian-manager` → `guardian-user`; `guardian-auditor` standalone) are
    reconciled; and `guardian-external-auditor` and `guardian-service-account`
@@ -790,14 +792,21 @@ recreates the roles and databases the first start already made, so psql's
 > client's secret, scope and service account's roles, the login theme and banner,
 > the lockout, password, session and event settings of both realms, master and
 > guardian, the one-time code master asks of each administrator created in it,
-> the `guardian-audit` client, the `guardian-service-accounts` client, and the
+> the `guardian-audit` client, the `guardian-service-accounts` client, the
+> `guardian-sa-tokens` client scope (with its three token mappers and
+> `guardian-service-account` scope mapping; see
+> [mcp.md](mcp.md#keycloak-provisioning--upgrades)), and the
 > `guardian-external-auditor` and `guardian-service-account` roles, plus the
 > two-branch composite role hierarchy. With `bootstrap-admin` disabled, setup cannot sign in to do it: it names
 > each of these that this run changed — the address, a secret it drew, the
 > banner, each profile setting with its new value — for a Keycloak administrator
 > to set by hand, and on a run that draws `guardian-audit`'s or
-> `guardian-service-accounts`'s secret it names those clients and roles too,
-> since it cannot see whether Keycloak has them.
+> `guardian-service-accounts`'s secret it names those clients, roles, and the
+> `guardian-sa-tokens` scope too, since it cannot see whether Keycloak has them.
+> An existing deployment upgrading from an earlier release with `bootstrap-admin`
+> disabled creates `guardian-sa-tokens` once by hand as documented in
+> [mcp.md](mcp.md#keycloak-provisioning--upgrades) (or temporarily re-enables
+> `bootstrap-admin` for one `./setup.sh` run).
 
 ### Schema upgrades run automatically at API start
 

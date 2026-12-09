@@ -13,6 +13,15 @@ import type { ServiceAccountsConfig } from './service-accounts.config';
 /** Every dynamic AI/MCP service account client carries this mandatory prefix. */
 export const SERVICE_ACCOUNT_PREFIX = 'guardian-sa-';
 
+/** Pre-defined Keycloak client scope providing service-account token claims and role scope mapping. */
+export const SERVICE_ACCOUNT_TOKEN_SCOPE = 'guardian-sa-tokens';
+
+/** Default client scopes attached to every dynamic `guardian-sa-*` client (`basic` provides `sub`). */
+export const SERVICE_ACCOUNT_DEFAULT_SCOPES = [
+  'basic',
+  SERVICE_ACCOUNT_TOKEN_SCOPE,
+] as const;
+
 /**
  * Hard prefix fence: refuses any operation targeting a system or non-managed
  * Keycloak client (`guardian-app`, `guardian-accounts`, `guardian-audit`,
@@ -37,6 +46,11 @@ interface KeycloakClientSummary {
   id: string;
   clientId: string;
   enabled?: boolean;
+}
+
+interface KeycloakClientScopeSummary {
+  id: string;
+  name: string;
 }
 
 /**
@@ -74,6 +88,28 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
   ): Promise<CreatedKeycloakServiceAccount> {
     assertServiceAccountClientId(clientId);
 
+    // Keycloak silently ignores unknown names in defaultClientScopes on POST
+    // /clients, so verify the pre-defined scopes exist before creating a client.
+    const scopes = await this.call<unknown>('GET', '/client-scopes');
+    if (!Array.isArray(scopes)) {
+      throw new ServiceUnavailableException(
+        'Keycloak returned an unexpected response while listing client scopes.',
+      );
+    }
+    const scopeList = scopes as Partial<KeycloakClientScopeSummary>[];
+    for (const required of SERVICE_ACCOUNT_DEFAULT_SCOPES) {
+      if (!scopeList.some((s) => s?.name === required)) {
+        throw new ServiceUnavailableException(
+          `Keycloak is missing the ${required} client scope required for service accounts. ` +
+            'Run ./setup.sh to reconcile Keycloak; see docs/mcp.md.',
+        );
+      }
+    }
+
+    // Attach pre-defined scopes instead of inline protocolMappers or client
+    // scope-mappings: Keycloak 26.8.2+ restricts both to manage-realm callers,
+    // while guardian-service-accounts intentionally holds only manage-clients,
+    // view-users, and manage-users.
     const keycloakClientUuid = await this.createClientRaw({
       clientId,
       name: `Guardian Service Account (${displayName})`,
@@ -87,50 +123,11 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
       directAccessGrantsEnabled: false,
       serviceAccountsEnabled: true,
       fullScopeAllowed: false,
+      defaultClientScopes: [...SERVICE_ACCOUNT_DEFAULT_SCOPES],
+      optionalClientScopes: [],
       attributes: {
         'access.token.lifespan': '300',
       },
-      protocolMappers: [
-        {
-          name: 'realm-roles-to-claim',
-          protocol: 'openid-connect',
-          protocolMapper: 'oidc-usermodel-realm-role-mapper',
-          consentRequired: false,
-          config: {
-            'claim.name': 'guardian_roles',
-            'jsonType.label': 'String',
-            multivalued: 'true',
-            'access.token.claim': 'true',
-            'id.token.claim': 'false',
-            'userinfo.token.claim': 'false',
-          },
-        },
-        {
-          name: 'audience-guardian-api',
-          protocol: 'openid-connect',
-          protocolMapper: 'oidc-audience-mapper',
-          consentRequired: false,
-          config: {
-            'included.client.audience': 'guardian-api',
-            'access.token.claim': 'true',
-            'id.token.claim': 'false',
-          },
-        },
-        {
-          name: 'principal-type',
-          protocol: 'openid-connect',
-          protocolMapper: 'oidc-hardcoded-claim-mapper',
-          consentRequired: false,
-          config: {
-            'claim.name': 'guardian_principal_type',
-            'claim.value': 'service_account',
-            'jsonType.label': 'String',
-            'access.token.claim': 'true',
-            'id.token.claim': 'false',
-            'userinfo.token.claim': 'false',
-          },
-        },
-      ],
     });
 
     try {
@@ -151,11 +148,6 @@ export class KeycloakServiceAccountsClient extends KeycloakServiceClient {
       await this.call(
         'POST',
         `/users/${encodeURIComponent(saUser.id)}/role-mappings/realm`,
-        [saRole],
-      );
-      await this.call(
-        'POST',
-        `/clients/${encodeURIComponent(keycloakClientUuid)}/scope-mappings/realm`,
         [saRole],
       );
 
