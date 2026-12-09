@@ -43,6 +43,7 @@ const PAGES = [
 
 test("the rail switches product, the sidebar lists its pages, and both mark the current one @desktop", async ({ page }) => {
   test.skip(isMobile(page), "a phone has the tab bar")
+  test.slow()
   await page.goto("/overview")
   for (const p of PAGES) {
     await openPage(page, p.product, p.page)

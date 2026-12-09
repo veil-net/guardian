@@ -160,7 +160,9 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     // refresh that lands in it can be refused once that second has passed, and
     // the next refresh, a second later, is not.
     for (let refreshed = 0; res.status === 401 && refreshed < 2; refreshed += 1) {
-      await res.body?.cancel()
+      // Drain the small 401 body instead of calling res.body.cancel(): Next.js
+      // tees GET fetch responses internally, where body.cancel() can deadlock.
+      await res.arrayBuffer().catch(() => undefined)
       current = await session({ refuse: current.session.tokens.accessToken })
       if (current instanceof KeycloakUnreachable) return unavailable(current.message)
       if (!current) return ended()

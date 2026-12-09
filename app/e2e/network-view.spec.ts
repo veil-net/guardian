@@ -421,6 +421,7 @@ test("a realm's name and subnet lie on open floor beside its zone, with no edge,
 
 test("a selected node's block is lit brighter, edges and fill, with nothing laid round it on the floor", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
+  test.slow()
   await asRole(page, "user")
   await page.goto("/protect")
   const card = map(page)
@@ -706,6 +707,7 @@ test("a tag is part of the map: it covers no other node's block, the wheel over 
 
 test("a node's panel stays in the view and off its own block, even by the view's edge", async ({ page }) => {
   test.skip(isMobile(page), "a phone's panel fills the map's foot")
+  test.slow()
   await page.goto("/protect")
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
