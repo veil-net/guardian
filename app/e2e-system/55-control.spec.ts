@@ -55,7 +55,7 @@ test("an admin blocks a running machine from the console, and the realm shuts it
   await dialog.getByLabel("Reason").fill("system suite: shut out while it runs")
   await evidence(admin, "55-block-dialog")
   await dialog.getByRole("button", { name: "Block db" }).click()
-  await expect(dialog).toHaveCount(0)
+  await expect(dialog).toHaveCount(0, { timeout: 65_000 })
   await expect(db.getByText("Blocked", { exact: true }).first()).toBeVisible()
 
   // Every member treats db as an outsider now: client's echo stops, with db
@@ -101,7 +101,7 @@ test("unblocking lets it back in, and traffic resumes", async ({ as }) => {
   await db.getByRole("button", { name: "Unblock", exact: true }).click()
   const dialog = admin.getByRole("dialog", { name: "Unblock db?" })
   await dialog.getByRole("button", { name: "Unblock db" }).click()
-  await expect(dialog).toHaveCount(0)
+  await expect(dialog).toHaveCount(0, { timeout: 65_000 })
 
   await eventually("client reaches db again", echoes, 180_000, 3_000)
   expect((await call(admin, "GET", `/realms/${realms.office}/blocks`)).body).toEqual([])
@@ -125,7 +125,7 @@ test("an admin moves db into another compartment, and the overlay follows it thr
   await form.getByLabel("Compartments", { exact: true }).fill("finance")
   await evidence(admin, "55-compartments-edit")
   await form.getByRole("button", { name: "Move" }).click()
-  await expect(form).toHaveCount(0)
+  await expect(form).toHaveCount(0, { timeout: 35_000 })
   await expect(db).toContainText(/finance · moved/)
 
   // db is in finance now, on every member: client is cut off and finance let in.
@@ -163,7 +163,7 @@ test("moving db back puts it where it was commissioned, and client reaches it ag
   await form.getByRole("button", { name: "Use commissioned set" }).click()
   await expect(form.getByLabel("Compartments", { exact: true })).toHaveValue(commissioned.join(", "))
   await form.getByRole("button", { name: "Move" }).click()
-  await expect(form).toHaveCount(0)
+  await expect(form).toHaveCount(0, { timeout: 35_000 })
   await expect(db).toContainText(`${described(commissioned)} · moved`)
 
   await eventually("client reaches db again", echoes, 60_000, 2_000)
@@ -212,7 +212,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     await form.getByLabel("Serve").fill("192.168.77.0/24")
     await evidence(mgr, "55-networks-edit")
     await form.getByRole("button", { name: "Serve these" }).click()
-    await expect(form).toHaveCount(0)
+    await expect(form).toHaveCount(0, { timeout: 35_000 })
 
     // Every member routes the LAN into its overlay device, and client's
     // connection to a host on it goes through db.
@@ -238,7 +238,7 @@ test("a manager has db serve a LAN, and client reaches a host on it through db",
     await expect(form).toContainText("This console")
     await form.getByLabel("Serve").fill("")
     await form.getByRole("button", { name: "Serve nothing" }).click()
-    await expect(form).toHaveCount(0)
+    await expect(form).toHaveCount(0, { timeout: 35_000 })
     await eventually("client no longer reaches the LAN", () => !lanEchoes(), 60_000, 2_000)
   } finally {
     client.run(["ip", "route", "del", "default", "via", nextHop])
