@@ -2,7 +2,7 @@
 
 Rule 11 puts an edit button beside every value the API can change; rule 5 puts
 none anywhere else. This is the map at the time of writing. Before relying on
-it, check it against the controllers (`grep -rn "@Roles" api/src --include=*.controller.ts`)
+it, check it against the controllers (`grep -rn "@RequirePermission" api/src --include=*.controller.ts`)
 and the hooks in `app/hooks/`: a route without a hook needs the hook first, and
 a value with neither stays read-only.
 
@@ -34,12 +34,12 @@ console.
 | Node sheet, footer | fetch its manifest again | `GET /realms/:r/nodes/:id/manifest` | `useNodeManifest` | manager (in permitted realms), admin, and `guardian-user` (for owned active nodes only) | outline button |
 | Nodes, realm, Overview and Protect pages | commission a node | `POST /realms/:r/nodes` | `useCommissionNode` | manager | `StepsForm` dialog |
 | Access header and realm page | control credential | `POST /realms/:r/control-credentials` | `useIssueControlCredential` | manager, console control off | `StepsForm` dialog |
-| People table and a person's Profile, Role & Realm scope | role and manager realm scope (`all` / `specific`) | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; role in password mode, realmScope for `guardian-manager` | inline select of the role's words / realm scope, Save |
+| People table (Role column) and a person's Profile, Role & Realm scope | role and manager realm scope (`all` / `specific`) | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected; role in password mode, realmScope for `guardian-manager` | People table shows role edit inline and manager `realmScope` as a read-only sub-label; editing `realmScope` lives on the person's Profile page |
 | People table, State; a person's Account actions | enabled | `PATCH /accounts/:id` | `useUpdateAccount` | admin; not self, not protected | Disable (destructive) or Enable beside the state, or among the account's actions, then a confirm with its consequences |
 | People table, State; Manage overview, Accounts needing attention; a person's Needs attention and Sign-in, Lockout | unlock a lockout | `POST /accounts/:id/unlock` | `useUnlockAccount` | admin; not self, not protected; brokered too; only while `lockedOut` | Unlock beside "Locked out", no confirm: it takes nothing away |
 | People table, row menu; a person's Account actions | reset password, sign out everywhere, delete | `POST /:id/password`, `POST /:id/sign-out`, `DELETE /:id` | `useResetAccountPassword`, `useSignOutAccount`, `useDeleteAccount` | admin; not self, not protected | "More for …" menu, or the account's actions (an end section); reset and delete confirm with their consequences |
 | Sub-realm page, Members | allocate, provision, update, or remove scoped `guardian-manager` accounts | `POST/PATCH/DELETE /realms/:id/members*` | `useAddRealmMember`, `useProvisionScopedAccount`, `useUpdateRealmMember`, `useRemoveRealmMember` | admin, active sub-realms (`depth > 0`) | dialog & row actions |
-| Manage, Service accounts | create, edit, rotate secret, revoke MCP `guardian-sa-*` service accounts | `POST/PATCH/DELETE /service-accounts*`, `POST …/rotate` | `useCreateServiceAccount`, `useUpdateServiceAccount`, `useRotateServiceAccount`, `useRevokeServiceAccount` | admin | dialog & row actions |
+| Manage, Service accounts | create, edit, rotate secret, revoke MCP `guardian-sa-*` service accounts on the 15-resource `<resource>:read\|write` catalogue | `POST/PATCH/DELETE /service-accounts*`, `POST …/rotate` | `useCreateServiceAccount`, `useUpdateServiceAccount`, `useRotateServiceAccount`, `useDeleteServiceAccount` | admin | `ServiceAccountSheet` slide-over panel (shadcn `Sheet`, `Combobox`, `Switch`) & row actions |
 | Stack & compliance | replace `bootstrap-admin` with break-glass admin; attest/clear post-install & IdP outage drill records | `POST /guardian/checklist/bootstrap-admin/replace`, `POST/DELETE /guardian/checklist/:key*` | `useReplaceBootstrapAdmin`, `useAttestChecklist`, `useClearChecklist` | admin | dialog |
 | People page, Manage overview | create account | `POST /accounts` | `useCreateAccount` | admin, password mode | `StepsForm` dialog |
 | Certificates page, Manage overview | issue a certificate | `POST /pki/certificates` | `useIssueCertificate` | manager | `StepsForm` dialog; a key made here handed over once |

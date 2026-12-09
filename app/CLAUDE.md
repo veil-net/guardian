@@ -43,10 +43,11 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/` (and
 
 ## Hooks — one file per resource, requests inline
 
-`hooks/use-guardian.ts`, `use-health.ts`, `use-realms.ts`, `use-nodes.ts`,
-`use-renewals.ts`, `use-telemetry.ts`, `use-node-metrics.ts`, `use-inventory.ts`,
-`use-conflux.ts`, `use-control.ts`, `use-certificates.ts`,
-`use-accounts.ts`, `use-audit.ts`, `use-me.ts`. Each file owns its resource end to end:
+`hooks/use-guardian.ts`, `use-checklist.ts`, `use-health.ts`, `use-realms.ts`,
+`use-realm-members.ts`, `use-nodes.ts`, `use-renewals.ts`, `use-telemetry.ts`,
+`use-node-metrics.ts`, `use-inventory.ts`, `use-conflux.ts`, `use-control.ts`,
+`use-certificates.ts`, `use-accounts.ts`, `use-service-accounts.ts`,
+`use-audit.ts`, `use-me.ts`. Each file owns its resource end to end:
 its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
@@ -96,6 +97,8 @@ the queries that use it ([Effective React Query Keys](https://tkdodo.eu/blog/eff
 ```ts
 realmKeys.realms                     ["realms"]
 realmKeys.realm(id)                  ["realms", realmId]
+realmMemberKeys.forRealm(realmId)    ["realms", realmId, "members"]
+checklistKeys.all                    ["guardian", "checklist"]
 nodeKeys.nodes(realmId)              ["realms", realmId, "nodes"]
 nodeKeys.node(realmId, nodeId)       ["realms", realmId, "nodes", nodeId]
 renewalKeys.renewals(realmId)        ["realms", realmId, "renewals"]
@@ -113,7 +116,10 @@ controlKeys.events(realmId)          ["realms", realmId, "control-events"]
 controlKeys.nodeEvents(realmId, id)  ["realms", realmId, "control-events", { node }]
 controlKeys.compartments(realmId)    ["realms", realmId, "compartments"]
 accountKeys.accounts                 ["accounts"]
+accountKeys.owners                   ["accounts", "owners"]
 accountKeys.events                   ["accounts", "events"]
+serviceAccountKeys.all               ["service-accounts"]
+serviceAccountKeys.events            ["service-accounts", "events"]
 pkiKeys.events                       ["pki", "events"]
 auditKeys.catalogue                  ["audit", "catalogue"]
 auditKeys.signIns(filter)            ["audit", "sign-ins", { from, to, type, user }]
@@ -237,9 +243,10 @@ httpOnly cookie; `app/api/guardian/[...path]` forwards the operator routes to
 the API with the bearer attached and the operator's address in
 `X-Forwarded-For`. With no `API_INTERNAL_URL` the same route answers from the
 fixtures (`lib/server/fixture-backend.ts`), one in-memory fleet per browser, so
-`pnpm dev` and the UI suite need no stack. They refuse a role of the ladder
-what the API refuses it: each route's least role (`LEAST`) is the API's
-`@Roles`, ranked by `ROLE_LADDER`.
+`pnpm dev` and the UI suite need no stack. They refuse a role what the API
+refuses it: each route's allowed set (`ALLOWED`) mirrors the API's
+`@RequirePermission` resource catalogue (`permissions.ts`), evaluated over
+`EFFECTIVE_ROLES` and manager realm scope.
 
 - **The mode is decided at request time.** One image serves fixtures and live, so
   a Server Component awaits

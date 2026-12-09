@@ -45,9 +45,9 @@ export interface Keycloak {
  * One user per tier, each granted **exactly one** Keycloak realm role.
  *
  * That is the whole point of the fixture. The roles are composites — admin
- * contains manager contains auditor contains user — so a user granted only
+ * contains manager contains user, and admin contains auditor — so a user granted only
  * `guardian-manager` proves the hierarchy resolves if their token reaches a
- * `@Roles(User)` route, and proves it does not if it cannot. Granting each user
+ * user-level `@RequirePermission(...)` route, and proves it does not if it cannot. Granting each user
  * the tiers below as well would make every boundary test pass whether the
  * composites worked or not, which is the one thing worth checking here.
  */
