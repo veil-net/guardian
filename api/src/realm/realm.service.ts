@@ -627,26 +627,42 @@ export class RealmService {
       // them. Forgotten if it fails, so the next caller asks again.
       const grants = this.guardianRow()
         .then(async (guardianRow) => {
+          const heldBuf = Buffer.from(held.chain, 'base64');
           try {
             return await this.verifier.verify({
-              chain: Buffer.from(held.chain, 'base64'),
+              chain: heldBuf,
               rootSeed: this.rootSeed(held),
               genesis: guardianRow.genesis,
             });
           } catch (verifyErr) {
-            // Under anchor 4b7da325's issuance-freeze, an expired delegation
-            // refuses IssueAnchorCred; fall back to inspecting the stored root
-            // admin node's pre-lapse chain against genesis without signing.
+            // Only fall back on an expired-delegation issuance refusal (never
+            // on a transient signer failure or genesis-pin mismatch), and only
+            // when the stored root admin-node chain strictly extends `held.chain`
+            // (so we never cache stale grants from an earlier chain).
+            const isExpiryRefusal =
+              (verifyErr instanceof BadRequestException ||
+                verifyErr instanceof ConflictException) &&
+              /expired|issued after a delegation|after parent link/i.test(
+                verifyErr.message,
+              );
+            if (!isExpiryRefusal) throw verifyErr;
+
             const [rootAdmin] = await this.db
               .select({ chain: adminNodes.chain })
               .from(adminNodes)
               .where(eq(adminNodes.realmId, held.id))
               .limit(1);
             if (!rootAdmin) throw verifyErr;
-            return this.verifier.read(
-              Buffer.from(rootAdmin.chain, 'base64'),
-              guardianRow.genesis,
-            );
+
+            const adminBuf = Buffer.from(rootAdmin.chain, 'base64');
+            const extendsHeld =
+              heldBuf.length > 0 &&
+              adminBuf.length > heldBuf.length &&
+              adminBuf[0] === heldBuf[0] + 1 &&
+              adminBuf.subarray(1, heldBuf.length).equals(heldBuf.subarray(1));
+            if (!extendsHeld) throw verifyErr;
+
+            return this.verifier.read(adminBuf, guardianRow.genesis);
           }
         })
         .then((verified) => verified.grants);

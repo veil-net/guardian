@@ -118,8 +118,13 @@ export class AdminNodeService
 
   private readonly running = new Map<string, Running>();
 
-  /** What the guardian realm's delegation grants, by its chain. */
+  /**
+   * What the guardian realm's delegation grants, by its chain.
+   * `grantsFailed` remembers an earlier cold-start failure so the first
+   * subsequent success refreshes already-tracked admin nodes before starting.
+   */
   private grants: { chain: string; grants: Grants } | null = null;
+  private grantsFailed = false;
 
   /** Serialises `sync`: one round at a time, a slow one included. */
   private readonly rounds = new Turns();
@@ -410,8 +415,12 @@ export class AdminNodeService
             const flipped = before.telemetry !== grants.telemetry;
             refresh = (running) =>
               flipped || running.realm.parentRealmId === null;
+          } else if (this.grantsFailed) {
+            refresh = () => true;
           }
+          this.grantsFailed = false;
         } catch (error) {
+          this.grantsFailed = true;
           // A lapsed root delegation cannot sign a probe credential on cold
           // start, but existing admin nodes still hold valid pre-lapse
           // standing credentials; warn and proceed to reconcile them.

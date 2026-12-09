@@ -588,22 +588,20 @@ function ReplaceBootstrapAdminDialog({
   existingNote?: string
   isDone: boolean
 }) {
-  const [chosenMode, setChosenMode] = React.useState<"replace" | "attest" | null>(null)
+  const [mode, setMode] = React.useState<"replace" | "attest">(isDone ? "attest" : "replace")
   const [confirmClear, setConfirmClear] = React.useState(false)
-  const mode: "replace" | "attest" = chosenMode ?? (isDone ? "attest" : "replace")
+  const [prevOpen, setPrevOpen] = React.useState(open)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (open) {
+      setMode(isDone ? "attest" : "replace")
+      setConfirmClear(false)
+    }
+  }
   const stepped = mode === "replace" && !confirmClear
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      onOpenChangeComplete={(next) => {
-        if (!next) {
-          setChosenMode(null)
-          setConfirmClear(false)
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={
           stepped
@@ -616,7 +614,7 @@ function ReplaceBootstrapAdminDialog({
             existingNote={existingNote}
             isDone={isDone}
             mode={mode}
-            setMode={setChosenMode}
+            setMode={setMode}
             confirmClear={confirmClear}
             setConfirmClear={setConfirmClear}
             onClose={() => onOpenChange(false)}

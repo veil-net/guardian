@@ -222,26 +222,38 @@ export class GuardianChecklistService {
     // disabling it — Keycloak rejects bearer tokens of disabled users with 401,
     // so revoking after PUT { enabled: false } would fail on our own token.
     const currentSid = jwtSessionId(token);
-    try {
-      const sessions = await this.masterCall<{ id: string }[]>(
-        keycloakUrl,
-        token,
-        'GET',
-        `/users/${encodeURIComponent(bootstrapUser.id)}/sessions`,
+    if (!currentSid) {
+      this.logger.warn(
+        `Could not determine current session ID from master token; skipping pre-disable session revocation for '${bootstrapUsername}' to avoid self-revocation.`,
       );
-      for (const s of sessions) {
-        if (!s.id || s.id === currentSid) continue;
-        await this.masterCall<void>(
+    } else {
+      try {
+        const sessions = await this.masterCall<{ id: string }[]>(
           keycloakUrl,
           token,
-          'DELETE',
-          `/sessions/${encodeURIComponent(s.id)}`,
+          'GET',
+          `/users/${encodeURIComponent(bootstrapUser.id)}/sessions`,
+        );
+        for (const s of sessions) {
+          if (!s.id || s.id === currentSid) continue;
+          try {
+            await this.masterCall<void>(
+              keycloakUrl,
+              token,
+              'DELETE',
+              `/sessions/${encodeURIComponent(s.id)}`,
+            );
+          } catch (err: unknown) {
+            this.logger.warn(
+              `Could not revoke Keycloak session '${s.id}' for '${bootstrapUsername}': ${String(err)}`,
+            );
+          }
+        }
+      } catch (err: unknown) {
+        this.logger.warn(
+          `Could not list existing Keycloak sessions for '${bootstrapUsername}' before disabling: ${String(err)}`,
         );
       }
-    } catch (err: unknown) {
-      this.logger.warn(
-        `Could not revoke existing Keycloak sessions for '${bootstrapUsername}' before disabling: ${String(err)}`,
-      );
     }
 
     // Disable bootstrap-admin only after the replacement is created and verified.
@@ -470,16 +482,17 @@ export class GuardianChecklistService {
   }
 }
 
-/** Extracts the `sid` claim from a Keycloak JWT without verifying (used only to skip our own admin-cli session before disabling). */
+/** Extracts the `sid` (or legacy `session_state`) claim from a Keycloak JWT without verifying (used only to skip our own admin-cli session before disabling). */
 function jwtSessionId(token: string): string | undefined {
   const parts = token.split('.');
   if (parts.length !== 3) return undefined;
   try {
     const payload = JSON.parse(
       Buffer.from(parts[1], 'base64url').toString('utf8'),
-    ) as { sid?: unknown };
-    return typeof payload.sid === 'string' && payload.sid.length > 0
-      ? payload.sid
+    ) as { sid?: unknown; session_state?: unknown };
+    const candidate = payload.sid ?? payload.session_state;
+    return typeof candidate === 'string' && candidate.length > 0
+      ? candidate
       : undefined;
   } catch {
     return undefined;
