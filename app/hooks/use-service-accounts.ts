@@ -1,25 +1,33 @@
 "use client"
 
-import { queryOptions, useMutation, useQuery } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query"
 
 import { useRefresh } from "@/hooks/use-refresh"
 import type {
   ApiCreatedServiceAccount,
   ApiRotatedServiceAccount,
   ApiServiceAccount,
+  ApiServiceAccountEvent,
   ApiServiceAccountsList,
   CreateServiceAccountBody,
   UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
-import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
+import { jsonBody, read, recordQuery, retryUnlessAnswered, type RecordRange } from "@/lib/query"
 
-export const serviceAccountKeys = {
+/**
+ * MCP / automation service accounts and their lifecycle record.
+ *
+ *     ["service-accounts"]           list metadata + every service account
+ *     ["service-accounts", "events"] lifecycle record, newest first
+ */
+const serviceAccountKeys = {
   all: ["service-accounts"] as const,
+  events: ["service-accounts", "events"] as const,
 }
 
 const enc = encodeURIComponent
 
-export const serviceAccountsQuery = () =>
+const serviceAccountsQuery = () =>
   queryOptions({
     queryKey: serviceAccountKeys.all,
     queryFn: async (): Promise<ApiServiceAccountsList> =>
@@ -27,54 +35,113 @@ export const serviceAccountsQuery = () =>
     retry: retryUnlessAnswered,
   })
 
-export function useServiceAccounts(enabled: boolean) {
+function useServiceAccounts(enabled: boolean) {
   return useQuery({ ...serviceAccountsQuery(), enabled })
 }
 
-export function useRefreshServiceAccounts() {
+function useRefreshServiceAccounts() {
   return useRefresh([serviceAccountKeys.all])
 }
 
-export function useCreateServiceAccount() {
+/** Service account lifecycle record, newest first, a page at a time. */
+function useServiceAccountEvents(enabled: boolean) {
+  return useInfiniteQuery({
+    ...recordQuery<ApiServiceAccountEvent>(serviceAccountKeys.events, "/api/guardian/service-accounts/events"),
+    enabled,
+  })
+}
+
+const serviceAccountEventsCsvHref = (range: RecordRange = {}) =>
+  `/api/guardian/service-accounts/events.csv?${new URLSearchParams({ ...range })}`
+
+function useCreateServiceAccount() {
   return useMutation({
     mutationFn: async (body: CreateServiceAccountBody) =>
       read<ApiCreatedServiceAccount>(await fetch("/api/guardian/service-accounts", { method: "POST", ...jsonBody(body) })),
     // Secret is shown once and never cached beyond the active dialog.
     gcTime: 0,
-    onSuccess: (_res, _vars, _ctx, { client }) => {
-      void client.invalidateQueries({ queryKey: serviceAccountKeys.all })
+    onSuccess: ({ serviceAccount }, _vars, _result, { client }) => {
+      client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
+        list
+          ? {
+              ...list,
+              serviceAccounts: [serviceAccount, ...list.serviceAccounts.filter((s) => s.id !== serviceAccount.id)],
+            }
+          : list
+      )
     },
+    onSettled: (_res, _err, _vars, _result, { client }) =>
+      client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
   })
 }
 
-export function useUpdateServiceAccount() {
+function useUpdateServiceAccount() {
   return useMutation({
     mutationFn: async ({ id, ...body }: { id: string } & UpdateServiceAccountBody) =>
       read<ApiServiceAccount>(await fetch(`/api/guardian/service-accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(body) })),
-    onSuccess: (_res, _vars, _ctx, { client }) => {
-      void client.invalidateQueries({ queryKey: serviceAccountKeys.all })
+    onSuccess: (updated, _vars, _result, { client }) => {
+      client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
+        list
+          ? {
+              ...list,
+              serviceAccounts: list.serviceAccounts.map((s) => (s.id === updated.id ? updated : s)),
+            }
+          : list
+      )
     },
+    onSettled: (_res, _err, _vars, _result, { client }) =>
+      client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
   })
 }
 
-export function useRotateServiceAccountSecret() {
+function useRotateServiceAccountSecret() {
   return useMutation({
     mutationFn: async (id: string) =>
       read<ApiRotatedServiceAccount>(await fetch(`/api/guardian/service-accounts/${enc(id)}/rotate`, { method: "POST" })),
     gcTime: 0,
-    onSuccess: (_res, _vars, _ctx, { client }) => {
-      void client.invalidateQueries({ queryKey: serviceAccountKeys.all })
-    },
+    onSettled: (_res, _err, _vars, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true }),
+        client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+      ]),
   })
 }
 
-export function useDeleteServiceAccount() {
+function useDeleteServiceAccount() {
   return useMutation({
     mutationFn: async (id: string) => {
       await read(await fetch(`/api/guardian/service-accounts/${enc(id)}`, { method: "DELETE" }))
     },
-    onSuccess: (_res, _vars, _ctx, { client }) => {
-      void client.invalidateQueries({ queryKey: serviceAccountKeys.all })
+    onSuccess: (_res, id, _result, { client }) => {
+      const revokedAt = new Date().toISOString()
+      client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
+        list
+          ? {
+              ...list,
+              serviceAccounts: list.serviceAccounts.map((s) =>
+                s.id === id ? { ...s, enabled: false, revoked: true, revokedAt: s.revokedAt ?? revokedAt } : s
+              ),
+            }
+          : list
+      )
     },
+    onSettled: (_res, _err, _vars, _result, { client }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true }),
+        client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+      ]),
   })
+}
+
+export {
+  serviceAccountEventsCsvHref,
+  serviceAccountKeys,
+  serviceAccountsQuery,
+  useCreateServiceAccount,
+  useDeleteServiceAccount,
+  useRefreshServiceAccounts,
+  useRotateServiceAccountSecret,
+  useServiceAccountEvents,
+  useServiceAccounts,
+  useUpdateServiceAccount,
 }

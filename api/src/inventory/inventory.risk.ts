@@ -178,7 +178,7 @@ export function assess(h: Handshake, policy: Policy): Assessment {
 }
 
 function classical(h: Handshake): Assessment {
-  const version = tlsVersion(h.tlsVersion);
+  const version = tlsVersion(h.tlsVersion, h.protocol);
   if (version?.legacy) {
     return { risk: 'critical', code: 'legacy-tls', reason: version.label };
   }
@@ -407,11 +407,16 @@ const WIRE: Record<number, [string, number]> = {
 };
 
 /**
- * Reads a version as anchor writes it — crypto/tls's names, `0x%04X` for one
- * it has none for — or bare (`1.2`), as the contract shows it. Null for
- * nothing, or nothing recognisable.
+ * Reads a version as anchor writes it — bare (`1.3`, `1.2`, `1.0`, or `3` for
+ * SSL 3.0 from `otelbridge/records.go`), crypto/tls's names (`TLS 1.2`,
+ * `DTLS 1.0`, `SSLv3`), or `0x%04X` for an unassigned wire value. Pass
+ * `protocol` (`tls` | `dtls`) so a bare DTLS version keeps its `DTLS` label.
+ * Null for nothing, or nothing recognisable.
  */
-export function tlsVersion(raw: string | null): TlsVersion | null {
+export function tlsVersion(
+  raw: string | null,
+  protocol?: string | null,
+): TlsVersion | null {
   if (!raw) return null;
   const value = raw.trim();
   const of = (label: string, level: number): TlsVersion => ({
@@ -421,6 +426,7 @@ export function tlsVersion(raw: string | null): TlsVersion | null {
   });
 
   if (/^ssl/i.test(value)) return of(value, 0);
+  if (value === '3' || value === '3.0') return of('SSL 3.0', 0);
 
   const hex = /^0x([0-9a-f]{4})$/i.exec(value);
   if (hex) {
@@ -430,7 +436,10 @@ export function tlsVersion(raw: string | null): TlsVersion | null {
 
   const named = /^(d?tls)?\s*v?(\d+)\.(\d+)$/i.exec(value);
   if (!named) return null;
-  const dtls = named[1]?.toLowerCase() === 'dtls';
+  const dtls =
+    named[1] !== undefined
+      ? named[1].toLowerCase() === 'dtls'
+      : protocol?.toLowerCase() === 'dtls';
   const [major, minor] = [Number(named[2]), Number(named[3])];
   if (major !== 1) return null;
   // DTLS skipped 1.1: its 1.0 is TLS 1.1's, its 1.2 and 1.3 are TLS's.

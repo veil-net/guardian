@@ -31,13 +31,15 @@ import type {
   ApiKeycloakChange,
   ApiPkiEvent,
   ApiRealmControlEvent,
+  ApiServiceAccountAction,
+  ApiServiceAccountEvent,
   ApiSignIn,
 } from "@/lib/guardian/api-types"
 import { ftime } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 import type { ConfluxNode } from "@/lib/guardian/types"
 
-export type RecordKind = "Account" | "Certificate" | "Control" | "Sign-in" | "Keycloak" | "Node"
+export type RecordKind = "Account" | "Service account" | "Certificate" | "Control" | "Sign-in" | "Keycloak" | "Node"
 
 export interface Outcome {
   word: string
@@ -165,9 +167,20 @@ const ACCOUNT_OUTCOME: Record<ApiAccountEvent["outcome"], Outcome> = {
   pending: { word: "Not confirmed", tone: "muted" },
 }
 
-/** What changed beyond the action: the role before and after, the role it was made or removed with. */
+/** What changed beyond the action: the role or manager realm scope before and after. */
 function accountDetail(e: ApiAccountEvent) {
-  if (e.action === "role-changed") return `: ${roleWord(e.details.from)} → ${roleWord(e.details.to)}`
+  if (e.action === "role-changed") {
+    const parts: string[] = []
+    if (e.details.from !== undefined || e.details.to !== undefined) {
+      parts.push(`${roleWord(e.details.from)} → ${roleWord(e.details.to)}`)
+    }
+    const scopeWord = (s: unknown) => (s === "specific" ? "Allocated sub-realms" : "All realms")
+    const d = e.details as Record<string, unknown>
+    if (d.realmScopeFrom !== undefined || d.realmScopeTo !== undefined) {
+      parts.push(`scope ${scopeWord(d.realmScopeFrom)} → ${scopeWord(d.realmScopeTo)}`)
+    }
+    return parts.length ? `: ${parts.join("; ")}` : ""
+  }
   if (e.action === "created") return e.details.role ? ` as ${roleSaid(e.details.role)}` : " with no role"
   if (e.action === "deleted") return e.details.role ? ` (${roleWord(e.details.role)})` : ""
   if (e.action === "signed-out") return " everywhere"
@@ -190,6 +203,35 @@ export function accountEntry(e: ApiAccountEvent, ctx: ActivityContext): Activity
     ),
     words: `${actorWords(e.actor, ctx)} ${ACCOUNT_VERB[e.action]} ${e.target} ${target ? personName(target) : ""}${detail} ${ACCOUNT_OUTCOME[e.outcome].word}`,
     outcome: ACCOUNT_OUTCOME[e.outcome],
+    from: e.sourceAddr,
+  }
+}
+
+const SERVICE_ACCOUNT_VERB: Record<ApiServiceAccountAction, string> = {
+  created: "Created service account",
+  updated: "Updated service account",
+  "secret-rotated": "Rotated secret for",
+  disabled: "Disabled service account",
+  enabled: "Enabled service account",
+  revoked: "Revoked service account",
+}
+
+export function serviceAccountEntry(e: ApiServiceAccountEvent, ctx: ActivityContext): ActivityEntry {
+  const verb = SERVICE_ACCOUNT_VERB[e.action]
+  return {
+    key: `service-account:${e.id}`,
+    at: e.at,
+    record: "Service account",
+    actor: e.actor,
+    what: (
+      <>
+        {verb} <span className="font-mono">{e.name}</span>{" "}
+        <span className="font-mono text-xs text-muted-foreground">({e.clientId})</span>
+      </>
+    ),
+    words: `${actorWords(e.actor, ctx)} ${verb} ${e.name} ${e.clientId} ${ACCOUNT_OUTCOME[e.outcome].word}`,
+    outcome: ACCOUNT_OUTCOME[e.outcome],
+    problem: e.error,
     from: e.sourceAddr,
   }
 }

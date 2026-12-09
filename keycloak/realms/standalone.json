@@ -52,7 +52,7 @@
   "offlineSessionIdleTimeout": 2592000,
   "offlineSessionMaxLifespanEnabled": true,
   "offlineSessionMaxLifespan": 5184000,
-  "clientSessionIdleTimeout": 900,
+  "clientSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
   "clientSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
   "accessCodeLifespan": 60,
   "accessCodeLifespanUserAction": 300,
@@ -113,7 +113,7 @@
     ]
   },
 
-  "_comment_clients": "guardian-api is a bearer-only resource server: it validates tokens and is never an OAuth client itself. guardian-app is the Next.js BFF -- confidential, authorization-code with PKCE, no implicit or direct-grant flows. guardian-accounts is the API's service account for account management, and nothing else; guardian-audit its reader of Keycloak's own records, and nothing else.",
+  "_comment_clients": "guardian-api is a bearer-only resource server: it validates tokens and is never an OAuth client itself. guardian-app is the Next.js BFF -- confidential, authorization-code with PKCE, no implicit or direct-grant flows. guardian-accounts is the API's service account for account management; guardian-audit its reader of Keycloak's own records; guardian-service-accounts its manager of dynamic guardian-sa-* MCP service accounts.",
   "clients": [
     {
       "clientId": "guardian-api",

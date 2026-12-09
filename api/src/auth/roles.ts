@@ -1,4 +1,8 @@
 import type { ServiceAccountRealmScope } from '../database/schema';
+import {
+  SERVICE_ACCOUNT_PERMISSIONS,
+  type ServiceAccountPermission,
+} from './permissions';
 
 /**
  * The four human roles, as **Keycloak realm roles**.
@@ -58,23 +62,10 @@ export const EXTERNAL_AUDITOR = 'guardian-external-auditor' as const;
  */
 export const SERVICE_ACCOUNT_ROLE = 'guardian-service-account' as const;
 
-/** All capability scopes a service account may hold. */
-export const SERVICE_ACCOUNT_SCOPES = [
-  'realms:read',
-  'realms:manage',
-  'accounts:read',
-  'accounts:provision-scoped',
-  'nodes:read',
-  'nodes:manage',
-  'nodes:control',
-  'telemetry:read',
-  'inventory:read',
-  'audit:read',
-  'pki:read',
-  'pki:manage',
-] as const;
+/** All resource permissions a service account may hold (from the RBAC catalogue). */
+export const SERVICE_ACCOUNT_SCOPES = SERVICE_ACCOUNT_PERMISSIONS;
 
-export type ServiceAccountScope = (typeof SERVICE_ACCOUNT_SCOPES)[number];
+export type ServiceAccountScope = ServiceAccountPermission;
 
 /** Roles `AccountsService` may assign directly to human accounts in standalone mode. */
 export type AssignableRole = GuardianRole;

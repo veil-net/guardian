@@ -118,8 +118,13 @@ export class AdminNodeService
 
   private readonly running = new Map<string, Running>();
 
-  /** What the guardian realm's delegation grants, by its chain. */
+  /**
+   * What the guardian realm's delegation grants, by its chain.
+   * `grantsFailed` remembers an earlier cold-start failure so the first
+   * subsequent success refreshes already-tracked admin nodes before starting.
+   */
   private grants: { chain: string; grants: Grants } | null = null;
+  private grantsFailed = false;
 
   /** Serialises `sync`: one round at a time, a slow one included. */
   private readonly rounds = new Turns();
@@ -310,6 +315,15 @@ export class AdminNodeService
     }
 
     return this.locks.run(realmId, async () => {
+      // Re-check inside the per-realm lock: a retirement or daemon restart may
+      // have raced between the pre-lock check and acquiring the lock.
+      const current = this.running.get(realmId);
+      if (current !== running || current.state !== 'running') {
+        const reason = current?.reason ?? 'it has not started yet';
+        throw new ServiceUnavailableException(
+          `The admin node of this realm is not running: ${reason}.`,
+        );
+      }
       const standing = standingPowers(grants);
       const credential = await this.realms.issueAdminCred(running.realm, {
         anchorId: running.row.anchorId,
@@ -375,39 +389,52 @@ export class AdminNodeService
       let refresh: (running: Running) => boolean = () => false;
       if (this.grants?.chain !== root.chain) {
         const before = this.grants?.grants;
-        const grants = await this.realms.grants();
+        try {
+          const grants = await this.realms.grants();
 
-        if (!grants.telemetry) {
+          if (!grants.telemetry) {
+            this.logger.warn(
+              "This guardian's delegation does not grant CAPABILITY_TELEMETRY: " +
+                'the console reads the fleet over OTLP only, and the admin nodes ' +
+                'run for control alone. A credential whose delegation grants it ' +
+                'enables in-band telemetry.',
+            );
+          }
+
+          this.grants = { chain: root.chain, grants };
+
+          // A chain that grants telemetry now and did not before, or the other
+          // way round, changes what every standing credential should carry. And
+          // any fresh root chain carries a fresh link to the realm above: anchor
+          // takes a fresher link from any peer's renewed credential, so the
+          // guardian realm's admin node — whose standing credential is that
+          // chain and a leaf — re-signed now spreads it at once rather than at
+          // its next renewal, up to a day later. That is why the `link`
+          // traveller returns beside the chain needs no installing here.
+          if (before) {
+            const flipped = before.telemetry !== grants.telemetry;
+            refresh = (running) =>
+              flipped || running.realm.parentRealmId === null;
+          } else if (this.grantsFailed) {
+            refresh = () => true;
+          }
+          this.grantsFailed = false;
+        } catch (error) {
+          this.grantsFailed = true;
+          // A lapsed root delegation cannot sign a probe credential on cold
+          // start, but existing admin nodes still hold valid pre-lapse
+          // standing credentials; warn and proceed to reconcile them.
           this.logger.warn(
-            "This guardian's delegation does not grant CAPABILITY_TELEMETRY: " +
-              'the console reads the fleet over OTLP only, and the admin nodes ' +
-              'run for control alone. A credential whose delegation grants it ' +
-              'enables in-band telemetry.',
+            `Could not verify root delegation grants (continuing with existing admin nodes): ${describe(error)}`,
           );
-        }
-
-        this.grants = { chain: root.chain, grants };
-
-        // A chain that grants telemetry now and did not before, or the other
-        // way round, changes what every standing credential should carry. And
-        // any fresh root chain carries a fresh link to the realm above: anchor
-        // takes a fresher link from any peer's renewed credential, so the
-        // guardian realm's admin node — whose standing credential is that
-        // chain and a leaf — re-signed now spreads it at once rather than at
-        // its next renewal, up to a day later. That is why the `link`
-        // traveller returns beside the chain needs no installing here.
-        if (before) {
-          const flipped = before.telemetry !== grants.telemetry;
-          refresh = (running) =>
-            flipped || running.realm.parentRealmId === null;
         }
       }
 
-      const [active, genesis, fallbackPeers] = await Promise.all([
+      const [active, peers] = await Promise.all([
         this.realms.findAll('active'),
-        this.nodes.genesisAddresses(),
-        this.nodes.genesisFallbackPeers(),
+        this.nodes.genesisPeers(),
       ]);
+      const { bootstrap: genesis, fallbackPeers } = peers;
       const wanted = new Map(active.map((realm) => [realm.id, realm]));
 
       // Every realm side by side: each has a daemon and a lock of its own, so
@@ -546,10 +573,9 @@ export class AdminNodeService
   private async startAnchor(running: Running): Promise<void> {
     if (this.stopping) return;
     try {
-      const guardianRow = await this.guardian.row();
-      const [bootstrap, fallbackPeers] = await Promise.all([
-        this.nodes.genesisAddresses(),
-        this.nodes.genesisFallbackPeers(),
+      const [guardianRow, { bootstrap, fallbackPeers }] = await Promise.all([
+        this.guardian.row(),
+        this.nodes.genesisPeers(),
       ]);
       running.bootstrap = bootstrap;
       running.fallbackPeers = fallbackPeers;

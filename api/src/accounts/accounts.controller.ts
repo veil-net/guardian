@@ -11,12 +11,12 @@ import {
   Query,
   StreamableFile,
 } from '@nestjs/common';
-import { CurrentUser, Roles } from '../auth/decorators';
+import { CurrentUser, HumanOnly, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import {
   CreateAccountDto,
   UpdateAccountDto,
@@ -49,7 +49,7 @@ export class AccountsController {
   ) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
+  @RequirePermission('accounts:read')
   async list(@CurrentUser() user: GuardianPrincipal): Promise<AccountsView> {
     await this.realmAccess.assertAllRealms(
       user,
@@ -64,21 +64,24 @@ export class AccountsController {
    * ownership to any enabled user without reading global audit/role metadata.
    */
   @Get('owners')
-  @Roles(GuardianRole.Manager)
+  @RequirePermission('nodes:write')
+  @HumanOnly()
   owners(): Promise<OwnerDirectoryEntry[]> {
     return this.accounts.owners();
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
   @Get('events')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('audit-logs:read')
+  @HumanOnly()
   events(@Query() query: RangeQueryDto): Promise<Page<AccountEventView>> {
     return this.accounts.events(toRange(query));
   }
 
   /** The record over a period as CSV, whole: `?from&to`. */
   @Get('events.csv')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('audit-logs:read')
+  @HumanOnly()
   eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
     const range = toRange(query);
     return streamedAttachment(
@@ -91,7 +94,7 @@ export class AccountsController {
   /** Lets in an account Keycloak's brute-force detection locked out. */
   @Post(':id/unlock')
   @HttpCode(200)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('accounts:write')
   unlock(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentActor() actor: Actor,
@@ -100,7 +103,7 @@ export class AccountsController {
   }
 
   @Post()
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('accounts:write')
   create(
     @Body() body: CreateAccountDto,
     @CurrentActor() actor: Actor,
@@ -109,7 +112,7 @@ export class AccountsController {
   }
 
   @Patch(':id')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('accounts:write')
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() body: UpdateAccountDto,
@@ -120,7 +123,7 @@ export class AccountsController {
 
   /** A new temporary password, answered once; the account's sessions end. */
   @Post(':id/password')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('accounts:write')
   resetPassword(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentActor() actor: Actor,
@@ -129,7 +132,7 @@ export class AccountsController {
   }
 
   @Post(':id/sign-out')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('accounts:write')
   @HttpCode(204)
   signOut(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -139,7 +142,7 @@ export class AccountsController {
   }
 
   @Delete(':id')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('accounts:write')
   @HttpCode(204)
   remove(
     @Param('id', new ParseUUIDPipe()) id: string,

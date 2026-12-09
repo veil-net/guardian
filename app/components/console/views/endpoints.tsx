@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { useSearchParams } from "next/navigation"
 import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -9,7 +8,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { certificatesHref } from "@/components/console/certificates/certificates-tab"
 import { authClass, ENDPOINT_FILTERS, EndpointTable, servedTerm, type EndpointFilter, type ServedTerm } from "@/components/console/discover/endpoints"
 import { endpointParts } from "@/components/console/discover/overview-panels"
-import { NeedsAuditor } from "@/components/console/discover/scope"
+import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { Blocked, Loading, Note, Page, PageHeader } from "@/components/console/primitives"
 import { usePeople } from "@/components/console/protect/owner"
@@ -28,12 +27,19 @@ import { Card } from "@/components/ui/card"
  * endpoints authenticate and when the certificates they serve run out.
  * Auditors and up read them; a manager watches, probes and stops watching.
  */
+const parseEndpointParams = (sp: URLSearchParams) => {
+  const asked = sp.get("filter") as EndpointFilter
+  return { filter: (ENDPOINT_FILTERS.includes(asked) ? asked : "all") as EndpointFilter }
+}
+
+const endpointsHref = ({ filter }: { filter: EndpointFilter }) =>
+  filter === "all" ? "/discover/endpoints" : `/discover/endpoints?filter=${encodeURIComponent(filter)}`
+
 export function EndpointsView() {
   const g = useConsole()
-  const sp = useSearchParams()
   // A link may open it narrowed: the certificates' "Endpoints failing post-quantum" does.
-  const asked = sp.get("filter") as EndpointFilter
-  const [filter, setFilter] = React.useState<EndpointFilter>(ENDPOINT_FILTERS.includes(asked) ? asked : "all")
+  const [{ filter }, setParams] = useAddressParams(parseEndpointParams, endpointsHref)
+  const setFilter = (next: EndpointFilter) => setParams({ filter: next })
   const toolkit = useCertToolkit({ enabled: g.can.discoverGlobal })
   const endpoints = useEndpoints({ enabled: g.can.discoverGlobal, poll: g.live })
   const certificates = useCertificates({ enabled: g.can.discoverGlobal, poll: false })
@@ -52,20 +58,23 @@ export function EndpointsView() {
   const header = (
     <PageHeader title="TLS endpoints" description="Post-quantum key exchange status of each endpoint this guardian probes.">
       {g.can.pkiManage && (
-        <Button
-          variant="outline"
-          disabled={probeAll.isPending || list.length === 0}
-          className="data-disabled:opacity-50"
-          onClick={() =>
-            probeAll.mutate(undefined, {
-              onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
-              onError: (e) => g.flash(e.message),
-            })
-          }
-        >
-          {probeAll.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-          {probeAll.isPending ? "Probing…" : "Probe all"}
-        </Button>
+        <Blocked reason={unavailable ?? (list.length === 0 ? "No endpoints are watched yet." : null)}>
+          <Button
+            variant="outline"
+            disabled={probeAll.isPending || list.length === 0 || !!unavailable}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+            onClick={() =>
+              probeAll.mutate(undefined, {
+                onSuccess: (done) => g.flash(`Probed ${done.length} endpoint${done.length === 1 ? "" : "s"}.`),
+                onError: (e) => g.flash(e.message),
+              })
+            }
+          >
+            {probeAll.isPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
+            {probeAll.isPending ? "Probing…" : "Probe all"}
+          </Button>
+        </Blocked>
       )}
       {watch && <Blocked reason={unavailable}>{watch}</Blocked>}
     </PageHeader>
@@ -100,7 +109,14 @@ export function EndpointsView() {
           {list.length > 0 && (
             <EndpointTiles endpoints={list} certificates={certificates.data} filter={filter} onFilter={setFilter} pending={certificates.isPending} />
           )}
-          <EndpointTable endpoints={list} certificates={certificates.data} people={people} filter={filter} onFilter={setFilter} />
+          <EndpointTable
+            endpoints={list}
+            certificates={certificates.data}
+            people={people}
+            filter={filter}
+            onFilter={setFilter}
+            unavailable={unavailable}
+          />
         </>
       )}
     </Page>

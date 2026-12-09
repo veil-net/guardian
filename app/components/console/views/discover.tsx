@@ -136,7 +136,8 @@ function Discover() {
       )
     const data = inv.data
     if (inv.pending) return <Loading label="Loading inventory…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
-    if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
+    if (inv.error || !data)
+      return <ReadError title="The inventory could not be loaded" error={inv.error} retry={inv} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0)
       return (
         <>

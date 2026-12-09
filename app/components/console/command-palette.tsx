@@ -260,7 +260,9 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           aria-controls={`${id}-list`}
           aria-autocomplete="list"
           aria-activedescendant={shown.length ? optionId(at) : undefined}
-          placeholder="Search pages, realms, nodes and actions"
+          placeholder={
+            g.isAuditorOnly ? "Search pages, people, audits and actions" : "Search pages, realms, nodes and actions"
+          }
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
@@ -320,7 +322,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
                   )}
                   {e.sub && (
                     <span id={`${optionId(i)}-sub`} aria-hidden className="relative ml-auto truncate pl-3 font-mono text-xs text-muted-foreground">
-                      {e.sub}
+                      <Matched text={e.sub} q={q} />
                     </span>
                   )}
                   <kbd

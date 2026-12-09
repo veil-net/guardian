@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { AnimatePresence, motion } from "motion/react"
 import { PlusIcon, Trash2Icon, UserPlusIcon, UsersIcon } from "lucide-react"
 import { cn } from "cn"
 
@@ -19,18 +20,20 @@ import {
 import { FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { ChoiceList } from "@/components/console/choice-list"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
-import { Loading, PanelHeader } from "@/components/console/primitives"
-import { ShownOnce } from "@/components/console/shown-once"
+import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
+import { swap } from "@/components/console/motion"
+import { Blocked, Loading, PanelHeader } from "@/components/console/primitives"
 import { ReadError } from "@/components/console/states"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useConsole, type RealmView } from "@/hooks/use-console"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useMountedRef } from "@/hooks/use-latest"
 import {
   useAddRealmMember,
   useProvisionScopedAccount,
@@ -41,8 +44,7 @@ import {
 import type { ApiRealmMember } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
-
-const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
+import { SLUG_ID } from "@/lib/guardian/types"
 
 const PROVISION_STEPS: Step[] = [
   { id: "person", label: "Person" },
@@ -55,31 +57,18 @@ const PROVISION_STEPS: Step[] = [
  * accounts allocated to this sub-realm (`viewer` or `operator`), lets admins
  * provision a new standalone scoped manager (with TOTP + password reset at
  * first sign-in), allocate an existing `guardian-manager` account (works in
- * both standalone and brokered modes), adjust access, or remove allocation.
+ * both standalone and brokered modes), adjust access inline, or remove allocation.
  */
 export function RealmMembersPanel({ r }: { r: RealmView }) {
   const g = useConsole()
-  const members = useRealmMembers(r.id, !r.isRoot && g.can.manage)
-  const update = useUpdateRealmMember(r.id)
+  const members = useRealmMembers(r.id, !r.isRoot && g.can.audit)
   const brokered = g.deployment.identityMode === "brokered"
   const writable = g.can.realm && r.status !== "archived"
-  const [provisionOpen, setProvisionOpen] = React.useState(false)
   const [addOpen, setAddOpen] = React.useState(false)
   const [removingState, setRemovingState] = React.useState<ApiRealmMember | null>(null)
   const [removing, forgetRemoving] = useLatest(removingState)
-  const [provisionedState, setProvisionedState] = React.useState<{ username: string; password: string } | null>(null)
-  const [provisioned, forgetProvisioned] = useLatest(provisionedState)
 
-  const list = members.data ?? []
-
-  async function changeAccess(member: ApiRealmMember, access: "viewer" | "operator") {
-    try {
-      await update.mutateAsync({ subject: member.subject, access })
-      g.flash(`${member.username} is now ${access === "operator" ? "an operator" : "a viewer"} in ${r.name}.`)
-    } catch (err) {
-      g.flash(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const list = Object.values(members.data ?? {})
 
   return (
     <>
@@ -103,7 +92,11 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
                   Add member
                 </Button>
                 {!brokered && (
-                  <Button variant="outline" size="sm" onClick={() => setProvisionOpen(true)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => g.openModal({ kind: "provision-member", realmId: r.id })}
+                  >
                     <PlusIcon data-icon="inline-start" />
                     Provision account
                   </Button>
@@ -134,22 +127,7 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {writable ? (
-                      <NativeSelect
-                        size="sm"
-                        aria-label={`Access for ${m.username}`}
-                        value={m.access}
-                        disabled={update.isPending}
-                        onChange={(e) => void changeAccess(m, e.target.value as "viewer" | "operator")}
-                      >
-                        <NativeSelectOption value="operator">Operator</NativeSelectOption>
-                        <NativeSelectOption value="viewer">Viewer</NativeSelectOption>
-                      </NativeSelect>
-                    ) : (
-                      <Badge variant="outline" className={cn(m.access === "operator" ? toneBadge.ok : toneBadge.muted)}>
-                        {m.access === "operator" ? "Operator" : "Viewer"}
-                      </Badge>
-                    )}
+                    <MemberAccessEdit realm={r} member={m} editable={writable} />
                     {writable && (
                       <Tooltip>
                         <TooltipTrigger
@@ -177,60 +155,19 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
 
       <AddExistingMemberDialog realm={r} existing={list} open={addOpen} onOpenChange={setAddOpen} />
 
-      <Dialog open={provisionOpen} onOpenChange={setProvisionOpen}>
-        <DialogContent className={stepsDialog}>
-          {provisionOpen && (
-            <ProvisionScopedAccountForm
-              realm={r}
-              onProvisioned={(res) => {
-                setProvisionOpen(false)
-                setProvisionedState(res)
-              }}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={!!provisionedState}
-        onOpenChange={(o) => !o && setProvisionedState(null)}
-        onOpenChangeComplete={(o) => !o && forgetProvisioned()}
-      >
-        <DialogContent>
-          {provisioned && (
-            <>
-              <DialogHeader>
-                <DialogTitle>Scoped account created</DialogTitle>
-                <DialogDescription>
-                  <span className="font-mono">{provisioned.username}</span> is restricted strictly to{" "}
-                  <span className="font-medium text-foreground">{r.name}</span>.
-                </DialogDescription>
-              </DialogHeader>
-              <ShownOnce secret={{ label: "Temporary password", value: provisioned.password }}>
-                At first sign-in, <span className="font-mono">{provisioned.username}</span> must choose a new password
-                and set up a one-time code (TOTP).
-              </ShownOnce>
-              <DialogFooter>
-                <DialogClose render={<Button />}>Done</DialogClose>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
-
       <Dialog
         open={!!removingState}
         onOpenChange={(o) => !o && setRemovingState(null)}
         onOpenChangeComplete={(o) => !o && forgetRemoving()}
       >
-        <DialogContent>
+        <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-md">
           {removing && (
             <RemoveMemberForm
               key={removing.id}
               realm={r}
               member={removing}
               onDone={() => {
-                setRemovingState(null)
+                setRemovingState((cur) => (cur?.id === removing.id ? null : cur))
                 g.flash(`Removed ${removing.username} from ${r.name}.`)
               }}
             />
@@ -238,6 +175,107 @@ export function RealmMembersPanel({ r }: { r: RealmView }) {
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+/** Inline access editor for a sub-realm member (`Operator` / `Viewer`) with Save/Cancel (Rule 11). */
+function MemberAccessEdit({
+  realm,
+  member,
+  editable,
+}: {
+  realm: RealmView
+  member: ApiRealmMember
+  editable: boolean
+}) {
+  const g = useConsole()
+  const update = useUpdateRealmMember(realm.id)
+  const { editing, pencil, open, close } = useEditing()
+  const [access, setAccess] = React.useState<"viewer" | "operator">(member.access)
+  const [error, setError] = React.useState("")
+
+  async function save() {
+    if (access === member.access) return close()
+    setError("")
+    try {
+      await update.mutateAsync({ subject: member.subject, access })
+      close()
+      g.flash(`${member.username} is now ${access === "operator" ? "an operator" : "a viewer"} in ${realm.name}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {editing ? (
+        <EditForm
+          key="edit"
+          label={`access for ${member.username}`}
+          onSubmit={() => void save()}
+          onCancel={() => {
+            setError("")
+            close()
+          }}
+          pending={update.isPending}
+          error={error}
+          saveLabel="Save"
+          pendingLabel="Saving…"
+        >
+          <NativeSelect
+            size="sm"
+            aria-label={`Access for ${member.username}`}
+            value={access}
+            onChange={(e) => {
+              setAccess(e.target.value as "viewer" | "operator")
+              setError("")
+            }}
+            autoFocus
+          >
+            <NativeSelectOption value="operator">Operator</NativeSelectOption>
+            <NativeSelectOption value="viewer">Viewer</NativeSelectOption>
+          </NativeSelect>
+        </EditForm>
+      ) : (
+        <motion.span key="view" {...swap} className="inline-flex items-center gap-1.5">
+          <Badge variant="outline" className={cn(member.access === "operator" ? toneBadge.ok : toneBadge.muted)}>
+            {member.access === "operator" ? "Operator" : "Viewer"}
+          </Badge>
+          {editable && (
+            <EditButton
+              ref={pencil}
+              label={`access for ${member.username}`}
+              onClick={() => {
+                setAccess(member.access)
+                setError("")
+                open()
+              }}
+            />
+          )}
+        </motion.span>
+      )}
+    </AnimatePresence>
+  )
+}
+
+/** Global store-driven dialog for provisioning a standalone scoped sub-realm manager. */
+export function ProvisionMemberDialog() {
+  const g = useConsole()
+  const modal = g.state.modal
+  const mine = modal?.kind === "provision-member" ? modal : null
+  const [shown, forget] = useLatest(mine)
+  const realm = shown ? g.realmById(shown.realmId) : undefined
+  const view = realm ? g.realmView(realm) : undefined
+  return (
+    <Dialog
+      open={mine !== null}
+      onOpenChange={(o) => !o && g.closeModal()}
+      onOpenChangeComplete={(o) => !o && forget()}
+    >
+      <DialogContent className={stepsDialog}>
+        {view && <ProvisionScopedAccountForm key={view.id} realm={view} />}
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -252,33 +290,38 @@ function RemoveMemberForm({
 }) {
   const remove = useRemoveRealmMember(realm.id)
   const [error, setError] = React.useState("")
+  const mounted = useMountedRef()
 
   async function confirm() {
     setError("")
     try {
       await remove.mutateAsync(member.subject)
-      onDone()
+      if (mounted.current) onDone()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   return (
     <>
-      <DialogHeader>
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
         <DialogTitle>
           Remove {member.username} from {realm.name}?
         </DialogTitle>
         <DialogDescription>Revokes this account&apos;s access to the sub-realm immediately.</DialogDescription>
       </DialogHeader>
-      <ConsequenceList
-        items={[
-          { key: "now", when: "Now", what: `${member.username} will no longer see ${realm.name} or its nodes.` },
-          { key: "acct", when: "Account", what: "The Keycloak user account itself remains until deleted separately." },
-        ]}
-      />
-      {error && <ProblemText>{error}</ProblemText>}
-      <DialogFooter>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <ConsequenceList
+            items={[
+              { key: "now", when: "Now", what: `${member.username} will no longer see ${realm.name} or its nodes.` },
+              { key: "kept", when: "Kept", what: "The Keycloak user account itself remains until deleted separately." },
+            ]}
+          />
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button
           variant="destructive"
@@ -287,6 +330,7 @@ function RemoveMemberForm({
           className="data-disabled:opacity-50"
           onClick={() => void confirm()}
         >
+          {remove.isPending && <Spinner data-icon="inline-start" aria-hidden />}
           {remove.isPending ? "Removing…" : "Remove member"}
         </Button>
       </DialogFooter>
@@ -307,7 +351,7 @@ function AddExistingMemberDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-md">
         {open && <AddExistingMemberForm realm={realm} existing={existing} onClose={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
@@ -326,6 +370,7 @@ function AddExistingMemberForm({
   const g = useConsole()
   const accounts = useAccounts(g.can.manage)
   const add = useAddRealmMember(realm.id)
+  const mounted = useMountedRef()
   const existingSubjects = new Set(existing.map((m) => m.subject))
   const eligible = Object.values(accounts.data ?? {}).filter(
     (a) => a.role === "guardian-manager" && !a.externalAuditor && !a.protected && !existingSubjects.has(a.id)
@@ -342,92 +387,94 @@ function AddExistingMemberForm({
     setError("")
     try {
       const added = await add.mutateAsync({ subject: chosen, access })
-      onClose()
+      if (mounted.current) onClose()
       g.flash(`Added ${added.username} to ${realm.name}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
-      <DialogHeader>
+    <form onSubmit={(e) => void submit(e)} className="contents">
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
         <DialogTitle>Add member to {realm.name}</DialogTitle>
         <DialogDescription>
           Allocates an existing <span className="font-mono">guardian-manager</span> account to this sub-realm and sets
           its realm scope to allocated sub-realms.
         </DialogDescription>
       </DialogHeader>
-      {accounts.isPending ? (
-        <Loading label="Loading eligible accounts…" />
-      ) : accounts.isError ? (
-        <ReadError title="Could not load accounts" error={accounts.error} retry={accounts} />
-      ) : eligible.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          No unassigned <span className="font-mono">guardian-manager</span> accounts are available.
-        </p>
-      ) : (
-        <FieldGroup>
-          <FormField id="rm-add-subject" label="Account">
-            {(aria) => (
-              <NativeSelect
-                {...aria}
-                className="w-full"
-                value={chosen}
-                onChange={(e) => {
-                  setSubject(e.target.value)
-                  setError("")
-                }}
-              >
-                {eligible.map((a) => (
-                  <NativeSelectOption key={a.id} value={a.id}>
-                    {a.username} ({a.firstName} {a.lastName})
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
-          </FormField>
-          <FormField id="rm-add-access" label="Sub-realm access">
-            {(aria) => (
-              <NativeSelect
-                {...aria}
-                className="w-full"
-                value={access}
-                onChange={(e) => {
-                  setAccess(e.target.value as "viewer" | "operator")
-                  setError("")
-                }}
-              >
-                <NativeSelectOption value="operator">Operator — commission, manifest, revoke, and view telemetry</NativeSelectOption>
-                <NativeSelectOption value="viewer">Viewer — read-only nodes, telemetry, and blocks</NativeSelectOption>
-              </NativeSelect>
-            )}
-          </FormField>
-        </FieldGroup>
-      )}
-      {error && <ProblemText>{error}</ProblemText>}
-      <DialogFooter>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          {accounts.isPending ? (
+            <Loading label="Loading eligible accounts…" />
+          ) : accounts.isError ? (
+            <ReadError title="Could not load accounts" error={accounts.error} retry={accounts} />
+          ) : eligible.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No unassigned <span className="font-mono">guardian-manager</span> accounts are available.
+            </p>
+          ) : (
+            <FieldGroup>
+              <FormField id="rm-add-subject" label="Account">
+                {(aria) => (
+                  <NativeSelect
+                    {...aria}
+                    className="w-full"
+                    value={chosen}
+                    onChange={(e) => {
+                      setSubject(e.target.value)
+                      setError("")
+                    }}
+                  >
+                    {eligible.map((a) => (
+                      <NativeSelectOption key={a.id} value={a.id}>
+                        {a.username} ({a.firstName} {a.lastName})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </FormField>
+              <FormField id="rm-add-access" label="Sub-realm access">
+                {(aria) => (
+                  <NativeSelect
+                    {...aria}
+                    className="w-full"
+                    value={access}
+                    onChange={(e) => {
+                      setAccess(e.target.value as "viewer" | "operator")
+                      setError("")
+                    }}
+                  >
+                    <NativeSelectOption value="operator">Operator — commission, manifest, revoke, and view telemetry</NativeSelectOption>
+                    <NativeSelectOption value="viewer">Viewer — read-only nodes, telemetry, and blocks</NativeSelectOption>
+                  </NativeSelect>
+                )}
+              </FormField>
+            </FieldGroup>
+          )}
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-        <Button
-          type="submit"
-          disabled={add.isPending || eligible.length === 0}
-          focusableWhenDisabled
-          className="data-disabled:opacity-50"
-        >
-          {add.isPending ? "Adding…" : "Add member"}
-        </Button>
+        <Blocked reason={eligible.length === 0 ? "No unassigned guardian-manager accounts are available." : null}>
+          <Button
+            type="submit"
+            disabled={add.isPending || eligible.length === 0}
+            focusableWhenDisabled
+            className="data-disabled:opacity-50"
+          >
+            {add.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+            {add.isPending ? "Adding…" : "Add member"}
+          </Button>
+        </Blocked>
       </DialogFooter>
     </form>
   )
 }
 
-function ProvisionScopedAccountForm({
-  realm,
-  onProvisioned,
-}: {
-  realm: RealmView
-  onProvisioned: (res: { username: string; password: string }) => void
-}) {
+function ProvisionScopedAccountForm({ realm }: { realm: RealmView }) {
+  const g = useConsole()
   const steps = useSteps(PROVISION_STEPS.length)
   const provision = useProvisionScopedAccount(realm.id)
   const [username, setUsername] = React.useState("")
@@ -447,7 +494,7 @@ function ProvisionScopedAccountForm({
         message: 'Usernames starting with "service-account-" are reserved by Keycloak.',
       }
     }
-    if (!USERNAME.test(cleanUser)) {
+    if (!SLUG_ID.test(cleanUser)) {
       return {
         field: "rm-username",
         message: "Use 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit.",
@@ -468,6 +515,7 @@ function ProvisionScopedAccountForm({
       steps.go(0)
       return setProblem(p0)
     }
+    const asked = g.state.modal
     try {
       const res = await provision.mutateAsync({
         username: cleanUser,
@@ -476,7 +524,19 @@ function ProvisionScopedAccountForm({
         ...(email.trim() ? { email: email.trim() } : {}),
         access,
       })
-      onProvisioned({ username: res.member.username, password: res.temporaryPassword })
+      if (
+        !g.replaceModalIf(asked, {
+          kind: "account-password",
+          username: res.member.username,
+          password: res.temporaryPassword,
+          created: true,
+          realmName: realm.name,
+        })
+      ) {
+        g.flash(
+          `${res.member.username} created in ${realm.name}. The temporary password was not shown; reset the password on People to issue a new one.`
+        )
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -578,7 +638,7 @@ function ProvisionScopedAccountForm({
             {
               value: "viewer",
               title: "Viewer",
-              detail: "Read-only access to nodes, telemetry, blocks, and Conflux downloads in this sub-realm.",
+              detail: "Read-only access to nodes, telemetry, blocks, and conflux downloads in this sub-realm.",
             },
           ]}
         />

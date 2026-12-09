@@ -20,6 +20,10 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
       where: () => obj,
       limit: () => nextSelect(),
       orderBy: () => nextSelect(),
+      then: (
+        onFulfilled: (v: unknown) => unknown,
+        onRejected?: (e: unknown) => unknown,
+      ) => nextSelect().then(onFulfilled, onRejected),
     };
     return obj;
   };
@@ -155,8 +159,14 @@ describe('RealmMembersService', () => {
           username: 'shared',
           access: 'operator',
         },
+        {
+          id: 'mem-2',
+          realmId: 'sub-2',
+          subject: 'u-shared',
+          username: 'shared',
+          access: 'viewer',
+        },
       ],
-      [{ id: 'mem-2' }],
     ]);
     const accounts = { one: jest.fn(), remove: jest.fn() };
     const svc = new RealmMembersService(db as never, accounts as never);
@@ -177,24 +187,19 @@ describe('RealmMembersService', () => {
     );
   });
 
-  it('deleteScopedAccount succeeds cleanly when accounts.remove already closed the membership', async () => {
-    const db = fakeDb(
+  it('deleteScopedAccount delegates cleanup to accounts.remove without a redundant second update', async () => {
+    const db = fakeDb([
+      [{ id: 'sub-1', depth: 1, status: 'active' }],
       [
-        [{ id: 'sub-1', depth: 1, status: 'active' }],
-        [
-          {
-            id: 'mem-1',
-            realmId: 'sub-1',
-            subject: 'u-only',
-            username: 'learner-01',
-            access: 'operator',
-          },
-        ],
-        [],
-        [{ id: 'sub-1', depth: 1, status: 'active' }],
+        {
+          id: 'mem-1',
+          realmId: 'sub-1',
+          subject: 'u-only',
+          username: 'learner-01',
+          access: 'operator',
+        },
       ],
-      [[]],
-    );
+    ]);
     const accounts = {
       one: jest.fn().mockResolvedValue({
         id: 'u-only',

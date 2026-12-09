@@ -11,7 +11,12 @@ import {
   Query,
   StreamableFile,
 } from '@nestjs/common';
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import {
+  AllowRoles,
+  CurrentUser,
+  HumanOnly,
+  RequirePermission,
+} from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
@@ -65,8 +70,8 @@ export class RealmControlController {
 
   /** Every block in force in the realm, matched to its nodes. */
   @Get('blocks')
-  @Roles(GuardianRole.User, GuardianRole.Auditor)
-  @ServiceScope('nodes:read', 'nodes:control', 'telemetry:read')
+  @RequirePermission('node-control:read', 'nodes:read', 'telemetry:read')
+  @AllowRoles(GuardianRole.User)
   async blocks(
     @Param('realmId', uuid) realmId: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -77,8 +82,7 @@ export class RealmControlController {
   }
 
   @Post('nodes/:id/block')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('nodes:control')
+  @RequirePermission('node-control:write')
   async block(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
@@ -107,8 +111,7 @@ export class RealmControlController {
   }
 
   @Delete('nodes/:id/block')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('nodes:control')
+  @RequirePermission('node-control:write')
   async unblock(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
@@ -124,8 +127,7 @@ export class RealmControlController {
    * compartment map says which machines can reach which, and is sealed for it.
    */
   @Get('nodes/:id/taints')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('nodes:control')
+  @RequirePermission('node-control:write')
   async compartments(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
@@ -141,8 +143,7 @@ export class RealmControlController {
    * compartment map.
    */
   @Get('compartments')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('nodes:control')
+  @RequirePermission('node-control:write')
   async realmCompartments(
     @Param('realmId', uuid) realmId: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -152,8 +153,7 @@ export class RealmControlController {
   }
 
   @Put('nodes/:id/taints')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('nodes:control')
+  @RequirePermission('node-control:write')
   async moveTaints(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
@@ -167,8 +167,7 @@ export class RealmControlController {
 
   /** What a node serves to its realm, asked of the node. */
   @Get('nodes/:id/subnets')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('nodes:manage', 'nodes:control')
+  @RequirePermission('nodes:write', 'node-control:write')
   async subnets(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
@@ -179,8 +178,7 @@ export class RealmControlController {
   }
 
   @Put('nodes/:id/subnets')
-  @Roles(GuardianRole.Manager)
-  @ServiceScope('nodes:manage', 'nodes:control')
+  @RequirePermission('nodes:write', 'node-control:write')
   async setSubnets(
     @Param('realmId', uuid) realmId: string,
     @Param('id', uuid) id: string,
@@ -199,7 +197,8 @@ export class RealmControlController {
    * route cannot say.
    */
   @Post('control-credentials')
-  @Roles(GuardianRole.Manager)
+  @RequirePermission('nodes:write')
+  @HumanOnly()
   async issueCredential(
     @Param('realmId', uuid) realmId: string,
     @Body() body: IssueControlCredentialDto,
@@ -215,8 +214,7 @@ export class RealmControlController {
    * and Manager (for their allocated realms). `?node=` for one node's alone.
    */
   @Get('control-events')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('audit:read')
+  @RequirePermission('node-control:read', 'audit-logs:read')
   async controlEvents(
     @Param('realmId', uuid) realmId: string,
     @Query() query: NodeRangeQueryDto,
@@ -234,8 +232,7 @@ export class RealmControlController {
 
   /** The record over a period as CSV, whole: `?from&to`. */
   @Get('control-events.csv')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('audit:read')
+  @RequirePermission('node-control:read', 'audit-logs:read')
   async controlEventsCsv(
     @Param('realmId', uuid) realmId: string,
     @Query() query: RangeQueryDto,

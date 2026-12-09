@@ -88,8 +88,6 @@ export class RealmAccessService {
   }
 
   async isScopedManager(user: GuardianPrincipal): Promise<boolean> {
-    if (this.isServiceAccount(user) || this.isAdmin(user)) return false;
-    if (!isManagerRole(user.roles)) return false;
     return (await this.managerRealmScope(user)) === 'specific';
   }
 
@@ -326,20 +324,29 @@ export class RealmAccessService {
     user: GuardianPrincipal,
     requiredAccess: RealmMemberAccess = 'viewer',
   ): Promise<void> {
+    if (this.isUserOnly(user)) {
+      if (requiredAccess === 'operator') {
+        throw new ForbiddenException(
+          'Manager access is required for this action.',
+        );
+      }
+      const [owned] = await this.db
+        .select({ id: nodes.id })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            eq(nodes.id, nodeId),
+            eq(nodes.realmId, realmId),
+            eq(nodes.ownerSubject, user.subject),
+            eq(realms.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!owned) throw new NotFoundException('Node not found.');
+      return;
+    }
     await this.assertRealmAccess(realmId, user, requiredAccess);
-    if (!this.isUserOnly(user)) return;
-    const [owned] = await this.db
-      .select({ id: nodes.id })
-      .from(nodes)
-      .where(
-        and(
-          eq(nodes.id, nodeId),
-          eq(nodes.realmId, realmId),
-          eq(nodes.ownerSubject, user.subject),
-        ),
-      )
-      .limit(1);
-    if (!owned) throw new NotFoundException('Node not found.');
   }
 
   /** Active sub-realm allocations for a scoped manager (used by `/auth/me` and People views). */

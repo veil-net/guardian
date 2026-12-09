@@ -112,8 +112,15 @@ describe('GuardianChecklistService', () => {
       completedAt: now,
     };
     const calls: { url: string; method: string; body?: string }[] = [];
+    const fakeJwt = [
+      Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url'),
+      Buffer.from(JSON.stringify({ sid: 'current-cli-sid' })).toString(
+        'base64url',
+      ),
+      'sig',
+    ].join('.');
     const responses: Response[] = [
-      new Response(JSON.stringify({ access_token: 'master-tok' }), {
+      new Response(JSON.stringify({ access_token: fakeJwt }), {
         status: 200,
       }),
       new Response(
@@ -123,19 +130,27 @@ describe('GuardianChecklistService', () => {
         { status: 200 },
       ),
       new Response(JSON.stringify([]), { status: 200 }),
+      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
+        status: 200,
+      }),
       new Response(null, {
         status: 201,
         headers: {
           location: 'https://keycloak:8443/auth/admin/realms/master/users/bg-1',
         },
       }),
-      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
-        status: 200,
-      }),
       new Response(null, { status: 204 }),
       new Response(JSON.stringify([{ id: 'role-admin', name: 'admin' }]), {
         status: 200,
       }),
+      // Active sessions of bootstrap-admin fetched BEFORE disabling it
+      new Response(
+        JSON.stringify([{ id: 'current-cli-sid' }, { id: 'old-browser-sid' }]),
+        { status: 200 },
+      ),
+      // DELETE /sessions/old-browser-sid (skipping current-cli-sid)
+      new Response(null, { status: 204 }),
+      // PUT /users/boot-id { enabled: false }
       new Response(null, { status: 204 }),
     ];
     global.fetch = jest.fn((input: string | URL | Request, init) => {
@@ -166,15 +181,33 @@ describe('GuardianChecklistService', () => {
 
     expect(result.breakGlassUsername).toBe('secops-bg');
     expect(result.bootstrapDisabled).toBe(true);
-    expect(calls[3].method).toBe('POST');
-    expect(JSON.parse(calls[3].body!)).toMatchObject({
+    const createCall = calls.find(
+      (c) => c.method === 'POST' && c.url.endsWith('/users'),
+    );
+    expect(createCall).toBeDefined();
+    expect(JSON.parse(createCall!.body!)).toMatchObject({
       username: 'secops-bg',
       enabled: true,
       requiredActions: ['CONFIGURE_TOTP'],
     });
-    expect(calls[7].url).toContain('/users/boot-id');
-    expect(calls[7].method).toBe('PUT');
-    expect(JSON.parse(calls[7].body!)).toMatchObject({ enabled: false });
+    const deleteSessionIdx = calls.findIndex(
+      (c) =>
+        c.method === 'DELETE' && c.url.endsWith('/sessions/old-browser-sid'),
+    );
+    const disableIdx = calls.findIndex(
+      (c) => c.method === 'PUT' && c.url.endsWith('/users/boot-id'),
+    );
+    expect(deleteSessionIdx).toBeGreaterThan(-1);
+    expect(disableIdx).toBeGreaterThan(deleteSessionIdx);
+    expect(
+      calls.some(
+        (c) =>
+          c.method === 'DELETE' && c.url.endsWith('/sessions/current-cli-sid'),
+      ),
+    ).toBe(false);
+    expect(JSON.parse(calls[disableIdx].body!)).toMatchObject({
+      enabled: false,
+    });
   });
 
   it('rolls back the newly created master user and keeps bootstrap-admin enabled if role grant fails', async () => {
@@ -191,6 +224,9 @@ describe('GuardianChecklistService', () => {
         { status: 200 },
       ),
       new Response(JSON.stringify([]), { status: 200 }),
+      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
+        status: 200,
+      }),
       new Response(null, {
         status: 201,
         headers: {
@@ -250,6 +286,9 @@ describe('GuardianChecklistService', () => {
         ]),
         { status: 200 },
       ),
+      new Response(JSON.stringify({ id: 'role-admin', name: 'admin' }), {
+        status: 200,
+      }),
     ];
     global.fetch = jest.fn(() =>
       Promise.resolve(responses.shift()!),

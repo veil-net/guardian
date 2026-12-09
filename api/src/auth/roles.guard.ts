@@ -7,29 +7,35 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
+  ALLOW_ROLES_KEY,
   ANY_ACCOUNT_KEY,
+  DENY_USER_ONLY_KEY,
+  HUMAN_ONLY_KEY,
   IS_PUBLIC_KEY,
+  REQUIRED_PERMISSIONS_KEY,
   REQUIRED_ROLES_KEY,
-  REQUIRED_SCOPES_KEY,
 } from './decorators';
 import {
+  hasPermission,
+  isServiceAccountPermission,
+  resolveHumanPermissions,
+  type Permission,
+} from './permissions';
+import {
+  isUserOnlyRole,
   onTheLadder,
   SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
   type PrincipalRole,
-  type ServiceAccountScope,
 } from './roles';
 
 /**
- * Enforces role requirements declared with `@Roles(...)`.
+ * Enforces RBAC permissions (`@RequirePermission(...)`) and explicit role
+ * guards (`@Roles(...)`, `@AllowRoles(...)`, `@HumanOnly()`, `@DenyUserOnly()`)
+ * against the authoritative resource catalogue in `permissions.ts`.
  *
  * Registered as an `APP_GUARD` *after* JwtAuthGuard, so by the time this runs
  * the request either carries a validated principal or was already rejected.
- *
- * A route with no `@Roles()` requires authentication but no particular role.
- * That is intentional: role requirements are a per-route authorisation decision
- * and inventing a default here would either over-restrict every new route or
- * quietly under-restrict the sensitive ones.
  */
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -38,22 +44,36 @@ export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    const targets = [context.getHandler(), context.getClass()];
+    const isPublic = this.reflector.getAllAndOverride<boolean>(
+      IS_PUBLIC_KEY,
+      targets,
+    );
     if (isPublic) return true;
 
-    const required = this.reflector.getAllAndOverride<PrincipalRole[]>(
-      REQUIRED_ROLES_KEY,
-      [context.getHandler(), context.getClass()],
-    );
-    const requiredScopes = this.reflector.getAllAndOverride<
-      ServiceAccountScope[]
-    >(REQUIRED_SCOPES_KEY, [context.getHandler(), context.getClass()]);
     const anyAccount = this.reflector.getAllAndOverride<boolean>(
       ANY_ACCOUNT_KEY,
-      [context.getHandler(), context.getClass()],
+      targets,
+    );
+    const humanOnly = this.reflector.getAllAndOverride<boolean>(
+      HUMAN_ONLY_KEY,
+      targets,
+    );
+    const denyUserOnly = this.reflector.getAllAndOverride<boolean>(
+      DENY_USER_ONLY_KEY,
+      targets,
+    );
+    const requiredPermissions = this.reflector.getAllAndOverride<Permission[]>(
+      REQUIRED_PERMISSIONS_KEY,
+      targets,
+    );
+    const requiredRoles = this.reflector.getAllAndOverride<PrincipalRole[]>(
+      REQUIRED_ROLES_KEY,
+      targets,
+    );
+    const allowRoles = this.reflector.getAllAndOverride<PrincipalRole[]>(
+      ALLOW_ROLES_KEY,
+      targets,
     );
 
     const request = context.switchToHttp().getRequest<{
@@ -64,59 +84,89 @@ export class RolesGuard implements CanActivate {
     const user = request.user;
 
     if (!user) {
-      // Only reachable if this guard is somehow ordered before authentication.
-      // Failing closed beats assuming the pipeline is wired correctly.
       this.logger.error(
         'RolesGuard ran without an authenticated principal; check APP_GUARD order',
       );
       throw new ForbiddenException();
     }
 
+    if (anyAccount) return true;
+
     // Service accounts never sit on the human role ladder: they reach only
-    // `@AnyAccount()` routes (e.g. /auth/me) and routes declaring a matching
-    // `@ServiceScope(...)`. Everything else fails closed with 403.
+    // `@AnyAccount()` routes and non-`@HumanOnly()` routes declaring a
+    // service-account-grantable `@RequirePermission(...)`. Everything else
+    // fails closed with 403.
     if (user.kind === 'service' || user.roles.includes(SERVICE_ACCOUNT_ROLE)) {
-      if (anyAccount) return true;
-      const held = user.scopes ?? [];
+      const held = (user.scopes ?? []).filter((s) =>
+        isServiceAccountPermission(s),
+      );
       if (
-        requiredScopes &&
-        requiredScopes.length > 0 &&
-        requiredScopes.some((scope) => held.includes(scope))
+        !humanOnly &&
+        requiredPermissions &&
+        requiredPermissions.length > 0 &&
+        requiredPermissions.some(
+          (perm) =>
+            isServiceAccountPermission(perm) && hasPermission(held, perm),
+        )
       ) {
         return true;
       }
       this.logger.warn(
         `Authorisation denied for service account ${user.clientId ?? user.subject} ` +
           `on ${request.method ?? '?'} ${request.url ?? '?'}: ` +
-          `holds scopes [${held.join(', ') || 'none'}], needs one of [${(requiredScopes ?? []).join(', ') || 'none'}]`,
+          `holds [${held.join(', ') || 'none'}], needs one of [${(requiredPermissions ?? []).join(', ') || 'none'}]`,
       );
       throw new ForbiddenException();
     }
 
-    if (!required || required.length === 0) {
-      // No role named: any tier of the ladder. An account holding none -- an
-      // external auditor -- reaches only what names its role, and /auth/me.
-      if (anyAccount || onTheLadder(user.roles)) return true;
+    if (denyUserOnly && isUserOnlyRole(user.roles)) {
       this.logger.warn(
         `Authorisation denied for ${user.subject} (${user.username ?? 'unknown'}) ` +
-          `on ${request.method ?? '?'} ${request.url ?? '?'}: holds no tier of the ladder`,
+          `on ${request.method ?? '?'} ${request.url ?? '?'}: user-only role denied`,
       );
       throw new ForbiddenException();
     }
 
-    const granted = required.some((role) => user.roles.includes(role));
+    if (
+      allowRoles &&
+      allowRoles.length > 0 &&
+      allowRoles.some((role) => user.roles.includes(role))
+    ) {
+      return true;
+    }
 
-    if (!granted) {
-      // AC-3 / AU-2: a denied authorisation decision is auditable, and unlike
-      // the 401 path the subject is already known, so it is recorded.
+    if (requiredPermissions && requiredPermissions.length > 0) {
+      const held = resolveHumanPermissions(user.roles);
+      if (requiredPermissions.some((perm) => hasPermission(held, perm))) {
+        return true;
+      }
       this.logger.warn(
         `Authorisation denied for ${user.subject} (${user.username ?? 'unknown'}) ` +
           `on ${request.method ?? '?'} ${request.url ?? '?'}: ` +
-          `holds [${user.roles.join(', ') || 'none'}], needs one of [${required.join(', ')}]`,
+          `roles [${user.roles.join(', ') || 'none'}], needs one of [${requiredPermissions.join(', ')}]`,
       );
       throw new ForbiddenException();
     }
 
-    return true;
+    if (requiredRoles && requiredRoles.length > 0) {
+      if (requiredRoles.some((role) => user.roles.includes(role))) {
+        return true;
+      }
+      this.logger.warn(
+        `Authorisation denied for ${user.subject} (${user.username ?? 'unknown'}) ` +
+          `on ${request.method ?? '?'} ${request.url ?? '?'}: ` +
+          `holds [${user.roles.join(', ') || 'none'}], needs one of [${requiredRoles.join(', ')}]`,
+      );
+      throw new ForbiddenException();
+    }
+
+    // Undecorated route: any tier of the human ladder; external auditors are
+    // refused unless named explicitly.
+    if (onTheLadder(user.roles)) return true;
+    this.logger.warn(
+      `Authorisation denied for ${user.subject} (${user.username ?? 'unknown'}) ` +
+        `on ${request.method ?? '?'} ${request.url ?? '?'}: holds no tier of the ladder`,
+    );
+    throw new ForbiddenException();
   }
 }

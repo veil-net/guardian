@@ -80,7 +80,7 @@ describe('RealmAccessService', () => {
     roles: [SERVICE_ACCOUNT_ROLE],
     kind: 'service',
     serviceAccountId: 'sa-2',
-    scopes: ['realms:read', 'nodes:manage'],
+    scopes: ['realms:read', 'nodes:write'],
     realmScope: 'specific',
   };
 
@@ -90,7 +90,7 @@ describe('RealmAccessService', () => {
     roles: [SERVICE_ACCOUNT_ROLE],
     kind: 'service',
     serviceAccountId: 'sa-3',
-    scopes: ['realms:manage', 'nodes:manage'],
+    scopes: ['realms:write', 'nodes:write'],
     realmScope: 'own-created',
   };
 
@@ -193,10 +193,8 @@ describe('RealmAccessService', () => {
   it('assertNodeAccess allows guardian-user on owned nodes and throws 404 on unowned nodes', async () => {
     const svc = new RealmAccessService(
       fakeDb([
-        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
-        [{ id: 'n-mine' }], // assertNodeAccess -> node is owned
-        [{ id: 'n-mine' }], // assertRealmAccess -> realm has owned node
-        [], // assertNodeAccess -> target node is NOT owned
+        [{ id: 'n-mine' }], // single query -> owned node in active realm
+        [], // single query -> target node is NOT owned
       ]) as never,
     );
     await expect(

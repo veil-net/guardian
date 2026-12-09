@@ -337,6 +337,13 @@ export const CATALOGUE: ChartSpec[] = [
     'anchor_frames_dropped_total',
     'reason',
   ),
+  byRate(
+    'frames-marked',
+    'Drops & errors',
+    'Frames ECN-marked',
+    'anchor_frames_marked_total',
+    'peer',
+  ),
   one(
     'blackholed',
     'Drops & errors',

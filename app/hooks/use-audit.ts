@@ -169,6 +169,11 @@ function useFollowPack() {
   }
 }
 
+/** The evidence item catalogue, read again on the operator's ask. */
+function useRefreshEvidenceItems() {
+  return useRefresh([auditKeys.evidence])
+}
+
 /** The packs and the keys that sign them, read again on the operator's ask. */
 function useRefreshPacks() {
   return useRefresh([auditKeys.packs, auditKeys.signingKeys])
@@ -301,7 +306,7 @@ function useAuditTest(id: string, enabled: boolean) {
   })
 }
 
-/** `POST /audit/tests/run`: every test now, answered as each now stands. Manager. */
+/** `POST /audit/tests/run`: every test now, answered as each now stands. Admin. */
 function useRunAuditTests() {
   return useMutation({
     mutationFn: async () => read<ApiAuditTest[]>(await fetch("/api/guardian/audit/tests/run", { method: "POST" })),
@@ -360,7 +365,9 @@ function combineAudits(results: UseQueryResult<ApiAuditDetail>[]) {
   return {
     data: results.flatMap((r) => (r.data ? [r.data] : [])),
     pending: results.some((r) => r.isPending),
+    isFetching: results.some((r) => r.isFetching),
     error: results.find((r) => r.error)?.error ?? null,
+    refetch: () => Promise.all(results.map((r) => r.refetch())),
   }
 }
 
@@ -450,9 +457,8 @@ function useCloseAudit() {
 
 /**
  * Raise, comment on, answer or decide a request. Who may do which is the
- * API's. Each answers the request alone, so the audit is read again; the
- * list's counts move with a request's status, so it is read again too after
- * all but a comment.
+ * API's. Each answers the updated request, patched directly into the cached
+ * audit (and its summary counts updated via `putAudit`).
  */
 function useAuditRequest() {
   return useMutation({
@@ -470,11 +476,19 @@ function useAuditRequest() {
       if ("answer" in a) return read<ApiAuditRequest>(await fetch(`${req}/answer`, { method: "POST", ...jsonBody({ answer: a.answer, evidence: a.evidence }) }))
       return read<ApiAuditRequest>(await fetch(`${req}/decision`, { method: "POST", ...jsonBody({ decision: a.decision }) }))
     },
-    onSettled: (_r, _e, a, _result, { client }) =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: auditKeys.auditOf(a.id), exact: true }),
-        ...("comment" in a ? [] : [client.invalidateQueries({ queryKey: auditKeys.audits, exact: true })]),
-      ]),
+    onSuccess: (req, a, _result, { client }) => {
+      const current = client.getQueryData<ApiAuditDetail>(auditKeys.auditOf(a.id))
+      if (!current) {
+        void client.invalidateQueries({ queryKey: auditKeys.auditOf(a.id), exact: true })
+        if (!("comment" in a)) void client.invalidateQueries({ queryKey: auditKeys.audits, exact: true })
+        return
+      }
+      const exists = current.requests.some((r) => r.id === req.id)
+      const requests = exists
+        ? current.requests.map((r) => (r.id === req.id ? req : r))
+        : [...current.requests, req]
+      putAudit(client, { ...current, requests })
+    },
   })
 }
 
@@ -515,6 +529,7 @@ export {
   useEvidenceItems,
   useFollowPack,
   usePacks,
+  useRefreshEvidenceItems,
   useRefreshPacks,
   useRotateSigningKeys,
   useSigningKeys,

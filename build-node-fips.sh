@@ -54,7 +54,7 @@ usage() {
 Usage: ./build-node-fips.sh [options]
 
 Builds -- and optionally pushes -- the FIPS-capable Node.js base image that
-api/ and app/ are built FROM when NODE_BASE names it.
+api/, mcp/, and app/ are built FROM when NODE_BASE names it.
 
 This is a release job. setup.sh does not call it and will not build this image;
 it errors if the image is missing. Produce it here, push it, deploy from the

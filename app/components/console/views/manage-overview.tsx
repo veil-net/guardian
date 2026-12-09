@@ -365,7 +365,7 @@ function RolesCard({ people, pending, className }: { people: ApiAccount[]; pendi
 
   return (
     <Card className={cn("gap-0 py-0", className)}>
-      <PanelHeader title="Roles" meta="Each role includes the roles below it" />
+      <PanelHeader title="Roles" meta="Admin includes Manager and Auditor; Manager includes User" />
       {pending ? (
         <Loading label="Loading accounts…" lines={4} className="p-4" />
       ) : (

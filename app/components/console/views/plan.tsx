@@ -146,10 +146,12 @@ function Plan() {
         </EmptyState>
       )
     if (inv.pending || planned.pending) return <Loading label="Loading plan…" shape="figures" lines={4} className="bg-card ring-1 ring-foreground/10" />
-    if (inv.error || !data) return <ReadError title="The inventory could not be loaded" error={inv.error} className="bg-card ring-1 ring-foreground/10" />
+    if (inv.error || !data)
+      return <ReadError title="The inventory could not be loaded" error={inv.error} retry={inv} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ realm: params.realm, window: params.window, tab: "observers" })} />
     const plan = planned.data
-    if (planned.error || !plan) return <ReadError title="The plan could not be loaded" error={planned.error} className="bg-card ring-1 ring-foreground/10" />
+    if (planned.error || !plan)
+      return <ReadError title="The plan could not be loaded" error={planned.error} retry={planned} className="bg-card ring-1 ring-foreground/10" />
     const step = new Map(plan.steps.map((c, i) => [c.key, i + 1]))
     const of = (who: InventoryBlocker) => plan.steps.filter((c) => c.who === who)
     const count = (list: ScopedStep[], phase: PlanPhase) => list.filter((c) => c.phase === phase).length

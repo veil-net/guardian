@@ -239,6 +239,11 @@ export class AnchorDaemon implements OnModuleInit, OnApplicationShutdown {
       );
     }
 
+    if (this.stopping) {
+      child.kill('SIGKILL');
+      return;
+    }
+
     clearTimeout(this.stable);
     this.stable = setTimeout(() => {
       if (this.child !== child) return;

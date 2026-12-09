@@ -150,7 +150,7 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
     description: "Mints isolated sub-realms and scoped operator accounts for external labs.",
     clientId: "guardian-sa-lab02c3d",
     subject: "5f1c0a2e-0000-4000-8000-00000000aa02",
-    scopes: ["realms:manage", "accounts:provision-scoped", "nodes:manage"],
+    scopes: ["realms:read", "realms:write", "realm-members:read", "realm-members:write", "nodes:read", "nodes:write"],
     realmScope: "own-created",
     realmIds: [],
     enabled: true,

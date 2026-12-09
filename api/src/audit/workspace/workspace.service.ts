@@ -675,12 +675,13 @@ export class WorkspaceService {
         ),
       )
       .orderBy(asc(auditRequestComments.at));
-    return rows.map((r) =>
-      toRequestView(
-        r,
-        comments.filter((c) => c.requestId === r.id),
-      ),
-    );
+    const byRequest = new Map<string, (typeof comments)[number][]>();
+    for (const c of comments) {
+      const list = byRequest.get(c.requestId);
+      if (list) list.push(c);
+      else byRequest.set(c.requestId, [c]);
+    }
+    return rows.map((r) => toRequestView(r, byRequest.get(r.id) ?? []));
   }
 }
 

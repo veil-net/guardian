@@ -1,5 +1,5 @@
 import { StreamableFile } from '@nestjs/common';
-import { PassThrough } from 'node:stream';
+import { PassThrough, type Readable } from 'node:stream';
 import { ZipFile } from 'yazl';
 
 import type { Actor } from '../../common/actor';
@@ -60,12 +60,27 @@ export function asDownload(
       : streamedAttachment(file.body, file.type, name(ext));
   }
   const zip = new ZipFile();
+  const out = new PassThrough();
+  const streams: Readable[] = [];
+  const abort = (err: unknown) => {
+    const error = err instanceof Error ? err : new Error(String(err));
+    for (const s of streams) s.destroy();
+    if (!out.destroyed) out.destroy(error);
+  };
   for (const f of output.files) {
-    if (Buffer.isBuffer(f.body)) zip.addBuffer(f.body, f.path);
-    else zip.addReadStream(f.body, f.path);
+    if (Buffer.isBuffer(f.body)) {
+      zip.addBuffer(f.body, f.path);
+    } else {
+      streams.push(f.body);
+      f.body.on('error', abort);
+      zip.addReadStream(f.body, f.path);
+    }
   }
   zip.end();
-  const out = new PassThrough();
+  zip.outputStream.on('error', abort);
+  out.once('close', () => {
+    for (const s of streams) s.destroy();
+  });
   zip.outputStream.pipe(out);
   return streamedAttachment(out, 'application/zip', name('zip'));
 }

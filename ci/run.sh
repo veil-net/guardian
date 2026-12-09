@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Runs a command for one package -- api/ or app/ -- inside a container, the way
+# Runs a command for one package -- api/, mcp/, or app/ -- inside a container, the way
 # CI does: as the calling user, with pnpm on PATH, after a frozen install.
 #
 #   ci/run.sh <image> <package> <command...>
@@ -31,7 +31,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The corepack an image without one gets from npm (Node 25 and later ship none),
 # here and in the system suite's runner, whose image ci/system/run.sh builds
 # with this line's value.
-COREPACK=corepack@0.36.0
+COREPACK=corepack@0.37.0
 [ -f "${REPO}/${PKG}/package.json" ] || { echo "ci/run.sh: no package ${PKG}/ in ${REPO}" >&2; exit 2; }
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
@@ -63,9 +63,22 @@ exec docker run --rm --init --ipc=host \
     # pnpm on PATH, at the version package.json pins -- for anything the command
     # itself starts, such as the webServer in playwright.config.ts. Node 25 and
     # later ship without corepack (Playwright'"'"'s image is on 26), so an image
-    # that lacks it gets COREPACK from npm first, into the same directory.
+    # that lacks it caches COREPACK once under /corepack/cli-<version>.
     mkdir -p "$HOME/bin" && export PATH="$HOME/bin:$PATH"
-    command -v corepack >/dev/null || npm install --global --prefix "$HOME" --no-fund --no-audit --loglevel=error "$COREPACK"
+    if ! command -v corepack >/dev/null; then
+      CP_PREFIX="/corepack/cli-${COREPACK}"
+      if [ ! -x "${CP_PREFIX}/bin/corepack" ]; then
+        flock "/locks/corepack-${COREPACK}" bash -c '"'"'
+          set -euo pipefail
+          [ -x "$1/bin/corepack" ] && exit 0
+          tmp="${1}.new.$$"
+          rm -rf "$tmp"
+          npm install --global --prefix "$tmp" --no-fund --no-audit --loglevel=error "$2"
+          mv -T "$tmp" "$1" 2>/dev/null || rm -rf "$tmp"
+        '"'"' _ "$CP_PREFIX" "$COREPACK"
+      fi
+      export PATH="${CP_PREFIX}/bin:$PATH"
+    fi
     corepack enable --install-directory "$HOME/bin" pnpm
     flock "/locks/${TREE}" pnpm install --frozen-lockfile --store-dir /pnpm-store
     exec "$@"

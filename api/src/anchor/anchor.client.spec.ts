@@ -240,23 +240,23 @@ describe('AnchorClient against a real anchord', () => {
   });
 
   /**
-   * Expiry cuts, it never stops — anchor's half of it.
-   *
-   * A delegation that has lapsed still signs: issuing beneath it succeeds, and
-   * the result verifies against the genesis as a chain cut above the lapsed
-   * link. This is what lets a guardian whose own delegation expired go on
-   * issuing every sub-realm and node credential beneath it. The lapsed link is
-   * a sub-realm here, delegated by the given realm with a window already over.
+   * Expiry cuts and freezes new issuance — anchor's half of it (`realm.CanIssue`
+   * and `CheckChain`):
+   * - an anchor issued while its parent delegation was still live continues to
+   *   verify against the genesis with `cutDepth > 0` once that delegation lapses;
+   * - issuing a new anchor credential beneath an already-expired delegation is
+   *   refused (`ErrCredExpired`).
    */
-  it('issues beneath a lapsed delegation, and the chain verifies as cut', async () => {
+  it('verifies a pre-lapse chain as cut once its delegation expires, and refuses new issuance beneath a lapsed delegation', async () => {
     const sub = await client.generateRealmRoot();
 
-    const lapsed = await client.issueRealmCred({
+    // 1. Pre-lapse chain verifies as cut after its delegation expires.
+    const shortLived = await client.issueRealmCred({
       ...realm,
       subjectPublicKey: sub.publicKey,
       pathLen: 1,
-      notBeforeUnixNanos: inDays(-30),
-      notAfterUnixNanos: inDays(-1),
+      notBeforeUnixNanos: now(),
+      notAfterUnixNanos: BigInt(Date.now() + 2_000) * 1_000_000n,
       caps: [],
     });
 
@@ -264,7 +264,7 @@ describe('AnchorClient against a real anchord', () => {
     const { chain } = await client.issueAnchorCred({
       root: { source: { $case: 'inline', inline: sub.seed } },
       rootPassphrase: undefined,
-      parentChain: Buffer.from(lapsed.chain),
+      parentChain: Buffer.from(shortLived.chain),
       member: member.id,
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(90),
@@ -272,11 +272,27 @@ describe('AnchorClient against a real anchord', () => {
       taints: [],
     });
 
-    const read = await client.inspectCredential(Buffer.from(chain), genesis);
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
 
+    const read = await client.inspectCredential(Buffer.from(chain), genesis);
     expect(read.verified).toBe(true);
     expect(read.cutDepth).toBeGreaterThan(0);
     expect(read.realmPath.at(-1)).toBe(sub.realmId);
+
+    // 2. New issuance beneath an already-expired delegation is refused.
+    const second = await client.generateIdentity();
+    await expect(
+      client.issueAnchorCred({
+        root: { source: { $case: 'inline', inline: sub.seed } },
+        rootPassphrase: undefined,
+        parentChain: Buffer.from(shortLived.chain),
+        member: second.id,
+        notBeforeUnixNanos: now(),
+        notAfterUnixNanos: inDays(90),
+        caps: [],
+        taints: [],
+      }),
+    ).rejects.toThrow(/expired/i);
   });
 
   /** What anchor kept when it dropped the ceiling: an expiry after the start. */

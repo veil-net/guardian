@@ -87,6 +87,7 @@ function useCreateAccount() {
     gcTime: 0,
     onSuccess: ({ account }, _body, _result, { client }) => {
       putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
+      void client.invalidateQueries({ queryKey: accountKeys.owners, exact: true })
       void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
     },
   })
@@ -107,6 +108,7 @@ function useUpdateAccount() {
       read<ApiAccount>(await fetch(`/api/guardian/accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(change) })),
     onSuccess: (account, _vars, _result, { client }) => {
       putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
+      void client.invalidateQueries({ queryKey: accountKeys.owners, exact: true })
       void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
     },
   })
@@ -159,6 +161,7 @@ function useDeleteAccount() {
         map ? Object.fromEntries(Object.entries(map).filter(([key]) => key !== id)) : map
       )
       client.removeQueries({ queryKey: accountKeys.account(id), exact: true })
+      void client.invalidateQueries({ queryKey: accountKeys.owners, exact: true })
       void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
     },
   })

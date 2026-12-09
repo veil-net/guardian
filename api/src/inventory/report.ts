@@ -300,10 +300,11 @@ export function readinessReport(input: ReportInput): ReadinessReport {
   );
 
   const rated: Rated[] = input.realms.map((r) => {
-    const plan = planView(r.scope, q, input.profile);
+    const rows = serviceRows(r.scope, q);
+    const plan = planView(r.scope, q, input.profile, rows);
     return {
       realm: r,
-      rows: serviceRows(r.scope, q),
+      rows,
       view: inventoryView(r.scope, q),
       steps: plan.steps,
       other: plan.other,

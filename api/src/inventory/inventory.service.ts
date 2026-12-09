@@ -122,8 +122,9 @@ export class InventoryService
     this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
+  async onApplicationShutdown(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+    await this.batches.idle();
   }
 
   // --- in ------------------------------------------------------------------

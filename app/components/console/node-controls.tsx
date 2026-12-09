@@ -12,12 +12,12 @@ import { AnimatePresence, motion } from "motion/react"
 import { BanIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { InfoTip } from "@/components/console/info-tip"
-import { ProblemText } from "@/components/console/form-field"
+import { FormField, ProblemText } from "@/components/console/form-field"
 import { EditButton, EditForm, useEditing } from "@/components/console/inline-edit"
 import { swap } from "@/components/console/motion"
 import { OwnerEdit } from "@/components/console/protect/owner"
@@ -65,7 +65,7 @@ export function ControlRow({
   children: React.ReactNode
 }) {
   return (
-    <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-3 border-b py-2.5 text-xs max-sm:min-h-11">
+    <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-start gap-3 border-b py-2.5 text-xs max-sm:min-h-11 max-sm:grid-cols-1 max-sm:gap-1">
       <dt className="flex min-h-6 items-center gap-1 text-muted-foreground">
         {label}
         {info && <InfoTip label={`About ${label.toLowerCase()}`}>{info}</InfoTip>}
@@ -159,7 +159,21 @@ function CompartmentsRow({ n }: { n: NodeView }) {
       label="Compartments"
       info="Nodes exchange data only when one carries every compartment the other carries. Moving a node requires no restart."
     >
-      <CompartmentsEdit n={n} c={compartments.data} />
+      {g.can.realm && compartments.isPending ? (
+        <span className="inline-flex items-center">
+          <Skeleton className="h-5 w-40" />
+          <span className="sr-only">Loading compartments…</span>
+        </span>
+      ) : g.can.realm && compartments.error ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <ProblemText>{compartments.error.message}</ProblemText>
+          <Button variant="outline" size="xs" onClick={() => void compartments.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <CompartmentsEdit n={n} c={compartments.data} />
+      )}
     </ControlRow>
   )
 }
@@ -477,112 +491,114 @@ function FallbackForm({ n, initial, onDone }: { n: NodeView; initial: NodeFallba
       pendingLabel="Saving…"
     >
       <div className="flex flex-col gap-2.5">
-        <Field>
-          <FieldLabel htmlFor={`${baseId}-carriers`} className="text-xs">
-            Stream-fallback carriers
-          </FieldLabel>
-          <NativeSelect
-            id={`${baseId}-carriers`}
-            className="w-full"
-            value={carriers}
-            autoFocus
-            onChange={(e) => {
-              setCarriers(e.target.value as FallbackCarriers)
-              clearError()
-            }}
-          >
-            {(["both", "tls", "https", "none"] as const).map((c) => (
-              <NativeSelectOption key={c} value={c}>
-                {CARRIER_LABEL[c]}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </Field>
+        <FormField id={`${baseId}-carriers`} label="Stream-fallback carriers">
+          {(aria) => (
+            <NativeSelect
+              {...aria}
+              className="w-full"
+              value={carriers}
+              autoFocus
+              onChange={(e) => {
+                setCarriers(e.target.value as FallbackCarriers)
+                clearError()
+              }}
+            >
+              {(["both", "tls", "https", "none"] as const).map((c) => (
+                <NativeSelectOption key={c} value={c}>
+                  {CARRIER_LABEL[c]}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+        </FormField>
         {carriers !== "none" && (
           <>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor={`${baseId}-tls`} className="text-xs">
-                  Outer TLS
-                </FieldLabel>
-                <NativeSelect
-                  id={`${baseId}-tls`}
-                  className="w-full"
-                  value={tls}
-                  onChange={(e) => {
-                    const nextTls = e.target.value as FallbackTls
-                    setTls(nextTls)
-                    if (nextTls === "acme") setListenPort("443")
-                    else setDomain("")
-                    clearError()
-                  }}
-                >
-                  {(["self-signed", "acme"] as const).map((t) => (
-                    <NativeSelectOption key={t} value={t}>
-                      {TLS_LABEL[t]}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={`${baseId}-port`} className="text-xs">
-                  TCP port
-                </FieldLabel>
-                <Input
-                  id={`${baseId}-port`}
-                  aria-invalid={problemField === "c-fb-port" ? true : undefined}
-                  className="font-mono"
-                  inputMode="numeric"
-                  value={listenPort}
-                  disabled={tls === "acme"}
-                  onChange={(e) => {
-                    setListenPort(e.target.value)
-                    clearError()
-                  }}
-                  placeholder="443"
-                />
-                {tls === "acme" && (
-                  <span className="text-xs text-muted-foreground">Locked to 443 for ACME TLS-ALPN-01.</span>
+              <FormField id={`${baseId}-tls`} label="Outer TLS">
+                {(aria) => (
+                  <NativeSelect
+                    {...aria}
+                    className="w-full"
+                    value={tls}
+                    onChange={(e) => {
+                      const nextTls = e.target.value as FallbackTls
+                      setTls(nextTls)
+                      if (nextTls === "acme") setListenPort("443")
+                      else setDomain("")
+                      clearError()
+                    }}
+                  >
+                    {(["self-signed", "acme"] as const).map((t) => (
+                      <NativeSelectOption key={t} value={t}>
+                        {TLS_LABEL[t]}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
                 )}
-              </Field>
+              </FormField>
+              <FormField
+                id={`${baseId}-port`}
+                label="TCP port"
+                hint={tls === "acme" ? "Locked to 443 for ACME TLS-ALPN-01." : undefined}
+                problem={problemField === "c-fb-port" ? error : undefined}
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    inputMode="numeric"
+                    value={listenPort}
+                    disabled={tls === "acme"}
+                    onChange={(e) => {
+                      setListenPort(e.target.value)
+                      clearError()
+                    }}
+                    placeholder="443"
+                  />
+                )}
+              </FormField>
             </div>
             {tls === "acme" && (
-              <Field>
-                <FieldLabel htmlFor={`${baseId}-domain`} className="text-xs">
-                  ACME domain
-                </FieldLabel>
-                <Input
-                  id={`${baseId}-domain`}
-                  aria-invalid={problemField === "c-fb-domain" ? true : undefined}
-                  className="font-mono"
-                  value={domain}
-                  onChange={(e) => {
-                    setDomain(e.target.value)
-                    clearError()
-                  }}
-                  placeholder="genesis-1.example.gov"
-                  autoComplete="off"
-                />
-              </Field>
+              <FormField
+                id={`${baseId}-domain`}
+                label="ACME domain"
+                problem={problemField === "c-fb-domain" ? error : undefined}
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={domain}
+                    onChange={(e) => {
+                      setDomain(e.target.value)
+                      clearError()
+                    }}
+                    placeholder="genesis-1.example.gov"
+                    autoComplete="off"
+                  />
+                )}
+              </FormField>
             )}
             {(carriers === "https" || carriers === "both") && (
-              <Field>
-                <FieldLabel htmlFor={`${baseId}-path`} className="text-xs">
-                  HTTPS path
-                </FieldLabel>
-                <Input
-                  id={`${baseId}-path`}
-                  aria-invalid={problemField === "c-fb-path" ? true : undefined}
-                  className="font-mono"
-                  value={path}
-                  onChange={(e) => {
-                    setPath(e.target.value)
-                    clearError()
-                  }}
-                  placeholder="/anchor"
-                  autoComplete="off"
-                />
-              </Field>
+              <FormField
+                id={`${baseId}-path`}
+                label="HTTPS path"
+                problem={problemField === "c-fb-path" ? error : undefined}
+              >
+                {(aria) => (
+                  <Input
+                    {...aria}
+                    className="font-mono"
+                    value={path}
+                    onChange={(e) => {
+                      setPath(e.target.value)
+                      clearError()
+                    }}
+                    placeholder="/anchor"
+                    autoComplete="off"
+                  />
+                )}
+              </FormField>
             )}
           </>
         )}

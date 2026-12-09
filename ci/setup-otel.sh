@@ -27,6 +27,13 @@ openssl x509 -req -in "$WORK/certs/server.csr" \
   -CA "$WORK/certs/ca.crt" -CAkey "$WORK/certs/ca.key" -CAcreateserial \
   -out "$WORK/certs/server.crt" -days 365 \
   -extfile <(printf 'subjectAltName=DNS:guardian.example.gov\n') >/dev/null 2>&1
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+  -keyout "$WORK/certs/loopback.key" -out "$WORK/certs/loopback.csr" \
+  -subj "/CN=127.0.0.1" >/dev/null 2>&1
+openssl x509 -req -in "$WORK/certs/loopback.csr" \
+  -CA "$WORK/certs/ca.crt" -CAkey "$WORK/certs/ca.key" -CAcreateserial \
+  -out "$WORK/certs/loopback.crt" -days 365 \
+  -extfile <(printf 'subjectAltName=IP:127.0.0.1\n') >/dev/null 2>&1
 printf 'not a pem cert\n' > "$WORK/certs/bad.pem"
 
 # Valid shape for secrets/cloudflared_token (base64 JSON with a, t, s).
@@ -52,6 +59,31 @@ chmod +x "$WORK/bin/docker"
 
 failed=0
 
+apply_env_overrides() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+path, extra = sys.argv[1], sys.argv[2]
+overrides = {}
+for line in extra.splitlines():
+    if "=" in line:
+        k, v = line.split("=", 1)
+        overrides[k.strip()] = v.strip()
+lines = open(path, encoding="utf-8").read().splitlines()
+out, seen = [], set()
+for line in lines:
+    k = line.split("=", 1)[0] if "=" in line else ""
+    if k in overrides:
+        out.append(f"{k}={overrides[k]}")
+        seen.add(k)
+    else:
+        out.append(line)
+for k, v in overrides.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+}
+
 run_case() {
   local name="$1" env_extra="$2" mode="$3" want_ep="$4" want_ca="$5" want_err="${6:-}"
   local tree="$WORK/tree"
@@ -65,32 +97,7 @@ run_case() {
     printf '%s\n' "$VALID_CF_TOKEN" > "$tree/secrets/cloudflared_token"
   fi
 
-  # Apply extra KEY=value overrides onto .env.example
-  python3 - "$tree/.env.example" "$env_extra" <<'PY'
-import sys
-path, extra = sys.argv[1], sys.argv[2]
-overrides = {}
-for line in extra.splitlines():
-    if "=" in line:
-        k, v = line.split("=", 1)
-        overrides[k.strip()] = v.strip()
-lines = open(path, encoding="utf-8").read().splitlines()
-out, seen = [], set()
-for line in lines:
-    matched = False
-    for k, v in overrides.items():
-        if line.startswith(k + "="):
-            out.append(f"{k}={v}")
-            seen.add(k)
-            matched = True
-            break
-    if not matched:
-        out.append(line)
-for k, v in overrides.items():
-    if k not in seen:
-        out.append(f"{k}={v}")
-open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
-PY
+  apply_env_overrides "$tree/.env.example" "$env_extra"
 
   local out
   out="$(PATH="$WORK/bin:$PATH" bash "$tree/setup.sh" --no-start --conflux "$ROOT/ci/setup-channel.sh" 2>&1 || true)"
@@ -161,6 +168,14 @@ run_case "direct + own with non-CA leaf cert in GUARDIAN_TLS_CA is refused" \
   "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$WORK/certs/server.crt")" \
   direct "" "" "CA:TRUE"
 
+run_case "direct + own with GUARDIAN_HOST=127.0.0.1 accepts IP:127.0.0.1 SAN" \
+  "$(printf 'GUARDIAN_HOST=127.0.0.1\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s' "$WORK/certs/loopback.crt" "$WORK/certs/loopback.key")" \
+  direct "127.0.0.1:443" ""
+
+run_case "invalid GUARDIAN_REPORT_MARKING is refused in preflight" \
+  $'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=internal\nGUARDIAN_REPORT_MARKING=BAD<MARKING' \
+  direct "" "" "GUARDIAN_REPORT_MARKING"
+
 # Verify backup-restore preservation and explicit clearing of GUARDIAN_TLS_CA
 run_ca_lifecycle() {
   local tree="$WORK/tree-lifecycle"
@@ -173,24 +188,7 @@ run_ca_lifecycle() {
   local ca_copy="$WORK/certs/ephemeral-ca.crt"
   cp "$WORK/certs/ca.crt" "$ca_copy"
 
-  python3 - "$tree/.env.example" "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$ca_copy")" <<'PY'
-import sys
-path, extra = sys.argv[1], sys.argv[2]
-overrides = dict(line.split("=", 1) for line in extra.splitlines() if "=" in line)
-lines = open(path, encoding="utf-8").read().splitlines()
-out, seen = [], set()
-for line in lines:
-    k = line.split("=", 1)[0] if "=" in line else ""
-    if k in overrides:
-        out.append(f"{k}={overrides[k]}")
-        seen.add(k)
-    else:
-        out.append(line)
-for k, v in overrides.items():
-    if k not in seen:
-        out.append(f"{k}={v}")
-open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
-PY
+  apply_env_overrides "$tree/.env.example" "$(printf 'GUARDIAN_HOST=guardian.example.gov\nGUARDIAN_INGRESS=direct\nGUARDIAN_TLS=own\nGUARDIAN_TLS_CERT=%s\nGUARDIAN_TLS_KEY=%s\nGUARDIAN_TLS_CA=%s' "$WORK/certs/server.crt" "$WORK/certs/server.key" "$ca_copy")"
   PATH="$WORK/bin:$PATH" bash "$tree/setup.sh" --no-start --conflux "$ROOT/ci/setup-channel.sh" >/dev/null 2>&1 || true
   rm -f "$ca_copy"
 

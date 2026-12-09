@@ -20,9 +20,11 @@ import {
 } from "@/components/ui/dialog"
 import { FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Spinner } from "@/components/ui/spinner"
 import { ConsequenceList } from "@/components/console/consequence-list"
-import { FormField, problemOf, type FieldProblem } from "@/components/console/form-field"
+import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { StatusDot } from "@/components/console/primitives"
+import { SIGNER_DOWN } from "@/components/console/protect/vocabulary"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useLatest } from "@/hooks/use-latest"
 import { useArchiveRealm, useMintRealm } from "@/hooks/use-realms"
@@ -44,7 +46,7 @@ export function NewRealmDialog() {
   return (
     <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
       <DialogContent className={stepsDialog}>
-        <NewRealmForm />
+        {open && <NewRealmForm />}
       </DialogContent>
     </Dialog>
   )
@@ -144,6 +146,7 @@ function NewRealmForm() {
       submitLabel="Create sub-realm"
       pendingLabel="Creating…"
       pending={mint.isPending}
+      blocked={g.signerDown ? SIGNER_DOWN : undefined}
       error={error}
       setError={setError}
       setProblem={setProblem}
@@ -259,50 +262,66 @@ function useRealmOverlay(kind: RealmOverlay["kind"]) {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === kind ? modal : null
-  const [shown] = useLatest(mine)
+  const [shown, forget] = useLatest(mine)
   const realm = shown ? g.realmById(shown.realmId) : undefined
-  return { g, open: mine !== null, realm }
+  return { g, open: mine !== null, forget, realm }
 }
 
 export function ArchiveRealmDialog() {
-  const { g, open, realm } = useRealmOverlay("archive-realm")
+  const { g, open, forget, realm } = useRealmOverlay("archive-realm")
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-lg">
+        {realm && <ArchiveRealmForm key={realm.id} realm={realm} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ArchiveRealmForm({ realm }: { realm: NonNullable<ReturnType<ReturnType<typeof useConsole>["realmById"]>> }) {
+  const g = useConsole()
   const router = useRouter()
   const archiveRealm = useArchiveRealm()
+  const [error, setError] = React.useState("")
 
   async function archive() {
     const asked = g.state.modal
-    if (!realm) return
+    setError("")
     try {
       await archiveRealm.mutateAsync(realm.id)
       g.closeModalIf(asked)
       router.push("/protect/realms")
       g.flash(`Realm ${realm.name} archived.`)
     } catch (err) {
-      g.flash(err instanceof Error ? err.message : String(err))
+      setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Archive {realm?.name}?</DialogTitle>
-          <DialogDescription>It is removed from the active list, and no further nodes can be commissioned into it.</DialogDescription>
-        </DialogHeader>
-        <ConsequenceList
-          items={[
-            { key: "now", when: "Now", what: "It leaves the active list; nothing more can be commissioned into it." },
-            { key: "kept", when: "Kept", what: "Its record and every node’s renewal history, listed as archived." },
-            { key: "undo", when: "Undo", what: "Not possible. The delegation level it used is not restored." },
-          ]}
-        />
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button variant="destructive" onClick={archive} disabled={archiveRealm.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
-            Archive realm
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <>
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
+        <DialogTitle>Archive {realm.name}?</DialogTitle>
+        <DialogDescription>It is removed from the active list, and no further nodes can be commissioned into it.</DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <ConsequenceList
+            items={[
+              { key: "now", when: "Now", what: "It leaves the active list; nothing more can be commissioned into it." },
+              { key: "kept", when: "Kept", what: "Its record and every node’s renewal history, listed as archived." },
+              { key: "undo", when: "Undo", what: "Not possible. The delegation level it used is not restored." },
+            ]}
+          />
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button variant="destructive" onClick={() => void archive()} disabled={archiveRealm.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
+          {archiveRealm.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+          {archiveRealm.isPending ? "Archiving…" : "Archive realm"}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }

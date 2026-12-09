@@ -57,3 +57,19 @@ export function useOnce<K extends { kind: string }, T>(kind: K["kind"]) {
     },
   }
 }
+
+/**
+ * Tracks whether the calling component is currently mounted, safe under React
+ * Strict Mode (re-arms `current = true` inside the effect body after simulated
+ * unmount/remount).
+ */
+export function useMountedRef(): React.RefObject<boolean> {
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  return mounted
+}

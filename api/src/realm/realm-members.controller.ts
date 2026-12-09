@@ -11,9 +11,9 @@ import {
   Post,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
   AddRealmMemberDto,
@@ -26,6 +26,7 @@ import {
 import { RealmMembersService } from './realm-members.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
+const anyUuid = new ParseUUIDPipe();
 
 /**
  * Manages scoped `guardian-manager` allocations on a sub-realm (`depth > 0`),
@@ -39,8 +40,7 @@ export class RealmMembersController {
   ) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor)
-  @ServiceScope('accounts:read', 'accounts:provision-scoped')
+  @RequirePermission('realm-members:read')
   async list(
     @Param('realmId', uuid) realmId: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -50,8 +50,7 @@ export class RealmMembersController {
   }
 
   @Post()
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async add(
     @Param('realmId', uuid) realmId: string,
     @Body() body: AddRealmMemberDto,
@@ -62,7 +61,6 @@ export class RealmMembersController {
       user,
       'Attaching an existing account by subject requires realmScope "all"; use /members/provision for scoped service accounts.',
     );
-    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.members.add(
       realmId,
       { subject: body.subject, access: body.access ?? 'operator' },
@@ -71,8 +69,7 @@ export class RealmMembersController {
   }
 
   @Post('provision')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async provision(
     @Param('realmId', uuid) realmId: string,
     @Body() body: ProvisionScopedAccountDto,
@@ -84,11 +81,10 @@ export class RealmMembersController {
   }
 
   @Patch(':subject')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async updateAccess(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @Body() body: UpdateRealmMemberDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<RealmMemberView> {
@@ -98,11 +94,10 @@ export class RealmMembersController {
 
   @Delete(':subject')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async remove(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
@@ -111,11 +106,10 @@ export class RealmMembersController {
   }
 
   @Post(':subject/password')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async resetPassword(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
@@ -124,11 +118,10 @@ export class RealmMembersController {
   }
 
   @Patch(':subject/account')
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async setEnabled(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @Body() body: SetScopedAccountEnabledDto,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
@@ -144,11 +137,10 @@ export class RealmMembersController {
 
   @Delete(':subject/account')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles(GuardianRole.Admin)
-  @ServiceScope('accounts:provision-scoped')
+  @RequirePermission('realm-members:write')
   async deleteAccount(
     @Param('realmId', uuid) realmId: string,
-    @Param('subject', new ParseUUIDPipe()) subject: string,
+    @Param('subject', anyUuid) subject: string,
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {

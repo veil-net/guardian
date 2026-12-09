@@ -164,7 +164,7 @@ function critical(row: Worst['row'], code: RiskCode, reason: string): string {
     case 'ssh-sha1':
       return `${row.group ?? 'The SSH key exchange'} relies on SHA-1, which RFC 9142 deprecates.`;
     default:
-      return `${tlsVersion(row.tlsVersion)?.label ?? reason} is deprecated and has known weaknesses that need no quantum computer to exploit.`;
+      return `${tlsVersion(row.tlsVersion, row.protocol)?.label ?? reason} is deprecated and has known weaknesses that need no quantum computer to exploit.`;
   }
 }
 

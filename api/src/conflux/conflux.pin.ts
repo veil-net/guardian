@@ -71,6 +71,8 @@ export interface Tree {
   chain: Buffer;
   /** This guardian's realm root seed: what signs the probe. */
   rootSeed: Buffer;
+  /** Delegation expiry; when lapsed, `anchord` refuses signing new probe credentials. */
+  notAfter?: Date;
 }
 
 /**
@@ -137,6 +139,7 @@ export class ConfluxPin {
         genesis: await this.realms.genesis(),
         chain: Buffer.from(root.chain, 'base64'),
         rootSeed: this.realms.rootSeed(root),
+        notAfter: root.notAfter,
       };
     }
 
@@ -151,6 +154,7 @@ export class ConfluxPin {
         genesis: credential.genesis,
         chain: Buffer.from(credential.chain, 'base64'),
         rootSeed: Buffer.from(credential.key, 'hex'),
+        notAfter: new Date(credential.notAfter),
       };
     } catch {
       return null;

@@ -1,4 +1,4 @@
-import { ConflictException, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import {
   copyFileSync,
   existsSync,
@@ -770,6 +770,24 @@ describe('ConfluxUpdater', () => {
 
       await expect(off.onApplicationBootstrap()).resolves.toBeUndefined();
       expect(prove).not.toHaveBeenCalled();
+    });
+
+    it('defers without refusing when pin proof fails with anchord 4b7da325 BadRequestException on expired delegation', async () => {
+      const older = binary.live!;
+      publish(build(true));
+      prove.mockRejectedValue(
+        new BadRequestException(
+          'issuing: credential expired: parent link 0 expired 5 seconds ago',
+        ),
+      );
+
+      let last = await updater.update();
+      for (let i = 0; i < 3; i++) {
+        last = await updater.update();
+      }
+      // Stayed on the older release and did NOT permanently refuse the new one.
+      expect(binary.live!.release.commit).toBe(older.release.commit);
+      expect(last.status.refused).toBeNull();
     });
   });
 });

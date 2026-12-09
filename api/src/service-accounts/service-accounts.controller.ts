@@ -10,11 +10,12 @@ import {
   Patch,
   Post,
   Query,
+  type StreamableFile,
 } from '@nestjs/common';
 
-import { Roles } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import { RequirePermission } from '../auth/decorators';
 import { CurrentActor, type Actor } from '../common/actor';
+import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
 import {
   CreateServiceAccountDto,
@@ -32,35 +33,47 @@ const uuid = new ParseUUIDPipe({ version: '4' });
 /**
  * Human-managed service accounts for MCP and external automation.
  *
- * Intentionally carries NO `@ServiceScope(...)` on any handler so a service
- * account can never create, escalate, rotate, or revoke service accounts.
+ * `service-accounts` is strictly human-only in the RBAC resource catalogue so a
+ * service account can never read, create, escalate, rotate, or revoke service
+ * accounts.
  */
 @Controller('service-accounts')
 export class ServiceAccountsController {
   constructor(private readonly serviceAccounts: ServiceAccountsService) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('service-accounts:read')
   list(): Promise<ServiceAccountsListView> {
     return this.serviceAccounts.list();
   }
 
   @Get('events')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('service-accounts:read')
   events(
     @Query() query: RangeQueryDto,
   ): Promise<Page<ServiceAccountEventView>> {
     return this.serviceAccounts.events(toRange(query));
   }
 
+  @Get('events.csv')
+  @RequirePermission('service-accounts:read')
+  eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
+    const range = toRange(query);
+    return streamedAttachment(
+      this.serviceAccounts.eventsCsv(range),
+      'text/csv; charset=utf-8',
+      rangeFilename('service-account-events', range.from, range.to, 'csv'),
+    );
+  }
+
   @Get(':id')
-  @Roles(GuardianRole.Auditor)
+  @RequirePermission('service-accounts:read')
   findOne(@Param('id', uuid) id: string): Promise<ServiceAccountView> {
     return this.serviceAccounts.findOne(id);
   }
 
   @Post()
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('service-accounts:write')
   create(
     @Body() body: CreateServiceAccountDto,
     @CurrentActor() actor: Actor,
@@ -69,7 +82,7 @@ export class ServiceAccountsController {
   }
 
   @Patch(':id')
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('service-accounts:write')
   update(
     @Param('id', uuid) id: string,
     @Body() body: UpdateServiceAccountDto,
@@ -80,7 +93,7 @@ export class ServiceAccountsController {
 
   @Post(':id/rotate')
   @HttpCode(HttpStatus.OK)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('service-accounts:write')
   rotate(
     @Param('id', uuid) id: string,
     @CurrentActor() actor: Actor,
@@ -90,7 +103,7 @@ export class ServiceAccountsController {
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles(GuardianRole.Admin)
+  @RequirePermission('service-accounts:write')
   revoke(
     @Param('id', uuid) id: string,
     @CurrentActor() actor: Actor,

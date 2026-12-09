@@ -32,7 +32,13 @@ import type {
   UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
 import { DEFAULT_GENESIS_FALLBACK, strictFallbackProblem } from "@/lib/guardian/fallback"
-import type { AccountRealmScope, NodeFallback } from "@/lib/guardian/types"
+import {
+  SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
+  SERVICE_ACCOUNT_SCOPES,
+  SLUG_ID,
+  type AccountRealmScope,
+  type NodeFallback,
+} from "@/lib/guardian/types"
 import {
   ACCOUNT_EVENTS,
   ACCOUNTS,
@@ -210,8 +216,9 @@ const EFFECTIVE_ROLES: Record<Role, readonly Role[]> = {
 }
 
 /**
- * The roles accepted by each operator route, matching the API's `@Roles(...)`
- * decorators under the two-branch hierarchy. Empty array: external-auditor-only.
+ * The roles accepted by each operator route, matching the API's
+ * `@RequirePermission(...)` policy under the two-branch hierarchy. Empty array:
+ * external-auditor-only.
  */
 const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("guardian"), ["user", "auditor"]],
@@ -256,7 +263,7 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["PATCH", pathOf("accounts/:id"), ["admin"]],
   ["DELETE", pathOf("accounts/:id"), ["admin"]],
 
-  ["GET", pathOf("service-accounts(/:id)?"), ["auditor"]],
+  ["GET", pathOf("service-accounts(/(events|events\\.csv|:id))?"), ["auditor"]],
   ["POST", pathOf("service-accounts(/:id/rotate)?"), ["admin"]],
   ["PATCH", pathOf("service-accounts/:id"), ["admin"]],
   ["DELETE", pathOf("service-accounts/:id"), ["admin"]],
@@ -448,7 +455,10 @@ function createFixtureBackend(): FixtureBackend {
       endpoints: caller.role === "scoped-manager" ? [] : (list("endpoints") as ApiEndpoint[]),
       certificates: caller.role === "scoped-manager" ? [] : (list("certificates") as ApiCertificate[]),
       deployment: DEPLOYMENT.name,
-      preparedBy: { username: me.username, role: ROLE_LADDER.find((r) => r.role === fixtureRole(caller.role))?.id ?? null },
+      preparedBy:
+        caller.role === "scoped-manager"
+          ? { username: SCOPED_MANAGER_SESSION.username, role: "guardian-manager" }
+          : { username: me.username, role: ROLE_LADDER.find((r) => r.role === fixtureRole(caller.role))?.id ?? null },
     })
   }
   // Keycloak's own records, as guardian keeps them.
@@ -469,7 +479,11 @@ function createFixtureBackend(): FixtureBackend {
         }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
     } else if (caller.role === "scoped-manager") {
-      const myMemberships = realmMembers.filter((m) => m.subject === SCOPED_MANAGER_SESSION.subject)
+      const myMemberships = realmMembers.filter(
+        (m) =>
+          m.subject === SCOPED_MANAGER_SESSION.subject &&
+          realms.some((r) => r.id === m.realmId && r.status === "active" && r.depth > 0)
+      )
       if (method === "GET" && a === "auth" && id === "me") {
         return {
           subject: SCOPED_MANAGER_SESSION.subject,
@@ -707,31 +721,30 @@ function createFixtureBackend(): FixtureBackend {
     if (a === "service-accounts") {
       const mcpUrl = `${DEPLOYMENT.apiUrl.replace(/\/+$/, "")}/mcp`
       const tokenUrl = `${DEPLOYMENT.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`
-      const availableScopes = [
-        "realms:read",
-        "realms:manage",
-        "accounts:read",
-        "accounts:provision-scoped",
-        "nodes:read",
-        "nodes:manage",
-        "nodes:control",
-        "telemetry:read",
-        "inventory:read",
-        "audit:read",
-        "pki:read",
-        "pki:manage",
-      ] as const
-      const SA_NAME = /^[a-z0-9][a-z0-9._-]{1,62}$/
+      const availableScopes = SERVICE_ACCOUNT_SCOPES
+      const catalogue = [...SERVICE_ACCOUNT_RESOURCE_CATALOGUE]
       if (!id && method === "GET") {
-        return { mcpUrl, tokenUrl, availableScopes, serviceAccounts }
+        return { mcpUrl, tokenUrl, availableScopes, catalogue, serviceAccounts }
       }
       if (id === "events" && !b && method === "GET") {
         return fixturePage([], query)
       }
+      if (id === "events.csv" && !b && method === "GET") {
+        return new Download({
+          type: "text/csv; charset=utf-8",
+          filename: fixtureCsvName("service-account-events", query),
+          text: fixtureCsv(
+            ["at", "actor", "action", "name", "client_id", "outcome", "detail", "error", "source_addr"],
+            [],
+            query,
+            () => []
+          ),
+        })
+      }
       if (!id && method === "POST") {
         const input = body as CreateServiceAccountBody
         const cleanName = typeof input.name === "string" ? input.name.trim().toLowerCase() : ""
-        if (!SA_NAME.test(cleanName)) {
+        if (!SLUG_ID.test(cleanName)) {
           throw new Refusal(400, "name must be 2–63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
         }
         if (typeof input.expiresInDays !== "number" || !Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365) {
@@ -1045,7 +1058,8 @@ function createFixtureBackend(): FixtureBackend {
         powers.some((p) => !["block", "taint", "subnets"].includes(p as string))
       )
         throw new Refusal(400, "each value in powers must be one of the following values: block, taint, subnets")
-      if (fixtureRole(caller.role) !== "admin" && powers.some((p) => p === "block" || p === "taint")) {
+      const effectiveRole = caller.role === "scoped-manager" ? "manager" : fixtureRole(caller.role)
+      if (effectiveRole !== "admin" && powers.some((p) => p === "block" || p === "taint")) {
         throw new Refusal(403, "Only guardian-admin may request block or taint powers.")
       }
       const hours = ask.hours ?? 1
@@ -1308,7 +1322,6 @@ function createFixtureBackend(): FixtureBackend {
         return revoked
       }
       if (c === "permanent" && method === "DELETE") {
-        if (node.realmId !== id) throw new Refusal(404, "Node not found")
         if (node.status !== "revoked") throw new Refusal(409, "Node is active; revoke it before deleting.")
         controlEvents.unshift({
           id: `c${controlEvents.length + 1}`,
@@ -1347,7 +1360,6 @@ function createFixtureBackend(): FixtureBackend {
       // Held to the API's rules: an enabled person for owner, active genesis
       // node for fallback, and no-op writes record nothing.
       if (!c && method === "PATCH") {
-        if (node.realmId !== id) throw new Refusal(404, "Node not found")
         const patch = body as { owner?: unknown; fallback?: NodeFallback }
         if (patch.owner === undefined && patch.fallback === undefined) {
           throw new Refusal(400, "At least one of owner or fallback must be provided.")
@@ -1378,7 +1390,6 @@ function createFixtureBackend(): FixtureBackend {
         if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))
         return next
       }
-      if ((c === "block" || c === "taints" || c === "subnets") && node.realmId !== id) throw new Refusal(404, "Node not found")
       // Moving and serving are for a machine in service: a revoked one is blocked.
       const inService = (what: string) => {
         if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`)
@@ -1476,7 +1487,7 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "POST") {
         standaloneOnly()
         const req = body as CreateAccountBody
-        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
+        if (!SLUG_ID.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
         if (accounts.some((x) => x.username === req.username)) throw new Refusal(409, `An account named ${req.username} already exists`)
         const account: ApiAccount = {
           id: `0b0f1c55-1a51-4d7e-9a0b-${h32(req.username, 12)}`,

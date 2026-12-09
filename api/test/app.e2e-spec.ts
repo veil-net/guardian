@@ -295,13 +295,13 @@ describe('Guardian (e2e)', () => {
      *
      * Each seeded operator holds exactly one role, so this is a real test of
      * that: a token granted only `guardian-manager` reaching a
-     * `@Roles(GuardianRole.User)` route can only have got there through the
+     * `@RequirePermission('guardian:read')` (user-level) route can only have got there through the
      * composites. If it were not so, every manager would get 403 on every
      * user-level route and the failure would be silent — `jwt.strategy.ts`
      * drops roles it does not recognise with a `debug` line.
      */
     it('resolves the composite hierarchy into the token', async () => {
-      // Each of these routes is @Roles(GuardianRole.User) and each of these
+      // Each of these routes requires user-level read permission and each of these
       // tokens carries exactly one role, none of which is guardian-user.
       for (const who of ['admin', 'manager', 'auditor'] as const) {
         await as(who).get('/guardian').expect(200);
@@ -1524,7 +1524,7 @@ describe('Guardian (e2e)', () => {
    *
    * These are scattered across the sections above as a side effect of what each
    * was testing; collected here they are the policy itself, and a change to a
-   * `@Roles(...)` decorator that nobody meant fails a test whose name says what
+   * `@RequirePermission(...)` decorator that nobody meant fails a test whose name says what
    * the rule was.
    */
   describe('tier boundaries', () => {

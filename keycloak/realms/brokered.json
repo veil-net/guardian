@@ -38,7 +38,7 @@
   "ssoSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
   "ssoSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
   "accessTokenLifespan": 900,
-  "clientSessionIdleTimeout": 900,
+  "clientSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
   "clientSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
   "accessCodeLifespan": 60,
   "accessCodeLifespanUserAction": 300,

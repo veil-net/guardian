@@ -18,6 +18,7 @@ import { useShallow } from "zustand/react/shallow"
 import { toast } from "@/components/ui/toast"
 import { accountKeys } from "@/hooks/use-accounts"
 import { pkiKeys } from "@/hooks/use-certificates"
+import { serviceAccountKeys } from "@/hooks/use-service-accounts"
 import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
@@ -135,7 +136,7 @@ export function useOperator() {
             ? "owned-nodes"
             : "none"
   const scopedManager = role === "manager" && realmScope === "specific"
-  const memberships = me.data?.memberships ?? []
+  const memberships = me.data?.memberships ?? session.memberships ?? []
   const canOperateAnyRealm =
     isAdmin || (role === "manager" && (!scopedManager || memberships.some((m) => m.access === "operator")))
   return {
@@ -196,6 +197,9 @@ export function useConsole() {
       certificate: s.certificate,
       openCertificate: s.openCertificate,
       closeCertificate: s.closeCertificate,
+      serviceAccount: s.serviceAccount,
+      openServiceAccount: s.openServiceAccount,
+      closeServiceAccount: s.closeServiceAccount,
       openModal: s.openModal,
       closeModal: s.closeModal,
       closeModalIf: s.closeModalIf,
@@ -428,7 +432,7 @@ export function useConsole() {
         nodesQ.pending ||
         renewalsQ.pending ||
         telemetryQ.pending ||
-        (role === "manager" && me.isPending),
+        (role === "manager" && session.realmScope === undefined && me.isPending),
       // Not health's: an API that is not ready answers 503 with what is down,
       // which the console shows rather than going away.
       error:
@@ -442,9 +446,18 @@ export function useConsole() {
         // to take a working console away.
         (me.error instanceof ApiError && me.error.status === 401 ? me.error : null),
     },
-    state: { drawer: ui.drawer, drawerTab: ui.drawerTab, modal: ui.modal, bannerDismissed: ui.bannerDismissed, certificate: ui.certificate },
+    state: {
+      drawer: ui.drawer,
+      drawerTab: ui.drawerTab,
+      modal: ui.modal,
+      bannerDismissed: ui.bannerDismissed,
+      certificate: ui.certificate,
+      serviceAccount: ui.serviceAccount,
+    },
     openCertificate: ui.openCertificate,
     closeCertificate: ui.closeCertificate,
+    openServiceAccount: ui.openServiceAccount,
+    closeServiceAccount: ui.closeServiceAccount,
     setDrawerTab: ui.setDrawerTab,
     openNode: ui.openNode,
     closeNode: ui.closeNode,
@@ -515,7 +528,7 @@ export function useRefreshTelemetry(realmId: string, range: SeriesRange) {
  * record, read again on the operator's ask: every page loaded so far.
  */
 export function useRefreshManageRecords() {
-  return useRefresh([accountKeys.events, pkiKeys.events, controlKeys.all])
+  return useRefresh([accountKeys.events, pkiKeys.events, controlKeys.all, serviceAccountKeys.events])
 }
 
 /** Throws away every cached read so the console fetches the fleet again. */

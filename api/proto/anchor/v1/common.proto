@@ -168,7 +168,7 @@ enum Reason {
   // hole_punch left on changes this one. FAILED_PRECONDITION.
   REASON_HOLE_PUNCH_DISABLED = 24;
 
-  // Export was enabled with none of metrics, traces and logs chosen: nothing to export.
+  // Export was enabled with none of metrics, traces, logs and flows chosen: nothing to export.
   // Refused rather than taken as "off", so an enabled export always sends something and a
   // configuration that names nothing says so. INVALID_ARGUMENT.
   REASON_EXPORT_NO_SIGNAL = 25;
@@ -341,6 +341,50 @@ message Peer {
   // carries traffic; `sending` says which one this anchor sends on.
   Connection outbound = 16;
   Connection inbound = 17;
+
+  // Relation is where this peer's realm stands to this anchor's, from the peer's side:
+  // an ancestor is a realm above this anchor's. UNESTABLISHED for a peer that has not
+  // been authenticated, and for every peer while this anchor's own place in the tree is
+  // not established.
+  RealmRelation relation = 18;
+
+  // OffersRelay reports whether the peer has advertised that it carries traffic for
+  // others, the bit every relayed path is gated on. Its own claim, not a local
+  // decision: whether it would carry for this anchor also takes can_engage and a
+  // relation of SAME or ANCESTOR.
+  bool offers_relay = 19;
+
+  // DataRefused reports whether the data gate refuses this peer on facts it already
+  // holds: a block, a realm, or compartments it has decided against. False both for a peer
+  // can_exchange_data allows and for one not decided yet, so the two read apart. Read it
+  // for a peer whose relation is SAME: for one in another realm, which data never
+  // reaches, it can stay false while the facts it would judge never arrive.
+  bool data_refused = 20;
+}
+
+// RealmRelation is where another anchor's realm stands to this anchor's.
+//
+// UNSPECIFIED is the daemon not having filled the field in; UNESTABLISHED is a peer
+// nothing has authenticated, which is a real answer. See Reachability for why the two
+// are kept apart.
+enum RealmRelation {
+  REALM_RELATION_UNSPECIFIED = 0;
+
+  // Nothing has established where the peer sits, or where this anchor does.
+  REALM_RELATION_UNESTABLISHED = 1;
+
+  // The same realm: the only relation that permits data.
+  REALM_RELATION_SAME = 2;
+
+  // The peer's realm is above this anchor's, and may carry for it.
+  REALM_RELATION_ANCESTOR = 3;
+
+  // The peer's realm is below this anchor's. This anchor may carry for it, not the
+  // reverse.
+  REALM_RELATION_DESCENDANT = 4;
+
+  // The realms sit on different branches of the tree and do not deal with each other.
+  REALM_RELATION_UNRELATED = 5;
 }
 
 // Connection is one of the connections an anchor holds to a peer.

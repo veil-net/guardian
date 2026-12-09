@@ -166,7 +166,11 @@ export class ConfluxNodeService {
    * Who each of a realm's nodes is, and nothing more, newest first: what the
    * telemetry, flow, block and inventory reads join their answers onto.
    */
-  async roster(realmId: string, status?: 'active'): Promise<NodeRosterRow[]> {
+  async roster(
+    realmId: string,
+    status?: 'active',
+    ownerSubject?: string,
+  ): Promise<NodeRosterRow[]> {
     return this.db
       .select({
         id: nodes.id,
@@ -181,6 +185,7 @@ export class ConfluxNodeService {
         and(
           eq(nodes.realmId, realmId),
           status ? eq(nodes.status, status) : undefined,
+          ownerSubject ? eq(nodes.ownerSubject, ownerSubject) : undefined,
         ),
       )
       .orderBy(desc(nodes.issuedAt));
@@ -230,38 +235,15 @@ export class ConfluxNodeService {
    * while the link above holds the fleet can also reach the tree through them.
    * Ours were checked when commissioned; the issuer's are checked here.
    */
-  async bootstrap(upstream?: string[]): Promise<string[]> {
-    const [own, issuer] = await Promise.all([
-      this.genesisAddresses(),
-      upstream ??
-        this.db
-          .select({ bootstrap: guardian.bootstrap })
-          .from(guardian)
-          .limit(1)
-          .then(([row]) => row?.bootstrap ?? []),
-    ]);
-
-    return [...new Set([...own, ...issuer.filter(isPeer)])];
-  }
-
   /**
-   * The names of the nodes among these AnchorIDs, revoked ones included: what
-   * a flow table shows in place of a peer's id when the peer is one of ours.
+   * This guardian's own active genesis nodes' bootstrap addresses and derived
+   * stream-fallback peers, oldest first, read in a single query so both lists
+   * come from the same snapshot.
    */
-  async namesByAnchorId(anchorIds: string[]): Promise<Map<string, string>> {
-    const rows = await this.db
-      .select({ anchorId: nodes.anchorId, name: nodes.name })
-      .from(nodes)
-      .where(inArray(nodes.anchorId, anchorIds));
-
-    return new Map(rows.map((r) => [r.anchorId, r.name]));
-  }
-
-  /**
-   * This guardian's own genesis nodes' derived stream-fallback peers, oldest
-   * first, and nobody else's: what an admin node dials when UDP is blocked.
-   */
-  async genesisFallbackPeers(): Promise<string[]> {
+  async genesisPeers(): Promise<{
+    bootstrap: string[];
+    fallbackPeers: string[];
+  }> {
     const rows = await this.db
       .select({
         anchorId: nodes.anchorId,
@@ -272,43 +254,72 @@ export class ConfluxNodeService {
       .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
       .orderBy(nodes.issuedAt);
 
-    return [...new Set(rows.flatMap((r) => deriveFallbackPeers(r)))];
+    return {
+      // Every genesis row has publicAddr: nodes_public_addr_matches_role.
+      bootstrap: rows.map((r) => r.publicAddr!),
+      fallbackPeers: [...new Set(rows.flatMap((r) => deriveFallbackPeers(r)))],
+    };
   }
 
   /**
-   * The fleet's stream-fallback peer list: every active genesis node's derived
-   * endpoints first, then the issuer's valid `fallbackPeers` from the last
-   * credential or renewal, deduplicated.
+   * The fleet's bootstrap and stream-fallback peer lists: every active genesis
+   * node first, then the issuer's valid entries from the last credential or
+   * renewal, deduplicated. When `upstream` is omitted, reads the singleton
+   * `guardian` row once (also returning `genesis` when callers need it).
    */
-  async fallbackPeers(upstream?: string[]): Promise<string[]> {
+  async fleetPeers(upstream?: {
+    bootstrap: string[];
+    fallbackPeers: string[];
+    genesis?: string;
+  }): Promise<{
+    bootstrap: string[];
+    fallbackPeers: string[];
+    genesis?: string;
+  }> {
     const [own, issuer] = await Promise.all([
-      this.genesisFallbackPeers(),
+      this.genesisPeers(),
       upstream ??
         this.db
-          .select({ fallbackPeers: guardian.fallbackPeers })
+          .select({
+            genesis: guardian.genesis,
+            bootstrap: guardian.bootstrap,
+            fallbackPeers: guardian.fallbackPeers,
+          })
           .from(guardian)
           .limit(1)
-          .then(([row]) => row?.fallbackPeers ?? []),
+          .then(([row]) => ({
+            genesis: row?.genesis,
+            bootstrap: row?.bootstrap ?? [],
+            fallbackPeers: row?.fallbackPeers ?? [],
+          })),
     ]);
 
-    return [...new Set([...own, ...issuer.filter(isFallbackPeer)])];
+    return {
+      bootstrap: [
+        ...new Set([...own.bootstrap, ...issuer.bootstrap.filter(isPeer)]),
+      ],
+      fallbackPeers: [
+        ...new Set([
+          ...own.fallbackPeers,
+          ...issuer.fallbackPeers.filter(isFallbackPeer),
+        ]),
+      ],
+      genesis: issuer.genesis,
+    };
   }
 
   /**
-   * This guardian's own genesis nodes as `host:port`, oldest first, and nobody
-   * else's: what an admin node bootstraps from. It is there to reach this
-   * guardian's members, which its own genesis tier reaches, so it opens no
-   * dependency on the issuer's network.
+   * The names of the nodes among these AnchorIDs, revoked ones included: what
+   * a flow table shows in place of a peer's id when the peer is one of ours.
    */
-  async genesisAddresses(): Promise<string[]> {
+  async namesByAnchorId(anchorIds: string[]): Promise<Map<string, string>> {
+    if (anchorIds.length === 0) return new Map();
     const rows = await this.db
-      .select({ publicAddr: nodes.publicAddr })
+      .select({ anchorId: nodes.anchorId, name: nodes.name })
       .from(nodes)
-      .where(and(eq(nodes.role, 'genesis'), eq(nodes.status, 'active')))
-      .orderBy(nodes.issuedAt);
+      .where(inArray(nodes.anchorId, anchorIds));
 
-    // Every genesis row has one: nodes_public_addr_matches_role.
-    return rows.map((r) => r.publicAddr!);
+    return new Map(rows.map((r) => [r.anchorId, r.name]));
   }
 
   // --- commissioning -------------------------------------------------------
@@ -566,10 +577,7 @@ export class ConfluxNodeService {
     // First: a node whose compartments will not unseal is issued nothing.
     const taints = this.taintsOf(node);
     const guardianRow = held ?? (await this.guardianRow());
-    const [bootstrap, fallbackPeers] = await Promise.all([
-      this.bootstrap(guardianRow.bootstrap),
-      this.fallbackPeers(guardianRow.fallbackPeers),
-    ]);
+    const { bootstrap, fallbackPeers } = await this.fleetPeers(guardianRow);
     const collector = this.exportSettings();
 
     return encodeManifest(
@@ -793,25 +801,25 @@ export class ConfluxNodeService {
     // signer's words is no answer to hand a node, which is told the one thing.
     // What the signer could not do at all (5xx) stays a failure, and is not
     // recorded as a refusal.
-    const resignable = await this.realms.resignable(realm);
-    const [credential, bootstrap, fallbackPeers] = await Promise.all([
-      issueNodeCredential({
-        client: this.anchor,
-        realm,
-        rootSeed: this.realms.rootSeed(realm),
-        anchorId: row.anchorId,
-        taints,
-        days,
-        resignable,
-      }).catch(async (error: unknown) => {
-        if (error instanceof HttpException && error.getStatus() < 500) {
-          throw await refuse(error.message);
-        }
-        throw error;
-      }),
-      this.bootstrap(),
-      this.fallbackPeers(),
+    const [resignable, peers] = await Promise.all([
+      this.realms.resignable(realm),
+      this.fleetPeers(),
     ]);
+    const { bootstrap, fallbackPeers } = peers;
+    const credential = await issueNodeCredential({
+      client: this.anchor,
+      realm,
+      rootSeed: this.realms.rootSeed(realm),
+      anchorId: row.anchorId,
+      taints,
+      days,
+      resignable,
+    }).catch(async (error: unknown) => {
+      if (error instanceof HttpException && error.getStatus() < 500) {
+        throw await refuse(error.message);
+      }
+      throw error;
+    });
 
     const notAfter = new Date(credential.notAfter);
 
@@ -1186,52 +1194,7 @@ export class ConfluxNodeService {
     owner: NodeOwner,
     actor: Actor,
   ): Promise<NodeRow> {
-    return this.db.transaction(async (tx) => {
-      await holdOwner(tx, owner);
-      const [row] = await tx
-        .select()
-        .from(nodes)
-        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
-        .limit(1)
-        .for('update');
-
-      if (!row) throw new NotFoundException('Node not found');
-      if (row.status !== 'active') {
-        throw new ConflictException(
-          'Node is revoked; its owner remains as recorded at revocation.',
-        );
-      }
-      if (row.ownerSubject === owner.subject) return row;
-
-      const [updated] = await tx
-        .update(nodes)
-        .set({ ownerSubject: owner.subject, ownerUsername: owner.username })
-        .where(eq(nodes.id, row.id))
-        .returning();
-
-      await tx.insert(controlEvents).values({
-        actorSubject: actor.subject,
-        actorUsername: actor.username,
-        realmId,
-        nodeId: row.id,
-        action: 'owner-changed',
-        outcome: 'done',
-        details: {
-          from: { subject: row.ownerSubject, username: row.ownerUsername },
-          to: { subject: owner.subject, username: owner.username },
-        },
-        sourceAddr: actor.sourceAddr,
-      });
-
-      this.logger.log(
-        `Node ${row.name} (${row.anchorId}) handed from ` +
-          `${row.ownerUsername ?? row.ownerSubject} to ` +
-          `${owner.username ?? owner.subject} by ` +
-          `${actor.username ?? actor.subject}`,
-      );
-
-      return updated;
-    });
+    return this.updateNode(realmId, id, { owner }, actor);
   }
 
   /**
@@ -1246,63 +1209,13 @@ export class ConfluxNodeService {
     input: UpdateNodeFallbackDto,
     actor: Actor,
   ): Promise<NodeRow> {
-    const checked = normalizeNodeFallback(input);
-    if ('error' in checked) {
-      throw new BadRequestException(checked.error);
-    }
-    const next = checked.value;
-
-    return this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(nodes)
-        .where(and(eq(nodes.realmId, realmId), eq(nodes.id, id)))
-        .limit(1)
-        .for('update');
-
-      if (!row) throw new NotFoundException('Node not found');
-      if (row.role !== 'genesis') {
-        throw new BadRequestException(
-          'Only genesis nodes host a stream-fallback listener.',
-        );
-      }
-      if (row.status !== 'active') {
-        throw new ConflictException(
-          'Node is revoked; its stream-fallback settings cannot be changed.',
-        );
-      }
-      if (sameNodeFallback(row.fallback, next)) return row;
-
-      const [updated] = await tx
-        .update(nodes)
-        .set({ fallback: next })
-        .where(eq(nodes.id, row.id))
-        .returning();
-
-      await tx.insert(controlEvents).values({
-        actorSubject: actor.subject,
-        actorUsername: actor.username,
-        realmId,
-        nodeId: row.id,
-        action: 'fallback-changed',
-        outcome: 'done',
-        details: { from: row.fallback, to: next },
-        sourceAddr: actor.sourceAddr,
-      });
-
-      this.logger.log(
-        `Genesis node ${row.name} (${row.anchorId}) stream fallback set to ` +
-          `${next.carriers}:${next.listenPort} (${next.tls}) by ` +
-          `${actor.username ?? actor.subject}`,
-      );
-
-      return updated;
-    });
+    return this.updateNode(realmId, id, { fallback: input }, actor);
   }
 
   /**
    * Atomically applies owner and/or stream-fallback updates to an active node
-   * in one transaction with the row locked.
+   * in one transaction with the row locked, emitting both audit events and log
+   * lines for every field that changed.
    */
   async updateNode(
     realmId: string,
@@ -1310,27 +1223,24 @@ export class ConfluxNodeService {
     changes: { owner?: NodeOwner; fallback?: UpdateNodeFallbackDto },
     actor: Actor,
   ): Promise<NodeRow> {
-    if (changes.owner && !changes.fallback) {
-      return this.setOwner(realmId, id, changes.owner, actor);
-    }
-    if (changes.fallback && !changes.owner) {
-      return this.setFallback(realmId, id, changes.fallback, actor);
-    }
-    if (!changes.owner && !changes.fallback) {
+    const nextOwner = changes.owner;
+    if (!nextOwner && !changes.fallback) {
       throw new BadRequestException(
         'At least one of owner or fallback must be provided.',
       );
     }
 
-    const checked = normalizeNodeFallback(changes.fallback!);
-    if ('error' in checked) {
-      throw new BadRequestException(checked.error);
+    let nextFallback: NodeFallback | undefined;
+    if (changes.fallback) {
+      const checked = normalizeNodeFallback(changes.fallback);
+      if ('error' in checked) {
+        throw new BadRequestException(checked.error);
+      }
+      nextFallback = checked.value;
     }
-    const nextFallback = checked.value;
-    const nextOwner = changes.owner!;
 
     return this.db.transaction(async (tx) => {
-      await holdOwner(tx, nextOwner);
+      if (nextOwner) await holdOwner(tx, nextOwner);
       const [row] = await tx
         .select()
         .from(nodes)
@@ -1339,19 +1249,26 @@ export class ConfluxNodeService {
         .for('update');
 
       if (!row) throw new NotFoundException('Node not found');
-      if (row.role !== 'genesis') {
+      if (nextFallback && row.role !== 'genesis') {
         throw new BadRequestException(
           'Only genesis nodes host a stream-fallback listener.',
         );
       }
       if (row.status !== 'active') {
-        throw new ConflictException(
-          'Node is revoked; its settings cannot be changed.',
-        );
+        const what =
+          nextOwner && nextFallback
+            ? 'its settings cannot be changed.'
+            : nextOwner
+              ? 'its owner remains as recorded at revocation.'
+              : 'its stream-fallback settings cannot be changed.';
+        throw new ConflictException(`Node is revoked; ${what}`);
       }
 
-      const ownerChanged = row.ownerSubject !== nextOwner.subject;
-      const fallbackChanged = !sameNodeFallback(row.fallback, nextFallback);
+      const ownerChanged =
+        nextOwner !== undefined && row.ownerSubject !== nextOwner.subject;
+      const fallbackChanged =
+        nextFallback !== undefined &&
+        !sameNodeFallback(row.fallback, nextFallback);
       if (!ownerChanged && !fallbackChanged) return row;
 
       const [updated] = await tx
@@ -1368,7 +1285,7 @@ export class ConfluxNodeService {
         .where(eq(nodes.id, row.id))
         .returning();
 
-      if (ownerChanged) {
+      if (ownerChanged && nextOwner) {
         await tx.insert(controlEvents).values({
           actorSubject: actor.subject,
           actorUsername: actor.username,
@@ -1382,8 +1299,14 @@ export class ConfluxNodeService {
           },
           sourceAddr: actor.sourceAddr,
         });
+        this.logger.log(
+          `Node ${row.name} (${row.anchorId}) handed from ` +
+            `${row.ownerUsername ?? row.ownerSubject} to ` +
+            `${nextOwner.username ?? nextOwner.subject} by ` +
+            `${actor.username ?? actor.subject}`,
+        );
       }
-      if (fallbackChanged) {
+      if (fallbackChanged && nextFallback) {
         await tx.insert(controlEvents).values({
           actorSubject: actor.subject,
           actorUsername: actor.username,
@@ -1394,6 +1317,11 @@ export class ConfluxNodeService {
           details: { from: row.fallback, to: nextFallback },
           sourceAddr: actor.sourceAddr,
         });
+        this.logger.log(
+          `Genesis node ${row.name} (${row.anchorId}) stream fallback set to ` +
+            `${nextFallback.carriers}:${nextFallback.listenPort} (${nextFallback.tls}) by ` +
+            `${actor.username ?? actor.subject}`,
+        );
       }
 
       return updated;
@@ -1567,7 +1495,14 @@ export class ConfluxNodeService {
       contained: boolean;
       held_by: string | null;
     }>(sql`
-      SELECT ${wanted}::inet << ${realm.cidr}::cidr AS contained,
+      SELECT (${wanted}::inet << ${realm.cidr}::cidr)
+               AND (
+                 family(${realm.cidr}::cidr) = 6
+                 OR (
+                   ${wanted}::inet > host(network(${realm.cidr}::cidr))::inet
+                   AND ${wanted}::inet < host(broadcast(${realm.cidr}::cidr))::inet
+                 )
+               ) AS contained,
              (SELECT name FROM nodes
                WHERE realm_id = ${realm.id}
                  AND status = 'active'

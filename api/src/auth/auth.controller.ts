@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { CurrentUser, Roles, AnyAccount } from './decorators';
+import { resolvePrincipalPermissions } from './permissions';
 import { RealmAccessService } from './realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from './roles';
 
@@ -27,6 +28,7 @@ export class AuthController {
         clientId: user.clientId,
         serviceAccountId: user.serviceAccountId,
         scopes: user.scopes ?? [],
+        permissions: resolvePrincipalPermissions(user),
         realmScope: user.realmScope,
         sessionId: user.sessionId,
         expiresAt: user.expiresAt?.toISOString(),
@@ -44,6 +46,7 @@ export class AuthController {
       username: user.username,
       email: user.email,
       roles: user.roles,
+      permissions: resolvePrincipalPermissions(user),
       kind: 'human' as const,
       realmScope,
       ...(memberships ? { memberships } : {}),

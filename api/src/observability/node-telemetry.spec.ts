@@ -6,8 +6,10 @@ import {
   RouteState,
   type Sample,
 } from '../anchor/gen/anchor/v1/node';
-import { REQUIRED_ROLES_KEY } from '../auth/decorators';
-import { GuardianRole } from '../auth/roles';
+import {
+  DENY_USER_ONLY_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from '../auth/decorators';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { RealmService } from '../realm/realm.service';
 import type { AdminNodeService } from './admin-node.service';
@@ -173,34 +175,32 @@ describe('answerOf', () => {
 });
 
 describe('who may read what', () => {
-  const rolesOf = (method: keyof NodeTelemetryController) =>
+  const permsOf = (method: keyof NodeTelemetryController) =>
     Reflect.getMetadata(
-      REQUIRED_ROLES_KEY,
+      REQUIRED_PERMISSIONS_KEY,
       Object.getOwnPropertyDescriptor(
         NodeTelemetryController.prototype,
         method,
       )!.value as object,
-    ) as GuardianRole[];
+    ) as string[];
+  const denyUserOnlyOf = (method: keyof NodeTelemetryController) =>
+    Reflect.getMetadata(
+      DENY_USER_ONLY_KEY,
+      Object.getOwnPropertyDescriptor(
+        NodeTelemetryController.prototype,
+        method,
+      )!.value as object,
+    ) as boolean | undefined;
 
   it('gives flows to auditors and managers, and node telemetry to users and auditors', () => {
-    // Who talks to whom, on what port and how much: the class of record a
-    // renewal's source address already is.
-    expect(rolesOf('flows')).toEqual([
-      GuardianRole.Auditor,
-      GuardianRole.Manager,
-    ]);
-    expect(rolesOf('answer')).toEqual([
-      GuardianRole.User,
-      GuardianRole.Auditor,
-    ]);
-    expect(rolesOf('history')).toEqual([
-      GuardianRole.User,
-      GuardianRole.Auditor,
-    ]);
-    expect(rolesOf('series')).toEqual([
-      GuardianRole.User,
-      GuardianRole.Auditor,
-    ]);
+    expect(permsOf('flows')).toEqual(['telemetry:read']);
+    expect(denyUserOnlyOf('flows')).toBe(true);
+    expect(permsOf('answer')).toEqual(['telemetry:read']);
+    expect(denyUserOnlyOf('answer')).toBeUndefined();
+    expect(permsOf('history')).toEqual(['telemetry:read']);
+    expect(denyUserOnlyOf('history')).toBeUndefined();
+    expect(permsOf('series')).toEqual(['telemetry:read']);
+    expect(denyUserOnlyOf('series')).toBeUndefined();
   });
 });
 

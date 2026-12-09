@@ -75,10 +75,11 @@ export function EvidencePackDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === "evidence-pack" ? modal : null
-  const [shown] = useLatest(mine)
+  const [shown, forget] = useLatest(mine)
+  const key = shown ? `${(shown.frameworks ?? []).join(",")}|${shown.from ?? ""}|${shown.to ?? ""}|${(shown.realms ?? []).join(",")}` : ""
   return (
-    <Dialog open={mine !== null} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className={stepsDialog}>{shown && <PackForm overlay={shown} />}</DialogContent>
+    <Dialog open={mine !== null} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className={stepsDialog}>{shown && <PackForm key={key} overlay={shown} />}</DialogContent>
     </Dialog>
   )
 }
@@ -359,7 +360,9 @@ export function RotateKeysDialog() {
   const open = g.state.modal?.kind === "rotate-keys"
   return (
     <Dialog open={open} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-md">{open && <RotateForm />}</DialogContent>
+      <DialogContent className="grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-md">
+        {open && <RotateForm />}
+      </DialogContent>
     </Dialog>
   )
 }
@@ -389,19 +392,23 @@ function RotateForm() {
 
   return (
     <form onSubmit={submit} className="contents">
-      <DialogHeader>
+      <DialogHeader className="border-b px-4 py-3.5 sm:px-5">
         <DialogTitle>Rotate signing keys?</DialogTitle>
         <DialogDescription>New packs are signed with new keys. Auditors need the new fingerprints to verify them.</DialogDescription>
       </DialogHeader>
-      <ConsequenceList
-        items={[
-          { key: "now", when: "Now", what: `The active ${which}keys are retired, and new keys of each algorithm are created.` },
-          { key: "kept", when: "Kept", what: "Retired keys remain listed, so existing packs can still be verified." },
-          { key: "undo", when: "Undo", what: "A retired key cannot be made active again." },
-        ]}
-      />
-      {error && <ProblemText>{error}</ProblemText>}
-      <DialogFooter>
+      <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="flex flex-col gap-4">
+          <ConsequenceList
+            items={[
+              { key: "now", when: "Now", what: `The active ${which}keys are retired, and new keys of each algorithm are created.` },
+              { key: "kept", when: "Kept", what: "Retired keys remain listed, so existing packs can still be verified." },
+              { key: "undo", when: "Undo", what: "A retired key cannot be made active again." },
+            ]}
+          />
+          {error && <ProblemText>{error}</ProblemText>}
+        </div>
+      </div>
+      <DialogFooter className="mx-0 mb-0 border-t px-4 py-3 sm:px-5">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button type="submit" variant="destructive" disabled={rotate.isPending} focusableWhenDisabled className="data-disabled:opacity-50">
           {rotate.isPending && <Spinner data-icon="inline-start" aria-hidden />}

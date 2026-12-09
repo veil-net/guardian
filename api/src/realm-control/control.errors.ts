@@ -1,12 +1,10 @@
 import {
   BadGatewayException,
-  BadRequestException,
   ConflictException,
   GatewayTimeoutException,
   type HttpException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { status } from '@grpc/grpc-js';
 
 import {
   anchorReason,
@@ -62,10 +60,6 @@ export function controlError(error: unknown): unknown {
       return new BadGatewayException(error.details);
     default:
       break;
-  }
-
-  if (error.code === status.INVALID_ARGUMENT) {
-    return new BadRequestException(error.details);
   }
 
   return mapGrpcError(error) satisfies HttpException;

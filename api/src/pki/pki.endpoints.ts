@@ -64,7 +64,10 @@ export class EndpointsService
 {
   private readonly logger = new Logger(EndpointsService.name);
   private timer?: NodeJS.Timeout;
+  private readonly soonTimers = new Set<NodeJS.Timeout>();
   private running = new Map<string, Promise<EndpointView>>();
+  private probingDue: Promise<void> | null = null;
+  private stopping = false;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -73,20 +76,31 @@ export class EndpointsService
 
   onApplicationBootstrap(): void {
     // Logged and tried at the next tick, as the lists are (`PkiService`).
-    this.timer = setInterval(
-      () =>
-        void this.probeDue().catch((error: Error) =>
+    this.timer = setInterval(() => {
+      if (this.stopping || this.probingDue) return;
+      const run = this.probeDue()
+        .catch((error: Error) =>
           this.logger.warn(
             `The endpoints due were not looked for: ${error.message}`,
           ),
-        ),
-      TICK_MS,
-    );
+        )
+        .finally(() => {
+          if (this.probingDue === run) this.probingDue = null;
+        });
+      this.probingDue = run;
+    }, TICK_MS);
     this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
+  async onApplicationShutdown(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    for (const t of this.soonTimers) clearTimeout(t);
+    this.soonTimers.clear();
+    await Promise.allSettled([
+      ...(this.probingDue ? [this.probingDue] : []),
+      ...this.running.values(),
+    ]);
   }
 
   async list(): Promise<EndpointView[]> {
@@ -98,14 +112,15 @@ export class EndpointsService
   }
 
   async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
-    const serverName =
-      dto.serverName && dto.serverName !== dto.host ? dto.serverName : '';
+    const host = dto.host.toLowerCase();
+    const rawSni = dto.serverName?.toLowerCase();
+    const serverName = rawSni && rawSni !== host ? rawSni : '';
     const [row] = await this.db
       .insert(certEndpoints)
       .values({
-        host: dto.host.toLowerCase(),
+        host,
         port: dto.port,
-        serverName: serverName.toLowerCase(),
+        serverName,
         origin: 'operator',
         addedBySubject: actor.subject,
         addedByUsername: actor.username,
@@ -113,9 +128,7 @@ export class EndpointsService
       .onConflictDoNothing()
       .returning();
     if (!row) {
-      throw new ConflictException(
-        `${dto.host}:${dto.port} is already watched.`,
-      );
+      throw new ConflictException(`${host}:${dto.port} is already watched.`);
     }
     await this.record('endpoint-added', actor, row, null, {});
     return (await this.tool.unavailable())
@@ -148,13 +161,18 @@ export class EndpointsService
 
   /** Probes it soon, and says nothing: for a certificate just issued. */
   probeSoon(id: string): void {
-    setTimeout(() => {
+    if (this.stopping) return;
+    const t = setTimeout(() => {
+      this.soonTimers.delete(t);
+      if (this.stopping) return;
       this.probe(id).catch((error: Error) =>
         this.logger.warn(
           `An endpoint just watched was not probed: ${error.message}`,
         ),
       );
-    }, 0).unref();
+    }, 0);
+    t.unref();
+    this.soonTimers.add(t);
   }
 
   async probeAll(): Promise<EndpointView[]> {
@@ -182,14 +200,15 @@ export class EndpointsService
   }
 
   private async inTurn(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || this.stopping) return;
     // Once for the round: no root is made or dropped by a probe.
     const roots = await this.roots();
-    await inBatches(ids, AT_ONCE, (id) =>
-      this.probe(id, roots).catch((error: Error) =>
+    await inBatches(ids, AT_ONCE, async (id) => {
+      if (this.stopping) return;
+      await this.probe(id, roots).catch((error: Error) =>
         this.logger.warn(`An endpoint was not probed: ${error.message}`),
-      ),
-    );
+      );
+    });
   }
 
   /** Every authority's root here, PEM: what a served chain is verified against. */

@@ -200,11 +200,14 @@ commissions, issues, renews, revokes and collects telemetry.
   release every hour, each failed ask changing nothing. Setup warns when it
   sets up a credential with no renewal pair and updates on.
 - **Expired** — the delegation passed `notAfter`, or the link above was severed.
-  The status route reports the tree as **cut**: guardian keeps commissioning,
-  issuing, renewing and revoking everything beneath it, and every anchor in a
-  sub-realm keeps exchanging data. What is lost is the tree above — its link,
-  bootstrap nodes, relays and peers — until a fresh credential arrives. An
-  expired credential is still ingested, with a warning.
+  The status route reports the tree as **cut**: every anchor already issued
+  before the lapse keeps exchanging data within its sub-realm, and revocation
+  and telemetry continue. Because `anchor` (`realm.CanIssue`) freezes new
+  issuance beneath an expired delegation, commissioning new nodes, minting
+  sub-realms, and renewing credentials pause — along with reachability to the
+  tree above (its link, bootstrap nodes, relays and external peers) — until a
+  fresh credential arrives. An expired credential is still ingested, with a
+  warning.
 
 **A fresh credential** for the same realm — renewed, or re-issued for an offline
 deployment — replaces `secrets/guardian_credential`; `./setup.sh` checks it as it
@@ -375,14 +378,14 @@ any host without first compiling one. Opting in is a separate release job,
 because it compiles OpenSSL and Node from source and takes 30-60 minutes:
 
 ```bash
-./build-node-fips.sh --tag registry.example/node-fips:24.22.3 --push   # your registry
+./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push   # your registry
 ```
 
 Then set `NODE_BASE` in `secrets/.env` (in `.env.example` before the first run)
 and re-run setup.sh. It checks the image is present or pullable and stops if it
 is not — and pulls only a name with a registry host in it, since one without is
 Docker Hub's; it never builds one, so a deployment can be timed. On the host that
-built it, the local name (`--tag guardian/node-fips:24.22.3`, no `--push`) does
+built it, the local name (`--tag guardian/node-fips:24.23.0`, no `--push`) does
 too. Keycloak runs in strict FIPS regardless of this choice.
 
 **Behind a proxy that inspects TLS**, the image builds fetch over a connection
@@ -391,7 +394,7 @@ bases that do, rather than editing a Dockerfile: an image `FROM` the stock base
 with the proxy's CA added -- `NODE_EXTRA_CA_CERTS` set to it for Node, the
 certificate in `/usr/local/share/ca-certificates/` for Debian, which Keycloak's
 build stages pick up when they install `ca-certificates`. Name them in the shell
-that runs setup: `NODE_BASE` for the API and the console (or in `secrets/.env`),
+that runs setup: `NODE_BASE` for the API, MCP server, and console (or in `secrets/.env`),
 `DEBIAN_BASE` for Keycloak's Debian stages, which compose passes on only when it
 is set, leaving the Dockerfile's pinned digest otherwise. The images still check
 every jar and release they fetch against the digests they carry.

@@ -102,6 +102,9 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
     session: {
       role,
       ...(outsider ? { externalAuditor: true } : {}),
+      ...(user.realmScope ? { realmScope: user.realmScope } : {}),
+      ...(user.memberships ? { memberships: user.memberships } : {}),
+      ...(user.permissions ? { permissions: user.permissions } : {}),
       subject: user.subject,
       name: user.username,
       username: user.username,

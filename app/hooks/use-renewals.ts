@@ -41,7 +41,7 @@ const RENEWAL_COUNT_CAP = 1000
 /**
  * `GET /realms/:id/renewals/history`: a realm's whole record over a period,
  * every node's or one node's, newest first, two hundred at a time. Requires
- * auditor.
+ * auditor or manager for accessible realms.
  */
 function useRenewalHistory(realmId: string, filter: RenewalFilter, enabled: boolean) {
   return useInfiniteQuery({
@@ -83,7 +83,7 @@ interface RenewalSummary {
   counts: Record<string, number>
 }
 
-/** `GET /realms/:id/renewals`: a realm's last day at a glance. Requires auditor. */
+/** `GET /realms/:id/renewals`: a realm's last day at a glance. Requires auditor or manager for accessible realms. */
 const renewalsQuery = (realmId: string) =>
   queryOptions({
     queryKey: renewalKeys.renewals(realmId),

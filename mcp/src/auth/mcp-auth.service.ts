@@ -12,6 +12,7 @@ import { mcpConfig } from '../config/mcp.config';
 import {
   GuardianApiClient,
   GuardianApiError,
+  readBoundedText,
 } from '../guardian/guardian-api.client';
 
 export type RealmScope = 'all' | 'specific' | 'own-created';
@@ -27,6 +28,18 @@ export interface AuthenticatedCaller {
   sourceAddr?: string;
 }
 
+export function hasPermission(
+  held: ReadonlySet<string>,
+  required: string,
+): boolean {
+  if (held.has(required)) return true;
+  if (required.endsWith(':read')) {
+    const resource = required.slice(0, -':read'.length);
+    if (held.has(`${resource}:write`)) return true;
+  }
+  return false;
+}
+
 interface AuthMeResponse {
   subject: string;
   username?: string;
@@ -34,6 +47,7 @@ interface AuthMeResponse {
   clientId?: string;
   serviceAccountId?: string;
   scopes?: string[];
+  permissions?: string[];
   realmScope?: RealmScope;
 }
 
@@ -163,13 +177,18 @@ export class McpAuthService {
       );
     }
 
+    const raw = Array.isArray(me.permissions)
+      ? me.permissions
+      : Array.isArray(me.scopes)
+        ? me.scopes
+        : [];
     return {
       accessToken,
       subject: me.subject,
       username: me.username ?? me.clientId,
       clientId: me.clientId,
       serviceAccountId: me.serviceAccountId,
-      scopes: new Set(Array.isArray(me.scopes) ? me.scopes : []),
+      scopes: new Set(raw),
       realmScope: me.realmScope ?? 'specific',
       sourceAddr,
     };
@@ -211,6 +230,7 @@ export class McpAuthService {
         method: 'POST',
         headers,
         body: form.toString(),
+        redirect: 'error',
         signal: AbortSignal.timeout(this.config.requestTimeoutMs),
       });
     } catch (error) {
@@ -224,6 +244,7 @@ export class McpAuthService {
     }
 
     if (!response.ok) {
+      await response.body?.cancel();
       if (response.status >= 500) {
         this.logger.warn(
           `Keycloak token endpoint returned ${response.status} for ${clientId}`,
@@ -239,7 +260,8 @@ export class McpAuthService {
 
     let body: unknown;
     try {
-      body = await response.json();
+      const raw = await readBoundedText(response, 64 * 1024);
+      body = JSON.parse(raw);
     } catch {
       this.logger.warn(
         `Keycloak returned non-JSON token response for ${clientId}`,

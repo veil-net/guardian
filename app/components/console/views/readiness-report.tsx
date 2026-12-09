@@ -11,7 +11,7 @@ import { PrintStyles, usePrintLight } from "@/components/console/discover/report
 import { NeedsAuditor } from "@/components/console/discover/scope"
 import { RequireCredential } from "@/components/console/first-run"
 import { ALL_REALMS, discoverHref, POLICY_LABEL, scopeFrom, SOURCE_LABEL, WINDOW_WORDS, type DiscoverScope } from "@/components/console/inventory/vocabulary"
-import { Loading, Page, PageHeader } from "@/components/console/primitives"
+import { Blocked, Loading, Page, PageHeader } from "@/components/console/primitives"
 import { useRealmChoice } from "@/components/console/realm-scope"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
@@ -69,10 +69,20 @@ function ReadinessReport() {
             <ArrowLeftIcon data-icon="inline-start" />
             Reports
           </Link>
-          <Button onClick={() => window.print()} disabled={!report.data}>
-            <PrinterIcon data-icon="inline-start" />
-            Print or save as PDF
-          </Button>
+          <Blocked
+            reason={
+              report.isPending
+                ? "Wait for the report to finish loading."
+                : !report.data
+                  ? "The report could not be prepared."
+                  : null
+            }
+          >
+            <Button onClick={() => window.print()} disabled={!report.data} focusableWhenDisabled className="data-disabled:opacity-50">
+              <PrinterIcon data-icon="inline-start" />
+              Print or save as PDF
+            </Button>
+          </Blocked>
         </>
       )}
     </PageHeader>
@@ -92,7 +102,7 @@ function ReadinessReport() {
       ) : report.isPending ? (
         <Loading label="Preparing the report…" lines={8} className="mx-auto w-full max-w-4xl bg-card p-8" />
       ) : report.error || !report.data ? (
-        <ReadError title="The report could not be prepared" error={report.error} className="mx-auto w-full max-w-4xl bg-card" />
+        <ReadError title="The report could not be prepared" error={report.error} retry={report} className="mx-auto w-full max-w-4xl bg-card" />
       ) : (
         <>
           <PrintStyles shortId={shortId(report.data.id)} />

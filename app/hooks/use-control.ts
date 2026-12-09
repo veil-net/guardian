@@ -116,7 +116,7 @@ function combineBlocks(results: UseQueryResult<RealmBlocks>[]) {
 /** The blocks in force in every overlay realm given, joined into one map. */
 function useRealmBlocks(realmIds: string[], { enabled, poll }: { enabled: boolean; poll: boolean }) {
   const blocks = useQueries({
-    queries: realmIds.map((id) => ({ ...blocksQuery(id, poll), enabled })),
+    queries: enabled ? realmIds.map((id) => blocksQuery(id, poll)) : [],
     combine: combineBlocks,
   })
   return {
@@ -160,7 +160,8 @@ function useUnblockNode() {
 
 /**
  * `GET /realms/:id/control-events`: the realm's record, newest first, two
- * hundred at a time; the next page is the query's `fetchNextPage`. Requires auditor.
+ * hundred at a time; the next page is the query's `fetchNextPage`. Requires
+ * auditor or manager for accessible realms.
  */
 function useControlEvents(realmId: string, enabled: boolean) {
   return useInfiniteQuery({ ...recordQuery<ApiControlEvent>(controlKeys.events(realmId), `${realmPath(realmId)}/control-events`), enabled })
@@ -169,7 +170,8 @@ function useControlEvents(realmId: string, enabled: boolean) {
 /**
  * `GET /realms/:id/control-events?node=`: one node's record alone, newest
  * first, a page at a time, under its realm's record's key, so every write
- * that reaches the realm's reaches it. Requires auditor.
+ * that reaches the realm's reaches it. Requires auditor or manager for
+ * accessible realms.
  */
 function useNodeControlEvents(node: NodeRef, enabled: boolean) {
   return useInfiniteQuery({

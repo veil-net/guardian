@@ -72,20 +72,21 @@ export function ConsoleBanners() {
             ) : undefined
           }
         >
-          Realms and nodes are unaffected; at expiry only the link to the parent tree is lost.
+          Realms and nodes keep running; at expiry, reachability to the parent tree and new credential issuance pause until renewed.
         </Banner>
       )}
 
       {g.adopted && g.cut && onTree && (
-        <Banner title="This realm tree is disconnected from the genesis tree. Realms and nodes in it are unaffected.">
-          The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. A new realm credential
-          restores the link without re-commissioning.
+        <Banner title="This realm tree is disconnected from the genesis tree. Existing realms and nodes continue to work.">
+          The delegation expired on {g.credential.notAfterLabel}, or the parent link was severed. Existing nodes keep
+          exchanging data, while new commissioning and credential renewal pause until a fresh realm credential restores
+          the link.
         </Banner>
       )}
 
       {/* A question, not a fault: it folds away when dismissed. A phone keeps it to one line, which leads to the steps. */}
       <AnimatePresence initial={false}>
-        {onHome && g.can.realm && !g.state.bannerDismissed && !bootstrapReplaced && (
+        {onHome && g.can.realm && !g.state.bannerDismissed && checklist.isSuccess && !bootstrapReplaced && (
           <motion.div key="bootstrap-admin" {...collapse} className="print:hidden">
             <Banner
               className="max-md:hidden"
@@ -111,7 +112,10 @@ export function ConsoleBanners() {
             >
               Replace bootstrap-admin with a permanent break-glass administrator on Stack &amp; compliance.
             </Banner>
-            <div role="status" className="flex items-center bg-foreground/24 md:hidden dark:bg-foreground/16">
+            <div
+              role="status"
+              className="flex items-center bg-foreground/24 text-sm shadow-[inset_2px_0_0_var(--foreground)] md:hidden dark:bg-foreground/16"
+            >
               <Link
                 href="/deployment"
                 className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3 font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"

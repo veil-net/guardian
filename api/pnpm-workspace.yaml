@@ -22,19 +22,15 @@ allowBuilds:
   unrs-resolver: true
 # Each override applies only to the vulnerable range of one package and lifts it
 # to the first patched release, so it stops matching as soon as the parent moves
-# on and can then be deleted. body-parser, multer, proxy-addr and qs are on the
-# request path through express (@nestjs/platform-express pins multer exactly,
-# so only an override moves it past a release it names); the rest are build and test
-# tooling. Written by `pnpm audit --fix`, or by hand in its form where --fix
-# would also force a dev-only package across a major (minimatch, glob).
+# on and can then be deleted. body-parser is on the request path through
+# express; the rest are build and test tooling. Written by `pnpm audit --fix`,
+# or by hand in its form where --fix would also force a dev-only package across
+# a major (minimatch, glob).
 overrides:
   body-parser@>=2.0.0 <2.4.0: ^2.4.0
   esbuild@<=0.24.2: ^0.25.0
   fast-uri@>=3.0.0 <3.1.9: ^3.1.9
   glob@>=9.0.0 <=14.0.1: ^14.0.2
   js-yaml@>=3.0.0 <3.15.2: ^3.15.2
-  js-yaml@>=4.0.0 <4.3.2: ^4.3.2
+  minimatch@>=11.0.6 <=11.0.9: ^11.0.10
   minimatch@>=7.0.0 <11.0.1: ^11.0.1
-  multer@>=2.0.0 <2.5.0: ^2.5.0
-  proxy-addr@>=1.1.0 <2.0.8: ^2.0.8
-  qs@>=2.2.5 <6.16.0: ^6.16.0

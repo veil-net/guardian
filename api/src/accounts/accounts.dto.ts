@@ -1,67 +1,16 @@
-import { Transform } from 'class-transformer';
-import {
-  IsBoolean,
-  IsEmail,
-  IsIn,
-  IsOptional,
-  IsString,
-  Length,
-  Matches,
-  ValidateIf,
-} from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, ValidateIf } from 'class-validator';
 
 import {
   ASSIGNABLE_ROLES,
   type AssignableRole,
   GuardianRole,
 } from '../auth/roles';
-import { trim } from '../common/dto';
+import { AccountIdentityDto } from '../common/dto';
 import type { AccountEventRow, AccountRealmScope } from '../database/schema';
-
-/**
- * Usernames as guardian makes them: lowercase, because Keycloak lowercases
- * every username it stores and an admin should see the name they typed; and
- * never `service-account-…`, which is Keycloak's prefix for a client's own
- * user. `setup.sh --first-admin` applies the same rule.
- */
-const USERNAME = /^[a-z0-9][a-z0-9._-]{1,62}$/;
 
 const ROLES = [...ASSIGNABLE_ROLES];
 
-const trimLower = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toLowerCase() : value,
-  );
-
-export class CreateAccountDto {
-  @IsString()
-  @trimLower()
-  @Matches(USERNAME, {
-    message:
-      'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
-  })
-  @Matches(/^(?!service-account-)/, {
-    message:
-      'username must not start with "service-account-", which Keycloak reserves for client service accounts',
-  })
-  username!: string;
-
-  @IsString()
-  @trim()
-  @Length(1, 64)
-  firstName!: string;
-
-  @IsString()
-  @trim()
-  @Length(1, 64)
-  lastName!: string;
-
-  @IsOptional()
-  @trim()
-  @IsEmail()
-  @Length(3, 254)
-  email?: string;
-
+export class CreateAccountDto extends AccountIdentityDto {
   /** One of the four human roles, or null. */
   @ValidateIf((_, value) => value !== null)
   @IsIn(ROLES, { message: `role must be one of ${ROLES.join(', ')}, or null` })

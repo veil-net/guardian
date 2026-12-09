@@ -7,7 +7,7 @@
 #
 # Two OpenSSL versions are involved, deliberately:
 #
-#   3.5.9  -- the libcrypto/libssl Node links against. Current, patched.
+#   3.5.10 -- the libcrypto/libssl Node links against. Current, patched.
 #   3.1.2  -- the *validated* FIPS provider module (CMVP cert #4985, valid to
 #             2030-03-10). Only fips.so is taken from this build.
 #
@@ -19,23 +19,28 @@
 # FIPS 140-2, historical since 2026-09-21.
 #
 # This image is slow to build (Node from source, ~30-60 min). Build it once,
-# push it to your registry, and reference it by digest from api/ and app/.
+# push it to your registry, and reference it by digest from api/, mcp/, and app/.
 # See docs/fips.md.
 
 ARG DEBIAN_BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # ---------------------------------------------------------------------------
-# Stage 1: build OpenSSL 3.5.9 (the runtime library)
+# Shared build toolchain (reused by openssl-lib, openssl-fips, and node-build)
 # ---------------------------------------------------------------------------
-FROM ${DEBIAN_BASE} AS openssl-lib
-
-ARG OPENSSL_LIB_VERSION=3.5.9
-ARG OPENSSL_LIB_SHA256=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+FROM ${DEBIAN_BASE} AS toolchain
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential perl curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# Stage 1: build OpenSSL 3.5.10 (the runtime library)
+# ---------------------------------------------------------------------------
+FROM toolchain AS openssl-lib
+
+ARG OPENSSL_LIB_VERSION=3.5.10
+ARG OPENSSL_LIB_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 WORKDIR /usr/src
 RUN curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_LIB_VERSION}/openssl-${OPENSSL_LIB_VERSION}.tar.gz" \
@@ -55,15 +60,10 @@ RUN ./Configure \
 # ---------------------------------------------------------------------------
 # Stage 2: build the validated OpenSSL 3.1.2 FIPS provider
 # ---------------------------------------------------------------------------
-FROM ${DEBIAN_BASE} AS openssl-fips
+FROM toolchain AS openssl-fips
 
 ARG OPENSSL_FIPS_VERSION=3.1.2
 ARG OPENSSL_FIPS_SHA256=a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539
-
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      build-essential perl curl ca-certificates \
- && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /usr/src
 RUN curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_FIPS_VERSION}/openssl-${OPENSSL_FIPS_VERSION}.tar.gz" \
@@ -85,7 +85,7 @@ RUN ./Configure \
 # ---------------------------------------------------------------------------
 # Stage 3: assemble OpenSSL, run fipsinstall, build Node
 # ---------------------------------------------------------------------------
-FROM ${DEBIAN_BASE} AS node-build
+FROM toolchain AS node-build
 
 # An LTS line, never "latest", and always that line's newest release. Node's
 # even-numbered lines enter LTS about six months after they ship and the odd
@@ -102,12 +102,12 @@ FROM ${DEBIAN_BASE} AS node-build
 #
 #   curl -s https://nodejs.org/dist/index.json | jq -r 'map(select(.version | startswith("v24.")))[0].version'
 #   curl -s https://nodejs.org/dist/vX.Y.Z/SHASUMS256.txt | grep 'node-vX.Y.Z.tar.xz$'
-ARG NODE_VERSION=24.22.3
-ARG NODE_SHA256=48ca3aa8a9b02133356922ef4fc80200e00598c80a4ef446f7c39a459222593d
+ARG NODE_VERSION=24.23.0
+ARG NODE_SHA256=762120ef4b869f99a4225f6b5c469a6f62e103569b4888ae0f56da82e14b404e
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      build-essential python3 curl ca-certificates xz-utils \
+      python3 xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=openssl-lib  /opt/openssl /opt/openssl

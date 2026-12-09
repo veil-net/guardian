@@ -25,6 +25,9 @@ export interface SessionUser {
   username: string
   email: string | null
   roles: string[]
+  realmScope?: "all" | "specific" | "owned-nodes" | "none"
+  memberships?: { realmId: string; realmName: string; access: "viewer" | "operator" }[]
+  permissions?: string[]
 }
 
 export interface Session {

@@ -7,9 +7,13 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 
-import { CurrentUser, Roles, ServiceScope } from '../auth/decorators';
+import {
+  CurrentUser,
+  DenyUserOnly,
+  RequirePermission,
+} from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianPrincipal } from '../auth/roles';
 import { rangeFilename, slug, streamedAttachment } from '../common/files';
 import { NodeRangeQueryDto, toRange, type Page } from '../common/paging';
 import type { RealmRenewalSummary, RealmRenewalView } from './conflux-node.dto';
@@ -43,8 +47,8 @@ export class ConfluxNodeRenewalsController {
   ) {}
 
   @Get()
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('telemetry:read', 'audit:read')
+  @RequirePermission('telemetry:read', 'audit-logs:read')
+  @DenyUserOnly()
   async summary(
     @Param('realmId', uuid) realmId: string,
     @CurrentUser() user: GuardianPrincipal,
@@ -55,8 +59,8 @@ export class ConfluxNodeRenewalsController {
 
   /** `?from&to&limit&cursor`, and `node` for one node's. */
   @Get('history')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('telemetry:read', 'audit:read')
+  @RequirePermission('telemetry:read', 'audit-logs:read')
+  @DenyUserOnly()
   async history(
     @Param('realmId', uuid) realmId: string,
     @Query() query: NodeRangeQueryDto,
@@ -68,8 +72,8 @@ export class ConfluxNodeRenewalsController {
 
   /** `?from&to`, and `node` for one node's. */
   @Get('history.csv')
-  @Roles(GuardianRole.Auditor, GuardianRole.Manager)
-  @ServiceScope('telemetry:read', 'audit:read')
+  @RequirePermission('telemetry:read', 'audit-logs:read')
+  @DenyUserOnly()
   async historyCsv(
     @Param('realmId', uuid) realmId: string,
     @Query() query: NodeRangeQueryDto,

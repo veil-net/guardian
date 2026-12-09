@@ -46,15 +46,21 @@ export class McpController {
       sessionIdGenerator: undefined,
     });
 
-    res.on('close', () => {
-      void transport.close();
-      void server.close();
-    });
+    let closed = false;
+    const closeOnce = () => {
+      if (closed) return;
+      closed = true;
+      void transport.close().catch(() => undefined);
+      void server.close().catch(() => undefined);
+    };
+
+    res.once('close', closeOnce);
 
     try {
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch (error) {
+      closeOnce();
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.error(`MCP request failed for ${caller.clientId}: ${detail}`);
       if (!res.headersSent) {

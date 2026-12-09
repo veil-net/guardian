@@ -24,6 +24,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useAudit } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
+import { decodeSegment } from "@/lib/guardian/format"
 
 /**
  * The page's place, the realm scope (from `md` up; a phone has it beside the
@@ -40,12 +41,15 @@ export function ConsoleHeader() {
   const canVisitProduct = !!product && allowedProducts.some((p) => p.id === product.id)
 
   // An overlay realm's own page sits beneath Realms, a person's beneath People, an audit beneath Audits.
-  const realmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
+  const rawRealmId = pathname.match(/^\/protect\/realms\/([^/]+)$/)?.[1]
+  const realmId = rawRealmId ? decodeSegment(rawRealmId) : undefined
   const realm = realmId ? g.realmById(realmId) : undefined
-  const personId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]
+  const rawPersonId = pathname.match(/^\/manage\/people\/([^/]+)$/)?.[1]
+  const personId = rawPersonId ? decodeSegment(rawPersonId) : undefined
   const accounts = useAccounts(g.can.manage && !!personId)
   const person = personId ? accounts.data?.[personId] : undefined
-  const auditId = pathname.match(/^\/audit\/audits\/([^/]+)$/)?.[1]
+  const rawAuditId = pathname.match(/^\/audit\/audits\/([^/]+)$/)?.[1]
+  const auditId = rawAuditId ? decodeSegment(rawAuditId) : undefined
   const audit = useAudit(auditId ?? "", g.can.audit && !!auditId)
   const beneath = realm
     ? g.realmView(realm).title

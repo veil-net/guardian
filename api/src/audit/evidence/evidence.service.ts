@@ -264,26 +264,26 @@ export class EvidenceService {
       (a) => a.role === GuardianRole.Admin || a.role === GuardianRole.Manager,
     );
     const ids = held.map((a) => a.id);
-    const commissioned = ids.length
-      ? await this.db
-          .select({ by: nodes.issuedBy, n: count() })
-          .from(nodes)
-          .where(inArray(nodes.issuedBy, ids))
-          .groupBy(nodes.issuedBy)
-      : [];
-    const issued = ids.length
-      ? await this.db
-          .select({ by: pkiEvents.actorSubject, n: count() })
-          .from(pkiEvents)
-          .where(
-            and(
-              inArray(pkiEvents.actorSubject, ids),
-              eq(pkiEvents.action, 'issued'),
-              ...period(pkiEvents.at, q),
-            ),
-          )
-          .groupBy(pkiEvents.actorSubject)
-      : [];
+    const [commissioned, issued] = ids.length
+      ? await Promise.all([
+          this.db
+            .select({ by: nodes.issuedBy, n: count() })
+            .from(nodes)
+            .where(inArray(nodes.issuedBy, ids))
+            .groupBy(nodes.issuedBy),
+          this.db
+            .select({ by: pkiEvents.actorSubject, n: count() })
+            .from(pkiEvents)
+            .where(
+              and(
+                inArray(pkiEvents.actorSubject, ids),
+                eq(pkiEvents.action, 'issued'),
+                ...period(pkiEvents.at, q),
+              ),
+            )
+            .groupBy(pkiEvents.actorSubject),
+        ])
+      : [[], []];
     const of = (rows: { by: string | null; n: number }[], id: string) =>
       rows.find((r) => r.by === id)?.n ?? 0;
     return {
@@ -430,37 +430,39 @@ export class EvidenceService {
   }
 
   private async revocations(q: EvidenceQuery): Promise<EvidenceOutput> {
-    const machines = await this.db
-      .select({
-        name: nodes.name,
-        realm: realms.name,
-        at: nodes.revokedAt,
-        by: nodes.revokedBy,
-      })
-      .from(nodes)
-      .innerJoin(realms, eq(realms.id, nodes.realmId))
-      .where(
-        and(
-          inRealms(nodes.realmId, q),
-          sql`${nodes.revokedAt} IS NOT NULL`,
-          ...period(nodes.revokedAt, q),
+    const [machines, certificates] = await Promise.all([
+      this.db
+        .select({
+          name: nodes.name,
+          realm: realms.name,
+          at: nodes.revokedAt,
+          by: nodes.revokedBy,
+        })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            inRealms(nodes.realmId, q),
+            sql`${nodes.revokedAt} IS NOT NULL`,
+            ...period(nodes.revokedAt, q),
+          ),
         ),
-      );
-    const certificates = await this.db
-      .select({
-        at: pkiEvents.at,
-        serial: pkiEvents.serial,
-        by: pkiEvents.actorUsername,
-        details: pkiEvents.details,
-      })
-      .from(pkiEvents)
-      .where(
-        and(
-          eq(pkiEvents.action, 'revoked'),
-          eq(pkiEvents.outcome, 'done'),
-          ...period(pkiEvents.at, q),
+      this.db
+        .select({
+          at: pkiEvents.at,
+          serial: pkiEvents.serial,
+          by: pkiEvents.actorUsername,
+          details: pkiEvents.details,
+        })
+        .from(pkiEvents)
+        .where(
+          and(
+            eq(pkiEvents.action, 'revoked'),
+            eq(pkiEvents.outcome, 'done'),
+            ...period(pkiEvents.at, q),
+          ),
         ),
-      );
+    ]);
     const names = await usernames(
       this.db,
       machines.map((m) => m.by),
@@ -834,6 +836,3 @@ function inRealms(
 
 /** The items read from Keycloak's records, through the `guardian-audit` client. */
 const KEYCLOAK_ITEMS = new Set<string>(['sign-ins', 'keycloak-changes']);
-
-/** Re-exported for the pack builder's `Readable` checks. */
-export { Readable };

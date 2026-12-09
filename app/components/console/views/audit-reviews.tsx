@@ -11,7 +11,7 @@ import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components
 import { closing, CloseReviewDialog, decidable, DecisionEdit, refusalToDecide, useAdminsNow } from "@/components/console/audit/review-controls"
 import { Mark, periodWords, reviewSaid, reviewsHref } from "@/components/console/audit/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { NeedsAuditor, useAddressParams } from "@/components/console/discover/scope"
 import { TileCounts, type TileCount } from "@/components/console/figure-tiles"
 import { InfoTip } from "@/components/console/info-tip"
@@ -36,7 +36,7 @@ import { useConsole } from "@/hooks/use-console"
 import type { ApiReview, ApiReviewDetail, ApiReviewItem } from "@/lib/guardian/api-types"
 import { fdate, plural } from "@/lib/guardian/format"
 import { toneBadge, type Tone } from "@/lib/guardian/tone"
-import { ReadError } from "@/components/console/states"
+import { EmptyState, ReadError, type Retryable } from "@/components/console/states"
 
 const head = tableHead
 const cell = tableCell
@@ -96,7 +96,7 @@ function Reviews() {
   return (
     <>
       {chosen && <Review key={chosen.id} id={chosen.id} />}
-      <AllReviews all={all} chosen={chosen?.id} pending={reviews.isPending} error={reviews.error?.message} onChoose={(id) => set({ review: id })} />
+      <AllReviews all={all} chosen={chosen?.id} pending={reviews.isPending} error={reviews.error} retry={reviews} onChoose={(id) => set({ review: id })} />
     </>
   )
 }
@@ -107,12 +107,14 @@ function AllReviews({
   chosen,
   pending,
   error,
+  retry,
   onChoose,
 }: {
   all: ApiReview[]
   chosen?: string
   pending: boolean
-  error?: string
+  error?: Error | null
+  retry: Retryable
   onChoose: (id: string) => void
 }) {
   const refresh = useRefreshReviews(chosen)
@@ -231,12 +233,17 @@ function AllReviews({
         </TableRows>
       </Table>
       {pending && <Loading label="Loading access reviews…" shape="rows" lines={3} />}
-      {!pending && error && <ReadError title="Access reviews could not be loaded" error={error} />}
-      {!pending && !error && rows.length === 0 && (
-        <NoMatch onClear={q ? () => setQuery("") : undefined}>
-          {q ? "No access reviews match." : "No access reviews. An admin can start one."}
-        </NoMatch>
-      )}
+      {!pending && error && <ReadError title="Access reviews could not be loaded" error={error} retry={retry} />}
+      {!pending && !error && rows.length === 0 &&
+        (all.length === 0 ? (
+          <EmptyState icon={<ScaleIcon />} title="No access reviews" className="py-10">
+            Start an access review to record keep, change, or remove decisions for every account.
+          </EmptyState>
+        ) : (
+          <NoMatch detail={narrowedBy(query, [])} onClear={q ? () => setQuery("") : undefined}>
+            No access reviews match.
+          </NoMatch>
+        ))}
       {all.length > 0 && <DataPager pager={pager} />}
     </Card>
   )
@@ -299,6 +306,7 @@ function dutiesOf(r: ApiReviewDetail, me: string, admins: string[]) {
 
 function ReviewCard({ r }: { r: ApiReviewDetail }) {
   const g = useConsole()
+  const refresh = useRefreshReviews(r.id)
   const me = g.session.username
   const admin = g.can.realm
   const open = r.status === "open"
@@ -332,7 +340,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
           <Button
             disabled={!!close.refused}
             aria-describedby={close.refused ? whyId : undefined}
-            className="max-md:flex-1"
+            className="w-full"
             onClick={() => setCloseOpen(true)}
           >
             Close review
@@ -390,6 +398,7 @@ function ReviewCard({ r }: { r: ApiReviewDetail }) {
             { value: "decided", label: "Decided", count: r.rows.filter((x) => !!x.decision).length },
           ]}
         />
+        <TableRefresh refresh={refresh} label="Refresh review" />
       </DataToolbar>
 
       <ul aria-label="Accounts in this review" className="divide-y md:hidden">

@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { KeyRoundIcon } from "lucide-react"
+import { BoxIcon, KeyRoundIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -21,7 +21,7 @@ import { useControlEvents, useRealmCompartments } from "@/hooks/use-control"
 import { useConsole, type RealmView } from "@/hooks/use-console"
 import type { ApiRealmCompartments } from "@/lib/guardian/api-types"
 import { ago, plural } from "@/lib/guardian/format"
-import { EmptyState, ReadError, RoleRequired } from "@/components/console/states"
+import { emptyCard, EmptyState, ReadError, RoleRequired } from "@/components/console/states"
 
 /**
  * Access, one realm at a time: where each node sits and so which nodes can
@@ -63,7 +63,7 @@ function Access() {
     return (
       <Page>
         <PageHeader title="Access" description="Compartments, blocks and control orders." />
-        <EmptyState title="No realms available" className="bg-card ring-1 ring-foreground/10">
+        <EmptyState icon={<BoxIcon />} title="No realms available" className={emptyCard}>
           {g.isUserOnly
             ? "You do not own any active nodes yet. Once a manager assigns a node to you, its realm access rules appear here."
             : "No active sub-realms are currently allocated to your account."}
@@ -96,7 +96,11 @@ function Access() {
         )}
       </PageHeader>
 
-      <AccessTiles r={r} rows={g.can.realm ? rows : null} />
+      <AccessTiles
+        r={r}
+        rows={g.can.realm ? rows : null}
+        compartmentsPending={g.can.realm && compartments.isPending}
+      />
 
       {g.can.realm &&
         (compartments.isPending ? (
@@ -128,12 +132,25 @@ function Access() {
  * Access at a glance: where the nodes sit and who reaches whom (an admin's,
  * from the compartments), the blocks in force, and where control is given from.
  */
-function AccessTiles({ r, rows }: { r: RealmView; rows: ApiRealmCompartments[] | null }) {
+function AccessTiles({
+  r,
+  rows,
+  compartmentsPending,
+}: {
+  r: RealmView
+  rows: ApiRealmCompartments[] | null
+  compartmentsPending: boolean
+}) {
   const g = useConsole()
   const blocks = g.blocksOf(r.id).blocks.length
   const active = g.active.filter((n) => n.realm === r.id).length
   const tiles: Tile[] = []
-  if (rows?.length) {
+  if (compartmentsPending) {
+    tiles.push(
+      { key: "compartments", label: "Compartments", state: "loading", figure: 0, context: "" },
+      { key: "reach", label: "Reachability", state: "loading", figure: 0, context: "" }
+    )
+  } else if (rows?.length) {
     const sets = rows.map(currentTaints)
     const groups = new Set(sets.flat()).size + (sets.some((x) => !x.length) ? 1 : 0)
     const moved = rows.filter((c) => c.moved).length
@@ -162,23 +179,30 @@ function AccessTiles({ r, rows }: { r: RealmView; rows: ApiRealmCompartments[] |
           { key: "moved", n: moved, word: "moved" },
         ],
       },
-      {
-        key: "reach",
-        label: "Reachability",
-        figure: pairs - apart,
-        context: `of ${plural(pairs, "pair")} can exchange data`,
-        bar: {
-          label: `${pairs - apart} pairs can exchange data, ${apart} cannot`,
-          parts: [
-            { key: "yes", value: pairs - apart, tone: "ok" },
-            { key: "no", value: apart, tone: "muted" },
-          ],
-        },
-        counts: [
-          { key: "yes", tone: "ok", n: pairs - apart, word: "can exchange" },
-          { key: "no", tone: "muted", n: apart, word: "isolated" },
-        ],
-      }
+      rows.length < 2
+        ? {
+            key: "reach",
+            label: "Reachability",
+            figure: "—",
+            context: "Only 1 active node",
+          }
+        : {
+            key: "reach",
+            label: "Reachability",
+            figure: pairs - apart,
+            context: `of ${plural(pairs, "pair")} can exchange data`,
+            bar: {
+              label: `${pairs - apart} pairs can exchange data, ${apart} cannot`,
+              parts: [
+                { key: "yes", value: pairs - apart, tone: "ok" },
+                { key: "no", value: apart, tone: "muted" },
+              ],
+            },
+            counts: [
+              { key: "yes", tone: "ok", n: pairs - apart, word: "can exchange" },
+              { key: "no", tone: "muted", n: apart, word: "isolated" },
+            ],
+          }
     )
   }
   tiles.push(
@@ -259,7 +283,17 @@ function NetworksServed({ r, className }: { r: RealmView; className?: string }) 
             const offered = (e.details.offered as string[] | undefined) ?? []
             return (
               <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2.5 text-xs">
-                <span className="w-28 shrink-0 truncate font-mono font-medium">{node?.name ?? "—"}</span>
+                {node ? (
+                  <button
+                    type="button"
+                    onClick={() => g.openNode(node.id)}
+                    className={cn(linkText, "w-28 shrink-0 truncate text-left font-mono font-medium")}
+                  >
+                    {node.name}
+                  </button>
+                ) : (
+                  <span className="w-28 shrink-0 truncate font-mono font-medium">—</span>
+                )}
                 <span className="min-w-0 flex-1 font-mono wrap-anywhere">{offered.length ? offered.join(", ") : "None"}</span>
                 <span className="text-muted-foreground">
                   {ago(e.at)} · {e.actor}

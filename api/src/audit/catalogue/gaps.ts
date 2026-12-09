@@ -69,7 +69,7 @@ export const GAPS: Gap[] = [
   {
     number: 10,
     title: "A schema change resets guardian's database",
-    status: 'open',
+    status: 'closed',
     against: ['nist-800-53:CP-10', 'nist-800-53:CM-3', 'cps230:continuity'],
   },
   {

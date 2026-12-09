@@ -102,13 +102,16 @@ Three consequences run through the whole design:
 **An operator's nodes never call anybody but this guardian.** Their `renewalUrl`
 names it, and it signs fresh chains from a realm root it holds.
 
-**A lapsed delegation from above does not stop any of that.** It cuts the tree at
-that edge and revokes nothing: every anchor beneath keeps its credential, its
-address and its realm; `Chain.CutDepth` records where the still-live subtree begins;
-and `MayExchangeData` consults nothing above, so two anchors in one realm exchange
-data "however badly the tree above them is broken". What a lapse costs is their
-bootstrap, their relays and their anchors as peers — which is exactly why this
-guardian's own genesis nodes are the bootstrap list in every manifest it writes.
+**A lapsed delegation from above does not stop existing nodes.** It cuts the tree at
+that edge and revokes nothing: every anchor already issued before the lapse keeps
+its credential, its address and its realm; `Chain.CutDepth` records where the
+still-live subtree begins; and `MayExchangeData` consults nothing above, so two
+anchors in one realm exchange data "however badly the tree above them is broken".
+What a lapse costs is their bootstrap, their relays, their anchors as peers —
+which is why this guardian's own genesis nodes are the bootstrap list in every
+manifest it writes — and, once the delegation has passed `notAfter`, new issuance
+or renewal beneath the expired link (`anchor` `realm.CanIssue`) until a fresh
+delegation is adopted.
 
 That is why a node credential is clamped to its **sub-realm's** delegation and never
 to this guardian's delegation from above. The argument is at the clamp site, in
@@ -158,9 +161,11 @@ then picks up. Before a paid period rolls over, a renewal answers the same `notA
 again, and guardian asks once more just after it.
 Without one it never calls out, and the status route says renewal is **offline**,
 which is a state rather than an error. Past `notAfter`, or once `severedAt` passes,
-the realm is **cut** from the genesis tree: it keeps commissioning, issuing,
-renewing and revoking everything beneath it, and two anchors in one sub-realm keep
-exchanging data. An expired credential is still ingested, with a warning.
+the realm is **cut** from the genesis tree: two anchors already issued in one
+sub-realm keep exchanging data and revocation and telemetry continue, while new
+commissioning, delegation and credential renewal beneath the expired link pause
+(`anchor` `realm.CanIssue`) until a fresh credential arrives. An expired
+credential is still ingested, with a warning.
 
 **What a renewal installs.** Traveller answers with the fresh `chain` and, beside it,
 the `link` it re-signed. Guardian adopts the chain and ignores the link, because the

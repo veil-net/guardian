@@ -113,12 +113,21 @@ export class GuardianChecklistService {
       dto.bootstrapPassword,
     );
 
-    const bootstrapUsers = await this.masterCall<MasterUser[]>(
-      keycloakUrl,
-      token,
-      'GET',
-      `/users?username=${encodeURIComponent(bootstrapUsername)}&exact=true`,
-    );
+    const [bootstrapUsers, existing, adminRole] = await Promise.all([
+      this.masterCall<MasterUser[]>(
+        keycloakUrl,
+        token,
+        'GET',
+        `/users?username=${encodeURIComponent(bootstrapUsername)}&exact=true`,
+      ),
+      this.masterCall<MasterUser[]>(
+        keycloakUrl,
+        token,
+        'GET',
+        `/users?username=${encodeURIComponent(dto.username)}&exact=true`,
+      ),
+      this.masterCall<MasterRole>(keycloakUrl, token, 'GET', '/roles/admin'),
+    ]);
     const bootstrapUser = bootstrapUsers.find(
       (u) => u.username.toLowerCase() === bootstrapUsername.toLowerCase(),
     );
@@ -128,12 +137,6 @@ export class GuardianChecklistService {
       );
     }
 
-    const existing = await this.masterCall<MasterUser[]>(
-      keycloakUrl,
-      token,
-      'GET',
-      `/users?username=${encodeURIComponent(dto.username)}&exact=true`,
-    );
     if (
       existing.some(
         (u) => u.username.toLowerCase() === dto.username.toLowerCase(),
@@ -183,12 +186,6 @@ export class GuardianChecklistService {
     }
 
     try {
-      const adminRole = await this.masterCall<MasterRole>(
-        keycloakUrl,
-        token,
-        'GET',
-        '/roles/admin',
-      );
       await this.masterCall<void>(
         keycloakUrl,
         token,
@@ -221,7 +218,46 @@ export class GuardianChecklistService {
       throw error;
     }
 
+    // Revoke every other active master-realm session of bootstrap-admin BEFORE
+    // disabling it — Keycloak rejects bearer tokens of disabled users with 401,
+    // so revoking after PUT { enabled: false } would fail on our own token.
+    const currentSid = jwtSessionId(token);
+    if (!currentSid) {
+      this.logger.warn(
+        `Could not determine current session ID from master token; skipping pre-disable session revocation for '${bootstrapUsername}' to avoid self-revocation.`,
+      );
+    } else {
+      try {
+        const sessions = await this.masterCall<{ id: string }[]>(
+          keycloakUrl,
+          token,
+          'GET',
+          `/users/${encodeURIComponent(bootstrapUser.id)}/sessions`,
+        );
+        for (const s of sessions) {
+          if (!s.id || s.id === currentSid) continue;
+          try {
+            await this.masterCall<void>(
+              keycloakUrl,
+              token,
+              'DELETE',
+              `/sessions/${encodeURIComponent(s.id)}`,
+            );
+          } catch (err: unknown) {
+            this.logger.warn(
+              `Could not revoke Keycloak session '${s.id}' for '${bootstrapUsername}': ${String(err)}`,
+            );
+          }
+        }
+      } catch (err: unknown) {
+        this.logger.warn(
+          `Could not list existing Keycloak sessions for '${bootstrapUsername}' before disabling: ${String(err)}`,
+        );
+      }
+    }
+
     // Disable bootstrap-admin only after the replacement is created and verified.
+    // Disabling immediately invalidates this admin-cli token on subsequent calls.
     await this.masterCall<void>(
       keycloakUrl,
       token,
@@ -316,11 +352,13 @@ export class GuardianChecklistService {
     }
 
     if (response.status === 400 || response.status === 401) {
+      await response.body?.cancel();
       throw new BadRequestException(
         'Keycloak rejected the bootstrap admin credentials. Verify the username and password from secrets/keycloak_bootstrap_password (or attest below if bootstrap-admin is already disabled).',
       );
     }
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak returned HTTP ${response.status} while authenticating the bootstrap admin.`,
       );
@@ -366,6 +404,7 @@ export class GuardianChecklistService {
     }
 
     if (response.status === 409) {
+      await response.body?.cancel();
       throw new ConflictException(
         'A master-realm administrator with that username or email already exists.',
       );
@@ -379,11 +418,14 @@ export class GuardianChecklistService {
       );
     }
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak returned HTTP ${response.status} while creating the break-glass administrator.`,
       );
     }
-    return response.headers.get('location');
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    return location;
   }
 
   private async masterCall<T>(
@@ -412,11 +454,13 @@ export class GuardianChecklistService {
     }
 
     if (!response.ok) {
+      await response.body?.cancel();
       throw new ServiceUnavailableException(
         `Keycloak returned HTTP ${response.status} on master realm operation.`,
       );
     }
     if (response.status === 204 || method === 'PUT' || method === 'DELETE') {
+      await response.body?.cancel();
       return undefined as T;
     }
     let text: string;
@@ -435,5 +479,22 @@ export class GuardianChecklistService {
         'Keycloak returned malformed JSON on master realm operation.',
       );
     }
+  }
+}
+
+/** Extracts the `sid` (or legacy `session_state`) claim from a Keycloak JWT without verifying (used only to skip our own admin-cli session before disabling). */
+function jwtSessionId(token: string): string | undefined {
+  const parts = token.split('.');
+  if (parts.length !== 3) return undefined;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    ) as { sid?: unknown; session_state?: unknown };
+    const candidate = payload.sid ?? payload.session_state;
+    return typeof candidate === 'string' && candidate.length > 0
+      ? candidate
+      : undefined;
+  } catch {
+    return undefined;
   }
 }

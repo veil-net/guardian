@@ -203,7 +203,7 @@ export class AuditService {
       .limit(limit);
     const names = await usernames(
       db,
-      rows.map((r) => r.userSubject),
+      rows.filter((r) => !r.username).map((r) => r.userSubject),
     );
     return rows.map((r) => ({
       ...r,

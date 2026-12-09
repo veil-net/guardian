@@ -1,6 +1,14 @@
 "use client"
 
-import { queryOptions, useMutation, useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import {
+  queryOptions,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query"
 
 import type { ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
 import { nodeFromApi } from "@/lib/guardian/map"
@@ -63,9 +71,20 @@ function useNode(realmId: string | undefined, nodeId: string | undefined) {
 }
 
 /**
+ * The record, its realm's and every realm's, each with its latest page beneath
+ * it: `controlKeys.events` and `controlKeys.all`, spelled out, since those keys
+ * build on these and a parent never imports a child.
+ */
+const settleControl = (client: QueryClient, realmId: string) =>
+  Promise.all([
+    client.invalidateQueries({ queryKey: [...realmKeys.realm(realmId), "control-events"] }),
+    client.invalidateQueries({ queryKey: ["control-events"] }),
+  ])
+
+/**
  * A node's manifest, fetched when a dialog asks for it and never again on its
  * own: the API logs every fetch, so no refetch on focus and no retry.
- * `GET /realms/:id/nodes/:id/manifest`. Requires manager.
+ * `GET /realms/:id/nodes/:id/manifest`. Requires manager, or user on owned active nodes.
  */
 function useNodeManifest(node: ConfluxNode | undefined, enabled: boolean) {
   return useQuery({
@@ -130,14 +149,7 @@ function useSetNodeOwner() {
       ),
     onSuccess: (node, _vars, _result, { client }) =>
       putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
-    // The record, its realm's and every realm's, each with its latest page
-    // beneath it: `controlKeys.events` and `controlKeys.all`, spelled out, since
-    // those keys build on these and a parent never imports a child.
-    onSettled: (_res, _error, { node }, _result, { client }) =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
-        client.invalidateQueries({ queryKey: ["control-events"] }),
-      ]),
+    onSettled: (_res, _error, { node }, _result, { client }) => settleControl(client, node.realm),
   })
 }
 
@@ -156,11 +168,7 @@ function useSetNodeFallback() {
       ),
     onSuccess: (node, _vars, _result, { client }) =>
       putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node),
-    onSettled: (_res, _error, { node }, _result, { client }) =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
-        client.invalidateQueries({ queryKey: ["control-events"] }),
-      ]),
+    onSettled: (_res, _error, { node }, _result, { client }) => settleControl(client, node.realm),
   })
 }
 
@@ -184,8 +192,7 @@ function useDeleteNode() {
     onSettled: (_res, _error, node, _result, { client }) =>
       Promise.all([
         client.invalidateQueries({ queryKey: telemetryKeys.telemetry(node.realm), exact: true }),
-        client.invalidateQueries({ queryKey: [...realmKeys.realm(node.realm), "control-events"] }),
-        client.invalidateQueries({ queryKey: ["control-events"] }),
+        settleControl(client, node.realm),
       ]),
   })
 }

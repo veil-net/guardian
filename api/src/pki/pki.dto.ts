@@ -17,7 +17,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { trim } from '../common/dto';
+import { trim, trimLower } from '../common/dto';
 import type {
   AuthorityTier,
   CertProfile,
@@ -222,7 +222,7 @@ export class RevokeDto {
 }
 
 export class WatchEndpointDto {
-  @trim()
+  @trimLower()
   @IsString()
   @Length(1, 253)
   @Matches(HOST, {
@@ -237,7 +237,7 @@ export class WatchEndpointDto {
 
   /** The name to send and check, where it is not the host. */
   @IsOptional()
-  @trim()
+  @trimLower()
   @IsString()
   @Length(1, 253)
   @Matches(HOST, { message: 'serverName must be a DNS name or an IP address' })
@@ -247,18 +247,8 @@ export class WatchEndpointDto {
 export const DOWNLOADS = ['pem', 'chain', 'der', 'ca'] as const;
 export type Download = (typeof DOWNLOADS)[number];
 
-export class DownloadDto {
-  @IsIn(DOWNLOADS)
-  form!: Download;
-}
-
 export const AUTHORITY_FILES = ['chain', 'root', 'crl', 'root-crl'] as const;
 export type AuthorityFile = (typeof AUTHORITY_FILES)[number];
-
-export class AuthorityFileDto {
-  @IsIn(AUTHORITY_FILES)
-  file!: AuthorityFile;
-}
 
 // --- answers ---------------------------------------------------------------
 

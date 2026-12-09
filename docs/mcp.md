@@ -43,42 +43,41 @@ Example MCP client configuration:
 }
 ```
 
-## Capability Scopes
+## Resource Privileges (RBAC Catalogue)
 
-Service accounts are managed by Guardian admins under **Manage › Service accounts** (and are never manageable by other service accounts). Each account holds an explicit subset of these 12 generic scopes:
+Service accounts are managed by Guardian admins under **Manage › Service accounts** (and are never manageable by other service accounts). Each account holds an explicit subset of `<resource>:read` and `<resource>:write` privileges from Guardian's authoritative RBAC resource catalogue (`write` implies `read` on the same resource; human-only resources such as `accounts`, `service-accounts`, `audit-workspaces`, and `stack` can never be granted to service accounts):
 
-| Scope | Capabilities |
-|---|---|
-| `realms:read` | List and inspect overlay realms within realm scope; read Conflux release info |
-| `realms:manage` | Mint, rename, and archive sub-realms |
-| `accounts:read` | List scoped sub-realm manager allocations (`realm_members`) |
-| `accounts:provision-scoped` | Provision, update, reset password, enable/disable, and delete sub-realm-scoped `guardian-manager` accounts |
-| `nodes:read` | List and inspect nodes and active blocks in scoped realms |
-| `nodes:manage` | Commission nodes, retrieve enrolment manifests, revoke and delete nodes, manage served subnets |
-| `nodes:control` | Block/unblock nodes, inspect and move compartment taints, manage served subnets |
-| `telemetry:read` | Read realm/node telemetry, live in-band status, historical metrics, network flows, and renewals |
-| `inventory:read` | Read PQC cryptographic inventory, migration plans, CBOMs, and readiness reports |
-| `audit:read` | Read control events, renewals, compliance test runs, sign-ins, and Keycloak admin changes |
-| `pki:read` | List PKI authorities, certificates, watched TLS endpoints, and PKI events (`realmScope=all`) |
-| `pki:manage` | Inspect CSRs, issue/renew certificates, watch and probe TLS endpoints (`realmScope=all`) |
+| Resource | Privileges | Capabilities |
+|---|---|---|
+| `realms` | `read`, `write` | List/inspect realms and Conflux release info (`read`); mint, rename, and archive sub-realms (`write`) |
+| `nodes` | `read`, `write` | List/inspect nodes (`read`); commission, update owners/fallback/subnets, retrieve manifests, revoke, and delete nodes (`write`) |
+| `node-control` | `read`, `write` | List active blocks and realm-scoped control events (`read`); block/unblock nodes, inspect/move compartment taints, and update subnets (`write`) |
+| `realm-members` | `read`, `write` | List scoped sub-realm manager allocations (`read`); provision, allocate, update, reset passwords for, and delete scoped sub-realm accounts (`write`) |
+| `telemetry` | `read` | Read realm/node telemetry, live in-band status, historical metrics, network flows, and renewals |
+| `inventory` | `read` | Read PQC cryptographic inventory, migration plans, CBOMs, and readiness reports |
+| `endpoints` | `read`, `write` | List watched TLS endpoints (`read`); watch, probe, and remove TLS endpoints (`write`, `realmScope=all`) |
+| `pki-authorities` | `read`, `write` | Inspect PKI toolkit and authorities (`read`); create/update authorities, publish CRLs, and revoke certificates (`write`, `realmScope=all`) |
+| `pki-certificates` | `read`, `write` | List and inspect certificates (`read`); inspect CSRs, issue, and renew certificates (`write`, `realmScope=all`) |
+| `audit-logs` | `read` | Read global control events, PKI events, sign-ins, and Keycloak admin changes (`realmScope=all`) |
+| `compliance` | `read`, `write` | Read compliance framework catalogue and test results (`read`); run and configure compliance tests (`write`, `realmScope=all`) |
 
 ## Realm Scope
 
 Every service account also carries a **realm scope** enforced by `RealmAccessService`:
 
-- **`all`:** Accesses the root realm, all sub-realms, and global endpoints (`audit`, `pki`, all-realms CBOM/reports) permitted by its capability scopes.
+- **`all`:** Accesses the root realm, all sub-realms, and global endpoints (`audit`, `pki`, `endpoints`, all-realms CBOM/reports) permitted by its resource privileges.
 - **`specific`:** Restricted strictly to an explicit list of sub-realm UUIDs. Requests targeting any other realm return `404 Not Found`; global routes return `403 Forbidden`.
-- **`own-created`:** Can mint new sub-realms (when holding `realms:manage`) and operate exclusively on sub-realms created by that service account.
+- **`own-created`:** Can mint new sub-realms (when holding `realms:write`) and operate exclusively on sub-realms created by that service account.
 
 ## Example Integration Patterns
 
 ### 1. SOC / Cybersecurity Flow & PQC Analyst
-- **Scopes:** `realms:read`, `nodes:read`, `telemetry:read`, `inventory:read`, (optionally `nodes:control` for containment)
+- **Privileges:** `realms:read`, `nodes:read`, `telemetry:read`, `inventory:read`, (optionally `node-control:write` for containment)
 - **Realm scope:** `all` (or `specific` for one environment)
 - **Typical tools:** `list_realms`, `get_realm_flows`, `get_node_flows`, `get_realm_inventory`, `get_realm_migration_plan`, `list_blocks`, `block_node`, plus the `investigate_realm_flows` prompt.
 
 ### 2. Multi-Tenant Sandbox / Education Provisioning Agent
-- **Scopes:** `realms:manage`, `accounts:provision-scoped`, `nodes:manage`
+- **Privileges:** `realms:write`, `realm-members:write`, `nodes:write`
 - **Realm scope:** `own-created`
 - **Typical workflow:**
   1. `create_sub_realm` mints a fresh isolated sub-realm with its own overlay CIDR.

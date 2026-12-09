@@ -435,7 +435,7 @@ export function LatestControlCard({ className }: { className?: string }) {
       {events.isPending ? (
         <Loading label="Loading activity…" shape="rows" lines={3} />
       ) : events.error ? (
-        <ReadError title="Control activity could not be loaded" error={events.error} />
+        <ReadError title="Control activity could not be loaded" error={events.error} retry={events} />
       ) : latest.length === 0 ? (
         <NoMatch className="py-6">No control actions recorded.</NoMatch>
       ) : (

@@ -1,5 +1,6 @@
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
+import { temporaryPassword } from '../../src/accounts/temporary-password';
 import type { Deployment } from './deployment';
 
 /**
@@ -44,9 +45,9 @@ export interface Keycloak {
  * One user per tier, each granted **exactly one** Keycloak realm role.
  *
  * That is the whole point of the fixture. The roles are composites — admin
- * contains manager contains auditor contains user — so a user granted only
+ * contains manager contains user, and admin contains auditor — so a user granted only
  * `guardian-manager` proves the hierarchy resolves if their token reaches a
- * `@Roles(User)` route, and proves it does not if it cannot. Granting each user
+ * user-level `@RequirePermission(...)` route, and proves it does not if it cannot. Granting each user
  * the tiers below as well would make every boundary test pass whether the
  * composites worked or not, which is the one thing worth checking here.
  */
@@ -286,7 +287,7 @@ function loginClient(
 function seedUser(deployment: Deployment, who: Who, role: string): string {
   const kc = (...args: string[]) => deployment.kcadm(...args);
   const name = username(who);
-  const password = policyPassword();
+  const password = temporaryPassword(28);
 
   kc(
     'create',
@@ -358,38 +359,6 @@ function userUuid(deployment: Deployment, name: string): string {
   if (!id)
     throw new Error(`user ${name} was not created in the ${REALM} realm`);
   return id;
-}
-
-/**
- * A password the realm will accept.
- *
- * The policy is `length(14|15) and upperCase(1) and lowerCase(1) and digits(1)
- * and specialChars(1)`, varying by jurisdiction profile. Drawing at random from
- * a mixed alphabet satisfies that with overwhelming probability but not
- * certainty, and a fixture that fails one run in a few hundred is worse than no
- * fixture. One character of each class is placed deliberately and the rest is
- * entropy.
- */
-function policyPassword(): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghijkmnpqrstuvwxyz';
-  const digit = '23456789';
-  const special = '!@#$%^&*-_=+';
-  const all = upper + lower + digit + special;
-
-  const pick = (set: string) => set[randomInt(set.length)];
-  const chars = [pick(upper), pick(lower), pick(digit), pick(special)];
-  while (chars.length < 28) chars.push(pick(all));
-
-  // Fisher-Yates, so the mandated classes are not always in the first four
-  // positions -- which `notUsername` and friends do not care about, but a
-  // future policy with a repetition rule might.
-  for (let i = chars.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
-    [chars[i], chars[j]] = [chars[j], chars[i]];
-  }
-
-  return chars.join('');
 }
 
 function clientUuid(deployment: Deployment, clientId: string): string {

@@ -327,8 +327,10 @@ api  ──TLS (internal CA), client_credentials──> keycloak admin API
   an RCE a persistent foothold for free.
 - **The outbound calls off the overlay are allowed to fail.** The conflux updater's
   leaves the release running as it is. A delegation that lapses cuts
-  this tree from the one above and stops nothing inside it: sub-realms and nodes
-  go on being issued and renewed with a root key held here.
+  this tree from the one above: existing anchors keep exchanging data within
+  their sub-realms and revocation and telemetry continue, while new
+  commissioning, delegation and credential renewal beneath the expired link
+  pause (`anchor` `realm.CanIssue`) until a fresh delegation is adopted.
 
 ### Known gap
 

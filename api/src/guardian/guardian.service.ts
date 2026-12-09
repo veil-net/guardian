@@ -424,16 +424,16 @@ export class GuardianService
     }
 
     const verified = await this.realms.verifyCredential(credential);
-    await this.realms.readopt(credential, verified, root);
-
-    await this.db
-      .update(guardian)
-      .set({
-        ...this.fromCredential(credential),
-        guardianName: credential.guardianName ?? held.guardianName,
-        lastRenewalError: null,
-      })
-      .where(eq(guardian.id, held.id));
+    await this.realms.readopt(credential, verified, root, async (tx) => {
+      await tx
+        .update(guardian)
+        .set({
+          ...this.fromCredential(credential),
+          guardianName: credential.guardianName ?? held.guardianName,
+          lastRenewalError: null,
+        })
+        .where(eq(guardian.id, held.id));
+    });
 
     this.logger.log(
       `Adopted a fresh realm credential for ${verified.realmId}: delegation ` +
@@ -467,8 +467,9 @@ export class GuardianService
   }
 
   /**
-   * Adopted with a warning, never refused for expiry alone: a cut realm keeps
-   * issuing and renewing everything beneath it.
+   * Adopted with a warning, never refused for expiry alone: existing anchors
+   * keep communicating in their cut subtree, while new issuance and renewal
+   * beneath the expired link pause until a fresh delegation is adopted.
    */
   private warnIfCut(credential: GuardianCredential): void {
     const now = Date.now();
@@ -479,11 +480,12 @@ export class GuardianService
     if (lapsed || severed) {
       this.logger.warn(
         `This realm's delegation ${lapsed ? `expired at ${credential.notAfter}` : `was severed at ${credential.severedAt}`}, ` +
-          'so it is cut from the genesis tree: it keeps commissioning, issuing, ' +
-          'renewing and revoking everything beneath it, and has lost the link ' +
-          "above, the issuer's bootstrap and relays, and peers outside its own " +
-          'subtree. A fresh credential rejoins it without re-commissioning ' +
-          'anything.',
+          'so it is cut from the genesis tree: existing nodes keep exchanging ' +
+          'data within their sub-realms and revocation and telemetry continue, ' +
+          'while new commissioning, delegation and credential renewal beneath ' +
+          'the expired link pause and the link above (bootstrap, relays, ' +
+          'external peers) is lost. A fresh credential rejoins it and resumes ' +
+          'issuance without re-commissioning existing nodes.',
       );
     }
   }
@@ -683,13 +685,29 @@ export class GuardianService
       return this.recordFailure(row.id, renewal, false);
     }
 
+    const now = new Date();
     try {
-      // Adopted before anything is recorded as a success, so a chain that does
-      // not verify is a failed renewal rather than half of one.
+      // Adopted and recorded in one transaction so a crash or DB failure never
+      // leaves realms.notAfter renewed while guardian.severedAt / bootstrap lag.
       await this.realms.adoptRenewedChain(
         renewal.chain,
         renewal.notAfter,
         renewal.severedAt,
+        async (tx) => {
+          await tx
+            .update(guardian)
+            .set({
+              severedAt: renewal.severedAt,
+              // An answer naming no list leaves the one held, rather than none.
+              ...(renewal.bootstrap && { bootstrap: renewal.bootstrap }),
+              ...(renewal.fallbackPeers !== undefined && {
+                fallbackPeers: renewal.fallbackPeers,
+              }),
+              lastRenewalAt: now,
+              lastRenewalError: null,
+            })
+            .where(eq(guardian.id, row.id));
+        },
       );
     } catch (error) {
       // A signer restarting or slow to answer says nothing about the chain,
@@ -701,21 +719,6 @@ export class GuardianService
         transient,
       );
     }
-
-    const now = new Date();
-    await this.db
-      .update(guardian)
-      .set({
-        severedAt: renewal.severedAt,
-        // An answer naming no list leaves the one held, rather than none.
-        ...(renewal.bootstrap && { bootstrap: renewal.bootstrap }),
-        ...(renewal.fallbackPeers !== undefined && {
-          fallbackPeers: renewal.fallbackPeers,
-        }),
-        lastRenewalAt: now,
-        lastRenewalError: null,
-      })
-      .where(eq(guardian.id, row.id));
 
     this.logger.log(
       `Renewed this guardian's delegation until ${renewal.notAfter.toISOString()}`,
@@ -736,10 +739,11 @@ export class GuardianService
       .where(eq(guardian.id, id));
 
     this.logger.warn(
-      `Could not renew this guardian's delegation: ${reason}. This does not ` +
-        'stop anything on this side: sub-realms and nodes go on being issued ' +
-        'and renewed with the realm root held here. What lapses is reachability ' +
-        "to the tree above — the issuer's bootstrap, relays and anchors as peers.",
+      `Could not renew this guardian's delegation: ${reason}. While the ` +
+        'current delegation remains valid, sub-realms and nodes continue ' +
+        'issuing and renewing locally; once it lapses, existing anchors keep ' +
+        'exchanging data within their cut subtree while new issuance and ' +
+        'reachability to the tree above pause until renewed.',
     );
 
     return { renewed: false, reason, retryable, retryAfterMs };

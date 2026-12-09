@@ -204,9 +204,10 @@ export class InBandTelemetry
 
     try {
       const answer = await client.collectTelemetry(anchorId, ORDER_MS);
+      const reading = readingOf(answer, askedAt);
       this.reports.set(nodeId, {
-        reading: readingOf(answer, askedAt),
-        answer: answerOf(answer, askedAt),
+        reading,
+        answer: answerOf(answer, askedAt, reading),
         askedAt,
         failure: null,
       });
@@ -274,8 +275,9 @@ export function readingOf(
 export function answerOf(
   answer: CollectTelemetryResponse,
   at: Date,
+  precomputed?: InBandReading,
 ): InBandAnswer {
-  const reading = readingOf(answer, at);
+  const reading = precomputed ?? readingOf(answer, at);
 
   return {
     at: at.toISOString(),

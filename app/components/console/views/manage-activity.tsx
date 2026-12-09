@@ -16,6 +16,7 @@ import {
   controlEntry,
   newestFirst,
   pkiEntry,
+  serviceAccountEntry,
   useActivityContext,
   type ActivityEntry,
   type RecordKind,
@@ -27,16 +28,18 @@ import { accountEventsCsvHref, useAccountEvents } from "@/hooks/use-accounts"
 import { pkiEventsCsvHref, usePkiEvents } from "@/hooks/use-certificates"
 import { useConsole, useRefreshManageRecords } from "@/hooks/use-console"
 import { allControlEventsCsvHref, controlEventsCsvHref, useAllControlEvents } from "@/hooks/use-control"
+import { serviceAccountEventsCsvHref, useServiceAccountEvents } from "@/hooks/use-service-accounts"
 import { plural } from "@/lib/guardian/format"
 import { mergedRecord } from "@/lib/query"
 import type { Tone } from "@/lib/guardian/tone"
 import { ALL_REALMS } from "@/stores/scope"
 import { ReadError, retryAll } from "@/components/console/states"
 
-type RecordFilter = "accounts" | "certificates" | "control"
+type RecordFilter = "accounts" | "service-accounts" | "certificates" | "control"
 
 const RECORDS: { value: RecordFilter; words: string; kind: RecordKind }[] = [
   { value: "accounts", words: "Accounts", kind: "Account" },
+  { value: "service-accounts", words: "Service accounts", kind: "Service account" },
   { value: "certificates", words: "Certificates", kind: "Certificate" },
   { value: "control", words: "Control", kind: "Control" },
 ]
@@ -132,6 +135,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   const g = useConsole()
   const ctx = useActivityContext()
   const accounts = useAccountEvents(g.can.audit)
+  const serviceAccounts = useServiceAccountEvents(g.can.audit)
   const pki = usePkiEvents(g.can.audit)
   // Every realm's in one read; the realm scope narrows it here.
   const control = useAllControlEvents(g.can.audit)
@@ -142,9 +146,10 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   // Every log read, as one. The control log is merged as read, every realm's,
   // and narrowed to the scope after: its edge is its own oldest entry read, in
   // whichever realm.
-  const record = mergedRecord([accounts, pki, control])
+  const record = mergedRecord([accounts, serviceAccounts, pki, control])
   const entries: (ActivityEntry & { kind: RecordFilter; actorKey: string })[] = [
     ...(accounts.data ?? []).map((e) => ({ ...accountEntry(e, ctx), kind: "accounts" as const })),
+    ...(serviceAccounts.data ?? []).map((e) => ({ ...serviceAccountEntry(e, ctx), kind: "service-accounts" as const })),
     ...(pki.data ?? []).map((e) => ({ ...pkiEntry(e, ctx), kind: "certificates" as const })),
     ...(control.data ?? [])
       .filter((e) => !params.realm || e.realmId === params.realm)
@@ -180,6 +185,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   // Control's follows the realm scope: one realm's file, or every realm's.
   const csvOf = {
     accounts: accountEventsCsvHref(),
+    "service-accounts": serviceAccountEventsCsvHref(),
     certificates: pkiEventsCsvHref(),
     control: params.realm ? controlEventsCsvHref(params.realm) : allControlEventsCsvHref(),
   }
@@ -282,6 +288,12 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
                 Accounts CSV
               </a>
             )}
+            {shows("service-accounts") && (
+              <a href={serviceAccountEventsCsvHref()} download className={buttonVariants({ variant: "outline", size: "sm" })}>
+                <DownloadIcon data-icon="inline-start" />
+                Service accounts CSV
+              </a>
+            )}
             {shows("certificates") && (
               <a href={pkiEventsCsvHref()} download className={buttonVariants({ variant: "outline", size: "sm" })}>
                 <DownloadIcon data-icon="inline-start" />
@@ -309,7 +321,7 @@ function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
         <div className={cn("flex-1", dataPanelBody)}>
           <ActivityTable entries={pageRows} ctx={ctx} label="Activity" wide animateKey={`${filterKey}|${pager.page}|${pager.size}`} />
           {pending && <Loading label="Loading activity…" shape="rows" lines={5} />}
-          {!pending && error && <ReadError title="Activity could not be loaded" error={error} retry={retryAll([accounts, pki, control])} />}
+          {!pending && error && <ReadError title="Activity could not be loaded" error={error} retry={retryAll([accounts, serviceAccounts, pki, control])} />}
           {!pending && !error && rows.length === 0 && (
             <NoMatch onClear={narrowed ? clear : undefined}>{narrowed ? "No entry matches." : "No activity recorded."}</NoMatch>
           )}

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Inject,
   Injectable,
   Logger,
@@ -283,18 +284,23 @@ export class RealmService {
     credential: GuardianCredential,
     verified: Verified,
     root: RealmRow,
+    onWrite?: (tx: Database) => Promise<void>,
   ): Promise<void> {
     this.assertSameRealm(root, verified.realmId, credential.pub);
 
     // A fresh document can carry the chain already held -- a re-download -- and
     // then nothing beneath needs re-signing.
-    if (credential.chain === root.chain) return;
+    if (credential.chain === root.chain) {
+      await onWrite?.(this.db);
+      return;
+    }
 
     await this.replaceRootChain(
       root,
       credential.chain,
       verified.notAfter,
       verified.pathLen,
+      onWrite,
     );
   }
 
@@ -621,13 +627,50 @@ export class RealmService {
       // nodes' first round and a status route at boot -- verify once between
       // them. Forgotten if it fails, so the next caller asks again.
       const grants = this.guardianRow()
-        .then((guardianRow) =>
-          this.verifier.verify({
-            chain: Buffer.from(held.chain, 'base64'),
-            rootSeed: this.rootSeed(held),
-            genesis: guardianRow.genesis,
-          }),
-        )
+        .then(async (guardianRow) => {
+          const heldBuf = Buffer.from(held.chain, 'base64');
+          try {
+            return await this.verifier.verify({
+              chain: heldBuf,
+              rootSeed: this.rootSeed(held),
+              genesis: guardianRow.genesis,
+            });
+          } catch (verifyErr) {
+            // Only fall back on an expired-delegation issuance refusal (never
+            // on a transient signer failure or genesis-pin mismatch), and only
+            // when the stored root admin-node chain strictly extends `held.chain`
+            // (so we never cache stale grants from an earlier chain).
+            const isExpiryRefusal =
+              (verifyErr instanceof BadRequestException ||
+                verifyErr instanceof ConflictException) &&
+              /expired|issued after a delegation|after parent link/i.test(
+                verifyErr.message,
+              );
+            if (!isExpiryRefusal) throw verifyErr;
+
+            const [rootAdmin] = await this.db
+              .select({ chain: adminNodes.chain })
+              .from(adminNodes)
+              .where(eq(adminNodes.realmId, held.id))
+              .limit(1);
+            if (!rootAdmin) throw verifyErr;
+
+            const adminBuf = Buffer.from(rootAdmin.chain, 'base64');
+            const extendsHeld =
+              heldBuf.length > 0 &&
+              adminBuf.length > heldBuf.length &&
+              adminBuf[0] === heldBuf[0] + 1 &&
+              adminBuf.subarray(1, heldBuf.length).equals(heldBuf.subarray(1));
+            if (!extendsHeld) throw verifyErr;
+
+            try {
+              return await this.verifier.read(adminBuf, guardianRow.genesis);
+            } catch (readErr) {
+              if (readErr instanceof HttpException) throw readErr;
+              throw verifyErr;
+            }
+          }
+        })
         .then((verified) => verified.grants);
       const entry = { chain: held.chain, grants };
       this.granted = entry;
@@ -792,13 +835,21 @@ export class RealmService {
     chain: string,
     notAfter: Date,
     severedAt: Date | null,
+    onWrite?: (tx: Database) => Promise<void>,
   ): Promise<boolean> {
     const root = await this.root();
-    if (chain === root.chain) return false;
+    if (chain === root.chain) {
+      await onWrite?.(this.db);
+      return false;
+    }
 
+    // If the currently held chain has already expired (e.g. cold cache after
+    // API restart), `this.grants(root)` fails under anchor's `CanIssue` freeze.
+    // Treat `held === null` as a material change so a fresh valid chain always
+    // replaces an expired one.
     const [guardianRow, held] = await Promise.all([
       this.guardianRow(),
-      this.grants(root),
+      this.grants(root).catch(() => null),
     ]);
     const verified = await this.verifyOwn({
       chain,
@@ -816,12 +867,14 @@ export class RealmService {
     }
 
     const material =
+      held === null ||
       verified.notAfter.getTime() !== root.notAfter.getTime() ||
       verified.pathLen !== root.pathLen ||
       POWERS.some((power) => verified.grants[power] !== held[power]) ||
       (severedAt?.getTime() ?? null) !==
         (guardianRow.severedAt?.getTime() ?? null);
     if (!material) {
+      await onWrite?.(this.db);
       this.logger.log(
         'The renewal answered the delegation already held, in a new signature; ' +
           'nothing beneath it is re-signed.',
@@ -834,6 +887,7 @@ export class RealmService {
       chain,
       verified.notAfter,
       verified.pathLen,
+      onWrite,
     );
 
     return true;
@@ -859,6 +913,7 @@ export class RealmService {
     chain: string,
     notAfter: Date,
     pathLen: number,
+    onWrite?: (tx: Database) => Promise<void>,
   ): Promise<void> {
     if (pathLen < root.pathLen) {
       this.logger.warn(
@@ -866,10 +921,20 @@ export class RealmService {
       );
     }
 
-    await this.db
-      .update(realms)
-      .set({ chain, notAfter, pathLen, updatedAt: new Date() })
-      .where(eq(realms.id, root.id));
+    if (onWrite) {
+      await this.db.transaction(async (tx) => {
+        await tx
+          .update(realms)
+          .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+          .where(eq(realms.id, root.id));
+        await onWrite(tx);
+      });
+    } else {
+      await this.db
+        .update(realms)
+        .set({ chain, notAfter, pathLen, updatedAt: new Date() })
+        .where(eq(realms.id, root.id));
+    }
 
     // Adopted either way: a sub-realm that could not be re-signed now is due
     // on the next pass, signed under a chain since replaced.

@@ -234,9 +234,9 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
   return (method: string, parts: string[], query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown => {
     const [, what, id] = parts
     const outsider = caller.role === "external-auditor"
-    // The least role of the ladder each route asks is the fixture backend's to
-    // check (`LEAST`), as the API's roles guard checks it; here, what in an
-    // audit an outside auditor may not do.
+    // The role policy for each route is the fixture backend's to check
+    // (`ALLOWED` + `EFFECTIVE_ROLES`), as the API's roles guard checks it;
+    // here, what in an audit an outside auditor may not do.
     const insiders = () => {
       if (outsider) throw new AuditRefusal(403, "Forbidden resource")
     }
@@ -280,6 +280,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         recordPack(new URLSearchParams({ from: audit.period.from, to: audit.period.to }), audit.frameworks, outsider ? OUTSIDE_AUDITOR.username : me().username)
         return zip(new URLSearchParams({ from: audit.period.from, to: audit.period.to }))
       }
+      if (method === "GET" && sub === "signing-keys" && !rid) return keys
       if (audit.status !== "open") throw new AuditRefusal(409, "This audit is closed.")
       if (method === "POST" && sub === "close" && !rid) {
         insiders()

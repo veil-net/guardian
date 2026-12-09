@@ -61,7 +61,7 @@ test("every item, what it covers, and its download for the period and realm the 
   await expect(page).toHaveURL(/\/audit\/evidence\?realm=office&kind=log&framework=cps230$/)
   await library.getByRole("button", { name: "Remove the framework filter" }).click()
   await expect(page).toHaveURL(/\/audit\/evidence\?realm=office&kind=log$/)
-  await library.getByRole("button", { name: "Clear all" }).click()
+  await library.getByRole("button", { name: "Clear filters" }).click()
   await expect(page).toHaveURL(/\/audit\/evidence\?realm=office$/)
 })
 

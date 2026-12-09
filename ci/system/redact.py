@@ -39,17 +39,58 @@ REPORT_DATA = re.compile(
 )
 
 
+# Secret-bearing keys in secrets/.env (every other key in .env is public config
+# such as GUARDIAN_HOST, GUARDIAN_MODE, GUARDIAN_TLS, which must not be masked
+# out of diagnostic logs).
+ENV_SECRET_KEYS = {"AGENCY_IDP_CLIENT_SECRET"}
+
+
+def _decode_credential_fields(blob, found):
+    """Extract sensitive fields (key, renewalToken, etc.) from a base64 JSON credential."""
+    try:
+        padded = blob + "=" * (-len(blob) % 4)
+        decoded = base64.b64decode(padded)
+        doc = json.loads(decoded.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(doc, dict):
+        return
+    for key in ("key", "renewalToken", "secret", "token"):
+        val = doc.get(key)
+        if isinstance(val, str) and len(val) >= 8:
+            found.add(val)
+
+
 def secrets_in(directory):
     found = set()
     for root, _dirs, files in os.walk(directory):
+        rel_root = os.path.relpath(root, directory)
+        # Rendered realm JSONs hold non-secret config alongside client secrets
+        # that already live in secrets/keycloak_*_client_secret; skip them so
+        # values like "guardian-admin" or "standalone" do not corrupt logs.
+        if rel_root == "realms" or rel_root.startswith("realms" + os.sep):
+            continue
         for name in files:
+            path = os.path.join(root, name)
             try:
-                text = open(os.path.join(root, name), encoding="utf-8", errors="ignore").read()
+                text = open(path, encoding="utf-8", errors="ignore").read()
             except OSError:
                 continue
             text = text.strip()
+            if name == ".env":
+                for line in text.splitlines():
+                    k, sep, v = line.partition("=")
+                    if sep and k.strip() in ENV_SECRET_KEYS:
+                        val = v.strip().strip('"').strip("'")
+                        if len(val) >= 8:
+                            found.add(val)
+                continue
+            if name.endswith(".crt") or name.endswith(".pem") and "PRIVATE KEY" not in text:
+                continue
             if len(text) >= 8:
                 found.add(text)
+            if name == "guardian_credential" or name.endswith(".credentials"):
+                _decode_credential_fields("".join(text.split()), found)
             for line in text.splitlines():
                 value = line.partition("=")[2].strip() if "=" in line else ""
                 if len(value) >= 8:
@@ -106,7 +147,9 @@ def redact_file(path, ordered, found):
     report = REPORT_DATA.search(text)
     if report:
         data = redact_zip(base64.b64decode("".join(report.group(2).split())), ordered)
-        text = text[: report.start(2)] + base64.b64encode(data).decode("ascii") + text[report.end(2) :]
+        encoded = base64.b64encode(data).decode("ascii")
+        # Redact surrounding HTML/JS while preserving the freshly redacted zip blob.
+        text = redact(text[: report.start(2)], ordered) + encoded + redact(text[report.end(2) :], ordered)
     else:
         text = redact(text, ordered)
     with open(path, "w", encoding="utf-8") as fh:

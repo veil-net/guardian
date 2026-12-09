@@ -91,6 +91,7 @@ describe('observedFlows', () => {
         evidence: {
           incomplete: false,
           joined: false,
+          'tls.protocol.name': 'tls',
           'tls.protocol.version': 'TLS 1.3',
           'tls.cipher': 'TLS_AES_128_GCM_SHA256',
           'tls.curve': 'X25519MLKEM768',

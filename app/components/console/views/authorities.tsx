@@ -11,7 +11,7 @@ import { useAuthorities } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAuthority } from "@/lib/guardian/api-types"
 import { plural } from "@/lib/guardian/format"
-import { emptyCard, EmptyState, ReadError } from "@/components/console/states"
+import { emptyCard, EmptyState, ReadError, type Retryable } from "@/components/console/states"
 import { FileBadgeIcon } from "lucide-react"
 import { Card } from "@/components/ui/card"
 
@@ -56,10 +56,10 @@ export function AuthoritiesView() {
         text="Certificate authorities are available to the Auditor, Manager (all realms) and Admin roles."
       />
     )
-  return <Authorities header={header} list={list} pending={authorities.isPending} error={authorities.error} />
+  return <Authorities header={header} list={list} pending={authorities.isPending} error={authorities.error} retry={authorities} />
 }
 
-function Authorities({ header, list, pending, error }: { header: React.ReactNode; list: ApiAuthority[]; pending: boolean; error: Error | null }) {
+function Authorities({ header, list, pending, error, retry }: { header: React.ReactNode; list: ApiAuthority[]; pending: boolean; error: Error | null; retry: Retryable }) {
   const g = useConsole()
   const block = useCertBlock()
 
@@ -68,7 +68,7 @@ function Authorities({ header, list, pending, error }: { header: React.ReactNode
     if (error)
       return (
         <Card className="gap-0 py-0">
-          <ReadError title="Certificate authorities could not be loaded" error={error} />
+          <ReadError title="Certificate authorities could not be loaded" error={error} retry={retry} />
         </Card>
       )
     if (list.length === 0)

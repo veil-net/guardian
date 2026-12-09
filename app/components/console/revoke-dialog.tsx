@@ -31,11 +31,11 @@ export function RevokeDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const mine = modal?.kind === "revoke" ? modal : null
-  const [shown] = useLatest(mine)
+  const [shown, forget] = useLatest(mine)
   const node = shown ? g.nodeById(shown.nodeId) : undefined
   return (
-    <Dialog open={mine !== null} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className="sm:max-w-lg">{node && <RevokeForm n={node} />}</DialogContent>
+    <Dialog open={mine !== null} onOpenChange={(o) => !o && g.closeModal()} onOpenChangeComplete={(o) => !o && forget()}>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto sm:max-w-lg">{node && <RevokeForm key={node.id} n={node} />}</DialogContent>
     </Dialog>
   )
 }

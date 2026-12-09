@@ -58,6 +58,7 @@ import {
   useAuditCatalogue,
   useEvidenceItems,
   usePacks,
+  useRefreshEvidenceItems,
   useRefreshPacks,
   useSigningKeys,
 } from "@/hooks/use-audit"
@@ -231,6 +232,7 @@ function Library({ params, set }: { params: EvidenceParams; set: (p: Partial<Evi
       ...(period.to ? { to: period.to } : {}),
       ...(realm !== ALL_REALMS ? { realms: [realm] } : {}),
     })
+  const refreshItems = useRefreshEvidenceItems()
   const words = periodWords(period)
 
   return (
@@ -255,11 +257,12 @@ function Library({ params, set }: { params: EvidenceParams; set: (p: Partial<Evi
         </NativeSelect>
         {framework && <FilterChip title="Framework" words={[frameworkWord(framework)]} onClear={() => set({ framework: "" })} />}
         {narrowed && (
-          <Button variant="link" size="sm" className="px-1 dark:text-sidebar-primary" onClick={clear}>
-            Clear all
+          <Button variant="ghost" size="sm" onClick={clear}>
+            Clear filters
           </Button>
         )}
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">{plural(rows.length, "item")}</span>
+        <TableRefresh refresh={refreshItems} label="Refresh evidence items" className="ml-0" />
       </DataToolbar>
 
       <div>

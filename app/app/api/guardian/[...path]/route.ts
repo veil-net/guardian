@@ -87,7 +87,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
   if (site !== null && site !== "same-origin" && site !== "none") {
     return NextResponse.json({ message: "Cross-site request refused." }, { status: 403 })
   }
-  if (request.method !== "GET" && request.headers.get("origin") !== origin) {
+  if (request.method !== "GET" && request.method !== "HEAD" && request.headers.get("origin") !== origin) {
     return NextResponse.json({ message: "Cross-origin request refused." }, { status: 403 })
   }
   const readBody = async (): Promise<string | undefined | NextResponse> => {
@@ -160,6 +160,9 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     // refresh that lands in it can be refused once that second has passed, and
     // the next refresh, a second later, is not.
     for (let refreshed = 0; res.status === 401 && refreshed < 2; refreshed += 1) {
+      // Drain the small 401 body instead of calling res.body.cancel(): Next.js
+      // tees GET fetch responses internally, where body.cancel() can deadlock.
+      await res.arrayBuffer().catch(() => undefined)
       current = await session({ refuse: current.session.tokens.accessToken })
       if (current instanceof KeycloakUnreachable) return unavailable(current.message)
       if (!current) return ended()
@@ -168,7 +171,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
     // The body as the API sent it, byte for byte: most answers are JSON, but a
     // conflux build (GET /conflux/:name) is a binary that text would corrupt.
     const headers = new Headers({ "Content-Type": res.headers.get("content-type") ?? "application/json" })
-    for (const name of ["content-length", "content-disposition", "etag"]) {
+    for (const name of ["content-length", "content-disposition", "etag", "retry-after"]) {
       const value = res.headers.get(name)
       if (value) headers.set(name, value)
     }

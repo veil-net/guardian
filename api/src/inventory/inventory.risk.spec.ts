@@ -61,23 +61,29 @@ describe('assess', () => {
 
   describe('critical: exposed now, no quantum computer needed', () => {
     it.each([
-      ['TLS 1.1', 'TLS 1.1'],
-      ['TLS 1.0', 'TLS 1.0'],
-      ['SSLv3', 'SSLv3'],
-      ['DTLS 1.0', 'DTLS 1.0'],
-      ['1.1', 'TLS 1.1'],
-      ['0x0302', 'TLS 1.1'],
-    ])('is TLS 1.1 or older: %s, said as %s', (version, reason) => {
-      expect(
-        assess(
-          handshake({
-            tlsVersion: version,
-            cipher: 'TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA',
-          }),
-          'nist',
-        ),
-      ).toEqual({ risk: 'critical', code: 'legacy-tls', reason });
-    });
+      ['TLS 1.1', 'tls', 'TLS 1.1'],
+      ['TLS 1.0', 'tls', 'TLS 1.0'],
+      ['SSLv3', 'tls', 'SSLv3'],
+      ['3', 'tls', 'SSL 3.0'],
+      ['DTLS 1.0', 'dtls', 'DTLS 1.0'],
+      ['1.0', 'dtls', 'DTLS 1.0'],
+      ['1.1', 'tls', 'TLS 1.1'],
+      ['0x0302', 'tls', 'TLS 1.1'],
+    ])(
+      'is TLS 1.1 or older: %s (%s), said as %s',
+      (version, protocol, reason) => {
+        expect(
+          assess(
+            handshake({
+              protocol,
+              tlsVersion: version,
+              cipher: 'TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA',
+            }),
+            'nist',
+          ),
+        ).toEqual({ risk: 'critical', code: 'legacy-tls', reason });
+      },
+    );
 
     it('is TLS 1.2 or DTLS 1.2 with RSA key transport, by its suite', () => {
       expect(assess(tls12('TLS_RSA_WITH_AES_128_GCM_SHA256'), 'nist')).toEqual({

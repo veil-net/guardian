@@ -166,9 +166,7 @@ export class RealmControlService {
       client.listBlocks().catch((error: unknown) => {
         throw controlError(error);
       }),
-      ownerSubject
-        ? this.nodes.findAll(realmId, undefined, ownerSubject)
-        : this.nodes.roster(realmId),
+      this.nodes.roster(realmId, undefined, ownerSubject),
     ]);
     const byAnchor = new Map(rows.map((row) => [row.anchorId, row]));
     const visible = ownerSubject
@@ -372,16 +370,16 @@ export class RealmControlService {
         }
 
         const taint = `guardian-cli-${randomBytes(16).toString('hex')}`;
-        const [minted, genesis, bootstrap, fallbackPeers] = await Promise.all([
+        const [minted, peers] = await Promise.all([
           this.realms.mintControlAnchor(realm, {
             taint,
             powers,
             days: hours / 24,
           }),
-          this.realms.genesis(),
-          this.nodes.bootstrap(),
-          this.nodes.fallbackPeers(),
+          this.nodes.fleetPeers(),
         ]);
+        const genesis = peers.genesis ?? (await this.realms.genesis());
+        const { bootstrap, fallbackPeers } = peers;
 
         return {
           anchorId: minted.anchorId,

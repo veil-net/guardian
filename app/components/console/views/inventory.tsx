@@ -146,7 +146,8 @@ function Inventory() {
         />
       )
     if (report.pending) return <Loading label="Loading inventory…" shape="rows" lines={6} className="bg-card ring-1 ring-foreground/10" />
-    if (report.error || !data) return <ReadError title="The inventory could not be loaded" error={report.error} className="bg-card ring-1 ring-foreground/10" />
+    if (report.error || !data)
+      return <ReadError title="The inventory could not be loaded" error={report.error} retry={report} className="bg-card ring-1 ring-foreground/10" />
     if (data.summary.pairs === 0) return <NothingAssessed observers={inventoryHref({ ...params, tab: "observers" })} />
     if (params.tab === "algorithms")
       return <InventoryAlgorithms services={data.services} refresh={refresh} onPick={(group) => set({ tab: "connections", group })} />

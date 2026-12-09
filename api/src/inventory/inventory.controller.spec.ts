@@ -6,7 +6,7 @@ import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { requestPipe } from '../common/dto';
-import { REQUIRED_ROLES_KEY } from '../auth/decorators';
+import { REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
@@ -116,12 +116,12 @@ describe('InventoryController', () => {
       ),
     ).toBe(false);
 
-    const roles = (method: keyof InventoryController) =>
+    const perms = (method: keyof InventoryController) =>
       Reflect.getMetadata(
-        REQUIRED_ROLES_KEY,
+        REQUIRED_PERMISSIONS_KEY,
         Object.getOwnPropertyDescriptor(InventoryController.prototype, method)!
           .value as object,
-      ) as GuardianRole[];
+      ) as string[];
     for (const method of [
       'view',
       'machines',
@@ -131,20 +131,17 @@ describe('InventoryController', () => {
       'csv',
       'report',
     ] as const) {
-      expect(roles(method)).toEqual([
-        GuardianRole.Auditor,
-        GuardianRole.Manager,
-      ]);
+      expect(perms(method)).toEqual(['inventory:read']);
     }
     expect(
       Reflect.getMetadata(
-        REQUIRED_ROLES_KEY,
+        REQUIRED_PERMISSIONS_KEY,
         Object.getOwnPropertyDescriptor(
           AllRealmsInventoryController.prototype,
           'report',
         )!.value as object,
       ),
-    ).toEqual([GuardianRole.Auditor, GuardianRole.Manager]);
+    ).toEqual(['inventory:read']);
   });
 
   it('reads a realm’s report over the inventory’s query, as who asked and in their highest role', async () => {

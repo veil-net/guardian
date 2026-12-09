@@ -425,4 +425,31 @@ describe('every realm in one BOM', () => {
     );
     expect(validate(bom)).toBe(true);
   });
+
+  it('emits SSL 3 for anchor’s bare "3" tls.protocol.version', () => {
+    const bom = cbom(
+      scope([
+        row({
+          server: 'ssl3.example.com',
+          protocol: 'tls',
+          tlsVersion: '3',
+          keyExchange: 'classical',
+          group: 'rsa',
+          standing: null,
+          cipher: 'TLS_RSA_WITH_AES_128_CBC_SHA',
+        }),
+      ]),
+      Q,
+      REALM,
+    );
+    expect(validate(bom)).toBe(true);
+    expect(bom.components).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          'bom-ref': 'crypto/protocol/ssl@3',
+          name: 'SSL 3',
+        }),
+      ]),
+    );
+  });
 });

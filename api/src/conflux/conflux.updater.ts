@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Inject,
   Injectable,
@@ -32,6 +33,8 @@ import {
 import { Turns } from '../common/turns';
 import { ANCHOR_CONFIG, type AnchorConfig } from '../anchor/anchor.config';
 import { AnchorDaemon } from '../anchor/anchor.daemon';
+import { anchorReason, isServiceError } from '../anchor/anchor.errors';
+import { Reason } from '../anchor/gen/anchor/v1/common';
 import { GuardianService } from '../guardian/guardian.service';
 import type { ConfluxCheck } from './conflux.dto';
 import { ConfluxPin, PinRefused, type Tree } from './conflux.pin';
@@ -77,7 +80,13 @@ const REFUSED_KEPT = 32;
  * may be the moment's (a call that timed out under load, a signer slow to
  * listen), and the release is tried again.
  */
-type TrialFailure = { reason: string; detail: string; verdict: boolean };
+type TrialFailure = {
+  reason: string;
+  detail: string;
+  verdict: boolean;
+  /** True when the failure is guardian's own expired delegation, never the release's fault. */
+  deferred?: boolean;
+};
 
 /** Trials of one release that may fail with no verdict before it is refused. */
 const TRIALS_BEFORE_REFUSAL = 3;
@@ -387,6 +396,15 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
         new Error('no realm credential'),
       );
     }
+    if (tree.notAfter && tree.notAfter.getTime() <= Date.now()) {
+      rmSync(dir, { recursive: true, force: true });
+
+      return failed(
+        `conflux ${doc.tag_name} includes a new anchord, and its pin cannot ` +
+          "be verified while this guardian's realm delegation is expired",
+        new Error('realm delegation expired'),
+      );
+    }
 
     const tried = await this.tryOn(next, tree);
     if (tried && this.stop.signal.aborted) {
@@ -397,6 +415,16 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
     }
     if (tried) {
       rmSync(dir, { recursive: true, force: true });
+      if (tried.deferred) {
+        this.etag = null;
+        status.lastError =
+          `conflux ${doc.tag_name} deferred (${tried.reason}); ` +
+          'it will be retried once a fresh realm delegation is adopted';
+        this.logger.warn(
+          `${status.lastError}${tried.detail ? `: ${tried.detail}` : ''}`,
+        );
+        return outcome(false, true);
+      }
       const failures = (this.trials.get(doc.id) ?? 0) + 1;
       if (tried.verdict || failures >= TRIALS_BEFORE_REFUSAL) {
         this.trials.delete(doc.id);
@@ -456,15 +484,23 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 
         return null;
       } catch (proof) {
+        const expired = isExpiredDelegationError(proof);
         failure =
           proof instanceof PinRefused
             ? { reason: proof.message, detail: '', verdict: true }
-            : {
-                reason:
-                  "this guardian's signer could not sign with its anchord",
-                detail: (proof as Error).message,
-                verdict: false,
-              };
+            : expired
+              ? {
+                  reason: "this guardian's realm delegation is expired",
+                  detail: (proof as Error).message,
+                  verdict: false,
+                  deferred: true,
+                }
+              : {
+                  reason:
+                    "this guardian's signer could not sign with its anchord",
+                  detail: (proof as Error).message,
+                  verdict: false,
+                };
       }
     }
 
@@ -609,4 +645,21 @@ export class ConfluxUpdater implements OnApplicationBootstrap, OnModuleDestroy {
 /** A live release as the log names it: `conflux dev-latest (1a2b3c4d5e6f, update)`. */
 function describeLive(live: LiveRelease): string {
   return `conflux ${live.release.tag} (${live.release.commit.slice(0, 12)}, ${live.source})`;
+}
+
+/** Whether a pin-proof failure was caused by guardian's own lapsed delegation. */
+function isExpiredDelegationError(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (
+    isServiceError(cause) &&
+    anchorReason(cause) === Reason.REASON_CRED_REFUSED &&
+    /expired/i.test(cause.details)
+  ) {
+    return true;
+  }
+  return (
+    (error instanceof BadRequestException ||
+      error instanceof ConflictException) &&
+    /expired|issued after a delegation|after parent link/i.test(error.message)
+  );
 }

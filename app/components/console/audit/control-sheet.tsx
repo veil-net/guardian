@@ -23,8 +23,8 @@ import {
   testsHref,
   type Framework,
 } from "@/components/console/audit/vocabulary"
-import { Eyebrow, linkText, Note, SheetSection } from "@/components/console/primitives"
-import { evidenceHref, useAuditTests } from "@/hooks/use-audit"
+import { Blocked, Eyebrow, linkText, Note, SheetSection } from "@/components/console/primitives"
+import { evidenceHref, useAuditTests, useEvidenceItems } from "@/hooks/use-audit"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -74,6 +74,7 @@ export function ControlSheet({
 function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogue; framework: Framework; control: ApiCatalogueControl }) {
   const g = useConsole()
   const tests = useAuditTests(g.can.audit)
+  const evidenceItems = useEvidenceItems(g.can.audit)
   const id = React.useId()
   const items = control.evidence.map((e) => catalogue.evidence.find((x) => x.id === e) ?? { id: e, name: e, kind: "snapshot" as const, description: "" })
   const gaps = control.gaps.map((n) => catalogue.gaps.find((x) => x.number === n) ?? { number: n, title: `Gap ${n}`, status: "open" as const, against: [] })
@@ -89,7 +90,7 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
 
   return (
     <>
-      <SheetHeader className="gap-1.5 px-4 pt-3.5 pb-3 pr-12 sm:px-5">
+      <SheetHeader className="gap-1.5 px-4 pt-3.5 pb-3 pr-12 sm:pl-5 sm:pr-12">
         <Eyebrow className="text-foreground/60">
           {name} · {framework.edition}
         </Eyebrow>
@@ -143,22 +144,35 @@ function ControlBody({ catalogue, framework, control }: { catalogue: ApiCatalogu
             <p className="text-sm text-muted-foreground">No evidence items are mapped to this requirement.</p>
           ) : (
             <ul aria-label="Evidence" className="divide-y border">
-              {items.map((e) => (
-                <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3 py-2.5">
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="flex flex-wrap items-baseline gap-x-2">
-                      <span className="text-sm font-medium">{e.name}</span>
-                      <span className="text-xs text-muted-foreground">{KIND_WORD[e.kind]}</span>
+              {items.map((e) => {
+                const live = evidenceItems.data?.[e.id]
+                const unavailable = live !== undefined && !live.available
+                return (
+                  <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3 py-2.5">
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="flex flex-wrap items-baseline gap-x-2">
+                        <span className="text-sm font-medium">{e.name}</span>
+                        <span className="text-xs text-muted-foreground">{KIND_WORD[e.kind]}</span>
+                      </span>
+                      {e.description && <span className="text-xs text-foreground/60">{e.description}</span>}
+                      <span className="text-xs text-muted-foreground">{reachOf(e) === "period" ? ALL_RECORDS : REACH_WORD[reachOf(e)]}</span>
                     </span>
-                    {e.description && <span className="text-xs text-foreground/60">{e.description}</span>}
-                    <span className="text-xs text-muted-foreground">{reachOf(e) === "period" ? ALL_RECORDS : REACH_WORD[reachOf(e)]}</span>
-                  </span>
-                  <a href={evidenceHref(e.id)} download aria-label={`Download ${e.name}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
-                    <DownloadIcon data-icon="inline-start" />
-                    Download
-                  </a>
-                </li>
-              ))}
+                    {unavailable ? (
+                      <Blocked reason="Not available in this version of guardian.">
+                        <Button variant="outline" size="sm" disabled focusableWhenDisabled className="data-disabled:opacity-50">
+                          <DownloadIcon data-icon="inline-start" />
+                          Download
+                        </Button>
+                      </Blocked>
+                    ) : (
+                      <a href={evidenceHref(e.id)} download aria-label={`Download ${e.name}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>
+                        <DownloadIcon data-icon="inline-start" />
+                        Download
+                      </a>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </SheetSection>

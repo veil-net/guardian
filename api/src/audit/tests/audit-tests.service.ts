@@ -152,9 +152,9 @@ export class AuditTestsService
   async detail(id: string): Promise<TestDetail> {
     const test = CATALOGUE.tests.find((t) => t.id === id);
     if (!test) throw new NotFoundException(`Audit test ${id} not found.`);
-    const [latest, settings, history] = await Promise.all([
+    const [latest, setting, history] = await Promise.all([
       this.latest(),
-      this.settings(),
+      this.setting(id),
       this.db
         .select()
         .from(auditTestTransitions)
@@ -163,7 +163,7 @@ export class AuditTestsService
         .limit(500),
     ]);
     return {
-      ...this.view(test.id, latest, settings.get(id)),
+      ...this.view(test.id, latest, setting),
       items: latest?.results[id]?.items ?? [],
       history: history.map((h) => ({
         at: h.at.toISOString(),
@@ -187,8 +187,8 @@ export class AuditTestsService
     body: { owner?: string | null; deadlineDays?: number | null },
     by: string,
   ): Promise<TestView> {
-    if (!CATALOGUE.tests.some((t) => t.id === id))
-      throw new NotFoundException(`Audit test ${id} not found.`);
+    const test = CATALOGUE.tests.find((t) => t.id === id);
+    if (!test) throw new NotFoundException(`Audit test ${id} not found.`);
     let owner: { subject: string; username: string } | null | undefined;
     if (body.owner !== undefined) {
       if (body.owner === null) owner = null;
@@ -227,7 +227,22 @@ export class AuditTestsService
       .insert(auditTestSettings)
       .values({ testId: id, ...patch })
       .onConflictDoUpdate({ target: auditTestSettings.testId, set: patch });
-    return (await this.list()).find((t) => t.id === id)!;
+    const [latest, saved] = await Promise.all([
+      this.latest(),
+      this.setting(id),
+    ]);
+    return this.view(test.id, latest, saved);
+  }
+
+  private async setting(
+    id: string,
+  ): Promise<typeof auditTestSettings.$inferSelect | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(auditTestSettings)
+      .where(eq(auditTestSettings.testId, id))
+      .limit(1);
+    return row;
   }
 
   // --- running -------------------------------------------------------------
@@ -298,83 +313,106 @@ export class AuditTestsService
     const now = new Date();
     const dayAgo = new Date(now.getTime() - 86_400_000);
     const quarterAgo = new Date(now.getTime() - 90 * 86_400_000);
-    const activeRealms = await this.db
+
+    const perRealmPromise = this.db
       .select({ id: realms.id, name: realms.name })
       .from(realms)
       .where(eq(realms.status, 'active'))
-      .orderBy(asc(realms.name));
-
-    const accounts = await this.accounts
-      .list('')
-      .then((v) => v.accounts)
-      .catch(() => null);
-    const events = await this.db
-      .select({
-        actorSubject: accountEvents.actorSubject,
-        actorUsername: accountEvents.actorUsername,
-        targetSubject: accountEvents.targetSubject,
-        targetUsername: accountEvents.targetUsername,
-        action: accountEvents.action,
-        at: accountEvents.at,
-        outcome: sql<string>`${accountEvents.details}->>'outcome'`,
-      })
-      .from(accountEvents)
-      .where(gte(accountEvents.at, quarterAgo));
-    const machines = await this.db
-      .select({
-        realm: realms.name,
-        name: nodes.name,
-        status: nodes.status,
-        notAfter: nodes.notAfter,
-        issuedBy: nodes.issuedBy,
-        revokedAt: nodes.revokedAt,
-      })
-      .from(nodes)
-      .innerJoin(realms, eq(realms.id, nodes.realmId));
-    const refused = await this.db
-      .select({
-        realm: realms.name,
-        machine: nodes.name,
-        at: nodeRenewals.at,
-        reason: nodeRenewals.reason,
-      })
-      .from(nodeRenewals)
-      .innerJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
-      .innerJoin(realms, eq(realms.id, nodeRenewals.realmId))
-      .where(
-        and(eq(nodeRenewals.outcome, 'refused'), gte(nodeRenewals.at, dayAgo)),
-      );
-    const afterRevocation = await this.db
-      .select({ realm: realms.name, machine: nodes.name, at: nodeRenewals.at })
-      .from(nodeRenewals)
-      .innerJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
-      .innerJoin(realms, eq(realms.id, nodeRenewals.realmId))
-      .where(
-        and(
-          eq(nodeRenewals.outcome, 'renewed'),
-          isNotNull(nodes.revokedAt),
-          gt(nodeRenewals.at, nodes.revokedAt),
+      .orderBy(asc(realms.name))
+      .then((activeRealms) =>
+        Promise.all(
+          activeRealms.map(async (realm) => {
+            const [view, realmBlocks] = await Promise.all([
+              this.inventory
+                .inventory(realm.id, {
+                  window: '7d',
+                  source: 'interfaces',
+                  policy: 'nist',
+                })
+                .catch(() => null),
+              this.control.blocks(realm.id).catch(() => null),
+            ]);
+            return { realm, view, realmBlocks };
+          }),
         ),
       );
 
-    // Every realm at once: one admin node not answering holds up nobody. A
-    // realm whose services or blocks could not be read leaves the whole list
-    // unread, never shorter: a check over it says so rather than passing.
-    const perRealm = await Promise.all(
-      activeRealms.map(async (realm) => {
-        const [view, realmBlocks] = await Promise.all([
-          this.inventory
-            .inventory(realm.id, {
-              window: '7d',
-              source: 'interfaces',
-              policy: 'nist',
-            })
-            .catch(() => null),
-          this.control.blocks(realm.id).catch(() => null),
-        ]);
-        return { realm, view, realmBlocks };
-      }),
-    );
+    const [
+      perRealm,
+      accounts,
+      events,
+      machines,
+      refused,
+      afterRevocation,
+      certificates,
+      authorities,
+      endpoints,
+    ] = await Promise.all([
+      perRealmPromise,
+      this.accounts
+        .list('')
+        .then((v) => v.accounts)
+        .catch(() => null),
+      this.db
+        .select({
+          actorSubject: accountEvents.actorSubject,
+          actorUsername: accountEvents.actorUsername,
+          targetSubject: accountEvents.targetSubject,
+          targetUsername: accountEvents.targetUsername,
+          action: accountEvents.action,
+          at: accountEvents.at,
+          outcome: sql<string>`${accountEvents.details}->>'outcome'`,
+        })
+        .from(accountEvents)
+        .where(gte(accountEvents.at, quarterAgo)),
+      this.db
+        .select({
+          realm: realms.name,
+          name: nodes.name,
+          status: nodes.status,
+          notAfter: nodes.notAfter,
+          issuedBy: nodes.issuedBy,
+          revokedAt: nodes.revokedAt,
+        })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId)),
+      this.db
+        .select({
+          realm: realms.name,
+          machine: nodes.name,
+          at: nodeRenewals.at,
+          reason: nodeRenewals.reason,
+        })
+        .from(nodeRenewals)
+        .innerJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
+        .innerJoin(realms, eq(realms.id, nodeRenewals.realmId))
+        .where(
+          and(
+            eq(nodeRenewals.outcome, 'refused'),
+            gte(nodeRenewals.at, dayAgo),
+          ),
+        ),
+      this.db
+        .select({
+          realm: realms.name,
+          machine: nodes.name,
+          at: nodeRenewals.at,
+        })
+        .from(nodeRenewals)
+        .innerJoin(nodes, eq(nodes.id, nodeRenewals.nodeId))
+        .innerJoin(realms, eq(realms.id, nodeRenewals.realmId))
+        .where(
+          and(
+            eq(nodeRenewals.outcome, 'renewed'),
+            isNotNull(nodes.revokedAt),
+            gt(nodeRenewals.at, nodes.revokedAt),
+          ),
+        ),
+      this.pki.certificates().catch(() => null),
+      this.pki.authorities().catch(() => null),
+      this.endpoints.list().catch(() => null),
+    ]);
+
     const services: Gathered['services'] = perRealm.some((r) => !r.view)
       ? null
       : perRealm.flatMap(({ realm, view }) =>
@@ -394,12 +432,6 @@ export class AuditTestsService
       : perRealm.flatMap(({ realm, realmBlocks }) =>
           realmBlocks!.map((block) => ({ realm: realm.name, block })),
         );
-
-    const [certificates, authorities, endpoints] = await Promise.all([
-      this.pki.certificates().catch(() => null),
-      this.pki.authorities().catch(() => null),
-      this.endpoints.list().catch(() => null),
-    ]);
 
     return {
       now,

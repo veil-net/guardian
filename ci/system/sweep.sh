@@ -30,11 +30,19 @@ mine() {
   return 0
 }
 
-# Machines and the stack's containers: by label, and by compose project. The
-# runner doing the sweeping is skipped; it removes itself when it exits.
+# Machines and the stack's containers: by label, and by compose project. Skip
+# only the container executing sweep.sh itself (matched by $HOSTNAME against its
+# container ID prefix, or ${ONLY}-runner during own teardown); dead runners from
+# earlier killed runs ARE removed so their networks can be deleted too.
+SELF_ID="${HOSTNAME:-}"
 docker ps -a --filter label=guardian-system.run --format '{{.ID}} {{.Label "guardian-system.run"}} {{.Names}}' |
   while read -r id run name; do
-    [[ "$name" == *-runner ]] && continue
+    if [ -n "$SELF_ID" ] && [[ "$id" == "$SELF_ID"* || "$SELF_ID" == "$id"* ]]; then
+      continue
+    fi
+    if [ -n "$ONLY" ] && [ "$name" = "${ONLY}-runner" ]; then
+      continue
+    fi
     mine "$run" && docker rm -f "$id" >/dev/null
   done
 docker ps -a --filter label=com.docker.compose.project --format '{{.ID}} {{.Label "com.docker.compose.project"}}' |

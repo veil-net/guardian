@@ -134,6 +134,8 @@ export class PkiService
   private readonly logger = new Logger(PkiService.name);
   private timer?: NodeJS.Timeout;
   private first?: NodeJS.Timeout;
+  private republishing: Promise<void> | null = null;
+  private stopping = false;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -149,21 +151,30 @@ export class PkiService
     // the process open at shutdown. A look that fails is logged and the next
     // tries again: nothing awaits a timer, and a rejection nothing handles
     // ends the process.
-    const look = () =>
-      void this.republishDue().catch((error: Error) =>
-        this.logger.warn(
-          `The revocation lists due were not looked for: ${error.message}`,
-        ),
-      );
+    const look = () => {
+      if (this.stopping || this.republishing) return;
+      const job = this.republishDue()
+        .catch((error: Error) =>
+          this.logger.warn(
+            `The revocation lists due were not looked for: ${error.message}`,
+          ),
+        )
+        .finally(() => {
+          if (this.republishing === job) this.republishing = null;
+        });
+      this.republishing = job;
+    };
     this.first = setTimeout(look, 60_000);
     this.first.unref();
     this.timer = setInterval(look, CRL_TICK_MS);
     this.timer.unref();
   }
 
-  onApplicationShutdown(): void {
+  async onApplicationShutdown(): Promise<void> {
+    this.stopping = true;
     if (this.first) clearTimeout(this.first);
     if (this.timer) clearInterval(this.timer);
+    await this.republishing;
   }
 
   // --- the toolkit ---------------------------------------------------------
@@ -259,11 +270,12 @@ export class PkiService
             );
           }
           await this.tool.run(args, { cwd: ws.dir, caPassphrase: passphrase });
-          return {
-            files: await readBack(ws, dto.intermediate),
-            tiers: await this.describeTiers(ws, dto.intermediate),
-            crl: await this.describeCrl(ws),
-          };
+          const [files, tiers, crl] = await Promise.all([
+            readBack(ws, dto.intermediate),
+            this.describeTiers(ws, dto.intermediate),
+            this.describeCrl(ws),
+          ]);
+          return { files, tiers, crl };
         }),
     );
 
@@ -359,8 +371,10 @@ export class PkiService
           ['ca', 'crl', CA_DIR, '--passphrase-env', CA_PASSPHRASE_ENV],
           { cwd: ws.dir, caPassphrase: passphrase },
         );
-        const files = await readBack(ws, row.intermediate);
-        const crl = await this.describeCrl(ws);
+        const [files, crl] = await Promise.all([
+          readBack(ws, row.intermediate),
+          this.describeCrl(ws),
+        ]);
         await tx
           .update(certAuthorities)
           .set({
@@ -627,8 +641,10 @@ export class PkiService
           ],
           { cwd: ws.dir, caPassphrase: passphrase },
         );
-        const files = await readBack(ws, authority.intermediate);
-        const crl = await this.describeCrl(ws);
+        const [files, crl] = await Promise.all([
+          readBack(ws, authority.intermediate),
+          this.describeCrl(ws),
+        ]);
         await tx
           .update(certAuthorities)
           .set({
@@ -823,17 +839,19 @@ export class PkiService
         }
         await this.tool.run(args, { cwd: ws.dir, caPassphrase: passphrase });
 
-        const [leaf] = await this.tool.show(['leaf.pem'], ws.dir);
-        const chain = await this.tool.verify(
-          [
-            'leaf.pem',
-            '--ca',
-            `${CA_DIR}/root.pem`,
-            '--untrusted',
-            `${CA_DIR}/chain.pem`,
-          ],
-          ws.dir,
-        );
+        const [[leaf], chain] = await Promise.all([
+          this.tool.show(['leaf.pem'], ws.dir),
+          this.tool.verify(
+            [
+              'leaf.pem',
+              '--ca',
+              `${CA_DIR}/root.pem`,
+              '--untrusted',
+              `${CA_DIR}/chain.pem`,
+            ],
+            ws.dir,
+          ),
+        ]);
 
         let pkcs12: string | null = null;
         if ('algorithm' in what.source) {
@@ -1257,8 +1275,10 @@ export function watchable(
   row: Pick<CertificateRow, 'profile' | 'commonName' | 'names'>,
 ): string | null {
   if (row.profile === 'client') return null;
-  const cn = row.commonName;
-  if (cn.includes('*') || !row.names.includes(cn)) return null;
+  const cn = row.commonName.toLowerCase();
+  if (cn.includes('*') || !row.names.some((n) => n.toLowerCase() === cn)) {
+    return null;
+  }
   return cn;
 }
 

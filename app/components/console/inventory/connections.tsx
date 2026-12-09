@@ -10,7 +10,7 @@ import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Algorithm } from "@/components/console/class-mark"
 import { DataPager, usePager } from "@/components/console/data-pager"
-import { DataToolbar, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { Facets, FilterChip, FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
 import {
   APP_PROTOCOLS,
@@ -243,7 +243,7 @@ export function InventoryConnections({
   const narrowed = needle !== "" || chips.length > 0
   const clear = () => {
     setQuery("")
-    set({ risk: [], blocker: [], protocol: [], kex: [], group: null, source: "all" })
+    set({ risk: [], blocker: [], protocol: [], kex: [], group: null, source: "all", q: "" })
   }
   const sortBy = (by: SortKey) => setSort((s) => (s.by === by ? { by, desc: !s.desc } : { by, desc: by === "machines" || by === "seen" }))
 
@@ -308,7 +308,10 @@ export function InventoryConnections({
             </Table>
           </div>
           {rows.length === 0 && (
-            <NoMatch onClear={narrowed ? clear : undefined}>
+            <NoMatch
+              detail={narrowedBy(query, chips.map((c) => `${c.title}: ${c.words.join(", ")}`))}
+              onClear={narrowed ? clear : undefined}
+            >
               {all.length ? "No connection matches." : "No connections assessed yet."}
             </NoMatch>
           )}

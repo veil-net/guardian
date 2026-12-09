@@ -7,7 +7,11 @@ import {
 import { Metadata, status, type ServiceError } from '@grpc/grpc-js';
 import { BinaryWriter } from '@bufbuild/protobuf/wire';
 
-import { REQUIRED_ROLES_KEY } from '../auth/decorators';
+import {
+  ALLOW_ROLES_KEY,
+  HUMAN_ONLY_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from '../auth/decorators';
 import { GuardianRole } from '../auth/roles';
 import { Reason, reasonToJSON } from '../anchor/gen/anchor/v1/common';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
@@ -135,8 +139,9 @@ describe('RealmControlService', () => {
         placements: jest.fn(() => Promise.resolve([node])),
         compartmentsOf,
         recordTaintMove,
-        bootstrap: jest.fn(() => Promise.resolve(['genesis-1:4700'])),
-        fallbackPeers: jest.fn(() => Promise.resolve([])),
+        fleetPeers: jest.fn(() =>
+          Promise.resolve({ bootstrap: ['genesis-1:4700'], fallbackPeers: [] }),
+        ),
       } as unknown as ConfluxNodeService,
       {
         withPower,
@@ -786,33 +791,51 @@ describe('RealmControlService', () => {
   });
 });
 
-describe('RealmControlController roles', () => {
-  const roles = (method: keyof RealmControlController) =>
+describe('RealmControlController permissions', () => {
+  const perms = (method: keyof RealmControlController) =>
     Reflect.getMetadata(
-      REQUIRED_ROLES_KEY,
+      REQUIRED_PERMISSIONS_KEY,
       Object.getOwnPropertyDescriptor(RealmControlController.prototype, method)!
         .value as object,
-    ) as GuardianRole[];
+    ) as string[];
+  const allowRoles = (method: keyof RealmControlController) =>
+    Reflect.getMetadata(
+      ALLOW_ROLES_KEY,
+      Object.getOwnPropertyDescriptor(RealmControlController.prototype, method)!
+        .value as object,
+    ) as GuardianRole[] | undefined;
+  const humanOnly = (method: keyof RealmControlController) =>
+    Reflect.getMetadata(
+      HUMAN_ONLY_KEY,
+      Object.getOwnPropertyDescriptor(RealmControlController.prototype, method)!
+        .value as object,
+    ) as boolean | undefined;
 
   it('lets users and auditors read the blocks, auditors and managers the control record, and only an admin block', () => {
-    expect(roles('blocks')).toEqual([GuardianRole.User, GuardianRole.Auditor]);
-    expect(roles('controlEvents')).toEqual([
-      GuardianRole.Auditor,
-      GuardianRole.Manager,
+    expect(perms('blocks')).toEqual([
+      'node-control:read',
+      'nodes:read',
+      'telemetry:read',
     ]);
-    expect(roles('block')).toEqual([GuardianRole.Admin]);
-    expect(roles('unblock')).toEqual([GuardianRole.Admin]);
+    expect(allowRoles('blocks')).toEqual([GuardianRole.User]);
+    expect(perms('controlEvents')).toEqual([
+      'node-control:read',
+      'audit-logs:read',
+    ]);
+    expect(perms('block')).toEqual(['node-control:write']);
+    expect(perms('unblock')).toEqual(['node-control:write']);
   });
 
   it('keeps compartments an admin’s and networks served a manager’s', () => {
-    expect(roles('compartments')).toEqual([GuardianRole.Admin]);
-    expect(roles('realmCompartments')).toEqual([GuardianRole.Admin]);
-    expect(roles('moveTaints')).toEqual([GuardianRole.Admin]);
-    expect(roles('subnets')).toEqual([GuardianRole.Manager]);
-    expect(roles('setSubnets')).toEqual([GuardianRole.Manager]);
+    expect(perms('compartments')).toEqual(['node-control:write']);
+    expect(perms('realmCompartments')).toEqual(['node-control:write']);
+    expect(perms('moveTaints')).toEqual(['node-control:write']);
+    expect(perms('subnets')).toEqual(['nodes:write', 'node-control:write']);
+    expect(perms('setSubnets')).toEqual(['nodes:write', 'node-control:write']);
   });
 
-  it('opens control credentials to a manager, block and taint left to the service', () => {
-    expect(roles('issueCredential')).toEqual([GuardianRole.Manager]);
+  it('opens control credentials to human managers, block and taint left to the service', () => {
+    expect(perms('issueCredential')).toEqual(['nodes:write']);
+    expect(humanOnly('issueCredential')).toBe(true);
   });
 });

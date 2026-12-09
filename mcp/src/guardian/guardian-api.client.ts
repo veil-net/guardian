@@ -18,6 +18,9 @@ export class GuardianApiError extends Error {
   }
 }
 
+/** Upper bound on any single Guardian API response read into MCP memory (10 MiB). */
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+
 export type QueryParams = Record<
   string,
   string | number | boolean | undefined | null
@@ -42,9 +45,11 @@ export class GuardianApiClient {
         `${this.config.apiInternalUrl}/health/ready`,
         {
           method: 'GET',
+          redirect: 'error',
           signal: AbortSignal.timeout(3_000),
         },
       );
+      await response.body?.cancel();
       return response.ok;
     } catch {
       return false;
@@ -98,10 +103,15 @@ export class GuardianApiClient {
     ctx: RequestContext,
     options: { body?: unknown; query?: QueryParams } = {},
   ): Promise<T> {
-    const url = new URL(
-      path.startsWith('/') ? path : `/${path}`,
-      `${this.config.apiInternalUrl}/`,
-    );
+    const baseUrl = new URL(`${this.config.apiInternalUrl}/`);
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    const url = new URL(normalized, baseUrl);
+    if (url.origin !== baseUrl.origin) {
+      throw new GuardianApiError(
+        400,
+        'Refusing Guardian API request outside the configured internal origin',
+      );
+    }
     if (options.query) {
       for (const [key, value] of Object.entries(options.query)) {
         if (value !== undefined && value !== null && value !== '') {
@@ -130,6 +140,7 @@ export class GuardianApiClient {
         method,
         headers,
         body: payload,
+        redirect: 'error',
         signal: AbortSignal.timeout(this.config.requestTimeoutMs),
       });
     } catch (error) {
@@ -138,11 +149,22 @@ export class GuardianApiClient {
     }
 
     if (response.status === 204) {
+      await response.body?.cancel();
       return { ok: true } as T;
     }
 
     const contentType = response.headers.get('content-type') ?? '';
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    } catch (error) {
+      if (error instanceof GuardianApiError) throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new GuardianApiError(
+        503,
+        `Guardian API response interrupted: ${detail}`,
+      );
+    }
     let parsed: unknown = text;
     if (contentType.includes('application/json') && text.length > 0) {
       try {
@@ -159,6 +181,53 @@ export class GuardianApiClient {
 
     return parsed as T;
   }
+}
+
+export async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const declared = Number(response.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel();
+    throw new GuardianApiError(
+      502,
+      `Upstream response exceeded ${maxBytes} bytes`,
+    );
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new GuardianApiError(
+        502,
+        `Upstream response exceeded ${maxBytes} bytes`,
+      );
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          throw new GuardianApiError(
+            502,
+            `Upstream response exceeded ${maxBytes} bytes`,
+          );
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function extractErrorMessage(body: unknown, status: number): string {

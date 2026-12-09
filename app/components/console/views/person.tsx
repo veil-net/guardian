@@ -9,6 +9,8 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
 import { Algorithm } from "@/components/console/class-mark"
@@ -340,7 +342,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
         facts={[
           { k: "Role", v: <RoleEdit account={a} editable={may.role} explain /> },
           ...(a.role === "guardian-manager"
-            ? [{ k: "Realm scope", v: <RealmScopeEdit account={a} editable={g.can.realm && !a.protected} /> }]
+            ? [{ k: "Realm scope", v: <RealmScopeEdit account={a} editable={may.realmScope} /> }]
             : []),
           {
             k: "Account",
@@ -373,7 +375,7 @@ function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
 /** How they sign in, as Keycloak's records say: what it still asks, when they last did, a lockout, and refusals. */
 function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
   const g = useConsole()
-  const { theirs, refused, more, pending } = useTheirSignIns(a)
+  const { theirs, refused, more, pending, read } = useTheirSignIns(a)
   const last = lastSignInTime(a)
   // Said of what was read: their whole record, or its newest page when it goes back further.
   const within = more ? `their newest ${theirs.length} sign-ins` : "their record"
@@ -415,7 +417,17 @@ function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
                 {
                   k: "Refused sign-ins",
                   v: pending ? (
-                    <span className="text-muted-foreground">Loading…</span>
+                    <span className="inline-flex items-center">
+                      <Skeleton className="h-3.5 w-24" />
+                      <span className="sr-only">Loading sign-ins…</span>
+                    </span>
+                  ) : read.error ? (
+                    <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                      Could not be loaded
+                      <Button variant="outline" size="xs" onClick={() => void read.refetch()}>
+                        Retry
+                      </Button>
+                    </span>
                   ) : refused.length ? (
                     <span className="text-xs">
                       {refused.length}
@@ -448,8 +460,16 @@ function AccountActions({ a, may, className }: { a: ApiAccount; may: Changeable;
             key: "sign-out",
             text: "Ends every session now. Sign-in stays allowed.",
             control: (
-              <Button variant="outline" size="sm" disabled={signOut.pending} onClick={signOut.run}>
-                Sign out everywhere
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={signOut.pending}
+                focusableWhenDisabled
+                className="data-disabled:opacity-50"
+                onClick={signOut.run}
+              >
+                {signOut.pending && <Spinner data-icon="inline-start" aria-hidden />}
+                {signOut.pending ? "Signing out…" : "Sign out everywhere"}
               </Button>
             ),
           },

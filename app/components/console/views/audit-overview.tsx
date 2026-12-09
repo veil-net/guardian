@@ -49,7 +49,7 @@ import { useConsole } from "@/hooks/use-console"
 import type { ApiPack, ApiReview } from "@/lib/guardian/api-types"
 import { fdate, ftime, plural } from "@/lib/guardian/format"
 import { toneBadge } from "@/lib/guardian/tone"
-import { ReadError } from "@/components/console/states"
+import { ReadError, retryAll } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
 
 /** How many rows a side panel lists before it leads to its page. */
@@ -386,7 +386,7 @@ function RequestsCard() {
       {audits.isPending || details.pending ? (
         <Loading label="Loading audits…" shape="rows" lines={3} />
       ) : (audits.error ?? details.error) ? (
-        <ReadError title="Audits could not be loaded" error={audits.error ?? details.error} retry={audits} />
+        <ReadError title="Audits could not be loaded" error={audits.error ?? details.error} retry={retryAll([audits, details])} />
       ) : shown.length === 0 ? (
         <p className="flex items-center gap-2.5 px-4 py-3 text-sm text-muted-foreground">
           <StatusDot tone="ok" className="size-2" />

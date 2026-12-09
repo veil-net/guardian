@@ -127,7 +127,7 @@ function CertificateBody({ c, tabRef }: { c: ApiCertificateDetail; tabRef: React
 
   return (
     <>
-      <SheetHeader className="gap-1.5 px-4 pt-3.5 pb-3 pr-12 sm:px-5">
+      <SheetHeader className="gap-1.5 px-4 pt-3.5 pb-3 pr-12 sm:pl-5 sm:pr-12">
         <Eyebrow className="text-foreground/60">
           {PROFILE_KIND[c.profile]} · {c.issuer}
         </Eyebrow>

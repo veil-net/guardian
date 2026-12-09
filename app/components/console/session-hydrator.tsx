@@ -29,5 +29,11 @@ export function SessionHydrator({ init, children }: { init: SessionInit; childre
     setNow(init.mode === "fixtures" ? FIXTURE_NOW : null)
     useSessionStore.getState().hydrate(init)
   })
+  // Keep the store in sync when router.refresh() delivers an updated SessionInit
+  // (e.g. live role transition between ConsoleGate and OutsideShell).
+  React.useEffect(() => {
+    setNow(init.mode === "fixtures" ? FIXTURE_NOW : null)
+    useSessionStore.getState().hydrate(init)
+  }, [init])
   return children
 }

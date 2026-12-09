@@ -58,8 +58,8 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<-SQL
 	SET log_min_duration_statement = -1;
 	SET log_min_error_statement = 'panic';
 	SET pgaudit.log = 'none';
-	ALTER ROLE ${KEYCLOAK_DB_USER} PASSWORD '${KEYCLOAK_DB_PASSWORD}';
-	ALTER ROLE ${GUARDIAN_DB_USER} PASSWORD '${GUARDIAN_DB_PASSWORD}';
+	ALTER ROLE ${KEYCLOAK_DB_USER} PASSWORD '${KEYCLOAK_DB_PASSWORD//\'/\'\'}';
+	ALTER ROLE ${GUARDIAN_DB_USER} PASSWORD '${GUARDIAN_DB_PASSWORD//\'/\'\'}';
 	RESET pgaudit.log;
 	RESET log_min_error_statement;
 	RESET log_min_duration_statement;
