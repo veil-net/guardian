@@ -205,6 +205,7 @@ function NewServiceAccountForm() {
       error={error}
       setError={setError}
       setProblem={setProblem}
+      scrollBody={steps.at !== 1}
     >
       {steps.at === 0 && (
         <FieldGroup>
@@ -270,11 +271,12 @@ function NewServiceAccountForm() {
       )}
 
       {steps.at === 1 && (
-        <div className="flex flex-col gap-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
           <PermissionCataloguePicker
             catalogue={catalogue}
             selected={scopes}
             realmScope={realmScope}
+            fillHeight
             onChange={(next) => {
               setScopes(next)
               setProblem(null)

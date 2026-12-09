@@ -31,6 +31,7 @@ export function PermissionCataloguePicker({
   selected,
   realmScope,
   disabled = false,
+  fillHeight = false,
   maxHeightClass,
   onChange,
 }: {
@@ -38,6 +39,8 @@ export function PermissionCataloguePicker({
   selected: readonly ServiceAccountScope[]
   realmScope?: RealmScope
   disabled?: boolean
+  /** Fill available flex height so only the resource rows scroll inside a bounded dialog. */
+  fillHeight?: boolean
   maxHeightClass?: string
   onChange: (next: ServiceAccountScope[]) => void
 }) {
@@ -95,9 +98,11 @@ export function PermissionCataloguePicker({
     onChange([...next] as ServiceAccountScope[])
   }
 
+  const scrollable = fillHeight || Boolean(maxHeightClass)
+
   return (
-    <div className="flex min-w-0 flex-col gap-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className={cn("flex min-w-0 flex-col gap-2.5", fillHeight && "min-h-0 flex-1")}>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-muted-foreground tabular-nums">
           {summary.items.length === 0
             ? "No privileges selected (Write implies Read)"
@@ -110,7 +115,7 @@ export function PermissionCataloguePicker({
         )}
       </div>
 
-      <div className="flex flex-col gap-2">
+      <div className="flex shrink-0 flex-col gap-2">
         <InputGroup>
           <InputGroupAddon align="inline-start">
             <SearchIcon />
@@ -143,13 +148,24 @@ export function PermissionCataloguePicker({
         </div>
       </div>
 
-      <div className="min-w-0 border">
-        <div className="grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem] items-center gap-1.5 border-b bg-muted/50 px-2.5 py-1.5 text-xs font-medium text-muted-foreground sm:grid-cols-[minmax(0,1fr)_4.25rem_4.25rem] sm:gap-2 sm:px-3">
+      <div className={cn("min-w-0 border", fillHeight && "flex min-h-0 flex-1 flex-col")}>
+        <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_3.25rem_3.25rem] items-center gap-1.5 border-b bg-muted/50 px-2.5 py-1.5 text-xs font-medium text-muted-foreground sm:grid-cols-[minmax(0,1fr)_4.25rem_4.25rem] sm:gap-2 sm:px-3">
           <span>Resource</span>
           <span className="text-center">Read</span>
           <span className="text-center">Write</span>
         </div>
-        <div className={cn("divide-y", maxHeightClass && `overflow-y-auto ${maxHeightClass}`)}>
+        <div
+          data-slot="permission-catalogue-rows"
+          role={scrollable ? "region" : undefined}
+          aria-label={scrollable ? "Resource privilege list" : undefined}
+          tabIndex={scrollable ? 0 : undefined}
+          className={cn(
+            "divide-y",
+            scrollable && "overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            fillHeight && "min-h-32 flex-1 max-h-80",
+            maxHeightClass
+          )}
+        >
           {visibleGroups.length === 0 ? (
             <div className="px-3 py-6 text-center text-sm text-muted-foreground">No resources match.</div>
           ) : (
