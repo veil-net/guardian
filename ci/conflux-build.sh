@@ -3,6 +3,8 @@
 # Builds conflux for linux/amd64 from conflux's source, around a given anchor pair, into OUT:
 #
 #   ci/conflux-build.sh CONFLUX_SRC PAIR_DIR OUT
+#   ci/conflux-build.sh --kept COMMIT PAIR_DIR OUT   take the cached conflux for COMMIT and PAIR_DIR;
+#                                                    exit 3, writing nothing, when none is kept
 #
 # The conflux the system suite runs, on its machines and in the API image (setup.sh's local
 # conflux), around the pair ci/anchor-pair.sh built pinned to the CI tree: conflux's own
@@ -14,31 +16,43 @@
 # Built with conflux's own `make build`, in Go's image at the version conflux's go.mod names,
 # into CONFLUX_SRC's anchor/bin and bin/, both gitignored there: bin/conflux is where the API's
 # e2e suite takes a conflux (CONFLUX_SRC). Kept under GUARDIAN_CI_CACHE by conflux commit and
-# pair, so the same build a second time is a copy. The conflux built must say it carries
-# exactly the pair it was given.
+# pair, so the same build a second time is a copy, and --kept takes it with no source at all.
+# The conflux built must say it carries exactly the pair it was given.
 # GUARDIAN_CI_DOCKER_ARGS is added to the build's `docker run` (a proxy, say).
 set -euo pipefail
 
-SRC="$(cd "${1:?usage: ci/conflux-build.sh CONFLUX_SRC PAIR_DIR OUT}" && pwd)"
-PAIR="$(cd "${2:?usage: ci/conflux-build.sh CONFLUX_SRC PAIR_DIR OUT}" && pwd)"
-OUT="${3:?usage: ci/conflux-build.sh CONFLUX_SRC PAIR_DIR OUT}"
+usage="usage: ci/conflux-build.sh CONFLUX_SRC PAIR_DIR OUT, or ci/conflux-build.sh --kept COMMIT PAIR_DIR OUT"
+if [ "${1:-}" = --kept ]; then
+  SRC=""
+  commit="${2:?$usage}"
+  PAIR="$(cd "${3:?$usage}" && pwd)"
+  OUT="${4:?$usage}"
+else
+  SRC="$(cd "${1:?$usage}" && pwd)"
+  PAIR="$(cd "${2:?$usage}" && pwd)"
+  OUT="${3:?$usage}"
+  commit="$(git -C "$SRC" rev-parse HEAD)"
+fi
 
 die() { echo "conflux-build: $*" >&2; exit 1; }
 
 for binary in anchord-linux-amd64 anchorctl-linux-amd64; do
   [ -x "${PAIR}/${binary}" ] || die "${PAIR}/${binary} is missing: the pair ci/anchor-pair.sh builds"
 done
-commit="$(git -C "$SRC" rev-parse HEAD)"
-go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
-[ -n "$go" ] || die "${SRC}/go.mod names no Go version"
 anchord="$(sha256sum "${PAIR}/anchord-linux-amd64" | cut -d' ' -f1)"
 anchorctl="$(sha256sum "${PAIR}/anchorctl-linux-amd64" | cut -d' ' -f1)"
 
 CACHE="${GUARDIAN_CI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/guardian-ci}"
 kept="${CACHE}/conflux-build/${commit:0:12}-$(printf '%s %s' "$anchord" "$anchorctl" | sha256sum | cut -c1-12)"
-mkdir -p "$(dirname "$OUT")" "${CACHE}/go" "$(dirname "$kept")"
 
 if [ ! -x "${kept}/conflux" ]; then
+  if [ -z "$SRC" ]; then
+    echo "conflux-build: none kept for conflux ${commit:0:12} around anchord ${anchord:0:12}"
+    exit 3
+  fi
+  go="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "${SRC}/go.mod")"
+  [ -n "$go" ] || die "${SRC}/go.mod names no Go version"
+  mkdir -p "$(dirname "$OUT")" "${CACHE}/go" "$(dirname "$kept")"
   echo "conflux-build: building conflux ${commit:0:12} for linux/amd64 around anchord ${anchord:0:12}, in golang:${go}"
   mkdir -p "${SRC}/anchor/bin"
   install -m 0755 "${PAIR}/anchord-linux-amd64" "${PAIR}/anchorctl-linux-amd64" "${SRC}/anchor/bin/"
@@ -57,6 +71,7 @@ if [ ! -x "${kept}/conflux" ]; then
   [ -x "${kept}/conflux" ] || rm -rf "$kept"
   mv -T "$staged" "$kept" 2>/dev/null || rm -rf "$staged"
 else
+  mkdir -p "$(dirname "$OUT")"
   echo "conflux-build: conflux ${commit:0:12} around anchord ${anchord:0:12}, already built (${kept})"
 fi
 
@@ -67,7 +82,11 @@ grep -q "anchorctl  *${anchorctl}" <<<"$version" || die "the conflux built does 
 
 # In CONFLUX_SRC's bin/ too, where `make build` would have put it, for a build taken from the
 # cache: the API's e2e suite reads it there.
-mkdir -p "${SRC}/bin"
-install -m 0755 "${kept}/conflux" "${SRC}/bin/conflux"
-[ "$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")" = "${SRC}/bin/conflux" ] || install -m 0755 "${kept}/conflux" "$OUT"
+if [ -n "$SRC" ]; then
+  mkdir -p "${SRC}/bin"
+  install -m 0755 "${kept}/conflux" "${SRC}/bin/conflux"
+  [ "$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")" = "${SRC}/bin/conflux" ] || install -m 0755 "${kept}/conflux" "$OUT"
+else
+  install -m 0755 "${kept}/conflux" "$OUT"
+fi
 echo "conflux-build: ${OUT}, $(head -1 <<<"$version")"

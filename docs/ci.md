@@ -21,10 +21,7 @@ release, unless the owner names the other channel ([deployment.md](deployment.md
 
 **Nothing is pushed to `main` directly.** It moves by a pull request's merge and nothing else.
 
-**A series of schema changes is deployed once.** A schema change starts a deployment's
-database over ([deployment.md](deployment.md#upgrades)), so when several pull requests in a row
-change it, a deployment is upgraded only after the last of them has merged: it starts over once
-for the series, not once per pull request.
+**Database schema changes apply incrementally.** Schema changes ship as additive Drizzle migrations under `api/drizzle/` (`0000_initial_schema.sql`, `0001_fallback_gateway.sql`, ...) that run in place at API startup without resetting the database ([deployment.md](deployment.md#upgrades)).
 
 **guardian follows what anchor and conflux have released.** `main` is deployed, so it takes
 only an anchor that anchor has released: the contract in `api/proto/`, and the lock that names
@@ -83,8 +80,9 @@ check in a container. The channel is conflux's `latest`; a run started by hand c
 | `anchor` | anchor's linux pair, built from its source at the lock's commit and pinned to the CI tree (`ci/anchor-pair.sh`) |
 | `conflux` | conflux, built from the commit the channel's release was built from, around that pair (`ci/conflux-build.sh`) |
 | `api` | the API's typecheck, its specs and e2e suite included (the build's tsconfig leaves both out, and ts-jest only transpiles), and its unit suite, on that pair, signing beneath the CI tree's credential |
+| `mcp` | the MCP server's typecheck and unit suite |
 | `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots), where a test that passes only on a retry fails the run |
-| `deploy` | `setup.sh` parses and chooses the conflux channel as documented (`ci/setup-channel.sh`), the compose file resolves, the system suite's stack is sealed, the Caddyfile adapts in each certificate mode |
+| `deploy` | `setup.sh` parses, chooses the conflux channel as documented (`ci/setup-channel.sh`), and derives OTLP endpoint/CA across direct and Cloudflare ingress (`ci/setup-otel.sh`); the compose file resolves; the system suite's stack is sealed; the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
 | `images` | every other image builds |
 | `system` | the whole product, sealed, on real nodes (each in its own container) in real sub-realms, every role through the console (`ci/system/run.sh --evidence`); its report artifact holds the redacted logs and a masked screenshot of each key page (`evidence/`) |

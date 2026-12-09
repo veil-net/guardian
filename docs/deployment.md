@@ -394,7 +394,7 @@ bases that do, rather than editing a Dockerfile: an image `FROM` the stock base
 with the proxy's CA added -- `NODE_EXTRA_CA_CERTS` set to it for Node, the
 certificate in `/usr/local/share/ca-certificates/` for Debian, which Keycloak's
 build stages pick up when they install `ca-certificates`. Name them in the shell
-that runs setup: `NODE_BASE` for the API and the console (or in `secrets/.env`),
+that runs setup: `NODE_BASE` for the API, MCP server, and console (or in `secrets/.env`),
 `DEBIAN_BASE` for Keycloak's Debian stages, which compose passes on only when it
 is set, leaving the Dockerfile's pinned digest otherwise. The images still check
 every jar and release they fetch against the digests they carry.

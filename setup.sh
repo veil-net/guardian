@@ -252,7 +252,7 @@ elif [ -n "$CONFLUX_FROM" ]; then
       [ -f "${CONFLUX_FROM}/${name}" ] || die "--conflux ${CONFLUX_FROM}: its SHA256SUMS lists ${name}, and it is not there."
       CONFLUX_BUILDS+=("$name")
     done < <(sed -n 's/^[0-9a-f]\{64\} [ *]\(conflux-[a-z0-9]*-[a-z0-9]*\(\.exe\)\{0,1\}\)$/\1/p' "${CONFLUX_FROM}/SHA256SUMS")
-    printf '%s\n' "${CONFLUX_BUILDS[@]}" | grep -qx 'conflux-linux-amd64' \
+    grep -qx 'conflux-linux-amd64' < <(printf '%s\n' "${CONFLUX_BUILDS[@]}") \
       || die "--conflux ${CONFLUX_FROM}: its SHA256SUMS lists no conflux-linux-amd64, which the API runs."
     CONFLUX_SOURCE="${CONFLUX_FROM}, ${#CONFLUX_BUILDS[@]} builds"
   else
@@ -442,7 +442,7 @@ case "$HOST" in
   localhost|127.0.0.1)
     HOST_KIND=local ;;
   *)
-    if printf '%s' "$HOST" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    if [[ "$HOST" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
       IFS=. read -r o1 o2 o3 o4 <<<"$HOST"
       if [ "$((10#$o1))" -le 255 ] && [ "$((10#$o2))" -le 255 ] && [ "$((10#$o3))" -le 255 ] && [ "$((10#$o4))" -le 255 ]; then
         HOST_KIND=ip
@@ -465,7 +465,7 @@ SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
 HOST_IP="${CONF[GUARDIAN_HOST_IP]:-}"
 EDGE_IP=""
 if [ -n "$HOST_IP" ]; then
-  if ! printf '%s' "$HOST_IP" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+  if ! [[ "$HOST_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
     problem "GUARDIAN_HOST_IP=${HOST_IP} wants an IPv4 address -- no name, port or scheme. The name is GUARDIAN_HOST."
   else
     IFS=. read -r o1 o2 o3 o4 <<<"$HOST_IP"
@@ -501,10 +501,10 @@ HAVE_EDGE_CA=0
 own_cert_problem() {
   local cert="$1" name="$2" check
   [ -n "$HOST_KIND" ] || return 0
-  if [ "$HOST_KIND" = ip ]; then check=(-checkip "$HOST"); else check=(-checkhost "$HOST"); fi
-  if ! openssl x509 -in "$cert" -noout "${check[@]}" 2>/dev/null | grep -q 'does match'; then
+  if [ "$HOST_KIND" = ip ] || [ "$HOST" = "127.0.0.1" ]; then check=(-checkip "$HOST"); else check=(-checkhost "$HOST"); fi
+  if ! grep -q 'does match' < <(openssl x509 -in "$cert" -noout "${check[@]}" 2>/dev/null); then
     echo "${name} does not name ${HOST}; browsers and nodes would refuse it"
-  elif [ -n "$EDGE_IP" ] && ! openssl x509 -in "$cert" -noout -checkip "$EDGE_IP" 2>/dev/null | grep -q 'does match'; then
+  elif [ -n "$EDGE_IP" ] && ! grep -q 'does match' < <(openssl x509 -in "$cert" -noout -checkip "$EDGE_IP" 2>/dev/null); then
     echo "${name} does not name GUARDIAN_HOST_IP ${EDGE_IP}; a node reaching caddy there would refuse it. It has to name both addresses."
   elif ! openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then
     echo "${name} has expired; browsers would refuse it, and every node's renewal with them"
@@ -545,7 +545,7 @@ case "$TLS_MODE" in
         fi
       elif ! openssl x509 -in "$TLS_CA" -noout >/dev/null 2>&1; then
         problem "GUARDIAN_TLS_CA ${TLS_CA} is not a PEM certificate"
-      elif ! openssl x509 -in "$TLS_CA" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE'; then
+      elif ! grep -q 'CA:TRUE' < <(openssl x509 -in "$TLS_CA" -noout -ext basicConstraints 2>/dev/null); then
         problem "GUARDIAN_TLS_CA ${TLS_CA} must be a CA certificate (basicConstraints CA:TRUE)"
       else
         INSTALL_EDGE_CA=1
@@ -675,6 +675,20 @@ case "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" in
   on | off) ;;
   *) problem "GUARDIAN_CONFLUX_UPDATES=${CONF[GUARDIAN_CONFLUX_UPDATES]} must be on or off" ;;
 esac
+
+# Optional readiness-report marking, validated against the API's boot rule
+# (/^[^\p{C}<"\\]{1,64}$/u after trimming).
+if [ -n "${CONF[GUARDIAN_REPORT_MARKING]:-}" ]; then
+  if ! python3 - "${CONF[GUARDIAN_REPORT_MARKING]}" <<'MARK'
+import sys, unicodedata
+v = sys.argv[1].strip()
+ok = (not v) or (len(v) <= 64 and all(not unicodedata.category(c).startswith("C") and c not in '<"\\' for c in v))
+sys.exit(0 if ok else 1)
+MARK
+  then
+    problem "GUARDIAN_REPORT_MARKING wants at most 64 printable characters, none of them <, \" or \\"
+  fi
+fi
 
 # What this stack's images and TLS volumes are called. Both default to
 # `guardian`, and are set only to run a second stack on the same host -- the
@@ -953,9 +967,11 @@ fi
 
 info "credential   ${GUARDIAN_NAME} -- ${GUARDIAN_TIER}, realm ${GUARDIAN_REALM}, delegated until ${GUARDIAN_NOTAFTER}, renewal ${GUARDIAN_RENEWAL}"
 info "pin          ${GUARDIAN_PIN}: the genesis it descends from, which the conflux's anchord must be pinned to (the API checks at boot)"
-# Adopted, never refused for expiry alone: a cut realm keeps running everything
-# beneath it, and a fresh credential rejoins it without re-commissioning.
-[ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. This guardian keeps issuing and renewing everything beneath it; a fresh credential for the same realm rejoins it."
+# Adopted, never refused for expiry alone: existing anchors keep exchanging
+# data, revocations still propagate, and telemetry keeps collecting, while
+# commissioning, sub-realm delegation and credential renewal beneath the lapsed
+# link are refused until a fresh credential for the same realm is adopted.
+[ -z "$GUARDIAN_CUT" ] || warn "the credential is cut from the genesis tree: ${GUARDIAN_CUT}. Existing anchors keep running and revocations still propagate, but commissioning, sub-realm delegation and credential renewal are refused until a fresh credential for the same realm is adopted."
 [ -z "$GUARDIAN_PAIR_MISMATCH" ] || warn "the credential's renewal pair disagrees with itself: ${GUARDIAN_PAIR_MISMATCH}. The issuer will refuse every renewal until it is re-issued; nothing else here is affected."
 info "profile      ${PROFILE}"
 info "accounts     ${MODE}"
@@ -1522,35 +1538,42 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   STAGE_IMAGE="$(grep '/postgres:' <<<"$STACK_IMAGES")"
   STAGE_PULL=never
 else
-  STAGE_IMAGE="debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+  STAGE_IMAGE="${DEBIAN_BASE:-debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0}"
   STAGE_PULL=missing
 fi
-stage_volume() {
-  local vol="$1" src="$2" uid="$3" gid="$4"
-  docker volume create "$vol" >/dev/null
+# stage_volumes VOL:SRC:UID:GID ... -- populates one or more Docker TLS volumes
+# in a single throwaway root container so every file carries the target uid/gid
+# and safe modes regardless of host umask.
+stage_volumes() {
+  local spec vol src uid gid i=0
+  local -a mounts=() cmds=() names=()
+  for spec in "$@"; do
+    IFS=: read -r vol src uid gid <<<"$spec"
+    docker volume create "$vol" >/dev/null
+    mounts+=(-v "${vol}:/dst/${i}" -v "${src}:/src/${i}:ro")
+    cmds+=("
+      rm -rf /dst/${i}/* 2>/dev/null || true
+      cp -a /src/${i}/. /dst/${i}/
+      chown -R ${uid}:${gid} /dst/${i}
+      chmod 0755 /dst/${i}
+      find /dst/${i} -type d -exec chmod 0755 {} +
+      find /dst/${i} -name '*.key' -exec chmod 600 {} +
+      find /dst/${i} -name '*.crt' -exec chmod 644 {} +
+      find /dst/${i} -name '*.p12' -exec chmod 640 {} + 2>/dev/null || true
+      find /dst/${i} -name '*.bcfks' -exec chmod 640 {} + 2>/dev/null || true
+    ")
+    names+=("$vol")
+    i=$((i + 1))
+  done
   # As root, whatever the image's own user (postgres's is uid 999): it reads the
   # host-owned sources and chowns. Nothing it does needs a network.
   docker run --rm --pull "$STAGE_PULL" --user 0:0 --network none \
-    -v "${vol}:/dst" \
-    -v "${src}:/src:ro" \
+    "${mounts[@]}" \
     --entrypoint /bin/sh \
-    "$STAGE_IMAGE" -c "
-      set -e
-      rm -rf /dst/* 2>/dev/null || true
-      cp -a /src/. /dst/
-      chown -R ${uid}:${gid} /dst
-      # Directory modes are set explicitly. cp -a preserves the source mode, and
-      # the source lives under ./secrets which setup.sh creates with umask 077 --
-      # so without this the volume root stays 0700 and the owning uid is the only
-      # one that can traverse it, regardless of how readable the files inside are.
-      chmod 0755 /dst
-      find /dst -type d -exec chmod 0755 {} +
-      find /dst -name '*.key' -exec chmod 600 {} +
-      find /dst -name '*.crt' -exec chmod 644 {} +
-      find /dst -name '*.p12' -exec chmod 640 {} + 2>/dev/null || true
-      find /dst -name '*.bcfks' -exec chmod 640 {} + 2>/dev/null || true
-    " >/dev/null
-  info "staged ${vol}"
+    "$STAGE_IMAGE" -c "set -e; ${cmds[*]}" >/dev/null
+  for vol in "${names[@]}"; do
+    info "staged ${vol}"
+  done
 }
 
 # Each service's TLS directory needs the CA alongside its own key pair:
@@ -1580,26 +1603,24 @@ elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
 fi
 
 # uid 999 is postgres in the official image; 1000 is keycloak in the Keycloak
-# image. These are properties of the upstream images, not choices made here.
-stage_volume "${VOLUME_PREFIX}_pgtls" "${TLS}/postgres" 999 999
-
+# image; 10080 is the unprivileged user caddy/Dockerfile creates.
 # The trust bundle is staged root-owned and world-readable rather than chowned
-# to an application uid. A CA certificate is public by definition, and the
-# application uid is not fixed: it is 10001 in the FIPS base image but 1000 in
-# the stock node image used for development builds. Ownership that matched one
-# would break the other.
-stage_volume "${VOLUME_PREFIX}_catls" "${TLS}/ca-public" 0 0
-
-# uid 10080 is the unprivileged user caddy/Dockerfile creates.
-stage_volume "${VOLUME_PREFIX}_edgetls" "${TLS}/edge" 10080 10080
+# to an application uid (10001 in FIPS Node vs 1000 in stock Node).
+stage_volumes \
+  "${VOLUME_PREFIX}_pgtls:${TLS}/postgres:999:999" \
+  "${VOLUME_PREFIX}_catls:${TLS}/ca-public:0:0" \
+  "${VOLUME_PREFIX}_edgetls:${TLS}/edge:10080:10080"
 
 # --------------------------------------------------------------------------
 # Keycloak image (needed before keystore generation)
 # --------------------------------------------------------------------------
 step "Keycloak image"
 
-# The tag compose gives it, which GUARDIAN_IMAGE_NAMESPACE names.
-KC_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/keycloak:' || true)"
+# The tag compose gives it, which GUARDIAN_IMAGE_NAMESPACE names. Reuse
+# STACK_IMAGES computed above when present (first runs before .env existed
+# fall back to compose config).
+KC_IMAGE="$(grep '/keycloak:' <<<"$STACK_IMAGES" || true)"
+[ -n "$KC_IMAGE" ] || KC_IMAGE="$(cd "$ROOT" && docker compose config --images 2>/dev/null | grep '/keycloak:' || true)"
 [ -n "$KC_IMAGE" ] || die "docker compose config names no keycloak image; run docker compose config to see why"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   skip "build (--skip-build: every image is loaded)"
@@ -1619,81 +1640,86 @@ step "BCFKS keystores"
 KS_PASS="$(cat "${SECRETS}/keycloak_keystore_password")"
 TS_PASS="$(cat "${SECRETS}/keycloak_truststore_password")"
 
-# Rebuilt whenever the certificate is newer than the keystore holding it.
-if [ -s "${TLS}/keycloak/keycloak.bcfks" ] && [ "$FORCE" -eq 0 ] \
-  && [ ! "${TLS}/keycloak/keycloak.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ]; then
+# Rebuilt whenever any of the three stores is missing/empty or older than
+# keycloak.crt or ca.crt.
+if [ "$FORCE" -eq 0 ] \
+  && [ -s "${TLS}/keycloak/keycloak.bcfks" ] \
+  && [ -s "${TLS}/keycloak/truststore.bcfks" ] \
+  && [ -s "${TLS}/keycloak/truststore.p12" ] \
+  && [ ! "${TLS}/keycloak/keycloak.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ] \
+  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ] \
+  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.bcfks" ] \
+  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.p12" ]; then
   skip "keystores (exist)"
 else
-  # Intermediate PKCS12 -- keytool cannot import a bare PEM key pair directly.
-  # Every password here goes by environment, never on a command line, where any
-  # local user's ps would show it while setup runs.
-  KS_PASS="$KS_PASS" openssl pkcs12 -export \
-    -inkey "${TLS}/keycloak/keycloak.key" \
-    -in "${TLS}/keycloak/keycloak.crt" \
-    -certfile "${TLS}/ca/ca.crt" \
-    -name keycloak \
-    -passout env:KS_PASS \
-    -out "${TLS}/keycloak/keycloak.p12"
-
-  # As whoever is running setup: ./secrets is theirs and 0700, and the image's
-  # own keycloak user (uid 1000) can write into it only on a host where they
-  # happen to share that uid -- a CI runner's user, typically, does not.
-  # The CA certificate is already in the work directory (copy_ca): the CA's key
-  # stays out of this container, which needs no network either.
-  KS_PASS="$KS_PASS" TS_PASS="$TS_PASS" docker run --rm --network none \
-    --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp \
-    -v "${TLS}/keycloak:/work" \
-    -e KS_PASS \
-    -e TS_PASS \
-    --entrypoint /bin/bash \
-    "$KC_IMAGE" -c '
-      set -euo pipefail
-      BCJAR=$(ls /opt/keycloak/providers/bc-fips-*.jar | head -1)
-      BCPROV=org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider
-
-      # All three: keytool -importcert adds to a store that exists, and refuses
-      # an alias already in it.
-      rm -f /work/keycloak.bcfks /work/truststore.bcfks /work/truststore.p12
-
-      keytool -importkeystore \
-        -srckeystore /work/keycloak.p12 -srcstoretype PKCS12 \
-        -srcstorepass:env KS_PASS \
-        -destkeystore /work/keycloak.bcfks -deststoretype BCFKS \
-        -deststorepass:env KS_PASS \
-        -providername BCFIPS \
-        -providerclass "$BCPROV" \
-        -providerpath "$BCJAR" \
-        -noprompt
-
-      keytool -importcert \
-        -alias guardian-ca -file /work/ca.crt \
-        -keystore /work/truststore.bcfks -storetype BCFKS \
-        -storepass:env TS_PASS \
-        -providername BCFIPS \
-        -providerclass "$BCPROV" \
-        -providerpath "$BCJAR" \
-        -noprompt
-
-      # A second truststore in PKCS12, for the kcadm CLI only. kcadm does not
-      # register the BC-FIPS provider and cannot read a BCFKS store, so it
-      # would otherwise be unable to reach the server over TLS at all. This
-      # file holds a public CA certificate and no private key, so it is not a
-      # FIPS-relevant cryptographic module -- the server itself continues to
-      # use the BCFKS stores exclusively.
-      keytool -importcert \
-        -alias guardian-ca -file /work/ca.crt \
-        -keystore /work/truststore.p12 -storetype PKCS12 \
-        -storepass:env TS_PASS \
-        -noprompt
-    ' >/dev/null
+  # Remove any leftover intermediate PKCS12 even if openssl or docker fails, so
+  # a private-key PKCS12 is never left behind or staged into guardian_kctls.
   rm -f "${TLS}/keycloak/keycloak.p12"
+  ks_ok=0
+  if KS_PASS="$KS_PASS" openssl pkcs12 -export \
+      -inkey "${TLS}/keycloak/keycloak.key" \
+      -in "${TLS}/keycloak/keycloak.crt" \
+      -certfile "${TLS}/ca/ca.crt" \
+      -name keycloak \
+      -passout env:KS_PASS \
+      -out "${TLS}/keycloak/keycloak.p12" \
+    && KS_PASS="$KS_PASS" TS_PASS="$TS_PASS" docker run --rm --pull never --network none \
+      --user "$(id -u):$(id -g)" \
+      -e HOME=/tmp \
+      -v "${TLS}/keycloak:/work" \
+      -e KS_PASS \
+      -e TS_PASS \
+      --entrypoint /bin/bash \
+      "$KC_IMAGE" -c '
+        set -euo pipefail
+        BCJAR=$(ls /opt/keycloak/providers/bc-fips-*.jar | head -1)
+        BCPROV=org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider
+
+        # All three: keytool -importcert adds to a store that exists, and refuses
+        # an alias already in it.
+        rm -f /work/keycloak.bcfks /work/truststore.bcfks /work/truststore.p12
+
+        keytool -importkeystore \
+          -srckeystore /work/keycloak.p12 -srcstoretype PKCS12 \
+          -srcstorepass:env KS_PASS \
+          -destkeystore /work/keycloak.bcfks -deststoretype BCFKS \
+          -deststorepass:env KS_PASS \
+          -providername BCFIPS \
+          -providerclass "$BCPROV" \
+          -providerpath "$BCJAR" \
+          -noprompt
+
+        keytool -importcert \
+          -alias guardian-ca -file /work/ca.crt \
+          -keystore /work/truststore.bcfks -storetype BCFKS \
+          -storepass:env TS_PASS \
+          -providername BCFIPS \
+          -providerclass "$BCPROV" \
+          -providerpath "$BCJAR" \
+          -noprompt
+
+        # A second truststore in PKCS12, for the kcadm CLI only. kcadm does not
+        # register the BC-FIPS provider and cannot read a BCFKS store, so it
+        # would otherwise be unable to reach the server over TLS at all. This
+        # file holds a public CA certificate and no private key, so it is not a
+        # FIPS-relevant cryptographic module -- the server itself continues to
+        # use the BCFKS stores exclusively.
+        keytool -importcert \
+          -alias guardian-ca -file /work/ca.crt \
+          -keystore /work/truststore.p12 -storetype PKCS12 \
+          -storepass:env TS_PASS \
+          -noprompt
+      ' >/dev/null; then
+    ks_ok=1
+  fi
+  rm -f "${TLS}/keycloak/keycloak.p12"
+  [ "$ks_ok" -eq 1 ] || die "failed to generate BCFKS keystores"
   chmod 400 "${TLS}/keycloak/keycloak.bcfks" "${TLS}/keycloak/truststore.bcfks" "${TLS}/keycloak/truststore.p12"
   info "generated keycloak.bcfks and truststore.bcfks"
 fi
 
 # Staged after generation so the keystores are included.
-stage_volume "${VOLUME_PREFIX}_kctls" "${TLS}/keycloak" 1000 0
+stage_volumes "${VOLUME_PREFIX}_kctls:${TLS}/keycloak:1000:0"
 
 # --------------------------------------------------------------------------
 # render realm
@@ -1852,6 +1878,25 @@ PY
 # and rendered into; keycloak/realms/*.json is the shipped artifact and must stay
 # free of accounts. That also means the seeding cannot reach a deployment by
 # being committed, only by somebody typing the flag.
+# The realm's password policy is length(14|15) and upperCase(1) and lowerCase(1)
+# and digits(1) and specialChars(1), varying by jurisdiction profile. Drawing at
+# random from a mixed alphabet satisfies it with overwhelming probability but not
+# certainty, and a setup that fails one run in a few hundred is worse than none.
+# One character of each class is placed deliberately and the rest is entropy.
+generate_passwords() {
+  python3 - "${1:-1}" <<'PWPY'
+import secrets, string, sys
+upper, lower = string.ascii_uppercase, string.ascii_lowercase
+digits, special = string.digits, "!@#$%^&*-_=+"
+pool = upper + lower + digits + special
+for _ in range(int(sys.argv[1])):
+    chars = [secrets.choice(s) for s in (upper, lower, digits, special)]
+    chars += [secrets.choice(pool) for _ in range(24)]
+    secrets.SystemRandom().shuffle(chars)
+    print("".join(chars))
+PWPY
+}
+
 if [ "$SEED_TEST_USERS" = "1" ]; then
   step "Test operators"
 
@@ -1861,10 +1906,12 @@ if [ "$SEED_TEST_USERS" = "1" ]; then
   # --force draws new ones, keeping the file it replaces beside it as it keeps
   # every secret.
   [ "$FORCE" -eq 0 ] || keep_replaced "${SECRETS}/test-users.env"
-  SEEDED="$(python3 - "$RENDERED" "${SECRETS}/test-users.env" "$FORCE" <<'SEEDPY'
-import json, os, secrets, string, sys
+  SEED_PWS="$(generate_passwords 4)"
+  SEEDED="$(SEED_PWS="$SEED_PWS" python3 - "$RENDERED" "${SECRETS}/test-users.env" "$FORCE" <<'SEEDPY'
+import json, os, sys
 
 realm_path, secrets_path, force = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+fresh = iter(os.environ["SEED_PWS"].splitlines())
 
 kept = {}
 if not force and os.path.exists(secrets_path):
@@ -1880,20 +1927,6 @@ TIERS = [
     ("test-user",    "guardian-user",    "Deploys machines with a manifest handed to them."),
 ]
 
-# The realm's password policy is length(14|15) and upperCase(1) and lowerCase(1)
-# and digits(1) and specialChars(1), varying by jurisdiction profile. Drawing at
-# random from a mixed alphabet satisfies it with overwhelming probability but not
-# certainty, and a setup that fails one run in a few hundred is worse than none.
-# One character of each class is placed deliberately and the rest is entropy.
-def password():
-    upper, lower = string.ascii_uppercase, string.ascii_lowercase
-    digits, special = string.digits, "!@#$%^&*-_=+"
-    chars = [secrets.choice(s) for s in (upper, lower, digits, special)]
-    pool = upper + lower + digits + special
-    chars += [secrets.choice(pool) for _ in range(24)]
-    secrets.SystemRandom().shuffle(chars)
-    return "".join(chars)
-
 realm = json.load(open(realm_path, encoding="utf-8"))
 
 declared = {r["name"] for r in realm.get("roles", {}).get("realm", [])}
@@ -1907,7 +1940,7 @@ for username, role, desc in TIERS:
     key = "%s_PASSWORD" % username.upper().replace("-", "_")
     pw = kept.get(key)
     if not pw:
-        pw, drawn = password(), True
+        pw, drawn = next(fresh), True
     users.append({
         "username": username,
         "enabled": True,
@@ -1993,8 +2026,8 @@ fi
 # that cannot run.
 POLICY_KEYS="bruteForceProtected permanentLockout maxFailureWaitSeconds minimumQuickLoginWaitSeconds
   waitIncrementSeconds quickLoginCheckMilliSeconds maxDeltaTimeSeconds failureFactor
-  ssoSessionIdleTimeout ssoSessionMaxLifespan clientSessionMaxLifespan eventsEnabled eventsExpiration
-  adminEventsEnabled adminEventsDetailsEnabled passwordPolicy"
+  ssoSessionIdleTimeout ssoSessionMaxLifespan clientSessionIdleTimeout clientSessionMaxLifespan
+  eventsEnabled eventsExpiration adminEventsEnabled adminEventsDetailsEnabled passwordPolicy"
 POLICY_MOVED=""
 if [ -r "${REALMS}/${REALM_TEMPLATE}" ]; then
   POLICY_MOVED="$(python3 - "${REALMS}/${REALM_TEMPLATE}" "$RENDERED" "$POLICY_KEYS" <<'MOVED'
@@ -2083,8 +2116,8 @@ realm = json.load(open(sys.argv[1], encoding="utf-8"))
 attributes = {k: realm.get("attributes", {}).get(k, "")
               for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")}
 print("BANNER=%s" % shlex.quote(json.dumps({"loginTheme": realm["loginTheme"], "attributes": attributes})))
-print("BANNER_TITLE=%s" % shlex.quote(attributes["guardianLoginBannerTitle"]))
-print("BANNER_TEXT=%s" % shlex.quote(attributes["guardianLoginBannerText"]))
+print("BANNER_TITLE_JSON=%s" % shlex.quote(json.dumps(attributes["guardianLoginBannerTitle"])))
+print("BANNER_TEXT_JSON=%s" % shlex.quote(json.dumps(attributes["guardianLoginBannerText"])))
 # The profile's lockout, password rules, session lifetimes and events, for the
 # master realm too -- where bootstrap-admin and the break-glass administrator
 # sign in, at /auth/admin, and which Keycloak's defaults leave with none of
@@ -2117,7 +2150,7 @@ app = next((c for c in realm["clients"] if c.get("clientId") == "guardian-app"),
 print("APP_IDLE=%s" % shlex.quote(app.get("attributes", {}).get("client.session.idle.timeout", "")))
 BANNER
 )" || return 1
-  local BANNER BANNER_TITLE BANNER_TEXT MASTER MASTER_CHECK OWN OWN_CHECK APP_IDLE
+  local BANNER BANNER_TITLE_JSON BANNER_TEXT_JSON MASTER MASTER_CHECK OWN OWN_CHECK APP_IDLE
   eval "$banner"
   (cd "$ROOT" \
     && KC_PW="$(cat "${SECRETS}/keycloak_bootstrap_password")" \
@@ -2129,11 +2162,11 @@ BANNER
        SA_SECRET="$(cat "${SECRETS}/keycloak_service_accounts_client_secret")" \
        FIRST_ADMIN="$FIRST_ADMIN" \
        FIRST_ADMIN_PW="$FIRST_ADMIN_PW" \
-       BANNER="$BANNER" BANNER_TITLE="$BANNER_TITLE" BANNER_TEXT="$BANNER_TEXT" \
+       BANNER="$BANNER" BANNER_TITLE_JSON="$BANNER_TITLE_JSON" BANNER_TEXT_JSON="$BANNER_TEXT_JSON" \
        MASTER="$MASTER" MASTER_CHECK="$MASTER_CHECK" OWN="$OWN" OWN_CHECK="$OWN_CHECK" \
        docker compose exec -T -e KC_PW -e KC_TS -e KC_ADMIN -e APP_URL -e APP_IDLE \
          -e ACCOUNTS_SECRET -e AUDIT_SECRET -e SA_SECRET -e FIRST_ADMIN -e FIRST_ADMIN_PW \
-         -e BANNER -e BANNER_TITLE -e BANNER_TEXT -e MASTER -e MASTER_CHECK \
+         -e BANNER -e BANNER_TITLE_JSON -e BANNER_TEXT_JSON -e MASTER -e MASTER_CHECK \
          -e OWN -e OWN_CHECK keycloak bash -s) <<'KCADM'
 # No errexit here: each step below has its own (run), and a failure costs that
 # step alone.
@@ -2205,13 +2238,17 @@ service_roles() {
 
 # A client's default scopes: kc-admin-api, and no other: admin_scope ID RECORD.
 # Keycloak's admin API takes only a token carrying it. Plain bash: Keycloak's
-# image has no awk.
+# image has no awk. KC_ADMIN_SCOPE_ID is resolved once below and inherited by
+# every step subshell.
+KC_ADMIN_SCOPE_ID=""
 admin_scope() {
-  local scopes have scope="" sid sname changed=0
-  scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
-  while IFS=, read -r sid sname; do
-    [ "$sname" = kc-admin-api ] && scope="$sid"
-  done <<< "$scopes"
+  local scopes have scope="$KC_ADMIN_SCOPE_ID" sid sname changed=0
+  if [ -z "$scope" ]; then
+    scopes="$(kc get client-scopes -r guardian --fields id,name --format csv --noquotes)"
+    while IFS=, read -r sid sname; do
+      [ "$sname" = kc-admin-api ] && scope="$sid"
+    done <<< "$scopes"
+  fi
   [ -n "$scope" ] || { echo "realm guardian has no kc-admin-api client scope, which Keycloak's admin API requires" >&2; return 1; }
   have="$(kc get "clients/$1/default-client-scopes" -r guardian --fields id,name --format csv --noquotes)"
   while IFS=, read -r sid sname; do
@@ -2250,19 +2287,34 @@ step_app() {
   fi
 }
 
-# guardian-accounts, which the realm template carries: its secret, its service
-# account's four roles, its one scope.
-step_accounts() {
-  local id
-  id="$(client_id guardian-accounts)"
-  if [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$ACCOUNTS_SECRET" ]; then
-    printf '{"secret":"%s"}' "$ACCOUNTS_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
-    echo "accounts_client=secret"
+# Reconciles one internal service-account client's secret, realm-management
+# roles, and kc-admin-api scope: reconcile_service_client CLIENT_ID DISPLAY_NAME
+# SECRET ROLES PREFIX [create].
+reconcile_service_client() {
+  local cid="$1" label="$2" secret="$3" roles="$4" prefix="$5" allow_create="${6:-0}" id
+  if [ "$allow_create" -eq 1 ]; then
+    id="$(kc get clients -r guardian -q "clientId=${cid}" --fields id --format csv --noquotes)"
   else
-    echo "accounts_client=unchanged"
+    id="$(client_id "$cid")"
   fi
-  service_roles guardian-accounts "view-users query-users manage-users view-clients" accounts_roles
-  admin_scope "$id" accounts_scope
+  if [ -z "$id" ]; then
+    printf '{"clientId":"%s","name":"%s","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"defaultClientScopes":["kc-admin-api"],"optionalClientScopes":[],"attributes":{"access.token.lifespan":"300"}}' \
+      "$cid" "$label" "$secret" | kc create clients -r guardian -f - >/dev/null
+    id="$(client_id "$cid")"
+    echo "${prefix}_client=created"
+  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$secret" ]; then
+    printf '{"secret":"%s"}' "$secret" | kc update "clients/${id}" -r guardian --merge -f - >/dev/null
+    echo "${prefix}_client=secret"
+  else
+    echo "${prefix}_client=unchanged"
+  fi
+  service_roles "$cid" "$roles" "${prefix}_roles"
+  admin_scope "$id" "${prefix}_scope"
+}
+
+step_accounts() {
+  reconcile_service_client guardian-accounts "Guardian API (accounts)" "$ACCOUNTS_SECRET" \
+    "view-users query-users manage-users view-clients" accounts 0
 }
 
 # The login theme and its system-use notice (AC-8), in a realm anybody signs in
@@ -2270,9 +2322,11 @@ step_accounts() {
 # into what the realm holds, because a realm update drops every custom attribute
 # it is not given -- guardian's acr.loa.map among them.
 step_banner() {
-  if [ "$(field "$1" loginTheme)" = guardian ] \
-     && [ "$(field "$1" 'attributes(guardianLoginBannerTitle)')" = "$BANNER_TITLE" ] \
-     && [ "$(field "$1" 'attributes(guardianLoginBannerText)')" = "$BANNER_TEXT" ]; then
+  local got
+  got="$(kc get "realms/$1" --fields 'loginTheme,attributes(guardianLoginBannerTitle,guardianLoginBannerText)')"
+  if grep -qF '"loginTheme" : "guardian"' <<<"$got" \
+     && grep -qF "\"guardianLoginBannerTitle\" : ${BANNER_TITLE_JSON}" <<<"$got" \
+     && grep -qF "\"guardianLoginBannerText\" : ${BANNER_TEXT_JSON}" <<<"$got"; then
     echo "banner_$1=unchanged"
   else
     printf '%s' "$BANNER" | kc update "realms/$1" --merge -f - >/dev/null
@@ -2339,78 +2393,58 @@ step_first_admin() {
   echo "first_admin=created"
 }
 
-# guardian-audit, the API's reader of Keycloak's own records. A realm imported
-# before it existed lacks it, and Keycloak imports a realm once, so it is made
-# here.
 step_audit() {
-  local id
-  id="$(kc get clients -r guardian -q clientId=guardian-audit --fields id --format csv --noquotes)"
-  if [ -z "$id" ]; then
-    printf '{"clientId":"guardian-audit","name":"Guardian API (audit records)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
-      "$AUDIT_SECRET" | kc create clients -r guardian -f - >/dev/null
-    id="$(client_id guardian-audit)"
-    echo "audit_client=created"
-  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$AUDIT_SECRET" ]; then
-    printf '{"secret":"%s"}' "$AUDIT_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
-    echo "audit_client=secret"
-  else
-    echo "audit_client=unchanged"
-  fi
-  service_roles guardian-audit view-events audit_roles
-  admin_scope "$id" audit_scope
+  reconcile_service_client guardian-audit "Guardian API (audit records)" "$AUDIT_SECRET" \
+    "view-events" audit 1
 }
 
-# guardian-service-accounts, the API's manager of dynamic guardian-sa-*
-# confidential clients for MCP and external automation.
 step_service_accounts() {
-  local id
-  id="$(kc get clients -r guardian -q clientId=guardian-service-accounts --fields id --format csv --noquotes)"
-  if [ -z "$id" ]; then
-    printf '{"clientId":"guardian-service-accounts","name":"Guardian API (service accounts)","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"%s","standardFlowEnabled":false,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":true,"attributes":{"access.token.lifespan":"300"}}' \
-      "$SA_SECRET" | kc create clients -r guardian -f - >/dev/null
-    id="$(client_id guardian-service-accounts)"
-    echo "sa_client=created"
-  elif [ "$(kc get "clients/${id}/client-secret" -r guardian --fields value --format csv --noquotes)" != "$SA_SECRET" ]; then
-    printf '{"secret":"%s"}' "$SA_SECRET" | kc update "clients/${id}" -r guardian -f - >/dev/null
-    echo "sa_client=secret"
-  else
-    echo "sa_client=unchanged"
-  fi
-  service_roles guardian-service-accounts "manage-clients view-users manage-users" sa_roles
-  admin_scope "$id" sa_scope
+  reconcile_service_client guardian-service-accounts "Guardian API (service accounts)" "$SA_SECRET" \
+    "manage-clients view-users manage-users" sa 1
 }
 
 # Out-of-ladder realm roles: each holds no role, and no role holds it -- a
 # ladder role holding one would hand it to every holder of that tier. A realm
 # imported before one existed lacks it; one where it was given composites, or
-# put into one, is put back.
+# put into one, is put back. Uses ROLES_LIST / COMPOSITE_REALM_ROLES cached
+# once per reconcile run to avoid redundant kcadm JVM startups.
+ROLES_LIST=""
+declare -A COMPOSITE_REALM_ROLES=()
 ensure_isolated_role() {
-  local role="$1" desc="$2" tag="$3" held roles name client container holder composite members changed=0
-  if ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
+  local role="$1" desc="$2" tag="$3" held name client container holder composite members found=0 role_comp=false changed=0
+  while IFS=, read -r name composite; do
+    if [ "$name" = "$role" ]; then
+      found=1
+      role_comp="$composite"
+      break
+    fi
+  done <<< "$ROLES_LIST"
+  if [ "$found" -eq 0 ] && ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
     kc create roles -r guardian -s "name=${role}" -s composite=false \
       -s "description=${desc}" >/dev/null
     echo "${tag}=created"
     return 0
   fi
-  held="$(kc get "roles/${role}/composites" -r guardian --fields name,clientRole,containerId --format csv --noquotes)"
-  while IFS=, read -r name client container; do
-    [ -n "$name" ] || continue
-    if [ "$client" = true ]; then
-      kc remove-roles -r guardian --rname "$role" --cid "$container" --rolename "$name"
-    else
-      kc remove-roles -r guardian --rname "$role" --rolename "$name"
-    fi
-    changed=1
-  done <<< "$held"
-  roles="$(kc get roles -r guardian --fields name,composite --format csv --noquotes)"
+  if [ "$role_comp" = true ]; then
+    held="$(kc get "roles/${role}/composites" -r guardian --fields name,clientRole,containerId --format csv --noquotes)"
+    while IFS=, read -r name client container; do
+      [ -n "$name" ] || continue
+      if [ "$client" = true ]; then
+        kc remove-roles -r guardian --rname "$role" --cid "$container" --rolename "$name"
+      else
+        kc remove-roles -r guardian --rname "$role" --rolename "$name"
+      fi
+      changed=1
+    done <<< "$held"
+  fi
   while IFS=, read -r holder composite; do
     [ "$composite" = true ] && [ "$holder" != "$role" ] || continue
-    members="$(kc get "roles/${holder}/composites/realm" -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+    members="${COMPOSITE_REALM_ROLES[$holder]:-}"
     case " $members " in *" $role "*)
       kc remove-roles -r guardian --rname "$holder" --rolename "$role"
       changed=1 ;;
     esac
-  done <<< "$roles"
+  done <<< "$ROLES_LIST"
   [ "$changed" -eq 1 ] && echo "${tag}=set" || echo "${tag}=unchanged"
 }
 
@@ -2423,7 +2457,7 @@ step_external_role() {
 step_role_hierarchy() {
   local changed=0 members
   # guardian-admin holds guardian-manager and guardian-auditor
-  members="$(kc get roles/guardian-admin/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  members="${COMPOSITE_REALM_ROLES[guardian-admin]:-}"
   for want in guardian-manager guardian-auditor; do
     case " $members " in *" $want "*) ;; *)
       kc add-roles -r guardian --rname guardian-admin --rolename "$want"
@@ -2431,7 +2465,7 @@ step_role_hierarchy() {
     esac
   done
   # guardian-manager holds guardian-user and NOT guardian-auditor
-  members="$(kc get roles/guardian-manager/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  members="${COMPOSITE_REALM_ROLES[guardian-manager]:-}"
   case " $members " in *" guardian-auditor "*)
     kc remove-roles -r guardian --rname guardian-manager --rolename guardian-auditor
     changed=1 ;;
@@ -2441,7 +2475,7 @@ step_role_hierarchy() {
     changed=1 ;;
   esac
   # guardian-auditor is standalone (no guardian-user composite)
-  members="$(kc get roles/guardian-auditor/composites/realm -r guardian --fields name --format csv --noquotes | tr '\n' ' ')"
+  members="${COMPOSITE_REALM_ROLES[guardian-auditor]:-}"
   case " $members " in *" guardian-user "*)
     kc remove-roles -r guardian --rname guardian-auditor --rolename guardian-user
     changed=1 ;;
@@ -2454,6 +2488,11 @@ step_service_account_role() {
     'Confidential Keycloak client_credentials service account for MCP and external automation: outside the ladder, authorised strictly by service_accounts scopes and realm boundary' \
     service_account_role
 }
+
+# Pre-cache kc-admin-api scope ID once for the three service-account clients.
+while IFS=, read -r _sid _sname; do
+  [ "$_sname" = kc-admin-api ] && KC_ADMIN_SCOPE_ID="$_sid"
+done < <(kc get client-scopes -r guardian --fields id,name --format csv --noquotes 2>/dev/null || true)
 
 run app step_app
 run accounts step_accounts
@@ -2468,6 +2507,14 @@ if [ -n "$FIRST_ADMIN" ]; then
 fi
 run audit step_audit
 run service_accounts step_service_accounts
+
+# Pre-cache realm roles and their composite members once for all three role steps.
+ROLES_LIST="$(kc get roles -r guardian --fields name,composite --format csv --noquotes 2>/dev/null || true)"
+while IFS=, read -r _rname _rcomp; do
+  [ "$_rcomp" = true ] || continue
+  COMPOSITE_REALM_ROLES["$_rname"]="$(kc get "roles/${_rname}/composites/realm" -r guardian --fields name --format csv --noquotes 2>/dev/null | tr '\n' ' ' || true)"
+done <<< "$ROLES_LIST"
+
 run external_role step_external_role
 run role_hierarchy step_role_hierarchy
 run service_account_role step_service_account_role
@@ -2598,13 +2645,7 @@ if [ "$START" -eq 1 ]; then
   # Drawn here, and written down only if the account is created by this run.
   FIRST_ADMIN_PW=""
   if [ -n "$FIRST_ADMIN" ]; then
-    FIRST_ADMIN_PW="$(python3 -c '
-import secrets, string
-upper, lower, digits, special = string.ascii_uppercase, string.ascii_lowercase, string.digits, "!@#$%^&*-_=+"
-chars = [secrets.choice(s) for s in (upper, lower, digits, special)]
-chars += [secrets.choice(upper + lower + digits + special) for _ in range(24)]
-secrets.SystemRandom().shuffle(chars)
-print("".join(chars))')"
+    FIRST_ADMIN_PW="$(generate_passwords 1)"
   fi
 
   # Checked against Keycloak itself rather than the last secrets/.env, which a

@@ -159,19 +159,32 @@ jobs:
           [ -n "$commit" ] || { echo "::error::conflux's ${CONFLUX_CHANNEL} release names no commit"; exit 1; }
           echo "conflux ${CONFLUX_CHANNEL} is ${commit}"
           echo "commit=${commit}" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: veil-net/conflux
-          ref: ${{ steps.release.outputs.commit }}
-          path: .conflux-src
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: anchor-pair
           path: bin
       # An artifact keeps no file modes.
       - run: chmod 0755 bin/*
-      - name: build conflux around the pair, or take the one kept
+      # Check the runner cache before checking out veil-net/conflux; exit 3 is none kept.
+      - name: the conflux kept for this release and anchor pair
+        id: kept
+        run: |
+          status=0
+          ci/conflux-build.sh --kept "${{ steps.release.outputs.commit }}" bin conflux-ci/conflux || status=$?
+          case "$status" in
+            0) echo "hit=true" >> "$GITHUB_OUTPUT" ;;
+            3) ;;
+            *) exit "$status" ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.kept.outputs.hit != 'true'
+        with:
+          repository: veil-net/conflux
+          ref: ${{ steps.release.outputs.commit }}
+          path: .conflux-src
+          persist-credentials: false
+      - name: build conflux around the pair
+        if: steps.kept.outputs.hit != 'true'
         run: ci/conflux-build.sh .conflux-src bin conflux-ci/conflux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -280,7 +293,7 @@ jobs:
       - name: setup.sh parses, answers --help and chooses the conflux channel as documented
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$NODE_IMAGE" bash -c 'bash -n setup.sh && bash ./setup.sh --help >/dev/null && bash ci/setup-channel.sh'
       - name: setup.sh derives OTLP endpoint and CA across direct and Cloudflare ingress
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.13-slim bash ci/setup-otel.sh
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d bash ci/setup-otel.sh
       # Against what setup.sh would write into secrets/.env: the template with an
       # address filled in, and the block setup derives from it. A variable that
       # neither sets is a failure here, not a warning -- compose would start the

@@ -243,7 +243,7 @@ silent non-compliance.
 
 So "the host isn't our concern" is true for the kernel and false for the images.
 Of the images this stack ships, only Keycloak (BC-FIPS) and, on the opt-in base,
-the api and app carry a validated provider ([compliance.md](compliance.md), gap 15);
+the api, mcp, and app carry a validated provider ([compliance.md](compliance.md), gap 15);
 any image added to it must carry its own or be explicitly opted out with
 `OPENSSL_FORCE_FIPS_MODE=0` and a documented justification.
 

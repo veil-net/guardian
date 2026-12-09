@@ -90,9 +90,10 @@ COPY themes/ /themes/
 RUN chmod -R u=rwX,go=rX /themes
 
 # ---------------------------------------------------------------------------
-# Stage 3: Keycloak build with FIPS strict
+# Stage 3: Keycloak build with strict FIPS + runtime (single stage over the
+# upstream base so /opt/keycloak is never re-copied into a duplicate layer)
 # ---------------------------------------------------------------------------
-FROM ${KEYCLOAK_IMAGE} AS builder
+FROM ${KEYCLOAK_IMAGE} AS runtime
 
 USER root
 COPY --from=bcfips /tmp/bcfips/*.jar /opt/keycloak/providers/
@@ -110,14 +111,8 @@ RUN /opt/keycloak/bin/kc.sh build \
       --fips-mode=strict \
       --health-enabled=true \
       --http-relative-path=/auth \
-      --http-management-relative-path=/
-
-# ---------------------------------------------------------------------------
-# Stage 4: runtime
-# ---------------------------------------------------------------------------
-FROM ${KEYCLOAK_IMAGE} AS runtime
-
-COPY --from=builder /opt/keycloak/ /opt/keycloak/
+      --http-management-relative-path=/ \
+ && rm -rf /tmp/*
 
 # Themes are read at run time, not built in. Which one a realm uses is the
 # realm's loginTheme: guardian, in both realm templates.
@@ -129,7 +124,6 @@ COPY --from=theme /themes/ /opt/keycloak/themes/
 # docs/identity.md for brokered vs standalone.
 COPY entrypoint.sh /opt/keycloak/bin/guardian-entrypoint.sh
 
-USER root
 RUN mkdir -p /opt/keycloak/data/import \
  && chown -R keycloak:root /opt/keycloak/data \
  && chmod -R g+rwX /opt/keycloak/data \

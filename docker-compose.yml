@@ -13,8 +13,9 @@
 # Network posture:
 #   guardian-internal  -- internal: true. No route off the host. Postgres lives
 #                         here only; nothing outside the stack can reach it.
-#   guardian-edge      -- carries everything reached from outside the host: the
-#                         BFF a browser loads, Keycloak, and the API.
+#   guardian-edge      -- carries everything reached from outside the host: caddy,
+#                         cloudflared (optional), the BFF, Keycloak, the API, mcp,
+#                         and the telemetry collector.
 #
 # **The API is reachable from outside, through caddy.** It has no published
 # port of its own; caddy forwards it one route that acts, on purpose, because
