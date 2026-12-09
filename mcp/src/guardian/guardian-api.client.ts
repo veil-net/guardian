@@ -154,7 +154,17 @@ export class GuardianApiClient {
     }
 
     const contentType = response.headers.get('content-type') ?? '';
-    const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    let text: string;
+    try {
+      text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    } catch (error) {
+      if (error instanceof GuardianApiError) throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new GuardianApiError(
+        503,
+        `Guardian API response interrupted: ${detail}`,
+      );
+    }
     let parsed: unknown = text;
     if (contentType.includes('application/json') && text.length > 0) {
       try {

@@ -20,11 +20,11 @@ import {
   EXTERNAL_AUDITOR,
   GuardianRole,
   SERVICE_ACCOUNT_ROLE,
-  SERVICE_ACCOUNT_SCOPES,
   type GuardianPrincipal,
   type PrincipalRole,
   type ServiceAccountScope,
 } from './roles';
+import { isServiceAccountPermission } from './permissions';
 import { TokenRevocations } from './token-revocations';
 
 /**
@@ -53,8 +53,6 @@ const KNOWN_ROLES = new Set<string>([
   EXTERNAL_AUDITOR,
   SERVICE_ACCOUNT_ROLE,
 ]);
-
-const KNOWN_SCOPES = new Set<string>(SERVICE_ACCOUNT_SCOPES);
 
 /** Touch `service_accounts.last_used_at` at most once a minute per service account. */
 const LAST_USED_THROTTLE_MS = 60_000;
@@ -168,7 +166,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       }
 
       const scopes = sa.scopes.filter((s): s is ServiceAccountScope =>
-        KNOWN_SCOPES.has(s),
+        isServiceAccountPermission(s),
       );
       this.touchLastUsed(sa.id);
 

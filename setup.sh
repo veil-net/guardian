@@ -2116,8 +2116,8 @@ realm = json.load(open(sys.argv[1], encoding="utf-8"))
 attributes = {k: realm.get("attributes", {}).get(k, "")
               for k in ("guardianLoginBannerTitle", "guardianLoginBannerText")}
 print("BANNER=%s" % shlex.quote(json.dumps({"loginTheme": realm["loginTheme"], "attributes": attributes})))
-print("BANNER_TITLE_JSON=%s" % shlex.quote(json.dumps(attributes["guardianLoginBannerTitle"])))
-print("BANNER_TEXT_JSON=%s" % shlex.quote(json.dumps(attributes["guardianLoginBannerText"])))
+print("BANNER_TITLE_JSON=%s" % shlex.quote(json.dumps(attributes["guardianLoginBannerTitle"], ensure_ascii=False)))
+print("BANNER_TEXT_JSON=%s" % shlex.quote(json.dumps(attributes["guardianLoginBannerText"], ensure_ascii=False)))
 # The profile's lockout, password rules, session lifetimes and events, for the
 # master realm too -- where bootstrap-admin and the break-glass administrator
 # sign in, at /auth/admin, and which Keycloak's defaults leave with none of
@@ -2322,11 +2322,17 @@ step_accounts() {
 # into what the realm holds, because a realm update drops every custom attribute
 # it is not given -- guardian's acr.loa.map among them.
 step_banner() {
-  local got
+  local got title_ok=0 text_ok=0
   got="$(kc get "realms/$1" --fields 'loginTheme,attributes(guardianLoginBannerTitle,guardianLoginBannerText)')"
-  if grep -qF '"loginTheme" : "guardian"' <<<"$got" \
-     && grep -qF "\"guardianLoginBannerTitle\" : ${BANNER_TITLE_JSON}" <<<"$got" \
-     && grep -qF "\"guardianLoginBannerText\" : ${BANNER_TEXT_JSON}" <<<"$got"; then
+  if grep -qF "\"guardianLoginBannerTitle\" : ${BANNER_TITLE_JSON}" <<<"$got" \
+     || { [ "$BANNER_TITLE_JSON" = '""' ] && ! grep -qF '"guardianLoginBannerTitle"' <<<"$got"; }; then
+    title_ok=1
+  fi
+  if grep -qF "\"guardianLoginBannerText\" : ${BANNER_TEXT_JSON}" <<<"$got" \
+     || { [ "$BANNER_TEXT_JSON" = '""' ] && ! grep -qF '"guardianLoginBannerText"' <<<"$got"; }; then
+    text_ok=1
+  fi
+  if grep -qF '"loginTheme" : "guardian"' <<<"$got" && [ "$title_ok" -eq 1 ] && [ "$text_ok" -eq 1 ]; then
     echo "banner_$1=unchanged"
   else
     printf '%s' "$BANNER" | kc update "realms/$1" --merge -f - >/dev/null
@@ -2409,17 +2415,41 @@ step_service_accounts() {
 # put into one, is put back. Uses ROLES_LIST / COMPOSITE_REALM_ROLES cached
 # once per reconcile run to avoid redundant kcadm JVM startups.
 ROLES_LIST=""
+ROLES_LIST_OK=0
 declare -A COMPOSITE_REALM_ROLES=()
+declare -A COMPOSITE_FETCHED=()
+
+# Fetches realm roles list from cache, or live inside `run()` (failing closed
+# under `set -e` if the pre-cache failed).
+get_roles_list() {
+  if [ "$ROLES_LIST_OK" -eq 1 ]; then
+    printf '%s\n' "$ROLES_LIST"
+  else
+    kc get roles -r guardian --fields name,composite --format csv --noquotes
+  fi
+}
+
+# Fetches composite realm roles for `$1` from cache, or live inside `run()`.
+get_composite_members() {
+  local rname="$1"
+  if [ "${COMPOSITE_FETCHED[$rname]:-0}" -eq 1 ]; then
+    printf '%s\n' "${COMPOSITE_REALM_ROLES[$rname]}"
+  else
+    kc get "roles/${rname}/composites/realm" -r guardian --fields name --format csv --noquotes | tr '\n' ' '
+  fi
+}
+
 ensure_isolated_role() {
-  local role="$1" desc="$2" tag="$3" held name client container holder composite members found=0 role_comp=false changed=0
+  local role="$1" desc="$2" tag="$3" roles held name client container holder composite members found=0 role_comp=false changed=0
+  roles="$(get_roles_list)"
   while IFS=, read -r name composite; do
     if [ "$name" = "$role" ]; then
       found=1
       role_comp="$composite"
       break
     fi
-  done <<< "$ROLES_LIST"
-  if [ "$found" -eq 0 ] && ! kc get "roles/${role}" -r guardian >/dev/null 2>&1; then
+  done <<< "$roles"
+  if [ "$found" -eq 0 ]; then
     kc create roles -r guardian -s "name=${role}" -s composite=false \
       -s "description=${desc}" >/dev/null
     echo "${tag}=created"
@@ -2439,12 +2469,12 @@ ensure_isolated_role() {
   fi
   while IFS=, read -r holder composite; do
     [ "$composite" = true ] && [ "$holder" != "$role" ] || continue
-    members="${COMPOSITE_REALM_ROLES[$holder]:-}"
+    members="$(get_composite_members "$holder")"
     case " $members " in *" $role "*)
       kc remove-roles -r guardian --rname "$holder" --rolename "$role"
       changed=1 ;;
     esac
-  done <<< "$ROLES_LIST"
+  done <<< "$roles"
   [ "$changed" -eq 1 ] && echo "${tag}=set" || echo "${tag}=unchanged"
 }
 
@@ -2457,7 +2487,7 @@ step_external_role() {
 step_role_hierarchy() {
   local changed=0 members
   # guardian-admin holds guardian-manager and guardian-auditor
-  members="${COMPOSITE_REALM_ROLES[guardian-admin]:-}"
+  members="$(get_composite_members guardian-admin)"
   for want in guardian-manager guardian-auditor; do
     case " $members " in *" $want "*) ;; *)
       kc add-roles -r guardian --rname guardian-admin --rolename "$want"
@@ -2465,7 +2495,7 @@ step_role_hierarchy() {
     esac
   done
   # guardian-manager holds guardian-user and NOT guardian-auditor
-  members="${COMPOSITE_REALM_ROLES[guardian-manager]:-}"
+  members="$(get_composite_members guardian-manager)"
   case " $members " in *" guardian-auditor "*)
     kc remove-roles -r guardian --rname guardian-manager --rolename guardian-auditor
     changed=1 ;;
@@ -2475,7 +2505,7 @@ step_role_hierarchy() {
     changed=1 ;;
   esac
   # guardian-auditor is standalone (no guardian-user composite)
-  members="${COMPOSITE_REALM_ROLES[guardian-auditor]:-}"
+  members="$(get_composite_members guardian-auditor)"
   case " $members " in *" guardian-user "*)
     kc remove-roles -r guardian --rname guardian-auditor --rolename guardian-user
     changed=1 ;;
@@ -2508,12 +2538,19 @@ fi
 run audit step_audit
 run service_accounts step_service_accounts
 
-# Pre-cache realm roles and their composite members once for all three role steps.
-ROLES_LIST="$(kc get roles -r guardian --fields name,composite --format csv --noquotes 2>/dev/null || true)"
-while IFS=, read -r _rname _rcomp; do
-  [ "$_rcomp" = true ] || continue
-  COMPOSITE_REALM_ROLES["$_rname"]="$(kc get "roles/${_rname}/composites/realm" -r guardian --fields name --format csv --noquotes 2>/dev/null | tr '\n' ' ' || true)"
-done <<< "$ROLES_LIST"
+# Pre-cache realm roles and their composite members once for all three role steps;
+# failures leave *_OK / COMPOSITE_FETCHED unset so each step falls back to a live
+# query under set -e and fails closed rather than silently reporting unchanged.
+if ROLES_LIST="$(kc get roles -r guardian --fields name,composite --format csv --noquotes 2>/dev/null)"; then
+  ROLES_LIST_OK=1
+  while IFS=, read -r _rname _rcomp; do
+    [ "$_rcomp" = true ] || continue
+    if _cmem="$(kc get "roles/${_rname}/composites/realm" -r guardian --fields name --format csv --noquotes 2>/dev/null)"; then
+      COMPOSITE_REALM_ROLES["$_rname"]="$(printf '%s' "$_cmem" | tr '\n' ' ')"
+      COMPOSITE_FETCHED["$_rname"]=1
+    fi
+  done <<< "$ROLES_LIST"
+fi
 
 run external_role step_external_role
 run role_hierarchy step_role_hierarchy

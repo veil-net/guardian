@@ -45,7 +45,7 @@ import {
   TableRows,
 } from "@/components/console/primitives"
 import { emptyCard, EmptyState } from "@/components/console/states"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useMountedRef } from "@/hooks/use-latest"
 import { useProbeEndpoint, useRefreshEndpoints, useUnwatchEndpoint } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
 import type { ApiAccount, ApiCertificate, ApiEndpoint } from "@/lib/guardian/api-types"
@@ -446,12 +446,7 @@ function StopWatchingForm({ e, onDone }: { e: ApiEndpoint; onDone: () => void })
   const g = useConsole()
   const unwatch = useUnwatchEndpoint()
   const [error, setError] = React.useState("")
-  const mounted = React.useRef(true)
-  React.useEffect(() => {
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMountedRef()
 
   async function confirm() {
     setError("")

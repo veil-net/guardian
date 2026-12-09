@@ -119,7 +119,7 @@ function useDeleteServiceAccount() {
           ? {
               ...list,
               serviceAccounts: list.serviceAccounts.map((s) =>
-                s.id === id ? { ...s, enabled: false, revokedAt: s.revokedAt ?? revokedAt } : s
+                s.id === id ? { ...s, enabled: false, revoked: true, revokedAt: s.revokedAt ?? revokedAt } : s
               ),
             }
           : list

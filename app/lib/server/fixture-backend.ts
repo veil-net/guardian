@@ -216,8 +216,9 @@ const EFFECTIVE_ROLES: Record<Role, readonly Role[]> = {
 }
 
 /**
- * The roles accepted by each operator route, matching the API's `@Roles(...)`
- * decorators under the two-branch hierarchy. Empty array: external-auditor-only.
+ * The roles accepted by each operator route, matching the API's
+ * `@RequirePermission(...)` policy under the two-branch hierarchy. Empty array:
+ * external-auditor-only.
  */
 const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("guardian"), ["user", "auditor"]],
@@ -1486,7 +1487,7 @@ function createFixtureBackend(): FixtureBackend {
       if (method === "POST") {
         standaloneOnly()
         const req = body as CreateAccountBody
-        if (!/^[a-z0-9][a-z0-9._-]{1,62}$/.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
+        if (!SLUG_ID.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
         if (accounts.some((x) => x.username === req.username)) throw new Refusal(409, `An account named ${req.username} already exists`)
         const account: ApiAccount = {
           id: `0b0f1c55-1a51-4d7e-9a0b-${h32(req.username, 12)}`,

@@ -29,12 +29,13 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
+import { REALM_SCOPE_LABEL, serviceAccountStatus } from "@/components/console/service-account-dialogs"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import { useRefreshServiceAccounts, useServiceAccounts } from "@/hooks/use-service-accounts"
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import { ago, fdate } from "@/lib/guardian/format"
-import { toneBadge, type Tone } from "@/lib/guardian/tone"
+import { toneBadge } from "@/lib/guardian/tone"
 import {
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   summarizeCapabilities,
@@ -52,19 +53,6 @@ const parse = (sp: URLSearchParams): { filter: Filter } => {
 
 const href = ({ filter }: { filter: Filter }) =>
   filter === "all" ? "/manage/service-accounts" : `/manage/service-accounts?filter=${filter}`
-
-const REALM_SCOPE_WORD: Record<ApiServiceAccount["realmScope"], string> = {
-  all: "All realms",
-  specific: "Specific sub-realms",
-  "own-created": "Own sub-realms",
-}
-
-function statusOf(sa: ApiServiceAccount): { label: string; tone: Tone; active: boolean } {
-  if (sa.revoked) return { label: "Revoked", tone: "muted", active: false }
-  if (!sa.enabled) return { label: "Disabled", tone: "muted", active: false }
-  if (sa.expired) return { label: "Expired", tone: "warn", active: false }
-  return { label: "Active", tone: "ok", active: true }
-}
 
 export function ServiceAccountsView() {
   const g = useConsole()
@@ -167,7 +155,7 @@ function ServiceAccountsPanel() {
   const rows = all
     .filter((sa) => {
       if (filter === "all") return true
-      const active = statusOf(sa).active
+      const active = serviceAccountStatus(sa).active
       return filter === "active" ? active : !active
     })
     .filter((sa) => {
@@ -216,8 +204,8 @@ function ServiceAccountsPanel() {
           onValueChange={(v) => setParams({ filter: v as Filter })}
           items={[
             { value: "all", label: "All", count: all.length },
-            { value: "active", label: "Active", count: all.filter((s) => statusOf(s).active).length },
-            { value: "inactive", label: "Inactive", count: all.filter((s) => !statusOf(s).active).length },
+            { value: "active", label: "Active", count: all.filter((s) => serviceAccountStatus(s).active).length },
+            { value: "inactive", label: "Inactive", count: all.filter((s) => !serviceAccountStatus(s).active).length },
           ]}
         />
         {narrowed && (
@@ -252,7 +240,7 @@ function ServiceAccountsPanel() {
           <>
             <ul aria-label="Service accounts" className="divide-y md:hidden">
               {pageRows.map((sa) => {
-                const st = statusOf(sa)
+                const st = serviceAccountStatus(sa)
                 return (
                   <li key={sa.id} className="px-4 py-3">
                     <button
@@ -277,7 +265,7 @@ function ServiceAccountsPanel() {
                         <span>
                           {sa.realmScope === "specific" && sa.realmIds.length > 0
                             ? realmListLabel(sa)
-                            : REALM_SCOPE_WORD[sa.realmScope]}
+                            : REALM_SCOPE_LABEL[sa.realmScope]}
                         </span>
                         <span className="text-muted-foreground">·</span>
                         <span className="font-mono text-muted-foreground tabular-nums">
@@ -306,7 +294,7 @@ function ServiceAccountsPanel() {
               </TableHeader>
               <TableRows animateKey={`${filter}|${pager.page}|${pager.size}`}>
                 {pageRows.map((sa) => {
-                  const st = statusOf(sa)
+                  const st = serviceAccountStatus(sa)
                   return (
                     <TableRow
                       key={sa.id}
@@ -326,7 +314,7 @@ function ServiceAccountsPanel() {
                         <CapabilityBadges scopes={sa.scopes} catalogue={catalogue} />
                       </TableCell>
                       <TableCell className={cn(tableCell, "text-xs")}>
-                        <div>{REALM_SCOPE_WORD[sa.realmScope]}</div>
+                        <div>{REALM_SCOPE_LABEL[sa.realmScope]}</div>
                         {sa.realmScope === "specific" && sa.realmIds.length > 0 && (
                           <div className="max-w-36 truncate font-mono text-muted-foreground">{realmListLabel(sa)}</div>
                         )}

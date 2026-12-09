@@ -626,13 +626,29 @@ export class RealmService {
       // nodes' first round and a status route at boot -- verify once between
       // them. Forgotten if it fails, so the next caller asks again.
       const grants = this.guardianRow()
-        .then((guardianRow) =>
-          this.verifier.verify({
-            chain: Buffer.from(held.chain, 'base64'),
-            rootSeed: this.rootSeed(held),
-            genesis: guardianRow.genesis,
-          }),
-        )
+        .then(async (guardianRow) => {
+          try {
+            return await this.verifier.verify({
+              chain: Buffer.from(held.chain, 'base64'),
+              rootSeed: this.rootSeed(held),
+              genesis: guardianRow.genesis,
+            });
+          } catch (verifyErr) {
+            // Under anchor 4b7da325's issuance-freeze, an expired delegation
+            // refuses IssueAnchorCred; fall back to inspecting the stored root
+            // admin node's pre-lapse chain against genesis without signing.
+            const [rootAdmin] = await this.db
+              .select({ chain: adminNodes.chain })
+              .from(adminNodes)
+              .where(eq(adminNodes.realmId, held.id))
+              .limit(1);
+            if (!rootAdmin) throw verifyErr;
+            return this.verifier.read(
+              Buffer.from(rootAdmin.chain, 'base64'),
+              guardianRow.genesis,
+            );
+          }
+        })
         .then((verified) => verified.grants);
       const entry = { chain: held.chain, grants };
       this.granted = entry;

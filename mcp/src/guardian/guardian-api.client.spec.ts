@@ -104,4 +104,21 @@ describe('GuardianApiClient', () => {
     });
     await expect(readBoundedText(big, 100)).rejects.toThrow(/exceeded 100/);
   });
+
+  it('maps mid-body stream/timeout errors to 503 GuardianApiError', async () => {
+    const brokenStream = new ReadableStream<Uint8Array>({
+      pull() {
+        return Promise.reject(new DOMException('timed out', 'TimeoutError'));
+      },
+    });
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(new Response(brokenStream, { status: 200 }));
+
+    await expect(
+      client.get('/realms', { accessToken: 'tok' }),
+    ).rejects.toMatchObject({
+      status: 503,
+    });
+  });
 });

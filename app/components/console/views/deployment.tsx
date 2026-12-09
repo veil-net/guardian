@@ -50,6 +50,7 @@ import {
 } from "@/hooks/use-checklist"
 import { useConflux } from "@/hooks/use-conflux"
 import { useConsole } from "@/hooks/use-console"
+import { useMountedRef } from "@/hooks/use-latest"
 import { ftime, plural } from "@/lib/guardian/format"
 import type { Tone } from "@/lib/guardian/tone"
 
@@ -587,13 +588,37 @@ function ReplaceBootstrapAdminDialog({
   existingNote?: string
   isDone: boolean
 }) {
+  const [chosenMode, setChosenMode] = React.useState<"replace" | "attest" | null>(null)
+  const [confirmClear, setConfirmClear] = React.useState(false)
+  const mode: "replace" | "attest" = chosenMode ?? (isDone ? "attest" : "replace")
+  const stepped = mode === "replace" && !confirmClear
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={stepsDialog}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
+          setChosenMode(null)
+          setConfirmClear(false)
+        }
+      }}
+    >
+      <DialogContent
+        className={
+          stepped
+            ? stepsDialog
+            : "grid max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-md"
+        }
+      >
         {open && (
           <ReplaceBootstrapAdminForm
             existingNote={existingNote}
             isDone={isDone}
+            mode={mode}
+            setMode={setChosenMode}
+            confirmClear={confirmClear}
+            setConfirmClear={setConfirmClear}
             onClose={() => onOpenChange(false)}
           />
         )}
@@ -605,10 +630,18 @@ function ReplaceBootstrapAdminDialog({
 function ReplaceBootstrapAdminForm({
   existingNote,
   isDone,
+  mode,
+  setMode,
+  confirmClear,
+  setConfirmClear,
   onClose,
 }: {
   existingNote?: string
   isDone: boolean
+  mode: "replace" | "attest"
+  setMode: (next: "replace" | "attest") => void
+  confirmClear: boolean
+  setConfirmClear: (next: boolean) => void
   onClose: () => void
 }) {
   const g = useConsole()
@@ -616,15 +649,7 @@ function ReplaceBootstrapAdminForm({
   const attest = useAttestChecklist()
   const clear = useClearChecklist()
   const steps = useSteps(REPLACE_STEPS.length)
-  const mounted = React.useRef(true)
-  React.useEffect(() => {
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-
-  const [mode, setMode] = React.useState<"replace" | "attest">(isDone ? "attest" : "replace")
-  const [confirmClear, setConfirmClear] = React.useState(false)
+  const mounted = useMountedRef()
   const [bootstrapUsername, setBootstrapUsername] = React.useState("bootstrap-admin")
   const [bootstrapPassword, setBootstrapPassword] = React.useState("")
   const [username, setUsername] = React.useState("")
@@ -994,12 +1019,7 @@ function RecordOutageDrillForm({
   const g = useConsole()
   const attest = useAttestChecklist()
   const clear = useClearChecklist()
-  const mounted = React.useRef(true)
-  React.useEffect(() => {
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMountedRef()
   const [note, setNote] = React.useState(existingNote ?? "")
   const [confirmClear, setConfirmClear] = React.useState(false)
   const [error, setError] = React.useState("")

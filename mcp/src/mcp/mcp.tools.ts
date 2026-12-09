@@ -1552,7 +1552,6 @@ export function registerGuardianTools(
             .enum([
               'unspecified',
               'keyCompromise',
-              'cACompromise',
               'affiliationChanged',
               'superseded',
               'cessationOfOperation',

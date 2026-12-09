@@ -59,7 +59,7 @@ function useReplaceBootstrapAdmin() {
       ),
     gcTime: 0,
     onSuccess: (record, _vars, _result, { client }) => {
-      client.setQueryData<ChecklistMap>(checklistKeys.all, (map) => ({ ...map, [record.key]: record }))
+      client.setQueryData<ChecklistMap>(checklistKeys.all, (map) => (map ? { ...map, [record.key]: record } : map))
     },
     onSettled: (_res, _err, _vars, _result, { client }) =>
       Promise.all([
@@ -80,7 +80,7 @@ function useAttestChecklist() {
         })
       ),
     onSuccess: (record, _vars, _result, { client }) => {
-      client.setQueryData<ChecklistMap>(checklistKeys.all, (map) => ({ ...map, [record.key]: record }))
+      client.setQueryData<ChecklistMap>(checklistKeys.all, (map) => (map ? { ...map, [record.key]: record } : map))
     },
   })
 }

@@ -685,13 +685,29 @@ export class GuardianService
       return this.recordFailure(row.id, renewal, false);
     }
 
+    const now = new Date();
     try {
-      // Adopted before anything is recorded as a success, so a chain that does
-      // not verify is a failed renewal rather than half of one.
+      // Adopted and recorded in one transaction so a crash or DB failure never
+      // leaves realms.notAfter renewed while guardian.severedAt / bootstrap lag.
       await this.realms.adoptRenewedChain(
         renewal.chain,
         renewal.notAfter,
         renewal.severedAt,
+        async (tx) => {
+          await tx
+            .update(guardian)
+            .set({
+              severedAt: renewal.severedAt,
+              // An answer naming no list leaves the one held, rather than none.
+              ...(renewal.bootstrap && { bootstrap: renewal.bootstrap }),
+              ...(renewal.fallbackPeers !== undefined && {
+                fallbackPeers: renewal.fallbackPeers,
+              }),
+              lastRenewalAt: now,
+              lastRenewalError: null,
+            })
+            .where(eq(guardian.id, row.id));
+        },
       );
     } catch (error) {
       // A signer restarting or slow to answer says nothing about the chain,
@@ -703,21 +719,6 @@ export class GuardianService
         transient,
       );
     }
-
-    const now = new Date();
-    await this.db
-      .update(guardian)
-      .set({
-        severedAt: renewal.severedAt,
-        // An answer naming no list leaves the one held, rather than none.
-        ...(renewal.bootstrap && { bootstrap: renewal.bootstrap }),
-        ...(renewal.fallbackPeers !== undefined && {
-          fallbackPeers: renewal.fallbackPeers,
-        }),
-        lastRenewalAt: now,
-        lastRenewalError: null,
-      })
-      .where(eq(guardian.id, row.id));
 
     this.logger.log(
       `Renewed this guardian's delegation until ${renewal.notAfter.toISOString()}`,

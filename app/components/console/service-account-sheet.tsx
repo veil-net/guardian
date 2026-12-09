@@ -18,28 +18,15 @@ import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useServiceAccounts, useUpdateServiceAccount } from "@/hooks/use-service-accounts"
+import { parseExpiryDays, serviceAccountStatus } from "@/components/console/service-account-dialogs"
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import { ago, fdate } from "@/lib/guardian/format"
-import type { Tone } from "@/lib/guardian/tone"
 import {
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   type RealmScope,
   type ResourceCatalogueEntry,
   type ServiceAccountScope,
 } from "@/lib/guardian/types"
-
-function parseExpiryDays(raw: string): number | null {
-  if (!/^\d+$/.test(raw.trim())) return null
-  const n = Number.parseInt(raw.trim(), 10)
-  return Number.isInteger(n) && n >= 1 && n <= 365 ? n : null
-}
-
-function statusOf(sa: ApiServiceAccount): { label: string; tone: Tone; active: boolean } {
-  if (sa.revoked) return { label: "Revoked", tone: "muted", active: false }
-  if (!sa.enabled) return { label: "Disabled", tone: "muted", active: false }
-  if (sa.expired) return { label: "Expired", tone: "warn", active: false }
-  return { label: "Active", tone: "ok", active: true }
-}
 
 /**
  * Slide-over side panel (`Sheet`, right on desktop / bottom on phone) for
@@ -93,7 +80,7 @@ function ServiceAccountSheetBody({
   const g = useConsole()
   const update = useUpdateServiceAccount()
   const editable = g.can.realm && !sa.revoked
-  const st = statusOf(sa)
+  const st = serviceAccountStatus(sa)
 
   const subRealms: SubRealmOption[] = React.useMemo(
     () =>

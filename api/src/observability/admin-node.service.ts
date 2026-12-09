@@ -384,31 +384,40 @@ export class AdminNodeService
       let refresh: (running: Running) => boolean = () => false;
       if (this.grants?.chain !== root.chain) {
         const before = this.grants?.grants;
-        const grants = await this.realms.grants();
+        try {
+          const grants = await this.realms.grants();
 
-        if (!grants.telemetry) {
+          if (!grants.telemetry) {
+            this.logger.warn(
+              "This guardian's delegation does not grant CAPABILITY_TELEMETRY: " +
+                'the console reads the fleet over OTLP only, and the admin nodes ' +
+                'run for control alone. A credential whose delegation grants it ' +
+                'enables in-band telemetry.',
+            );
+          }
+
+          this.grants = { chain: root.chain, grants };
+
+          // A chain that grants telemetry now and did not before, or the other
+          // way round, changes what every standing credential should carry. And
+          // any fresh root chain carries a fresh link to the realm above: anchor
+          // takes a fresher link from any peer's renewed credential, so the
+          // guardian realm's admin node — whose standing credential is that
+          // chain and a leaf — re-signed now spreads it at once rather than at
+          // its next renewal, up to a day later. That is why the `link`
+          // traveller returns beside the chain needs no installing here.
+          if (before) {
+            const flipped = before.telemetry !== grants.telemetry;
+            refresh = (running) =>
+              flipped || running.realm.parentRealmId === null;
+          }
+        } catch (error) {
+          // A lapsed root delegation cannot sign a probe credential on cold
+          // start, but existing admin nodes still hold valid pre-lapse
+          // standing credentials; warn and proceed to reconcile them.
           this.logger.warn(
-            "This guardian's delegation does not grant CAPABILITY_TELEMETRY: " +
-              'the console reads the fleet over OTLP only, and the admin nodes ' +
-              'run for control alone. A credential whose delegation grants it ' +
-              'enables in-band telemetry.',
+            `Could not verify root delegation grants (continuing with existing admin nodes): ${describe(error)}`,
           );
-        }
-
-        this.grants = { chain: root.chain, grants };
-
-        // A chain that grants telemetry now and did not before, or the other
-        // way round, changes what every standing credential should carry. And
-        // any fresh root chain carries a fresh link to the realm above: anchor
-        // takes a fresher link from any peer's renewed credential, so the
-        // guardian realm's admin node — whose standing credential is that
-        // chain and a leaf — re-signed now spreads it at once rather than at
-        // its next renewal, up to a day later. That is why the `link`
-        // traveller returns beside the chain needs no installing here.
-        if (before) {
-          const flipped = before.telemetry !== grants.telemetry;
-          refresh = (running) =>
-            flipped || running.realm.parentRealmId === null;
         }
       }
 

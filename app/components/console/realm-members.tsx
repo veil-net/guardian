@@ -33,7 +33,7 @@ import { ReadError } from "@/components/console/states"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { useAccounts } from "@/hooks/use-accounts"
 import { useConsole, type RealmView } from "@/hooks/use-console"
-import { useLatest } from "@/hooks/use-latest"
+import { useLatest, useMountedRef } from "@/hooks/use-latest"
 import {
   useAddRealmMember,
   useProvisionScopedAccount,
@@ -290,12 +290,7 @@ function RemoveMemberForm({
 }) {
   const remove = useRemoveRealmMember(realm.id)
   const [error, setError] = React.useState("")
-  const mounted = React.useRef(true)
-  React.useEffect(() => {
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMountedRef()
 
   async function confirm() {
     setError("")
@@ -375,12 +370,7 @@ function AddExistingMemberForm({
   const g = useConsole()
   const accounts = useAccounts(g.can.manage)
   const add = useAddRealmMember(realm.id)
-  const mounted = React.useRef(true)
-  React.useEffect(() => {
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMountedRef()
   const existingSubjects = new Set(existing.map((m) => m.subject))
   const eligible = Object.values(accounts.data ?? {}).filter(
     (a) => a.role === "guardian-manager" && !a.externalAuditor && !a.protected && !existingSubjects.has(a.id)

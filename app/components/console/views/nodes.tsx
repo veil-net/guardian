@@ -42,7 +42,7 @@ import {
   reachedText,
   StateMark,
 } from "@/components/console/protect/vocabulary"
-import { emptyCard, EmptyState, RoleRequired } from "@/components/console/states"
+import { EmptyState, RoleRequired } from "@/components/console/states"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
 import { today } from "@/lib/guardian/exports"
 import { plural } from "@/lib/guardian/format"
@@ -278,7 +278,7 @@ function Machines() {
           </Table>
           {rows.length === 0 &&
             (all.length === 0 ? (
-              <EmptyState icon={<ServerIcon />} title="No nodes commissioned" className={emptyCard}>
+              <EmptyState icon={<ServerIcon />} title="No nodes commissioned" className="py-12">
                 {g.isUserOnly
                   ? "No active nodes are assigned to you yet."
                   : "Commission a node to join machines to your overlay realms."}

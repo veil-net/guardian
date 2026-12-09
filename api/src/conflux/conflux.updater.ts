@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Inject,
   Injectable,
@@ -656,5 +657,9 @@ function isExpiredDelegationError(error: unknown): boolean {
   ) {
     return true;
   }
-  return error instanceof ConflictException && /expired/i.test(error.message);
+  return (
+    (error instanceof BadRequestException ||
+      error instanceof ConflictException) &&
+    /expired|issued after a delegation|after parent link/i.test(error.message)
+  );
 }

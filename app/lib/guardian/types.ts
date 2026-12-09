@@ -203,7 +203,7 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     scope: "global",
     privileges: ["read", "write"],
     serviceAccount: ["read", "write"],
-    readDetail: "List, inspect, export certificates, and read PKI events.",
+    readDetail: "List, inspect, and export certificates and chains.",
     writeDetail: "Issue certificates, sign CSRs, and renew certificates.",
   },
   {
@@ -214,7 +214,7 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     scope: "global",
     privileges: ["read"],
     serviceAccount: ["read"],
-    readDetail: "Read global control events, sign-ins, Keycloak admin changes, and CSV exports.",
+    readDetail: "Read global control, account, PKI, and service-account events, Keycloak sign-ins, admin changes, and CSV exports.",
   },
   {
     id: "compliance",
@@ -232,17 +232,6 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
 export const SERVICE_ACCOUNT_SCOPES: readonly ServiceAccountScope[] = SERVICE_ACCOUNT_RESOURCE_CATALOGUE.flatMap((r) =>
   r.serviceAccount.map((a) => `${r.id}:${a}` as ServiceAccountScope)
 )
-
-/** Checks whether `held` satisfies `required`, with `<resource>:write` implying `<resource>:read`. */
-export function hasPermission(held: Iterable<string>, required: string): boolean {
-  const set = held instanceof Set ? held : new Set(held)
-  if (set.has(required)) return true
-  if (required.endsWith(":read")) {
-    const resource = required.slice(0, -":read".length)
-    if (set.has(`${resource}:write`)) return true
-  }
-  return false
-}
 
 export interface ResourceCapabilitySummary {
   id: string

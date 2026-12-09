@@ -218,8 +218,34 @@ export class GuardianChecklistService {
       throw error;
     }
 
-    // Disable bootstrap-admin only after the replacement is created and verified,
-    // then revoke any active master-realm sessions it still holds (best-effort).
+    // Revoke every other active master-realm session of bootstrap-admin BEFORE
+    // disabling it — Keycloak rejects bearer tokens of disabled users with 401,
+    // so revoking after PUT { enabled: false } would fail on our own token.
+    const currentSid = jwtSessionId(token);
+    try {
+      const sessions = await this.masterCall<{ id: string }[]>(
+        keycloakUrl,
+        token,
+        'GET',
+        `/users/${encodeURIComponent(bootstrapUser.id)}/sessions`,
+      );
+      for (const s of sessions) {
+        if (!s.id || s.id === currentSid) continue;
+        await this.masterCall<void>(
+          keycloakUrl,
+          token,
+          'DELETE',
+          `/sessions/${encodeURIComponent(s.id)}`,
+        );
+      }
+    } catch (err: unknown) {
+      this.logger.warn(
+        `Could not revoke existing Keycloak sessions for '${bootstrapUsername}' before disabling: ${String(err)}`,
+      );
+    }
+
+    // Disable bootstrap-admin only after the replacement is created and verified.
+    // Disabling immediately invalidates this admin-cli token on subsequent calls.
     await this.masterCall<void>(
       keycloakUrl,
       token,
@@ -227,16 +253,6 @@ export class GuardianChecklistService {
       `/users/${encodeURIComponent(bootstrapUser.id)}`,
       { ...bootstrapUser, enabled: false },
     );
-    await this.masterCall<void>(
-      keycloakUrl,
-      token,
-      'POST',
-      `/users/${encodeURIComponent(bootstrapUser.id)}/logout`,
-    ).catch((err: unknown) => {
-      this.logger.warn(
-        `Disabled '${bootstrapUsername}', but could not revoke its active Keycloak sessions: ${String(err)}`,
-      );
-    });
 
     const note = `Replaced ${bootstrapUsername} with break-glass administrator ${dto.username} (TOTP required at first sign-in).`;
     const row = await this.upsertRecord('bootstrap-admin', note, actor);
@@ -451,5 +467,21 @@ export class GuardianChecklistService {
         'Keycloak returned malformed JSON on master realm operation.',
       );
     }
+  }
+}
+
+/** Extracts the `sid` claim from a Keycloak JWT without verifying (used only to skip our own admin-cli session before disabling). */
+function jwtSessionId(token: string): string | undefined {
+  const parts = token.split('.');
+  if (parts.length !== 3) return undefined;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    ) as { sid?: unknown };
+    return typeof payload.sid === 'string' && payload.sid.length > 0
+      ? payload.sid
+      : undefined;
+  } catch {
+    return undefined;
   }
 }

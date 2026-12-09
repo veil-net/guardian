@@ -35,6 +35,7 @@ import {
   useUpdateServiceAccount,
 } from "@/hooks/use-service-accounts"
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
+import type { Tone } from "@/lib/guardian/tone"
 import {
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   SLUG_ID,
@@ -51,10 +52,17 @@ const NEW_SA_STEPS: Step[] = [
   { id: "review", label: "Review" },
 ]
 
-const REALM_SCOPE_LABEL: Record<RealmScope, string> = {
+export const REALM_SCOPE_LABEL: Record<RealmScope, string> = {
   all: "All realms",
   specific: "Specific sub-realms",
   "own-created": "Own created sub-realms",
+}
+
+export function serviceAccountStatus(sa: ApiServiceAccount): { label: string; tone: Tone; active: boolean } {
+  if (sa.revoked) return { label: "Revoked", tone: "muted", active: false }
+  if (!sa.enabled) return { label: "Disabled", tone: "muted", active: false }
+  if (sa.expired) return { label: "Expired", tone: "warn", active: false }
+  return { label: "Active", tone: "ok", active: true }
 }
 
 function toBase64Utf8(value: string): string {
@@ -69,7 +77,7 @@ function toBase64Utf8(value: string): string {
   }
 }
 
-function parseExpiryDays(raw: string): number | null {
+export function parseExpiryDays(raw: string): number | null {
   if (!/^\d+$/.test(raw.trim())) return null
   const n = Number.parseInt(raw.trim(), 10)
   return Number.isInteger(n) && n >= 1 && n <= 365 ? n : null
@@ -649,8 +657,7 @@ function DeleteServiceAccountForm({ target }: { target: ApiServiceAccount }) {
     setError("")
     try {
       await del.mutateAsync(target.id)
-      g.closeModalIf(asked)
-      if (g.state.serviceAccount === target.id) g.closeServiceAccount()
+      if (g.closeModalIf(asked) && g.state.serviceAccount === target.id) g.closeServiceAccount()
       g.flash(`Revoked service account ${target.name}.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))

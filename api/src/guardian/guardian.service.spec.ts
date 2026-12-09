@@ -115,7 +115,19 @@ describe('GuardianService.renewDelegation', () => {
         }),
       }),
     } as unknown as Database;
-    const realms = { adoptRenewedChain: jest.fn(adopt) };
+    const realms = {
+      adoptRenewedChain: jest.fn(
+        async (
+          chain: string,
+          notAfter: Date,
+          severedAt: Date | null,
+          onWrite?: (tx: Database) => Promise<void>,
+        ) => {
+          await adopt(chain, notAfter, severedAt);
+          if (onWrite) await onWrite(db);
+        },
+      ),
+    };
 
     return {
       guardian: new GuardianService(
@@ -158,6 +170,7 @@ describe('GuardianService.renewDelegation', () => {
       contract.chain,
       new Date(contract.notAfter),
       null,
+      expect.any(Function),
     );
     expect(updates.at(-1)).toMatchObject({
       severedAt: null,

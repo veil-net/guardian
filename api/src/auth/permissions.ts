@@ -129,7 +129,7 @@ export const RESOURCE_CATALOGUE = [
     scope: 'global',
     privileges: ['read', 'write'],
     serviceAccount: [],
-    readDetail: 'List human accounts, owner directory, and account events.',
+    readDetail: 'List and inspect human Keycloak operator accounts.',
     writeDetail:
       'Create, update role/scope/status, unlock, reset passwords, sign out, and delete human accounts.',
   },
@@ -168,7 +168,7 @@ export const RESOURCE_CATALOGUE = [
     scope: 'global',
     privileges: ['read', 'write'],
     serviceAccount: ['read', 'write'],
-    readDetail: 'List, inspect, export certificates, and read PKI events.',
+    readDetail: 'List, inspect, and export certificates and chains.',
     writeDetail: 'Issue certificates, sign CSRs, and renew certificates.',
   },
   {
@@ -181,7 +181,7 @@ export const RESOURCE_CATALOGUE = [
     privileges: ['read'],
     serviceAccount: ['read'],
     readDetail:
-      'Read global control events, sign-ins, Keycloak admin changes, and CSV exports.',
+      'Read global control, account, PKI, and service-account events, Keycloak sign-ins, admin changes, and CSV exports.',
   },
   {
     id: 'compliance',
