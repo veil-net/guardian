@@ -68,8 +68,10 @@ if "--provenance=false" not in text or "--sbom=false" not in text:
     errors.append("missing --provenance=false --sbom=false to guarantee digest parity")
 if "--prefer-index=false" not in text:
     errors.append("missing --prefer-index=false on imagetools create")
-if "dev-sha-" not in text:
-    errors.append("dev-latest must use a channel-distinct SHA tag (dev-sha-*)")
+if "%Y%m%d-%H%M%S" not in text:
+    errors.append("production releases must publish anchor-style YYYYMMDD-HHMMSS dated tags")
+if re.search(r"(?m)^\s{6}tag:", m_on.group(1) if m_on else ""):
+    errors.append("publish.yml must not expose a manual version tag input (follows anchor's dated-tag convention)")
 for label in ("org.opencontainers.image.source=", "org.opencontainers.image.revision=", "org.opencontainers.image.version="):
     if label not in text:
         errors.append(f"missing OCI label {label}")
@@ -201,13 +203,13 @@ PY
       fail "docker-compose.yml default image set mismatch"
     fi
 
-    if custom_imgs="$(GUARDIAN_IMAGE_NAMESPACE=registry.internal/sec GUARDIAN_IMAGE_TAG=v1.2.3 \
+    if custom_imgs="$(GUARDIAN_IMAGE_NAMESPACE=registry.internal/sec GUARDIAN_IMAGE_TAG=20261211-100500 \
       docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>/dev/null)" \
       && run_py "$custom_imgs" <<'PY'
 import sys
 got = {line.strip() for line in sys.argv[1].splitlines() if line.strip()}
 want = {
-    f"registry.internal/sec/{svc}:v1.2.3"
+    f"registry.internal/sec/{svc}:20261211-100500"
     for svc in ("api", "app", "mcp", "caddy", "keycloak", "postgres", "collector", "prometheus")
 }
 if got != want:

@@ -14,8 +14,8 @@ Published packages (all `linux/amd64`):
 
 | Channel / Ask | Dispatch command | Tags published | `api` embeds conflux's |
 |---|---|---|---|
-| Production (`latest`, default) | `gh workflow run publish.yml --ref main -f channel=latest` | `latest`, `sha-<12>` (plus optional `-f tag=<semver>`) | `latest` (production genesis) |
-| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest`, `dev-sha-<12>` | `dev-latest` (dev genesis) |
+| Production (`latest`, default) | `gh workflow run publish.yml --ref main -f channel=latest` | `latest` and dated `YYYYMMDD-HHMMSS` (commit UTC stamp, stays) | `latest` (production genesis) |
+| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest` (replaced by the next dev build) | `dev-latest` (dev genesis) |
 
 ## Preconditions
 
@@ -26,7 +26,7 @@ Published packages (all `linux/amd64`):
 ## Watching and checking a publish
 
 ```bash
-gh workflow run publish.yml --ref main -f channel=latest          # optional: -f tag=v1.0.0
+gh workflow run publish.yml --ref main -f channel=latest
 gh run watch "$(gh run list --workflow publish.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
 

@@ -692,12 +692,12 @@ test_channel_and_tag_precedence() {
   [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "dev-latest" ] \
     || { fail "expected GUARDIAN_IMAGE_TAG=dev-latest on second switch, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
 
-  # --tag overrides --channel
-  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --channel dev-latest --tag v1.2.3; then
+  # --tag overrides --channel (e.g. pinning a dated release tag)
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --channel dev-latest --tag 20261211-100500; then
     fail "--tag with --channel failed; output: $(tail -n 20 <<<"$out")"; return
   fi
-  [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "v1.2.3" ] \
-    || { fail "expected --tag v1.2.3 to beat --channel dev-latest, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
+  [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "20261211-100500" ] \
+    || { fail "expected --tag 20261211-100500 to beat --channel dev-latest, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
 
   ok "--channel round-trips symmetrically (latest <-> dev-latest) and --tag always wins"
 }

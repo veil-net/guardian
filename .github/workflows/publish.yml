@@ -9,8 +9,11 @@ name: Publish container images
 #
 # Manual dispatch only (CLAUDE.md: nothing publishes automatically on a merge):
 #   gh workflow run publish.yml --ref main
-#   gh workflow run publish.yml --ref main -f channel=latest -f tag=v1.0.0
 #   gh workflow run publish.yml --ref main -f channel=dev-latest
+#
+# Tagging matches anchor (no manual version numbers):
+#   - channel=latest     -> `latest` + commit UTC stamp `YYYYMMDD-HHMMSS` (stays)
+#   - channel=dev-latest -> `dev-latest` (replaced by the next dev build)
 #
 # Runs on GitHub-hosted ubuntu-latest so no registry write credential ever sits
 # on a long-lived self-hosted runner. Each image is pushed by digest, checked,
@@ -25,11 +28,6 @@ on:
         type: choice
         options: [latest, dev-latest]
         default: latest
-      tag:
-        description: Optional release tag (e.g. v1.0.0; channel=latest only)
-        type: string
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -59,43 +57,28 @@ jobs:
           echo "::error::container images are published from main only, and this run is on ${GITHUB_REF}. Run: gh workflow run publish.yml --ref main -f channel=${CHANNEL}" >&2
           exit 1
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Validate inputs and compute image tags
         id: meta
-        env:
-          EXTRA_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           case "$CHANNEL" in
             latest|dev-latest) ;;
             *) echo "::error::invalid channel '${CHANNEL}': expected latest or dev-latest" >&2; exit 1 ;;
           esac
-          short_sha="${GITHUB_SHA:0:12}"
+          # Commit UTC timestamp YYYYMMDD-HHMMSS, matching anchor's release tags.
+          stamp="$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d-%H%M%S HEAD)"
           created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          if [ -n "$EXTRA_TAG" ]; then
-            if [ "$CHANNEL" != "latest" ]; then
-              echo "::error::custom tag '${EXTRA_TAG}' is allowed only with channel=latest" >&2
-              exit 1
-            fi
-            if ! [[ "$EXTRA_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
-              echo "::error::invalid tag '${EXTRA_TAG}': must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" >&2
-              exit 1
-            fi
-            case "$EXTRA_TAG" in
-              latest|dev-latest|sha-*|dev-sha-*)
-                echo "::error::tag '${EXTRA_TAG}' is reserved; choose a release tag such as v1.0.0" >&2
-                exit 1 ;;
-            esac
-          fi
 
           if [ "$CHANNEL" = "latest" ]; then
-            tags="latest sha-${short_sha}"
-            version="${EXTRA_TAG:-sha-${short_sha}}"
-            [ -z "$EXTRA_TAG" ] || tags="${tags} ${EXTRA_TAG}"
+            tags="latest ${stamp}"
+            version="${stamp}"
           else
-            # Channel-distinct SHA tag so publishing dev-latest never overwrites
-            # a production sha-<12> image for the same main commit.
-            tags="dev-latest dev-sha-${short_sha}"
-            version="dev-sha-${short_sha}"
+            tags="dev-latest"
+            version="dev-latest"
           fi
 
           echo "channel=${CHANNEL} version=${version} tags=${tags}"
