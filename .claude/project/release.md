@@ -15,11 +15,11 @@ Published packages (all `linux/amd64`):
 | Channel / Ask | Dispatch command | Tags published | `api` embeds conflux's |
 |---|---|---|---|
 | Production (`latest`, default) | `gh workflow run publish.yml --ref main -f channel=latest` | `latest`, `sha-<12>` (plus optional `-f tag=<semver>`) | `latest` (production genesis) |
-| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest`, `sha-<12>` | `dev-latest` (dev genesis) |
+| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest`, `dev-sha-<12>` | `dev-latest` (dev genesis) |
 
 ## Preconditions
 
-1. `main` is green in `ci.yml` and `branch-flow.yml`.
+1. The pull request merged into `main` passed both `ci.yml` and `branch-flow.yml`.
 2. Anchor's `latest` (or `dev-latest`) release holds the commit `api/proto/anchor.lock.json` names,
    and conflux's corresponding release carries it.
 

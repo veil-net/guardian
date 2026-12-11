@@ -152,4 +152,4 @@ the runner's user), the anchor pair and the conflux build are kept between runs
 (`GUARDIAN_CI_CACHE`, by default `~/.cache/guardian-ci`), and the system suite takes a lock per
 host, since two runs side by side would contend for its nodes. No job runs a fork's pull
 request: the machine survives the job, holds a Docker socket, and can mint a token that reads
-anchor. `branch-flow.yml` runs on GitHub's `ubuntu-latest` instead, not on this runner.
+anchor. `branch-flow.yml` and `publish.yml` run on GitHub's `ubuntu-latest` instead, not on this runner (so no GHCR package-write token ever sits on a long-lived self-hosted host).

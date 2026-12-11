@@ -14,8 +14,9 @@ name: Publish container images
 #
 # Runs on GitHub-hosted ubuntu-latest so no registry write credential ever sits
 # on a long-lived self-hosted runner. Each image is pushed by digest, checked,
-# attested with build provenance, and only then tagged, so a tag never points at
-# an image that failed verification.
+# and attested with build provenance inside `publish`, and tags are applied
+# atomically across all nine services only in the fan-in `tag` job once every
+# image passes verification.
 on:
   workflow_dispatch:
     inputs:
@@ -64,6 +65,10 @@ jobs:
           EXTRA_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          case "$CHANNEL" in
+            latest|dev-latest) ;;
+            *) echo "::error::invalid channel '${CHANNEL}': expected latest or dev-latest" >&2; exit 1 ;;
+          esac
           short_sha="${GITHUB_SHA:0:12}"
           created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if [ -n "$EXTRA_TAG" ]; then
@@ -76,7 +81,7 @@ jobs:
               exit 1
             fi
             case "$EXTRA_TAG" in
-              latest|dev-latest|sha-*)
+              latest|dev-latest|sha-*|dev-sha-*)
                 echo "::error::tag '${EXTRA_TAG}' is reserved; choose a release tag such as v1.0.0" >&2
                 exit 1 ;;
             esac
@@ -87,8 +92,10 @@ jobs:
             version="${EXTRA_TAG:-sha-${short_sha}}"
             [ -z "$EXTRA_TAG" ] || tags="${tags} ${EXTRA_TAG}"
           else
-            tags="dev-latest sha-${short_sha}"
-            version="dev-latest-${short_sha}"
+            # Channel-distinct SHA tag so publishing dev-latest never overwrites
+            # a production sha-<12> image for the same main commit.
+            tags="dev-latest dev-sha-${short_sha}"
+            version="dev-sha-${short_sha}"
           fi
 
           echo "channel=${CHANNEL} version=${version} tags=${tags}"
@@ -109,7 +116,7 @@ jobs:
           echo "release=sha256:${sums}" >> "$GITHUB_OUTPUT"
 
   publish:
-    name: Publish · ${{ matrix.service }}
+    name: Build & attest · ${{ matrix.service }}
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -127,7 +134,6 @@ jobs:
       IMAGE: ghcr.io/veil-net/guardian/${{ matrix.service }}
       VERSION: ${{ needs.prepare.outputs.version }}
       CREATED: ${{ needs.prepare.outputs.created }}
-      TAGS: ${{ needs.prepare.outputs.tags }}
       CONFLUX_RELEASE: ${{ needs.prepare.outputs.conflux_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,13 +151,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
-      # Pushed by digest alone; tags are applied only after verification and attestation.
+      # Pushed by digest alone with BuildKit's unsigned provenance/SBOM index
+      # disabled so the pushed manifest digest matches the digest attested by
+      # actions/attest-build-provenance and tagged by the fan-in `tag` job.
       - name: Build and push by digest
         id: push
         run: |
           set -euo pipefail
           args=(
             --platform linux/amd64
+            --provenance=false
+            --sbom=false
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
             --label "org.opencontainers.image.revision=${GITHUB_SHA}"
             --label "org.opencontainers.image.version=${VERSION}"
@@ -187,19 +197,27 @@ jobs:
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "pushed ${IMAGE}@${digest}"
 
-      - name: Verify pushed image before tagging
+      - name: Verify pushed image before attesting
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           case "$SERVICE" in
             api)
-              docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null
-              got_channel="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}@${DIGEST}" \
-                | sed -n 's/^CONFLUX_CHANNEL=//p' | head -n 1)"
+              # Verify CONFLUX_CHANNEL directly from the pushed OCI config blob
+              # without pulling hundreds of MB of layers back onto the runner.
+              cfg_digest="$(docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}" | jq -r '.config.digest')"
+              case "$cfg_digest" in sha256:*) ;; *) echo "::error::no config digest in ${IMAGE}@${DIGEST}" >&2; exit 1 ;; esac
+              repo_path="${IMAGE#ghcr.io/}"
+              reg_token="$(printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$GITHUB_ACTOR" "$GH_TOKEN" | base64 -w0)" |
+                curl -fsSL -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token')"
+              got_channel="$(printf 'Authorization: Bearer %s\n' "$reg_token" |
+                curl -fsSL -H @- "https://ghcr.io/v2/${repo_path}/blobs/${cfg_digest}" |
+                jq -r '.config.Env[]? | select(startswith("CONFLUX_CHANNEL=")) | sub("^CONFLUX_CHANNEL=";"")' | head -n 1)"
               [ "$got_channel" = "$CHANNEL" ] \
                 || { echo "::error::pushed api image carries CONFLUX_CHANNEL='${got_channel}', expected '${CHANNEL}'" >&2; exit 1; }
-              echo "verified api image CONFLUX_CHANNEL=${got_channel}"
+              echo "verified api image config CONFLUX_CHANNEL=${got_channel}"
               ;;
             deploy)
               docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null
@@ -207,10 +225,19 @@ jobs:
               trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               mkdir -p /tmp/verify-deploy
               docker cp "${cid}:/deploy/." /tmp/verify-deploy/
-              for rel in docker-compose.yml .env.example profiles/us-dod.env profiles/au-ism.env profiles/uk-mod.env keycloak/realms/standalone.json keycloak/realms/brokered.json; do
-                [ -s "/tmp/verify-deploy/${rel}" ] || { echo "::error::deploy bundle missing ${rel}" >&2; exit 1; }
-              done
-              echo "verified deploy bundle contents"
+              expected="$(
+                {
+                  printf '%s\n' docker-compose.yml .env.example keycloak/realms/standalone.json keycloak/realms/brokered.json
+                  for p in profiles/*.env; do printf '%s\n' "$p"; done
+                } | sort
+              )"
+              found="$( (cd /tmp/verify-deploy && find . -type f | sed 's|^\./||' | sort) )"
+              if [ "$found" != "$expected" ]; then
+                echo "::error::deploy bundle file set mismatch" >&2
+                diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$found") >&2 || true
+                exit 1
+              fi
+              echo "verified exact deploy bundle contents ($(printf '%s\n' "$found" | wc -l) files)"
               ;;
             *)
               docker buildx imagetools inspect "${IMAGE}@${DIGEST}" >/dev/null
@@ -224,22 +251,82 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-      - name: Tag verified image
+      - name: Record verified digest for atomic tagging
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
+          mkdir -p digests
+          printf '%s %s\n' "$SERVICE" "$DIGEST" > "digests/${SERVICE}.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.service }}
+          path: digests/${{ matrix.service }}.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign out of GitHub Container Registry
+        if: always()
+        run: docker logout ghcr.io
+
+  # Tags move atomically ONLY after all nine services have built, passed
+  # verification, and received build-provenance attestations.
+  tag:
+    name: Tag release · ${{ inputs.channel }}
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAGS: ${{ needs.prepare.outputs.tags }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+
+      - name: Sign in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Apply tags and confirm tagged digests match attested digests
+        run: |
           set -euo pipefail
-          tag_args=()
-          for t in $TAGS; do
-            tag_args+=(--tag "${IMAGE}:${t}")
-          done
-          docker buildx imagetools create "${tag_args[@]}" "${IMAGE}@${DIGEST}"
           {
-            echo "### \`${IMAGE}\`"
+            echo "### Published Guardian images (\`${CHANNEL}\`)"
             echo
-            for t in $TAGS; do echo "- \`${IMAGE}:${t}\`"; done
-            echo "- \`${IMAGE}@${DIGEST}\`"
+            echo "| Service | Tags | Digest |"
+            echo "|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
+
+          for svc in api app mcp caddy keycloak postgres collector prometheus deploy; do
+            file="digests/${svc}.txt"
+            [ -s "$file" ] || { echo "::error::missing verified digest for ${svc}" >&2; exit 1; }
+            read -r got_svc digest < "$file"
+            [ "$got_svc" = "$svc" ] || { echo "::error::digest file ${file} named ${got_svc}" >&2; exit 1; }
+            image="ghcr.io/veil-net/guardian/${svc}"
+            tag_args=()
+            tag_list=()
+            for t in $TAGS; do
+              tag_args+=(--tag "${image}:${t}")
+              tag_list+=("\`${t}\`")
+            done
+            # --prefer-index=false preserves the exact single-arch manifest digest
+            # so every tag points to the exact digest attested above.
+            docker buildx imagetools create --prefer-index=false --metadata-file tag-meta.json \
+              "${tag_args[@]}" "${image}@${digest}"
+            tagged_digest="$(jq -r '."containerimage.digest"' tag-meta.json)"
+            if [ "$tagged_digest" != "$digest" ]; then
+              echo "::error::tagged digest for ${image} (${tagged_digest}) differs from attested digest (${digest})" >&2
+              exit 1
+            fi
+            echo "${image}: ${TAGS} -> ${digest}"
+            printf '| `%s` | %s | `%s` |\n' "$svc" "${tag_list[*]}" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Sign out of GitHub Container Registry
         if: always()

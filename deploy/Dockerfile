@@ -1,8 +1,9 @@
-# syntax=docker/dockerfile:1.7
-#
 # Guardian deployment bundle -- minimal scratch image carrying the compose file,
 # settings template, jurisdiction profiles, and Keycloak realm templates that
 # setup.sh needs when run standalone (without a repository checkout).
+#
+# No `# syntax=` directive so BuildKit requires zero network access even on a
+# cold cache.
 #
 # Build from the repository root:
 #   docker build -f deploy/Dockerfile -t ghcr.io/veil-net/guardian/deploy:latest .

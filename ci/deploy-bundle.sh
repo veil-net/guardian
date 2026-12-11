@@ -6,10 +6,12 @@
 #
 #   ci/deploy-bundle.sh
 #
-# Requires docker and python3 (no network: deploy/Dockerfile is FROM scratch).
+# Runs its Python checks inside the pinned python:3.13-slim container so the
+# self-hosted CI runner requires Docker alone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY_IMAGE="python:3.13-slim@sha256:e123d49d13f666b842ae2b925bf30703910481c67c89edc0a6b42e09d2b2168d"
 WORK="$(mktemp -d)"
 TAG="guardian-ci/deploy-bundle-test:$$"
 CID=""
@@ -24,33 +26,70 @@ failed=0
 ok()   { echo "ok    $*"; }
 fail() { echo "FAIL  $*" >&2; failed=1; }
 
-# 1. Publish workflow exists and matches policy: workflow_dispatch only,
-#    main-only guard, all 8 stack services + deploy bundle, GHCR + provenance.
+run_py() {
+  docker run --rm -i -v "${ROOT}:/repo:ro" -v "${WORK}:/work:ro" "$PY_IMAGE" python3 - "$@"
+}
+
+# 1. Publish workflow structural policy (comments stripped):
+#    workflow_dispatch only, refs/heads/main guard, channel allowlist,
+#    linux/amd64, --provenance=false, --prefer-index=false, OCI labels,
+#    all 8 stack services + deploy (never node-fips), fan-in tag job, and
+#    pinned actions/attest-build-provenance with exact permissions.
 WF="${ROOT}/.github/workflows/publish.yml"
 if [ ! -f "$WF" ]; then
   fail ".github/workflows/publish.yml does not exist"
 else
-  if python3 - "$WF" <<'PY'
+  if run_py <<'PY'
 import re, sys
 
-text = open(sys.argv[1], encoding="utf-8").read()
+raw = open("/repo/.github/workflows/publish.yml", encoding="utf-8").read()
+# Strip full-line comments so header prose cannot satisfy structural checks.
+lines = [l for l in raw.splitlines() if not re.match(r"^\s*#", l)]
+text = "\n".join(lines)
 errors = []
 
-if not re.search(r"(?m)^on:\s*\n\s+workflow_dispatch:", text):
-    errors.append("trigger must be workflow_dispatch only")
-if re.search(r"(?m)^\s+(push|pull_request|pull_request_target|schedule|release):", text):
-    errors.append("workflow must not trigger automatically on push/PR/schedule/release")
-if "refs/heads/main" not in text:
+m_on = re.search(r"(?ms)^on:\s*\n(.*?)(?=^\S|\Z)", text)
+if not m_on:
+    errors.append("missing top-level on: block")
+else:
+    triggers = re.findall(r"(?m)^  ([A-Za-z0-9_]+):", m_on.group(1))
+    if triggers != ["workflow_dispatch"]:
+        errors.append(f"trigger must be workflow_dispatch only, got: {triggers}")
+
+if "if: github.ref != 'refs/heads/main'" not in text:
     errors.append("missing refs/heads/main guard")
-if "ghcr.io/veil-net/guardian" not in text:
-    errors.append("missing ghcr.io/veil-net/guardian registry prefix")
+if "ghcr.io/veil-net/guardian/" not in text:
+    errors.append("missing ghcr.io/veil-net/guardian/ registry prefix")
+if "--platform linux/amd64" not in text:
+    errors.append("missing --platform linux/amd64 constraint")
+if "--provenance=false" not in text or "--sbom=false" not in text:
+    errors.append("missing --provenance=false --sbom=false to guarantee digest parity")
+if "--prefer-index=false" not in text:
+    errors.append("missing --prefer-index=false on imagetools create")
+if "dev-sha-" not in text:
+    errors.append("dev-latest must use a channel-distinct SHA tag (dev-sha-*)")
+for label in ("org.opencontainers.image.source=", "org.opencontainers.image.revision=", "org.opencontainers.image.version="):
+    if label not in text:
+        errors.append(f"missing OCI label {label}")
 if "actions/attest-build-provenance@" not in text:
     errors.append("missing pinned actions/attest-build-provenance step")
-for svc in ("api", "app", "mcp", "caddy", "keycloak", "postgres", "collector", "prometheus", "deploy"):
-    if not re.search(rf"\b{re.escape(svc)}\b", text):
-        errors.append(f"publish workflow does not include service '{svc}'")
-if "packages: write" not in text or "attestations: write" not in text or "id-token: write" not in text:
-    errors.append("missing required permissions (packages: write, id-token: write, attestations: write)")
+
+m_matrix = re.search(r"(?m)^\s*service:\s*\[([^\]]+)\]", text)
+want_svcs = ["api", "app", "mcp", "caddy", "keycloak", "postgres", "collector", "prometheus", "deploy"]
+if not m_matrix:
+    errors.append("missing matrix service list")
+else:
+    got_svcs = [s.strip() for s in m_matrix.group(1).split(",") if s.strip()]
+    if sorted(got_svcs) != sorted(want_svcs):
+        errors.append(f"matrix services mismatch: got {got_svcs}, want {want_svcs}")
+    if "node-fips" in got_svcs:
+        errors.append("node-fips must stay opt-in and not be in publish matrix")
+
+if not re.search(r"(?ms)^  tag:\n.*?needs:\s*\[prepare,\s*publish\]", text):
+    errors.append("missing atomic fan-in tag job depending on [prepare, publish]")
+for perm in ("packages: write", "id-token: write", "attestations: write"):
+    if perm not in text:
+        errors.append(f"missing required permission: {perm}")
 
 if errors:
     for e in errors:
@@ -58,34 +97,37 @@ if errors:
     sys.exit(1)
 PY
   then
-    ok "publish.yml declares manual main-only GHCR publishing for all 8 services + deploy bundle with provenance"
+    ok "publish.yml satisfies manual main-only GHCR, fan-in tagging, digest parity, and provenance policy"
   else
     fail "publish.yml failed structural policy checks"
   fi
 fi
 
-# 2. deploy/Dockerfile builds a scratch bundle containing only deployment assets.
+# 2. deploy/Dockerfile builds a pure FROM scratch bundle (no # syntax=) with
+#    exact deployment assets discovered from the repo (including profiles/*.env).
 DF="${ROOT}/deploy/Dockerfile"
 if [ ! -f "$DF" ]; then
   fail "deploy/Dockerfile does not exist"
 else
-  if docker build -q -f "$DF" -t "$TAG" "$ROOT" >/dev/null; then
+  if grep -q '^# syntax=' "$DF"; then
+    fail "deploy/Dockerfile must not declare # syntax= (breaks offline cold builds)"
+  elif docker build -q -f "$DF" -t "$TAG" "$ROOT" >/dev/null; then
     CID="$(docker create "$TAG" /nonexistent)"
     mkdir -p "$WORK/extracted"
     docker cp "${CID}:/deploy/." "$WORK/extracted/"
-    if python3 - "$WORK/extracted" "$ROOT" <<'PY'
-import filecmp, os, sys
+    if run_py <<'PY'
+import filecmp, glob, os, sys
 
-ext, root = sys.argv[1], sys.argv[2]
+ext, root = "/work/extracted", "/repo"
 expected = {
     "docker-compose.yml",
     ".env.example",
-    "profiles/us-dod.env",
-    "profiles/au-ism.env",
-    "profiles/uk-mod.env",
     "keycloak/realms/standalone.json",
     "keycloak/realms/brokered.json",
 }
+for p in glob.glob(os.path.join(root, "profiles", "*.env")):
+    expected.add("profiles/" + os.path.basename(p))
+
 found = set()
 for dirpath, _, filenames in os.walk(ext):
     for fn in filenames:
@@ -109,7 +151,7 @@ if errors:
     sys.exit(1)
 PY
     then
-      ok "deploy/Dockerfile builds a scratch bundle with exact deployment assets and no extra files"
+      ok "deploy/Dockerfile builds offline scratch bundle with exact deployment assets"
     else
       fail "deploy bundle contents did not match expected deployment assets"
     fi
@@ -118,9 +160,9 @@ PY
   fi
 fi
 
-# 3. docker-compose.yml defaults to ghcr.io/veil-net/guardian/<svc>:latest,
-#    respects GUARDIAN_IMAGE_NAMESPACE + GUARDIAN_IMAGE_TAG, and resolves
-#    standalone (without ./api, ./app, etc. directories).
+# 3. docker-compose.yml defaults all 8 built services to ghcr.io/veil-net/guardian/<svc>:latest,
+#    resolves cleanly without repo directories or unset-variable warnings, and
+#    honours GUARDIAN_IMAGE_NAMESPACE + GUARDIAN_IMAGE_TAG across all 8 services.
 if [ -f "$WORK/extracted/docker-compose.yml" ]; then
   STANDALONE="$WORK/standalone"
   mkdir -p "$STANDALONE"
@@ -137,37 +179,46 @@ NODE_UID=1000
 GUARDIAN_LOGIN_BANNER=on
 EOF
 
-  if imgs="$(docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>&1)"; then
-    if python3 - "$imgs" <<'PY'
+  if imgs="$(docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>"$WORK/compose.err")"; then
+    if grep -q 'variable is not set' "$WORK/compose.err"; then
+      fail "standalone docker compose config warned about unset variables: $(cat "$WORK/compose.err")"
+    elif run_py "$imgs" <<'PY'
 import sys
-got = set(line.strip() for line in sys.argv[1].splitlines() if line.strip())
+got = {line.strip() for line in sys.argv[1].splitlines() if line.strip()}
 want = {
     f"ghcr.io/veil-net/guardian/{svc}:latest"
     for svc in ("api", "app", "mcp", "caddy", "keycloak", "postgres", "collector", "prometheus")
 }
-missing = sorted(want - got)
-if missing:
-    print(f"default compose images missing: {', '.join(missing)}", file=sys.stderr)
-    print(f"got: {sorted(got)}", file=sys.stderr)
+if got != want:
+    print(f"missing: {sorted(want - got)}, unexpected: {sorted(got - want)}", file=sys.stderr)
     sys.exit(1)
 PY
     then
-      ok "standalone docker-compose.yml resolves default GHCR images without repo directories"
+      ok "standalone docker-compose.yml resolves exact default GHCR images without unset warnings"
     else
-      fail "docker-compose.yml did not default all 8 services to ghcr.io/veil-net/guardian/<svc>:latest"
+      fail "docker-compose.yml default image set mismatch"
     fi
 
-    # Verify custom namespace and tag override
     if custom_imgs="$(GUARDIAN_IMAGE_NAMESPACE=registry.internal/sec GUARDIAN_IMAGE_TAG=v1.2.3 \
-      docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>&1)" \
-      && grep -qx 'registry.internal/sec/api:v1.2.3' <<<"$custom_imgs" \
-      && grep -qx 'registry.internal/sec/keycloak:v1.2.3' <<<"$custom_imgs"; then
-      ok "docker-compose.yml honours GUARDIAN_IMAGE_NAMESPACE and GUARDIAN_IMAGE_TAG"
+      docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>/dev/null)" \
+      && run_py "$custom_imgs" <<'PY'
+import sys
+got = {line.strip() for line in sys.argv[1].splitlines() if line.strip()}
+want = {
+    f"registry.internal/sec/{svc}:v1.2.3"
+    for svc in ("api", "app", "mcp", "caddy", "keycloak", "postgres", "collector", "prometheus")
+}
+if got != want:
+    print(f"missing: {sorted(want - got)}, unexpected: {sorted(got - want)}", file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+      ok "docker-compose.yml honours GUARDIAN_IMAGE_NAMESPACE and GUARDIAN_IMAGE_TAG across all 8 services"
     else
-      fail "docker-compose.yml did not honour GUARDIAN_IMAGE_NAMESPACE / GUARDIAN_IMAGE_TAG"
+      fail "docker-compose.yml did not honour GUARDIAN_IMAGE_NAMESPACE / GUARDIAN_IMAGE_TAG on all 8 services"
     fi
   else
-    fail "standalone docker-compose.yml failed to resolve: $imgs"
+    fail "standalone docker-compose.yml failed to resolve: $(cat "$WORK/compose.err")"
   fi
 fi
 
