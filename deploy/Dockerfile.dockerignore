@@ -1,0 +1,10 @@
+# Restrict the deploy bundle build context to deployment templates alone.
+*
+!docker-compose.yml
+!.env.example
+!profiles/
+!profiles/*.env
+!keycloak/
+!keycloak/realms/
+!keycloak/realms/standalone.json
+!keycloak/realms/brokered.json

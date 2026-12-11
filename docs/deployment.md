@@ -563,7 +563,8 @@ on the same host — the system suite runs one beside whatever else is there
 
 ```
 COMPOSE_PROJECT_NAME=guardian-two
-GUARDIAN_IMAGE_NAMESPACE=guardian-two     # images guardian-two/<service>:<version>
+GUARDIAN_IMAGE_NAMESPACE=guardian-two     # images guardian-two/<service>:<tag>
+GUARDIAN_IMAGE_TAG=latest
 GUARDIAN_VOLUME_PREFIX=guardian-two       # TLS volumes guardian-two_pgtls, …
 ```
 
@@ -670,14 +671,15 @@ Build on a connected host, then transfer:
 
 ```bash
 docker save \
-  guardian/keycloak:26.8.2 \
-  guardian/postgres:18.7 \
-  guardian/api:0.1.0 \
-  guardian/app:0.1.0 \
-  guardian/mcp:0.1.0 \
-  guardian/caddy:0.1.0 \
-  guardian/collector:0.166.0 \
-  guardian/prometheus:3.16.0 \
+  ghcr.io/veil-net/guardian/deploy:latest \
+  ghcr.io/veil-net/guardian/keycloak:latest \
+  ghcr.io/veil-net/guardian/postgres:latest \
+  ghcr.io/veil-net/guardian/api:latest \
+  ghcr.io/veil-net/guardian/app:latest \
+  ghcr.io/veil-net/guardian/mcp:latest \
+  ghcr.io/veil-net/guardian/caddy:latest \
+  ghcr.io/veil-net/guardian/collector:latest \
+  ghcr.io/veil-net/guardian/prometheus:latest \
   | zstd -19 -o guardian-images.tar.zst
 ```
 

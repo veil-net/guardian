@@ -690,17 +690,31 @@ MARK
   fi
 fi
 
-# What this stack's images and TLS volumes are called. Both default to
-# `guardian`, and are set only to run a second stack on the same host -- the
-# system suite does (ci/system/) -- because neither is scoped by the compose
-# project: an image tag and an external volume are the host's.
-IMAGE_NAMESPACE="${CONF[GUARDIAN_IMAGE_NAMESPACE]:-guardian}"
+# What this stack's images and TLS volumes are called. Images default to the
+# published GHCR packages (ghcr.io/veil-net/guardian/<svc>:<tag>); volumes
+# default to `guardian_*`. Override for a private registry mirror or a second
+# stack on the same host -- the system suite does (ci/system/) -- because
+# neither is scoped by the compose project: an image tag and an external volume
+# are the host's.
+IMAGE_NAMESPACE="${CONF[GUARDIAN_IMAGE_NAMESPACE]:-ghcr.io/veil-net/guardian}"
+IMAGE_TAG="${CONF[GUARDIAN_IMAGE_TAG]:-latest}"
 VOLUME_PREFIX="${CONF[GUARDIAN_VOLUME_PREFIX]:-guardian}"
-for key in GUARDIAN_IMAGE_NAMESPACE GUARDIAN_VOLUME_PREFIX; do
-  value="${CONF[$key]:-}"
-  [ -z "$value" ] || [[ "$value" =~ ^[a-z0-9][a-z0-9_.-]*$ ]] \
-    || problem "${key}=${value} must be lowercase letters, digits, '.', '_' and '-'"
-done
+if [ -n "${CONF[GUARDIAN_IMAGE_NAMESPACE]:-}" ]; then
+  ns="${CONF[GUARDIAN_IMAGE_NAMESPACE]}"
+  if ! [[ "$ns" =~ ^[a-z0-9]([a-z0-9._:/-]*[a-z0-9])?$ ]] || [[ "$ns" == *//* ]] || [[ "$ns" == *..* ]]; then
+    problem "GUARDIAN_IMAGE_NAMESPACE=${ns} must be a valid image namespace (lowercase letters, digits, '.', '_', '-', ':', '/')"
+  fi
+fi
+if [ -n "${CONF[GUARDIAN_IMAGE_TAG]:-}" ]; then
+  if ! [[ "${CONF[GUARDIAN_IMAGE_TAG]}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+    problem "GUARDIAN_IMAGE_TAG=${CONF[GUARDIAN_IMAGE_TAG]} must be a valid image tag (letters, digits, '.', '_' and '-')"
+  fi
+fi
+if [ -n "${CONF[GUARDIAN_VOLUME_PREFIX]:-}" ]; then
+  if ! [[ "${CONF[GUARDIAN_VOLUME_PREFIX]}" =~ ^[a-z0-9][a-z0-9_.-]*$ ]]; then
+    problem "GUARDIAN_VOLUME_PREFIX=${CONF[GUARDIAN_VOLUME_PREFIX]} must be lowercase letters, digits, '.', '_' and '-'"
+  fi
+fi
 
 # Brokered: what the agency's identity provider gave you. Refused rather than
 # rendered with a gap, because Keycloak would import a realm with a literal
@@ -984,8 +998,8 @@ else
   info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
 fi
 info "telemetry    every manifest exports to ${OTLP_ENDPOINT}${OTLP_CA_FILE:+, carrying ${OTLP_CA_FILE##*/} to verify it with}"
-[ "${IMAGE_NAMESPACE}${VOLUME_PREFIX}" = guardianguardian ] \
-  || info "names        images ${IMAGE_NAMESPACE}/*, TLS volumes ${VOLUME_PREFIX}_*"
+[ "${IMAGE_NAMESPACE}:${IMAGE_TAG}|${VOLUME_PREFIX}" = "ghcr.io/veil-net/guardian:latest|guardian" ] \
+  || info "names        images ${IMAGE_NAMESPACE}/*:${IMAGE_TAG}, TLS volumes ${VOLUME_PREFIX}_*"
 
 if [ "$HOST_KIND" = local ]; then
   warn "${HOST} is reachable from this machine only: fine for trying the app, but no node can renew against it"
@@ -1019,7 +1033,7 @@ step "Node base image"
 UID_IMAGE="$NODE_BASE_IMAGE"
 # Named from the settings being set up, which on a first run are not yet in
 # secrets/.env for compose to read.
-STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" COMPOSE_PROFILES="$PROFILES" docker compose config --images 2>/dev/null || true)"
+STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" GUARDIAN_IMAGE_TAG="$IMAGE_TAG" COMPOSE_PROFILES="$PROFILES" docker compose config --images 2>/dev/null || true)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   missing=()
   while IFS= read -r image; do

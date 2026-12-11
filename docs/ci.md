@@ -15,9 +15,15 @@ One long-lived branch, and every change reaches it the same way:
 3. `main` is deployed with `setup.sh`, at a commit and a moment the owner chooses: a merge
    deploys nothing.
 
-Nothing is built or published by a merge: guardian has no release. Its images are built where
-it is deployed, and the conflux they run and serve is conflux's `latest`, the production
-release, unless the owner names the other channel ([deployment.md](deployment.md)).
+Nothing is built or published automatically by a merge. Container images are published to GitHub
+Container Registry (`ghcr.io/veil-net/guardian/<service>:<tag>`) only when dispatched by hand on
+`main` via [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) — all eight stack
+images (`api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`, `collector`, `prometheus`) plus the
+minimal `deploy` bundle image (`deploy/Dockerfile`, carrying `docker-compose.yml`, `.env.example`,
+`profiles/`, and `keycloak/realms/` for standalone `setup.sh` installs), each pushed by digest,
+verified, attested with `actions/attest-build-provenance`, and then tagged. The conflux they run
+and serve is conflux's `latest`, the production release, unless the run names `dev-latest`
+([deployment.md](deployment.md)).
 
 **Nothing is pushed to `main` directly.** It moves by a pull request's merge and nothing else.
 
@@ -82,7 +88,7 @@ check in a container. The channel is conflux's `latest`; a run started by hand c
 | `api` | the API's typecheck, its specs and e2e suite included (the build's tsconfig leaves both out, and ts-jest only transpiles), and its unit suite, on that pair, signing beneath the CI tree's credential |
 | `mcp` | the MCP server's typecheck and unit suite |
 | `app`, `app-e2e` | the console's typecheck, and its browser suite in Playwright's image (desktop, mobile, dark; axe; screenshots), where a test that passes only on a retry fails the run |
-| `deploy` | `setup.sh` parses, chooses the conflux channel as documented (`ci/setup-channel.sh`), and derives OTLP endpoint/CA across direct and Cloudflare ingress (`ci/setup-otel.sh`); the compose file resolves; the system suite's stack is sealed; the Caddyfile adapts in each certificate mode |
+| `deploy` | `setup.sh` parses, chooses the conflux channel as documented (`ci/setup-channel.sh`), and derives OTLP endpoint/CA across direct and Cloudflare ingress (`ci/setup-otel.sh`); `publish.yml` policy, `deploy/Dockerfile` bundle contents, and standalone compose resolve (`ci/deploy-bundle.sh`); the compose file resolves; the system suite's stack is sealed; the Caddyfile adapts in each certificate mode |
 | `image-api` | the API image, built the way a deployment builds it: from the channel's real conflux release, verified |
 | `images` | every other image builds |
 | `system` | the whole product, sealed, on real nodes (each in its own container) in real sub-realms, every role through the console (`ci/system/run.sh --evidence`); its report artifact holds the redacted logs and a masked screenshot of each key page (`evidence/`) |

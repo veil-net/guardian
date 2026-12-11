@@ -56,7 +56,7 @@ services:
   postgres:
     build:
       context: ./postgres
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/postgres:18.7
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/postgres:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     networks:
@@ -111,7 +111,7 @@ services:
         # docs/deployment.md). Unset, it is left to the Dockerfile's pinned
         # digest -- a name with no value passes nothing.
         DEBIAN_BASE:
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/keycloak:26.8.2
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/keycloak:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     depends_on:
@@ -221,7 +221,7 @@ services:
         # setup.sh reads and writes into secrets/.env beside the channel. The
         # build's cache key: a new release stages afresh (api/Dockerfile).
         CONFLUX_RELEASE: "${CONFLUX_RELEASE:-}"
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/api:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/api:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     # The API stops its anchord children on SIGTERM -- the signer and one admin
@@ -407,7 +407,7 @@ services:
   collector:
     build:
       context: ./collector
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/collector:0.166.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/collector:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     depends_on:
@@ -452,7 +452,7 @@ services:
   prometheus:
     build:
       context: ./prometheus
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/prometheus:3.16.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/prometheus:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     networks:
@@ -477,7 +477,7 @@ services:
       context: ./app
       args:
         NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/app:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/app:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     depends_on:
@@ -554,7 +554,7 @@ services:
       context: ./mcp
       args:
         NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/mcp:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/mcp:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     depends_on:
@@ -590,7 +590,7 @@ services:
   caddy:
     build:
       context: ./caddy
-    image: ${GUARDIAN_IMAGE_NAMESPACE:-guardian}/caddy:0.1.0
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/caddy:${GUARDIAN_IMAGE_TAG:-latest}
     <<: *hardening
     logging: *logging
     # Waits on nothing: it needs none of what it proxies to start, and answers

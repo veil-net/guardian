@@ -11,7 +11,7 @@ repository: `veilnet:maintenance`, `veilnet:feature`, `veilnet:release` and
 and CI/CD rules), `siblings.md` (the anchor, traveller and conflux surfaces), `reference.md`
 (layout, commands, pins, the binary build, baseline, the clean slate), `audit.md` (audit goals,
 areas, invariants, suites), `workflow.md` (guardian's maintenance steps and hazards),
-`release.md` (deploys; guardian has no release) and `ui/` (the console's specifics for the UI/UX
+`release.md` (how `.github/workflows/publish.yml` publishes container images to GHCR) and `ui/` (the console's specifics for the UI/UX
 skill). Where they say more than a shared skill, or otherwise, they hold. A change a shared skill
 needs goes to veil-net/claude-skills by pull request.
 
@@ -21,7 +21,8 @@ needs goes to veil-net/claude-skills by pull request.
   names no base lands there. `branch-flow` fails one into any other base, and one from a fork.
 - **CI green before a merge, and the merge is the owner's.** `main` is what `setup.sh` deploys,
   so nobody else merges into it unless the owner says so for that pull request. A merge
-  publishes nothing: guardian has no release.
+  publishes nothing on its own; container images are published to GitHub Packages (`ghcr.io/veil-net/guardian/<service>`)
+  only when asked via `.github/workflows/publish.yml` (`.claude/project/release.md`).
 - **Nothing is pushed to `main` directly.**
 - **`main` holds only an anchor that anchor has released.** The lock
   (`api/proto/anchor.lock.json`) is synced from the commit anchor's `latest` release was built

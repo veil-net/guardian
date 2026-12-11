@@ -1,0 +1,246 @@
+name: Publish container images
+
+# Publishes Guardian's eight stack images (api, app, mcp, caddy, keycloak,
+# postgres, collector, prometheus) plus the minimal `deploy` bundle image
+# (compose file, .env.example, profiles, Keycloak realm templates for standalone
+# setup.sh installs) to GitHub Container Registry:
+#
+#   ghcr.io/veil-net/guardian/<service>:<tag>
+#
+# Manual dispatch only (CLAUDE.md: nothing publishes automatically on a merge):
+#   gh workflow run publish.yml --ref main
+#   gh workflow run publish.yml --ref main -f channel=latest -f tag=v1.0.0
+#   gh workflow run publish.yml --ref main -f channel=dev-latest
+#
+# Runs on GitHub-hosted ubuntu-latest so no registry write credential ever sits
+# on a long-lived self-hosted runner. Each image is pushed by digest, checked,
+# attested with build provenance, and only then tagged, so a tag never points at
+# an image that failed verification.
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: The conflux channel baked into the api image (latest or dev-latest)
+        type: choice
+        options: [latest, dev-latest]
+        default: latest
+      tag:
+        description: Optional release tag (e.g. v1.0.0; channel=latest only)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One publish per channel at a time, never cancelled mid-run between push and tag.
+concurrency:
+  group: publish-${{ inputs.channel }}
+  cancel-in-progress: false
+
+env:
+  CHANNEL: ${{ inputs.channel }}
+
+jobs:
+  prepare:
+    name: Prepare · ${{ inputs.channel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      version: ${{ steps.meta.outputs.version }}
+      created: ${{ steps.meta.outputs.created }}
+      conflux_release: ${{ steps.conflux.outputs.release }}
+    steps:
+      - name: Refused off main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::container images are published from main only, and this run is on ${GITHUB_REF}. Run: gh workflow run publish.yml --ref main -f channel=${CHANNEL}" >&2
+          exit 1
+
+      - name: Validate inputs and compute image tags
+        id: meta
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA:0:12}"
+          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if [ -n "$EXTRA_TAG" ]; then
+            if [ "$CHANNEL" != "latest" ]; then
+              echo "::error::custom tag '${EXTRA_TAG}' is allowed only with channel=latest" >&2
+              exit 1
+            fi
+            if ! [[ "$EXTRA_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+              echo "::error::invalid tag '${EXTRA_TAG}': must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" >&2
+              exit 1
+            fi
+            case "$EXTRA_TAG" in
+              latest|dev-latest|sha-*)
+                echo "::error::tag '${EXTRA_TAG}' is reserved; choose a release tag such as v1.0.0" >&2
+                exit 1 ;;
+            esac
+          fi
+
+          if [ "$CHANNEL" = "latest" ]; then
+            tags="latest sha-${short_sha}"
+            version="${EXTRA_TAG:-sha-${short_sha}}"
+            [ -z "$EXTRA_TAG" ] || tags="${tags} ${EXTRA_TAG}"
+          else
+            tags="dev-latest sha-${short_sha}"
+            version="dev-latest-${short_sha}"
+          fi
+
+          echo "channel=${CHANNEL} version=${version} tags=${tags}"
+          {
+            echo "tags=${tags}"
+            echo "version=${version}"
+            echo "created=${created}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve conflux ${{ inputs.channel }} release digest
+        id: conflux
+        run: |
+          set -euo pipefail
+          sums="$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/veil-net/conflux/releases/download/${CHANNEL}/SHA256SUMS" | sha256sum | cut -c1-64)"
+          [ -n "$sums" ] || { echo "::error::failed to hash conflux ${CHANNEL} SHA256SUMS" >&2; exit 1; }
+          echo "conflux ${CHANNEL}: sha256:${sums}"
+          echo "release=sha256:${sums}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish · ${{ matrix.service }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api, app, mcp, caddy, keycloak, postgres, collector, prometheus, deploy]
+    env:
+      SERVICE: ${{ matrix.service }}
+      IMAGE: ghcr.io/veil-net/guardian/${{ matrix.service }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CREATED: ${{ needs.prepare.outputs.created }}
+      TAGS: ${{ needs.prepare.outputs.tags }}
+      CONFLUX_RELEASE: ${{ needs.prepare.outputs.conflux_release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up BuildKit builder
+        run: |
+          set -euo pipefail
+          docker buildx create --use --driver docker-container \
+            --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+
+      - name: Sign in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # Pushed by digest alone; tags are applied only after verification and attestation.
+      - name: Build and push by digest
+        id: push
+        run: |
+          set -euo pipefail
+          args=(
+            --platform linux/amd64
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+            --label "org.opencontainers.image.version=${VERSION}"
+            --label "org.opencontainers.image.created=${CREATED}"
+            --label "org.opencontainers.image.title=VeilNet Guardian (${SERVICE})"
+            --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true"
+            --metadata-file metadata.json
+          )
+          case "$SERVICE" in
+            api)
+              args+=(
+                --build-arg "CONFLUX_CHANNEL=${CHANNEL}"
+                --build-arg "CONFLUX_RELEASE=${CONFLUX_RELEASE}"
+                api
+              )
+              ;;
+            deploy)
+              args+=(
+                --file deploy/Dockerfile
+                .
+              )
+              ;;
+            *)
+              args+=("${SERVICE}")
+              ;;
+          esac
+          docker buildx build "${args[@]}"
+          digest="$(jq -r '."containerimage.digest"' metadata.json)"
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "::error::build produced no digest for ${IMAGE}" >&2; exit 1 ;;
+          esac
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "pushed ${IMAGE}@${digest}"
+
+      - name: Verify pushed image before tagging
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          case "$SERVICE" in
+            api)
+              docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null
+              got_channel="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}@${DIGEST}" \
+                | sed -n 's/^CONFLUX_CHANNEL=//p' | head -n 1)"
+              [ "$got_channel" = "$CHANNEL" ] \
+                || { echo "::error::pushed api image carries CONFLUX_CHANNEL='${got_channel}', expected '${CHANNEL}'" >&2; exit 1; }
+              echo "verified api image CONFLUX_CHANNEL=${got_channel}"
+              ;;
+            deploy)
+              docker pull --platform linux/amd64 "${IMAGE}@${DIGEST}" >/dev/null
+              cid="$(docker create "${IMAGE}@${DIGEST}" /nonexistent)"
+              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              mkdir -p /tmp/verify-deploy
+              docker cp "${cid}:/deploy/." /tmp/verify-deploy/
+              for rel in docker-compose.yml .env.example profiles/us-dod.env profiles/au-ism.env profiles/uk-mod.env keycloak/realms/standalone.json keycloak/realms/brokered.json; do
+                [ -s "/tmp/verify-deploy/${rel}" ] || { echo "::error::deploy bundle missing ${rel}" >&2; exit 1; }
+              done
+              echo "verified deploy bundle contents"
+              ;;
+            *)
+              docker buildx imagetools inspect "${IMAGE}@${DIGEST}" >/dev/null
+              echo "verified manifest for ${IMAGE}@${DIGEST}"
+              ;;
+          esac
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Tag verified image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          tag_args=()
+          for t in $TAGS; do
+            tag_args+=(--tag "${IMAGE}:${t}")
+          done
+          docker buildx imagetools create "${tag_args[@]}" "${IMAGE}@${DIGEST}"
+          {
+            echo "### \`${IMAGE}\`"
+            echo
+            for t in $TAGS; do echo "- \`${IMAGE}:${t}\`"; done
+            echo "- \`${IMAGE}@${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign out of GitHub Container Registry
+        if: always()
+        run: docker logout ghcr.io

@@ -1,18 +1,35 @@
-# guardian: deploys
+# guardian: container image releases
 
-guardian has no release: nothing is built or published from it, and a merge into `main`
-publishes nothing. So the shared release skill (`veilnet:release`) has nothing to build here.
+A merge into `main` publishes nothing on its own. Container images are published to GitHub
+Container Registry (`ghcr.io/veil-net/guardian/<service>:<tag>`) only when explicitly requested
+via `.github/workflows/publish.yml` (`workflow_dispatch` on `refs/heads/main`), on `ubuntu-latest`
+with build-provenance attestations (`actions/attest-build-provenance`).
 
-A deployment runs `main`, at a commit and a moment the owner chooses, with `setup.sh`
-([docs/deployment.md](../../docs/deployment.md)). The anchord its API runs and the conflux its
-machines run come from conflux's release:
+Published packages (all `linux/amd64`):
 
-| Channel | Asked for by | conflux | embeds anchor's |
+- Eight stack images: `api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`, `collector`, `prometheus`
+- One minimal scratch bundle image: `deploy` (`deploy/Dockerfile`, carrying `docker-compose.yml`,
+  `.env.example`, `profiles/*.env`, and `keycloak/realms/*.json` for standalone `setup.sh` installs)
+- `node-fips` is opt-in and built locally via `build-node-fips.sh` (not published here).
+
+| Channel / Ask | Dispatch command | Tags published | `api` embeds conflux's |
 |---|---|---|---|
-| `latest` (the default) | `setup.sh` | the release | `latest` |
-| `dev-latest` | `setup.sh --channel dev-latest`, only where the owner names it | a dev build of a conflux branch | `dev-latest` |
+| Production (`latest`, default) | `gh workflow run publish.yml --ref main -f channel=latest` | `latest`, `sha-<12>` (plus optional `-f tag=<semver>`) | `latest` (production genesis) |
+| Dev (`dev-latest`) | `gh workflow run publish.yml --ref main -f channel=dev-latest` | `dev-latest`, `sha-<12>` | `dev-latest` (dev genesis) |
 
-A deployment is upgraded after the last of a series of schema changes has merged, since a schema
-change starts its database over (docs/ci.md, "Branches"). What anchor or conflux must release
-first: anchor's `latest` must hold the commit guardian's lock names, and conflux's `latest` must
-carry it.
+## Preconditions
+
+1. `main` is green in `ci.yml` and `branch-flow.yml`.
+2. Anchor's `latest` (or `dev-latest`) release holds the commit `api/proto/anchor.lock.json` names,
+   and conflux's corresponding release carries it.
+
+## Watching and checking a publish
+
+```bash
+gh workflow run publish.yml --ref main -f channel=latest          # optional: -f tag=v1.0.0
+gh run watch "$(gh run list --workflow publish.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+Confirm every matrix job succeeded (`api`, `app`, `mcp`, `caddy`, `keycloak`, `postgres`,
+`collector`, `prometheus`, `deploy`), each digest was attested, and the expected tags appear in
+the run summary.
