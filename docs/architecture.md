@@ -186,7 +186,7 @@ non-WebGL browsers fall back to the standard list view.
 | NestJS / Next.js | MIT | No |
 | `three.js` | MIT | No |
 | Drizzle ORM | Apache 2.0 | No |
-| `anchord` / `anchorctl` | Proprietary (VeilNet) | No |
+| `conflux` (embeds `anchord` / `anchorctl`) | Proprietary (VeilNet) | No |
 | `@grpc/grpc-js` | Apache 2.0 | No |
 | OpenTelemetry Collector (contrib) | Apache 2.0 | No |
 | Prometheus | Apache 2.0 | No |

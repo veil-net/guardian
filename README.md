@@ -4,7 +4,7 @@ Guardian is a self-hosted control plane packaged as a Docker Compose stack for
 defence and government environments targeting US DoD, Australian ISM, and UK
 NCSC baselines. All infrastructure components use permissive open-source
 licences (Apache 2.0, MIT, PostgreSQL) with no paid tiers, paired with VeilNet's
-`anchord` and `anchorctl` overlay binaries.
+`conflux` binary (which embeds the `anchord` daemon and `anchorctl`).
 
 Each deployment manages its own subtree of an overlay realm tree. Guardian holds
 the realm's private key locally, delegates sub-realms beneath it, commissions
@@ -15,8 +15,8 @@ the upstream delegation link is lost.
 keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
-  ├── anchord     supervised child, gRPC over a 0600 Unix socket (signs credentials;
-  │               no network listener, no peers)
+  ├── anchord     extracted from conflux; supervised child over a 0600 Unix socket
+  │               (signs credentials; no network listener, no peers)
   └── admin nodes one anchord per realm (credentials off): queries member telemetry
                   in-band and applies temporary 10-minute operator actions (blocks,
                   compartments, subnets)
@@ -69,11 +69,12 @@ are pulled, and Keycloak is reconciled. For unattended or CI installs, pass
 `.env.example` and `secrets/guardian_credential`. To build images locally from a
 repository checkout instead of pulling from GHCR, pass `--build`.
 
-Anchor binaries are bundled inside the published API image (via conflux's
-`latest` production release, or `dev-latest` with `--channel dev-latest`) and
-pinned to the genesis your credential descends from. The API verifies the pin at
-boot, serves platform builds to nodes, and checks hourly for newer releases on
-that channel unless `GUARDIAN_CONFLUX_UPDATES=off`. See
+`conflux` (along with its embedded `anchord` daemon) is bundled inside the
+published API image (via `conflux`'s `latest` production release, or `dev-latest`
+with `--channel dev-latest`) and pinned to the genesis your credential descends
+from. The API verifies the pin at boot, serves platform `conflux` builds to
+nodes, and checks hourly for newer releases on that channel unless
+`GUARDIAN_CONFLUX_UPDATES=off`. See
 [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
 All deployment configuration and generated secrets live under `secrets/`, so
@@ -292,9 +293,9 @@ docs/                   Documentation indexed above
 ## Licence position
 
 All infrastructure components use Apache 2.0, MIT, or the PostgreSQL licence,
-with no copyleft dependencies or paid tiers. The bundled `anchord` and
-`anchorctl` binaries are proprietary VeilNet components. See the full table in
-[architecture.md](docs/architecture.md#licence-position).
+with no copyleft dependencies or paid tiers. The bundled `conflux` release (and
+its embedded `anchord`/`anchorctl` binaries) is a proprietary VeilNet component.
+See the full table in [architecture.md](docs/architecture.md#licence-position).
 
 ## Scope
 
