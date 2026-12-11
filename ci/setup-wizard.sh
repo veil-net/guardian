@@ -297,11 +297,11 @@ direct
 0.0.0.0
 internal
 us-dod
-#1 OFFICIAL
+#1 OFFICIAL $TEAM
 brokered
-Agency #2 SSO
+Agency #2 SSO\
 guardian-client
-a'b"c #keep-me
+a'b"c $SECRET #keep-me\
 https://idp.example.gov/auth
 https://idp.example.gov/token
 https://idp.example.gov/jwks
@@ -325,13 +325,13 @@ ANSWERS
   fi
 
   if [ "$(env_val "$dir/secrets/.env" GUARDIAN_MODE)" = "brokered" ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)" = "#1 OFFICIAL" ] \
-     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_DISPLAY_NAME)" = "Agency #2 SSO" ] \
-     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)" = 'a'\''b"c #keep-me' ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)" = '#1 OFFICIAL $TEAM' ] \
+     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_DISPLAY_NAME)" = 'Agency #2 SSO\' ] \
+     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)" = 'a'\''b"c $SECRET #keep-me\' ] \
      && [ "$(env_val "$dir/secrets/.env" AGENCY_GROUP_AUDITOR)" = "AUDITORS" ]; then
-    ok "brokered wizard collects all 11 agency fields and quotes '#'-prefixed and mixed-quote values cleanly across round-trip"
+    ok "brokered wizard collects all 11 agency fields and quotes '#'-prefixed, '\$VAR', trailing '\\', and mixed-quote values cleanly across round-trip"
   else
-    fail "brokered/quoting round-trip mismatch: mark='$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)' sec='$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)'"
+    fail "brokered/quoting round-trip mismatch: mark='$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)' disp='$(env_val "$dir/secrets/.env" AGENCY_IDP_DISPLAY_NAME)' sec='$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)'"
   fi
 }
 

@@ -2428,13 +2428,14 @@ def fmt_val(v):
     needs_quote = (
         v != v.strip()
         or v[0] == "#"
+        or "$" in v
         or bool(re.search(r"[ \t]#", v))
         or v[0] in (sq, dq)
         or v[-1] in (sq, dq)
     )
     if not needs_quote:
         return v
-    if sq not in v:
+    if sq not in v and not v.endswith("\\"):
         return sq + v + sq
     esc = v.replace("\\", "\\\\").replace(dq, "\\" + dq).replace("$", "\\$")
     return dq + esc + dq
