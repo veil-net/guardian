@@ -1,28 +1,20 @@
 #!/usr/bin/env bash
 #
-# Verifies setup.sh's intelligent standalone installer & first-install wizard:
+# Verifies setup.sh's intelligent standalone installer, first-install wizard,
+# update mode, and CLI/flag guards:
 #
 #   ci/setup-wizard.sh
 #
-# Exercises:
-#   1. Standalone deployment (only setup.sh + credential, no repo checkout):
-#      extracts docker-compose.yml and templates from the deploy bundle image,
-#      creates secrets/ (0700), validates and installs guardian_credential,
-#      walks through prompts, and writes secrets/.env.
-#   2. First-install wizard flows: standalone/direct/internal, invalid-input
-#      re-prompting, brokered IdP fields, cloudflare ingress + tunnel token,
-#      own TLS cert/key/CA, and offline credential default (CONFLUX_UPDATES=off).
-#   3. Refusal of --build and --conflux when run outside a source checkout.
-#
-# Uses a stubbed docker for wizard/preflight cases (no network) and a real
-# local deploy bundle tar/image check when Docker is available.
+# Uses a stubbed docker (returning exit 99 at `docker volume`/`docker run` after
+# preflight, secrets/.env, secrets/, and PKI complete) so every passing case
+# asserts exact exit code 99 rather than masking failures with `|| true`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# Generate a self-signed test CA + leaf cert for own TLS wizard test.
+# Generate a self-signed test CA + leaf cert for own TLS wizard tests.
 mkdir -p "$WORK/certs"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
   -keyout "$WORK/certs/ca.key" -out "$WORK/certs/ca.crt" -days 365 \
@@ -44,8 +36,11 @@ cp "$ROOT/docker-compose.yml" "$ROOT/.env.example" "$WORK/bundle/"
 cp "$ROOT"/profiles/*.env "$WORK/bundle/profiles/"
 cp "$ROOT"/keycloak/realms/*.json "$WORK/bundle/keycloak/realms/"
 
-# Stub docker: supports bundle extraction (pull/create/cp/rm), preflight info,
-# compose version/config, and stops at volume/run so tests stay fast and isolated.
+# Stub docker:
+#   - STUB_BUNDLE_DIR overrides which bundle directory `docker cp` serves
+#   - STUB_MISSING_IMAGE (substring) makes `docker image inspect` fail for that image
+#   - STUB_API_CHANNEL overrides CONFLUX_CHANNEL returned by `docker image inspect`
+#   - Stops at `docker volume` / `docker run` with exit 99 (distinct from setup.sh die=1)
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<STUB
 #!/usr/bin/env bash
@@ -55,14 +50,22 @@ case "\${1:-}" in
   pull) exit 0 ;;
   create) echo "stub-bundle-cid"; exit 0 ;;
   cp)
-    # docker cp stub-bundle-cid:/deploy/. <dest>
     dest="\${3:?}"
     mkdir -p "\$dest"
-    cp -a "${WORK}/bundle/." "\$dest/"
+    cp -a "\${STUB_BUNDLE_DIR:-${WORK}/bundle}/." "\$dest/"
     exit 0 ;;
   rm) exit 0 ;;
   image)
-    # Pretend deploy/api/keycloak images exist when inspecting during tests
+    if [ "\${2:-}" = "inspect" ]; then
+      img="\${*: -1}"
+      if [ -n "\${STUB_MISSING_IMAGE:-}" ] && [[ "\$img" == *"\$STUB_MISSING_IMAGE"* ]]; then
+        exit 1
+      fi
+      if [[ "\$*" == *"--format"* ]]; then
+        echo "CONFLUX_CHANNEL=\${STUB_API_CHANNEL:-latest}"
+      fi
+      exit 0
+    fi
     exit 0 ;;
   compose)
     case "\${2:-}" in
@@ -91,23 +94,79 @@ fail() { echo "FAIL  $*" >&2; failed=1; }
 
 env_val() {
   local file="$1" key="$2"
-  sed -n "s/^${key}=//p" "$file" | tail -n 1
+  # Parse through setup.sh's compose-style rules (strips outer quotes and inline comments).
+  python3 - "$file" "$key" <<'PY'
+import re, sys
+path, want = sys.argv[1:3]
+val = ""
+for raw in open(path, encoding="utf-8").read().splitlines():
+    m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", raw)
+    if not m or m.group(1) != want:
+        continue
+    v = m.group(2)
+    if (v.startswith('"') and v.rstrip().endswith('"')) or (v.startswith("'") and v.rstrip().endswith("'")):
+        v = v.rstrip()[1:-1]
+    else:
+        v = re.split(r"[ \t]#", v, maxsplit=1)[0].rstrip()
+    val = v
+print(val, end="")
+PY
+}
+
+# run_setup_expect_99 OUT_VAR DIR [ARGS...] (reads stdin for wizard)
+# Expects setup.sh to pass all preflight, settings, secrets, and PKI steps and
+# hit the stubbed `docker volume` boundary (exit 99).
+run_setup_expect_99() {
+  local -n _res_out="$1"
+  local dir="$2"
+  shift 2
+  local rc=0
+  _res_out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" "$@" 2>&1)" || rc=$?
+  [ "$rc" -eq 99 ] && return 0
+  return 1
+}
+
+# run_first_install DIR HOST [PROFILE=us-dod] [EXTRA_ARGS...]
+run_first_install() {
+  local dir="$1" host="$2" prof="${3:-us-dod}"
+  shift $(( $# >= 3 ? 3 : $# ))
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+  local out=""
+  if ! run_setup_expect_99 out "$dir" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    "$@" <<ANSWERS; then
+$host
+direct
+
+0.0.0.0
+internal
+$prof
+
+standalone
+off
+n
+ANSWERS
+    fail "helper run_first_install failed in $dir; output: $(tail -n 25 <<<"$out")"
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------------------
 # Case 1: Standalone first install (ONLY setup.sh + --credential, no repo!)
 # ---------------------------------------------------------------------------
 test_standalone_first_install() {
-  local dir="$WORK/standalone-1"
+  local dir="$WORK/standalone-1" out=""
   rm -rf "$dir"
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
 
-  local out
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+  if ! run_setup_expect_99 out "$dir" \
     --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<'ANSWERS' 2>&1 || true
+    <<'ANSWERS'; then
 guardian.example.gov
 direct
 
@@ -119,22 +178,32 @@ standalone
 off
 n
 ANSWERS
-  )"
+    fail "standalone first install did not reach volume boundary (expected rc=99); output: $(tail -n 25 <<<"$out")"
+    return
+  fi
 
   if [ ! -f "$dir/docker-compose.yml" ] || [ ! -d "$dir/.guardian/profiles" ] || [ ! -d "$dir/.guardian/keycloak/realms" ]; then
-    fail "standalone first install did not extract docker-compose.yml and .guardian/ templates; output: $(tail -n 20 <<<"$out")"
+    fail "standalone first install did not extract docker-compose.yml and .guardian/ templates"
     return
   fi
-  if [ ! -d "$dir/secrets" ] || [ "$(stat -c '%a' "$dir/secrets")" != "700" ]; then
-    fail "standalone first install did not create secrets/ with mode 700"
+  if grep -qE '^    build:' "$dir/docker-compose.yml"; then
+    fail "standalone docker-compose.yml still contains service build: blocks"
     return
   fi
-  if [ ! -s "$dir/secrets/guardian_credential" ] || ! cmp -s "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"; then
+  if [ "$(stat -c '%a' "$dir/secrets")" != "700" ] \
+     || [ "$(stat -c '%a' "$dir/secrets/.env")" != "600" ] \
+     || [ "$(stat -c '%a' "$dir/secrets/guardian_credential")" != "444" ]; then
+    fail "unexpected permissions: secrets=$(stat -c '%a' "$dir/secrets") .env=$(stat -c '%a' "$dir/secrets/.env") cred=$(stat -c '%a' "$dir/secrets/guardian_credential")"
+    return
+  fi
+  if ! cmp -s "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"; then
     fail "standalone first install did not install secrets/guardian_credential"
     return
   fi
-  if [ ! -s "$dir/secrets/.env" ]; then
-    fail "standalone first install did not write secrets/.env; output: $(tail -n 25 <<<"$out")"
+  local node_base_count
+  node_base_count="$(grep -c '^NODE_BASE=' "$dir/secrets/.env")"
+  if [ "$node_base_count" -ne 1 ]; then
+    fail "expected exactly 1 NODE_BASE= line in secrets/.env, found ${node_base_count}"
     return
   fi
   local host prof mode tls upd mark
@@ -146,7 +215,7 @@ ANSWERS
   mark="$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)"
   if [ "$host" = "guardian.example.gov" ] && [ "$prof" = "au-ism" ] && [ "$mode" = "standalone" ] \
      && [ "$tls" = "internal" ] && [ "$upd" = "off" ] && [ "$mark" = "OFFICIAL: Sensitive" ]; then
-    ok "standalone first install extracts bundle, creates secrets/, installs credential, and writes secrets/.env"
+    ok "standalone first install extracts stripped compose & bundle, enforces modes (700/600/444), no duplicate NODE_BASE="
   else
     fail "standalone first install wrote wrong settings: host='$host' prof='$prof' mode='$mode' tls='$tls' upd='$upd' mark='$mark'"
   fi
@@ -156,16 +225,16 @@ ANSWERS
 # Case 2: Invalid inputs are rejected and re-prompted without aborting
 # ---------------------------------------------------------------------------
 test_reprompt_on_invalid() {
-  local dir="$WORK/reprompt"
+  local dir="$WORK/reprompt" out=""
   rm -rf "$dir"
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
   printf 'not a credential\n' > "$WORK/bad.cred"
 
-  local out
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+  if ! run_setup_expect_99 out "$dir" \
     --no-start --interactive \
-    <<ANSWERS 2>&1 || true
+    <<ANSWERS; then
+$WORK
 $WORK/bad.cred
 $ROOT/ci/tree/guardian.credentials
 https://bad/host
@@ -183,42 +252,42 @@ standalone
 off
 n
 ANSWERS
-  )"
-
-  if [ -s "$dir/secrets/.env" ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "reprompt.example.gov" ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROFILE)" = "uk-mod" ]; then
-    ok "wizard re-prompts cleanly on invalid credential, host, ingress, TLS, and profile"
-  else
     fail "wizard did not recover from invalid inputs; output: $(tail -n 30 <<<"$out")"
+    return
+  fi
+
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "reprompt.example.gov" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROFILE)" = "uk-mod" ]; then
+    ok "wizard re-prompts cleanly on directory path, bad credential, host, ingress, TLS, and profile"
+  else
+    fail "wizard wrote unexpected values after re-prompting"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 3: Brokered mode prompts for all 11 agency IdP & group settings
+# Case 3: Brokered mode + special chars (.env quoting round-trip)
 # ---------------------------------------------------------------------------
-test_brokered_wizard() {
-  local dir="$WORK/brokered"
+test_brokered_and_env_quoting() {
+  local dir="$WORK/brokered" out=""
   rm -rf "$dir"
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
 
-  local out
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+  if ! run_setup_expect_99 out "$dir" \
     --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<'ANSWERS' 2>&1 || true
+    <<'ANSWERS'; then
 broker.example.gov
 direct
 
 0.0.0.0
 internal
 us-dod
-
+OFFICIAL #1
 brokered
-Agency SSO
+Agency #2 SSO
 guardian-client
-s3cr3t-agency-val
+s3cr3t #keep-me
 https://idp.example.gov/auth
 https://idp.example.gov/token
 https://idp.example.gov/jwks
@@ -230,35 +299,46 @@ AUDITORS
 off
 n
 ANSWERS
-  )"
+    fail "brokered wizard failed; output: $(tail -n 30 <<<"$out")"
+    return
+  fi
 
-  if [ -s "$dir/secrets/.env" ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_MODE)" = "brokered" ] \
-     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_ID)" = "guardian-client" ] \
-     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)" = "s3cr3t-agency-val" ] \
+  # Re-run in update mode with empty stdin: quoted values must round-trip cleanly!
+  local upd_out=""
+  if ! run_setup_expect_99 upd_out "$dir" --no-start --interactive </dev/null; then
+    fail "update re-run after special-char brokered install failed; output: $(tail -n 25 <<<"$upd_out")"
+    return
+  fi
+
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_MODE)" = "brokered" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)" = "OFFICIAL #1" ] \
+     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_DISPLAY_NAME)" = "Agency #2 SSO" ] \
+     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)" = "s3cr3t #keep-me" ] \
      && [ "$(env_val "$dir/secrets/.env" AGENCY_GROUP_AUDITOR)" = "AUDITORS" ]; then
-    ok "brokered wizard collects all 11 agency IdP and group mappings into secrets/.env"
+    ok "brokered wizard collects all 11 agency fields and quotes values containing ' #' cleanly across round-trip"
   else
-    fail "brokered wizard missed required agency fields; output: $(tail -n 30 <<<"$out")"
+    fail "brokered/quoting round-trip mismatch: mark='$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)' sec='$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)'"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 4: Cloudflare ingress + own TLS (writes cloudflared_token, validates cert/key/CA)
+# Case 4: Cloudflare IP->invalid->DNS recovery + tunnel token + own TLS
 # ---------------------------------------------------------------------------
-test_cloudflare_and_own_tls() {
-  local dir="$WORK/cf-own"
+test_cloudflare_recovery_and_own_tls() {
+  local dir="$WORK/cf-own" out=""
   rm -rf "$dir"
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
 
-  local out
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+  if ! run_setup_expect_99 out "$dir" \
     --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<ANSWERS 2>&1 || true
-wizard.example.gov
+    <<ANSWERS; then
+10.0.0.5
 cloudflare
+https://bad/host
+10.0.0.6
+wizard.example.gov
 not-a-valid-token
 $VALID_CF_TOKEN
 127.0.0.1
@@ -272,44 +352,127 @@ standalone
 off
 n
 ANSWERS
-  )"
+    fail "cloudflare + own TLS wizard failed; output: $(tail -n 30 <<<"$out")"
+    return
+  fi
 
-  if [ -s "$dir/secrets/.env" ] \
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "wizard.example.gov" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_INGRESS)" = "cloudflare" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = "own" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_BIND_ADDR)" = "127.0.0.1" ] \
-     && [ -s "$dir/secrets/cloudflared_token" ] \
+     && [ "$(stat -c '%a' "$dir/secrets/cloudflared_token")" = "444" ] \
      && [ "$(cat "$dir/secrets/cloudflared_token")" = "$VALID_CF_TOKEN" ]; then
-    ok "cloudflare + own TLS wizard validates tunnel token (re-prompting bad one) and TLS cert/key/CA"
+    ok "cloudflare IP->bad->DNS re-prompt loop, tunnel token (0444), and own TLS cert/key/CA verified"
   else
-    fail "cloudflare + own TLS wizard failed; output: $(tail -n 30 <<<"$out")"
+    fail "cloudflare + own TLS wrote wrong settings"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 5: Standalone mode refuses --build and --conflux clearly
+# Case 5: ACME TLS + advanced settings (including delegation=2 boundary)
 # ---------------------------------------------------------------------------
-test_standalone_refuses_build() {
-  local dir="$WORK/no-build"
+test_acme_and_advanced_lifetimes() {
+  local dir="$WORK/acme-adv" out=""
   rm -rf "$dir"
   mkdir -p "$dir"
   cp "$ROOT/setup.sh" "$dir/"
 
-  local out1 out2
-  out1="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --build --no-start 2>&1 || true)"
-  out2="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --conflux "$ROOT/ci/setup-channel.sh" --no-start 2>&1 || true)"
-  if grep -qF "repository checkout" <<<"$out1" && grep -qF "repository checkout" <<<"$out2"; then
-    ok "standalone setup.sh refuses --build and --conflux with clear guidance"
+  if ! run_setup_expect_99 out "$dir" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<'ANSWERS'; then
+acme.example.gov
+direct
+
+0.0.0.0
+acme
+ops@example.gov
+us-dod
+
+standalone
+off
+y
+1
+1
+2
+1
+off
+custom-bootstrap
+warn
+ANSWERS
+    fail "ACME + advanced lifetimes wizard failed; output: $(tail -n 30 <<<"$out")"
+    return
+  fi
+
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = "acme" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_ACME_EMAIL)" = "ops@example.gov" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_NODE_CREDENTIAL_DAYS)" = "1" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_DELEGATION_DAYS)" = "2" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_RENEWAL_LEAD_DAYS)" = "1" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_CONSOLE_CONTROL)" = "off" ] \
+     && [ "$(env_val "$dir/secrets/.env" KC_BOOTSTRAP_ADMIN_USERNAME)" = "custom-bootstrap" ]; then
+    ok "ACME TLS and advanced settings (including node=1, delegation=2, lead=1 boundary) verified"
   else
-    fail "standalone setup.sh did not clearly refuse --build/--conflux: out1='$out1' out2='$out2'"
+    fail "ACME/advanced settings mismatch"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 6: In a repo checkout, interactive first install leaves .env.example clean
+# Case 6: CLI flag guards (--build, --conflux, --skip-build, --tag, --namespace, FIPS)
+# ---------------------------------------------------------------------------
+test_cli_and_standalone_guards() {
+  local dir="$WORK/guards"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  local out1 out2 out3 out4 out5 out6 rc
+  rc=0; out1="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --build --no-start 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && grep -qF "repository checkout" <<<"$out1" || { fail "standalone did not refuse --build: $out1"; return; }
+
+  rc=0; out2="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --conflux "$ROOT/ci/setup-channel.sh" --no-start 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && grep -qF "repository checkout" <<<"$out2" || { fail "standalone did not refuse --conflux: $out2"; return; }
+
+  rc=0; out3="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --build --skip-build --no-start 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && grep -qF "cannot be combined" <<<"$out3" || { fail "did not refuse --build --skip-build: $out3"; return; }
+
+  rc=0; out4="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --tag 'bad tag!' --no-start 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && grep -qF "valid image tag" <<<"$out4" || { fail "did not refuse invalid --tag: $out4"; return; }
+
+  rc=0; out5="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --namespace 'UPPER/Bad' --no-start 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && grep -qF "valid image namespace" <<<"$out5" || { fail "did not refuse invalid --namespace: $out5"; return; }
+
+  # Standalone FIPS NODE_BASE must be refused even with --no-start, leaving secrets/ untouched!
+  run_first_install "$dir" "fips.example.gov" || return
+  rc=0; out6="$(PATH="$WORK/bin:$PATH" NODE_BASE="registry.example/node-fips:24.23.0" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && grep -qF "repository checkout" <<<"$out6" || { fail "standalone did not refuse FIPS NODE_BASE under --no-start (rc=$rc): $out6"; return; }
+
+  ok "standalone and CLI guards refuse --build, --conflux, --build+--skip-build, bad --tag/--namespace, and FIPS NODE_BASE"
+}
+
+# ---------------------------------------------------------------------------
+# Case 7: Deferred disk writes -- failed preflight leaves secrets/ untouched
+# ---------------------------------------------------------------------------
+test_preflight_failure_leaves_secrets_untouched() {
+  local dir="$WORK/preflight-clean"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  local out rc=0
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive --credential "$ROOT/ci/tree/guardian.credentials" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && [ ! -e "$dir/secrets" ]; then
+    ok "failed preflight with --credential leaves secrets/ completely untouched (not created)"
+  else
+    fail "failed preflight mutated secrets/ (rc=$rc, exists=$(test -e "$dir/secrets" && echo yes || echo no)): $(tail -n 15 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 8: Repo checkout first install leaves .env.example clean
 # ---------------------------------------------------------------------------
 test_repo_leaves_env_example_clean() {
-  local dir="$WORK/repo-clean"
+  local dir="$WORK/repo-clean" out=""
   rm -rf "$dir"
   mkdir -p "$dir/api" "$dir/profiles" "$dir/keycloak/realms"
   : > "$dir/api/Dockerfile"
@@ -319,10 +482,10 @@ test_repo_leaves_env_example_clean() {
 
   local before after
   before="$(sha256sum "$dir/.env.example" | awk '{print $1}')"
-  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+  if ! run_setup_expect_99 out "$dir" \
     --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<'ANSWERS' >/dev/null 2>&1 || true
+    <<'ANSWERS'; then
 repo.example.gov
 direct
 
@@ -334,48 +497,32 @@ standalone
 off
 n
 ANSWERS
+    fail "repo checkout first install failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
   after="$(sha256sum "$dir/.env.example" | awk '{print $1}')"
   if [ "$before" = "$after" ] && [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "repo.example.gov" ]; then
     ok "repo checkout first install writes secrets/.env without modifying .env.example"
   else
-    fail "repo checkout first install modified .env.example or failed to write secrets/.env"
+    fail "repo checkout first install modified .env.example or wrote wrong GUARDIAN_HOST"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 7: Update mode with complete secrets/ prompts for nothing and preserves secrets
+# Case 9: Update mode with complete secrets/ prompts nothing & preserves secrets
 # ---------------------------------------------------------------------------
 test_update_complete_no_prompts() {
-  local dir="$WORK/upd-complete"
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  cp "$ROOT/setup.sh" "$dir/"
+  local dir="$WORK/upd-complete" out=""
+  run_first_install "$dir" "update.example.gov" || return
 
-  # First install
-  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
-    --no-start --interactive \
-    --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<'ANSWERS' >/dev/null 2>&1 || true
-update.example.gov
-direct
-
-0.0.0.0
-internal
-us-dod
-
-standalone
-off
-n
-ANSWERS
-
-  # Record the existing seal key generated during first install to prove update mode never overwrites secrets/
   local seal_before env_before
   seal_before="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
   env_before="$(sha256sum "$dir/secrets/.env" | awk '{print $1}')"
 
-  # Run update with empty stdin -- must NOT prompt or fail with EOF!
-  local out
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --interactive </dev/null 2>&1 || true)"
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive </dev/null; then
+    fail "update mode on complete secrets/ failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
 
   local seal_after env_after
   seal_after="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
@@ -384,43 +531,34 @@ ANSWERS
      && grep -qF "configuration is complete" <<<"$out"; then
     ok "update mode with complete secrets/ prompts nothing and preserves secrets/.env and secrets byte-for-byte"
   else
-    fail "update mode on complete secrets/ unexpectedly prompted or mutated secrets; output: $(tail -n 25 <<<"$out")"
+    fail "update mode on complete secrets/ unexpectedly mutated secrets"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 8: Update mode asks ONLY for missing settings & missing secret files
+# Case 10: Update mode asks ONLY for missing/invalid settings, files, and new template keys
 # ---------------------------------------------------------------------------
-test_update_missing_only() {
-  local dir="$WORK/upd-missing"
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  cp "$ROOT/setup.sh" "$dir/"
-
-  # Start with an existing standalone deployment
-  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
-    --no-start --interactive \
-    --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<'ANSWERS' >/dev/null 2>&1 || true
-updmiss.example.gov
-direct
-
-0.0.0.0
-internal
-au-ism
-
-standalone
-off
-n
-ANSWERS
+test_update_missing_invalid_and_new_template_key() {
+  local dir="$WORK/upd-missing" out=""
+  run_first_install "$dir" "updmiss.example.gov" "au-ism" || return
 
   local seal_before
   seal_before="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
 
-  # Simulate an upgrade where:
-  #  - operator switched GUARDIAN_INGRESS=cloudflare without creating cloudflared_token
-  #  - GUARDIAN_RENEWAL_LEAD_DAYS is missing from secrets/.env
-  #  - GUARDIAN_MODE was changed to brokered with AGENCY_GROUP_AUDITOR missing
+  # Inject a new active template setting into a custom bundle copy
+  local bundle2="$WORK/bundle-newkey"
+  rm -rf "$bundle2"
+  cp -a "$WORK/bundle" "$bundle2"
+  printf '\nGUARDIAN_NEW_TEMPLATE_KEY=default-from-release\n' >> "$bundle2/.env.example"
+
+  # Corrupt/remove specific items in secrets/.env and remove credential:
+  #  - missing secrets/guardian_credential
+  #  - switched GUARDIAN_INGRESS=cloudflare without cloudflared_token
+  #  - invalid GUARDIAN_DELEGATION_DAYS=30 (< NODE_CREDENTIAL_DAYS=90)
+  #  - missing GUARDIAN_RENEWAL_LEAD_DAYS
+  #  - invalid GUARDIAN_CONSOLE_CONTROL=maybe
+  #  - switched GUARDIAN_MODE=brokered with AGENCY_GROUP_AUDITOR missing
+  rm -f "$dir/secrets/guardian_credential"
   python3 - "$dir/secrets/.env" <<'PY'
 import sys
 p = sys.argv[1]
@@ -429,6 +567,8 @@ out = []
 for l in lines:
     if l.startswith("GUARDIAN_INGRESS="):
         out.append("GUARDIAN_INGRESS=cloudflare")
+    elif l.startswith("GUARDIAN_DELEGATION_DAYS="):
+        out.append("GUARDIAN_DELEGATION_DAYS=30")
     elif l.startswith("GUARDIAN_RENEWAL_LEAD_DAYS="):
         continue
     elif l.startswith("GUARDIAN_MODE="):
@@ -436,6 +576,7 @@ for l in lines:
     else:
         out.append(l)
 out.extend([
+    "GUARDIAN_CONSOLE_CONTROL=maybe",
     "AGENCY_IDP_DISPLAY_NAME=Agency SSO",
     "AGENCY_IDP_CLIENT_ID=cid",
     "AGENCY_IDP_CLIENT_SECRET=csec",
@@ -450,72 +591,135 @@ out.extend([
 open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 
-  # Only three answers supplied (token, missing AGENCY_GROUP_AUDITOR, missing GUARDIAN_RENEWAL_LEAD_DAYS)
-  local out
-  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --interactive <<ANSWERS 2>&1 || true
+  # Supply answers ONLY for the 6 missing/invalid items:
+  # 1. credential, 2. cf token, 3. AGENCY_GROUP_AUDITOR, 4. DELEGATION_DAYS,
+  # 5. RENEWAL_LEAD_DAYS, 6. CONSOLE_CONTROL, 7. GUARDIAN_NEW_TEMPLATE_KEY
+  if ! STUB_BUNDLE_DIR="$bundle2" run_setup_expect_99 out "$dir" --no-start --interactive <<ANSWERS; then
+$ROOT/ci/tree/guardian.credentials
 $VALID_CF_TOKEN
 AUD-NEW
+180
 21
+on
+custom-release-val
 ANSWERS
-  )"
+    fail "update mode missing/invalid/new-key repair failed; output: $(tail -n 30 <<<"$out")"
+    return
+  fi
 
   if [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "updmiss.example.gov" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROFILE)" = "au-ism" ] \
      && [ "$(env_val "$dir/secrets/.env" AGENCY_GROUP_AUDITOR)" = "AUD-NEW" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_DELEGATION_DAYS)" = "180" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_RENEWAL_LEAD_DAYS)" = "21" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_CONSOLE_CONTROL)" = "on" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_NEW_TEMPLATE_KEY)" = "custom-release-val" ] \
      && [ "$(cat "$dir/secrets/cloudflared_token")" = "$VALID_CF_TOKEN" ] \
      && [ "$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')" = "$seal_before" ]; then
-    ok "update mode prompts ONLY for missing settings and missing secret files while preserving existing values"
+    ok "update mode repairs missing credential, token, invalid lifetimes/toggles, and prompts for new template keys while keeping secrets"
   else
-    fail "update mode failed to fill missing-only items or altered existing values; output: $(tail -n 30 <<<"$out")"
+    fail "update mode wrote unexpected values: host='$(env_val "$dir/secrets/.env" GUARDIAN_HOST)' prof='$(env_val "$dir/secrets/.env" GUARDIAN_PROFILE)' aud='$(env_val "$dir/secrets/.env" AGENCY_GROUP_AUDITOR)' deleg='$(env_val "$dir/secrets/.env" GUARDIAN_DELEGATION_DAYS)' lead='$(env_val "$dir/secrets/.env" GUARDIAN_RENEWAL_LEAD_DAYS)' ctrl='$(env_val "$dir/secrets/.env" GUARDIAN_CONSOLE_CONTROL)' newkey='$(env_val "$dir/secrets/.env" GUARDIAN_NEW_TEMPLATE_KEY)' cf='$(cat "$dir/secrets/cloudflared_token" 2>/dev/null || true)'"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 9: Update mode with --credential rotates secrets/guardian_credential
+# Case 11: Update --credential rotates credential with .bak backup
 # ---------------------------------------------------------------------------
 test_update_credential_rotation() {
-  local dir="$WORK/upd-cred"
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  cp "$ROOT/setup.sh" "$dir/"
+  local dir="$WORK/upd-cred" out=""
+  run_first_install "$dir" "rotate.example.gov" || return
 
-  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
-    --no-start --interactive \
-    --credential "$ROOT/ci/tree/guardian.credentials" \
-    <<'ANSWERS' >/dev/null 2>&1 || true
-rotate.example.gov
-direct
-
-0.0.0.0
-internal
-us-dod
-
-standalone
-off
-n
-ANSWERS
-
-  # Make a distinct valid copy (whitespace appended) to prove replacement occurred
   cp "$ROOT/ci/tree/guardian.credentials" "$WORK/rotated.credentials"
   printf '\n' >> "$WORK/rotated.credentials"
   local seal_before
   seal_before="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
 
-  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+  if ! run_setup_expect_99 out "$dir" \
     --no-start --non-interactive \
-    --credential "$WORK/rotated.credentials" >/dev/null 2>&1 || true
+    --credential "$WORK/rotated.credentials"; then
+    fail "update --credential failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
 
   if cmp -s "$WORK/rotated.credentials" "$dir/secrets/guardian_credential" \
+     && compgen -G "$dir/secrets/guardian_credential.*.bak" >/dev/null \
      && [ "$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')" = "$seal_before" ]; then
-    ok "update mode --credential rotates secrets/guardian_credential without disturbing other secrets"
+    ok "update mode --credential rotates credential, keeps .bak backup, and leaves other secrets untouched"
   else
-    fail "update mode --credential failed to rotate credential cleanly"
+    fail "update mode --credential failed to rotate or back up credential"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# Case 10: --non-interactive fails fast on missing update settings without hanging
+# Case 12: --channel symmetric round-trip (latest <-> dev-latest) & --tag wins
+# ---------------------------------------------------------------------------
+test_channel_and_tag_precedence() {
+  local dir="$WORK/chan-tag" out=""
+  run_first_install "$dir" "chan.example.gov" || return
+
+  # latest -> dev-latest
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --channel dev-latest; then
+    fail "--channel dev-latest update failed; output: $(tail -n 20 <<<"$out")"; return
+  fi
+  [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "dev-latest" ] \
+    || { fail "expected GUARDIAN_IMAGE_TAG=dev-latest, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
+
+  # dev-latest -> latest
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --channel latest; then
+    fail "--channel latest switchback failed; output: $(tail -n 20 <<<"$out")"; return
+  fi
+  [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "latest" ] \
+    || { fail "expected GUARDIAN_IMAGE_TAG=latest, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
+
+  # latest -> dev-latest again (regression test: GUARDIAN_IMAGE_TAG is already non-empty 'latest')
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --channel dev-latest; then
+    fail "--channel dev-latest second switch failed; output: $(tail -n 20 <<<"$out")"; return
+  fi
+  [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "dev-latest" ] \
+    || { fail "expected GUARDIAN_IMAGE_TAG=dev-latest on second switch, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
+
+  # --tag overrides --channel
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --channel dev-latest --tag v1.2.3; then
+    fail "--tag with --channel failed; output: $(tail -n 20 <<<"$out")"; return
+  fi
+  [ "$(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)" = "v1.2.3" ] \
+    || { fail "expected --tag v1.2.3 to beat --channel dev-latest, got $(env_val "$dir/secrets/.env" GUARDIAN_IMAGE_TAG)"; return; }
+
+  ok "--channel round-trips symmetrically (latest <-> dev-latest) and --tag always wins"
+}
+
+# ---------------------------------------------------------------------------
+# Case 13: Standalone --skip-build (loaded bundle, existing .guardian/ fallback, missing refusal)
+# ---------------------------------------------------------------------------
+test_standalone_skip_build() {
+  local dir="$WORK/airgap" out="" rc=0
+  run_first_install "$dir" "airgap.example.gov" || return
+
+  # 13a. Loaded bundle image succeeds
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive --skip-build; then
+    fail "standalone --skip-build with loaded bundle failed; output: $(tail -n 20 <<<"$out")"; return
+  fi
+
+  # 13b. Bundle image absent but .guardian/ + docker-compose.yml already present -> fallback succeeds
+  if ! STUB_MISSING_IMAGE="/deploy:" run_setup_expect_99 out "$dir" --no-start --non-interactive --skip-build; then
+    fail "standalone --skip-build fallback to existing .guardian/ failed; output: $(tail -n 20 <<<"$out")"; return
+  fi
+  grep -qF "keeping existing .guardian/" <<<"$out" \
+    || { fail "expected fallback skip message for existing .guardian/"; return; }
+
+  # 13c. Bundle image absent AND no .guardian/ -> refused clearly
+  rm -rf "$dir/.guardian" "$dir/docker-compose.yml"
+  rc=0
+  out="$(STUB_MISSING_IMAGE="/deploy:" PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive --skip-build 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && grep -qF "is not loaded" <<<"$out"; then
+    ok "standalone --skip-build handles loaded bundle, existing .guardian/ fallback, and missing refusal"
+  else
+    fail "standalone --skip-build did not refuse missing bundle + missing .guardian/ (rc=$rc): $out"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 14: --non-interactive fails fast on missing update settings without hanging
 # ---------------------------------------------------------------------------
 test_non_interactive_fails_fast() {
   local dir="$WORK/non-int"
@@ -536,13 +740,17 @@ test_non_interactive_fails_fast() {
 
 test_standalone_first_install
 test_reprompt_on_invalid
-test_brokered_wizard
-test_cloudflare_and_own_tls
-test_standalone_refuses_build
+test_brokered_and_env_quoting
+test_cloudflare_recovery_and_own_tls
+test_acme_and_advanced_lifetimes
+test_cli_and_standalone_guards
+test_preflight_failure_leaves_secrets_untouched
 test_repo_leaves_env_example_clean
 test_update_complete_no_prompts
-test_update_missing_only
+test_update_missing_invalid_and_new_template_key
 test_update_credential_rotation
+test_channel_and_tag_precedence
+test_standalone_skip_build
 test_non_interactive_fails_fast
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }

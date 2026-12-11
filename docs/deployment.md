@@ -339,7 +339,7 @@ dev-latest` for dev builds.
 
 ### Unattended or source-build install
 
-When stdin is not a terminal (or with `--non-interactive`), `setup.sh` never
+When stdin or stdout is not a terminal (or with `--non-interactive`), `setup.sh` never
 prompts and fails fast listing every missing or invalid setting. To build
 images locally from a repository checkout instead of pulling published GHCR
 images, pass `--build` (`--conflux` and a FIPS `NODE_BASE` build locally
@@ -425,14 +425,16 @@ conflux's two channels. It is `latest` unless setup is told otherwise:
 | `latest`, conflux's production release, with anchor's | when no channel has been named | the production genesis |
 | `dev-latest`, conflux's dev build, with anchor's | with `--channel dev-latest` | the dev genesis |
 
-A channel once named stays: a later `./setup.sh` that names none builds for the
-channel the deployment already runs, and `--channel latest` goes back.
+A channel once named stays: a later `./setup.sh` that names none pulls (or,
+under `--build`, builds for) the channel the deployment already runs, and
+`--channel latest` goes back.
 
 Every conflux build carries the pinned `anchord` and the lockdown `anchorctl`.
-Setup reads which release the channel names -- the SHA-256 of its `SHA256SUMS`,
-written into `secrets/.env` as `CONFLUX_RELEASE` -- and the image stages that
-release and no other: a tag that moved since is refused, so run `./setup.sh`
-again. GitHub's release downloads answer a 5xx often enough that every fetch,
+Published GHCR API images already carry the channel's verified release (checked
+when published); under `--build`, setup reads which release the channel names --
+the SHA-256 of its `SHA256SUMS`, written into `secrets/.env` as
+`CONFLUX_RELEASE` -- and the image stages that release and no other: a tag that
+moved since is refused, so run `./setup.sh --build` again. GitHub's release downloads answer a 5xx often enough that every fetch,
 setup's and the image's, is tried again for about half a minute before it gives
 up. The image holds every file to its digest and
 to the release's `SHA256SUMS`, refuses one that carries an `anchoradmin` or whose
@@ -467,51 +469,62 @@ both, when that copy is gone.
 
 ### What setup.sh does
 
-1. Checks, changing nothing: docker, compose, openssl and python3; the conflux
-   channel, from `--channel`, `--conflux`, the conflux or the channel an earlier
-   run was given, or `latest` ([above](#conflux-and-the-anchor-pair)) — or, with
-   `--skip-build`, the one the loaded API image was built with; every setting, from
-   `secrets/.env` or, before the first run, `.env.example`, reporting every
-   problem at once — the login banner among them, `true` or `false` and, on,
-   with a title and text ([below](#the-login-banner)); the realm credential —
-   `formatVersion` and `kind` by **equality**, then every required field, and
-   its `genesis`, `pub` and `key` as hex, as the API reads them; and, with
-   `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a tunnel
-   token. Prints the pin the credential needs conflux's `anchord` to carry.
-   Warns loudly when the tier's
-   `pathLen` is 0, because sub-realms are then unavailable and that is better
-   learned now than after a tree has been designed. Checks the image
-   `NODE_BASE` names is present or pullable when it opts into FIPS, and reads
-   the `node` uid off it; it never builds that image — see
-   `build-node-fips.sh`
-2. Writes `secrets/.env` — on the first run only, from `.env.example` — and the
-   block of derived settings at its bottom, which is rewritten only when it
-   comes out different. `GUARDIAN_APP_URL`, `GUARDIAN_API_URL` and
-   `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`,
-   `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`, and `GUARDIAN_LOGIN_BANNER`
-   from `GUARDIAN_LOGIN_BANNER_ENABLED` ([below](#the-login-banner)). Links
-   `./.env` to it for compose
-3. Generates twelve secrets under `./secrets/`, and from one of them the API's
+1. Outside a repository checkout (standalone mode), extracts `docker-compose.yml`
+   (with service `build:` blocks stripped) and the templates (`.env.example`,
+   `profiles/`, `keycloak/realms/`) into `.guardian/` from the published
+   `deploy` bundle image (or from the already-loaded image / existing `.guardian/`
+   under `--skip-build`).
+2. Checks, changing nothing in `./secrets/`: docker, compose, openssl and python3;
+   the conflux channel, from `--channel`, `--conflux`, the conflux or the channel
+   an earlier run was given, or `latest` ([above](#conflux-and-the-anchor-pair)) —
+   or, with `--skip-build`, the one the loaded API image was built with; every
+   setting, from `secrets/.env` or, before the first run, the template
+   (`.env.example` or `.guardian/.env.example`), interactively guiding the
+   operator when stdin and stdout are TTYs (all required settings on first
+   install, missing or invalid settings only on update) or failing fast listing
+   every problem when non-interactive — the login banner among them, `true` or
+   `false` and, on, with a title and text ([below](#the-login-banner)); the realm
+   credential — `formatVersion` and `kind` by **equality**, then every required
+   field, and its `genesis`, `pub` and `key` as hex, as the API reads them; and,
+   with `GUARDIAN_INGRESS=cloudflare`, that `secrets/cloudflared_token` is a
+   tunnel token. Prints the pin the credential needs conflux's `anchord` to
+   carry. Warns loudly when the tier's `pathLen` is 0, because sub-realms are
+   then unavailable and that is better learned now than after a tree has been
+   designed. Pulls published GHCR stack images by default (unless `--build`,
+   `--conflux`, a FIPS `NODE_BASE`, `--skip-build`, or `--no-start` is active);
+   under `--build` with a FIPS `NODE_BASE`, checks that image is present or
+   pullable and never builds it — see `build-node-fips.sh`. Reads the `node` uid
+   off the API or base image.
+3. Writes `secrets/.env` (0600) — on the first run from the template, or in
+   update mode inserting/repairing only missing or invalid keys without touching
+   existing valid values — installs any staged `--credential` (backing up a
+   replaced credential) and Cloudflare tunnel token, and writes the block of
+   derived settings at the bottom only when it differs. `GUARDIAN_APP_URL`,
+   `GUARDIAN_API_URL` and `KEYCLOAK_PUBLIC_URL` are derived from `GUARDIAN_HOST`,
+   `COMPOSE_PROFILES` from `GUARDIAN_INGRESS`, and `GUARDIAN_LOGIN_BANNER` from
+   `GUARDIAN_LOGIN_BANNER_ENABLED` ([below](#the-login-banner)). Links `./.env`
+   to `secrets/.env` for compose.
+4. Generates twelve secrets under `./secrets/`, and from one of them the API's
    database URL (never environment variables —
    anything that can inspect the container or read a crash dump can read env).
    Files are mode 0444 inside a 0700 directory. Compose outside swarm ignores
    the `uid`/`gid`/`mode` fields on file-based secrets, so a 0400 file arrives
    in the container still owned by the host user and is unreadable to uid 999
    (postgres), 1000 (keycloak) or 10001 (node). The directory mode is the
-   host-side control
-4. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates —
+   host-side control.
+5. Builds an internal CA (P-384, `pathlen:0`) and issues server certificates —
    Postgres and Keycloak for their compose names, and caddy's for
    `GUARDIAN_HOST` and `GUARDIAN_HOST_IP` unless the deployer brings one or
-   chooses ACME. A certificate
-   that no longer names what it must is reissued
-5. Stages TLS material into named volumes with correct **in-container**
+   chooses ACME. A certificate that no longer names what it must is reissued.
+6. Stages TLS material into named volumes with correct **in-container**
    ownership — Postgres refuses to start unless its key is mode 0600 owned by
-   the database uid, which a host bind-mount cannot satisfy
-6. Builds the Keycloak image, guardian's login theme in it, and generates
-   BCFKS keystores using its BC-FIPS provider (the host's `keytool` has no such provider). Also emits a PKCS12
-   copy of the truststore for the `kcadm` CLI, which does not register the
-   BC-FIPS provider and cannot read a BCFKS store
-7. Renders the Keycloak realm from the chosen profile into `secrets/realms/`,
+   the database uid, which a host bind-mount cannot satisfy.
+7. Ensures the Keycloak image is available (already pulled, built under `--build`,
+   or skipped when BCFKS keystores are current under `--no-start`) and generates
+   BCFKS keystores using its BC-FIPS provider (the host's `keytool` has no such
+   provider). Also emits a PKCS12 copy of the truststore for the `kcadm` CLI,
+   which does not register the BC-FIPS provider and cannot read a BCFKS store.
+8. Renders the Keycloak realm from the chosen profile into `secrets/realms/`,
    replacing the one there only if it differs, failing hard on any
    unresolved placeholder, validating the JSON before writing it, refusing a
    required action with no `providerId` — which Keycloak resolves the action
@@ -521,47 +534,45 @@ both, when that copy is gone.
    the profile's login banner into it ([below](#the-login-banner)).
    With `--seed-test-users`, also seeds one local account per operator tier;
    standalone only, and see [identity.md](identity.md#seeded-test-operators)
-   for what that costs
-8. Makes the realm credential readable to the API's uid, and changes nothing
-   else about it; likewise the tunnel's token, for its uid
-9. Builds and starts the stack and waits for every service to be healthy
-   (`--no-start` stops before this). With `direct`, it removes a tunnel an
-   earlier `cloudflare` run left, since compose leaves a container whose profile
-   is off running. Then, as the bootstrap admin, it brings
-   Keycloak in line with what setup decided since its realm was imported: the
-   `guardian-app` client names the current address and holds the profile's
-   idle timeout; the `guardian-accounts`
-   client holds the secret in `./secrets/` and exactly the `kc-admin-api`
-   client scope, without which Keycloak's admin API refuses its tokens; its
-   service account holds exactly
-   `view-users`, `query-users`, `manage-users` and `view-clients`; both realms
-   sign in through guardian's login theme with the profile's banner; both
-   realms, master and guardian, hold the profile's lockout, password, session
-   and event settings; every administrator created in master sets up a
-   one-time code at first sign-in, under guardian's TOTP policy; the
-   `guardian-audit` client exists with the secret in
-   `./secrets/`, its service account holding exactly `view-events` and its
-   client exactly `kc-admin-api`; the `guardian-service-accounts` client exists
-   with the secret in `./secrets/`, holding `manage-clients`, `view-users`,
-   `manage-users` and `kc-admin-api`; the `guardian-sa-tokens` client scope
-   exists with its three token mappers and `guardian-service-account` scope
-   mapping; the two-branch role composites
+   for what that costs.
+9. Ensures the realm credential and (under Cloudflare ingress) tunnel token are
+   mode 0444 for the containers' uids.
+10. Starts the stack (with `--no-build`, `--no-build --pull never` under
+   `--skip-build`, or `--build` when building locally) and waits for every
+   service to be healthy (`--no-start` stops before this). With `direct`, it
+   removes a tunnel an earlier `cloudflare` run left, since compose leaves a
+   container whose profile is off running. Then, as the bootstrap admin, it
+   brings Keycloak in line with what setup decided since its realm was imported:
+   the `guardian-app` client names the current address and holds the profile's
+   idle timeout; the `guardian-accounts` client holds the secret in `./secrets/`
+   and exactly the `kc-admin-api` client scope, without which Keycloak's admin
+   API refuses its tokens; its service account holds exactly `view-users`,
+   `query-users`, `manage-users` and `view-clients`; both realms sign in through
+   guardian's login theme with the profile's banner; both realms, master and
+   guardian, hold the profile's lockout, password, session and event settings;
+   every administrator created in master sets up a one-time code at first
+   sign-in, under guardian's TOTP policy; the `guardian-audit` client exists
+   with the secret in `./secrets/`, its service account holding exactly
+   `view-events` and its client exactly `kc-admin-api`; the
+   `guardian-service-accounts` client exists with the secret in `./secrets/`,
+   holding `manage-clients`, `view-users`, `manage-users` and `kc-admin-api`;
+   the `guardian-sa-tokens` client scope exists with its three token mappers and
+   `guardian-service-account` scope mapping; the two-branch role composites
    (`guardian-admin` → `guardian-manager` + `guardian-auditor`;
    `guardian-manager` → `guardian-user`; `guardian-auditor` standalone) are
    reconciled; and `guardian-external-auditor` and `guardian-service-account`
-   exist alongside them. Each is changed only when it
-   differs, and each step stands alone: one that fails is named with what
-   Keycloak said and what to set by hand, and the rest still run. With
-   `--first-admin <name>` it also creates that guardian admin, if there is no
-   account by that name, with a temporary password in
-   `./secrets/first-admin.env` (0400) — never printed; a file an earlier run
-   left there is kept beside it as `first-admin.env.<time>.bak`
+   exist alongside them. Each is changed only when it differs, and each step
+   stands alone: one that fails is named with what Keycloak said and what to set
+   by hand, and the rest still run. With `--first-admin <name>` it also creates
+   that guardian admin, if there is no account by that name, with a temporary
+   password in `./secrets/first-admin.env` (0400) — never printed; a file an
+   earlier run left there is kept beside it as `first-admin.env.<time>.bak`.
 
 It is idempotent. Re-running after a profile change re-renders the realm and,
 with the stack up, holds Keycloak's master and guardian realms, the
 `guardian-app` client's idle timeout and both realms' banner to the new profile
-(step 9). The app is recreated with the new `GUARDIAN_PROFILE`, and with the
-`GUARDIAN_LOGIN_BANNER` setup derives (step 2), which moves where the new
+(step 10). The app is recreated with the new `GUARDIAN_PROFILE`, and with the
+`GUARDIAN_LOGIN_BANNER` setup derives (step 3), which moves where the new
 profile turns the notice on or off; the API is recreated with it too, which
 dates the migration plan and marks the readiness report by the new profile
 (unless `GUARDIAN_REPORT_MARKING` names a marking). Nothing else changes.
@@ -614,7 +625,7 @@ sign-in.
 The words live in the Keycloak realm, as the attributes `guardianLoginBannerTitle`
 and `guardianLoginBannerText`, which guardian's login theme
 (`keycloak/themes/guardian/`) reads. So a change needs no rebuild and no
-re-import: setup applies it to both realms once the stack is up (step 9). With
+re-import: setup applies it to both realms once the stack is up (step 10). With
 `bootstrap-admin` disabled, a Keycloak administrator applies it, to each of
 `realms/guardian` and `realms/master`:
 
@@ -661,7 +672,7 @@ come back with it.
    inside Guardian using the one-time password in
    `./secrets/keycloak_bootstrap_password` — no separate trip to Keycloak's
    admin console is required. Setup signs in as `bootstrap-admin` to keep
-   Keycloak in line (step 9 above), so with it disabled a later change of
+   Keycloak in line (step 10 above), so with it disabled a later change of
    address, account-management secret, login banner or profile setting is
    applied by hand; setup names each one and what to set
 3. Forward audit logs to your SIEM
@@ -699,15 +710,19 @@ docker save \
 ```
 
 `guardian/node-fips` is not among them even where the deployment opts into FIPS:
-it is the base `guardian/api`, `guardian/app`, and `guardian/mcp` are built on,
-so it travels inside them, and nothing is built on the target.
+it is the base `api`, `app`, and `mcp` are built on, so it travels inside them,
+and nothing is built on the target. Include `ghcr.io/veil-net/guardian/deploy:latest`
+in the archive whenever the target host deploys with standalone `setup.sh` (no
+repository checkout); if you use a custom `--namespace` or `--tag`, save and
+load those image names instead.
 
-On the target, with `--skip-build`, setup checks every one of these is loaded before
-it changes anything, stages the TLS volumes with the loaded
-`guardian/postgres` image rather than pulling a helper, and starts the stack with
-`--no-build --pull never`.
+On the target, with `--skip-build`, setup extracts `docker-compose.yml` and
+templates from the loaded `deploy` bundle image (in standalone mode), checks
+every stack image is loaded before changing `./secrets/`, stages the TLS volumes
+with the loaded `postgres` image rather than pulling a helper, and starts the
+stack with `--no-build --pull never`.
 
-**conflux travels inside `guardian/api`**, every platform's build of the channel's
+**conflux travels inside `ghcr.io/veil-net/guardian/api`**, every platform's build of the channel's
 release, checked when the image was built; setup reads the channel off the loaded
 image. Set `GUARDIAN_CONFLUX_UPDATES=off` on the target, so the API never asks
 GitHub for a newer one. A build host that cannot reach GitHub either builds
@@ -812,8 +827,8 @@ recreates the roles and databases the first start already made, so psql's
 > - If a new release introduces a required setting or secret file (or if an
 >   existing setting/file is missing or invalid), interactive mode prompts
 >   **only** for what is missing and updates `secrets/.env` in place. Under
->   `--non-interactive` (or non-TTY stdin), it fails fast listing every missing
->   item.
+>   `--non-interactive` (or non-TTY stdin/stdout), it fails fast listing every
+>   missing item.
 > - Pass `--credential /path/to/new.credentials` to validate and rotate
 >   `secrets/guardian_credential` during an update.
 > - It generates any newly added internal secrets, pulls updated container
@@ -979,12 +994,13 @@ For everything else:
 1. Read the upstream release notes, particularly Keycloak's — realm migrations
    are one-way
 2. Back up `pgdata` and `./secrets/`
-3. Update the pinned **digest** in the relevant Dockerfile, not just the tag
-4. Pull the branch (`git pull --ff-only`). The API image is rebuilt on the newest
-   conflux of its channel; between builds the updater takes new conflux releases
-   itself, unless `GUARDIAN_CONFLUX_UPDATES` is off
-5. Rebuild, bring up one service at a time, verify health
-6. Regenerate the SBOM
+3. Standalone deployments: run `./setup.sh` (or `./setup.sh --tag <tag>`) to
+   refresh the `deploy` bundle, pull the new GHCR images, fill any newly added
+   settings, and restart the stack. Source-build checkouts: update pinned digests
+   in Dockerfiles if needed, pull `main` (`git pull --ff-only`), and run
+   `./setup.sh --build`
+4. Verify service health (`docker compose ps`)
+5. Regenerate or collect the release SBOM / attestations
 
 Keycloak runs Liquibase migrations on first start after an upgrade. The
 healthcheck allows a 120-second start period for this; a large Keycloak realm may

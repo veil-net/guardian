@@ -67,7 +67,7 @@ On subsequent runs (when `secrets/.env` already exists), `setup.sh` runs in
 update mode: it never overwrites existing values in `./secrets/` without
 `--force`, guides you only for any missing or invalid settings or files, pulls
 updated images, and reconciles Keycloak. For unattended/CI installs, pass
-`--non-interactive` (or run with non-TTY stdin) after populating `.env.example`
+`--non-interactive` (or run with non-TTY stdin or stdout) after populating `.env.example`
 and `secrets/guardian_credential`; to build images locally from a repository
 checkout instead of pulling from GHCR, pass `--build`.
 
@@ -207,8 +207,9 @@ around the same pair, which the API image runs too.
 ## Layout
 
 ```
-docker-compose.yml      Eight services, two networks, external TLS volumes
-setup.sh                Secrets, PKI, BCFKS keystores, Keycloak realm, credential
+docker-compose.yml      Eight services (+ optional cloudflared), two networks, external TLS volumes
+setup.sh                Standalone installer & updater: bundle, wizard, secrets, PKI, BCFKS, realm
+deploy/                 Minimal scratch bundle image (docker-compose.yml, .env.example, profiles, realms)
 profiles/               us-dod.env | au-ism.env | uk-mod.env
 node-fips/              FIPS-capable Node base image (opt-in)
 build-node-fips.sh      Builds, verifies and pushes that base — a release job
@@ -246,7 +247,10 @@ ci/
   tree/                 the CI tree: genesis, parent and guardian realm, for tests only
   anchor-pair.sh        anchor's pair, from source, pinned to the CI tree
   conflux-build.sh      conflux, from source, around that pair
+  deploy-bundle.sh      builds and validates the standalone GHCR deploy bundle image
   setup-channel.sh      whether setup.sh chooses the conflux channel it documents
+  setup-otel.sh         verifies ingress/TLS validation and OTLP endpoint/CA derivation
+  setup-wizard.sh       verifies standalone installer, first-install wizard, and update mode
   system/               the system suite: sealed stack, nodes, runner
 docs/                   The documents indexed above
 ```

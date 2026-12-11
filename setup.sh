@@ -2,40 +2,38 @@
 #
 # Guardian control plane -- setup.
 #
-# Two inputs, both the deployer's:
+# Guardian control plane -- standalone installer and deployment updater.
 #
-#   secrets/guardian_credential   the realm credential issued for this
-#                                 guardian -- by traveller, or handed over
-#                                 directly for an offline deployment -- put
-#                                 there by hand. A fresh one for the same realm
-#                                 is adopted at the API's next start.
-#   .env.example                  this deployment's settings, filled in
+# First installation requires only this script and the Guardian realm
+# credential (no repository checkout needed):
 #
-# And a third with GUARDIAN_INGRESS=cloudflare:
+#   ./setup.sh --credential /path/to/guardian.credentials
 #
-#   secrets/cloudflared_token     the Cloudflare tunnel's token, one line
+# Outside a repository checkout, setup extracts docker-compose.yml, profiles,
+# and Keycloak realm templates from the published GHCR `deploy` bundle image
+# (ghcr.io/veil-net/guardian/deploy:<tag>). It creates ./secrets/ (0700),
+# validates the realm credential, guides the operator interactively through
+# all required settings, writes secrets/.env, pulls the published stack images,
+# and starts the stack.
 #
-# Setup checks every value and stops, naming each one, before it changes
-# anything. Then it populates ./secrets/ with everything the stack runs on --
-# the generated secrets, the internal PKI, the BCFKS keystores Keycloak requires
-# under strict FIPS, the rendered Keycloak realm, and the settings themselves as
-# secrets/.env -- and brings the stack up. The containers take all of it from
-# ./secrets/, so a backup of that directory is a backup of the deployment's
-# configuration.
+# On subsequent runs (when secrets/.env already exists, without --force), setup
+# runs in update mode: it preserves all existing secrets and valid settings,
+# prompts only for missing or invalid settings/files, pulls updated images, and
+# reconciles Keycloak. When stdin or stdout is not a terminal (or with
+# --non-interactive), setup never prompts and fails fast listing every problem.
 #
-# Idempotent. Nothing already in ./secrets/ is overwritten without --force: a
-# re-run fills in whatever is missing, re-derives what follows from the settings
-# (the names on a certificate, the rendered realm), and changes nothing else.
+# In a repository checkout, --build builds images locally instead of pulling
+# from GHCR (enabled automatically for --conflux or a FIPS NODE_BASE).
+# --skip-build neither builds nor pulls, using already-loaded images for
+# air-gapped deployments.
 #
-#   ./setup.sh
+# Nothing in ./secrets/ is changed until every preflight check has passed.
+# Everything the containers take from the host lives in ./secrets/, so a backup
+# of that directory is a backup of the deployment's configuration.
+#
+#   ./setup.sh --credential /path/to/guardian.credentials
 #   ./setup.sh --no-start
-#   ./setup.sh --conflux /path/to/conflux-linux-amd64
-#
-# The API's anchord, and the conflux its machines are handed, come from conflux's
-# `latest`, the production release, unless a run is told otherwise: --channel
-# names the other channel, and --conflux builds from a conflux given instead,
-# with no channel at all. What a run was told, every later run that names
-# neither does again.
+#   ./setup.sh --build --conflux /path/to/conflux-linux-amd64
 #
 # See docs/deployment.md.
 
@@ -64,6 +62,21 @@ INTERACTIVE_MODE="auto"
 START=1
 SEED_TEST_USERS=0
 FIRST_ADMIN=""
+PENDING_CREDENTIAL_SRC=""
+PENDING_CF_TOKEN=""
+
+CLEANUP_PATHS=()
+CLEANUP_CIDS=()
+cleanup_tmp() {
+  local p cid
+  for cid in "${CLEANUP_CIDS[@]}"; do
+    [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true
+  done
+  for p in "${CLEANUP_PATHS[@]}"; do
+    [ -z "$p" ] || rm -rf "$p" 2>/dev/null || true
+  done
+}
+trap cleanup_tmp EXIT
 
 # Certificate lifetime. Deliberately short-ish: an internal CA that outlives the
 # system it protects is a liability, and rotation should be exercised.
@@ -108,8 +121,8 @@ images, and brings the stack up.
 On subsequent runs (when secrets/.env already exists), setup runs in update
 mode: it never overwrites existing values in ./secrets/ without --force, guides
 you only for any missing or invalid settings/files, pulls updated images, and
-reconciles Keycloak. When stdin is not a terminal (or with --non-interactive),
-setup never prompts and fails fast listing every problem.
+reconciles Keycloak. When stdin or stdout is not a terminal (or with
+--non-interactive), setup never prompts and fails fast listing every problem.
 
 Options:
   --credential PATH    Path to the Guardian realm credential file. On first
@@ -125,9 +138,9 @@ Options:
   --namespace NS       Container image registry/namespace prefix, saved as
                        GUARDIAN_IMAGE_NAMESPACE (default:
                        ghcr.io/veil-net/guardian).
-  --interactive        Force interactive prompts even when stdin is not a TTY.
+  --interactive        Force interactive prompts even when stdin/stdout is not a TTY.
   --non-interactive    Never prompt; fail fast if any required setting or file
-                       is missing (default when stdin is not a TTY).
+                       is missing (default when stdin or stdout is not a TTY).
   --no-start           Populate ./secrets/ only; do not start the stack.
   --force              Overwrite what setup put in ./secrets/: regenerate every
                        secret and the PKI, and rebuild secrets/.env, keeping
@@ -176,6 +189,89 @@ EOF
 }
 
 # --------------------------------------------------------------------------
+# shared name/format predicates & env-file reader
+# --------------------------------------------------------------------------
+
+validate_image_ns() {
+  local ns="$1"
+  [[ "$ns" =~ ^[a-z0-9]([a-z0-9._:/-]*[a-z0-9])?$ ]] && [[ "$ns" != *//* ]] && [[ "$ns" != *..* ]]
+}
+
+validate_image_tag() {
+  [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]
+}
+
+validate_volume_prefix() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9_.-]*$ ]]
+}
+
+is_fips_node_base() {
+  case "$1" in
+    guardian/node-fips:*|*/node-fips:*|*/node-fips@*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_valid_admin_username() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9._-]{1,62}$ ]] && [[ "$1" != service-account-* ]]
+}
+
+available_profiles() {
+  local -a list=("${PROFILES_DIR}"/*.env)
+  if [ "${#list[@]}" -eq 0 ] || [ ! -e "${list[0]}" ]; then
+    return 0
+  fi
+  list=("${list[@]##*/}")
+  printf '%s' "${list[*]%.env}"
+}
+
+AGENCY_KEYS=(
+  AGENCY_IDP_DISPLAY_NAME
+  AGENCY_IDP_CLIENT_ID
+  AGENCY_IDP_CLIENT_SECRET
+  AGENCY_IDP_AUTH_URL
+  AGENCY_IDP_TOKEN_URL
+  AGENCY_IDP_JWKS_URL
+  AGENCY_IDP_ISSUER
+  AGENCY_GROUP_ADMIN
+  AGENCY_GROUP_MANAGER
+  AGENCY_GROUP_USER
+  AGENCY_GROUP_AUDITOR
+)
+
+# load_conf <file> <array> -- the KEY=value lines of an env file, as compose
+# reads them: surrounding quotes dropped, and a ' #' comment after an unquoted
+# value. Read rather than sourced, because compose's format is not shell -- an
+# unquoted value with a space in it, which the agency's display name usually is,
+# would run as a command.
+load_conf() {
+  local -n into="$2"
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    if [[ "$value" =~ ^\"(.*)\"[[:space:]]*$ ]] || [[ "$value" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    else
+      value="${value%%[[:space:]]#*}"
+      value="${value%"${value##*[![:space:]]}"}"
+    fi
+    # shellcheck disable=SC2004,SC2034 # a nameref to an associative array: assigns the caller's, and the key needs its $
+    into[$key]="$value"
+  done < "$1"
+}
+
+read_conf_key() {
+  local file="$1" key="$2"
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  local -A _tmp=()
+  load_conf "$file" _tmp
+  printf '%s' "${_tmp[$key]:-}"
+}
+
+# --------------------------------------------------------------------------
 # argument parsing
 # --------------------------------------------------------------------------
 while [ $# -gt 0 ]; do
@@ -214,12 +310,12 @@ if [ "$BUILD_FLAG" -eq 1 ] && [ "$SKIP_BUILD" -eq 1 ]; then
   die "--build and --skip-build cannot be combined"
 fi
 if [ -n "$NAMESPACE_FLAG" ]; then
-  if ! [[ "$NAMESPACE_FLAG" =~ ^[a-z0-9]([a-z0-9._:/-]*[a-z0-9])?$ ]] || [[ "$NAMESPACE_FLAG" == *//* ]] || [[ "$NAMESPACE_FLAG" == *..* ]]; then
+  if ! validate_image_ns "$NAMESPACE_FLAG"; then
     die "--namespace ${NAMESPACE_FLAG}: must be a valid image namespace (lowercase letters, digits, '.', '_', '-', ':', '/')"
   fi
 fi
 if [ -n "$TAG_FLAG" ]; then
-  if ! [[ "$TAG_FLAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+  if ! validate_image_tag "$TAG_FLAG"; then
     die "--tag ${TAG_FLAG}: must be a valid image tag (letters, digits, '.', '_' and '-')"
   fi
 fi
@@ -236,10 +332,7 @@ IN_REPO=0
 if [ -f "${ROOT}/api/Dockerfile" ] && [ -d "${ROOT}/profiles" ] && [ -d "${ROOT}/keycloak/realms" ]; then
   IN_REPO=1
 fi
-STANDALONE=0
-if [ "$IN_REPO" -eq 0 ] && { [ ! -r "${ROOT}/.env.example" ] || [ -d "$BUNDLE_DIR" ]; }; then
-  STANDALONE=1
-fi
+STANDALONE=$((1 - IN_REPO))
 if [ "$STANDALONE" -eq 1 ] && { [ "$BUILD_FLAG" -eq 1 ] || [ -n "$CONFLUX_FROM" ]; }; then
   die "--build and --conflux require a Guardian repository checkout (api/Dockerfile not found in ${ROOT}). Without a checkout, omit them to pull published container images."
 fi
@@ -248,8 +341,10 @@ fi
 # preflight
 # --------------------------------------------------------------------------
 #
-# Everything from here to "Settings" only reads. Nothing on disk changes until
-# every check has passed, so a run that stops leaves things as they were.
+# Everything in ./secrets/ is left untouched until every preflight check passes,
+# so a run that stops leaves secrets/ as it was. (In standalone mode, the
+# deployment bundle is extracted to docker-compose.yml and .guardian/ first so
+# settings and profiles can be validated against the current template.)
 step "Preflight"
 
 for cmd in docker openssl python3; do
@@ -292,9 +387,9 @@ info "openssl $(openssl version | awk '{print $2}')"
 # Only checked here. api/conflux-local/, where a given conflux is copied for the
 # build, is written once every check has passed.
 #
-# prior KEY: what the last run derived for KEY, in the block it wrote at the
-# bottom of secrets/.env; nothing before the first run.
-prior() { [ ! -f "$CONFIG" ] || sed -n "s/^$1=//p" "$CONFIG" | tail -n 1; }
+# prior KEY: what the last run stored for KEY in secrets/.env (parsed like
+# compose via load_conf); nothing before the first run.
+prior() { read_conf_key "$CONFIG" "$1"; }
 CONFLUX_CHANNEL=""
 CONFLUX_LOCAL="${ROOT}/api/conflux-local"
 PRIOR_CHANNEL="$(prior CONFLUX_CHANNEL)"
@@ -391,11 +486,31 @@ CONFLUX_RELEASE=""
 # never need to clone the repository.
 if [ "$STANDALONE" -eq 1 ]; then
   step "Deployment bundle (standalone installer)"
-  BUNDLE_NS="${NAMESPACE_FLAG:-${GUARDIAN_IMAGE_NAMESPACE:-$(prior GUARDIAN_IMAGE_NAMESPACE)}}"
-  BUNDLE_NS="${BUNDLE_NS:-ghcr.io/veil-net/guardian}"
-  BUNDLE_TAG="${TAG_FLAG:-${GUARDIAN_IMAGE_TAG:-$(prior GUARDIAN_IMAGE_TAG)}}"
-  if [ -z "$BUNDLE_TAG" ]; then
-    if [ "$CONFLUX_CHANNEL" = dev-latest ]; then BUNDLE_TAG="dev-latest"; else BUNDLE_TAG="latest"; fi
+  PRIOR_NS=""
+  PRIOR_TAG=""
+  if [ "$FORCE" -eq 0 ] && [ -f "$CONFIG" ]; then
+    PRIOR_NS="$(prior GUARDIAN_IMAGE_NAMESPACE)"
+    if [ -n "$PRIOR_NS" ] && ! validate_image_ns "$PRIOR_NS"; then
+      warn "ignoring invalid GUARDIAN_IMAGE_NAMESPACE in secrets/.env while resolving deployment bundle"
+      PRIOR_NS=""
+    fi
+    PRIOR_TAG="$(prior GUARDIAN_IMAGE_TAG)"
+    if [ -n "$PRIOR_TAG" ] && ! validate_image_tag "$PRIOR_TAG"; then
+      warn "ignoring invalid GUARDIAN_IMAGE_TAG in secrets/.env while resolving deployment bundle"
+      PRIOR_TAG=""
+    fi
+  fi
+  BUNDLE_NS="${NAMESPACE_FLAG:-${PRIOR_NS:-ghcr.io/veil-net/guardian}}"
+  if [ -n "$TAG_FLAG" ]; then
+    BUNDLE_TAG="$TAG_FLAG"
+  elif [ -n "$CHANNEL_FLAG" ]; then
+    BUNDLE_TAG="$CHANNEL_FLAG"
+  elif [ -n "$PRIOR_TAG" ]; then
+    BUNDLE_TAG="$PRIOR_TAG"
+  elif [ "$CONFLUX_CHANNEL" = dev-latest ]; then
+    BUNDLE_TAG="dev-latest"
+  else
+    BUNDLE_TAG="latest"
   fi
   BUNDLE_IMAGE="${BUNDLE_NS}/deploy:${BUNDLE_TAG}"
 
@@ -418,24 +533,70 @@ if [ "$STANDALONE" -eq 1 ]; then
 
   if [ "$EXTRACT_BUNDLE" -eq 1 ]; then
     bundle_tmp="$(mktemp -d "${ROOT}/.guardian-bundle.XXXXXX")"
+    CLEANUP_PATHS+=("$bundle_tmp")
     bundle_cid=""
     if bundle_cid="$(docker create "$BUNDLE_IMAGE" /nonexistent 2>/dev/null)" \
-       && [ -n "$bundle_cid" ] \
+       && [ -n "$bundle_cid" ]; then
+      CLEANUP_CIDS+=("$bundle_cid")
+    fi
+    if [ -n "$bundle_cid" ] \
        && docker cp "${bundle_cid}:/deploy/." "$bundle_tmp/" >/dev/null 2>&1 \
        && [ -s "${bundle_tmp}/docker-compose.yml" ] \
        && [ -s "${bundle_tmp}/.env.example" ] \
        && [ -d "${bundle_tmp}/profiles" ] \
        && [ -d "${bundle_tmp}/keycloak/realms" ]; then
       docker rm -f "$bundle_cid" >/dev/null 2>&1 || true
-      install -m 644 "${bundle_tmp}/docker-compose.yml" "${ROOT}/docker-compose.yml"
-      rm -rf "$BUNDLE_DIR"
-      mkdir -p "$BUNDLE_DIR"
-      cp -a "${bundle_tmp}/.env.example" "${bundle_tmp}/profiles" "${bundle_tmp}/keycloak" "${BUNDLE_DIR}/"
+      # Strip service-level build: blocks so standalone `docker compose up -d`
+      # pulls GHCR images without failing on missing ./postgres, ./api, etc.
+      compose_stage="$(mktemp "${ROOT}/.docker-compose.yml.XXXXXX")"
+      CLEANUP_PATHS+=("$compose_stage")
+      python3 - "${bundle_tmp}/docker-compose.yml" "$compose_stage" <<'STRIPBUILD' \
+        || die "failed to prepare standalone docker-compose.yml from ${BUNDLE_IMAGE}"
+import re, sys
+
+src, dst = sys.argv[1], sys.argv[2]
+lines = open(src, encoding="utf-8").read().splitlines()
+in_services = False
+skipping_build = False
+out = []
+for line in lines:
+    if re.match(r"^[A-Za-z0-9_-]+:", line):
+        in_services = line.startswith("services:")
+        skipping_build = False
+    elif in_services:
+        if skipping_build:
+            if line.strip() == "" or line.startswith("      "):
+                continue
+            skipping_build = False
+        if re.match(r"^    build:\s*(?:#.*)?$", line):
+            skipping_build = True
+            continue
+    out.append(line)
+
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(out) + "\n")
+STRIPBUILD
+      chmod 644 "$compose_stage"
+      mv -f "$compose_stage" "${ROOT}/docker-compose.yml"
+
+      bundle_stage="$(mktemp -d "${ROOT}/.guardian-stage.XXXXXX")"
+      CLEANUP_PATHS+=("$bundle_stage")
+      cp -a "${bundle_tmp}/.env.example" "${bundle_tmp}/profiles" "${bundle_tmp}/keycloak" "${bundle_stage}/"
+      bundle_old=""
+      if [ -e "$BUNDLE_DIR" ]; then
+        bundle_old="$(mktemp -d "${ROOT}/.guardian-old.XXXXXX")"
+        rm -rf "$bundle_old"
+        mv "$BUNDLE_DIR" "$bundle_old"
+      fi
+      if mv "$bundle_stage" "$BUNDLE_DIR"; then
+        [ -z "$bundle_old" ] || rm -rf "$bundle_old"
+      else
+        [ -z "$bundle_old" ] || mv "$bundle_old" "$BUNDLE_DIR" || true
+        die "failed to install deployment templates into ${BUNDLE_DIR}"
+      fi
       rm -rf "$bundle_tmp"
       info "installed docker-compose.yml and templates from ${BUNDLE_IMAGE}"
     else
-      [ -z "$bundle_cid" ] || docker rm -f "$bundle_cid" >/dev/null 2>&1 || true
-      rm -rf "$bundle_tmp"
       die "failed to extract deployment files from ${BUNDLE_IMAGE}"
     fi
   fi
@@ -452,30 +613,6 @@ fi
 # From secrets/.env when an earlier run wrote one: that is the deployment's
 # configuration, and it is never overwritten without --force. From .env.example
 # otherwise -- the first run, or --force starting over.
-
-# load_conf <file> <array> -- the KEY=value lines of an env file, as compose
-# reads them: surrounding quotes dropped, and a ' #' comment after an unquoted
-# value. Read rather than sourced, because compose's format is not shell -- an
-# unquoted value with a space in it, which the agency's display name usually is,
-# would run as a command.
-load_conf() {
-  local -n into="$2"
-  local line key value
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%$'\r'}"
-    [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
-    key="${BASH_REMATCH[1]}"
-    value="${BASH_REMATCH[2]}"
-    if [[ "$value" =~ ^\"(.*)\"[[:space:]]*$ ]] || [[ "$value" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
-      value="${BASH_REMATCH[1]}"
-    else
-      value="${value%%[[:space:]]#*}"
-      value="${value%"${value##*[![:space:]]}"}"
-    fi
-    # shellcheck disable=SC2004,SC2034 # a nameref to an associative array: assigns the caller's, and the key needs its $
-    into[$key]="$value"
-  done < "$1"
-}
 
 # This machine's primary IPv4 address: the source of its default route. A route
 # lookup sends nothing, so it is safe on an air-gapped host, where it simply
@@ -611,15 +748,22 @@ PYEOF
 }
 
 validate_cf_token_str() {
-  python3 - "$1" <<'PYEOF'
+  printf '%s' "$1" | python3 -c '
 import base64, json, sys
 try:
-    raw = sys.argv[1].strip()
+    raw = sys.stdin.read().strip()
     token = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True))
 except ValueError:
     sys.exit(1)
 sys.exit(0 if isinstance(token, dict) and all(isinstance(token.get(k), str) and token[k] for k in ("a", "t", "s")) else 1)
-PYEOF
+'
+}
+
+cert_matches_key() {
+  local cpub kpub
+  cpub="$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null || true)"
+  kpub="$(openssl pkey -in "$2" -pubout 2>/dev/null || true)"
+  [ -n "$cpub" ] && [ -n "$kpub" ] && [ "$cpub" = "$kpub" ]
 }
 
 validate_report_marking_val() {
@@ -692,15 +836,19 @@ prompt_line() {
   local -n _out="$1"
   local label="$2" def="${3:-}" secret="${4:-0}" answer=""
   if [ -n "$def" ]; then
-    printf '  %s [%s]: ' "$label" "$def"
+    if [ "$secret" -eq 1 ]; then
+      printf '  %s [<set>]: ' "$label"
+    else
+      printf '  %s [%s]: ' "$label" "$def"
+    fi
   else
     printf '  %s: ' "$label"
   fi
   if [ "$secret" -eq 1 ] && [ -t 0 ]; then
-    IFS= read -rs answer || die "setup aborted (unexpected end of input)"
+    IFS= read -rs answer || [ -n "$answer" ] || die "setup aborted (unexpected end of input)"
     printf '\n'
   else
-    IFS= read -r answer || die "setup aborted (unexpected end of input)"
+    IFS= read -r answer || [ -n "$answer" ] || die "setup aborted (unexpected end of input)"
   fi
   answer="${answer%$'\r'}"
   if [ -z "$answer" ] && [ -n "$def" ]; then
@@ -710,31 +858,23 @@ prompt_line() {
   _out="$answer"
 }
 
-# install_credential_from <source_path> -- validates a realm credential file,
-# creates secrets/ (0700), and installs it at secrets/guardian_credential (0444).
-install_credential_from() {
-  local src summary tmp
+# stage_credential_from <source_path> -- validates a realm credential file and
+# remembers it in PENDING_CREDENTIAL_SRC. Nothing is written to secrets/ until
+# every preflight check passes.
+stage_credential_from() {
+  local src summary
   src="$(expand_path "$1")"
-  [ -r "$src" ] || { warn "cannot read credential file: ${src}"; return 1; }
+  [ -f "$src" ] && [ -r "$src" ] || { warn "cannot read credential file: ${src}"; return 1; }
   summary="$(validate_credential_file "$src" "$src")" || return 1
-  umask 077
-  mkdir -p "$SECRETS"
-  chmod 700 "$SECRETS"
-  if [ ! -e "$CREDENTIAL" ] || [ ! "$src" -ef "$CREDENTIAL" ]; then
-    tmp="$(mktemp "${SECRETS}/.guardian_credential.XXXXXX")"
-    cp -- "$src" "$tmp"
-    chmod 444 "$tmp"
-    mv -f "$tmp" "$CREDENTIAL"
-    info "installed realm credential into secrets/guardian_credential"
-  fi
+  PENDING_CREDENTIAL_SRC="$src"
   SUMMARY="$summary"
 }
 
 # prompt_cf_token -- interactively reads and validates a Cloudflare tunnel
-# token (raw base64 string or path to a file containing it) and installs it at
-# secrets/cloudflared_token (0444).
+# token (raw base64 string or path to a file containing it) and remembers it in
+# PENDING_CF_TOKEN (written to secrets/cloudflared_token only after preflight).
 prompt_cf_token() {
-  local raw tok tmp p
+  local raw tok p
   while true; do
     prompt_line raw "Cloudflare tunnel token (paste token or file path)" "" 1
     [ -n "$raw" ] || { warn "a Cloudflare tunnel token is required for GUARDIAN_INGRESS=cloudflare"; continue; }
@@ -745,40 +885,69 @@ prompt_cf_token() {
       tok="$(printf '%s' "$raw" | tr -d '[:space:]')"
     fi
     if validate_cf_token_str "$tok"; then
-      umask 077
-      mkdir -p "$SECRETS"
-      chmod 700 "$SECRETS"
-      tmp="$(mktemp "${SECRETS}/.cloudflared_token.XXXXXX")"
-      printf '%s\n' "$tok" > "$tmp"
-      chmod 444 "$tmp"
-      mv -f "$tmp" "${SECRETS}/cloudflared_token"
-      info "saved validated Cloudflare tunnel token to secrets/cloudflared_token"
+      PENDING_CF_TOKEN="$tok"
+      info "validated Cloudflare tunnel token (will save to secrets/cloudflared_token)"
       return 0
     fi
     warn "that is not a valid Cloudflare tunnel token (expected the base64 string after --token from the Cloudflare dashboard)"
   done
 }
 
+# prompt_own_tls_ca -- interactively collects an optional valid enterprise CA
+# PEM (or empty Enter to skip/clear).
+prompt_own_tls_ca() {
+  local ca_in ca_abs def_ca=""
+  if [ -n "${CONF[GUARDIAN_TLS_CA]:-}" ]; then
+    ca_abs="$(expand_path "${CONF[GUARDIAN_TLS_CA]}")"
+    case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
+    if [ -f "$ca_abs" ] && [ -r "$ca_abs" ] \
+       && openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1 \
+       && grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
+      def_ca="$ca_abs"
+    fi
+  fi
+  while true; do
+    prompt_line ca_in "Optional enterprise CA PEM for direct OTLP (Enter to skip)" "$def_ca"
+    if [ -z "$ca_in" ]; then
+      CONF[GUARDIAN_TLS_CA]=""
+      return 0
+    fi
+    ca_abs="$(expand_path "$ca_in")"
+    case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
+    if [ ! -f "$ca_abs" ] || [ ! -r "$ca_abs" ]; then
+      warn "cannot read CA file: ${ca_abs}"
+    elif ! openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1; then
+      warn "${ca_abs} is not a PEM certificate"
+    elif ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
+      warn "${ca_abs} must be a CA certificate (basicConstraints CA:TRUE)"
+    else
+      CONF[GUARDIAN_TLS_CA]="$ca_abs"
+      return 0
+    fi
+    def_ca=""
+  done
+}
+
 # prompt_own_tls -- interactively collects and validates GUARDIAN_TLS_CERT,
 # GUARDIAN_TLS_KEY, and optional GUARDIAN_TLS_CA against HOST/EDGE_IP.
 prompt_own_tls() {
-  local cert_in key_in ca_in cert_abs key_abs ca_abs why
+  local cert_in key_in cert_abs key_abs why
   while true; do
     prompt_line cert_in "Path to TLS certificate PEM (with chain)" "${CONF[GUARDIAN_TLS_CERT]:-}"
     cert_abs="$(expand_path "$cert_in")"
     case "$cert_abs" in ""|/*) ;; *) cert_abs="${ROOT}/${cert_abs}" ;; esac
-    if [ -z "$cert_in" ] || [ ! -r "$cert_abs" ]; then
+    if [ -z "$cert_in" ] || [ ! -f "$cert_abs" ] || [ ! -r "$cert_abs" ]; then
       warn "cannot read certificate file: ${cert_abs:-<empty>}"
       continue
     fi
     prompt_line key_in "Path to TLS private key PEM" "${CONF[GUARDIAN_TLS_KEY]:-}"
     key_abs="$(expand_path "$key_in")"
     case "$key_abs" in ""|/*) ;; *) key_abs="${ROOT}/${key_abs}" ;; esac
-    if [ -z "$key_in" ] || [ ! -r "$key_abs" ]; then
+    if [ -z "$key_in" ] || [ ! -f "$key_abs" ] || [ ! -r "$key_abs" ]; then
       warn "cannot read private key file: ${key_abs:-<empty>}"
       continue
     fi
-    if [ "$(openssl x509 -in "$cert_abs" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "$key_abs" -pubout 2>/dev/null)" ]; then
+    if ! cert_matches_key "$cert_abs" "$key_abs"; then
       warn "private key ${key_abs} does not match certificate ${cert_abs}"
       continue
     fi
@@ -791,25 +960,7 @@ prompt_own_tls() {
     CONF[GUARDIAN_TLS_KEY]="$key_abs"
     break
   done
-  while true; do
-    prompt_line ca_in "Optional enterprise CA PEM for direct OTLP (Enter to skip)" "${CONF[GUARDIAN_TLS_CA]:-}"
-    if [ -z "$ca_in" ]; then
-      CONF[GUARDIAN_TLS_CA]=""
-      return 0
-    fi
-    ca_abs="$(expand_path "$ca_in")"
-    case "$ca_abs" in /*) ;; *) ca_abs="${ROOT}/${ca_abs}" ;; esac
-    if [ ! -r "$ca_abs" ]; then
-      warn "cannot read CA file: ${ca_abs}"
-    elif ! openssl x509 -in "$ca_abs" -noout >/dev/null 2>&1; then
-      warn "${ca_abs} is not a PEM certificate"
-    elif ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_abs" -noout -ext basicConstraints 2>/dev/null); then
-      warn "${ca_abs} must be a CA certificate (basicConstraints CA:TRUE)"
-    else
-      CONF[GUARDIAN_TLS_CA]="$ca_abs"
-      return 0
-    fi
-  done
+  prompt_own_tls_ca
 }
 
 # prompt_brokered_settings [missing_only=0] -- collects required brokered IdP
@@ -847,34 +998,39 @@ prompt_brokered_settings() {
 # wizard_first_install -- guided interactive installer for first setup (or --force).
 wizard_first_install() {
   step "Guided first-time installation"
-  local val def_cred="" cred_renewal=""
+  local val next_kind def_cred="" cred_name="" cred_tier="" _cred_realm="" cred_renewal="" cred_notafter="" _rest=""
 
   # 1. Realm credential (the only input the operator needs to bring)
-  if [ ! -s "$CREDENTIAL" ]; then
-    if [ -r "${ROOT}/guardian.credentials" ]; then
-      def_cred="${ROOT}/guardian.credentials"
-    elif [ -r "${ROOT}/guardian_credential" ]; then
-      def_cred="${ROOT}/guardian_credential"
-    fi
-    while true; do
-      prompt_line val "Path to Guardian realm credential file" "$def_cred"
-      [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-      if install_credential_from "$val"; then
-        break
+  if [ -z "$PENDING_CREDENTIAL_SRC" ]; then
+    if [ -f "$CREDENTIAL" ] && [ -s "$CREDENTIAL" ] && SUMMARY="$(validate_credential_file "$CREDENTIAL")"; then
+      :
+    else
+      [ ! -e "$CREDENTIAL" ] || warn "existing secrets/guardian_credential is invalid -- point at a valid credential to replace it"
+      if [ -f "${ROOT}/guardian.credentials" ] && [ -r "${ROOT}/guardian.credentials" ]; then
+        def_cred="${ROOT}/guardian.credentials"
+      elif [ -f "${ROOT}/guardian_credential" ] && [ -r "${ROOT}/guardian_credential" ]; then
+        def_cred="${ROOT}/guardian_credential"
       fi
-    done
-  elif [ -z "$SUMMARY" ]; then
-    SUMMARY="$(validate_credential_file "$CREDENTIAL")" || die "secrets/guardian_credential is invalid -- pass --credential <path> to replace it"
+      while true; do
+        prompt_line val "Path to Guardian realm credential file" "$def_cred"
+        [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+        if stage_credential_from "$val"; then
+          break
+        fi
+        def_cred=""
+      done
+    fi
   fi
 
-  cred_renewal="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
-  info "credential   $(printf '%s' "$SUMMARY" | cut -d'|' -f1) -- $(printf '%s' "$SUMMARY" | cut -d'|' -f2), renewal ${cred_renewal}, delegated until $(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
+  IFS='|' read -r cred_name cred_tier _cred_realm cred_renewal cred_notafter _rest <<<"$SUMMARY"
+  info "credential   ${cred_name} -- ${cred_tier}, renewal ${cred_renewal}, delegated until ${cred_notafter}"
 
   # 2. Host address
   local def_host="${CONF[GUARDIAN_HOST]:-$(detect_host)}"
   while true; do
     prompt_line val "Guardian host (DNS name or IPv4 address, no scheme/port)" "$def_host"
-    if HOST_KIND="$(classify_host "$val")"; then
+    if next_kind="$(classify_host "$val")"; then
+      HOST_KIND="$next_kind"
       HOST="$val"
       CONF[GUARDIAN_HOST]="$HOST"
       break
@@ -895,15 +1051,16 @@ wizard_first_install() {
 
   EDGE_IP=""
   if [ "$INGRESS" = cloudflare ]; then
-    while [ "$HOST_KIND" = ip ] || [ "$HOST_KIND" = local ]; do
-      warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST})"
+    while [ "$HOST_KIND" != dns ]; do
+      warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST:-<empty>})"
       prompt_line val "Guardian DNS name for Cloudflare tunnel" ""
-      if HOST_KIND="$(classify_host "$val")"; then
+      if next_kind="$(classify_host "$val")"; then
+        HOST_KIND="$next_kind"
         HOST="$val"
         CONF[GUARDIAN_HOST]="$HOST"
       fi
     done
-    if [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; then
+    if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
       prompt_cf_token
     fi
     prompt_line val "Local bind address for port 443" "127.0.0.1"
@@ -951,6 +1108,9 @@ wizard_first_install() {
           warn "acme cannot be combined with GUARDIAN_HOST_IP; choose internal or own"
         else
           CONF[GUARDIAN_TLS]="acme"
+          CONF[GUARDIAN_TLS_CERT]=""
+          CONF[GUARDIAN_TLS_KEY]=""
+          CONF[GUARDIAN_TLS_CA]=""
           while true; do
             prompt_line val "ACME expiry notice email" "${CONF[GUARDIAN_ACME_EMAIL]:-}"
             [ -n "$val" ] && { CONF[GUARDIAN_ACME_EMAIL]="$val"; break; }
@@ -963,9 +1123,8 @@ wizard_first_install() {
   done
 
   # 5. Compliance profile & optional report marking
-  local -a avail_profiles=("${PROFILES_DIR}"/*.env)
-  avail_profiles=("${avail_profiles[@]##*/}")
-  local prof_list="${avail_profiles[*]%.env}"
+  local prof_list
+  prof_list="$(available_profiles)"
   while true; do
     prompt_line val "Compliance profile (${prof_list// / | })" "${CONF[GUARDIAN_PROFILE]:-us-dod}"
     if [[ "$val" =~ ^[a-z0-9-]+$ ]] && [ -r "${PROFILES_DIR}/${val}.env" ]; then
@@ -995,7 +1154,7 @@ wizard_first_install() {
             prompt_line val "First guardian admin username (Enter to skip)" ""
             if [ -z "$val" ]; then
               break
-            elif [[ "$val" =~ ^[a-z0-9][a-z0-9._-]{1,62}$ ]] && [[ "$val" != service-account-* ]]; then
+            elif is_valid_admin_username "$val"; then
               FIRST_ADMIN="$val"
               break
             else
@@ -1024,7 +1183,7 @@ wizard_first_install() {
   done
 
   # 8. Optional advanced settings
-  local adv=""
+  local adv="" min_deleg max_lead def_deleg def_lead
   prompt_line adv "Configure advanced settings (lifetimes, console control, bootstrap user)? (y/N)" "n"
   case "$adv" in
     y|Y|yes|YES)
@@ -1035,19 +1194,27 @@ wizard_first_install() {
         fi
         warn "must be a whole number between 1 and 90"
       done
+      min_deleg="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}"
+      [ "$min_deleg" -lt 2 ] && min_deleg=2
+      def_deleg="${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
+      [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
       while true; do
-        prompt_line val "Sub-realm delegation lifetime in days (${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}-3650)" "${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
-        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}" ] && [ "$val" -le 3650 ]; then
+        prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
+        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
           CONF[GUARDIAN_DELEGATION_DAYS]="$val"; break
         fi
-        warn "must be a whole number between ${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]} and 3650"
+        warn "must be a whole number between ${min_deleg} and 3650"
       done
+      max_lead=$((CONF[GUARDIAN_DELEGATION_DAYS] - 1))
+      [ "$max_lead" -gt 365 ] && max_lead=365
+      def_lead="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
+      [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
       while true; do
-        prompt_line val "Renewal lead time in days (1-$((CONF[GUARDIAN_DELEGATION_DAYS] - 1)))" "${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
-        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 365 ] && [ "$val" -lt "${CONF[GUARDIAN_DELEGATION_DAYS]}" ]; then
+        prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
+        if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$max_lead" ]; then
           CONF[GUARDIAN_RENEWAL_LEAD_DAYS]="$val"; break
         fi
-        warn "must be between 1 and 365, and shorter than GUARDIAN_DELEGATION_DAYS"
+        warn "must be a whole number between 1 and ${max_lead}"
       done
       while true; do
         prompt_line val "Console node control (on | off)" "${CONF[GUARDIAN_CONSOLE_CONTROL]:-on}"
@@ -1070,25 +1237,27 @@ wizard_first_install() {
 # including newly introduced active settings from the template.
 wizard_update() {
   step "Update check (existing deployment in secrets/)"
-  local prompted=0 val key
+  local prompted=0 val next_kind key
 
   # 1. Realm credential
-  if [ ! -s "$CREDENTIAL" ]; then
-    prompted=1
-    warn "secrets/guardian_credential is missing"
-    while true; do
-      prompt_line val "Path to Guardian realm credential file" ""
-      [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-      if install_credential_from "$val"; then break; fi
-    done
-  elif [ -z "$SUMMARY" ] && ! SUMMARY="$(validate_credential_file "$CREDENTIAL" 2>/dev/null)"; then
-    prompted=1
-    warn "secrets/guardian_credential is invalid"
-    while true; do
-      prompt_line val "Path to a valid Guardian realm credential file" ""
-      [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
-      if install_credential_from "$val"; then break; fi
-    done
+  if [ -z "$PENDING_CREDENTIAL_SRC" ]; then
+    if [ ! -f "$CREDENTIAL" ] || [ ! -s "$CREDENTIAL" ]; then
+      prompted=1
+      warn "secrets/guardian_credential is missing"
+      while true; do
+        prompt_line val "Path to Guardian realm credential file" ""
+        [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+        if stage_credential_from "$val"; then break; fi
+      done
+    elif [ -z "$SUMMARY" ] && ! SUMMARY="$(validate_credential_file "$CREDENTIAL")"; then
+      prompted=1
+      warn "secrets/guardian_credential is invalid (see above)"
+      while true; do
+        prompt_line val "Path to a valid Guardian realm credential file" ""
+        [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+        if stage_credential_from "$val"; then break; fi
+      done
+    fi
   fi
 
   # 2. Host address
@@ -1099,7 +1268,8 @@ wizard_update() {
     warn "GUARDIAN_HOST is missing or invalid (${HOST:-<empty>})"
     while true; do
       prompt_line val "Guardian host (DNS name or IPv4 address)" "$(detect_host)"
-      if HOST_KIND="$(classify_host "$val")"; then
+      if next_kind="$(classify_host "$val")"; then
+        HOST_KIND="$next_kind"
         HOST="$val"
         CONF[GUARDIAN_HOST]="$HOST"
         UPDATED_KEYS+=(GUARDIAN_HOST)
@@ -1109,7 +1279,10 @@ wizard_update() {
   fi
 
   # 3. Ingress mode & Cloudflare tunnel token
-  INGRESS="${CONF[GUARDIAN_INGRESS]:-direct}"
+  if [ -z "${CONF[GUARDIAN_INGRESS]:-}" ]; then
+    CONF[GUARDIAN_INGRESS]="direct"
+  fi
+  INGRESS="${CONF[GUARDIAN_INGRESS]}"
   case "$INGRESS" in
     direct|cloudflare) ;;
     *)
@@ -1128,19 +1301,20 @@ wizard_update() {
       done ;;
   esac
   if [ "$INGRESS" = cloudflare ]; then
-    if [ "$HOST_KIND" = ip ] || [ "$HOST_KIND" = local ]; then
+    if [ "$HOST_KIND" != dns ]; then
       prompted=1
-      warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST})"
-      while [ "$HOST_KIND" = ip ] || [ "$HOST_KIND" = local ]; do
+      while [ "$HOST_KIND" != dns ]; do
+        warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST:-<empty>})"
         prompt_line val "Guardian DNS name for Cloudflare tunnel" ""
-        if HOST_KIND="$(classify_host "$val")"; then
+        if next_kind="$(classify_host "$val")"; then
+          HOST_KIND="$next_kind"
           HOST="$val"
           CONF[GUARDIAN_HOST]="$HOST"
           UPDATED_KEYS+=(GUARDIAN_HOST)
         fi
       done
     fi
-    if [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; then
+    if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
       prompted=1
       warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
       prompt_cf_token
@@ -1163,7 +1337,7 @@ wizard_update() {
     done
   fi
 
-  # 5. Edge TLS mode and required cert/key/ACME inputs
+  # 5. Edge TLS mode and required cert/key/CA/ACME inputs
   local tls="${CONF[GUARDIAN_TLS]:-}" tls_bad=0
   case "$tls" in
     internal|own) ;;
@@ -1204,8 +1378,9 @@ wizard_update() {
     local c_path="${CONF[GUARDIAN_TLS_CERT]:-}" k_path="${CONF[GUARDIAN_TLS_KEY]:-}" own_ok=0
     case "$c_path" in ""|/*) ;; *) c_path="${ROOT}/${c_path}" ;; esac
     case "$k_path" in ""|/*) ;; *) k_path="${ROOT}/${k_path}" ;; esac
-    if [ -n "$c_path" ] && [ -r "$c_path" ] && [ -n "$k_path" ] && [ -r "$k_path" ] \
-       && [ "$(openssl x509 -in "$c_path" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k_path" -pubout 2>/dev/null)" ] \
+    if [ -n "$c_path" ] && [ -f "$c_path" ] && [ -r "$c_path" ] \
+       && [ -n "$k_path" ] && [ -f "$k_path" ] && [ -r "$k_path" ] \
+       && cert_matches_key "$c_path" "$k_path" \
        && [ -z "$(own_cert_problem "$c_path" "$c_path")" ]; then
       own_ok=1
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ] \
@@ -1217,6 +1392,23 @@ wizard_update() {
       warn "GUARDIAN_TLS=own needs a valid certificate and private key covering ${HOST}"
       prompt_own_tls
       UPDATED_KEYS+=(GUARDIAN_TLS_CERT GUARDIAN_TLS_KEY GUARDIAN_TLS_CA)
+    elif [ -n "${CONF[GUARDIAN_TLS_CA]:-}" ]; then
+      local ca_p="${CONF[GUARDIAN_TLS_CA]}" ca_bad=0
+      case "$ca_p" in /*) ;; *) ca_p="${ROOT}/${ca_p}" ;; esac
+      if [ -f "$ca_p" ] && [ -r "$ca_p" ]; then
+        if ! openssl x509 -in "$ca_p" -noout >/dev/null 2>&1 \
+           || ! grep -q 'CA:TRUE' < <(openssl x509 -in "$ca_p" -noout -ext basicConstraints 2>/dev/null); then
+          ca_bad=1
+        fi
+      elif [ ! -s "${TLS}/ca-public/edge-ca.crt" ]; then
+        ca_bad=1
+      fi
+      if [ "$ca_bad" -eq 1 ]; then
+        prompted=1
+        warn "GUARDIAN_TLS_CA=${CONF[GUARDIAN_TLS_CA]} is missing or not a valid CA PEM"
+        prompt_own_tls_ca
+        UPDATED_KEYS+=(GUARDIAN_TLS_CA)
+      fi
     fi
   elif [ "$tls" = acme ] && [ -z "${CONF[GUARDIAN_ACME_EMAIL]:-}" ]; then
     prompted=1
@@ -1232,9 +1424,8 @@ wizard_update() {
   local prof="${CONF[GUARDIAN_PROFILE]:-}"
   if [ -z "$prof" ] || ! [[ "$prof" =~ ^[a-z0-9-]+$ ]] || [ ! -r "${PROFILES_DIR}/${prof}.env" ]; then
     prompted=1
-    local -a avail_profiles=("${PROFILES_DIR}"/*.env)
-    avail_profiles=("${avail_profiles[@]##*/}")
-    local prof_list="${avail_profiles[*]%.env}"
+    local prof_list
+    prof_list="$(available_profiles)"
     warn "GUARDIAN_PROFILE=${prof:-<empty>} is missing or invalid"
     while true; do
       prompt_line val "Compliance profile (${prof_list// / | })" "us-dod"
@@ -1281,10 +1472,7 @@ wizard_update() {
   esac
   if [ "$mode" = brokered ]; then
     local -a broker_missing=()
-    for key in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
-               AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
-               AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
-               AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
+    for key in "${AGENCY_KEYS[@]}"; do
       [ -n "${CONF[$key]:-}" ] || broker_missing+=("$key")
     done
     if [ "${#broker_missing[@]}" -gt 0 ]; then
@@ -1295,59 +1483,181 @@ wizard_update() {
     fi
   fi
 
-  # 8. Missing required base settings & any newly added active settings in template
+  # 8. Missing/invalid required base settings, lifetimes (with cross-field checks),
+  #    optional invalid values, and any newly added active settings in template
   declare -A TPL_CONF=()
   [ ! -r "$TEMPLATE" ] || load_conf "$TEMPLATE" TPL_CONF
-  for key in GUARDIAN_BIND_ADDR KC_BOOTSTRAP_ADMIN_USERNAME KC_LOG_LEVEL NODE_BASE \
-             GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
+  for key in GUARDIAN_BIND_ADDR KC_BOOTSTRAP_ADMIN_USERNAME KC_LOG_LEVEL NODE_BASE; do
     if [ -z "${CONF[$key]:-}" ]; then
       prompted=1
       warn "${key} is missing from secrets/.env"
       while true; do
         prompt_line val "Set ${key}" "${TPL_CONF[$key]:-}"
-        if [ -z "$val" ]; then
-          warn "${key} cannot be empty"
-          continue
-        fi
-        case "$key" in
-          GUARDIAN_NODE_CREDENTIAL_DAYS)
-            if ! [[ "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 90 ]; then
-              warn "must be a whole number between 1 and 90"; continue
-            fi ;;
-          GUARDIAN_DELEGATION_DAYS)
-            if ! [[ "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 3650 ]; then
-              warn "must be a whole number between 1 and 3650"; continue
-            fi ;;
-          GUARDIAN_RENEWAL_LEAD_DAYS)
-            if ! [[ "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 365 ]; then
-              warn "must be a whole number between 1 and 365"; continue
-            fi ;;
-        esac
-        CONF[$key]="$val"
-        UPDATED_KEYS+=("$key")
-        break
+        [ -n "$val" ] && { CONF[$key]="$val"; UPDATED_KEYS+=("$key"); break; }
+        warn "${key} cannot be empty"
       done
     fi
   done
 
+  local n_val="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-}"
+  if ! [[ "$n_val" =~ ^[1-9][0-9]*$ ]] || [ "$n_val" -lt 1 ] || [ "$n_val" -gt 90 ]; then
+    prompted=1
+    warn "GUARDIAN_NODE_CREDENTIAL_DAYS=${n_val:-<empty>} is missing or invalid (must be 1-90)"
+    while true; do
+      prompt_line val "Node credential lifetime in days (1-90)" "${TPL_CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]:-90}"
+      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le 90 ]; then
+        CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]="$val"
+        UPDATED_KEYS+=(GUARDIAN_NODE_CREDENTIAL_DAYS)
+        break
+      fi
+      warn "must be a whole number between 1 and 90"
+    done
+  fi
+  local min_deleg="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}"
+  [ "$min_deleg" -lt 2 ] && min_deleg=2
+  local d_val="${CONF[GUARDIAN_DELEGATION_DAYS]:-}"
+  if ! [[ "$d_val" =~ ^[1-9][0-9]*$ ]] || [ "$d_val" -lt "$min_deleg" ] || [ "$d_val" -gt 3650 ]; then
+    prompted=1
+    warn "GUARDIAN_DELEGATION_DAYS=${d_val:-<empty>} is missing or invalid (must be ${min_deleg}-3650)"
+    local def_deleg="${TPL_CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
+    [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
+    while true; do
+      prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
+      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
+        CONF[GUARDIAN_DELEGATION_DAYS]="$val"
+        UPDATED_KEYS+=(GUARDIAN_DELEGATION_DAYS)
+        break
+      fi
+      warn "must be a whole number between ${min_deleg} and 3650"
+    done
+  fi
+  local max_lead=$((CONF[GUARDIAN_DELEGATION_DAYS] - 1))
+  [ "$max_lead" -gt 365 ] && max_lead=365
+  local l_val="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-}"
+  if ! [[ "$l_val" =~ ^[1-9][0-9]*$ ]] || [ "$l_val" -lt 1 ] || [ "$l_val" -gt "$max_lead" ]; then
+    prompted=1
+    warn "GUARDIAN_RENEWAL_LEAD_DAYS=${l_val:-<empty>} is missing or invalid (must be 1-${max_lead})"
+    local def_lead="${TPL_CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
+    [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
+    while true; do
+      prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
+      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 1 ] && [ "$val" -le "$max_lead" ]; then
+        CONF[GUARDIAN_RENEWAL_LEAD_DAYS]="$val"
+        UPDATED_KEYS+=(GUARDIAN_RENEWAL_LEAD_DAYS)
+        break
+      fi
+      warn "must be a whole number between 1 and ${max_lead}"
+    done
+  fi
+
+  # Repair any optional non-empty settings that hold invalid values
+  if [ -n "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]:-}" ] \
+     && { ! [[ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" =~ ^[1-9][0-9]*$ ]] \
+          || [ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" -lt 5 ] \
+          || [ "${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]}" -gt 300 ]; }; then
+    prompted=1
+    warn "GUARDIAN_INBAND_INTERVAL_SECONDS=${CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]} is invalid (must be 5-300)"
+    while true; do
+      prompt_line val "In-band telemetry interval in seconds (5-300)" "30"
+      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 5 ] && [ "$val" -le 300 ]; then
+        CONF[GUARDIAN_INBAND_INTERVAL_SECONDS]="$val"
+        UPDATED_KEYS+=(GUARDIAN_INBAND_INTERVAL_SECONDS)
+        break
+      fi
+      warn "must be a whole number between 5 and 300"
+    done
+  fi
+  if [ -n "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]:-}" ] \
+     && { ! [[ "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]}" =~ ^[1-9][0-9]*$ ]] \
+          || [ "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]}" -lt 5 ] \
+          || [ "${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]}" -gt 3600 ]; }; then
+    prompted=1
+    warn "GUARDIAN_METRIC_INTERVAL_SECONDS=${CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]} is invalid (must be 5-3600)"
+    while true; do
+      prompt_line val "OTLP metric export interval in seconds (5-3600)" "60"
+      if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge 5 ] && [ "$val" -le 3600 ]; then
+        CONF[GUARDIAN_METRIC_INTERVAL_SECONDS]="$val"
+        UPDATED_KEYS+=(GUARDIAN_METRIC_INTERVAL_SECONDS)
+        break
+      fi
+      warn "must be a whole number between 5 and 3600"
+    done
+  fi
+  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES; do
+    if [ -n "${CONF[$key]:-}" ]; then
+      case "${CONF[$key]}" in
+        on|off) ;;
+        *)
+          prompted=1
+          warn "${key}=${CONF[$key]} is invalid (must be on or off)"
+          while true; do
+            prompt_line val "Set ${key} (on | off)" "on"
+            case "$val" in
+              on|off) CONF[$key]="$val"; UPDATED_KEYS+=("$key"); break ;;
+              *) warn "${key} must be on or off" ;;
+            esac
+          done ;;
+      esac
+    fi
+  done
+  if [ -n "${CONF[GUARDIAN_IMAGE_NAMESPACE]:-}" ] && ! validate_image_ns "${CONF[GUARDIAN_IMAGE_NAMESPACE]}"; then
+    prompted=1
+    warn "GUARDIAN_IMAGE_NAMESPACE=${CONF[GUARDIAN_IMAGE_NAMESPACE]} is invalid"
+    while true; do
+      prompt_line val "Container image namespace" "ghcr.io/veil-net/guardian"
+      if validate_image_ns "$val"; then
+        CONF[GUARDIAN_IMAGE_NAMESPACE]="$val"
+        UPDATED_KEYS+=(GUARDIAN_IMAGE_NAMESPACE)
+        break
+      fi
+      warn "must be a valid image namespace (lowercase letters, digits, '.', '_', '-', ':', '/')"
+    done
+  fi
+  if [ -n "${CONF[GUARDIAN_IMAGE_TAG]:-}" ] && ! validate_image_tag "${CONF[GUARDIAN_IMAGE_TAG]}"; then
+    prompted=1
+    warn "GUARDIAN_IMAGE_TAG=${CONF[GUARDIAN_IMAGE_TAG]} is invalid"
+    while true; do
+      prompt_line val "Container image tag" "latest"
+      if validate_image_tag "$val"; then
+        CONF[GUARDIAN_IMAGE_TAG]="$val"
+        UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
+        break
+      fi
+      warn "must be a valid image tag (letters, digits, '.', '_' and '-')"
+    done
+  fi
+  if [ -n "${CONF[GUARDIAN_VOLUME_PREFIX]:-}" ] && ! validate_volume_prefix "${CONF[GUARDIAN_VOLUME_PREFIX]}"; then
+    prompted=1
+    warn "GUARDIAN_VOLUME_PREFIX=${CONF[GUARDIAN_VOLUME_PREFIX]} is invalid"
+    while true; do
+      prompt_line val "TLS volume prefix" "guardian"
+      if validate_volume_prefix "$val"; then
+        CONF[GUARDIAN_VOLUME_PREFIX]="$val"
+        UPDATED_KEYS+=(GUARDIAN_VOLUME_PREFIX)
+        break
+      fi
+      warn "must be lowercase letters, digits, '.', '_' and '-'"
+    done
+  fi
+
   # Detect any newly introduced active setting in .env.example absent from secrets/.env
   local k_sorted
+  local -a tpl_keys=()
   if [ "${#TPL_CONF[@]}" -gt 0 ]; then
-    while IFS= read -r k_sorted; do
+    mapfile -t tpl_keys < <(printf '%s\n' "${!TPL_CONF[@]}" | sort)
+    for k_sorted in "${tpl_keys[@]}"; do
       [ -n "$k_sorted" ] || continue
       [ -z "${CONF[$k_sorted]+set}" ] || continue
       case " ${DERIVED_KEYS[*]} " in *" ${k_sorted} "*) continue ;; esac
-      # Skip optional settings whose template default is intentionally blank.
-      case "$k_sorted" in
-        GUARDIAN_REPORT_MARKING|GUARDIAN_HOST_IP|GUARDIAN_TLS_CERT|GUARDIAN_TLS_KEY|GUARDIAN_TLS_CA|GUARDIAN_ACME_EMAIL|GUARDIAN_PROMETHEUS_URL)
-          continue ;;
-      esac
+      # Skip optional settings whose template default is blank or deliberately empty-allowed.
+      [ -n "${TPL_CONF[$k_sorted]}" ] || continue
+      [ "$k_sorted" != GUARDIAN_PROMETHEUS_URL ] || continue
       prompted=1
       info "new setting in template: ${k_sorted}"
-      prompt_line val "Set ${k_sorted}" "${TPL_CONF[$k_sorted]:-}"
+      prompt_line val "Set ${k_sorted}" "${TPL_CONF[$k_sorted]}"
       CONF[$k_sorted]="$val"
       UPDATED_KEYS+=("$k_sorted")
-    done < <(printf '%s\n' "${!TPL_CONF[@]}" | sort)
+    done
   fi
 
   if [ "$prompted" -eq 0 ]; then
@@ -1371,27 +1681,31 @@ declare -A CONF=()
 load_conf "$SOURCE" CONF
 UPDATED_KEYS=()
 
-# Explicit --credential PATH is validated and installed before settings checks
-# so both interactive and unattended runs can point straight at a credential.
+# Explicit --credential PATH is validated and staged before settings checks so
+# both interactive and unattended runs can point straight at a credential while
+# keeping secrets/ untouched if preflight fails.
 SUMMARY=""
 if [ -n "$CREDENTIAL_FROM" ]; then
-  install_credential_from "$CREDENTIAL_FROM" \
+  stage_credential_from "$CREDENTIAL_FROM" \
     || die "--credential ${CREDENTIAL_FROM} was refused -- see above"
 fi
 
-# Apply explicit CLI overrides for image namespace/tag before validation.
+# Apply explicit CLI overrides for image namespace/tag before validation,
+# keeping GUARDIAN_IMAGE_TAG in sync with --tag / --channel.
 if [ -n "$NAMESPACE_FLAG" ] && [ "${CONF[GUARDIAN_IMAGE_NAMESPACE]:-}" != "$NAMESPACE_FLAG" ]; then
   CONF[GUARDIAN_IMAGE_NAMESPACE]="$NAMESPACE_FLAG"
   UPDATED_KEYS+=(GUARDIAN_IMAGE_NAMESPACE)
 fi
-if [ -n "$TAG_FLAG" ] && [ "${CONF[GUARDIAN_IMAGE_TAG]:-}" != "$TAG_FLAG" ]; then
-  CONF[GUARDIAN_IMAGE_TAG]="$TAG_FLAG"
-  UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
-elif [ "$CHANNEL_FLAG" = dev-latest ] && [ -z "${CONF[GUARDIAN_IMAGE_TAG]:-}" ]; then
-  CONF[GUARDIAN_IMAGE_TAG]="dev-latest"
-  UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
-elif [ "$CHANNEL_FLAG" = latest ] && [ "${CONF[GUARDIAN_IMAGE_TAG]:-}" = dev-latest ]; then
-  CONF[GUARDIAN_IMAGE_TAG]="latest"
+WANT_TAG=""
+if [ -n "$TAG_FLAG" ]; then
+  WANT_TAG="$TAG_FLAG"
+elif [ -n "$CHANNEL_FLAG" ]; then
+  WANT_TAG="$CHANNEL_FLAG"
+elif [ "$CONFLUX_CHANNEL" = dev-latest ] && [ -z "${CONF[GUARDIAN_IMAGE_TAG]:-}" ]; then
+  WANT_TAG="dev-latest"
+fi
+if [ -n "$WANT_TAG" ] && [ "${CONF[GUARDIAN_IMAGE_TAG]:-}" != "$WANT_TAG" ]; then
+  CONF[GUARDIAN_IMAGE_TAG]="$WANT_TAG"
   UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
 fi
 
@@ -1447,9 +1761,7 @@ if [ -n "$PROFILE" ]; then
     *[!a-z0-9-]*) PROFILE_FILE="" ;;
   esac
   if [ -z "$PROFILE_FILE" ] || [ ! -r "$PROFILE_FILE" ]; then
-    profiles=("${PROFILES_DIR}"/*.env)
-    profiles=("${profiles[@]##*/}")
-    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: ${profiles[*]%.env}"
+    problem "GUARDIAN_PROFILE=${PROFILE} is not a profile; one of: $(available_profiles)"
   fi
 fi
 
@@ -1462,25 +1774,12 @@ REALM_TEMPLATE="${MODE}.json"
 
 HOST="${CONF[GUARDIAN_HOST]:-}"
 HOST_KIND=""
-case "$HOST" in
-  "")
-    problem "GUARDIAN_HOST is not set. It is the one address operators' browsers and every node use: a DNS name you control, or this machine's IP address ($(detect_host)). It need not be public, but nodes must reach it on 443, and every manifest carries it -- so it cannot change later without re-issuing them." ;;
-  *[!A-Za-z0-9.-]*)
-    problem "GUARDIAN_HOST=${HOST} wants a DNS name or an IPv4 address -- no scheme, port or path" ;;
-  localhost|127.0.0.1)
-    HOST_KIND=local ;;
-  *)
-    if [[ "$HOST" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-      IFS=. read -r o1 o2 o3 o4 <<<"$HOST"
-      if [ "$((10#$o1))" -le 255 ] && [ "$((10#$o2))" -le 255 ] && [ "$((10#$o3))" -le 255 ] && [ "$((10#$o4))" -le 255 ]; then
-        HOST_KIND=ip
-      else
-        problem "GUARDIAN_HOST=${HOST} is not an IPv4 address: each of its four parts is 0-255"
-      fi
-    else
-      HOST_KIND=dns
-    fi ;;
-esac
+if [ -z "$HOST" ]; then
+  problem "GUARDIAN_HOST is not set. It is the one address operators' browsers and every node use: a DNS name you control, or this machine's IP address ($(detect_host)). It need not be public, but nodes must reach it on 443, and every manifest carries it -- so it cannot change later without re-issuing them."
+elif ! HOST_KIND="$(classify_host "$HOST" 2>&1)"; then
+  problem "$HOST_KIND"
+  HOST_KIND=""
+fi
 # For messages about other settings: never an address that was itself refused.
 SHOW_HOST="${HOST_KIND:+${HOST}}"
 SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
@@ -1493,19 +1792,10 @@ SHOW_HOST="${SHOW_HOST:-<GUARDIAN_HOST>}"
 HOST_IP="${CONF[GUARDIAN_HOST_IP]:-}"
 EDGE_IP=""
 if [ -n "$HOST_IP" ]; then
-  if ! [[ "$HOST_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-    problem "GUARDIAN_HOST_IP=${HOST_IP} wants an IPv4 address -- no name, port or scheme. The name is GUARDIAN_HOST."
+  if host_ip_err="$(validate_host_ip_val "$HOST_IP" "$HOST" 2>&1)"; then
+    EDGE_IP="$HOST_IP"
   else
-    IFS=. read -r o1 o2 o3 o4 <<<"$HOST_IP"
-    if [ "$((10#$o1))" -gt 255 ] || [ "$((10#$o2))" -gt 255 ] || [ "$((10#$o3))" -gt 255 ] || [ "$((10#$o4))" -gt 255 ]; then
-      problem "GUARDIAN_HOST_IP=${HOST_IP} is not an IPv4 address: each of its four parts is 0-255"
-    elif [ "$((10#$o1))" -eq 127 ]; then
-      problem "GUARDIAN_HOST_IP=${HOST_IP} is loopback: no node or browser reaches this host there. $(detect_host) is this machine's own address."
-    elif [ "$HOST_IP" = "$HOST" ]; then
-      problem "GUARDIAN_HOST_IP=${HOST_IP} is GUARDIAN_HOST already. Leave it empty, or make GUARDIAN_HOST the DNS name."
-    else
-      EDGE_IP="$HOST_IP"
-    fi
+    problem "$host_ip_err"
   fi
 fi
 
@@ -1525,10 +1815,10 @@ HAVE_EDGE_CA=0
 case "$TLS_MODE" in
   ""|internal) ;;
   own)
-    if [ -n "$TLS_CERT" ] && [ -r "$TLS_CERT" ]; then
-      if [ -z "$TLS_KEY" ] || [ ! -r "$TLS_KEY" ]; then
+    if [ -n "$TLS_CERT" ] && [ -f "$TLS_CERT" ] && [ -r "$TLS_CERT" ]; then
+      if [ -z "$TLS_KEY" ] || [ ! -f "$TLS_KEY" ] || [ ! -r "$TLS_KEY" ]; then
         problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_KEY, the private key for ${TLS_CERT}$([ -n "$TLS_KEY" ] && echo " -- cannot read ${TLS_KEY}")"
-      elif [ "$(openssl x509 -in "$TLS_CERT" -noout -pubkey 2>/dev/null)" != "$(openssl pkey -in "$TLS_KEY" -pubout 2>/dev/null)" ]; then
+      elif ! cert_matches_key "$TLS_CERT" "$TLS_KEY"; then
         problem "GUARDIAN_TLS_KEY ${TLS_KEY} is not the key for ${TLS_CERT}"
       elif [ -n "$HOST_KIND" ]; then
         why="$(own_cert_problem "$TLS_CERT" "GUARDIAN_TLS_CERT ${TLS_CERT}")"
@@ -1545,7 +1835,7 @@ case "$TLS_MODE" in
       problem "GUARDIAN_TLS=own needs GUARDIAN_TLS_CERT and GUARDIAN_TLS_KEY: your certificate for ${SHOW_HOST}, PEM with its chain, and its private key$([ -n "$TLS_CERT" ] && echo " -- cannot read ${TLS_CERT}")"
     fi
     if [ -n "$TLS_CA" ]; then
-      if [ ! -r "$TLS_CA" ]; then
+      if [ ! -f "$TLS_CA" ] || [ ! -r "$TLS_CA" ]; then
         if [ -s "${TLS}/ca-public/edge-ca.crt" ]; then
           warn "cannot read GUARDIAN_TLS_CA ${TLS_CA}; keeping the CA certificate an earlier run installed"
           HAVE_EDGE_CA=1
@@ -1589,7 +1879,9 @@ case "$INGRESS" in
     # the JSON the dashboard issues -- which is enough to catch the whole
     # `docker run ... --token <t>` line pasted in its place. Whether Cloudflare
     # accepts it is the tunnel's to say, in its log.
-    if [ ! -s "$TUNNEL_TOKEN" ]; then
+    if [ -n "$PENDING_CF_TOKEN" ]; then
+      : # already validated interactively; written after preflight
+    elif [ ! -f "$TUNNEL_TOKEN" ] || [ ! -s "$TUNNEL_TOKEN" ]; then
       problem "GUARDIAN_INGRESS=cloudflare needs the tunnel's token at secrets/cloudflared_token: one line, from the Cloudflare dashboard's connector page"
     elif ! validate_cf_token_str "$(tr -d '\r\n' < "$TUNNEL_TOKEN")"; then
       problem "secrets/cloudflared_token is not a tunnel token. It is the one string after --token on the dashboard's connector page, and nothing else."
@@ -1699,18 +1991,17 @@ else
 fi
 VOLUME_PREFIX="${CONF[GUARDIAN_VOLUME_PREFIX]:-guardian}"
 if [ -n "${CONF[GUARDIAN_IMAGE_NAMESPACE]:-}" ]; then
-  ns="${CONF[GUARDIAN_IMAGE_NAMESPACE]}"
-  if ! [[ "$ns" =~ ^[a-z0-9]([a-z0-9._:/-]*[a-z0-9])?$ ]] || [[ "$ns" == *//* ]] || [[ "$ns" == *..* ]]; then
-    problem "GUARDIAN_IMAGE_NAMESPACE=${ns} must be a valid image namespace (lowercase letters, digits, '.', '_', '-', ':', '/')"
+  if ! validate_image_ns "${CONF[GUARDIAN_IMAGE_NAMESPACE]}"; then
+    problem "GUARDIAN_IMAGE_NAMESPACE=${CONF[GUARDIAN_IMAGE_NAMESPACE]} must be a valid image namespace (lowercase letters, digits, '.', '_', '-', ':', '/')"
   fi
 fi
 if [ -n "${CONF[GUARDIAN_IMAGE_TAG]:-}" ]; then
-  if ! [[ "${CONF[GUARDIAN_IMAGE_TAG]}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+  if ! validate_image_tag "${CONF[GUARDIAN_IMAGE_TAG]}"; then
     problem "GUARDIAN_IMAGE_TAG=${CONF[GUARDIAN_IMAGE_TAG]} must be a valid image tag (letters, digits, '.', '_' and '-')"
   fi
 fi
 if [ -n "${CONF[GUARDIAN_VOLUME_PREFIX]:-}" ]; then
-  if ! [[ "${CONF[GUARDIAN_VOLUME_PREFIX]}" =~ ^[a-z0-9][a-z0-9_.-]*$ ]]; then
+  if ! validate_volume_prefix "${CONF[GUARDIAN_VOLUME_PREFIX]}"; then
     problem "GUARDIAN_VOLUME_PREFIX=${CONF[GUARDIAN_VOLUME_PREFIX]} must be lowercase letters, digits, '.', '_' and '-'"
   fi
 fi
@@ -1720,10 +2011,7 @@ fi
 # placeholder where a URL or a group name should be.
 if [ "$MODE" = brokered ]; then
   missing=()
-  for key in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
-             AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
-             AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
-             AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
+  for key in "${AGENCY_KEYS[@]}"; do
     [ -n "${CONF[$key]:-}" ] || missing+=("$key")
   done
   if [ "${#missing[@]}" -gt 0 ]; then
@@ -1744,7 +2032,7 @@ fi
 if [ -n "$FIRST_ADMIN" ]; then
   [ "$MODE" != brokered ] || problem "--first-admin is standalone only; in brokered mode the agency IdP holds the users and its groups grant the roles"
   [ "$START" -eq 1 ] || problem "--first-admin needs the stack up, so it cannot be combined with --no-start"
-  [[ "$FIRST_ADMIN" =~ ^[a-z0-9][a-z0-9._-]{1,62}$ ]] && [[ "$FIRST_ADMIN" != service-account-* ]] \
+  is_valid_admin_username "$FIRST_ADMIN" \
     || problem "--first-admin ${FIRST_ADMIN} wants 2-63 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit"
 fi
 
@@ -1752,11 +2040,11 @@ fi
 # The realm credential
 # --------------------------------------------------------------------------
 #
-# One base64 artifact, put in ./secrets/ by hand. It carries this deployment's
-# own realm root -- the private half -- the delegation proving that root was
-# blessed, and where to come back for a fresh one. With it this guardian admits
-# its own machines and delegates its own sub-realms, offline, at whatever
-# lifetime it chooses, and never asks anybody about any of them.
+# One base64 artifact, put in ./secrets/ by hand or via --credential. It carries
+# this deployment's own realm root -- the private half -- the delegation proving
+# that root was blessed, and where to come back for a fresh one. With it this
+# guardian admits its own machines and delegates its own sub-realms, offline, at
+# whatever lifetime it chooses, and never asks anybody about any of them.
 #
 # A file rather than an upload to a running API, and that is deliberate: the
 # material in it is a realm root seed, and a file placed once is a smaller
@@ -1773,7 +2061,9 @@ fi
 # key, so handing over the wrong one is indistinguishable at a glance -- and an
 # anchor manifest ingested here would report thirty missing fields rather than
 # the one true thing.
-if [ ! -s "$CREDENTIAL" ]; then
+if [ -n "$PENDING_CREDENTIAL_SRC" ]; then
+  : # already validated into SUMMARY; installed after preflight
+elif [ ! -f "$CREDENTIAL" ] || [ ! -s "$CREDENTIAL" ]; then
   problem "no realm credential at secrets/guardian_credential. Pass --credential /path/to/guardian.credentials, or put the credential at secrets/guardian_credential."
 elif [ -z "$SUMMARY" ] && ! SUMMARY="$(validate_credential_file "$CREDENTIAL")"; then
   problem "secrets/guardian_credential was refused -- see above"
@@ -1813,20 +2103,13 @@ if [ "${#problems[@]}" -gt 0 ]; then
   printf '%sfatal%s nothing was changed. Fix these and run setup again:\n' "$R" "$N" >&2
   printf '  - %s\n' "${problems[@]}" >&2
   if [ "$SOURCE" = "$TEMPLATE" ] && [ -f "$CONFIG" ]; then
-    printf '  (--force rebuilds secrets/.env from .env.example, so the settings above are that file'"'"'s.)\n' >&2
+    printf '  (--force rebuilds secrets/.env from %s, so the settings above are that file'"'"'s.)\n' "${TEMPLATE#"${ROOT}/"}" >&2
   fi
   exit 1
 fi
 
-GUARDIAN_NAME="$(printf '%s' "$SUMMARY" | cut -d'|' -f1)"
-GUARDIAN_TIER="$(printf '%s' "$SUMMARY" | cut -d'|' -f2)"
-GUARDIAN_REALM="$(printf '%s' "$SUMMARY" | cut -d'|' -f3)"
-GUARDIAN_RENEWAL="$(printf '%s' "$SUMMARY" | cut -d'|' -f4)"
-GUARDIAN_NOTAFTER="$(printf '%s' "$SUMMARY" | cut -d'|' -f5)"
-GUARDIAN_CUT="$(printf '%s' "$SUMMARY" | cut -d'|' -f6)"
-GUARDIAN_PATHLEN="$(printf '%s' "$SUMMARY" | cut -d'|' -f7)"
-GUARDIAN_PAIR_MISMATCH="$(printf '%s' "$SUMMARY" | cut -d'|' -f8)"
-GUARDIAN_PIN="$(printf '%s' "$SUMMARY" | cut -d'|' -f9)"
+IFS='|' read -r GUARDIAN_NAME GUARDIAN_TIER GUARDIAN_REALM GUARDIAN_RENEWAL \
+  GUARDIAN_NOTAFTER GUARDIAN_CUT GUARDIAN_PATHLEN GUARDIAN_PAIR_MISMATCH GUARDIAN_PIN <<<"$SUMMARY"
 
 # One address for everything: the app at /, Keycloak at /auth, the renewal route
 # and OTLP alongside -- caddy routes by path.
@@ -1843,7 +2126,7 @@ NODE_BASE_IMAGE="${NODE_BASE:-${CONF[NODE_BASE]}}"
 # goes nowhere. Said, rather than left to be discovered -- but only once that
 # file has been filled in: a fresh checkout's template differs from every
 # deployment, and a host restored from a backup has exactly that.
-if [ "$SOURCE" = "$CONFIG" ]; then
+if [ "$SOURCE" = "$CONFIG" ] && [ -r "$TEMPLATE" ]; then
   declare -A EXAMPLE=()
   load_conf "$TEMPLATE" EXAMPLE
   if [ -n "${EXAMPLE[GUARDIAN_HOST]:-}" ]; then
@@ -1898,15 +2181,11 @@ step "Container images"
 BUILD_IMAGES=0
 if [ "$SKIP_BUILD" -eq 1 ]; then
   BUILD_IMAGES=0
-elif [ "$BUILD_FLAG" -eq 1 ] || [ "$CONFLUX_CHANNEL" = local ]; then
+elif [ "$BUILD_FLAG" -eq 1 ] || [ "$CONFLUX_CHANNEL" = local ] || is_fips_node_base "$NODE_BASE_IMAGE"; then
   BUILD_IMAGES=1
-else
-  case "$NODE_BASE_IMAGE" in
-    guardian/node-fips:*|*/node-fips:*|*/node-fips@*) BUILD_IMAGES=1 ;;
-  esac
 fi
 
-if [ "$BUILD_IMAGES" -eq 1 ] && [ "$IN_REPO" -eq 0 ] && [ "$START" -eq 1 ]; then
+if [ "$BUILD_IMAGES" -eq 1 ] && [ "$IN_REPO" -eq 0 ]; then
   die "building images locally (--build, --conflux, or a FIPS NODE_BASE) requires a Guardian repository checkout"
 fi
 
@@ -1926,9 +2205,27 @@ fi
 [ -z "$CONFLUX_RELEASE" ] || export CONFLUX_RELEASE
 export GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" GUARDIAN_IMAGE_TAG="$IMAGE_TAG"
 
+# Run compose with the non-secret variables docker-compose.yml interpolates so
+# first-install `config` and `pull` emit zero "variable is not set" warnings
+# before secrets/.env and ./.env exist.
+compose_preflight() {
+  (cd "$ROOT" && \
+    GUARDIAN_HOST="$HOST" \
+    GUARDIAN_APP_URL="$GUARDIAN_APP_URL" \
+    GUARDIAN_API_URL="$GUARDIAN_API_URL" \
+    KEYCLOAK_PUBLIC_URL="$KEYCLOAK_PUBLIC_URL" \
+    GUARDIAN_PROFILE="$PROFILE" \
+    GUARDIAN_MODE="$MODE" \
+    GUARDIAN_LOGIN_BANNER="$LOGIN_BANNER" \
+    GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" \
+    GUARDIAN_IMAGE_TAG="$IMAGE_TAG" \
+    COMPOSE_PROFILES="$PROFILES" \
+    docker compose "$@")
+}
+
 # Named from the settings being set up, which on a first run are not yet in
 # secrets/.env for compose to read.
-STACK_IMAGES="$(cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" GUARDIAN_IMAGE_TAG="$IMAGE_TAG" COMPOSE_PROFILES="$PROFILES" docker compose config --images 2>/dev/null || true)"
+STACK_IMAGES="$(compose_preflight config --images 2>/dev/null || true)"
 API_IMAGE="$(grep '/api:' <<<"$STACK_IMAGES" || true)"
 UID_IMAGE="$NODE_BASE_IMAGE"
 
@@ -1952,11 +2249,12 @@ if [ "$SKIP_BUILD" -eq 1 ]; then
   esac
   export CONFLUX_CHANNEL
 elif [ "$BUILD_IMAGES" -eq 0 ]; then
+  [ -n "$STACK_IMAGES" ] || die "docker compose config names no images; run docker compose config to see why"
   info "mode         pull published images (${IMAGE_NAMESPACE}/*:${IMAGE_TAG}; pass --build in a repo checkout to build locally)"
   UID_IMAGE="$API_IMAGE"
   if [ "$START" -eq 1 ]; then
     info "pulling stack images from ${IMAGE_NAMESPACE}/*:${IMAGE_TAG}"
-    (cd "$ROOT" && GUARDIAN_IMAGE_NAMESPACE="$IMAGE_NAMESPACE" GUARDIAN_IMAGE_TAG="$IMAGE_TAG" COMPOSE_PROFILES="$PROFILES" docker compose pull) \
+    compose_preflight pull \
       || die "failed to pull Guardian images from ${IMAGE_NAMESPACE}/*:${IMAGE_TAG}. Sign in to the registry (e.g. docker login ghcr.io), or pass --build inside a repository checkout."
     if [ -n "$API_IMAGE" ]; then
       pulled_channel="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$API_IMAGE" 2>/dev/null \
@@ -1970,21 +2268,20 @@ elif [ "$BUILD_IMAGES" -eq 0 ]; then
   fi
 else
   info "mode         build locally from source (${NODE_BASE_IMAGE})"
-  case "$NODE_BASE_IMAGE" in
-    guardian/node-fips:*|*/node-fips:*|*/node-fips@*)
-      # By tag or by digest, as docs/fips.md says to reference it.
-      # Pulled only from a registry the name says: one without a host is Docker
-      # Hub's, and guardian/node-fips there is a namespace this project does not
-      # own -- the base of the process that holds the realm root.
-      registry="${NODE_BASE_IMAGE%%/*}"
-      if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
-        skip "${NODE_BASE_IMAGE} (present)"
-      elif ! case "$registry" in *.* | *:* | localhost) true ;; *) false ;; esac; then
-        die "${NODE_BASE_IMAGE} is not loaded here, and its name has no registry host, so pulling it would fetch whatever Docker Hub holds under that name. Build it on this host with ./build-node-fips.sh --tag ${NODE_BASE_IMAGE}, or name the registry you pushed it to (NODE_BASE=registry.example/node-fips:<v>)."
-      elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
-        info "pulled ${NODE_BASE_IMAGE}"
-      else
-        die "${NODE_BASE_IMAGE} is neither present locally nor pullable.
+  if is_fips_node_base "$NODE_BASE_IMAGE"; then
+    # By tag or by digest, as docs/fips.md says to reference it.
+    # Pulled only from a registry the name says: one without a host is Docker
+    # Hub's, and guardian/node-fips there is a namespace this project does not
+    # own -- the base of the process that holds the realm root.
+    registry="${NODE_BASE_IMAGE%%/*}"
+    if docker image inspect "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
+      skip "${NODE_BASE_IMAGE} (present)"
+    elif ! case "$registry" in *.* | *:* | localhost) true ;; *) false ;; esac; then
+      die "${NODE_BASE_IMAGE} is not loaded here, and its name has no registry host, so pulling it would fetch whatever Docker Hub holds under that name. Build it on this host with ./build-node-fips.sh --tag ${NODE_BASE_IMAGE}, or name the registry you pushed it to (NODE_BASE=registry.example/node-fips:<v>)."
+    elif docker pull "$NODE_BASE_IMAGE" >/dev/null 2>&1; then
+      info "pulled ${NODE_BASE_IMAGE}"
+    else
+      die "${NODE_BASE_IMAGE} is neither present locally nor pullable.
 
     NODE_BASE opts this deployment into the FIPS base. Producing that image
     compiles OpenSSL and Node from source and takes 30-60 minutes, so it is a
@@ -1996,12 +2293,10 @@ else
     Guardian does changes with the base -- what changes is whether its crypto
     runs inside a CMVP-validated module, which matters only where the
     deployment has to assert that. See docs/fips.md."
-      fi
-      ;;
-    *)
-      info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
-      ;;
-  esac
+    fi
+  else
+    info "${NODE_BASE_IMAGE} (FIPS not enabled -- see docs/fips.md)"
+  fi
 fi
 
 # A credential with no renewal pair is the one handed over for a deployment with
@@ -2021,8 +2316,10 @@ if [ -n "$UID_IMAGE" ] \
    && NODE_UID="$(docker run --rm --pull never --entrypoint id "$UID_IMAGE" -u node 2>/dev/null)" \
    && [ -n "$NODE_UID" ]; then
   info "node runs as uid ${NODE_UID} in ${UID_IMAGE}"
-elif [ "$SKIP_BUILD" -eq 0 ] && { [ "$BUILD_IMAGES" -eq 0 ] || [[ "$UID_IMAGE" == node:* ]]; }; then
-  # Stock Node images (and published GHCR stock images not yet pulled under
+elif [ "$SKIP_BUILD" -eq 0 ] \
+     && { { [ "$BUILD_IMAGES" -eq 0 ] && [ "$IMAGE_NAMESPACE" = "ghcr.io/veil-net/guardian" ]; } \
+          || [[ "$UID_IMAGE" == node:* ]]; }; then
+  # Stock Node images (and official GHCR stock images not yet pulled under
   # --no-start) run `node` as uid 1000.
   NODE_UID=1000
   info "node runs as uid 1000 in ${UID_IMAGE:-the API image}"
@@ -2032,156 +2329,231 @@ else
 fi
 
 # --------------------------------------------------------------------------
-# secrets/.env
+# secrets/.env (and deferred credential / tunnel token installation)
 # --------------------------------------------------------------------------
 #
-# The first change on disk. Every check above has passed.
+# The first change in ./secrets/. Every preflight check above has passed.
 step "Settings file"
 
 umask 077
 mkdir -p "$SECRETS" "$TLS"
 chmod 700 "$SECRETS"
 
+# What --force or --credential replaces is moved aside rather than lost, as
+# secrets/.env is: the seal key above all, without which every sealed column --
+# the realm root among them -- is unreadable, and the old database passwords,
+# which the databases keep. Moving also clears the way: the file there is 0444,
+# which its owner cannot write either.
+FORCE_STAMP="$(date +%Y%m%dT%H%M%S)"
+keep_replaced() {
+  local path="$1" backup n=0
+  [ -e "$path" ] || return 0
+  backup="${path}.${FORCE_STAMP}.bak"
+  while [ -e "$backup" ]; do n=$((n + 1)); backup="${path}.${FORCE_STAMP}-${n}.bak"; done
+  mv "$path" "$backup"
+  info "kept the one it replaces as ${backup#"${SECRETS}/"}"
+}
+
+# Install validated realm credential and Cloudflare tunnel token now that every
+# preflight check has passed.
+if [ -n "$PENDING_CREDENTIAL_SRC" ]; then
+  if [ ! -e "$CREDENTIAL" ] || [ ! "$PENDING_CREDENTIAL_SRC" -ef "$CREDENTIAL" ]; then
+    if [ -e "$CREDENTIAL" ] && ! cmp -s "$PENDING_CREDENTIAL_SRC" "$CREDENTIAL"; then
+      keep_replaced "$CREDENTIAL"
+    fi
+    cred_tmp="$(mktemp "${SECRETS}/.guardian_credential.XXXXXX")"
+    CLEANUP_PATHS+=("$cred_tmp")
+    cp -- "$PENDING_CREDENTIAL_SRC" "$cred_tmp"
+    chmod 444 "$cred_tmp"
+    mv -f "$cred_tmp" "$CREDENTIAL"
+    info "installed realm credential into secrets/guardian_credential"
+  fi
+fi
+if [ -n "$PENDING_CF_TOKEN" ]; then
+  cf_tmp="$(mktemp "${SECRETS}/.cloudflared_token.XXXXXX")"
+  CLEANUP_PATHS+=("$cf_tmp")
+  printf '%s\n' "$PENDING_CF_TOKEN" > "$cf_tmp"
+  chmod 444 "$cf_tmp"
+  mv -f "$cf_tmp" "$TUNNEL_TOKEN"
+  info "saved validated Cloudflare tunnel token to secrets/cloudflared_token"
+fi
+
+# write_env_file <create|update> <src> <dst> -- writes or updates secrets/.env
+# atomically (0600), reading NUL-delimited KEY=VALUE pairs from stdin so no
+# secret value ever appears in argv. Quotes values containing inline comment
+# markers, leading/trailing whitespace, or outer quotes, and only uncomments
+# single-space `# KEY=...` lines whose key is not already active in the file.
+write_env_file() {
+  local mode="$1" src="$2" dst="$3"
+  python3 -c '
+import datetime, os, re, sys, tempfile
+
+mode, src, dst = sys.argv[1:4]
+raw_in = sys.stdin.buffer.read()
+values = {}
+for rec in raw_in.split(b"\0"):
+    if not rec:
+        continue
+    item = rec.decode("utf-8")
+    k, sep, v = item.partition("=")
+    if not sep:
+        continue
+    if "\n" in v or "\r" in v:
+        sys.exit(f"refusing multi-line value for {k}")
+    values[k] = v
+
+def fmt_val(v):
+    if v == "":
+        return ""
+    sq, dq = chr(39), chr(34)
+    needs_quote = (
+        v != v.strip()
+        or bool(re.search(r"[ \t]#", v))
+        or v[0] in (sq, dq)
+        or v[-1] in (sq, dq)
+    )
+    if not needs_quote:
+        return v
+    if sq not in v:
+        return sq + v + sq
+    return dq + v + dq
+
+ACTIVE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+COMMENTED_RE = re.compile(r"^# ?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+MARK = "# --- derived by setup.sh "
+
+if mode == "create":
+    lines = open(src, encoding="utf-8").read().splitlines()
+    # The template opening comment block is addressed to somebody filling it in.
+    body = next((i for i, l in enumerate(lines) if not l.startswith("#")), len(lines))
+    body_lines = lines[body:]
+    header = [
+        "# Guardian -- this deployment\x27s settings.",
+        "#",
+        "# Written by setup.sh on %s. This is the configuration now: the containers" % datetime.date.today().isoformat(),
+        "# read it (./.env is a link here), a backup of ./secrets/ carries it, and",
+        "# setup.sh never overwrites it without --force. To change a setting, edit",
+        "# it here and run ./setup.sh again.",
+    ]
+    active_keys = {m.group(1) for l in body_lines if (m := ACTIVE_RE.match(l))}
+    seen = set()
+    rendered = []
+    for line in body_lines:
+        m_act = ACTIVE_RE.match(line)
+        if m_act:
+            key = m_act.group(1)
+            if key in values:
+                rendered.append(f"{key}={fmt_val(values[key])}")
+                seen.add(key)
+            else:
+                rendered.append(line)
+            continue
+        m_com = COMMENTED_RE.match(line)
+        if m_com:
+            key = m_com.group(1)
+            if key in values and values[key] != "" and key not in active_keys and key not in seen:
+                rendered.append(f"{key}={fmt_val(values[key])}")
+                seen.add(key)
+            else:
+                rendered.append(line)
+            continue
+        rendered.append(line)
+
+    extra = [f"{k}={fmt_val(values[k])}" for k in sorted(values) if k not in seen and values[k] != ""]
+    if extra:
+        rendered.extend(["", "# Additional settings", *extra])
+
+    if os.path.exists(dst):
+        stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+        backup, n = f"{dst}.{stamp}.bak", 0
+        while os.path.exists(backup):
+            n += 1
+            backup = f"{dst}.{stamp}-{n}.bak"
+        os.link(dst, backup)
+        print(os.path.basename(backup))
+
+    new_text = "\n".join(header + rendered) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".env.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_text)
+        os.replace(tmp, dst)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+else:
+    old = open(dst, encoding="utf-8").read()
+    lines = old.splitlines()
+    # Pre-scan active keys across the whole file (operators sometimes append
+    # settings below the derived block, which DERIVE then moves above it).
+    active_keys = {m.group(1) for l in lines if (m := ACTIVE_RE.match(l))}
+
+    seen = set()
+    out = []
+    insert_at = None
+    for line in lines:
+        if insert_at is None and line.startswith(MARK):
+            insert_at = len(out)
+        m_act = ACTIVE_RE.match(line)
+        if m_act and m_act.group(1) in values:
+            k = m_act.group(1)
+            if k not in seen:
+                out.append(f"{k}={fmt_val(values[k])}")
+                seen.add(k)
+            continue
+        m_com = COMMENTED_RE.match(line)
+        if m_com and insert_at is None:
+            k = m_com.group(1)
+            if k in values and k not in active_keys and k not in seen:
+                out.append(f"{k}={fmt_val(values[k])}")
+                seen.add(k)
+                continue
+        out.append(line)
+
+    missing_lines = [f"{k}={fmt_val(values[k])}" for k in sorted(values) if k not in seen]
+    if missing_lines:
+        if insert_at is not None:
+            out[insert_at:insert_at] = missing_lines + [""]
+        else:
+            out.extend(missing_lines)
+
+    new_text = "\n".join(out) + "\n"
+    if new_text != old:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".env.", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(new_text)
+            os.replace(tmp, dst)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+' "$mode" "$src" "$dst"
+}
+
 # The settings, written from .env.example on the first run -- with its comments
 # preserved and every value collected by the wizard or CLI flags substituted in
 # -- under a header saying what this file is now. Never rewritten after that
 # without --force (except appending/updating missing keys in update mode).
 if [ "$SOURCE" = "$TEMPLATE" ]; then
-  conf_pairs=()
-  for k in "${!CONF[@]}"; do
-    conf_pairs+=("${k}=${CONF[$k]}")
-  done
-  BACKUP="$(python3 - "$TEMPLATE" "$CONFIG" "${conf_pairs[@]}" <<'WRITECONF'
-import datetime, os, re, sys, tempfile
-
-src, dst = sys.argv[1:3]
-values = {}
-for item in sys.argv[3:]:
-    k, _, v = item.partition("=")
-    values[k] = v
-
-lines = open(src, encoding="utf-8").read().splitlines()
-
-# The template's opening comment block is addressed to somebody filling it in.
-body = next((i for i, l in enumerate(lines) if not l.startswith("#")), len(lines))
-header = [
-    "# Guardian -- this deployment's settings.",
-    "#",
-    "# Written by setup.sh on %s. This is the configuration now: the containers" % datetime.date.today().isoformat(),
-    "# read it (./.env is a link here), a backup of ./secrets/ carries it, and",
-    "# setup.sh never overwrites it without --force. To change a setting, edit",
-    "# it here and run ./setup.sh again.",
-]
-
-# Substitute active KEY=... lines and uncomment # KEY=... lines when set in values.
-seen = set()
-rendered = []
-for line in lines[body:]:
-    m_active = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
-    if m_active:
-        key = m_active.group(1)
-        if key in values:
-            rendered.append(f"{key}={values[key]}")
-            seen.add(key)
-        else:
-            rendered.append(line)
-        continue
-    m_commented = re.match(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
-    if m_commented:
-        key = m_commented.group(1)
-        if key in values and values[key] != "":
-            rendered.append(f"{key}={values[key]}")
-            seen.add(key)
-        else:
-            rendered.append(line)
-        continue
-    rendered.append(line)
-
-extra = [f"{k}={values[k]}" for k in sorted(values) if k not in seen and values[k] != ""]
-if extra:
-    rendered.extend(["", "# Additional settings", *extra])
-
-if os.path.exists(dst):
-    stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
-    backup, n = f"{dst}.{stamp}.bak", 0
-    while os.path.exists(backup):
-        n += 1
-        backup = f"{dst}.{stamp}-{n}.bak"
-    os.link(dst, backup)
-    print(os.path.basename(backup))
-
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".env.", suffix=".tmp")
-try:
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(header + rendered) + "\n")
-    os.replace(tmp, dst)
-except BaseException:
-    os.unlink(tmp)
-    raise
-WRITECONF
-)" || die "could not write secrets/.env"
+  BACKUP="$({
+    for k in "${!CONF[@]}"; do
+      printf '%s=%s\0' "$k" "${CONF[$k]}"
+    done
+  } | write_env_file create "$TEMPLATE" "$CONFIG")" || die "could not write secrets/.env"
   [ -z "$BACKUP" ] || info "kept the settings it replaces as secrets/${BACKUP}"
   if [ "$WIZARD_RAN" -eq 1 ]; then
     info "wrote secrets/.env from guided setup"
   else
-    info "wrote secrets/.env from .env.example"
+    info "wrote secrets/.env from ${TEMPLATE#"${ROOT}/"}"
   fi
 elif [ "${#UPDATED_KEYS[@]}" -gt 0 ]; then
-  upd_pairs=()
-  for k in $(printf '%s\n' "${UPDATED_KEYS[@]}" | sort -u); do
-    upd_pairs+=("${k}=${CONF[$k]:-}")
-  done
-  python3 - "$CONFIG" "${upd_pairs[@]}" <<'UPDCONF' || die "could not update secrets/.env"
-import os, re, sys, tempfile
-
-path = sys.argv[1]
-updates = {}
-for item in sys.argv[2:]:
-    k, _, v = item.partition("=")
-    updates[k] = v
-
-old = open(path, encoding="utf-8").read()
-lines = old.splitlines()
-MARK = "# --- derived by setup.sh "
-
-seen = set()
-out = []
-insert_at = None
-for line in lines:
-    if insert_at is None and line.startswith(MARK):
-        insert_at = len(out)
-    m_active = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
-    if m_active and m_active.group(1) in updates:
-        k = m_active.group(1)
-        out.append(f"{k}={updates[k]}")
-        seen.add(k)
-        continue
-    m_commented = re.match(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
-    if m_commented and m_commented.group(1) in updates:
-        k = m_commented.group(1)
-        out.append(f"{k}={updates[k]}")
-        seen.add(k)
-        continue
-    out.append(line)
-
-missing_lines = [f"{k}={updates[k]}" for k in sorted(updates) if k not in seen]
-if missing_lines:
-    if insert_at is not None:
-        out[insert_at:insert_at] = missing_lines + [""]
-    else:
-        out.extend(missing_lines)
-
-new = "\n".join(out) + "\n"
-if new != old:
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".env.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(new)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-UPDCONF
+  {
+    for k in $(printf '%s\n' "${UPDATED_KEYS[@]}" | sort -u); do
+      printf '%s=%s\0' "$k" "${CONF[$k]:-}"
+    done
+  } | write_env_file update "$CONFIG" "$CONFIG" || die "could not update secrets/.env"
   info "updated missing settings in secrets/.env: $(printf '%s\n' "${UPDATED_KEYS[@]}" | sort -u | paste -sd ' ' -)"
 else
   skip "secrets/.env (exists)"
@@ -2338,21 +2710,6 @@ gen_secret() {
   printf '%s' "$value" > "$path"
   chmod 444 "$path"
   info "generated ${name}"
-}
-
-# What --force replaces is moved aside rather than lost, as secrets/.env is:
-# the seal key above all, without which every sealed column -- the realm root
-# among them -- is unreadable, and the old database passwords, which the
-# databases keep. Moving also clears the way: the file there is 0444, which its
-# owner cannot write either.
-FORCE_STAMP="$(date +%Y%m%dT%H%M%S)"
-keep_replaced() {
-  local path="$1" backup n=0
-  [ -e "$path" ] || return 0
-  backup="${path}.${FORCE_STAMP}.bak"
-  while [ -e "$backup" ]; do n=$((n + 1)); backup="${path}.${FORCE_STAMP}-${n}.bak"; done
-  mv "$path" "$backup"
-  info "kept the one it replaces as ${backup#"${SECRETS}/"}"
 }
 
 # A secret drawn by this run -- the first, or --force -- has to reach Keycloak's
@@ -2632,6 +2989,18 @@ stage_volumes \
 # --------------------------------------------------------------------------
 step "Keycloak image"
 
+KEYSTORES_NEEDED=1
+if [ "$FORCE" -eq 0 ] \
+  && [ -s "${TLS}/keycloak/keycloak.bcfks" ] \
+  && [ -s "${TLS}/keycloak/truststore.bcfks" ] \
+  && [ -s "${TLS}/keycloak/truststore.p12" ] \
+  && [ ! "${TLS}/keycloak/keycloak.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ] \
+  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ] \
+  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.bcfks" ] \
+  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.p12" ]; then
+  KEYSTORES_NEEDED=0
+fi
+
 # The tag compose gives it, which GUARDIAN_IMAGE_NAMESPACE names. Reuse
 # STACK_IMAGES computed above when present (first runs before .env existed
 # fall back to compose config).
@@ -2641,7 +3010,9 @@ KC_IMAGE="$(grep '/keycloak:' <<<"$STACK_IMAGES" || true)"
 if [ "$SKIP_BUILD" -eq 1 ]; then
   skip "build (--skip-build: every image is loaded)"
 elif [ "$BUILD_IMAGES" -eq 0 ]; then
-  if docker image inspect "$KC_IMAGE" >/dev/null 2>&1; then
+  if [ "$KEYSTORES_NEEDED" -eq 0 ] && [ "$START" -eq 0 ]; then
+    skip "${KC_IMAGE} (keystores are current and --no-start was given)"
+  elif docker image inspect "$KC_IMAGE" >/dev/null 2>&1; then
     skip "${KC_IMAGE} (present)"
   else
     info "pulling ${KC_IMAGE} (needed for BCFKS keystore generation)"
@@ -2665,14 +3036,7 @@ TS_PASS="$(cat "${SECRETS}/keycloak_truststore_password")"
 
 # Rebuilt whenever any of the three stores is missing/empty or older than
 # keycloak.crt or ca.crt.
-if [ "$FORCE" -eq 0 ] \
-  && [ -s "${TLS}/keycloak/keycloak.bcfks" ] \
-  && [ -s "${TLS}/keycloak/truststore.bcfks" ] \
-  && [ -s "${TLS}/keycloak/truststore.p12" ] \
-  && [ ! "${TLS}/keycloak/keycloak.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ] \
-  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/keycloak.bcfks" ] \
-  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.bcfks" ] \
-  && [ ! "${TLS}/keycloak/ca.crt" -nt "${TLS}/keycloak/truststore.p12" ]; then
+if [ "$KEYSTORES_NEEDED" -eq 0 ]; then
   skip "keystores (exist)"
 else
   # Remove any leftover intermediate PKCS12 even if openssl or docker fails, so
@@ -3906,7 +4270,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   operators   ${OPERATORS}
 
 ${B}Next${N}
-$([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d %s --wait\n' "$([ "$BUILD_IMAGES" -eq 1 ] && echo --build || echo --no-build)")
+$([ "$START" -eq 1 ] || printf '\n  0. Start it:  docker compose up -d %s --wait\n' "$(if [ "$SKIP_BUILD" -eq 1 ]; then echo '--no-build --pull never'; elif [ "$BUILD_IMAGES" -eq 1 ]; then echo '--build'; else echo '--no-build'; fi)")
   1. Open https://${HOST} -- the app. Keycloak is at /auth on the same address.
 $([ "$TLS_MODE" = internal ] && [ "$INGRESS" != cloudflare ] && printf '\n     The certificate is from this stack'"'"'s own CA. Install\n     secrets/tls/ca-public/ca.crt as trusted on operators'"'"' machines and on every\n     node, or browsers warn and nodes refuse to renew.\n')
   2. Sign in to the app as the first guardian admin$([ -n "$FIRST_ADMIN" ] && printf ', %s, with the\n     temporary password in ./secrets/first-admin.env' "$FIRST_ADMIN" || printf ' -- ./setup.sh\n     --first-admin <name> makes one, with a temporary password in\n     ./secrets/first-admin.env'). Passwords are not

@@ -9,13 +9,13 @@
 # names neither (docs/deployment.md, "conflux and the anchor pair"). A deployment on the wrong
 # channel is an API that refuses to boot, so each of those is run here, and each refusal.
 #
-# It is setup.sh itself that runs, in a scratch copy of what its preflight reads: the script,
-# .env.example, and the secrets/.env an earlier run would have left. docker, openssl and
-# python3 are stood in for. The preflight asks only that the first two are there, and python3
-# is asked one thing before the settings, which release the channel is on GitHub: the
-# stand-in fails, which a run with --no-start warns of and goes on from. Every run then stops
-# at its settings, which the scratch copy leaves unfilled. So nothing is fetched, built or
-# started, no network is needed, and what is read is the line setup.sh states its choice in.
+# It is setup.sh itself that runs, in a scratch copy of a minimal repository
+# checkout: the script, .env.example, empty repo-marker directories, and the
+# secrets/.env an earlier run would have left. docker, openssl and python3 are
+# stood in for. The preflight asks only that all three commands exist, and every
+# run then stops at its settings, which the scratch copy leaves unfilled. So
+# nothing is fetched, built or started, no network is needed, and what is read
+# is the line setup.sh states its choice in.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,7 +39,8 @@ expect() {
   local name="$1" prior="$2" want="$3" tree="$WORK/tree" said
   shift 3
   rm -rf "$tree"
-  mkdir -p "$tree"
+  mkdir -p "$tree/api" "$tree/profiles" "$tree/keycloak/realms"
+  : > "$tree/api/Dockerfile"
   cp "$ROOT/setup.sh" "$ROOT/.env.example" "$tree/"
   if [ "$prior" != - ]; then
     mkdir "$tree/secrets"
