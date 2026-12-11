@@ -1,0 +1,300 @@
+import { Logger } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+
+import type { AnchorBinary } from '../anchor/anchor.binary';
+import type { SealService } from '../crypto/seal.service';
+import type { Database } from '../database/database.module';
+import * as schema from '../database/schema';
+import { certificatesCsv } from './pki.controller';
+import type { CertificateView } from './pki.dto';
+import { EndpointsService } from './pki.endpoints';
+import {
+  algorithmOf,
+  commonNameOf,
+  crlDue,
+  escapeDn,
+  EXPIRING_MS,
+  issuerName,
+  PkiService,
+  slugOf,
+  statusOf,
+  typedName,
+  watchable,
+} from './pki.service';
+import type { CertTool } from './pki.tool';
+
+/**
+ * What a revocation answers: the certificate as the table lists it, read
+ * alone rather than picked out of every certificate.
+ */
+describe('a revocation’s answer', () => {
+  it('reads the one certificate, its issuer, successor and endpoints', async () => {
+    const at = new Date('2030-01-01T00:00:00Z');
+    const row = {
+      serial: '0a',
+      authorityId: 'ca-1',
+      commonName: 'intranet.office.example.gov',
+      subject: 'CN=intranet.office.example.gov',
+      names: ['intranet.office.example.gov'],
+      profile: 'server',
+      keyAlgorithm: 'ML-DSA-65',
+      keyClass: 'pqc',
+      signature: 'ML-DSA-65',
+      authentication: 'pqc',
+      notBefore: at,
+      notAfter: new Date('2031-01-01T00:00:00Z'),
+      revokedAt: at,
+      revocationReason: 'superseded',
+      keyOrigin: 'request',
+      issuedAt: at,
+      issuedBySubject: 'sub-mgr',
+      issuedByUsername: 'mo',
+      replaces: null,
+      pem: '',
+    };
+    const endpoint = {
+      id: 'e-1',
+      host: 'intranet.office.example.gov',
+      port: 443,
+      serverName: '',
+      servedSerial: '0a',
+    };
+    // The row as revoke first reads it, then as it reads it back.
+    const reads = [{ ...row, revokedAt: null, revocationReason: null }, row];
+    const db = {
+      select: (fields?: object) => ({
+        from: (table: unknown) => ({
+          where: () =>
+            Promise.resolve(
+              table === schema.certificates
+                ? fields
+                  ? [{ serial: '0b' }]
+                  : [reads.shift() ?? row]
+                : table === schema.certAuthorities
+                  ? [{ id: 'ca-1', name: 'Lab', intermediate: true }]
+                  : [endpoint],
+            ),
+        }),
+      }),
+    } as unknown as Database;
+    const pki = new PkiService(
+      db,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+    jest
+      .spyOn(
+        pki as unknown as { withAuthority: () => Promise<void> },
+        'withAuthority',
+      )
+      .mockResolvedValue(undefined);
+    const every = jest.spyOn(pki, 'certificates');
+
+    const view = await pki.revoke('0a', 'superseded', {
+      subject: 'sub-admin',
+      username: 'ada',
+      sourceAddr: null,
+    });
+
+    expect(every).not.toHaveBeenCalled();
+    expect(view).toMatchObject({
+      serial: '0a',
+      issuer: 'Lab Issuing CA',
+      status: 'revoked',
+      replacedBy: '0b',
+      servedOn: [
+        {
+          id: 'e-1',
+          host: 'intranet.office.example.gov',
+          port: 443,
+          serverName: null,
+        },
+      ],
+    });
+  });
+});
+
+/**
+ * The daily lists and the probes run on timers, which nothing awaits: a look
+ * that fails -- the database restarting -- is logged and tried at the next,
+ * never left a rejection nothing handles, which ends the process.
+ */
+describe('the certificate service’s timers, against a database that fails', () => {
+  // Jest fails a test that leaves a rejection unhandled, as Node ends a
+  // process that does.
+  beforeEach(() => jest.useFakeTimers());
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  /** Every read fails when it is awaited, with or without a `where`. */
+  const down = () => {
+    const failed = () =>
+      Promise.reject(new Error('the database is restarting'));
+    const read = {
+      where: failed,
+      then: (resolve: () => void, reject: (e: unknown) => void) =>
+        failed().then(resolve, reject),
+    };
+    return { select: () => ({ from: () => read }) } as unknown as Database;
+  };
+  const tool = {
+    unavailable: () => Promise.resolve(null),
+  } as unknown as CertTool;
+
+  it('logs a look for the lists or the endpoints due that failed', async () => {
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const db = down();
+    const endpoints = new EndpointsService(db, tool);
+    const pki = new PkiService(
+      db,
+      {} as SealService,
+      tool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      endpoints,
+    );
+
+    pki.onApplicationBootstrap();
+    endpoints.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    await pki.onApplicationShutdown();
+    await endpoints.onApplicationShutdown();
+    jest.useRealTimers();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/revocation lists due.*the database is restarting/),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/endpoints due.*the database is restarting/),
+    );
+  });
+});
+
+describe('the certificate service’s rules', () => {
+  it('names the CA that signs, as conflux names it', () => {
+    expect(issuerName({ name: 'Northern Command', intermediate: true })).toBe(
+      'Northern Command Issuing CA',
+    );
+    expect(issuerName({ name: 'Lab', intermediate: false })).toBe(
+      'Lab Root CA',
+    );
+  });
+
+  it('makes a URL segment of any name', () => {
+    expect(slugOf('Northern Command')).toBe('northern-command');
+    expect(slugOf('  Café / Lab #2 ')).toBe('cafe-lab-2');
+    expect(slugOf('***')).toBe('ca');
+  });
+
+  it('escapes what an RFC 4514 value cannot hold bare', () => {
+    expect(escapeDn('a,b+c=d/e\\f')).toBe('a\\,b\\+c\\=d\\/e\\\\f');
+  });
+
+  it('types every alternative name, so conflux never guesses', () => {
+    expect(typedName('intranet.office.example.gov')).toBe(
+      'DNS:intranet.office.example.gov',
+    );
+    expect(typedName('10.20.0.40')).toBe('IP:10.20.0.40');
+    expect(typedName('2001:db8::1')).toBe('IP:2001:db8::1');
+  });
+
+  it('watches a server’s certificate on its own name, and nothing else', () => {
+    const cert = {
+      profile: 'server' as const,
+      commonName: 'intranet.office.example.gov',
+      names: ['intranet.office.example.gov', '10.20.0.40'],
+    };
+    expect(watchable(cert)).toBe('intranet.office.example.gov');
+    expect(watchable({ ...cert, profile: 'client' })).toBeNull();
+    expect(
+      watchable({ ...cert, commonName: '*.office.example.gov' }),
+    ).toBeNull();
+    expect(watchable({ ...cert, commonName: 'gateway-1' })).toBeNull();
+  });
+
+  it('makes a key again of the algorithm conflux described', () => {
+    expect(algorithmOf('ML-DSA-65')).toBe('ml-dsa-65');
+    expect(algorithmOf('ECDSA P-384')).toBe('ecdsa-p384');
+    expect(algorithmOf('RSA 3072')).toBe('rsa-3072');
+    expect(algorithmOf('Ed25519')).toBe('ed25519');
+  });
+
+  it('publishes a list again daily, and before its nextUpdate passes', () => {
+    const now = Date.parse('2030-01-02T12:00:00Z');
+    const hours = (h: number) => new Date(now + h * 3_600_000);
+    // A list made for a day (crlDays 1), 23.5 hours ago: hourly looks would
+    // otherwise first take it half an hour after its nextUpdate.
+    expect(
+      crlDue({ crlPublishedAt: hours(-23.5), crlNextUpdate: hours(0.5) }, now),
+    ).toBe(true);
+    expect(
+      crlDue({ crlPublishedAt: hours(-25), crlNextUpdate: hours(143) }, now),
+    ).toBe(true);
+    expect(
+      crlDue({ crlPublishedAt: hours(-1), crlNextUpdate: hours(23) }, now),
+    ).toBe(false);
+    expect(
+      crlDue({ crlPublishedAt: hours(-20), crlNextUpdate: hours(148) }, now),
+    ).toBe(false);
+  });
+
+  it('calls a certificate expiring within 30 days of its end', () => {
+    const now = Date.UTC(2026, 10, 7);
+    const at = (ms: number) => ({
+      revokedAt: null,
+      notAfter: new Date(now + ms),
+    });
+    expect(statusOf(at(EXPIRING_MS + 1), now)).toBe('valid');
+    expect(statusOf(at(EXPIRING_MS), now)).toBe('expiring');
+    expect(statusOf(at(0), now)).toBe('expired');
+    expect(
+      statusOf(
+        { revokedAt: new Date(now), notAfter: new Date(now + EXPIRING_MS * 2) },
+        now,
+      ),
+    ).toBe('revoked');
+  });
+
+  it('reads the CN out of the subject Go writes, unescaped', () => {
+    expect(commonNameOf('CN=intranet.office.example.gov')).toBe(
+      'intranet.office.example.gov',
+    );
+    expect(commonNameOf('CN=Acme\\, Inc,O=Example')).toBe('Acme, Inc');
+    expect(commonNameOf('O=Example')).toBe('');
+  });
+
+  it('writes the table as CSV, a formula never left to run', () => {
+    const row = {
+      serial: '41:24',
+      commonName: '=cmd',
+      names: ['a.example', '10.0.0.1'],
+      profile: 'server',
+      keyAlgorithm: 'ML-DSA-65',
+      keyClass: 'pqc',
+      authentication: 'pqc',
+      issuer: 'Lab Root CA',
+      notBefore: '2026-11-01T00:00:00.000Z',
+      notAfter: '2027-02-01T00:00:00.000Z',
+      status: 'valid',
+      revokedAt: null,
+      revocationReason: null,
+      keyOrigin: 'request',
+      issuedAt: '2026-11-01T00:00:00.000Z',
+      issuedBy: 'r.okafor',
+      servedOn: [{ id: 'x', host: 'a.example', port: 443, serverName: null }],
+    } as unknown as CertificateView;
+    const [header, line] = certificatesCsv([row]).split('\r\n');
+    expect(header.split(',')).toContain('served_on');
+    expect(line).toContain("'=cmd");
+    expect(line).toContain('a.example:443');
+  });
+});

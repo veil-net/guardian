@@ -1,0 +1,242 @@
+// Observing the host's traffic, for an inventory of the cryptography it uses.
+syntax = "proto3";
+
+package anchor.v1;
+
+option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
+
+import "anchor/v1/common.proto";
+
+// Observer inventories the cryptography the host's traffic uses, carrying none of it.
+//
+// It joins no realm and needs no anchor, but it needs a credential: an identity the realm admits,
+// checked by the rule an anchor starts under. When the credential lapses everything goes on but
+// the export of what it observes, until it is renewed. It has two sources, which it observes
+// together:
+//
+//   - interfaces: the daemon asks the host to copy what its interfaces carry — a packet socket on
+//     Linux, BPF on macOS, ETW on Windows. A running anchor's own connections are among them.
+//   - overlay: what a running anchor carries over the overlay, each packet as its switch hands it
+//     between the anchor's own side and one peer, with that peer. It is observed whenever an anchor
+//     runs while the observer does, in TUN mode and in userspace, and a TUN's interface is left out
+//     of the capture so that nothing is counted twice.
+//
+// It reads the handshake at the start of each flow, and says, for each service the host or the
+// anchor reached, served or passed on, whether its key exchange was post-quantum, hybrid,
+// classical or none at all, and which side held it back. Each flow's records go out with the flows
+// signal, as anchor.observed_flow; the inventory they add up to is read here, as entries or as a
+// CycloneDX CBOM.
+//
+// Reading the start of every flow on the host is a privilege of its own, beyond anything else
+// here, and two gates hold it, neither of them the daemon's to give itself: the credential a start
+// carries, which the realm issued, and the capture, which the host gives the daemon's user or not.
+// The service is always served.
+service Observer {
+  // StartObserver starts observing, or with an observer running, starts it again with the
+  // configuration and the credential given. A credential that is missing, does not verify to the
+  // realm root given, has lapsed or names another identity is INVALID_ARGUMENT with
+  // REASON_CRED_REFUSED, and a realm root other than the genesis this build is pinned to is
+  // INVALID_ARGUMENT with REASON_REALM_ROOT_PINNED, either leaving an observer that was running
+  // as it was. Refused with REASON_CAPTURE_UNAVAILABLE where the host will not let the daemon
+  // capture.
+  rpc StartObserver(StartObserverRequest) returns (StartObserverResponse);
+
+  // SetObserverCred renews the running observer's credential in place, checked against the
+  // identity it was started with, and moves the moment it lapses; a lapse it finds is over, and
+  // the export of what is observed resumes. One that does not verify is INVALID_ARGUMENT with
+  // REASON_CRED_REFUSED, and one for another place in the realm tree FAILED_PRECONDITION with
+  // REASON_CRED_MOVED — a move is a stop and a start — and either changes nothing; with no
+  // observer running it is FAILED_PRECONDITION with REASON_NOT_OBSERVING.
+  rpc SetObserverCred(SetObserverCredRequest) returns (SetObserverCredResponse);
+
+  // StopObserver stops observing. Every flow held is recorded, ended, and the inventory kept.
+  rpc StopObserver(StopObserverRequest) returns (StopObserverResponse);
+
+  // GetObserver reports whether the daemon is observing, and what it has counted.
+  rpc GetObserver(GetObserverRequest) returns (GetObserverResponse);
+
+  // GetInventory is what the flows observed since the daemon started add up to.
+  rpc GetInventory(GetInventoryRequest) returns (GetInventoryResponse);
+}
+
+// ObserverConfig is what to observe, and what to say of it.
+message ObserverConfig {
+  // Loopback observes the loopback interfaces too. Windows' capture never sees loopback.
+  bool loopback = 1;
+
+  // HideNames leaves the names flows were reached by — a handshake's server name, a DNS answer's
+  // — out of what is exported and inventoried, the server's address in their place.
+  bool hide_names = 2;
+}
+
+// ObserverState is what the observer is doing now, and has counted since it started.
+message ObserverState {
+  bool running = 1;
+  ObserverConfig config = 2;
+
+  // Capture names how the host copies packets here: "af_packet", "bpf" or "etw".
+  string capture = 3;
+
+  // SinceUnixNanos is when the observer last started.
+  int64 since_unix_nanos = 4;
+
+  // Flows is how many are held now, and Packets how many the observer has taken.
+  int64 flows = 5;
+  int64 packets = 6;
+
+  // Dropped is the copies the host lost to a full ring: their flows' counts are short, and a
+  // handshake among them goes unread. Unlisted is the handshakes begun when there was no room to
+  // have the rest of them copied whole, and FragmentsLost the IP fragments that did not come
+  // together. All three are zero on a host the observer keeps up with.
+  int64 dropped = 7;
+  int64 unlisted = 8;
+  int64 fragments_lost = 9;
+
+  // Owners is the flows whose owning process was found, and Unowned those whose was not —
+  // gone before it was looked up, as a short exchange's often is.
+  int64 owners = 10;
+  int64 unowned = 11;
+
+  // Records is how many records of flows have been made, and Entries how many lines the
+  // inventory has.
+  int64 records = 12;
+  int64 entries = 13;
+
+  // LastError is why a capture that was running stopped, if one did.
+  string last_error = 14;
+
+  // Overlay is the overlay source while an anchor runs beside the observer, and absent while none
+  // does. Flows and Packets above are the interfaces source's.
+  ObserverOverlay overlay = 15;
+
+  // Id is the identity the observer's credential admits, RealmPath every realm from the pinned
+  // root down to its own, and CredNotAfterUnixNanos when that credential lapses: while it runs,
+  // and empty once it stops, when it runs under none.
+  string id = 16;
+  repeated string realm_path = 17;
+  int64 cred_not_after_unix_nanos = 18;
+
+  // CredLapsed says the credential's moment has come with no renewal since. Everything goes on,
+  // and the records and metrics of what is observed are not exported until SetObserverCred.
+  bool cred_lapsed = 19;
+}
+
+// ObserverOverlay is what the observer is taking of a running anchor's overlay.
+message ObserverOverlay {
+  // AnchorId is the anchor observed, and SinceUnixNanos when its packets began to be taken.
+  string anchor_id = 1;
+  int64 since_unix_nanos = 2;
+
+  // Flows is how many are held now, and Packets how many have been taken.
+  int64 flows = 3;
+  int64 packets = 4;
+
+  // SkippedInterface is the anchor's TUN, which the capture leaves out while the overlay is
+  // observed; empty in userspace, where there is none.
+  string skipped_interface = 5;
+}
+
+// InventoryEntry is one line of the inventory: a service, by what its flows settled on and what
+// owned them, and where they were seen.
+message InventoryEntry {
+  // Source is where the flows were seen: "interfaces", or "overlay" for what an anchor carried.
+  string source = 21;
+
+  // Role is the host's part: "client", "server", "forwarded" or "unknown".
+  string role = 1;
+  uint32 ip_protocol = 2;
+
+  // Service is the server's name, or its address where none was seen or names are hidden.
+  string service = 3;
+  uint32 port = 4;
+
+  // Protocol is what the flows turned out to be — "tls", "quic", "dtls", "ssh", "ikev2",
+  // "openvpn", "wireguard", "dns", "esp", "icmp" — or empty, and Application the protocol
+  // carried, where one was named.
+  string protocol = 5;
+  string application = 6;
+
+  // KeyExchange is "pqc", "hybrid", "classical", "none", "resumed" or "unknown"; Group names
+  // it; Standing is NIST's, an obsolete draft's, or not NIST's, for one post-quantum.
+  string key_exchange = 7;
+  string group = 8;
+  string standing = 9;
+
+  // ClientOfferedPq says the client offered a post-quantum key exchange; Lagging is the side that
+  // held one that is not post-quantum back: "client", "server" or "unknown".
+  bool client_offered_pq = 10;
+  string lagging = 11;
+
+  // Authentication is the class of the server's authentication where the flow shows it, and
+  // "unobservable" where it does not, as in TLS 1.3.
+  string authentication = 12;
+
+  string tls_version = 13;
+  string cipher_suite = 14;
+
+  // Process, Unit and User own the host's end, where they were found.
+  string process = 15;
+  string unit = 16;
+  string user = 17;
+
+  int64 flows = 18;
+  int64 first_unix_nanos = 19;
+  int64 last_unix_nanos = 20;
+}
+
+message StartObserverRequest {
+  ObserverConfig config = 1;
+
+  // The observer's credential, as a Start config carries an anchor's, and required as they are
+  // there: the identity and the passphrase that opens it, the realm root it pins, and the
+  // credential chaining that root to the identity. Not kept: the observer holds the identity's
+  // ID and the realm's public root, and ObserverState echoes none of them.
+  Secret identity = 2;
+  Secret identity_passphrase = 3;
+  Secret realm_root = 4;
+  Secret realm_cred = 5;
+}
+
+message StartObserverResponse {
+  ObserverState state = 1;
+}
+
+message SetObserverCredRequest {
+  // RealmCred is the renewed credential chain, for the identity the observer was started with.
+  // Required.
+  Secret realm_cred = 1;
+}
+
+message SetObserverCredResponse {
+  ObserverState state = 1;
+
+  // PreviousNotAfterUnixNanos is when the credential replaced lapsed, or lapses.
+  int64 previous_not_after_unix_nanos = 2;
+}
+
+message StopObserverRequest {}
+
+message StopObserverResponse {
+  ObserverState state = 1;
+}
+
+message GetObserverRequest {}
+
+message GetObserverResponse {
+  ObserverState state = 1;
+}
+
+message GetInventoryRequest {
+  // Cbom asks for the inventory as a CycloneDX 1.6 CBOM, in JSON, as well.
+  bool cbom = 1;
+}
+
+message GetInventoryResponse {
+  repeated InventoryEntry entries = 1;
+
+  // Dropped is how many records found no room for the entry they would have made.
+  int64 dropped = 2;
+
+  // Cbom is the inventory as a CycloneDX 1.6 CBOM, when asked for.
+  bytes cbom = 3;
+}

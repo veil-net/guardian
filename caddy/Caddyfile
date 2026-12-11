@@ -1,0 +1,168 @@
+# The one door into this stack, on the host's 443 -- and, never published, the
+# Cloudflare tunnel's own on 8444, which believes the client address the tunnel
+# brings (the second site, at the end).
+#
+#   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
+#   /mcp, /mcp/*                   Guardian MCP server: Streamable HTTP for scoped service accounts
+#   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
+#   GET /ca/<authority>/<file>     each certificate authority's revocation lists and CA
+#                                  certificates, which relying parties fetch: public by design
+#   /opentelemetry.proto.collector.*   OTLP/gRPC from nodes that export telemetry
+#   everything else                the app (the BFF), which forwards operator routes
+#
+# The API's operator routes are not here on purpose. They are reached through the
+# BFF and nowhere else, so the only unauthenticated-looking API surface on the
+# network is the renewal route, which answers to a node's own bearer, and the
+# certificate authorities' distribution point, which answers four reads from
+# the database and signs nothing (api/src/pki/pki.public.controller.ts).
+#
+# Postgres and Prometheus are on the internal network and have no route here at
+# all. Genesis-node UDP is not this stack's: those listeners are on the
+# operators' own machines.
+#
+# GUARDIAN_HOST is the one name (or address) operators and nodes both use
+# (including OTLP/gRPC telemetry on both direct Caddy ingress and Cloudflare
+# Tunnel with HTTP/2 origin enabled), and GUARDIAN_HOST_IP, when it is set, is
+# an optional second IPv4 address beside it. Requests for any other name get no
+# certificate, because Keycloak's redirect URIs, its issuer and every manifest's
+# renewalUrl are built from GUARDIAN_HOST.
+{
+	# Unprivileged on a high port; compose publishes the host's 443 onto it.
+	# CADDY_HTTPS_PORT is for a stack with nothing published, whose clients share
+	# its network and dial 443 directly: the system suite's (ci/system/).
+	https_port {$CADDY_HTTPS_PORT:8443}
+	http_port 8080
+	# Port 80 is not published, so there is nothing to redirect from.
+	auto_https disable_redirects
+	admin localhost:2019
+	# A client dialling an IP sends no SNI, and without a name to look up caddy
+	# finds no certificate and fails the handshake -- for GUARDIAN_HOST_IP, and
+	# for a GUARDIAN_HOST that is itself an address. The certificate it falls back
+	# to names both.
+	default_sni {$GUARDIAN_HOST}
+	# An IP among the site addresses has caddy set up its own local CA and try to
+	# install it into a trust store this read-only image does not have. The
+	# certificate is setup.sh's, so there is nothing to trust.
+	skip_install_trust
+	# No OCSP stapling: it fetches from the responder a certificate names, and an
+	# agency's own (GUARDIAN_TLS=own) usually names one outside the deployment.
+	# Asking it is egress an offline install must not have.
+	ocsp_stapling off
+	servers {
+		# HTTP/2 for gRPC. HTTP/3 would want UDP 443, which is not published.
+		protocols h1 h2
+	}
+	# The Cloudflare tunnel's own door (the second site below). Never published:
+	# only a container on the stack's networks reaches it, and the one meant to is
+	# cloudflared. So a request here carries the client's address in
+	# CF-Connecting-IP, which Cloudflare's edge writes, and this listener alone
+	# believes it; on 443, where anybody can send that header, it is ignored.
+	servers :{$CADDY_TUNNEL_PORT:8444} {
+		protocols h1 h2
+		trusted_proxies static private_ranges
+		client_ip_headers Cf-Connecting-Ip
+	}
+	log {
+		output stdout
+		format json
+		# The healthcheck asks the admin endpoint every 15 s; that is not news.
+		exclude admin.api
+	}
+}
+
+# GUARDIAN_TLS picks one. `internal` and `own` are both the certificate setup.sh
+# installed -- issued by the stack's own CA, or the deployer's. `acme`: fetched
+# and renewed automatically, which needs a public DNS name pointing here and the
+# internet.
+(tls-internal) {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+}
+(tls-own) {
+	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+}
+(tls-acme) {
+	tls {
+		issuer acme {
+			email {$GUARDIAN_ACME_EMAIL}
+			# TLS-ALPN on 443 only: port 80 is not published, so HTTP-01 on 8080
+			# could only fail, and spend a failed validation doing it.
+			disable_http_challenge
+		}
+	}
+}
+
+(routes) {
+	import tls-{$GUARDIAN_TLS:internal}
+
+	header -Server
+
+	@keycloak path /auth /auth/*
+	handle @keycloak {
+		# Keycloak keeps its own TLS inside the stack, from the stack's CA.
+		reverse_proxy https://keycloak:8443 {
+			header_up X-Forwarded-For {client_ip}
+			transport http {
+				tls_trust_pool file /etc/caddy/ca/ca.crt
+				tls_server_name keycloak
+			}
+		}
+	}
+
+	@renewal {
+		method POST
+		path_regexp ^/nodes/[0-9a-fA-F-]{36}/credential$
+	}
+	handle @renewal {
+		reverse_proxy http://api:3001 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# Where every certificate this guardian issues says its issuer's list is:
+	# its CRL distribution point. Reads of four files, nothing else.
+	@ca {
+		method GET HEAD
+		path_regexp ^/ca/[a-z0-9]+(-[a-z0-9]+)*/(ca\.crl|root\.crl|chain\.pem|root\.pem)$
+	}
+	handle @ca {
+		reverse_proxy http://api:3001 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	@otlp path /opentelemetry.proto.collector.*
+	handle @otlp {
+		reverse_proxy h2c://collector:4317 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		reverse_proxy http://mcp:3002 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	handle {
+		reverse_proxy http://app:3000 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+}
+
+# What a proxy is told the client was: the address caddy saw, or on the tunnel's
+# listener the one CF-Connecting-IP names -- {client_ip} either way, replacing
+# whatever X-Forwarded-For the request arrived with. The API and Keycloak trust
+# exactly this one hop, so it is what their records keep.
+
+{$GUARDIAN_HOST} {$GUARDIAN_HOST_IP} {
+	import routes
+}
+
+# The tunnel's door: the same routes, for GUARDIAN_HOST only. Point the tunnel's
+# public hostname at https://caddy:8444 and every record keeps the client's
+# address rather than cloudflared's (docs/deployment.md).
+https://{$GUARDIAN_HOST}:{$CADDY_TUNNEL_PORT:8444} {
+	import routes
+}

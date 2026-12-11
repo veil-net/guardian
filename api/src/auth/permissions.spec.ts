@@ -1,0 +1,144 @@
+import {
+  ALL_PERMISSIONS,
+  RESOURCE_CATALOGUE,
+  ROLE_PERMISSIONS,
+  SERVICE_ACCOUNT_PERMISSIONS,
+  hasPermission,
+  isPermission,
+  isServiceAccountPermission,
+  resolveHumanPermissions,
+  resolvePrincipalPermissions,
+  type Permission,
+} from './permissions';
+import {
+  EXTERNAL_AUDITOR,
+  GuardianRole,
+  SERVICE_ACCOUNT_ROLE,
+  SERVICE_ACCOUNT_SCOPES,
+} from './roles';
+
+describe('RBAC resource catalogue', () => {
+  it('defines unique resources with read/write privileges only', () => {
+    const ids = RESOURCE_CATALOGUE.map((r) => r.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual([
+      'realms',
+      'nodes',
+      'node-control',
+      'realm-members',
+      'telemetry',
+      'inventory',
+      'endpoints',
+      'accounts',
+      'service-accounts',
+      'pki-authorities',
+      'pki-certificates',
+      'audit-logs',
+      'compliance',
+      'audit-workspaces',
+      'stack',
+    ]);
+
+    for (const resource of RESOURCE_CATALOGUE) {
+      expect(resource.privileges.length).toBeGreaterThan(0);
+      expect(resource.privileges).toContain('read');
+      for (const action of resource.privileges) {
+        expect(['read', 'write']).toContain(action);
+      }
+      for (const saAction of resource.serviceAccount) {
+        expect(resource.privileges).toContain(saAction);
+      }
+    }
+  });
+
+  it('rejects legacy ad-hoc scope strings and exposes only <resource>:read|write', () => {
+    for (const perm of ALL_PERMISSIONS) {
+      expect(perm).toMatch(/^[a-z-]+:(read|write)$/);
+      expect(isPermission(perm)).toBe(true);
+    }
+    for (const legacy of [
+      'realms:manage',
+      'nodes:manage',
+      'nodes:control',
+      'accounts:provision-scoped',
+      'pki:read',
+      'pki:manage',
+      'audit:read',
+    ]) {
+      expect(isPermission(legacy)).toBe(false);
+      expect(isServiceAccountPermission(legacy)).toBe(false);
+    }
+    expect(SERVICE_ACCOUNT_SCOPES).toEqual(SERVICE_ACCOUNT_PERMISSIONS);
+  });
+
+  it('keeps human-only resources ungrantable to service accounts', () => {
+    const forbiddenForSa: Permission[] = [
+      'accounts:read',
+      'accounts:write',
+      'service-accounts:read',
+      'service-accounts:write',
+      'audit-workspaces:read',
+      'audit-workspaces:write',
+      'stack:read',
+      'stack:write',
+    ];
+    for (const perm of forbiddenForSa) {
+      expect(SERVICE_ACCOUNT_PERMISSIONS).not.toContain(perm);
+      expect(isServiceAccountPermission(perm)).toBe(false);
+    }
+    expect(SERVICE_ACCOUNT_PERMISSIONS).toContain('pki-authorities:write');
+    expect(SERVICE_ACCOUNT_PERMISSIONS).toContain('compliance:write');
+  });
+
+  it('treats write as implying read on the same resource only', () => {
+    expect(hasPermission(['nodes:write'], 'nodes:read')).toBe(true);
+    expect(hasPermission(['nodes:write'], 'nodes:write')).toBe(true);
+    expect(hasPermission(['nodes:read'], 'nodes:write')).toBe(false);
+    expect(hasPermission(['nodes:write'], 'realms:read')).toBe(false);
+    expect(hasPermission([], 'realms:read')).toBe(false);
+  });
+
+  it('maps the four human roles cleanly and leaves external-auditor empty', () => {
+    // Admin holds every permission in the catalogue.
+    expect(ROLE_PERMISSIONS[GuardianRole.Admin]).toEqual(ALL_PERMISSIONS);
+
+    // Auditor holds read-only permissions (no write, no stack).
+    const auditorPerms = ROLE_PERMISSIONS[GuardianRole.Auditor];
+    expect(auditorPerms.every((p) => p.endsWith(':read'))).toBe(true);
+    expect(auditorPerms).not.toContain('stack:read');
+    expect(auditorPerms).toContain('service-accounts:read');
+    expect(auditorPerms).toContain('audit-logs:read');
+    expect(auditorPerms).toContain('compliance:read');
+
+    // Manager operates fleet, endpoints, and certificates, without global audit logs or admin-only writes.
+    const managerPerms = ROLE_PERMISSIONS[GuardianRole.Manager];
+    expect(managerPerms).toContain('nodes:write');
+    expect(managerPerms).toContain('endpoints:write');
+    expect(managerPerms).toContain('pki-certificates:write');
+    expect(managerPerms).not.toContain('realms:write');
+    expect(managerPerms).not.toContain('node-control:write');
+    expect(managerPerms).not.toContain('accounts:write');
+    expect(managerPerms).not.toContain('service-accounts:read');
+    expect(managerPerms).not.toContain('pki-authorities:write');
+    expect(managerPerms).not.toContain('audit-logs:read');
+
+    // User reads realms, nodes, and telemetry (blocks are allowed explicitly).
+    expect(ROLE_PERMISSIONS[GuardianRole.User]).toEqual([
+      'realms:read',
+      'nodes:read',
+      'telemetry:read',
+    ]);
+
+    // External auditor sits outside the ladder.
+    expect(resolveHumanPermissions([EXTERNAL_AUDITOR])).toEqual([]);
+  });
+
+  it('resolves service-account principal permissions with write implying read', () => {
+    const perms = resolvePrincipalPermissions({
+      roles: [SERVICE_ACCOUNT_ROLE],
+      kind: 'service',
+      scopes: ['realms:write', 'telemetry:read'],
+    });
+    expect(perms).toEqual(['realms:read', 'realms:write', 'telemetry:read']);
+  });
+});

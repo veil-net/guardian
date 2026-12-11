@@ -1,0 +1,209 @@
+# Observability
+
+Because an `anchor` overlay has no central connection broker, Guardian combines two telemetry mechanisms built into `anchor`: **in-band telemetry** for live node status, and **OTLP export** for time-series history, flow visibility, and post-quantum cryptographic inventory.
+
+---
+
+## Two telemetry paths
+
+| Aspect | In-band telemetry | OTLP export |
+|---|---|---|
+| Mechanism | An anchor orders a member of its own realm to report live status | `anchord` pushes OTLP metrics and flow records to the Collector |
+| Payload | Uptime, known peers, connections, reachability, MTU, advertised/accepted routes, and daemon counters (peers appear only by short ID where a counter includes them; never peer lists, traffic, or taint names) | `anchor_*` metrics plus flow records (peers, addresses, destination ports, byte/packet counts, and handshake cryptography unless disabled per node) |
+| Transport | Over the overlay (direct or relayed) | Outbound HTTPS/gRPC over IP to Caddy → Collector |
+| Authorisation | Signed overlay order requiring same-realm membership and `CAPABILITY_TELEMETRY` across the full chain; members cannot opt out | Configured in `conflux.json` at enrolment (`export` block) |
+| Retention | Point-in-time snapshot only | Prometheus (90 days default) and PostgreSQL `inventory_flows` (90 days from last sighting) |
+| Role in Guardian | Primary source for live node status | Historical charts, flows, PQC inventory, and live fallback |
+
+### In-band polling via per-realm admin nodes
+
+Because telemetry orders only cross within the same overlay realm and each `anchord` hosts one anchor, the `api` container runs one lightweight **admin node** per active realm under `/var/lib/anchor/admin/` (`api/src/observability/admin-node.service.ts`). Each daemon runs with `-allow-credentials=false` so it can never mint credentials and signs only its own orders, blocks, and taint records.
+
+Key properties of admin nodes:
+
+- **Automatic lifecycle:** Created in the same transaction as its overlay realm (stored in `admin_nodes`, separate from fleet `nodes`) and kept running by the API.
+- **No user data:** Assigned a unique taint (`guardian-admin-<random>`) that no fleet node shares, preventing peer-to-peer data exchange while still permitting control orders.
+- **Outbound-only:** No TUN interface, no relaying, no port mapping, and no LAN discovery. Dials this Guardian's own genesis nodes over outbound UDP without publishing any port. Persists realm block state across API restarts.
+- **Short-lived read credential:** Holds a 7-day credential renewed daily via `SetRealmCred` carrying only `CAPABILITY_TELEMETRY`.
+- **On-demand control capabilities:** For a block, taint move, or subnet update, `AdminNodeService.withPower` mints a 10-minute credential adding the single requested capability, executes the action, and immediately restores the standing read-only credential (with reconciliation if restoration fails). See [overlay.md](overlay.md#realm-control).
+
+A background poller queries all active nodes every `GUARDIAN_INBAND_INTERVAL_SECONDS` (default 30 s, range 5–300 s; 10 s order timeout) and caches the latest response per node so API reads never fan out per request. Unreachable nodes trigger a connect attempt for the next round. Cached in-band readings remain authoritative for three intervals before falling back to OTLP. Node OTLP export intervals default to 60 s (`GUARDIAN_METRIC_INTERVAL_SECONDS`, range 5–3600 s).
+
+Because `anchor` intersects capabilities down the delegation chain, Guardian can grant `CAPABILITY_TELEMETRY` only when its own upstream delegation includes it. Sub-realms receive all four capabilities (`telemetry`, `block`, `taint`, `subnets`) for their admin nodes; fleet nodes receive none. If the upstream delegation withholds telemetry, admin nodes run without it and the Console falls back to OTLP. Once issued, in-band telemetry continues working even if the upstream delegation above Guardian expires.
+
+### OTLP export alongside renewal
+
+Nodes already reach Guardian over HTTPS port 443 to renew credentials, so routing OTLP/gRPC through Caddy requires no additional firewall rules. For isolated sites where sub-realm nodes cannot reach Guardian directly over IP, point their `export.endpoint` to a local OTel Collector that forwards upstream.
+
+---
+
+## Privacy boundaries
+
+Overlay data privacy and operational telemetry have distinct boundaries:
+
+- **Overlay traffic privacy is enforced cryptographically:** Genesis nodes relay sub-realm circuits without being able to decrypt them or inject traffic. Onion routing hides destinations from relays, and `MayExchangeData` enforces same-realm boundaries at both endpoints.
+- **Operational telemetry leaves nodes over IP:** OTLP export bypasses overlay realm policy because `anchord` sends metrics and flow records directly to the configured Collector endpoint.
+
+Specifically:
+
+> Genesis nodes relay sub-realm traffic without reading or injecting payloads. Operators see only what commissioned nodes report about themselves — live status via the realm's admin node, and OTLP metrics/flows as configured at commissioning.
+>
+> In-band telemetry carries no traffic or peer lists (only aggregate counters, with peer short IDs where a metric labels them).
+>
+> **OTLP flow records contain traffic metadata** (enabled by default, opt-out per node at commissioning): peer AnchorID, overlay addresses, transport, destination port, and byte/packet counts (no payloads; relayed circuits report only adjacent hops and byte counts). For non-overlay interfaces, the observer records destination endpoints, local process/systemd unit, and handshake cryptography for the post-quantum inventory. Both flows and PQC inventory are excluded from `guardian-user` and restricted to `guardian-auditor`, `guardian-manager` (permitted realms), and `guardian-admin`, retained for 90 days.
+
+Guardian is operated as a single-authority deployment (with optional delegation of individual sub-realms to scoped managers or service accounts); the stack administrator controls both the Collector and database.
+
+---
+
+## What was chosen, and what it was chosen against
+
+| Component | Licence | Decision |
+|---|---|---|
+| **OpenTelemetry Collector (contrib)** | Apache 2.0 (CNCF) | **Chosen** — ingests OTLP/gRPC with live-reloading per-node auth (`bearertokenauth`) |
+| **Prometheus** | Apache 2.0 (CNCF) | **Chosen** — stores `anchor_*` time series under their native names |
+| Grafana / Loki / Tempo | AGPLv3 | **Rejected** — AGPL network clause conflicts with defence and regulated procurement (see [architecture.md](architecture.md#licence-position)) |
+| Jaeger | Apache 2.0 (CNCF) | Deferred — adds a third container and retention policy for low-demand control-plane spans |
+| VictoriaMetrics | Apache 2.0 | Viable replacement if fleet scale outgrows Prometheus, though less familiar to assessors |
+| Perses | Apache 2.0 (CNCF) | Unnecessary — Guardian's Console already provides authenticated dashboards |
+
+The `contrib` Collector distribution is used specifically for the `bearertokenauth` extension, which hot-reloads per-node credentials from disk.
+
+`collector/config.yaml` sets `translation_strategy: UnderscoreEscapingWithoutSuffixes` on the Prometheus exporter so `anchor_*` metric names (which declare unit `1`) are stored verbatim without appended `_ratio` suffixes, matching [anchor's observability documentation](https://github.com/veil-net/anchor/blob/main/docs/observability.md).
+
+---
+
+## Per-node credentials, and why they are not hashed
+
+Each node receives a dedicated 256-bit `collectorSecret` separate from its renewal secret so compromising the Collector cannot yield credential-minting tokens. Credentials are issued per node rather than per realm so revoking one node does not require updating and restarting every peer in the realm.
+
+Whenever a node is commissioned or revoked, Guardian rewrites a `0600` token file (one `base64(nodeId:secret)` line per active node) on a volume shared exclusively between `api` and `collector`. `bearertokenauth` watches the file under the `Basic` scheme, so new nodes report immediately and revoked nodes are cut off on their next export without restarting the Collector. (Standard `basicauth` reads `htpasswd` only at startup and would miss live revocations.)
+
+**Server-side identity stamping:** Because nodes supply their own OTLP resource attributes, `collector/config.yaml` (`resource/identity` and `transform/identity`) strips any client-supplied `guardian_node` attribute and overwrites it with the authenticated node ID from the `Authorization` header (clearing the scratch header attribute before export). The API resolves realm membership from PostgreSQL rather than trusting node-supplied labels.
+
+**Why tokens are stored unhashed:** Standard `htpasswd` hashes (`bcrypt`, `md5crypt`, `SHA-1`) are not FIPS-approved password-storage functions. Because each token is 256 bits of CSPRNG output rather than a human password, hashing with non-approved functions would introduce a FIPS compliance exception without providing dictionary-attack protection. The file is mode `0600` in a volume accessible only to `api` and `collector`, and the same secret is already stored in plaintext in each node's `conflux.json`. See [compliance.md](compliance.md#8-collector-credentials-are-stored-unhashed--by-design).
+
+---
+
+## Native `anchor` metric names
+
+Guardian passes `anchor_*` metrics straight through without renaming so queries and charts match [anchor's observability documentation](https://github.com/veil-net/anchor/blob/main/docs/observability.md). Resource attributes (`guardian_node`, `guardian_node_name`, `guardian_realm`, `guardian_realm_name`, `guardian_role`) are underscored rather than dotted so they map cleanly to Prometheus label names without exporter mangling.
+
+---
+
+## Retention, sizing, and what stays the operator's
+
+Prometheus ships with `--storage.tsdb.retention.time=90d` on a Docker Compose volume:
+
+- **Disk sizing:** Prometheus scrapes every 30 s regardless of node export interval. Each node's `anchor_*` metrics use a few megabytes per month; size the volume for your fleet count and host it on encrypted storage ([deployment.md](deployment.md#2-encrypted-volumes-sc-28)).
+- **Backups:** Prometheus data is non-authoritative historical telemetry; losing it drops charts, not control-plane state.
+- **SIEM forwarding:** To forward OTLP telemetry off-host, add a second exporter to `collector/config.yaml` and rebuild the Collector image.
+- **Cardinality:** `anchor`'s `cardinality_limit` defaults to 2,000 attribute sets per instrument; adjust deliberately for very large realms.
+
+---
+
+## Flows
+
+When a node runs with `conflux up --observe` (enabled by default unless "Observe traffic" is unchecked at commissioning), `anchor`'s observer emits `anchor.observed_flow` log records every 60 s and on flow completion, plus `anchor.circuit` records for relayed circuits.
+
+- **Toggling on a node:** Disable with `conflux up --no-observe`, or enable with `conflux up --observe` (add `--export <GUARDIAN_OTLP_ENDPOINT>` if the node was commissioned without flows enabled).
+- **Prometheus aggregation (`logs/flows`):** The Collector normalises overlay flow records (`transform/overlay`) and converts them into `anchor_flow_{out,in}_{bytes,packets}_total` and `anchor_circuit_bytes_total` counters keyed by peer, overlay addresses, transport, destination port, and node role (`anchor_flow_role`: `client`, `server`, `forwarded`, `unknown`). Source ports, flow IDs, relay paths, and daemon logs are dropped to keep cardinality bounded. `delta_to_cumulative` expires idle series after 15 minutes and caps active tracked flows at 200,000.
+- **Node and realm queries:** Readable by `guardian-manager` (permitted realms), `guardian-auditor`, and `guardian-admin`:
+  - `GET /realms/:realmId/nodes/:id/flows?window=15m|1h|24h`: up to 500 largest flows seen on that node.
+  - `GET /realms/:realmId/flows?window&top=1..500`: realm-wide `topk` (default 100) deduplicated across both endpoints of an intra-realm flow (keeping the larger byte count and the initiating `client` AnchorID).
+
+---
+
+## The post-quantum inventory
+
+The Collector's second log pipeline (`logs/inventory` in `collector/config.yaml`) forwards `anchor.observed_flow` records from both overlay and host interfaces to `http://api:3001/otlp/v1/logs` over the internal Docker network, stripping offered cipher-suite lists and batching every 5 s or 512 records (up to 64 queued batches with backoff).
+
+- **Internal-only authentication:** Caddy and the Console BFF do not route `/otlp/*`. The API validates `secrets/inventory_token` in constant time, parses JSON/gzip bodies up to 4 MiB, skips malformed individual rows (SQLSTATE 22/23) without dropping valid batch peers, and returns `503` on transient database outages so the Collector retries.
+- **Stored fields (`inventory_flows`):** Upserted per `(node, source, role, server, port, transport, protocol, application, key exchange, group, blocker, TLS version, cipher)` with flow/byte/packet totals, PQ offer flag, authentication class, systemd unit, overlay peer, first/last seen timestamps, and the latest handshake metadata (offered/selected groups, signature schemes, ALPN, ECH, SNI, TLS 1.2 leaf algorithms, SSH methods/banners, QUIC version).
+- **Excluded fields:** Client IP/port, UID, PID, flow ID, relay paths, offered cipher lists, and packet payloads. Records from unknown/revoked nodes or older than retention are discarded.
+- **Retention:** Rows are pruned hourly once 90 days have elapsed since `last_seen`.
+
+### Risk classification
+
+Risk tiers are computed dynamically at read time (`api/src/inventory/inventory.risk.ts`) so policy switches (`?policy=nist|cnsa`) apply immediately to historical data:
+
+| Tier | Criteria | Stable `riskCode` values |
+|---|---|---|
+| **Critical** | Immediately broken/weak: NULL ciphers, TLS ≤ 1.1, TLS ≤ 1.2 with RSA key transport or no forward secrecy, anonymous suites, SHA-1 SSH key exchange (RFC 9142) | `null-cipher`, `legacy-tls`, `rsa-key-transport`, `no-forward-secrecy`, `anonymous`, `ssh-sha1` |
+| **High** | Classical key exchange vulnerable to harvest-now-decrypt-later; also probed TLS endpoints negotiating classical key exchange | `classical`, `endpoint-classical` |
+| **Medium** | Non-NIST PQ groups (`sntrup761`, Kyber drafts), NIST groups below `ML-KEM-1024` under CNSA 2.0, classical signatures on PQ-capable endpoints, or classical issued certificates | `not-nist`, `below-cnsa`, `classical-signature` |
+| **Quantum-safe** | Hybrid or pure ML-KEM (FIPS 203) meeting the active policy | `hybrid`, `pqc` |
+| **Not assessed** | Resumed session, incomplete handshake, or opaque application-layer encryption (SQL Server, Oracle, OPC UA, PostgreSQL GSSAPI, RDP, SNMPv3) | `resumed`, `not-observed`, `unreadable` |
+| **No cryptography** | Cleartext protocols with no key exchange (ICMP, DNS, plain HTTP); excluded from quantum-safe percentage | `none` |
+
+A **service pair** (application → destination service) inherits its worst assessed risk across observing nodes (any observed cryptography outranks *No cryptography*), plus the application protocol (`network.protocol.name`, e.g., PostgreSQL over TLS or Modbus/TCP). Critical and High pairs also carry a **blocker**: `replace` (fixed classical protocols such as WireGuard/x25519), `server` (client offered PQ but server chose classical), `client` (client offered no PQ; flagged `server-ready` if the same server negotiated PQ elsewhere), or `unclear`.
+
+---
+
+## API endpoints and query design
+
+Prometheus runs exclusively on `guardian-internal` with no authentication; only the API queries it using fixed, parameterised PromQL templates (`node-metrics.catalogue.ts`) rather than proxying arbitrary PromQL.
+
+Telemetry routes (`guardian-user` scoped to owned nodes; `guardian-manager` scoped to permitted realms; `guardian-auditor` and `guardian-admin` across all realms; flow routes exclude `guardian-user`):
+
+```
+GET /realms/:realmId/telemetry                All active nodes with live status
+GET /realms/:realmId/telemetry/hour           Realm aggregate counters (last hour)
+GET /realms/:realmId/telemetry/series         Per-node connection series (?range=1h|6h|24h|7d)
+GET /realms/:realmId/nodes/:id/telemetry      Single node summary
+GET /realms/:realmId/nodes/:id/in-band        Latest raw in-band snapshot
+GET /realms/:realmId/nodes/:id/metrics        Full metric history (?range=1h|6h|24h|7d)
+GET /realms/:realmId/nodes/:id/flows          Node flows (?window=15m|1h|24h) — manager / auditor / admin
+GET /realms/:realmId/flows                    Top realm flows (?window&top=1..500) — manager / auditor / admin
+```
+
+Post-quantum inventory routes (`guardian-manager` for permitted realms, `guardian-auditor`, and `guardian-admin`; accepts `?window=24h|7d|30d|90d`, `source=interfaces|overlay|all`, `policy=nist|cnsa`):
+
+```
+GET /realms/:realmId/inventory                Coverage, summary, ranked service pairs, changes, trend
+GET /realms/:realmId/inventory/services/:id   Single service pair detail and evidence
+GET /realms/:realmId/inventory/machines       Per-node observer coverage and readiness
+GET /realms/:realmId/inventory/plan           Prioritised migration steps and policy diff
+GET /realms/:realmId/inventory/cbom           CycloneDX 1.6 CBOM for one realm
+GET /realms/:realmId/inventory/csv            CSV export (one row per service pair)
+GET /realms/:realmId/inventory/report         Readiness report for one realm (logged)
+GET /inventory/cbom                           Merged CycloneDX 1.6 CBOM across all active realms
+GET /inventory/report                         Combined readiness report across all active realms (logged)
+```
+
+### Readiness reports and migration plans
+
+- **Migration plan (`/plan`):** Groups all Critical and High service pairs into deduplicated remediation steps (one per server, client application, or protocol replacement), ordered with Critical findings first and then by affected flow volume, mapped against the active profile's regulatory deadlines (`us-dod` OMB M-26-15 / EO 14412 / CNSA 2.0, `au-ism` end of 2030, `uk-mod` NCSC 2028/2031/2035). Also returns `other` comparing results under the alternate policy (`nist` vs `cnsa`).
+- **Merged CBOM (`/inventory/cbom`):** Combines all active realms into a single schema-validated CycloneDX 1.6 document with realm-qualified `bom-ref` identifiers (`realm/<id>/service/<pair>`) and deduplicated cryptographic assets.
+- **Readiness report (`/report`):** Aggregates posture, coverage exclusions, numbered findings (`PQ-01`–`PQ-13` mapping directly to `riskCode`), migration steps (`S-01`+), control catalogue links, and appendices for print/PDF export. Every read is recorded in `evidence_downloads` (`readiness-report`) before returning; the report ID matches that audit record (see [gap 21](compliance.md#21-the-readiness-report-is-unsigned)).
+
+### Telemetry response guarantees
+
+- **Database-driven node list:** Nodes are loaded from PostgreSQL first and joined with telemetry so silent or never-seen nodes are always visible.
+- **Explicit `null` for missing readings:** Silent nodes report `null` rather than `0`, distinguishing "zero connections" from "no telemetry received".
+- **Dual-source merge:** Fresh in-band readings (< 90 s) take precedence over Prometheus OTLP samples. Responses include `source`, `otlpLastSeen`, and any in-band error so neither path masks a failure in the other.
+- **Explicit backend health:** Responses report `prometheus: ok | down | none` alongside `inBand: running | starting | withheld | failed | off` so a Prometheus outage is never mistaken for a dark fleet.
+
+Seven live summary metrics are surfaced per node (connections, known peers, neighbours, reachability, overlay MTU, advertised routes, relay circuits, plus in-band uptime). Over OTLP, reachability and MTU emit on change only and Guardian normalises OTLP's 0-based reachability enum to match the protobuf enum used in-band.
+
+---
+
+## Node-side `conflux` configuration
+
+Setting export over the daemon socket (`conflux anchorctl export -endpoint …`) lasts only until daemon restart or `SIGHUP`. Durable configuration lives in the `export` block of `conflux.json`, which `conflux enrol` imports once from Guardian's manifest and renders into `anchord`'s config on every start:
+
+| Source | Persistence |
+|---|---|
+| `conflux.json` `export` block | Persists across restarts until edited |
+| `conflux anchorctl export -endpoint …` | Temporary until next restart or `SIGHUP` |
+| `SIGHUP` | Reloads `conflux.json`, discarding runtime overrides |
+
+`conflux status` displays both the configured endpoint and the active `ExportSource` so runtime overrides are immediately visible.
+
+---
+
+## Related
+
+- [overlay.md](overlay.md) — overlay realm hierarchy and genesis relaying
+- [architecture.md](architecture.md) — licence policy and stack topology
+- [compliance.md](compliance.md) — security review of the Collector and flow metadata

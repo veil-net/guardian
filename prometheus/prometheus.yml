@@ -1,0 +1,18 @@
+# One target, on the internal network.
+#
+# The collector is what nodes talk to; this scrapes what the collector has
+# accumulated. Prometheus itself is never reachable from outside the stack --
+# it holds every node's operational detail and has no authentication of its own.
+
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+scrape_configs:
+  - job_name: anchors
+    static_configs:
+      - targets: ['collector:8889']
+    # `honor_labels` so the realm and node labels the collector attached are not
+    # overwritten by the job's own. Without it every series would be labelled
+    # with the collector rather than with the machine that reported it.
+    honor_labels: true

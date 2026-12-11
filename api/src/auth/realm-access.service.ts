@@ -1,0 +1,373 @@
+import {
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, eq, gt, isNull } from 'drizzle-orm';
+
+import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  accountRealmScopes,
+  nodes,
+  realmMembers,
+  realms,
+  serviceAccountRealms,
+  type AccountRealmScope,
+  type RealmMemberAccess,
+} from '../database/schema';
+import {
+  isAdminRole,
+  isAuditorOnlyRole,
+  isManagerRole,
+  isUserOnlyRole,
+  onTheLadder,
+  SERVICE_ACCOUNT_ROLE,
+  type GuardianPrincipal,
+} from './roles';
+
+export interface UserRealmMembership {
+  realmId: string;
+  realmName: string;
+  access: RealmMemberAccess;
+}
+
+export type HumanRealmScope = 'all' | 'specific' | 'owned-nodes' | 'none';
+
+/**
+ * Single authoritative resource-scoping engine for overlay realms and nodes.
+ *
+ * Resolves every principal onto two orthogonal boundaries:
+ *   - **Realm scope**:
+ *     - `guardian-admin`, `guardian-auditor`, `guardian-manager (scope=all)`,
+ *       and `service-account (realmScope=all)` -> all realms (`null`)
+ *     - `guardian-manager (scope=specific)` -> active allocated sub-realms
+ *       (`depth > 0`, `status = 'active'`) in `realm_members` (404 outside)
+ *     - `guardian-user` -> active realms where the user owns >= 1 node
+ *       (`nodes.owner_subject = subject`) (404 outside)
+ *     - `service-account (specific | own-created)` -> active sub-realms in
+ *       `service_account_realms` or minted by `subject` (404 outside)
+ *   - **Node scope**:
+ *     - `guardian-user` -> strictly `nodes.owner_subject = subject` (404 on
+ *       unowned nodes)
+ *     - all other authorized principals -> all nodes in their accessible realms
+ */
+@Injectable()
+export class RealmAccessService {
+  constructor(@Inject(DRIZZLE) private readonly db: Database) {}
+
+  isServiceAccount(user: GuardianPrincipal): boolean {
+    return user.kind === 'service' || user.roles.includes(SERVICE_ACCOUNT_ROLE);
+  }
+
+  isAdmin(user: GuardianPrincipal): boolean {
+    return !this.isServiceAccount(user) && isAdminRole(user.roles);
+  }
+
+  isAuditorOnly(user: GuardianPrincipal): boolean {
+    return !this.isServiceAccount(user) && isAuditorOnlyRole(user.roles);
+  }
+
+  isUserOnly(user: GuardianPrincipal): boolean {
+    return !this.isServiceAccount(user) && isUserOnlyRole(user.roles);
+  }
+
+  /**
+   * Returns `'specific'` when a non-admin `guardian-manager` has been explicitly
+   * locked to allocated sub-realms in `account_realm_scopes`; `'all'` otherwise.
+   */
+  async managerRealmScope(user: GuardianPrincipal): Promise<AccountRealmScope> {
+    if (this.isServiceAccount(user) || this.isAdmin(user)) return 'all';
+    if (!isManagerRole(user.roles)) return 'all';
+    const [row] = await this.db
+      .select({ realmScope: accountRealmScopes.realmScope })
+      .from(accountRealmScopes)
+      .where(eq(accountRealmScopes.subject, user.subject))
+      .limit(1);
+    return row?.realmScope === 'specific' ? 'specific' : 'all';
+  }
+
+  async isScopedManager(user: GuardianPrincipal): Promise<boolean> {
+    return (await this.managerRealmScope(user)) === 'specific';
+  }
+
+  /** Effective realm-scope descriptor for `/auth/me` on human accounts. */
+  async humanRealmScope(user: GuardianPrincipal): Promise<HumanRealmScope> {
+    if (this.isAdmin(user) || this.isAuditorOnly(user)) return 'all';
+    if (isManagerRole(user.roles)) return this.managerRealmScope(user);
+    if (this.isUserOnly(user)) return 'owned-nodes';
+    return 'none';
+  }
+
+  /**
+   * Returns `user.subject` when the caller is a `guardian-user` restricted to
+   * owned nodes only, or `null` when all nodes in accessible realms are visible.
+   */
+  ownedNodeFilter(user: GuardianPrincipal): string | null {
+    return this.isUserOnly(user) ? user.subject : null;
+  }
+
+  /**
+   * Ensures deployment-wide routes (PKI, global audit, cross-realm reports,
+   * global accounts) are reachable only by principals with all-realms access
+   * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
+   */
+  async assertAllRealms(
+    user: GuardianPrincipal,
+    message = 'Deployment-wide access requires access to all realms.',
+  ): Promise<void> {
+    if (this.isServiceAccount(user)) {
+      if (user.realmScope !== 'all') throw new ForbiddenException(message);
+      return;
+    }
+    if (!onTheLadder(user.roles) || this.isUserOnly(user)) {
+      throw new ForbiddenException(message);
+    }
+    if (await this.isScopedManager(user)) {
+      throw new ForbiddenException(message);
+    }
+  }
+
+  /**
+   * Returns `null` when the caller may list all realms, or the explicit list
+   * of overlay realm UUIDs visible to them.
+   */
+  async readableRealmIds(user: GuardianPrincipal): Promise<string[] | null> {
+    if (this.isServiceAccount(user)) {
+      if (user.realmScope === 'all') return null;
+      if (user.realmScope === 'specific') {
+        if (!user.serviceAccountId) return [];
+        const rows = await this.db
+          .select({ realmId: serviceAccountRealms.realmId })
+          .from(serviceAccountRealms)
+          .innerJoin(realms, eq(realms.id, serviceAccountRealms.realmId))
+          .where(
+            and(
+              eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
+              gt(realms.depth, 0),
+              eq(realms.status, 'active'),
+            ),
+          );
+        return rows.map((r) => r.realmId);
+      }
+      if (user.realmScope === 'own-created') {
+        const rows = await this.db
+          .select({ id: realms.id })
+          .from(realms)
+          .where(
+            and(
+              eq(realms.createdBy, user.subject),
+              gt(realms.depth, 0),
+              eq(realms.status, 'active'),
+            ),
+          );
+        return rows.map((r) => r.id);
+      }
+      return [];
+    }
+
+    if (this.isAdmin(user) || this.isAuditorOnly(user)) return null;
+
+    if (isManagerRole(user.roles)) {
+      if ((await this.managerRealmScope(user)) === 'all') return null;
+      const rows = await this.db
+        .select({ realmId: realmMembers.realmId })
+        .from(realmMembers)
+        .innerJoin(realms, eq(realms.id, realmMembers.realmId))
+        .where(
+          and(
+            eq(realmMembers.subject, user.subject),
+            isNull(realmMembers.removedAt),
+            gt(realms.depth, 0),
+            eq(realms.status, 'active'),
+          ),
+        );
+      return rows.map((r) => r.realmId);
+    }
+
+    if (this.isUserOnly(user)) {
+      const rows = await this.db
+        .selectDistinct({ realmId: nodes.realmId })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            eq(nodes.ownerSubject, user.subject),
+            eq(realms.status, 'active'),
+          ),
+        );
+      return rows.map((r) => r.realmId);
+    }
+
+    return [];
+  }
+
+  /**
+   * Verifies `user` may reach `realmId` at the requested access level.
+   * Throws `NotFoundException` (404) when the realm is outside the caller's
+   * boundary, or `ForbiddenException` (403) when a read-only viewer attempts
+   * an operator action on a realm they can see.
+   */
+  async assertRealmAccess(
+    realmId: string,
+    user: GuardianPrincipal,
+    requiredAccess: RealmMemberAccess = 'viewer',
+  ): Promise<void> {
+    if (this.isServiceAccount(user)) {
+      if (user.realmScope === 'all') return;
+      if (user.realmScope === 'specific') {
+        if (!user.serviceAccountId) {
+          throw new NotFoundException('Realm not found.');
+        }
+        const [row] = await this.db
+          .select({ realmId: serviceAccountRealms.realmId })
+          .from(serviceAccountRealms)
+          .innerJoin(realms, eq(realms.id, serviceAccountRealms.realmId))
+          .where(
+            and(
+              eq(serviceAccountRealms.serviceAccountId, user.serviceAccountId),
+              eq(serviceAccountRealms.realmId, realmId),
+              gt(realms.depth, 0),
+              eq(realms.status, 'active'),
+            ),
+          )
+          .limit(1);
+        if (!row) throw new NotFoundException('Realm not found.');
+        return;
+      }
+      if (user.realmScope === 'own-created') {
+        const [row] = await this.db
+          .select({ id: realms.id })
+          .from(realms)
+          .where(
+            and(
+              eq(realms.id, realmId),
+              eq(realms.createdBy, user.subject),
+              gt(realms.depth, 0),
+              eq(realms.status, 'active'),
+            ),
+          )
+          .limit(1);
+        if (!row) throw new NotFoundException('Realm not found.');
+        return;
+      }
+      throw new NotFoundException('Realm not found.');
+    }
+
+    if (this.isAdmin(user)) return;
+
+    if (this.isAuditorOnly(user)) {
+      if (requiredAccess === 'operator') {
+        throw new ForbiddenException('Auditor access is read-only.');
+      }
+      return;
+    }
+
+    if (isManagerRole(user.roles)) {
+      if ((await this.managerRealmScope(user)) === 'all') return;
+      const [row] = await this.db
+        .select({ access: realmMembers.access })
+        .from(realmMembers)
+        .innerJoin(realms, eq(realms.id, realmMembers.realmId))
+        .where(
+          and(
+            eq(realmMembers.realmId, realmId),
+            eq(realmMembers.subject, user.subject),
+            isNull(realmMembers.removedAt),
+            gt(realms.depth, 0),
+            eq(realms.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!row) throw new NotFoundException('Realm not found.');
+      if (requiredAccess === 'operator' && row.access !== 'operator') {
+        throw new ForbiddenException(
+          'Operator access on this sub-realm is required.',
+        );
+      }
+      return;
+    }
+
+    if (this.isUserOnly(user)) {
+      if (requiredAccess === 'operator') {
+        throw new ForbiddenException(
+          'Manager access is required for this action.',
+        );
+      }
+      const [owned] = await this.db
+        .select({ id: nodes.id })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            eq(nodes.realmId, realmId),
+            eq(nodes.ownerSubject, user.subject),
+            eq(realms.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!owned) throw new NotFoundException('Realm not found.');
+      return;
+    }
+
+    throw new ForbiddenException();
+  }
+
+  /**
+   * Verifies `user` may read `nodeId` in `realmId`.
+   * For `guardian-user`, enforces `nodes.owner_subject = user.subject` (404
+   * otherwise); for all other roles, delegates to `assertRealmAccess`.
+   */
+  async assertNodeAccess(
+    realmId: string,
+    nodeId: string,
+    user: GuardianPrincipal,
+    requiredAccess: RealmMemberAccess = 'viewer',
+  ): Promise<void> {
+    if (this.isUserOnly(user)) {
+      if (requiredAccess === 'operator') {
+        throw new ForbiddenException(
+          'Manager access is required for this action.',
+        );
+      }
+      const [owned] = await this.db
+        .select({ id: nodes.id })
+        .from(nodes)
+        .innerJoin(realms, eq(realms.id, nodes.realmId))
+        .where(
+          and(
+            eq(nodes.id, nodeId),
+            eq(nodes.realmId, realmId),
+            eq(nodes.ownerSubject, user.subject),
+            eq(realms.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (!owned) throw new NotFoundException('Node not found.');
+      return;
+    }
+    await this.assertRealmAccess(realmId, user, requiredAccess);
+  }
+
+  /** Active sub-realm allocations for a scoped manager (used by `/auth/me` and People views). */
+  async membershipsForSubject(subject: string): Promise<UserRealmMembership[]> {
+    const rows = await this.db
+      .select({
+        realmId: realmMembers.realmId,
+        realmName: realms.name,
+        access: realmMembers.access,
+      })
+      .from(realmMembers)
+      .innerJoin(realms, eq(realms.id, realmMembers.realmId))
+      .where(
+        and(
+          eq(realmMembers.subject, subject),
+          isNull(realmMembers.removedAt),
+          gt(realms.depth, 0),
+          eq(realms.status, 'active'),
+        ),
+      )
+      .orderBy(realms.name);
+    return rows;
+  }
+}

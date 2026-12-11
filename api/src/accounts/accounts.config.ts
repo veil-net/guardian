@@ -1,0 +1,47 @@
+import { registerAs } from '@nestjs/config';
+
+import {
+  keycloakClientConfig,
+  type KeycloakClientConfig,
+} from '../common/keycloak';
+
+/**
+ * How the API reaches Keycloak's admin API for account management.
+ *
+ * **Absent is a supported state.** The API e2e harness never mounts the
+ * `guardian-accounts` secret; the accounts routes then answer 503 naming the
+ * fix, and everything else runs as it does.
+ */
+export interface AccountsConfig extends KeycloakClientConfig {
+  /**
+   * Who holds the accounts. Brokered: the agency IdP, whose groups grant the
+   * roles at every sign-in -- so guardian creates, re-roles and deletes nobody
+   * there.
+   */
+  mode: 'standalone' | 'brokered';
+}
+
+export const ACCOUNTS_CONFIG = 'accounts';
+
+export function loadAccountsConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): AccountsConfig {
+  const mode = env.GUARDIAN_MODE ?? 'standalone';
+  if (mode !== 'standalone' && mode !== 'brokered') {
+    throw new Error(
+      `GUARDIAN_MODE is ${mode}, and wants standalone or brokered`,
+    );
+  }
+
+  return {
+    ...keycloakClientConfig(
+      env,
+      'KEYCLOAK_ACCOUNTS_CLIENT_ID',
+      'guardian-accounts',
+      'KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE',
+    ),
+    mode,
+  };
+}
+
+export default registerAs(ACCOUNTS_CONFIG, () => loadAccountsConfig());

@@ -1,0 +1,217 @@
+import {
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
+
+import { CurrentUser, RequirePermission } from '../auth/decorators';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { highest, type GuardianPrincipal } from '../auth/roles';
+import { CurrentActor, type Actor } from '../common/actor';
+import { attachment } from '../common/files';
+import {
+  InventoryQueryDto,
+  withDefaults,
+  type InventoryView,
+  type MachineView,
+  type ServiceDetail,
+} from './inventory.dto';
+import type { PlanView } from './inventory.plan';
+import { InventoryService } from './inventory.service';
+import { exportName, type ReadinessReport } from './report';
+import { ReportService } from './report.service';
+
+/**
+ * A realm's post-quantum inventory: every service its machines' observers saw
+ * an application reach, how its keys were agreed, and how exposed that is.
+ *
+ * **`auditor`, like flows.** The rows say which servers a machine talks to, on
+ * what port, from which process and how much — the same class of record as a
+ * node's flows and a renewal's source address, which are auditor-only already.
+ * A `user` is refused with 403.
+ *
+ * **Scoped as `GET /realms/:realmId/telemetry` is**: the realm by its id (404
+ * if there is none), and the active nodes in it — that realm's own, not its
+ * sub-realms'. A node revoked since is not read.
+ */
+@Controller('realms/:realmId/inventory')
+export class InventoryController {
+  constructor(
+    private readonly inventory: InventoryService,
+    private readonly reports: ReportService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
+
+  /** Coverage, the summary, the services worst first, changes and the trend. */
+  @Get()
+  @RequirePermission('inventory:read')
+  async view(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<InventoryView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    return this.inventory.inventory(realmId, withDefaults(query));
+  }
+
+  /** Every active node: whether it observes, and what it reported. */
+  @Get('machines')
+  @RequirePermission('inventory:read')
+  async machines(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<MachineView[]> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    return this.inventory.machines(realmId, withDefaults(query));
+  }
+
+  /**
+   * The migration plan over every pair in scope, uncapped: its steps in
+   * order, each with its pairs' ids, and what the other policy would move.
+   */
+  @Get('plan')
+  @RequirePermission('inventory:read')
+  async plan(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<PlanView> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    return this.inventory.plan(realmId, withDefaults(query));
+  }
+
+  /** One service pair in full: why, the evidence, and who saw it. 404 out of scope. */
+  @Get('services/:id')
+  @RequirePermission('inventory:read')
+  async service(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id') id: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<ServiceDetail> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    return this.inventory.service(realmId, id, withDefaults(query));
+  }
+
+  /**
+   * The realm's readiness report, as one document; recorded, under the id
+   * it carries, before it is answered.
+   */
+  @Get('report')
+  @RequirePermission('inventory:read')
+  async report(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentActor() actor: Actor,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<ReadinessReport> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const includeGlobal =
+      !(await this.realmAccess.isScopedManager(user)) &&
+      (!this.realmAccess.isServiceAccount(user) || user.realmScope === 'all');
+    return this.reports.report(
+      realmId,
+      withDefaults(query),
+      actor,
+      highest(user.roles),
+      { includeGlobal },
+    );
+  }
+
+  /** The inventory as a CycloneDX 1.6 CBOM, to save. */
+  @Get('cbom')
+  @RequirePermission('inventory:read')
+  async cbom(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const { realm, bom } = await this.inventory.cbom(
+      realmId,
+      withDefaults(query),
+    );
+
+    return attachment({
+      body: JSON.stringify(bom, null, 2),
+      type: 'application/vnd.cyclonedx+json',
+      name: `${exportName(realm.name, new Date())}-cbom.json`,
+    });
+  }
+
+  /** The inventory as CSV, one line per service pair, to save. */
+  @Get('csv')
+  @RequirePermission('inventory:read')
+  async csv(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    const { realm, csv } = await this.inventory.csv(
+      realmId,
+      withDefaults(query),
+    );
+
+    return attachment({
+      body: csv,
+      type: 'text/csv; charset=utf-8',
+      name: `${exportName(realm.name, new Date())}-inventory.csv`,
+    });
+  }
+}
+
+/**
+ * The inventory across every realm this guardian holds: `GET /inventory/cbom`,
+ * one CycloneDX 1.6 BOM, each realm a platform and its services its own; and
+ * `GET /inventory/report`, every active realm's readiness report in one.
+ */
+@Controller('inventory')
+export class AllRealmsInventoryController {
+  constructor(
+    private readonly inventory: InventoryService,
+    private readonly reports: ReportService,
+    private readonly realmAccess: RealmAccessService,
+  ) {}
+
+  @Get('report')
+  @RequirePermission('inventory:read')
+  async report(
+    @Query() query: InventoryQueryDto,
+    @CurrentActor() actor: Actor,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<ReadinessReport> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm inventory requires access to all realms.',
+    );
+    return this.reports.report(
+      null,
+      withDefaults(query),
+      actor,
+      highest(user.roles),
+    );
+  }
+
+  @Get('cbom')
+  @RequirePermission('inventory:read')
+  async cbom(
+    @Query() query: InventoryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm CBOM requires access to all realms.',
+    );
+    const bom = await this.inventory.allRealmsCbom(withDefaults(query));
+    return attachment({
+      body: JSON.stringify(bom, null, 2),
+      type: 'application/vnd.cyclonedx+json',
+      name: `${exportName('all realms', new Date())}-cbom.json`,
+    });
+  }
+}

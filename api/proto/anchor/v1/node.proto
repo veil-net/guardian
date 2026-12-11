@@ -1,0 +1,651 @@
+// Observing and steering a running anchor.
+syntax = "proto3";
+
+package anchor.v1;
+
+import "anchor/v1/common.proto";
+
+option go_package = "github.com/veil-net/anchor/api/anchor/v1;anchorv1";
+
+// Node observes and steers the running anchor.
+//
+// Every method here needs one: they return FAILED_PRECONDITION when the daemon is
+// hosting nothing, which is the same answer Lifecycle.Status reports as running=false.
+service Node {
+  // ListPeers returns the membership view: every anchor known, not only those
+  // connected.
+  rpc ListPeers(ListPeersRequest) returns (ListPeersResponse);
+
+  // RouteTo reports how this anchor would reach another right now.
+  rpc RouteTo(RouteToRequest) returns (RouteToResponse);
+
+  // Connect opens a connection, directly or through a relay.
+  //
+  // It dials the peer's addresses even while the anchor is holding its own redials to that
+  // peer off after failures: this is somebody asking to find out now. The outcome is still
+  // recorded, so the anchor's automatic attempts afterwards are held off as before.
+  rpc Connect(ConnectRequest) returns (ConnectResponse);
+
+  // PunchTo tries to replace a relayed path with a direct one.
+  //
+  // Best-effort by nature: a symmetric translator on either side makes it impossible,
+  // and the answer says which.
+  rpc PunchTo(PunchToRequest) returns (PunchToResponse);
+
+  // WatchEvents streams what happens to this anchor until the client goes away.
+  //
+  // The stream is lossy on purpose. A client that stops reading loses history rather
+  // than stalling the anchor, and dropped_since_last says how much — the alternative
+  // is letting an operator's slow terminal apply backpressure to a network.
+  //
+  // The response headers are sent once the watcher is registered, so a client that waits
+  // for them knows every event from that moment reaches it.
+  rpc WatchEvents(WatchEventsRequest) returns (stream Event);
+
+  // GetMetrics returns a snapshot of the counters, gauges and observations the anchor
+  // has reported since it started.
+  rpc GetMetrics(GetMetricsRequest) returns (GetMetricsResponse);
+
+  // CollectTelemetry asks one anchor in this realm to report its own status, routes and
+  // counters: a Telemetry order, which this anchor's credential must grant (the telemetry
+  // capability).
+  //
+  // A pull, once, on demand, to that anchor alone: on the connection this anchor holds to it,
+  // or along the path a frame to it would take through relays. Nothing is dialled for it.
+  // The call's deadline is the order's lifetime, how long the answer is waited for, cut short at
+  // ten minutes and at the expiry of this anchor's own credential.
+  //
+  // PERMISSION_DENIED with REASON_ORDER_REFUSED when a rule refuses it, here or at the target,
+  // and the message says which: the capability, another realm, the target itself, the
+  // order's lifetime, or one that does not verify. UNAVAILABLE with REASON_ORDER_UNREACHABLE
+  // when there is no path to the target; DEADLINE_EXCEEDED with REASON_ORDER_TIMEOUT when a
+  // lifetime cut short ended before the answer came (one that is the call's deadline ends the
+  // call on the caller's side first, as DEADLINE_EXCEEDED); UNAVAILABLE with
+  // REASON_ORDER_FAILED when the target answered with an error of its own.
+  rpc CollectTelemetry(CollectTelemetryRequest) returns (CollectTelemetryResponse);
+
+  // BlockPeer blocks one anchor of this realm: every member treats it as an outsider, as it
+  // treats an anchor of another tree, until not_after or until a member unblocks it. It is
+  // not stopped: each member closes its connections with it, and ignores its dials, refused at
+  // their knock, for as long as the block lasts. The block names the anchor's ID and nothing else.
+  //
+  // A block is an entry of the realm's knowledge: signed by this anchor's identity, carrying
+  // its credential chain, held by every member, written down by each and handed to a member
+  // that was away when it is back. The response says how many members it reached as it
+  // spread; the rest are handed it when next heard from.
+  //
+  // PERMISSION_DENIED with REASON_BLOCK_REFUSED when this anchor's own credential does not
+  // grant block, when the target is this anchor, or when the target is not proved to be in
+  // this anchor's own realm — a realm above may carry a descendant's traffic and may not shut
+  // it out. INVALID_ARGUMENT for a reason past 256 bytes or an end that has passed.
+  rpc BlockPeer(BlockPeerRequest) returns (BlockPeerResponse);
+
+  // UnblockPeer lifts a block: the anchor is a member again on every member the unblock
+  // reaches, and its dials pass the knock again. Any member whose credential grants block may,
+  // whoever issued the block.
+  // PERMISSION_DENIED with REASON_BLOCK_REFUSED without the capability or for an anchor that
+  // is not blocked.
+  rpc UnblockPeer(UnblockPeerRequest) returns (UnblockPeerResponse);
+
+  // ListBlocks returns every block in force on this anchor.
+  rpc ListBlocks(ListBlocksRequest) returns (ListBlocksResponse);
+
+  // ReadPeerTaints reads another member's compartments as it claims them: a Taints order,
+  // which this anchor's credential must grant taint for. Tags only — a compartment's name
+  // never travels. The errors are an order's, as CollectTelemetry's.
+  rpc ReadPeerTaints(ReadPeerTaintsRequest) returns (ReadPeerTaintsResponse);
+
+  // SetPeerTaints moves another member to the compartments named: a Taints order, which the
+  // member carries out by writing the grant down, moving to it, and publishing it to the realm,
+  // so every member holds it to the new set. Its current generation is read first and the
+  // grant is the next. INVALID_ARGUMENT for a name that cannot be a compartment's, or more
+  // names than an anchor may carry. PERMISSION_DENIED with REASON_ORDER_REFUSED when this
+  // anchor's credential does not grant taint, when the member was started without a directory,
+  // or when another grant reached it first; the message names which.
+  rpc SetPeerTaints(SetPeerTaintsRequest) returns (SetPeerTaintsResponse);
+
+  // ReadPeerSubnets reads what another member offers to forward for the realm, and where its
+  // list came from: a Subnets order, which this anchor's credential must grant subnets for.
+  // The errors are an order's, as CollectTelemetry's.
+  rpc ReadPeerSubnets(ReadPeerSubnetsRequest) returns (ReadPeerSubnetsResponse);
+
+  // SetPeerSubnets overwrites what another member offers to forward with the entries given,
+  // whole: a Subnets order, which the member writes down and serves in place of its configured
+  // list, from then on and across restarts, starting to forward if it was not. Empty offers
+  // nothing. INVALID_ARGUMENT for a list past what an order carries, or an entry bound to a
+  // name that cannot be a compartment's. PERMISSION_DENIED with REASON_ORDER_REFUSED without
+  // the capability, for a member started without a directory, for an entry its host is not on,
+  // and for a member whose host interface was adopted; the message names which. UNAVAILABLE
+  // with REASON_ORDER_FAILED when its host would not be set up to forward, and it goes on
+  // serving what it did.
+  rpc SetPeerSubnets(SetPeerSubnetsRequest) returns (SetPeerSubnetsResponse);
+
+  // ListRoutes returns every network this anchor serves, reaches through a peer, or
+  // was offered and declined.
+  //
+  // Its own call rather than a field on ListPeers, because a network this anchor
+  // forwards itself has no peer to hang off — and the declined half is the reason the
+  // call exists at all. A route that is not installed looks exactly like a network
+  // nobody offers, so the state and the reason are what separate "nobody advertises
+  // it", "this anchor was not told to use an exit" and "it overlaps the realm prefix".
+  rpc ListRoutes(ListRoutesRequest) returns (ListRoutesResponse);
+
+  // SetRealmCred installs a renewed realm credential, without a restart.
+  //
+  // Credentials expire, and the alternative to this call is stopping the anchor and
+  // starting it again — which drops every session and takes a relay's clients down
+  // with it, none of which is inherent to replacing a signed statement of membership
+  // with a fresher one.
+  //
+  // Renewal only. The replacement must admit this same anchor to this same place in
+  // the realm tree; one that names a different realm is FAILED_PRECONDITION, because
+  // every access decision the anchor has already cached was made against the position
+  // the current credential names. Being re-delegated elsewhere is still a restart.
+  //
+  // INVALID_ARGUMENT if the chain does not verify — wrong root, wrong anchor, already
+  // expired. It is checked here exactly as a peer would check it, so a credential this
+  // call accepts is one the realm accepts.
+  //
+  // Presented from the next connection on, and sent to every peer connected now, which
+  // verifies it as its handshake verified the old one and holds the connection to the new
+  // expiry; nothing is redone. Renew before the old one lapses rather than after: a
+  // connection whose peer has not taken the renewal by then is cut, and peers that reconnect
+  // in the gap are refused.
+  rpc SetRealmCred(SetRealmCredRequest) returns (SetRealmCredResponse);
+
+  // StartReverseProxy publishes a service on this host at an address on the overlay, and
+  // StopReverseProxy takes one down. Both act on a running anchor and neither persists:
+  // the anchor's own config decides what comes back after a restart.
+  //
+  // Here beside SetRealmCred rather than on Lifecycle because these change what a running
+  // anchor is doing, where Lifecycle decides whether one exists at all. The listing is the
+  // other way round — it is in StatusResponse, since "what is this daemon hosting" is the
+  // question status answers and a published service is part of the answer.
+  //
+  // FAILED_PRECONDITION when the anchor runs with a TUN. That is not a gap: the host
+  // kernel owns the overlay address there, so an ordinary listener bound to it does the
+  // same job for any process in any language, and this library has nothing to add.
+  // INVALID_ARGUMENT for a port outside 1-65535 or a backend that is not host:port, and
+  // ALREADY_EXISTS for a port this anchor is already serving.
+  rpc StartReverseProxy(StartReverseProxyRequest) returns (StartReverseProxyResponse);
+
+  // NOT_FOUND when no proxy is serving that port, which is a different answer from having
+  // stopped one: an operator who mistypes the port should be told so rather than told the
+  // stop succeeded.
+  rpc StopReverseProxy(StopReverseProxyRequest) returns (StopReverseProxyResponse);
+
+  // OfferRealmLinks installs renewed realm delegations into the running anchor.
+  //
+  // The other half of a renewal: RenewRealmLink signs one link, this puts it into a node.
+  // From there it reaches the rest of the subtree by gossip, so it needs installing on one
+  // node and not on every one — and installing it on a node *above* the renewed edge does
+  // nothing, because a node only holds delegations for edges on its own realm path. The
+  // response says how many were adopted, which is how that mistake shows up, and how many
+  // are held until their windows open, which is not that mistake.
+  //
+  // Nothing is reissued. The anchor keeps its own credential and every other delegation it
+  // holds, and rebuilds the chain it presents around the new link.
+  rpc OfferRealmLinks(OfferRealmLinksRequest) returns (OfferRealmLinksResponse);
+}
+
+message ListPeersRequest {
+  // ConnectedOnly narrows the answer to peers there is a live connection to.
+  bool connected_only = 1;
+}
+
+message ListPeersResponse {
+  repeated Peer peers = 1;
+}
+
+message RouteToRequest {
+  string dst = 1;
+}
+
+message RouteToResponse {
+  Route route = 1;
+}
+
+message ConnectRequest {
+  string dst = 1;
+}
+
+message ConnectResponse {
+  // Direct is false when the connection had to go through a relay.
+  bool direct = 1;
+}
+
+message PunchToRequest {
+  string peer = 1;
+}
+
+message PunchToResponse {
+  // Upgraded is true when the path became direct.
+  bool upgraded = 1;
+
+  // Reason explains a punch that did not happen or did not work. For reading, not
+  // for parsing.
+  string reason = 2;
+}
+
+message WatchEventsRequest {}
+
+// EventKind names what happened.
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  EVENT_KIND_PEER_UP = 1;
+  EVENT_KIND_PEER_DOWN = 2;
+  EVENT_KIND_REACHABILITY = 3;
+  EVENT_KIND_PATH_UPGRADED = 4;
+  EVENT_KIND_HOLE_PUNCH_FAILED = 5;
+  EVENT_KIND_RELAY_ABUSE = 6;
+  EVENT_KIND_ADDRESS_CONFLICT = 7;
+  EVENT_KIND_MTU_CHANGED = 8;
+
+  // A route could not be installed: a forwarding table the anchor built and cannot
+  // use, or a host route the platform refused. It is the only trace such a failure
+  // leaves, since a route that is not there looks exactly like a destination nobody
+  // offers.
+  EVENT_KIND_ROUTE_REJECTED = 9;
+
+  // The host already routes that network somewhere else. Its own kind rather than a
+  // second rejection: rejected is the anchor refusing, conflict is the anchor
+  // deferring to a route somebody else installed.
+  EVENT_KIND_ROUTE_CONFLICT = 10;
+
+  // The anchor's realm credential was replaced while it was running, by
+  // Node.SetRealmCred. cred_not_after carries the new expiry.
+  //
+  // A change made without a rebuild that leaves no other trace: the renewal is sent to
+  // every connected peer and presented from the next connection on, and afterwards nothing
+  // that survives the swap knows one happened.
+  EVENT_KIND_REALM_CRED_CHANGED = 11;
+
+  // A realm above this anchor expired, cutting the tree at that edge. cut_depth says
+  // where, and cred_not_after carries the anchor's own credential expiry, which is how
+  // long it goes on working that way.
+  //
+  // The one moment that changes what an anchor may do without anything happening to
+  // it. Nothing was reconfigured and nothing failed: a clock passed a number and the
+  // rest of the tree stopped answering. From outside it reads as a network fault
+  // rather than as an expiry somebody was meant to renew, which is why it is a kind
+  // of its own. It can fire more than once, as further delegations lapse.
+  EVENT_KIND_REALM_ISOLATED = 12;
+
+  // A renewed delegation moved the cut back, putting this anchor in touch with more of
+  // the tree. cut_depth is the new depth, zero meaning the whole tree.
+  //
+  // Its own kind because nothing else marks the moment and it is as invisible as the
+  // cut was: from outside, peers begin arriving for no stated reason, which is what a
+  // network fault clearing also looks like.
+  EVENT_KIND_REALM_REJOINED = 13;
+
+  // A block on peer has taken force on this anchor: the realm's knowledge says it is an
+  // outsider, and this anchor has ended whatever it held with it. detail is the reason of the
+  // block in force on it. On every member a block reaches, the one that issued it included;
+  // for an anchor a block of another member brought back, since what a blocked member signed
+  // after its block counts for nothing, its unblocks included; and for one the end of a block on
+  // a member that holds block brought back, since what that member signed while blocked counts
+  // again.
+  EVENT_KIND_BLOCKED = 14;
+
+  // peer, said blocked on this anchor, is a member again: its block was lifted, reached the
+  // end it was given, or stopped counting because its issuer was blocked from before it signed
+  // it. Never for a block that was not in force on this anchor.
+  EVENT_KIND_UNBLOCKED = 15;
+
+  // The entries of what this anchor offers that match nothing on its host have changed:
+  // subnets is the entries withheld now, empty when every one resolves again. At start for a
+  // list a Subnets order wrote that no longer resolves, and whenever an entry stops or starts
+  // resolving while the anchor runs: a network leaving the host, or the realm moving the
+  // anchor out of a compartment an entry binds its networks to.
+  EVENT_KIND_SUBNETS_WITHHELD = 16;
+
+  // peer, which this anchor had lost its way to, can be reached through a relay again: an
+  // advertisement of it newer than the one held when it was lost named a relay this anchor
+  // holds a connection to. A newer record alone says nothing, since the relays it would be read
+  // with are from before the loss. Lost means this anchor's own way to it ended in failure —
+  // its last connection ended, or an open or a send to it failed for want of a path while no
+  // connection to it was held — never a peer it has merely not talked to. Once for each return:
+  // the return no other kind marks, since a peer reached only through a relay brings no
+  // connection of its own.
+  EVENT_KIND_PEER_RELAYED = 17;
+}
+
+message Event {
+  EventKind kind = 1;
+  int64 at_unix_nanos = 2;
+
+  // Peer and Addr are the anchor and address concerned, where there is one.
+  string peer = 3;
+  string addr = 4;
+
+  // Reachability is the new classification, for EVENT_KIND_REACHABILITY, and
+  // REACHABILITY_UNSPECIFIED for every other kind.
+  Reachability reachability = 5;
+
+  // Mtu is the new overlay MTU, for EVENT_KIND_MTU_CHANGED.
+  int32 mtu = 6;
+
+  // Detail is a human-readable explanation. For logs, not for parsing.
+  string detail = 7;
+
+  // DroppedSinceLast is how many events this subscriber missed before this one,
+  // because it was not reading fast enough. Non-zero means the history has gaps.
+  uint64 dropped_since_last = 8;
+
+  // CredNotAfterUnixNanos is when the newly installed realm credential lapses, for
+  // EVENT_KIND_REALM_CRED_CHANGED, and when the anchor's own credential lapses, for
+  // EVENT_KIND_REALM_ISOLATED and EVENT_KIND_REALM_REJOINED. Zero for every other kind.
+  int64 cred_not_after_unix_nanos = 9;
+
+  // CutDepth is where the realm tree is cut above this anchor, for the two realm-cut
+  // kinds: the index in its realm path at which the still-live subtree begins. Zero for
+  // every other kind, and zero on a rejoin that restored the whole tree — so the kind
+  // has to be read alongside it.
+  int32 cut_depth = 10;
+
+  // Subnets is the entries withheld, for EVENT_KIND_SUBNETS_WITHHELD.
+  repeated string subnets = 11;
+}
+
+message OfferRealmLinksRequest {
+  // Links is an encoded set of realm delegations, as RenewRealmLinkResponse returns.
+  bytes links = 1;
+}
+
+message OfferRealmLinksResponse {
+  // Adopted is how many delegations were taken up. Zero is not an error: a link for an
+  // edge this anchor does not have, or one no fresher than what it holds, is declined
+  // quietly because that is the ordinary case. Zero when the operator expected one is the
+  // signal that the link went to the wrong node.
+  int32 adopted = 1;
+
+  // CutDepth and NextCutUnixNanos are the anchor's standing afterwards, so a renewal can be
+  // confirmed to have done what it was for without a second call.
+  int32 cut_depth = 2;
+  int64 next_cut_unix_nanos = 3;
+
+  // RealmPath is every realm from the pinned root down to this anchor's own, so cut_depth
+  // can be read against something.
+  repeated string realm_path = 4;
+
+  // Parked is how many delegations are held until their windows open: good, issued after
+  // the one in force, and signed to start later. The anchor takes each up on its own when
+  // its window opens, and passes it on meanwhile, so a parked link is a renewal installed
+  // ahead of its time rather than one that went to the wrong node.
+  int32 parked = 5;
+
+  // HeldUntilUnixNanos is when the first delegation this call parked goes into force: the
+  // earliest window among them. Zero when it parked none.
+  int64 held_until_unix_nanos = 6;
+}
+
+message GetMetricsRequest {}
+
+// Sample is one metric, with the labels it was reported under.
+message Sample {
+  string name = 1;
+
+  // Labels are alternating key and value, as the Go Metrics interface takes them.
+  repeated string labels = 2;
+
+  // Counter is a running total, gauge the latest value, and observations the
+  // individual measurements of a distribution such as a round trip. Which one is set
+  // follows from how the anchor reported it.
+  oneof value {
+    int64 counter = 3;
+    double gauge = 4;
+    Observations observations = 5;
+  }
+}
+
+message Observations {
+  uint64 count = 1;
+  double sum = 2;
+  double min = 3;
+  double max = 4;
+}
+
+message GetMetricsResponse {
+  repeated Sample samples = 1;
+}
+
+message CollectTelemetryRequest {
+  // Peer is the anchor to ask, in text form.
+  string peer = 1;
+}
+
+message CollectTelemetryResponse {
+  string peer = 1;
+
+  // UptimeNanos is how long the reporting anchor has been running.
+  //
+  // A duration rather than a start time, so the answer needs no agreement about
+  // clocks between two hosts that have never had to agree about anything else.
+  int64 uptime_nanos = 2;
+
+  int32 peers_known = 3;
+  int32 connections = 4;
+
+  Reachability reachability = 5;
+  int32 mtu = 6;
+
+  // Truncated says the answer did not fit and something was left out: samples, or routes, or
+  // some of the anchors carrying one network. Reported rather than inferred: a short answer
+  // and a trimmed one look identical and mean different things.
+  bool truncated = 7;
+
+  // Samples are the reporting anchor's own metrics, in the shape GetMetrics returns
+  // for this one — the same question asked of a different anchor.
+  repeated Sample samples = 8;
+
+  // Routes is what the reporting anchor routes. Empty means an anchor that routes nothing.
+  repeated RouteEntry routes = 9;
+}
+
+message ListRoutesRequest {}
+
+// RouteState is what became of one network.
+enum RouteState {
+  ROUTE_STATE_UNSPECIFIED = 0;
+
+  // This anchor forwards that network for its realm.
+  ROUTE_STATE_SERVED = 1;
+
+  // The network is reached through one or more peers.
+  ROUTE_STATE_ACCEPTED = 2;
+
+  // A peer advertised it and this anchor did not take it. Reason says why.
+  ROUTE_STATE_REFUSED = 3;
+}
+
+message RouteEntry {
+  // Prefix is the network. An exit offer appears as the default route of each family,
+  // because that is what it stands for and what the routing table will show: ::/0, and
+  // 64:ff9b:1::/96 for IPv4.
+  string prefix = 1;
+
+  // Ipv4 is the IPv4 network Prefix stands for when it is an image under 64:ff9b:1::/96,
+  // and empty otherwise: 0.0.0.0/0 for an exit's, a /32 for an anchor answering at one
+  // address. IPv4 crosses the overlay only as its image. See docs/ipv4.md.
+  string ipv4 = 5;
+
+  // Via is every anchor the network is reached through, in identifier order. Empty for
+  // a network this anchor serves itself. More than one is ordinary: several anchors on
+  // one LAN are redundant routers, and each anchor keeps to the one it chose.
+  repeated string via = 2;
+
+  RouteState state = 3;
+
+  // Reason says why a refused route was refused, and is empty otherwise.
+  string reason = 4;
+}
+
+message ListRoutesResponse {
+  repeated RouteEntry routes = 1;
+}
+
+message StartReverseProxyRequest {
+  // OverlayPort is the port peers will connect to, and Backend the host address each
+  // connection is carried to — "127.0.0.1:3000", or "[::1]:5432". Both required.
+  //
+  // Separate fields rather than the "PORT[/NETWORK]=BACKEND" spelling the config and the
+  // CLI use: that form exists so one flag can carry several values, and a wire message has
+  // no such constraint.
+  int32 overlay_port = 1;
+  string backend = 2;
+
+  // Network is "tcp" or "udp". Empty means tcp, so a client with no use for UDP need not
+  // name a network.
+  string network = 3;
+}
+
+message StartReverseProxyResponse {
+  // Proxy is what was started, including the overlay address it is listening on — which
+  // is the thing to hand somebody who has to reach it, and which the caller cannot derive
+  // from the port alone.
+  ReverseProxy proxy = 1;
+}
+
+message StopReverseProxyRequest {
+  // OverlayPort and Network together name the proxy to stop. The port is required.
+  int32 overlay_port = 1;
+
+  // Network is "tcp" or "udp", empty meaning tcp — because one port can carry both, as
+  // two proxies, and stopping "53" without saying which would have to pick one.
+  string network = 2;
+}
+
+message StopReverseProxyResponse {}
+
+message SetRealmCredRequest {
+  // Cred is the renewed credential chain: a path for the daemon to open, or the bytes
+  // themselves. Required.
+  Secret cred = 1;
+}
+
+message SetRealmCredResponse {
+  // RealmId is the realm this anchor belongs to. A renewal cannot change it, so it is
+  // here to be checked against what the operator meant to install rather than to
+  // report news.
+  string realm_id = 1;
+
+  // RealmPath is every realm from the pinned root down to this anchor's own.
+  repeated string realm_path = 2;
+
+  // NotAfterUnixNanos is the date to renew by now: the earlier of the next cut in the tree
+  // above and this anchor's own credential's expiry, which the two fields below give apart.
+  int64 not_after_unix_nanos = 3;
+
+  // PreviousNotAfterUnixNanos is the same date for the credential it replaced. Together with
+  // the field above it says whether the renewal landed in time or after a gap in
+  // which arriving peers were refused — which is the question an operator has after
+  // running this, and one nothing else can answer once the old credential is gone.
+  int64 previous_not_after_unix_nanos = 4;
+
+  // AnchorCredNotAfterUnixNanos is when this anchor's own credential lapses, which is
+  // when it stops working at all rather than merely losing the tree above the cut.
+  int64 anchor_cred_not_after_unix_nanos = 5;
+
+  // CutDepth is where the realm tree is cut above this anchor after the install: the
+  // index in realm_path at which the still-live subtree begins, and zero when the whole
+  // tree is intact.
+  //
+  // Reported because a non-zero value is the likeliest thing to have gone wrong about a
+  // renewal and the least visible: such a replacement is accepted and reported exactly
+  // like one that restores the whole tree, and the operator who installed it has no other
+  // way to learn that the link needing renewal was a different one.
+  int32 cut_depth = 6;
+
+  // NextCutUnixNanos is when the tree above is next cut, or zero when nothing above is
+  // left to lapse. The date to renew by.
+  int64 next_cut_unix_nanos = 7;
+}
+
+message BlockPeerRequest {
+  // Peer is the anchor to block.
+  string peer = 1;
+
+  // Reason travels with the block, for whoever lists it. At most 256 bytes of UTF-8.
+  string reason = 2;
+
+  // NotAfter is when the block ends; zero is until a member unblocks it. It has to be in
+  // the future.
+  int64 not_after_unix_nanos = 3;
+}
+
+message BlockPeerResponse {
+  // Reached is how many members the block reached as it spread.
+  uint32 reached = 1;
+}
+
+message UnblockPeerRequest {
+  string peer = 1;
+}
+
+message UnblockPeerResponse {
+  // Reached is how many members the unblock reached as it spread.
+  uint32 reached = 1;
+}
+
+message ListBlocksRequest {}
+
+message ListBlocksResponse {
+  repeated BlockedPeer blocks = 1;
+}
+
+message BlockedPeer {
+  // Peer is the anchor blocked, and issuer the member that blocked it.
+  string peer = 1;
+  string issuer = 2;
+
+  // Since is when the block was issued, and not_after when it ends: zero is until a member
+  // unblocks it.
+  int64 since_unix_nanos = 3;
+  int64 not_after_unix_nanos = 4;
+
+  string reason = 5;
+}
+
+message ReadPeerTaintsRequest {
+  string peer = 1;
+}
+
+message ReadPeerTaintsResponse {
+  // Gen is the generation the realm last granted the member: zero for the set its credential
+  // grants.
+  uint64 gen = 1;
+  // Tags are its compartments' tags, 16 bytes each.
+  repeated bytes tags = 2;
+}
+
+message SetPeerTaintsRequest {
+  string peer = 1;
+  // Taints are the compartment names to move it to, which this anchor derives to tags.
+  repeated string taints = 2;
+}
+
+message SetPeerTaintsResponse {
+  // Gen is the generation the member was moved to.
+  uint64 gen = 1;
+}
+
+message ReadPeerSubnetsRequest {
+  string peer = 1;
+}
+
+message ReadPeerSubnetsResponse {
+  Subnets subnets = 1;
+}
+
+message SetPeerSubnetsRequest {
+  string peer = 1;
+  // Subnets is the whole list to serve: interface names, networks, and "*" for every private
+  // network on the member's host.
+  repeated string subnets = 2;
+}
+
+message SetPeerSubnetsResponse {
+  // Subnets is what the member offers once it has.
+  Subnets subnets = 1;
+}

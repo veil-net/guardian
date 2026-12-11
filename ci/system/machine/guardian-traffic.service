@@ -1,0 +1,15 @@
+# Short connections to every target, every two seconds: anchor reports a flow
+# when it has been idle for 15 s, so many short ones show up within seconds
+# where one long one would wait for anchor's 60 s active report.
+[Unit]
+Description=system suite: traffic to the targets in machine.env
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/guardian-system/machine.env
+ExecStart=/usr/local/bin/guardian-traffic
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

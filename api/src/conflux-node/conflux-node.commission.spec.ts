@@ -1,0 +1,236 @@
+import type { ConfigService } from '@nestjs/config';
+
+import type { AnchorClient } from '../anchor/anchor.client';
+import type { Database } from '../database/database.module';
+import type { RealmRow } from '../database/schema';
+import type { RealmService } from '../realm/realm.service';
+import { testSealer } from '../testing/sealer';
+import type { NodeManifest } from './conflux-node.manifest';
+import { ConfluxNodeService } from './conflux-node.service';
+
+/**
+ * What commissioning writes of a node's telemetry: the row's `exports`, which
+ * the collector's file reads, its `flows`, which every later manifest reads,
+ * and the block in the manifest handed over.
+ */
+describe('commissioning a node', () => {
+  const OFFICE = {
+    id: 'realm-1',
+    realmId: 'realmoffice',
+    name: 'office',
+    cidr: '10.20.0.0/24',
+    parentRealmId: 'root',
+    notAfter: new Date(Date.now() + 365 * 86_400_000),
+    chain: Buffer.from('parent').toString('base64'),
+  } as unknown as RealmRow;
+  const OWNER = { subject: 'sub-mgr', username: 'mo' };
+
+  /** A deployment with a collector, unless `endpoint` is empty. */
+  const setup = (endpoint = 'guardian.example.gov:443') => {
+    const inserted: Record<string, unknown>[] = [];
+    const tx = {
+      // The owner's lock, and the read for a deletion of their account.
+      execute: () => Promise.resolve({ rows: [] }),
+      select: () => ({ from: () => ({ where: () => Promise.resolve([]) }) }),
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          inserted.push(row);
+          return {
+            returning: () =>
+              Promise.resolve([
+                {
+                  id: '6f1c2a5e-0000-4000-8000-000000000001',
+                  description: '',
+                  status: 'active',
+                  issuedAt: new Date(),
+                  lastRenewedAt: null,
+                  ...row,
+                },
+              ]),
+          };
+        },
+      }),
+    };
+    const settings: Record<string, unknown> = {
+      'guardian.nodeCredentialDays': 90,
+      'guardian.otlpEndpoint': endpoint,
+      'guardian.otlpInsecure': false,
+      'guardian.metricIntervalSeconds': 60,
+      'guardian.apiUrl': 'https://guardian.example.gov',
+    };
+    const service = new ConfluxNodeService(
+      {
+        transaction: (run: (t: typeof tx) => unknown) => run(tx),
+      } as unknown as Database,
+      {
+        generateIdentity: () =>
+          Promise.resolve({ id: 'anchornew', identity: Buffer.alloc(64, 7) }),
+        issueAnchorCred: () => Promise.resolve({ chain: Buffer.from('chain') }),
+      } as unknown as AnchorClient,
+      {
+        rootSeed: () => Buffer.alloc(32),
+        resignable: () => Promise.resolve(true),
+        lockForAllocation: () =>
+          Promise.resolve({ id: OFFICE.id, cidr: OFFICE.cidr }),
+      } as unknown as RealmService,
+      testSealer(),
+      {
+        getOrThrow: (key: string) => settings[key],
+        get: () => null,
+      } as unknown as ConfigService,
+    );
+    const hidden = service as unknown as {
+      guardianRow: () => Promise<unknown>;
+      allocateAddress: () => Promise<string>;
+    };
+    jest.spyOn(hidden, 'guardianRow').mockResolvedValue({
+      genesis: 'ab'.repeat(32),
+      bootstrap: [],
+      fallbackPeers: [],
+    });
+    jest.spyOn(hidden, 'allocateAddress').mockResolvedValue('10.20.0.9');
+    jest.spyOn(service, 'fleetPeers').mockResolvedValue({
+      bootstrap: ['genesis-1:4700'],
+      fallbackPeers: [],
+    });
+
+    const commission = async (
+      options: Partial<Parameters<ConfluxNodeService['commission']>[0]> = {},
+    ) => {
+      const { manifest } = await service.commission({
+        realm: OFFICE,
+        name: 'node-1',
+        description: '',
+        issuedBy: OWNER,
+        ...options,
+      });
+
+      return {
+        row: inserted.at(-1)!,
+        manifest: JSON.parse(
+          Buffer.from(manifest, 'base64').toString('utf8'),
+        ) as NodeManifest & { export?: Record<string, unknown> },
+      };
+    };
+
+    return { commission };
+  };
+
+  it('writes the export block with flow records on, and off where the operator turned them off', async () => {
+    const { row, manifest } = await setup().commission();
+
+    expect(row).toMatchObject({ role: 'member', exports: true, flows: true });
+    expect(manifest.export).toMatchObject({
+      enabled: true,
+      metrics: true,
+      flows: true,
+      resourceAttributes: { guardian_role: 'member' },
+    });
+
+    const quiet = await setup().commission({ flows: false });
+    expect(quiet.row).toMatchObject({ exports: true, flows: false });
+    expect(quiet.manifest.export).toMatchObject({
+      metrics: true,
+      flows: false,
+    });
+  });
+
+  it('writes no block where no collector is configured, whatever was asked', async () => {
+    const { row, manifest } = await setup('').commission({ flows: true });
+
+    // No collector: the row says so, and the manifest carries no block.
+    expect(row).toMatchObject({ exports: false, flows: false });
+    expect(manifest).not.toHaveProperty('export');
+  });
+
+  it('commissions a genesis node with relay, default fallback, and no overlay IPv4', async () => {
+    const ROOT_REALM = {
+      ...OFFICE,
+      id: 'realm-root',
+      name: 'guardian',
+      parentRealmId: null,
+    } as unknown as RealmRow;
+
+    const { row, manifest } = await setup().commission({
+      realm: ROOT_REALM,
+      name: 'genesis-1',
+      publicAddr: 'gen1.example.gov:4700',
+    });
+
+    expect(row).toMatchObject({
+      role: 'genesis',
+      address: null,
+      gateway: false,
+      exit: false,
+      fallback: {
+        carriers: 'both',
+        listenPort: 443,
+        tls: 'self-signed',
+        path: '/anchor',
+      },
+    });
+    expect(manifest.relay).toBe(true);
+    expect(manifest.listenPort).toBe(4700);
+    expect(manifest.fallbackListen).toBe(':443');
+    expect(manifest.fallbackPath).toBe('/anchor');
+    expect(manifest).not.toHaveProperty('ipv4');
+
+    // Disabled fallback omits fallbackListen/fallbackDomain/fallbackPath.
+    const disabled = await setup().commission({
+      realm: ROOT_REALM,
+      name: 'genesis-2',
+      publicAddr: 'gen2.example.gov:4700',
+      fallback: { carriers: 'none' },
+    });
+    expect(disabled.manifest).not.toHaveProperty('fallbackListen');
+    expect(disabled.manifest).not.toHaveProperty('fallbackDomain');
+    expect(disabled.manifest).not.toHaveProperty('fallbackPath');
+
+    // Genesis refuses gateway, exit, and overlay IPv4 address.
+    await expect(
+      setup().commission({
+        realm: ROOT_REALM,
+        name: 'genesis-3',
+        publicAddr: 'gen3.example.gov:4700',
+        gateway: true,
+      }),
+    ).rejects.toThrow(/seed\/relay/);
+    await expect(
+      setup().commission({
+        realm: ROOT_REALM,
+        name: 'genesis-3',
+        publicAddr: 'gen3.example.gov:4700',
+        address: '10.0.0.5',
+      }),
+    ).rejects.toThrow(/no overlay IPv4/);
+  });
+
+  it('commissions a gateway/exit member without overlay IPv4 and refuses invalid shapes', async () => {
+    const { row, manifest } = await setup().commission({
+      name: 'gw-1',
+      gateway: true,
+      exit: true,
+    });
+
+    expect(row).toMatchObject({
+      role: 'member',
+      address: null,
+      gateway: true,
+      exit: true,
+      fallback: null,
+    });
+    expect(manifest.gateway).toBe(true);
+    expect(manifest.exit).toBe(true);
+    expect(manifest).not.toHaveProperty('ipv4');
+
+    await expect(setup().commission({ exit: true })).rejects.toThrow(
+      /exit requires gateway/,
+    );
+    await expect(
+      setup().commission({ gateway: true, address: '10.20.0.5' }),
+    ).rejects.toThrow(/no overlay IPv4/);
+    await expect(
+      setup().commission({ fallback: { carriers: 'both' } }),
+    ).rejects.toThrow(/member nodes/);
+  });
+});

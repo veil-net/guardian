@@ -1,0 +1,359 @@
+{
+  "_comment": "Guardian realm -- STANDALONE mode. Keycloak is authoritative for identity: it holds the user store and performs MFA itself. Use where no agency IdP exists or the deployment is air-gapped. Placeholders in dollar-brace form are substituted by setup.sh from the selected profiles/*.env. See docs/identity.md.",
+
+  "realm": "guardian",
+  "displayName": "Guardian Control Plane",
+  "enabled": true,
+
+  "_comment_login_theme": "AC-8. Keycloak's own sign-in pages plus the system-use notice: until the person ticks that they consent, the sign-in form and every identity provider stay off the page. The notice is the profile's, written by setup.sh into attributes.guardianLoginBanner* -- see keycloak/themes/guardian/login/login.ftl.",
+  "loginTheme": "guardian",
+
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "registrationEmailAsUsername": false,
+  "rememberMe": false,
+  "verifyEmail": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+
+  "_comment_bruteforce": "AC-7: automatic lockout on repeated failed attempts. permanentLockout is false so a locked account recovers without an admin round-trip in a disconnected site, but waitIncrementSeconds escalates hard.",
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "waitIncrementSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "failureFactor": ${KC_LOGIN_FAILURE_FACTOR},
+
+  "_comment_password": "IA-5 and SC-13. PBKDF2 is the only FIPS-approved KDF; argon2 and bcrypt are not. 210,000 iterations is OWASP's figure for SHA-512; NIST SP 800-132 sets only a floor far below it (docs/fips.md).",
+  "passwordPolicy": "hashAlgorithm(pbkdf2-sha512) and hashIterations(210000) and length(${KC_PASSWORD_MIN_LENGTH}) and upperCase(1) and lowerCase(1) and digits(1) and specialChars(1) and notUsername(undefined) and notEmail(undefined) and passwordHistory(${KC_PASSWORD_HISTORY}) and forceExpiredPasswordChange(${KC_PASSWORD_MAX_AGE_DAYS})",
+
+  "_comment_otp": "IA-2(1). TOTP with SHA-256 where a hardware credential is unavailable. Smartcard/x509 is configured separately -- see keycloak/scripts/configure-x509.sh.",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA256",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+
+  "webAuthnPolicyRpEntityName": "Guardian Control Plane",
+  "webAuthnPolicySignatureAlgorithms": ["ES256", "RS256"],
+  "webAuthnPolicyUserVerificationRequirement": "required",
+  "webAuthnPolicyAttestationConveyancePreference": "direct",
+  "webAuthnPolicyRequireResidentKey": "No",
+
+  "_comment_session": "AC-11 / AC-12. Idle and max lifespans come from the jurisdiction profile -- DoD requires a tighter idle timeout than the others.",
+  "ssoSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
+  "ssoSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
+  "accessTokenLifespan": 900,
+  "accessTokenLifespanForImplicitFlow": 900,
+  "offlineSessionIdleTimeout": 2592000,
+  "offlineSessionMaxLifespanEnabled": true,
+  "offlineSessionMaxLifespan": 5184000,
+  "clientSessionIdleTimeout": ${KC_SSO_IDLE_TIMEOUT},
+  "clientSessionMaxLifespan": ${KC_SSO_MAX_LIFESPAN},
+  "accessCodeLifespan": 60,
+  "accessCodeLifespanUserAction": 300,
+  "accessCodeLifespanLogin": 1800,
+  "actionTokenGeneratedByAdminLifespan": 43200,
+  "actionTokenGeneratedByUserLifespan": 300,
+
+  "_comment_signing": "RS256 and ES256 are FIPS-approved signature algorithms. HS256 is deliberately absent -- a shared-secret token signature has no place in a multi-service trust boundary.",
+  "defaultSignatureAlgorithm": "RS256",
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+
+  "_comment_events": "AU-2 / AU-12. Both login and admin events are persisted; retention comes from the profile. adminEventsDetailsEnabled records the payload of privileged changes, which is what an assessor asks for.",
+  "eventsEnabled": true,
+  "eventsExpiration": ${KC_EVENTS_EXPIRATION},
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": true,
+
+  "_comment_roles": "Four human roles in a two-branch hierarchy under guardian-admin: admin contains manager and auditor; manager contains user (scoped to all realms or specific allocated sub-realms); auditor is standalone for auditing and compliance only; user is scoped to nodes allocated to them. guardian-external-auditor (invited audit workspaces) and guardian-service-account (MCP/automation) sit outside. See docs/identity.md.",
+  "roles": {
+    "realm": [
+      {
+        "name": "guardian-admin",
+        "description": "Full platform control: all realms, all nodes, stack & settings, accounts, service accounts, PKI and audits. Contains guardian-manager and guardian-auditor.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-manager", "guardian-auditor"]
+        }
+      },
+      {
+        "name": "guardian-manager",
+        "description": "Runs fleet operations for all realms or specific allocated sub-realms: commissions, re-issues, allocates and revokes node credentials, views telemetry, flows, renewals and Discover inventory for their realms. Contains guardian-user.",
+        "composite": true,
+        "composites": {
+          "realm": ["guardian-user"]
+        }
+      },
+      {
+        "name": "guardian-auditor",
+        "description": "Internal auditor: read-only access to Audit, Discover, and audit activity across the deployment. Acts on nothing.",
+        "composite": false
+      },
+      {
+        "name": "guardian-user",
+        "description": "Node member: read-only status, telemetry, blocks and enrolment manifest download for nodes allocated to them.",
+        "composite": false
+      },
+      {
+        "name": "guardian-external-auditor",
+        "description": "An auditor from outside the organisation: outside the ladder, it reads the audits its holder is a member of, for their period, and nothing else. Granted here or by the identity provider, never by guardian",
+        "composite": false
+      },
+      {
+        "name": "guardian-service-account",
+        "description": "Confidential Keycloak client_credentials service account for MCP and external automation: outside the ladder, authorised strictly by service_accounts scopes and realm boundary",
+        "composite": false
+      }
+    ]
+  },
+
+  "_comment_client_scopes": "Pre-defined token-claim scope attached to dynamic guardian-sa-* clients. Keycloak 26.8.2+ restricts inline protocolMappers on POST /clients to manage-realm callers, while guardian-service-accounts intentionally holds only manage-clients, view-users and manage-users. Defining the three mappers here lets dynamic service accounts attach this scope by name without granting manage-realm. CreateDefaultClientScopes below keeps Keycloak's built-in scopes (basic, profile, email, roles, kc-admin-api, etc.) alongside this custom one.",
+  "clientScopes": [
+    {
+      "name": "guardian-sa-tokens",
+      "description": "Token claim mappers for dynamic guardian-sa-* MCP service accounts",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm-roles-to-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "guardian_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "audience-guardian-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "guardian-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "principal-type",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "guardian_principal_type",
+            "claim.value": "service_account",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+
+  "_comment_scope_mappings": "Grants the guardian-sa-tokens scope permission to emit the guardian-service-account realm role on fullScopeAllowed=false dynamic clients without calling POST /clients/:id/scope-mappings/realm at runtime.",
+  "scopeMappings": [
+    {
+      "clientScope": "guardian-sa-tokens",
+      "roles": ["guardian-service-account"]
+    }
+  ],
+
+  "_comment_clients": "guardian-api is a bearer-only resource server: it validates tokens and is never an OAuth client itself. guardian-app is the Next.js BFF -- confidential, authorization-code with PKCE, no implicit or direct-grant flows. guardian-accounts is the API's service account for account management; guardian-audit its reader of Keycloak's own records; guardian-service-accounts its manager of dynamic guardian-sa-* MCP service accounts.",
+  "clients": [
+    {
+      "clientId": "guardian-api",
+      "name": "Guardian API",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "guardian-app",
+      "name": "Guardian Web (BFF)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_APP_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "rootUrl": "${GUARDIAN_APP_URL}",
+      "baseUrl": "/",
+      "redirectUris": ["${GUARDIAN_APP_URL}/api/auth/callback/*"],
+      "webOrigins": ["${GUARDIAN_APP_URL}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${GUARDIAN_APP_URL}/*",
+        "backchannel.logout.session.required": "true",
+        "client.session.idle.timeout": "${KC_SSO_IDLE_TIMEOUT}"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm-roles-to-claim",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "guardian_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "audience-guardian-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "guardian-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "_comment": "The API's account management: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-users, query-users and manage-users (below), which is what listing, creating, re-roling, disabling and deleting people takes, and view-clients, without which Keycloak hides every client-role mapping from it: a user holding realm-admin would read as an ordinary one, and manage-users can reset that user's password. With it the API sees those roles and refuses to touch such an account. view-clients shows no client secret. It cannot list the realm's roles, and Keycloak refuses to let it grant any admin role it does not hold itself; the API maps only the four guardian-* roles. Its one client scope is kc-admin-api: since Keycloak 26.8.2 the admin REST API takes only a token carrying that scope and the realm's admin API address as its audience, and nothing else goes into this client's tokens -- no profile, email or role claims. setup.sh puts its default scopes back to exactly this one on every run.",
+      "clientId": "guardian-accounts",
+      "name": "Guardian API (account management)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_ACCOUNTS_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["kc-admin-api"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "300"
+      }
+    },
+    {
+      "_comment": "The API's reading of Keycloak's own records: a service account and nothing else -- no browser flow, no direct grant. Its user holds realm-management view-events alone, which reads the realm's events and admin events and nothing more: not a user, not a client, not a role. Its one client scope is kc-admin-api, as guardian-accounts' is. setup.sh creates it in a realm imported before it existed, and puts its role, scope and secret back to exactly these on every run.",
+      "clientId": "guardian-audit",
+      "name": "Guardian API (Keycloak's records)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_AUDIT_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["kc-admin-api"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "300"
+      }
+    },
+    {
+      "_comment": "The API's management of dynamic guardian-sa-* confidential clients for MCP and external automation. Strictly prefix-fenced in API code so system clients can never be touched.",
+      "clientId": "guardian-service-accounts",
+      "name": "Guardian API (service accounts)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${KC_SERVICE_ACCOUNTS_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["kc-admin-api"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "access.token.lifespan": "300"
+      }
+    }
+  ],
+
+  "_comment_users": "Only the three internal service accounts: guardian-accounts' (view-users, query-users, manage-users, view-clients), guardian-audit's (view-events), and guardian-service-accounts' (manage-clients, view-users, manage-users); setup.sh puts all three back to exactly these on every run. People are made in the console's People page, or by setup.sh --first-admin -- never in this file.",
+  "users": [
+    {
+      "username": "service-account-guardian-accounts",
+      "enabled": true,
+      "serviceAccountClientId": "guardian-accounts",
+      "clientRoles": {
+        "realm-management": ["view-users", "query-users", "manage-users", "view-clients"]
+      }
+    },
+    {
+      "username": "service-account-guardian-audit",
+      "enabled": true,
+      "serviceAccountClientId": "guardian-audit",
+      "clientRoles": {
+        "realm-management": ["view-events"]
+      }
+    },
+    {
+      "username": "service-account-guardian-service-accounts",
+      "enabled": true,
+      "serviceAccountClientId": "guardian-service-accounts",
+      "clientRoles": {
+        "realm-management": ["manage-clients", "view-users", "manage-users"]
+      }
+    }
+  ],
+
+  "_comment_required_actions": "CONFIGURE_TOTP is enabled by default so a newly created local account cannot reach the console with a password alone. providerId is NOT optional and is not defaulted from alias: Keycloak resolves the action factory by providerId, and a null one makes every single authentication against this realm throw a 500 out of AuthenticationManager.evaluateRequiredActionTriggers -- browser logins included. setup.sh refuses to render a realm whose required actions are missing it.",
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "providerId": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "enabled": true,
+      "defaultAction": true,
+      "priority": 10
+    },
+    {
+      "alias": "UPDATE_PASSWORD",
+      "providerId": "UPDATE_PASSWORD",
+      "name": "Update Password",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 30
+    }
+  ],
+
+  "browserSecurityHeaders": {
+    "contentSecurityPolicy": "frame-src 'self'; frame-ancestors 'self'; object-src 'none';",
+    "xFrameOptions": "SAMEORIGIN",
+    "strictTransportSecurity": "max-age=31536000; includeSubDomains",
+    "xContentTypeOptions": "nosniff",
+    "referrerPolicy": "no-referrer",
+    "xRobotsTag": "none"
+  },
+
+  "attributes": {
+    "acr.loa.map": "{\"password\":1,\"mfa\":2,\"smartcard\":3}",
+    "CreateDefaultClientScopes": "true"
+  }
+}

@@ -1,0 +1,1644 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type {
+  CallToolResult,
+  ToolAnnotations,
+} from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import {
+  hasPermission,
+  type AuthenticatedCaller,
+} from '../auth/mcp-auth.service';
+import {
+  GuardianApiClient,
+  GuardianApiError,
+  type RequestContext,
+} from '../guardian/guardian-api.client';
+
+const UUID = z.string().uuid();
+const SAFE_SEGMENT = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(
+    /^(?!\.\.?$)[A-Za-z0-9._-]+$/,
+    'must contain only letters, digits, ., _, or - and must not be "." or ".."',
+  );
+const CERT_SERIAL = z
+  .string()
+  .min(2)
+  .max(128)
+  .regex(
+    /^[0-9A-Fa-f:]+$/,
+    'must be a hex certificate serial (with or without colons)',
+  );
+const METRIC_RANGE = z.enum(['1h', '6h', '24h', '7d']);
+const FLOW_WINDOW = z.enum(['15m', '1h', '24h']);
+const INVENTORY_WINDOW = z.enum(['24h', '7d', '30d', '90d']);
+
+const READ_ONLY: ToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+};
+const MUTATING: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+};
+const DESTRUCTIVE: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+};
+
+function hasAnyScope(
+  caller: AuthenticatedCaller,
+  ...required: string[]
+): boolean {
+  return required.some((scope) => hasPermission(caller.scopes, scope));
+}
+
+function toRequestContext(caller: AuthenticatedCaller): RequestContext {
+  return {
+    accessToken: caller.accessToken,
+    sourceAddr: caller.sourceAddr,
+  };
+}
+
+function okResult(data: unknown): CallToolResult {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: typeof data === 'string' ? data : JSON.stringify(data, null, 2),
+      },
+    ],
+  };
+}
+
+function errorResult(error: unknown): CallToolResult {
+  if (error instanceof GuardianApiError) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              error: error.message,
+              status: error.status,
+              ...(error.details !== undefined &&
+              typeof error.details === 'object'
+                ? { details: error.details }
+                : {}),
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    isError: true,
+    content: [{ type: 'text', text: message }],
+  };
+}
+
+async function runTool(fn: () => Promise<unknown>): Promise<CallToolResult> {
+  try {
+    return okResult(await fn());
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+/**
+ * Registers the Guardian MCP tools dynamically based on the authenticated
+ * service account's live capability scopes.
+ *
+ * A tool whose required scope(s) are not held by the caller is never registered
+ * on the per-request `McpServer`, so the agent only sees and can invoke the
+ * operations its service account is authorised for. Every call is re-checked
+ * server-side by the Guardian API (`RolesGuard` + `RealmAccessService`).
+ */
+export function registerGuardianTools(
+  server: McpServer,
+  api: GuardianApiClient,
+  caller: AuthenticatedCaller,
+): string[] {
+  const ctx = toRequestContext(caller);
+  const registered: string[] = [];
+
+  const register = <T extends Record<string, z.ZodType>>(
+    name: string,
+    scopes: readonly string[],
+    config: {
+      title: string;
+      description: string;
+      inputSchema?: T;
+      annotations: ToolAnnotations;
+    },
+    handler: (args: { [K in keyof T]: z.infer<T[K]> }) => Promise<unknown>,
+  ) => {
+    if (scopes.length > 0 && !hasAnyScope(caller, ...scopes)) {
+      return;
+    }
+    registered.push(name);
+    const inputSchema: Record<string, z.ZodType> = config.inputSchema ?? {};
+    server.registerTool(
+      name,
+      {
+        title: config.title,
+        description: config.description,
+        inputSchema,
+        annotations: config.annotations,
+      },
+      async (args) =>
+        runTool(() => handler(args as { [K in keyof T]: z.infer<T[K]> })),
+    );
+  };
+
+  // --- Caller identity & deployment status ----------------------------------
+
+  register(
+    'get_caller_identity',
+    [],
+    {
+      title: 'Get Caller Identity',
+      description:
+        'Returns the authenticated service account identity, granted capability scopes, and realm scope.',
+      annotations: READ_ONLY,
+    },
+    () =>
+      Promise.resolve({
+        clientId: caller.clientId,
+        serviceAccountId: caller.serviceAccountId,
+        username: caller.username,
+        scopes: [...caller.scopes].sort(),
+        realmScope: caller.realmScope,
+      }),
+  );
+
+  if (caller.realmScope === 'all') {
+    register(
+      'get_deployment_status',
+      [],
+      {
+        title: 'Get Deployment Status',
+        description:
+          'Returns Guardian deployment status, profile, realm credential expiry, and active capabilities (requires realmScope="all").',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/guardian', ctx),
+    );
+  }
+
+  register(
+    'get_conflux_release',
+    ['realms:read', 'nodes:read'],
+    {
+      title: 'Get Conflux Release',
+      description:
+        'Returns the currently staged Conflux release metadata, channel, and downloadable platform binaries.',
+      annotations: READ_ONLY,
+    },
+    () => api.get('/conflux', ctx),
+  );
+
+  // --- Realms ---------------------------------------------------------------
+
+  register(
+    'list_realms',
+    ['realms:read'],
+    {
+      title: 'List Realms',
+      description:
+        'Lists Guardian realms visible to this service account according to its realm scope.',
+      inputSchema: {
+        status: z
+          .enum(['active', 'archived'])
+          .optional()
+          .describe('Optional filter by realm status'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ status }) => api.get('/realms', ctx, { status }),
+  );
+
+  register(
+    'get_realm',
+    ['realms:read'],
+    {
+      title: 'Get Realm',
+      description: 'Gets details of a single Guardian realm by UUID.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) => api.get(`/realms/${encodeURIComponent(realmId)}`, ctx),
+  );
+
+  if (caller.realmScope !== 'specific') {
+    register(
+      'create_sub_realm',
+      ['realms:write'],
+      {
+        title: 'Create Sub-Realm',
+        description:
+          'Mints a new delegated sub-realm beneath the Guardian root realm with an IPv4 CIDR.',
+        inputSchema: {
+          name: z
+            .string()
+            .min(1)
+            .max(64)
+            .describe(
+              'Realm name (letters, numbers, spaces, hyphens, underscores)',
+            ),
+          cidr: z
+            .string()
+            .min(7)
+            .max(32)
+            .describe(
+              'IPv4 network CIDR for node overlay addresses, e.g. 10.20.0.0/24',
+            ),
+          description: z
+            .string()
+            .max(256)
+            .optional()
+            .describe('Optional description'),
+        },
+        annotations: MUTATING,
+      },
+      ({ name, cidr, description }) =>
+        api.post('/realms', ctx, { name, cidr, description }),
+    );
+  }
+
+  register(
+    'update_realm',
+    ['realms:write'],
+    {
+      title: 'Update Realm',
+      description:
+        'Updates the name and/or description of a realm within scope.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        name: z.string().min(1).max(64).optional().describe('New realm name'),
+        description: z
+          .string()
+          .max(256)
+          .optional()
+          .describe('New realm description'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, name, description }) =>
+      api.patch(`/realms/${encodeURIComponent(realmId)}`, ctx, {
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+      }),
+  );
+
+  register(
+    'archive_sub_realm',
+    ['realms:write'],
+    {
+      title: 'Archive Sub-Realm',
+      description: 'Archives a sub-realm (cannot archive the root realm).',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId }) => api.delete(`/realms/${encodeURIComponent(realmId)}`, ctx),
+  );
+
+  // --- Scoped accounts & sub-realm members ----------------------------------
+
+  register(
+    'list_realm_members',
+    ['realm-members:read'],
+    {
+      title: 'List Sub-Realm Members',
+      description:
+        'Lists user accounts scoped to a specific sub-realm (`viewer` or `operator`).',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/members`, ctx),
+  );
+
+  register(
+    'provision_scoped_account',
+    ['realm-members:write'],
+    {
+      title: 'Provision Scoped Sub-Realm Account',
+      description:
+        'Creates a new standalone `guardian-manager` account scoped strictly to this sub-realm and returns its one-time temporary password. The user must set a new password and configure TOTP on first sign-in.',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+        username: z
+          .string()
+          .min(2)
+          .max(63)
+          .describe('Lowercase username (2-63 chars)'),
+        firstName: z.string().min(1).max(64).describe('First name'),
+        lastName: z.string().min(1).max(64).describe('Last name'),
+        email: z.string().email().optional().describe('Optional email address'),
+        access: z
+          .enum(['viewer', 'operator'])
+          .optional()
+          .describe('Sub-realm access level (default: operator)'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, username, firstName, lastName, email, access }) =>
+      api.post(
+        `/realms/${encodeURIComponent(realmId)}/members/provision`,
+        ctx,
+        {
+          username,
+          firstName,
+          lastName,
+          ...(email !== undefined ? { email } : {}),
+          ...(access !== undefined ? { access } : {}),
+        },
+      ),
+  );
+
+  if (caller.realmScope === 'all') {
+    register(
+      'add_realm_member',
+      ['realm-members:write'],
+      {
+        title: 'Add Sub-Realm Member',
+        description:
+          'Allocates an existing `guardian-manager` account to a sub-realm (requires realmScope="all").',
+        inputSchema: {
+          realmId: UUID.describe('Sub-realm UUID'),
+          subject: UUID.describe('Keycloak user subject UUID'),
+          access: z
+            .enum(['viewer', 'operator'])
+            .optional()
+            .describe('Sub-realm access level (default: operator)'),
+        },
+        annotations: MUTATING,
+      },
+      ({ realmId, subject, access }) =>
+        api.post(`/realms/${encodeURIComponent(realmId)}/members`, ctx, {
+          subject,
+          ...(access !== undefined ? { access } : {}),
+        }),
+    );
+  }
+
+  register(
+    'update_realm_member',
+    ['realm-members:write'],
+    {
+      title: 'Update Sub-Realm Member Access',
+      description:
+        'Changes a sub-realm member between `viewer` and `operator` access.',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+        subject: UUID.describe('Keycloak user subject UUID'),
+        access: z.enum(['viewer', 'operator']).describe('New access level'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, subject, access }) =>
+      api.patch(
+        `/realms/${encodeURIComponent(realmId)}/members/${encodeURIComponent(subject)}`,
+        ctx,
+        { access },
+      ),
+  );
+
+  register(
+    'remove_realm_member',
+    ['realm-members:write'],
+    {
+      title: 'Remove Sub-Realm Member',
+      description:
+        'Removes a user account from a sub-realm membership without deleting the Keycloak account.',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+        subject: UUID.describe('Keycloak user subject UUID'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, subject }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/members/${encodeURIComponent(subject)}`,
+        ctx,
+      ),
+  );
+
+  register(
+    'reset_scoped_account_password',
+    ['realm-members:write'],
+    {
+      title: 'Reset Scoped Account Password',
+      description:
+        'Generates a fresh one-time temporary password for a scoped account that belongs exclusively to this sub-realm.',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+        subject: UUID.describe('Keycloak user subject UUID'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, subject }) =>
+      api.post(
+        `/realms/${encodeURIComponent(realmId)}/members/${encodeURIComponent(subject)}/password`,
+        ctx,
+      ),
+  );
+
+  register(
+    'set_scoped_account_enabled',
+    ['realm-members:write'],
+    {
+      title: 'Enable or Disable Scoped Account',
+      description:
+        'Enables or disables a scoped account belonging exclusively to this sub-realm.',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+        subject: UUID.describe('Keycloak user subject UUID'),
+        enabled: z.boolean().describe('Whether the account should be enabled'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, subject, enabled }) =>
+      api.patch(
+        `/realms/${encodeURIComponent(realmId)}/members/${encodeURIComponent(subject)}/account`,
+        ctx,
+        { enabled },
+      ),
+  );
+
+  register(
+    'delete_scoped_account',
+    ['realm-members:write'],
+    {
+      title: 'Delete Scoped Account',
+      description:
+        'Permanently deletes a scoped account belonging exclusively to this sub-realm from Keycloak and removes its membership.',
+      inputSchema: {
+        realmId: UUID.describe('Sub-realm UUID'),
+        subject: UUID.describe('Keycloak user subject UUID'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, subject }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/members/${encodeURIComponent(subject)}/account`,
+        ctx,
+      ),
+  );
+
+  // --- Nodes ----------------------------------------------------------------
+
+  register(
+    'list_nodes',
+    ['nodes:read', 'node-control:write'],
+    {
+      title: 'List Realm Nodes',
+      description: 'Lists commissioned Conflux nodes in a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        status: z
+          .enum(['active', 'revoked'])
+          .optional()
+          .describe('Optional filter by node status'),
+        owner: UUID.optional().describe(
+          'Optional filter by owner subject UUID',
+        ),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, status, owner }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/nodes`, ctx, {
+        status,
+        owner,
+      }),
+  );
+
+  register(
+    'get_node',
+    ['nodes:read', 'node-control:write'],
+    {
+      title: 'Get Node',
+      description: 'Returns details for a single node in a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}`,
+        ctx,
+      ),
+  );
+
+  register(
+    'commission_node',
+    ['nodes:write'],
+    {
+      title: 'Commission Node',
+      description:
+        'Commissions a new Conflux node in a realm and returns the node record and initial enrolment manifest.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        name: z.string().min(1).max(64).describe('Node name'),
+        description: z.string().max(256).optional(),
+        address: z
+          .string()
+          .optional()
+          .describe(
+            'Optional specific IPv4 overlay address inside the realm CIDR',
+          ),
+        taints: z
+          .array(z.string().min(1).max(64))
+          .max(32)
+          .optional()
+          .describe('Optional compartment taint labels'),
+        flows: z
+          .boolean()
+          .optional()
+          .describe('Whether to enable flow telemetry export (default: true)'),
+        gateway: z
+          .boolean()
+          .optional()
+          .describe('Forward-only gateway mode (member nodes only)'),
+        exit: z
+          .boolean()
+          .optional()
+          .describe('Internet exit hint (requires gateway: true)'),
+        publicAddr: z
+          .string()
+          .optional()
+          .describe('Public host:port (genesis nodes only)'),
+      },
+      annotations: MUTATING,
+    },
+    ({
+      realmId,
+      name,
+      description,
+      address,
+      taints,
+      flows,
+      gateway,
+      exit,
+      publicAddr,
+    }) =>
+      api.post(`/realms/${encodeURIComponent(realmId)}/nodes`, ctx, {
+        name,
+        ...(description !== undefined ? { description } : {}),
+        ...(address !== undefined ? { address } : {}),
+        ...(taints !== undefined ? { taints } : {}),
+        ...(flows !== undefined ? { flows } : {}),
+        ...(gateway !== undefined ? { gateway } : {}),
+        ...(exit !== undefined ? { exit } : {}),
+        ...(publicAddr !== undefined ? { publicAddr } : {}),
+      }),
+  );
+
+  register(
+    'get_node_manifest',
+    ['nodes:write'],
+    {
+      title: 'Get Node Enrolment Manifest',
+      description:
+        'Fetches the current Conflux enrolment manifest for an active node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/manifest`,
+        ctx,
+      ),
+  );
+
+  register(
+    'revoke_node',
+    ['nodes:write'],
+    {
+      title: 'Revoke Node',
+      description:
+        'Revokes an active node so it can no longer renew credentials.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, nodeId }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}`,
+        ctx,
+      ),
+  );
+
+  register(
+    'delete_node',
+    ['nodes:write'],
+    {
+      title: 'Permanently Delete Revoked Node',
+      description: 'Permanently removes a previously revoked node record.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, nodeId }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/permanent`,
+        ctx,
+      ),
+  );
+
+  // --- Realm control --------------------------------------------------------
+
+  register(
+    'list_blocks',
+    ['node-control:read', 'nodes:read', 'telemetry:read'],
+    {
+      title: 'List Realm Blocks',
+      description: 'Lists active peer blocks enforced across a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/blocks`, ctx),
+  );
+
+  register(
+    'block_node',
+    ['node-control:write'],
+    {
+      title: 'Block Node',
+      description:
+        'Blocks a node from communicating in its realm until unblocked or `notAfter`.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        reason: z
+          .string()
+          .min(1)
+          .max(256)
+          .describe('Audit reason for blocking the node'),
+        notAfter: z
+          .string()
+          .optional()
+          .describe('Optional ISO-8601 expiry timestamp for temporary block'),
+      },
+      annotations: DESTRUCTIVE,
+    },
+    ({ realmId, nodeId, reason, notAfter }) =>
+      api.post(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/block`,
+        ctx,
+        {
+          reason,
+          ...(notAfter !== undefined ? { notAfter } : {}),
+        },
+      ),
+  );
+
+  register(
+    'unblock_node',
+    ['node-control:write'],
+    {
+      title: 'Unblock Node',
+      description: 'Lifts an active peer block on a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId }) =>
+      api.delete(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/block`,
+        ctx,
+      ),
+  );
+
+  register(
+    'get_realm_compartments',
+    ['node-control:write'],
+    {
+      title: 'Get Realm Compartments',
+      description:
+        'Returns the compartment taint assignments for every active node in a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/compartments`, ctx),
+  );
+
+  register(
+    'get_node_taints',
+    ['node-control:write'],
+    {
+      title: 'Get Node Taints',
+      description:
+        'Returns commissioned and moved compartment taint labels for a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/taints`,
+        ctx,
+      ),
+  );
+
+  register(
+    'set_node_taints',
+    ['node-control:write'],
+    {
+      title: 'Set Node Taints',
+      description:
+        'Moves a node to a new set of compartment taint labels over the overlay.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        taints: z
+          .array(z.string().min(1).max(64))
+          .max(32)
+          .describe(
+            'Replacement compartment taint labels (empty for shared compartment)',
+          ),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId, taints }) =>
+      api.put(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/taints`,
+        ctx,
+        { taints },
+      ),
+  );
+
+  register(
+    'get_node_subnets',
+    ['nodes:write', 'node-control:write'],
+    {
+      title: 'Get Node Served Subnets',
+      description: 'Queries the subnets currently served by a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/subnets`,
+        ctx,
+      ),
+  );
+
+  register(
+    'set_node_subnets',
+    ['nodes:write', 'node-control:write'],
+    {
+      title: 'Set Node Served Subnets',
+      description: 'Updates the subnets served by a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        subnets: z
+          .array(z.string().min(1).max(128))
+          .max(64)
+          .describe('CIDR subnets served by the node'),
+      },
+      annotations: MUTATING,
+    },
+    ({ realmId, nodeId, subnets }) =>
+      api.put(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/subnets`,
+        ctx,
+        { subnets },
+      ),
+  );
+
+  // --- Observability, telemetry & flows -------------------------------------
+
+  register(
+    'get_realm_telemetry',
+    ['telemetry:read'],
+    {
+      title: 'Get Realm Telemetry Summary',
+      description:
+        'Returns current per-node health and telemetry overview for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/telemetry`, ctx),
+  );
+
+  register(
+    'get_node_telemetry',
+    ['telemetry:read'],
+    {
+      title: 'Get Node Telemetry',
+      description: 'Returns latest telemetry metrics for a single node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/telemetry`,
+        ctx,
+      ),
+  );
+
+  register(
+    'get_node_in_band',
+    ['telemetry:read'],
+    {
+      title: 'Get Node Live In-Band Status',
+      description:
+        'Returns the latest live in-band overlay poll answer from a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/in-band`,
+        ctx,
+      ),
+  );
+
+  register(
+    'get_node_metrics',
+    ['telemetry:read'],
+    {
+      title: 'Get Node Metric Series',
+      description:
+        'Returns historical OTLP/Prometheus metric time series for a node.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        range: METRIC_RANGE.optional().describe(
+          'Time range: 1h, 6h, 24h, or 7d',
+        ),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId, range }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/metrics`,
+        ctx,
+        { range },
+      ),
+  );
+
+  register(
+    'get_realm_flows',
+    ['telemetry:read'],
+    {
+      title: 'Get Realm Network Flows',
+      description:
+        'Returns observed network flows across a realm (destinations, protocols, TLS/PQC posture, bytes, and counts) for cybersecurity, traffic, and anomaly analysis.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        window: FLOW_WINDOW.optional().describe(
+          'Optional lookback window: 15m, 1h, or 24h',
+        ),
+        top: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, window, top }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/flows`, ctx, {
+        window,
+        top,
+      }),
+  );
+
+  register(
+    'get_node_flows',
+    ['telemetry:read'],
+    {
+      title: 'Get Node Network Flows',
+      description:
+        'Returns observed network flows for a specific node inside a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        nodeId: UUID.describe('Node UUID'),
+        window: FLOW_WINDOW.optional().describe(
+          'Optional lookback window: 15m, 1h, or 24h',
+        ),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, nodeId, window }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/flows`,
+        ctx,
+        { window },
+      ),
+  );
+
+  register(
+    'get_realm_telemetry_series',
+    ['telemetry:read'],
+    {
+      title: 'Get Realm Telemetry Series',
+      description: 'Returns aggregated realm telemetry time series.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        range: METRIC_RANGE.optional().describe(
+          'Time range: 1h, 6h, 24h, or 7d',
+        ),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, range }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/telemetry/series`, ctx, {
+        range,
+      }),
+  );
+
+  register(
+    'get_realm_renewals',
+    ['telemetry:read', 'audit-logs:read'],
+    {
+      title: 'Get Realm Credential Renewals',
+      description:
+        'Returns recent credential renewal summary and refusal counts for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/renewals`, ctx),
+  );
+
+  register(
+    'get_realm_renewal_history',
+    ['telemetry:read', 'audit-logs:read'],
+    {
+      title: 'Get Realm Renewal History',
+      description: 'Returns paginated credential renewal history for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        from: z.string().optional().describe('ISO-8601 start timestamp'),
+        to: z.string().optional().describe('ISO-8601 end timestamp'),
+        nodeId: UUID.optional().describe('Optional filter by node UUID'),
+        limit: z.number().int().min(1).max(200).optional(),
+        cursor: z.string().optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, from, to, nodeId, limit, cursor }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/renewals/history`, ctx, {
+        from,
+        to,
+        node: nodeId,
+        limit,
+        cursor,
+      }),
+  );
+
+  // --- Post-quantum inventory & CBOM ----------------------------------------
+
+  register(
+    'get_realm_inventory',
+    ['inventory:read'],
+    {
+      title: 'Get Realm PQC Inventory',
+      description:
+        'Returns observed cryptographic services and post-quantum readiness in a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        window: INVENTORY_WINDOW.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, window }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/inventory`, ctx, {
+        window,
+      }),
+  );
+
+  register(
+    'get_realm_inventory_machines',
+    ['inventory:read'],
+    {
+      title: 'Get Realm Inventory Machines',
+      description:
+        'Returns per-machine cryptographic inventory summary for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        window: INVENTORY_WINDOW.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, window }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/inventory/machines`,
+        ctx,
+        { window },
+      ),
+  );
+
+  register(
+    'get_realm_migration_plan',
+    ['inventory:read'],
+    {
+      title: 'Get Realm PQC Migration Plan',
+      description:
+        'Returns prioritized post-quantum migration plan steps for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        window: INVENTORY_WINDOW.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, window }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/plan`, ctx, {
+        window,
+      }),
+  );
+
+  register(
+    'get_realm_inventory_service',
+    ['inventory:read'],
+    {
+      title: 'Get Realm Inventory Service Detail',
+      description:
+        'Returns detailed cryptographic evidence for a specific observed service ID.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        serviceId: SAFE_SEGMENT.describe('Observed service ID'),
+        window: INVENTORY_WINDOW.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, serviceId, window }) =>
+      api.get(
+        `/realms/${encodeURIComponent(realmId)}/inventory/services/${encodeURIComponent(serviceId)}`,
+        ctx,
+        { window },
+      ),
+  );
+
+  register(
+    'get_realm_cbom',
+    ['inventory:read'],
+    {
+      title: 'Get Realm CBOM',
+      description:
+        'Returns the CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        window: INVENTORY_WINDOW.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, window }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/cbom`, ctx, {
+        window,
+      }),
+  );
+
+  register(
+    'get_realm_readiness_report',
+    ['inventory:read'],
+    {
+      title: 'Get Realm PQC Readiness Report',
+      description: 'Returns the PQC readiness report for a single realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        window: INVENTORY_WINDOW.optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, window }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/report`, ctx, {
+        window,
+      }),
+  );
+
+  if (caller.realmScope === 'all') {
+    register(
+      'get_all_realms_cbom',
+      ['inventory:read'],
+      {
+        title: 'Get All-Realms CBOM',
+        description:
+          'Returns the combined CycloneDX 1.6 CBOM across all realms (requires realmScope=all).',
+        inputSchema: {
+          window: INVENTORY_WINDOW.optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ window }) => api.get('/inventory/cbom', ctx, { window }),
+    );
+
+    register(
+      'get_all_realms_readiness_report',
+      ['inventory:read'],
+      {
+        title: 'Get All-Realms PQC Readiness Report',
+        description:
+          'Returns the combined PQC readiness report across all realms (requires realmScope=all).',
+        inputSchema: {
+          window: INVENTORY_WINDOW.optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ window }) => api.get('/inventory/report', ctx, { window }),
+    );
+  }
+
+  // --- Audit & compliance ---------------------------------------------------
+
+  register(
+    'get_realm_control_events',
+    ['node-control:read', 'audit-logs:read'],
+    {
+      title: 'Get Realm Control Events',
+      description:
+        'Returns paginated control-plane audit events (blocks, taint moves, subnet edits, node actions) for a realm.',
+      inputSchema: {
+        realmId: UUID.describe('Realm UUID'),
+        from: z.string().optional(),
+        to: z.string().optional(),
+        nodeId: UUID.optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        cursor: z.string().optional(),
+      },
+      annotations: READ_ONLY,
+    },
+    ({ realmId, from, to, nodeId, limit, cursor }) =>
+      api.get(`/realms/${encodeURIComponent(realmId)}/control-events`, ctx, {
+        from,
+        to,
+        node: nodeId,
+        limit,
+        cursor,
+      }),
+  );
+
+  if (caller.realmScope === 'all') {
+    register(
+      'get_all_control_events',
+      ['audit-logs:read'],
+      {
+        title: 'Get All Control Events',
+        description:
+          'Returns paginated control-plane audit events across all realms (requires realmScope=all).',
+        inputSchema: {
+          from: z.string().optional(),
+          to: z.string().optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+          cursor: z.string().optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ from, to, limit, cursor }) =>
+        api.get('/control-events', ctx, { from, to, limit, cursor }),
+    );
+
+    register(
+      'get_audit_catalogue',
+      ['compliance:read'],
+      {
+        title: 'Get Compliance Check Catalogue',
+        description:
+          'Returns the automated compliance verification check catalogue for the active jurisdiction profile.',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/audit/catalogue', ctx),
+    );
+
+    register(
+      'list_audit_tests',
+      ['compliance:read'],
+      {
+        title: 'List Compliance Test Runs',
+        description: 'Lists recent compliance verification runs.',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/audit/tests', ctx),
+    );
+
+    register(
+      'get_audit_test',
+      ['compliance:read'],
+      {
+        title: 'Get Compliance Test Detail',
+        description:
+          'Returns detailed findings for a compliance catalogue test by its slug ID (e.g. no-weak-transport).',
+        inputSchema: {
+          testId: SAFE_SEGMENT.describe(
+            'Compliance test slug ID (from list_audit_tests)',
+          ),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ testId }) =>
+        api.get(`/audit/tests/${encodeURIComponent(testId)}`, ctx),
+    );
+
+    register(
+      'get_sign_ins',
+      ['audit-logs:read'],
+      {
+        title: 'Get Sign-In Audit Log',
+        description: 'Returns paginated Keycloak sign-in audit events.',
+        inputSchema: {
+          from: z.string().optional(),
+          to: z.string().optional(),
+          type: z.string().optional(),
+          userId: UUID.optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+          cursor: z.string().optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ from, to, type, userId, limit, cursor }) =>
+        api.get('/audit/sign-ins', ctx, {
+          from,
+          to,
+          type,
+          user: userId,
+          limit,
+          cursor,
+        }),
+    );
+
+    register(
+      'get_keycloak_changes',
+      ['audit-logs:read'],
+      {
+        title: 'Get Keycloak Admin Changes',
+        description: 'Returns paginated Keycloak administrative change events.',
+        inputSchema: {
+          from: z.string().optional(),
+          to: z.string().optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+          cursor: z.string().optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ from, to, limit, cursor }) =>
+        api.get('/audit/keycloak-changes', ctx, { from, to, limit, cursor }),
+    );
+    register(
+      'run_compliance_tests',
+      ['compliance:write'],
+      {
+        title: 'Run Compliance Tests',
+        description:
+          'Runs all automated Guardian compliance checks and returns the updated test results.',
+        annotations: MUTATING,
+      },
+      () => api.post('/audit/tests/run', ctx),
+    );
+  }
+
+  // --- PKI ------------------------------------------------------------------
+
+  if (caller.realmScope === 'all') {
+    register(
+      'get_pki_toolkit',
+      ['pki-authorities:read', 'pki-certificates:read'],
+      {
+        title: 'Get PKI Toolkit Status',
+        description:
+          'Returns Conflux PKI toolkit capabilities and supported post-quantum/classical algorithms.',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/pki/toolkit', ctx),
+    );
+
+    register(
+      'list_pki_authorities',
+      ['pki-authorities:read', 'pki-certificates:read'],
+      {
+        title: 'List PKI Authorities',
+        description: 'Lists Guardian-managed certificate authorities.',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/pki/authorities', ctx),
+    );
+
+    register(
+      'get_pki_authority',
+      ['pki-authorities:read', 'pki-certificates:read'],
+      {
+        title: 'Get PKI Authority',
+        description: 'Returns details for a single certificate authority.',
+        inputSchema: {
+          authorityId: UUID.describe('Authority UUID'),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ authorityId }) =>
+        api.get(`/pki/authorities/${encodeURIComponent(authorityId)}`, ctx),
+    );
+
+    register(
+      'publish_pki_crl',
+      ['pki-authorities:write'],
+      {
+        title: 'Publish Authority CRL',
+        description:
+          'Publishes fresh certificate revocation lists for a Guardian authority.',
+        inputSchema: {
+          authorityId: UUID.describe('Authority UUID'),
+        },
+        annotations: MUTATING,
+      },
+      ({ authorityId }) =>
+        api.post(
+          `/pki/authorities/${encodeURIComponent(authorityId)}/crl`,
+          ctx,
+        ),
+    );
+
+    register(
+      'list_pki_certificates',
+      ['pki-certificates:read'],
+      {
+        title: 'List PKI Certificates',
+        description:
+          'Lists issued X.509 certificates, optionally filtered by authorityId or status.',
+        inputSchema: {
+          authorityId: UUID.optional(),
+          status: z.string().optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      async ({ authorityId, status }) => {
+        const list = await api.get<
+          Array<{ authorityId?: string; status?: string }>
+        >('/pki/certificates', ctx);
+        if (!Array.isArray(list)) return list;
+        return list.filter(
+          (c) =>
+            (!authorityId || c.authorityId === authorityId) &&
+            (!status || c.status === status),
+        );
+      },
+    );
+
+    register(
+      'get_pki_certificate',
+      ['pki-certificates:read'],
+      {
+        title: 'Get PKI Certificate',
+        description:
+          'Returns metadata for a single certificate by hex serial (with or without colons).',
+        inputSchema: {
+          serial: CERT_SERIAL.describe('Certificate serial number'),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ serial }) =>
+        api.get(`/pki/certificates/${encodeURIComponent(serial)}`, ctx),
+    );
+
+    register(
+      'list_pki_endpoints',
+      ['endpoints:read'],
+      {
+        title: 'List Watched TLS Endpoints',
+        description:
+          'Lists TLS endpoints monitored by Guardian PKI and their latest probe results.',
+        annotations: READ_ONLY,
+      },
+      () => api.get('/pki/endpoints', ctx),
+    );
+
+    register(
+      'get_pki_events',
+      ['audit-logs:read'],
+      {
+        title: 'Get PKI Audit Events',
+        description:
+          'Returns paginated PKI issuance, renewal, and revocation events.',
+        inputSchema: {
+          from: z.string().optional(),
+          to: z.string().optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+          cursor: z.string().optional(),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ from, to, limit, cursor }) =>
+        api.get('/pki/events', ctx, { from, to, limit, cursor }),
+    );
+
+    register(
+      'inspect_pki_request',
+      ['pki-certificates:write'],
+      {
+        title: 'Inspect PKCS#10 CSR',
+        description:
+          'Inspects a PEM-encoded PKCS#10 certificate signing request.',
+        inputSchema: {
+          request: z.string().min(64).max(65_536).describe('PEM-encoded CSR'),
+        },
+        annotations: READ_ONLY,
+      },
+      ({ request }) => api.post('/pki/requests', ctx, { request }),
+    );
+
+    register(
+      'issue_pki_certificate',
+      ['pki-certificates:write'],
+      {
+        title: 'Issue PKI Certificate',
+        description:
+          'Issues an X.509 certificate from a Guardian authority, either signing a PEM CSR (`request`) or generating a key with `algorithm` + `passphrase`.',
+        inputSchema: {
+          authorityId: UUID.describe('Issuing authority UUID'),
+          profile: z
+            .enum(['server', 'client', 'server+client'])
+            .describe('Certificate extended key usage profile'),
+          request: z.string().min(64).max(65_536).optional(),
+          algorithm: z
+            .enum([
+              'ml-dsa-44',
+              'ml-dsa-65',
+              'ml-dsa-87',
+              'ecdsa-p256',
+              'ecdsa-p384',
+              'ecdsa-p521',
+              'rsa-2048',
+              'rsa-3072',
+              'rsa-4096',
+              'ed25519',
+            ])
+            .optional(),
+          passphrase: z.string().min(8).max(256).optional(),
+          commonName: z.string().min(1).max(64).optional(),
+          names: z.array(z.string()).max(32).optional(),
+          days: z.number().int().min(1).max(825).optional(),
+        },
+        annotations: MUTATING,
+      },
+      (args) => api.post('/pki/certificates', ctx, args),
+    );
+
+    register(
+      'renew_pki_certificate',
+      ['pki-certificates:write'],
+      {
+        title: 'Renew PKI Certificate',
+        description:
+          'Renews an issued certificate by hex serial number (with or without colons).',
+        inputSchema: {
+          serial: CERT_SERIAL.describe('Certificate serial number'),
+          passphrase: z.string().min(8).max(256).optional(),
+          days: z.number().int().min(1).max(825).optional(),
+        },
+        annotations: MUTATING,
+      },
+      ({ serial, passphrase, days }) =>
+        api.post(`/pki/certificates/${encodeURIComponent(serial)}/renew`, ctx, {
+          ...(passphrase !== undefined ? { passphrase } : {}),
+          ...(days !== undefined ? { days } : {}),
+        }),
+    );
+
+    register(
+      'revoke_pki_certificate',
+      ['pki-authorities:write'],
+      {
+        title: 'Revoke PKI Certificate',
+        description:
+          'Revokes an issued certificate by hex serial number and publishes an updated CRL.',
+        inputSchema: {
+          serial: CERT_SERIAL.describe('Certificate serial number'),
+          reason: z
+            .enum([
+              'unspecified',
+              'keyCompromise',
+              'affiliationChanged',
+              'superseded',
+              'cessationOfOperation',
+            ])
+            .describe('RFC 5280 revocation reason'),
+        },
+        annotations: DESTRUCTIVE,
+      },
+      ({ serial, reason }) =>
+        api.post(
+          `/pki/certificates/${encodeURIComponent(serial)}/revoke`,
+          ctx,
+          {
+            reason,
+          },
+        ),
+    );
+
+    register(
+      'watch_pki_endpoint',
+      ['endpoints:write'],
+      {
+        title: 'Watch TLS Endpoint',
+        description:
+          'Adds a TLS host:port to Guardian PKI endpoint monitoring.',
+        inputSchema: {
+          host: z.string().min(1).max(253).describe('DNS name or IP address'),
+          port: z.number().int().min(1).max(65_535).describe('TCP port'),
+          serverName: z
+            .string()
+            .min(1)
+            .max(253)
+            .optional()
+            .describe('Optional TLS SNI override'),
+        },
+        annotations: MUTATING,
+      },
+      ({ host, port, serverName }) =>
+        api.post('/pki/endpoints', ctx, {
+          host,
+          port,
+          ...(serverName !== undefined ? { serverName } : {}),
+        }),
+    );
+
+    register(
+      'probe_pki_endpoints',
+      ['endpoints:write'],
+      {
+        title: 'Probe All Watched TLS Endpoints',
+        description:
+          'Triggers an immediate TLS probe across all watched endpoints.',
+        annotations: MUTATING,
+      },
+      () => api.post('/pki/endpoints/probe', ctx),
+    );
+
+    register(
+      'probe_pki_endpoint',
+      ['endpoints:write'],
+      {
+        title: 'Probe Watched TLS Endpoint',
+        description: 'Triggers an immediate TLS probe of one watched endpoint.',
+        inputSchema: {
+          endpointId: UUID.describe('Endpoint UUID'),
+        },
+        annotations: MUTATING,
+      },
+      ({ endpointId }) =>
+        api.post(`/pki/endpoints/${encodeURIComponent(endpointId)}/probe`, ctx),
+    );
+
+    register(
+      'remove_pki_endpoint',
+      ['endpoints:write'],
+      {
+        title: 'Remove Watched TLS Endpoint',
+        description: 'Removes a TLS endpoint from PKI monitoring.',
+        inputSchema: {
+          endpointId: UUID.describe('Endpoint UUID'),
+        },
+        annotations: DESTRUCTIVE,
+      },
+      ({ endpointId }) =>
+        api.delete(`/pki/endpoints/${encodeURIComponent(endpointId)}`, ctx),
+    );
+  }
+
+  return registered;
+}

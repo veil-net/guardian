@@ -1,0 +1,768 @@
+# Guardian control plane -- self-hosted deployment.
+#
+# Run `./setup.sh` before the first `docker compose up`. It populates ./secrets/
+# with everything this file takes from the host -- the generated secrets, the
+# internal PKI, the BCFKS keystores Keycloak requires under strict FIPS, the
+# realm rendered for the chosen jurisdiction profile, and the settings as
+# secrets/.env -- beside the realm credential the deployer put there.
+#
+# Every ${VARIABLE} below comes from secrets/.env. compose reads ./.env, which
+# setup.sh makes a link to it, so `docker compose` typed by hand sees the same
+# settings the stack was set up with.
+#
+# Network posture:
+#   guardian-internal  -- internal: true. No route off the host. Postgres lives
+#                         here only; nothing outside the stack can reach it.
+#   guardian-edge      -- carries everything reached from outside the host: caddy,
+#                         cloudflared (optional), the BFF, Keycloak, the API, mcp,
+#                         and the telemetry collector.
+#
+# **The API is reachable from outside, through caddy.** It has no published
+# port of its own; caddy forwards it one route that acts, on purpose, because
+# renewal is an inbound call from machines in the field -- and a node whose
+# credential has already expired has no other route in: anchor will not start
+# on an expired credential, so the machine has no overlay to come over.
+#
+# That widens SC-7, and AC-6 cannot claim the API is unpublished; see
+# docs/compliance.md, gap 6. What contains it is what caddy forwards: the machine
+# route, which authenticates in its service against a sealed per-node secret,
+# and four reads of the certificate authorities' distribution point -- each
+# authority's revocation lists and CA certificates, public by design, answered
+# from the database, signing nothing. The health probes and the collector's
+# ingestion route are not forwarded.
+
+# --- shared fragments ------------------------------------------------------
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "10"
+    # Audit records are shipped off-host by the deployer; these local files are
+    # an operational convenience, not the retained audit trail. See AU-9 in
+    # docs/compliance.md.
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+
+# --- services --------------------------------------------------------------
+
+services:
+
+  postgres:
+    build:
+      context: ./postgres
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/postgres:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    networks:
+      - guardian-internal
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+      POSTGRES_DB: postgres
+      # Consumed by init/01-init-databases.sh on first boot only.
+      KEYCLOAK_DB_NAME: keycloak
+      KEYCLOAK_DB_USER: keycloak
+      KEYCLOAK_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
+      GUARDIAN_DB_NAME: guardian
+      GUARDIAN_DB_USER: guardian
+      GUARDIAN_DB_PASSWORD_FILE: /run/secrets/guardian_db_password
+    secrets:
+      - postgres_superuser_password
+      - keycloak_db_password
+      - guardian_db_password
+    volumes:
+      # PostgreSQL 18+ images place data in a major-version subdirectory under
+      # /var/lib/postgresql, so the mount goes at that level rather than at
+      # /data. This is what makes `pg_upgrade --link` work across a mount
+      # boundary later.
+      - pgdata:/var/lib/postgresql
+      - pgaudit:/var/log/postgresql
+      # Server key must be mode 0600 and owned by the postgres uid or the server
+      # refuses to start. A host bind-mount carries host ownership, which will
+      # not match, so setup.sh stages this material into a named volume with the
+      # correct ownership applied inside a container.
+      - guardian_pgtls:/etc/postgresql/tls:ro
+    # Postgres needs a writable data directory and socket dir, so read_only is
+    # not set. Privileges are dropped instead and the container runs non-root.
+    tmpfs:
+      - /run/postgresql:uid=999,gid=999,mode=0700
+    # Every service has a memory limit: SC-6 in docs/compliance.md. Each is set
+    # well above the service's working set, to contain a fault rather than to
+    # ration normal load.
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+
+  keycloak:
+    build:
+      context: ./keycloak
+      args:
+        # Its Debian stages' base, only when the shell names one: behind a
+        # proxy that inspects TLS, a base that trusts the proxy's CA (see
+        # docs/deployment.md). Unset, it is left to the Dockerfile's pinned
+        # digest -- a name with no value passes nothing.
+        DEBIAN_BASE:
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/keycloak:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - guardian-internal
+      - guardian-edge
+    # No published port: browsers reach Keycloak through caddy, at /auth.
+    environment:
+      # --- database (the dialect, postgres, is built into the image) ---
+      KC_DB_URL: "jdbc:postgresql://postgres:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/opt/keycloak/tls/ca.crt"
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD_FILE: /run/secrets/keycloak_db_password
+
+      # --- FIPS ---
+      # strict is asserted here as well as at build time; the entrypoint refuses
+      # to start if the BC-FIPS jars are absent.
+      KC_FIPS_MODE: strict
+
+      # --- TLS (BCFKS keystores are mandatory under strict FIPS; the image
+      # sets both stores' type) ---
+      KC_HTTPS_KEY_STORE_FILE: /opt/keycloak/tls/keycloak.bcfks
+      KC_HTTPS_KEY_STORE_PASSWORD_FILE: /run/secrets/keycloak_keystore_password
+      KC_HTTPS_TRUST_STORE_FILE: /opt/keycloak/tls/truststore.bcfks
+      KC_HTTPS_TRUST_STORE_PASSWORD_FILE: /run/secrets/keycloak_truststore_password
+      KC_HTTP_ENABLED: "false"
+      # General trust for the internal CA. Needed by kcadm (which talks to the
+      # server over TLS), and by outbound brokering to an agency IdP presenting
+      # a privately-issued certificate. The JDBC connection trusts the CA
+      # separately via sslrootcert on the URL.
+      KC_TRUSTSTORE_PATHS: /opt/keycloak/tls/ca.crt
+      # https://<GUARDIAN_HOST>/auth. Pinning it keeps the issuer in every token
+      # the public one, whichever network a request arrived on.
+      KC_HOSTNAME: "${KEYCLOAK_PUBLIC_URL}"
+      KC_HOSTNAME_STRICT: "true"
+      # Behind caddy, which sets X-Forwarded-*. Nothing else can reach this
+      # port from outside the stack, so the headers are caddy's.
+      KC_PROXY_HEADERS: xforwarded
+
+      # --- health on the management port (9000) ---
+      # Health only, built into the image: metrics are off, since nothing
+      # scrapes them and they would be served unauthenticated to every
+      # container on both networks. The management interface would otherwise
+      # inherit HTTPS from the main listener, and the container healthcheck
+      # (bash /dev/tcp, since the image has no curl) cannot speak TLS. Port 9000
+      # is never published, and what it tells another container on these
+      # networks is whether Keycloak is up.
+      KC_HTTP_MANAGEMENT_SCHEME: http
+
+      # --- bootstrap admin ---
+      # Temporary. setup.sh prints the rotation step; this account is replaced
+      # by the documented break-glass admin and then disabled.
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-bootstrap-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/keycloak_bootstrap_password
+
+      # --- realm selection: brokered.json | standalone.json ---
+      KC_IMPORT_REALM_FILE: "${KC_IMPORT_REALM_FILE:-standalone.json}"
+
+      KC_LOG_LEVEL: "${KC_LOG_LEVEL:-info}"
+      KC_LOG_CONSOLE_OUTPUT: json
+    secrets:
+      - keycloak_db_password
+      - keycloak_bootstrap_password
+      - keycloak_keystore_password
+      - keycloak_truststore_password
+    volumes:
+      - keycloak-data:/opt/keycloak/data
+      # BCFKS keystores plus the CA, staged by setup.sh.
+      - guardian_kctls:/opt/keycloak/tls:ro
+      # The rendered realm (placeholders substituted from the active profile);
+      # the image carries none.
+      - ./secrets/realms:/opt/keycloak/data/import-available:ro
+    command: ["start", "--optimized", "--import-realm"]
+    # Read-only, as the image is built for (kc.sh build bakes everything in): it
+    # writes to its data volume, /tmp, and the import directory, a tmpfs so the
+    # staged realm and its client secrets never reach a disk.
+    read_only: true
+    tmpfs:
+      # 'exec' is required, not incidental. BouncyCastle FIPS 2.x extracts a
+      # native JNI probe library (libbc-probe.so) into /tmp and dlopen()s it
+      # during provider self-test. Docker tmpfs mounts default to noexec, which
+      # makes strict FIPS fail at startup with "failed to map segment from
+      # shared object". Removing 'exec' here disables FIPS mode entirely.
+      - /tmp:mode=1777,exec
+      - /opt/keycloak/data/import:mode=0700,uid=1000,gid=0
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 768M
+
+  api:
+    build:
+      context: ./api
+      args:
+        NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
+        # Where the anchord, and the conflux machines are handed, come from:
+        # latest, the production release, or dev-latest -- the image fetches
+        # that channel's newest release -- or local, the conflux setup.sh
+        # --conflux copied into api/conflux-local/. setup.sh takes latest unless
+        # told otherwise and writes the channel into secrets/.env; without one the
+        # build stops and says so, and nothing else here needs it.
+        CONFLUX_CHANNEL: "${CONFLUX_CHANNEL:-unset}"
+        # Which release of the channel: the SHA-256 of its SHA256SUMS, which
+        # setup.sh reads and writes into secrets/.env beside the channel. The
+        # build's cache key: a new release stages afresh (api/Dockerfile).
+        CONFLUX_RELEASE: "${CONFLUX_RELEASE:-}"
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/api:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    # The API stops its anchord children on SIGTERM -- the signer and one admin
+    # node per realm, side by side, each given ANCHOR_SHUTDOWN_GRACE_MS before
+    # it is killed. Docker's default of 10s would kill the container out from
+    # under that, and an admin node would never say goodbye to its realm.
+    stop_grace_period: 30s
+    # Started beside Keycloak, not after it: nothing at boot asks Keycloak, and
+    # its readiness, which waits on Keycloak's keys, is what the services after
+    # it wait on.
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - guardian-internal
+      - guardian-edge
+    # No published port. Nodes renew through caddy, which forwards one route
+    # here that acts -- POST /nodes/<id>/credential -- beside the four GET/HEAD
+    # reads of /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}, and every
+    # operator route arrives from the BFF. A node whose credential has already
+    # expired still has that way in: anchor will not start on an expired
+    # credential, so it has no overlay to come over, but it can always reach
+    # caddy.
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      # OIDC. The API validates tokens against this issuer's JWKS, offline.
+      OIDC_ISSUER_URL: "${KEYCLOAK_PUBLIC_URL}/realms/guardian"
+      OIDC_AUDIENCE: guardian-api
+      # Internal resolution avoids a trip through the edge for JWKS fetches.
+      OIDC_JWKS_URI_INTERNAL: "https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/certs"
+
+      # Account management. The console's People page is the API speaking to
+      # Keycloak's admin API, as the guardian-accounts client: a service
+      # account in the guardian realm holding view-users, query-users,
+      # manage-users and view-clients, and nothing else. It maps only the four
+      # guardian-* roles, and in brokered mode creates, re-roles and deletes
+      # nobody -- the agency IdP holds those. See
+      # docs/identity.md#accounts-in-the-console.
+      GUARDIAN_MODE: "${GUARDIAN_MODE:-standalone}"
+      KEYCLOAK_INTERNAL_URL: "https://keycloak:8443/auth"
+      KEYCLOAK_ACCOUNTS_CLIENT_ID: guardian-accounts
+      KEYCLOAK_ACCOUNTS_CLIENT_SECRET_FILE: /run/secrets/keycloak_accounts_client_secret
+      # Keycloak's own records -- every sign-in and every change made through
+      # its admin API -- read into guardian's database every five minutes, as
+      # the guardian-audit client: a service account holding view-events and
+      # nothing else. See docs/identity.md#keycloaks-own-records.
+      KEYCLOAK_AUDIT_CLIENT_ID: guardian-audit
+      KEYCLOAK_AUDIT_CLIENT_SECRET_FILE: /run/secrets/keycloak_audit_client_secret
+      KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_ID: guardian-service-accounts
+      KEYCLOAK_SERVICE_ACCOUNTS_CLIENT_SECRET_FILE: /run/secrets/keycloak_service_accounts_client_secret
+      DATABASE_URL_FILE: /run/secrets/guardian_database_url
+      NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+
+      # --- the overlay ---
+      #
+      # Always present: setup.sh refuses to run without one, and checks it
+      # first. The API reads it at every boot and adopts it only when it is
+      # fresher than the one it holds (docs/deployment.md).
+      GUARDIAN_CREDENTIAL_FILE: /run/secrets/guardian_credential
+
+      # How a commissioned machine reaches this API -- caddy's 443, or
+      # whatever terminates TLS in front of it. It goes into the
+      # renewalUrl of every manifest issued, and the node checks the host it
+      # names against its own configuration -- so it is the address the operator
+      # published, never a Host header. Not the app's address.
+      GUARDIAN_API_URL: "${GUARDIAN_API_URL}"
+
+      # Where nodes send telemetry: host:port, because anchor decides the scheme
+      # from GUARDIAN_OTLP_INSECURE rather than from a URL -- left unset, so
+      # false, since caddy terminates TLS on 443. Empty turns export off in
+      # every manifest issued.
+      GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
+      # The CA every export block then carries for nodes to verify caddy with,
+      # so a machine needs nothing installed to export. Derived by setup.sh: the
+      # stack's own under GUARDIAN_TLS=internal, empty for a certificate the
+      # system roots verify.
+      GUARDIAN_OTLP_CA_FILE: "${GUARDIAN_OTLP_CA_FILE:-}"
+
+      GUARDIAN_COLLECTOR_TOKENS: /srv/app/collector/nodes.tokens
+      # The bearer the collector presents on POST /otlp/v1/logs, the route it
+      # hands observed flows to for the post-quantum inventory. Not routed by
+      # caddy; the collector, on this network, is its only caller.
+      GUARDIAN_INVENTORY_TOKEN_FILE: /run/secrets/inventory_token
+
+      # Where per-node state is read from. Internal-only, and the only thing
+      # that talks to it -- Prometheus has no authentication of its own and
+      # holds every node's operational detail. Empty is supported: the telemetry
+      # routes then say a store is not configured, which is a different answer
+      # from a fleet that is silent. `-` rather than `:-`, so an empty value
+      # stays empty rather than becoming the default.
+      GUARDIAN_PROMETHEUS_URL: "${GUARDIAN_PROMETHEUS_URL-http://prometheus:9090}"
+      GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
+      GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-180}"
+      GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
+      # How often the admin nodes ask every node, and how often nodes export
+      # over OTLP (written into each manifest). Both quicker only for the system
+      # suite; see docs/observability.md.
+      GUARDIAN_INBAND_INTERVAL_SECONDS: "${GUARDIAN_INBAND_INTERVAL_SECONDS:-30}"
+      GUARDIAN_METRIC_INTERVAL_SECONDS: "${GUARDIAN_METRIC_INTERVAL_SECONDS:-60}"
+      # Whether operators block, move and route nodes from the console, through
+      # each realm's admin node; off, they do it from conflux. See
+      # docs/overlay.md.
+      GUARDIAN_CONSOLE_CONTROL: "${GUARDIAN_CONSOLE_CONTROL:-on}"
+      # The jurisdiction profile, which dates the migration plan and marks the
+      # readiness report: CUI, OFFICIAL: Sensitive or OFFICIAL-SENSITIVE, by
+      # profile, unless GUARDIAN_REPORT_MARKING names another. The API checks
+      # both at boot.
+      GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
+      GUARDIAN_REPORT_MARKING: "${GUARDIAN_REPORT_MARKING:-}"
+
+      # Seals what this deployment holds at rest, each value for its own row and
+      # column: every root seed, identity seed, bearer and node secret, the
+      # telemetry secret, node compartments and the move each node holds, the
+      # CA passphrases and the evidence signing keys. Without it nothing can be
+      # minted, which is deliberate -- a secret stored in clear would work and
+      # be quietly worthless.
+      SEAL_KEY_FILE: /run/secrets/guardian_seal_key
+      SEAL_KEY_VERSION: "${SEAL_KEY_VERSION:-1}"
+
+      # Whether the API asks GitHub, hourly, for a newer conflux of the image's
+      # channel, and moves onto it once its anchord has signed here (on unless
+      # turned off). Off, it never reaches out, and runs the image's release; a
+      # local conflux never does either way. The channel is the image's own.
+      GUARDIAN_CONFLUX_UPDATES: "${GUARDIAN_CONFLUX_UPDATES:-on}"
+    secrets:
+      - guardian_database_url
+      - guardian_credential
+      - guardian_seal_key
+      - keycloak_accounts_client_secret
+      - keycloak_audit_client_secret
+      - keycloak_service_accounts_client_secret
+      - inventory_token
+    volumes:
+      - guardian_catls:/srv/app/tls:ro
+      # anchord's socket, its bearer token and its pid file. A named volume
+      # rather than a tmpfs, because `-credentials-dir` points inside it and the
+      # daemon must find the directory owned by `node` -- which Docker only
+      # inherits from a directory that already exists in the image. See
+      # api/Dockerfile.
+      #
+      # Nothing durable lives here. Every key guardian signs with is sealed in
+      # Postgres and passed to the daemon inline, so this volume holds no key
+      # material at any point and losing it costs a restart.
+      - guardian_anchor:/var/lib/anchor
+      # The conflux releases the updater fetched since the image was built, and
+      # which it has refused. Writable, so nothing here runs again after a restart
+      # until GitHub vouches for its bytes; losing it costs a boot on the image's
+      # release and a fetch of the newest.
+      - guardian_conflux:/var/lib/conflux
+      # One credential per node, for the collector to check. Written here and
+      # read there, which is why it is a volume rather than a file in either
+      # image: it changes whenever a node is commissioned or revoked, and
+      # neither container can be rebuilt for that.
+      - guardian_collector:/srv/app/collector
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          # ML-DSA signing and one Go daemon beside Node, rather than Node
+          # alone.
+          memory: 2G
+        reservations:
+          memory: 512M
+
+  # --- observability ---------------------------------------------------------
+  #
+  # **Two mechanisms, both here.** In-band: one admin node per realm, inside the
+  # api container, holding a credential guardian issued it with
+  # CAPABILITY_TELEMETRY, orders every member of its realm to report on itself
+  # over the overlay -- outbound UDP to this guardian's own genesis nodes, no
+  # port published. That is the console's "now". And OTLP, for history:
+  #
+  # nodes send it over the IP network, beside the API, on a host
+  # every node already reaches to renew. Which has a consequence worth stating
+  # rather than burying: **OTLP export bypasses the realm hierarchy entirely.**
+  # The genesis tier cannot read a sub-realm's traffic and cannot send it any,
+  # and that separation is real and enforced per frame -- but it is a statement
+  # about traffic, not about operational metrics. See docs/observability.md.
+
+  collector:
+    build:
+      context: ./collector
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/collector:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - guardian-internal
+      - guardian-edge
+    # No published port: nodes export to caddy on 443, which terminates TLS and
+    # forwards the OTLP/gRPC paths here in cleartext on the compose network.
+    volumes:
+      # Read-only here. The API writes it; this only checks against it.
+      - guardian_collector:/etc/otelcol/credentials:ro
+    # What it presents to the API with the observed flows it hands on for the
+    # post-quantum inventory (collector/config.yaml, `otlp_http/inventory`),
+    # read at start by the configuration's `file` provider.
+    secrets:
+      - inventory_token
+    # **As the same uid the API writes that file with**, which is the whole
+    # reason this line exists. The credential file is 0600 and owned by the uid
+    # that created it; the upstream collector image runs as 10001, so without
+    # this it fails at startup with "permission denied" on a file that is
+    # perfectly present -- and takes the rest of telemetry with it.
+    #
+    # `NODE_UID` rather than a literal, because `node` is uid 1000 on the stock
+    # base and 10001 on the FIPS one. setup.sh reads it off whichever base is
+    # configured and writes it into secrets/.env, for the app's cache mount; this is the
+    # second reader of the same fact.
+    #
+    # The alternative -- widening the file to 0644 -- was rejected: the mode is
+    # the only thing standing between a credential and anything else that ends
+    # up in this volume, and matching uids costs one line.
+    user: "${NODE_UID:-1000}:${NODE_UID:-1000}"
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 128M
+
+  prometheus:
+    build:
+      context: ./prometheus
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/prometheus:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    networks:
+      # Internal only. It holds every node's operational detail and has no
+      # authentication of its own, so nothing outside the stack reaches it --
+      # guardian's own app is what an operator reads it through.
+      - guardian-internal
+    volumes:
+      - promdata:/prometheus
+    # It writes its TSDB to the volume and nothing else.
+    read_only: true
+    user: "65534:65534"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 512M
+
+  app:
+    build:
+      context: ./app
+      args:
+        NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/app:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - guardian-edge
+    # No published port: browsers reach the app through caddy.
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      # Where the operator's browser reaches this app; Keycloak's redirect
+      # URIs are built from the same value. The API's address is only shown.
+      GUARDIAN_APP_URL: "${GUARDIAN_APP_URL}"
+      GUARDIAN_API_URL: "${GUARDIAN_API_URL:-}"
+      API_INTERNAL_URL: "http://api:3001"
+      # The browser signs in at the public issuer; this server exchanges codes
+      # and refreshes at the internal one. Inside this container, localhost is
+      # not Keycloak -- and the issuer in every token stays the public one,
+      # because KC_HOSTNAME pins it.
+      OIDC_ISSUER_URL: "${KEYCLOAK_PUBLIC_URL}/realms/guardian"
+      OIDC_INTERNAL_ISSUER_URL: "https://keycloak:8443/auth/realms/guardian"
+      KEYCLOAK_PUBLIC_URL: "${KEYCLOAK_PUBLIC_URL}"
+      GUARDIAN_PROFILE: "${GUARDIAN_PROFILE}"
+      GUARDIAN_MODE: "${GUARDIAN_MODE}"
+      # `on` when Keycloak's sign-in pages show the system-use notice, which the
+      # console's sign-in page then names among what Keycloak asks. setup.sh
+      # derives it from the setting the realm's notice is rendered from.
+      GUARDIAN_LOGIN_BANNER: "${GUARDIAN_LOGIN_BANNER}"
+      # Shown on the settings pages; the app acts on neither.
+      GUARDIAN_OTLP_ENDPOINT: "${GUARDIAN_OTLP_ENDPOINT:-}"
+      GUARDIAN_BIND_ADDR: "${GUARDIAN_BIND_ADDR:-0.0.0.0}"
+      GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
+      NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
+      OIDC_CLIENT_ID: guardian-app
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/keycloak_app_client_secret
+      NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+    # No session secret: sessions are held server-side and the cookie carries
+    # only a random id, so there is nothing to sign.
+    secrets:
+      - keycloak_app_client_secret
+    volumes:
+      - guardian_catls:/srv/app/tls:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+      # Next.js writes its runtime image/fetch cache under .next/cache.
+      #
+      # The uid has to be whatever `node` is in NODE_BASE, and that differs by
+      # base: 1000 in the stock image, 10001 in the FIPS one. setup.sh reads it
+      # off the image and writes NODE_UID into secrets/.env; the default matches the default
+      # base, so `docker compose up` on its own is still correct.
+      #
+      # Getting this wrong is quiet rather than loud: the mount lands owned by
+      # somebody else, Next fails every cache write, and the healthcheck still
+      # passes because serving does not depend on it.
+      - /srv/app/.next/cache:mode=0700,uid=${NODE_UID:-1000},gid=${NODE_UID:-1000}
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 256M
+
+  # Guardian MCP server: always-on Streamable HTTP bridge for AI agents and
+  # external automation using scoped Guardian service accounts. Sits on
+  # guardian-edge only with zero database, seal-key, or signing access.
+  mcp:
+    build:
+      context: ./mcp
+      args:
+        NODE_BASE: "${NODE_BASE:-node:26-trixie-slim}"
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/mcp:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    depends_on:
+      api:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - guardian-edge
+    # No published port: clients reach /mcp through caddy.
+    environment:
+      NODE_ENV: production
+      PORT: "3002"
+      API_INTERNAL_URL: "http://api:3001"
+      KEYCLOAK_TOKEN_URL: "https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token"
+      NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
+    volumes:
+      - guardian_catls:/srv/app/tls:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # The one published port. Everything a browser or a node reaches arrives
+  # here and is routed by path -- see caddy/Caddyfile. Nothing else in this
+  # file publishes anything, and Postgres and Prometheus are not even on the
+  # network caddy is on.
+  caddy:
+    build:
+      context: ./caddy
+    image: ${GUARDIAN_IMAGE_NAMESPACE:-ghcr.io/veil-net/guardian}/caddy:${GUARDIAN_IMAGE_TAG:-latest}
+    <<: *hardening
+    logging: *logging
+    # Waits on nothing: it needs none of what it proxies to start, and answers
+    # 502 for a route whose service is not up yet rather than holding the rest
+    # of the stack's start behind its own.
+    networks:
+      - guardian-edge
+    ports:
+      # 0.0.0.0 by default: nodes renew and export here, and a control plane
+      # its own fleet cannot reach is not one. Whether that means the internet
+      # or one private network is the host firewall's decision. TCP only --
+      # HTTP/3 is off, so there is no UDP 443 to publish.
+      - "${GUARDIAN_BIND_ADDR:-0.0.0.0}:443:8443/tcp"
+    environment:
+      GUARDIAN_HOST: "${GUARDIAN_HOST}"
+      # The second address caddy answers on, and its certificate names. Empty is
+      # GUARDIAN_HOST alone.
+      GUARDIAN_HOST_IP: "${GUARDIAN_HOST_IP:-}"
+      GUARDIAN_TLS: "${GUARDIAN_TLS:-internal}"
+      GUARDIAN_ACME_EMAIL: "${GUARDIAN_ACME_EMAIL:-}"
+    volumes:
+      # The certificate for GUARDIAN_HOST, staged by setup.sh.
+      - guardian_edgetls:/etc/caddy/tls:ro
+      # The stack's CA, to verify Keycloak's own certificate behind it.
+      - guardian_catls:/etc/caddy/ca:ro
+      - caddy-data:/data
+    read_only: true
+    tmpfs:
+      - /config:mode=0700,uid=10080,gid=10080
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+
+  # Optional: a Cloudflare tunnel in front of caddy, for an address that is a
+  # Cloudflare hostname. Runs with GUARDIAN_INGRESS=cloudflare, from which
+  # setup.sh derives COMPOSE_PROFILES=tunnel into secrets/.env and wants its token
+  # at secrets/cloudflared_token; with direct, the default, it is not started.
+  # See docs/deployment.md#through-a-cloudflare-tunnel.
+  #
+  # It dials out and publishes nothing. The route it carries lives in the
+  # Cloudflare dashboard, not here -- a token-run tunnel is remotely configured
+  # -- and must be https://caddy:8444, caddy's listener for the tunnel, with
+  # GUARDIAN_HOST as the origin server name: caddy holds a certificate for that
+  # one name, and the tunnel would otherwise ask it for `caddy`.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    profiles: [tunnel]
+    <<: *hardening
+    logging: *logging
+    # guardian-edge: a plain bridge, so the one network here that both reaches
+    # Cloudflare and resolves caddy. No depends_on, deliberately: gating the
+    # tunnel on caddy would take the edge down with the origin, and cloudflared
+    # retries an origin that is not answering yet, serving a 502 meanwhile.
+    networks:
+      - guardian-edge
+    # The image's entrypoint is already `cloudflared --no-autoupdate`. The token
+    # as a file, never `--token` or TUNNEL_TOKEN: the command line is in
+    # `docker inspect` and the host's process list, and the environment is in
+    # `docker inspect`.
+    command: tunnel run --token-file /run/secrets/cloudflared_token
+    secrets:
+      - cloudflared_token
+    volumes:
+      # The stack's CA, so the tunnel can verify caddy's certificate when it is
+      # the internal one: the route's CA pool is /etc/cloudflared/ca/ca.crt.
+      - guardian_catls:/etc/cloudflared/ca:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+
+# --- networks --------------------------------------------------------------
+
+networks:
+  guardian-internal:
+    driver: bridge
+    internal: true
+  guardian-edge:
+    driver: bridge
+
+# --- volumes ---------------------------------------------------------------
+#
+# The deployer is responsible for these living on an encrypted filesystem --
+# SC-28 is satisfied at the host layer. docs/deployment.md states this as a
+# prerequisite rather than leaving it implied.
+
+volumes:
+  pgdata:
+  pgaudit:
+  keycloak-data:
+
+  # Created and populated by setup.sh, which is why they are external: the TLS
+  # material must have in-container ownership applied before any service starts,
+  # and compose cannot do that on its own. Named from GUARDIAN_VOLUME_PREFIX --
+  # external volumes are not scoped by the compose project, so a second stack on
+  # the same host (the system suite's, see ci/system/) needs names of its own.
+  guardian_pgtls:
+    external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_pgtls
+  guardian_kctls:
+    external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_kctls
+  guardian_catls:
+    external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_catls
+  guardian_edgetls:
+    external: true
+    name: ${GUARDIAN_VOLUME_PREFIX:-guardian}_edgetls
+  caddy-data:
+
+  # Compose-managed rather than external, unlike the TLS volumes above: nothing
+  # is staged into them before the stack starts, and the images own their layout.
+  guardian_anchor:
+  guardian_conflux:
+  guardian_collector:
+  promdata:
+
+# --- secrets ---------------------------------------------------------------
+#
+# Files in ./secrets/, generated there by setup.sh -- all but the realm
+# credential, which the deployer puts there. 0444 inside a 0700 directory: see
+# setup.sh for why. That directory is gitignored and must never be committed;
+# it is what gets backed up.
+
+secrets:
+  postgres_superuser_password:
+    file: ./secrets/postgres_superuser_password
+  keycloak_db_password:
+    file: ./secrets/keycloak_db_password
+  guardian_db_password:
+    file: ./secrets/guardian_db_password
+  guardian_database_url:
+    file: ./secrets/guardian_database_url
+  keycloak_bootstrap_password:
+    file: ./secrets/keycloak_bootstrap_password
+  keycloak_keystore_password:
+    file: ./secrets/keycloak_keystore_password
+  keycloak_truststore_password:
+    file: ./secrets/keycloak_truststore_password
+  keycloak_app_client_secret:
+    file: ./secrets/keycloak_app_client_secret
+  # The guardian-accounts client's secret: the API's, and nothing else's.
+  keycloak_accounts_client_secret:
+    file: ./secrets/keycloak_accounts_client_secret
+  # The guardian-audit client's secret: the API's, and nothing else's.
+  keycloak_audit_client_secret:
+    file: ./secrets/keycloak_audit_client_secret
+  # The guardian-service-accounts client's secret: manages guardian-sa-* clients.
+  keycloak_service_accounts_client_secret:
+    file: ./secrets/keycloak_service_accounts_client_secret
+  # The bearer the collector hands observed flows to the API with, for the
+  # post-quantum inventory: those two's, and nothing else's.
+  inventory_token:
+    file: ./secrets/inventory_token
+
+  # The realm credential Traveller issued this guardian, as it was handed over.
+  # setup.sh validates it and never rewrites it.
+  guardian_credential:
+    file: ./secrets/guardian_credential
+  # AES-256-GCM key for values this deployment seals at rest.
+  guardian_seal_key:
+    file: ./secrets/guardian_seal_key
+  # The Cloudflare tunnel's token, for the `tunnel` profile only. The deployer's,
+  # like the credential: one line, from the dashboard's connector page.
+  cloudflared_token:
+    file: ./secrets/cloudflared_token

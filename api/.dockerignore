@@ -1,0 +1,16 @@
+node_modules
+dist
+coverage
+test
+.git
+.gitignore
+Dockerfile
+.dockerignore
+*.log
+.env
+.env.*
+.bin
+bin
+scripts
+# The one script the image runs: it stages conflux.
+!scripts/conflux.mjs

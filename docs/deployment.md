@@ -1,0 +1,637 @@
+# Deployment
+
+## Scope boundary
+
+Guardian provides the container stack; the deployer provides the hardened host.
+The table below defines what each side covers:
+
+| Guardian provides | Deployer provides |
+|---|---|
+| Container images and application crypto | FIPS-mode kernel with a validated module |
+| Application-layer TLS and audit emission | Encrypted volumes (LUKS/dm-crypt) |
+| Realm configuration and RBAC | PKI trust chain for smartcard issuers |
+| Compose topology and network isolation | NTP / time sync |
+| Jurisdiction profiles | SIEM / syslog forwarding |
+| Secrets generation and internal PKI | Host firewall and ingress TLS |
+
+Items in the right-hand column are host prerequisites that the stack cannot
+verify on its own.
+
+## Host prerequisites
+
+### 1. FIPS mode
+
+Containers inherit the host kernel's FIPS mode but carry their own userspace
+OpenSSL. On a FIPS-mode host, any container without a userspace FIPS provider
+fails cryptographic operations at runtime.
+
+Guardian's Node images include a validated OpenSSL provider when built on the
+opt-in FIPS base (`NODE_BASE` below); stock Node images do not. Any additional
+image deployed alongside the stack must carry a provider or explicitly set
+`OPENSSL_FORCE_FIPS_MODE=0` with documented justification. Test on a FIPS-mode
+host before accreditation (see
+[fips.md](fips.md#containers-do-not-inherit-host-crypto)).
+
+### 1a. `/tmp` must allow execution
+
+BouncyCastle FIPS 2.x extracts a native JNI probe (`libbc-probe.so`) into
+`/tmp` and loads it with `dlopen()` during provider self-test. Because Docker
+tmpfs mounts default to `noexec`, `docker-compose.yml` mounts Keycloak's `/tmp`
+as `mode=1777,exec`. If the host runtime enforces `noexec` globally on all tmpfs
+mounts, Keycloak cannot start in strict FIPS mode.
+
+### 2. Encrypted volumes (SC-28)
+
+Place all named Docker volumes on encrypted storage (such as LUKS/dm-crypt with
+AES-XTS):
+
+| Volume | Contents |
+|---|---|
+| `pgdata` | PostgreSQL databases (Keycloak identity store and Guardian state, including sealed columns, CAs, certificates, and traffic inventory) |
+| `pgaudit` | PostgreSQL audit logs |
+| `keycloak-data` | Keycloak working directory (imported realms live on tmpfs and never touch this volume) |
+| `guardian_anchor` | `anchord` Unix socket, spawn token, and per-realm admin node state |
+| `guardian_conflux` | Auto-updated `conflux` releases cached by the API updater |
+| `guardian_collector` | Per-node collector credentials (unhashed by design; see compliance gap 8) |
+| `promdata` | Prometheus TSDB holding node metrics and flow counters |
+| `caddy-data` | Caddy certificates, keys, and ACME state |
+| `guardian_{pg,kc,ca,edge}tls` | Internal PKI keys and Keycloak BCFKS keystores staged from `secrets/tls/` |
+
+Confirm in writing with your accreditor that host-layer volume encryption
+satisfies SC-28 (see [architecture.md](architecture.md#database-stock-postgresql)).
+
+### 3. Time sync
+
+JWT expiration checks and certificate validity windows require accurate system
+clocks. Run NTP on the host.
+
+### 4. PKI trust
+
+For smartcard authentication, import your agency's issuing CA chain into the
+Keycloak truststore.
+
+### 5. Log shipping
+
+Audit logs are written to `pgaudit` and Keycloak's event store with restrictive
+file permissions. Shipping them to your SIEM is a host integration.
+
+### 6. Ingress
+
+**Caddy on `443/tcp` is the only published port.** It terminates TLS for
+`GUARDIAN_HOST` (and optionally `GUARDIAN_HOST_IP`) and routes by path:
+
+| Path | Target | Callers |
+|---|---|---|
+| `/auth/*` | Keycloak | Operator browsers (sign-in and admin console) |
+| `/mcp`, `/mcp/*` | MCP server | AI agents and automation using scoped service accounts ([mcp.md](mcp.md)) |
+| `POST /nodes/<id>/credential` | API | Nodes renewing credentials (including expired nodes unable to join the overlay) |
+| `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | API (public) | Relying parties fetching CRLs and CA certificates ([certificates.md](certificates.md)) |
+| `/opentelemetry.proto.collector.*` | Collector | Nodes exporting OTLP/gRPC telemetry |
+| Everything else | App (BFF) | Operator browsers |
+
+Nothing else is published. Operator API routes are reached only through the
+BFF, observed-flow ingestion (`/otlp/v1/logs`) is reachable only by the
+collector on the internal Docker network, and PostgreSQL/Prometheus are not on
+Caddy's network. Genesis-node UDP ports live on operator-hosted machines
+([overlay.md](overlay.md#ports)); Guardian's per-realm admin nodes dial outbound
+UDP only and accept no inbound connections.
+
+- `GUARDIAN_BIND_ADDR` (default `0.0.0.0`): host IP address on which port 443
+  is published. Control network exposure with your host firewall.
+- `GUARDIAN_INGRESS`: `direct` (default, port 443) or `cloudflare` (Cloudflare
+  Tunnel; see [below](#through-a-cloudflare-tunnel)).
+- `GUARDIAN_HOST_IP`: optional second IPv4 address added to Caddy's site and
+  edge certificate under `internal` or `own` TLS (useful for LAN access beside
+  a DNS name). Browsers, renewals, and OTLP telemetry always use
+  `GUARDIAN_HOST`.
+
+`GUARDIAN_HOST` does not need to be publicly routable, but operators' browsers
+and all nodes must resolve and reach it on port 443:
+- An **IPv4 address** works directly.
+- A **DNS name** requires internal DNS or hosts entries on operator workstations
+  and nodes.
+- `GUARDIAN_HOST=localhost` works for local evaluation (or over SSH port
+  forwarding), though remote nodes cannot renew against `localhost`.
+
+**Edge TLS (`GUARDIAN_TLS`):**
+
+| Mode | Behaviour |
+|---|---|
+| `internal` | Default. Issued by Guardian's internal CA for `GUARDIAN_HOST` (and `GUARDIAN_HOST_IP`). Works offline. Trust `secrets/tls/ca-public/ca.crt` on operator workstations and nodes; node manifests automatically embed it as `caCert` for OTLP telemetry. |
+| `own` | Uses your PEM certificate (`GUARDIAN_TLS_CERT`, with chain) and key (`GUARDIAN_TLS_KEY`). `setup.sh` verifies key matching and SAN coverage and copies both into `secrets/tls/edge/` whenever updated. For private enterprise CAs on direct ingress, set `GUARDIAN_TLS_CA` (validated for `CA:TRUE`) so manifests embed it for OTLP export. |
+| `acme` | Automated TLS-ALPN on port 443 via Caddy. Requires public DNS for `GUARDIAN_HOST`, internet access, and `GUARDIAN_ACME_EMAIL`. Incompatible with `GUARDIAN_HOST_IP` and `GUARDIAN_INGRESS=cloudflare`. |
+
+To change `GUARDIAN_HOST`, update `secrets/.env` and re-run `./setup.sh`. It
+reissues certificates and updates Keycloak's `guardian-app` client (if
+`bootstrap-admin` is disabled, it prints the four URLs to update manually).
+Previously commissioned nodes must be given fresh manifests to renew against
+the new address.
+
+Smartcard sign-in does not pass through Caddy yet (see
+[compliance.md](compliance.md#14-smartcard-sign-in-does-not-reach-keycloak-behind-caddy)).
+
+**Outbound connectivity:** Guardian makes at most three outbound connections:
+1. Optional HTTPS delegation renewal to the credential's `renewalUrl` (skipped
+   for offline credentials; failures do not stop local operation).
+2. Optional hourly HTTPS check to GitHub for newer `conflux` releases on the
+   configured channel (disabled with `GUARDIAN_CONFLUX_UPDATES=off`).
+3. Outbound UDP from per-realm admin nodes to your own genesis nodes.
+
+With `GUARDIAN_TLS` set to `internal` or `own`, standalone or internal-IdP
+authentication, and `GUARDIAN_CONFLUX_UPDATES=off`, the stack operates with
+zero internet egress.
+
+**Realm credential states:**
+- **Online:** carries `renewalUrl` and `renewalToken` from an upstream issuer
+  (such as VeilNet Traveller) and renews automatically before `notAfter`. A
+  `tier0` credential (issued before a subscription is active) starts expired
+  and retries renewal until active.
+- **Offline:** carries no renewal pair; Guardian never contacts an upstream
+  issuer. Replace `secrets/guardian_credential` before expiry. Set
+  `GUARDIAN_CONFLUX_UPDATES=off` on air-gapped hosts so the API does not poll
+  GitHub.
+- **Expired:** once `notAfter` passes or the upstream link is severed, existing
+  nodes continue communicating, and revocation and telemetry keep working, but
+  commissioning new nodes, creating sub-realms, and renewing credentials pause
+  until a fresh credential is installed.
+
+To rotate a realm credential for the same realm, run
+`./setup.sh --credential /path/to/new.credentials` (or replace
+`secrets/guardian_credential` and restart `api`). Existing sub-realms, nodes,
+and telemetry secrets stay intact. Credentials for a different realm are
+rejected without disrupting the running realm. If the signer is temporarily
+unreachable at startup, the API retries on backoff and reports
+`credentialUnchecked`.
+
+#### Through a Cloudflare tunnel
+
+`GUARDIAN_INGRESS=cloudflare` routes the console, sign-in, node renewal, MCP,
+and OTLP/gRPC telemetry through a `cloudflared` container (`COMPOSE_PROFILES=tunnel`)
+over `GUARDIAN_HOST:443`. No public port 443 needs to be exposed
+(`GUARDIAN_BIND_ADDR=127.0.0.1` is allowed and `GUARDIAN_HOST_IP` is optional).
+
+1. Provide the tunnel token (from the Cloudflare dashboard connector page, the
+   base64 string after `--token`) when prompted by `./setup.sh` or place it at
+   `secrets/cloudflared_token`.
+2. Set `GUARDIAN_INGRESS=cloudflare` and `GUARDIAN_HOST` to your tunnel's
+   public DNS name, and run `./setup.sh`. It enables the `tunnel` profile,
+   configures `GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and leaves
+   `GUARDIAN_OTLP_CA_FILE` empty so nodes verify Cloudflare's public edge
+   certificate against their OS trust store. `GUARDIAN_TLS=acme` is rejected in
+   this mode. Switching back to `direct` and re-running removes `cloudflared`.
+3. In the Cloudflare dashboard, enable **Network → gRPC** on the zone and route
+   `GUARDIAN_HOST` to `https://caddy:8444` (Caddy's internal tunnel listener)
+   with:
+
+| Setting | Value | Purpose |
+|---|---|---|
+| Origin Server Name | `GUARDIAN_HOST` | Matches Caddy's TLS certificate SAN |
+| CA Pool | `/etc/cloudflared/ca/ca.crt` | Internal stack CA under `GUARDIAN_TLS=internal` (leave empty for publicly trusted `own` certs) |
+| HTTP2 connection | **On** (`http2Origin: true`) | Required for OTLP/gRPC over HTTP/2 to Caddy's `:8444` listener |
+
+Leave **No TLS Verify** off.
+
+Operational notes for Cloudflare ingress:
+- **TLS terminates at Cloudflare's edge** before being re-encrypted over the
+  tunnel to Caddy. Consider this if your SC-8 boundary requires TLS termination
+  strictly inside your host.
+- **Telemetry** exports to `GUARDIAN_HOST:443` with no embedded `caCert` (nodes
+  trust Cloudflare's edge cert via OS roots). Nodes enrolled before switching
+  ingress keep their previous endpoint in `conflux.json` until updated or
+  re-enrolled.
+- **Client IP preservation:** Caddy trusts `CF-Connecting-IP` only on its
+  internal `:8444` listener (never on port 443) and forwards it as
+  `X-Forwarded-For` for audit logs and per-operator rate limiting.
+
+### Resource minimums
+
+| Service | Reserved | Limit |
+|---|---|---|
+| `postgres` | 512M | 2G |
+| `keycloak` | 768M | 2G |
+| `api` *(plus `anchord` and per-realm admin nodes)* | 512M | 2G |
+| `app` | 256M | 1G |
+| `mcp` | 128M | 512M |
+| `collector` | 128M | 1G |
+| `prometheus` | 512M | 2G |
+| `caddy` | 64M | 256M |
+| `cloudflared` *(tunnel profile only)* | 64M | 256M |
+
+Limits act as an SC-6 fault-containment control and are sized above typical
+working sets (~2.9 GB reserved, 10.5 GB ceiling plus host overhead). Keycloak
+in strict FIPS uses extra memory at startup, and the API container runs
+`anchord` plus one ~50 MB admin node process per overlay realm.
+
+Prometheus retention defaults to 90 days on `promdata`; size disk capacity
+according to fleet size ([observability.md](observability.md#retention-sizing-and-what-stays-the-operators)).
+
+## First run
+
+### Standalone installer (recommended — no repository clone required)
+
+Copy `setup.sh` into a deployment directory (such as `/opt/guardian/`), sign in
+to GitHub Container Registry (`docker login ghcr.io`) if packages are private,
+and point `setup.sh` at your Guardian realm credential:
+
+```bash
+./setup.sh --credential /path/to/guardian.credentials
+```
+
+Outside a repository checkout, `setup.sh` pulls
+`ghcr.io/veil-net/guardian/deploy:latest` to stage `docker-compose.yml` (with
+service `build:` blocks stripped) and `.guardian/` templates, creates
+`secrets/` (`0700`), validates and installs `secrets/guardian_credential`,
+guides you interactively through every required setting, writes `secrets/.env`,
+pulls the published stack images, and starts the stack. Use `--tag <tag>` to
+pin a specific dated release (`YYYYMMDD-HHMMSS`), `--namespace <registry/path>`
+for a private mirror, or `--channel dev-latest` for dev builds.
+
+### Unattended or source-build install
+
+When stdin or stdout is not a terminal (or with `--non-interactive`),
+`setup.sh` never prompts and fails fast listing every missing or invalid
+setting. To build images locally from a repository checkout instead of pulling
+from GHCR, pass `--build` (`--conflux` and a FIPS `NODE_BASE` enable local
+builds automatically):
+
+```bash
+$EDITOR .env.example
+./setup.sh --non-interactive --credential ~/guardian.credentials --build
+```
+
+All deployment state from the host lives under `secrets/`:
+
+| Path under `secrets/` | Purpose |
+|---|---|
+| `guardian_credential` | Validated realm credential (read-only `0444`) |
+| `.env` | Deployment configuration (`0600`) plus derived settings block at the bottom; `./.env` symlinks here for Docker Compose |
+| `postgres_superuser_password` … `inventory_token` | Twelve generated secrets and the PostgreSQL DSN (`0444`), mounted per service as Docker secrets |
+| `tls/` | Internal CA, service certificates, and Keycloak BCFKS keystores (staged into named TLS volumes) |
+| `realms/` | Rendered Keycloak realm JSON for the selected profile and mode |
+| `test-users.env` | Created only with `--seed-test-users` |
+| `first-admin.env` | Created only with `--first-admin` (`0400`) |
+| `<name>.<time>.bak` | Backups of files replaced by `--force`, `--credential`, or `--first-admin` |
+
+After the first run, `secrets/.env` is the source of truth. To change a
+setting, edit `secrets/.env` and re-run `./setup.sh`. Re-running is idempotent:
+existing secrets and valid settings are preserved without `--force`. `--force`
+regenerates all internal secrets and PKI (backing up replaced files as `.bak`)
+and rebuilds `secrets/.env`, which invalidates sessions and breaks existing
+database passwords and sealed columns — use it only when starting over.
+
+**Opt-in FIPS Node base:** build once with `./build-node-fips.sh --tag registry.example/node-fips:24.23.0 --push`, then set `NODE_BASE` in `secrets/.env` and re-run `./setup.sh`. `setup.sh` pulls only names with an explicit registry host (preventing accidental Docker Hub pulls for `guardian/node-fips:*`) and never compiles the image at deploy time.
+
+**TLS-inspecting proxies:** for local source builds behind a corporate proxy,
+pass custom base images that trust your proxy CA via `NODE_BASE` (with
+`NODE_EXTRA_CA_CERTS`) and `DEBIAN_BASE` (with the CA in
+`/usr/local/share/ca-certificates/`). All downloaded jars and releases are
+still verified against pinned checksums.
+
+### conflux and the anchor pair
+
+Anchor binaries are bundled via `conflux` on one of two channels:
+
+| Channel | Selected by | `anchord` genesis pin |
+|---|---|---|
+| `latest` | Default on first install | Production genesis |
+| `dev-latest` | `--channel dev-latest` | Dev genesis |
+
+Once selected, subsequent runs keep the deployment's channel until overridden
+with `--channel latest` or `--channel dev-latest`.
+
+Published GHCR API images already contain the verified `conflux` release for
+their channel. Under `--build`, `setup.sh` fetches the channel's `SHA256SUMS`
+digest into `CONFLUX_RELEASE` (retrying transient GitHub 5xx errors), verifies
+every archive against it, rejects any archive containing `anchoradmin` or an
+unlocked `anchorctl`, and installs the release into `/opt/conflux`.
+
+**Genesis pin match:** your realm credential must descend from the genesis the
+selected channel is pinned to (`latest` for production credentials,
+`dev-latest` for dev credentials). The API verifies the pin at startup and
+refuses to boot on a mismatch.
+
+**Automatic hourly updates:** once an hour (and on demand via
+`POST /conflux/check`), the API checks GitHub for a newer release on its
+channel, verifies checksums into `guardian_conflux`, and tests the new
+`anchord` before switching over (rolling back automatically if it fails to
+start or sign). Set `GUARDIAN_CONFLUX_UPDATES=off` in `secrets/.env` to disable
+outbound GitHub checks.
+
+**Local `conflux` build (offline source build):** pass
+`./setup.sh --conflux FILE` (single `linux/amd64` binary) or `--conflux DIR`
+(release directory with `SHA256SUMS` and platform builds). It is marked
+`local`, copied into `api/conflux-local/`, reused on subsequent runs, and never
+auto-updated.
+
+### What setup.sh does
+
+1. **Standalone bundle (outside a repo checkout):** extracts
+   `docker-compose.yml` (stripping `build:` blocks) and `.guardian/` templates
+   from the published `deploy` image (or uses the loaded image / existing
+   `.guardian/` under `--skip-build`).
+2. **Preflight & interactive wizard (read-only on `./secrets/`):** verifies
+   `docker`, `docker compose`, `openssl`, and `python3`; resolves the conflux
+   channel; loads `secrets/.env` (or the template on first run); prompts
+   interactively on TTYs (all required settings on first install, missing or
+   invalid items only on update) or fails fast when non-interactive; validates
+   the realm credential, login banner, and Cloudflare token; pulls GHCR images
+   by default (unless `--build`, `--conflux`, FIPS `NODE_BASE`, `--skip-build`,
+   or `--no-start`); and detects `NODE_UID`.
+3. **Settings & credentials:** writes `secrets/.env` (`0600`) and its derived
+   block (`GUARDIAN_APP_URL`, `GUARDIAN_API_URL`, `KEYCLOAK_PUBLIC_URL`,
+   `COMPOSE_PROFILES`, `GUARDIAN_LOGIN_BANNER`, etc.), installs any staged
+   `--credential` (backing up a replaced credential) and Cloudflare token, and
+   links `./.env → secrets/.env`.
+4. **Secrets:** generates twelve 256-bit random secrets and the API PostgreSQL
+   DSN under `./secrets/` (`0444` files inside a `0700` directory so non-root
+   container UIDs can read bind-mounted secrets while other host users cannot
+   traverse `./secrets/`).
+5. **Internal PKI:** creates a P-384 internal CA (`pathlen:0`) and issues or
+   reissues certificates for PostgreSQL, Keycloak, and Caddy (when
+   `GUARDIAN_TLS=internal`).
+6. **TLS volume staging:** stages certificates and keys into external Docker
+   volumes with required in-container ownership and permissions (`0600` for
+   PostgreSQL's server key).
+7. **Keycloak keystores:** ensures the Keycloak image is available (skipping
+   pulls under `--no-start` when keystores are already current) and generates
+   BCFKS keystores using Keycloak's BC-FIPS provider, plus a PKCS12 CA-only
+   truststore for `kcadm`.
+8. **Realm rendering:** renders the profile and mode into `secrets/realms/`,
+   failing on unresolved placeholders, invalid JSON, or missing `providerId`
+   fields, stripping `forceExpiredPasswordChange(0)`, writing the AC-8 login
+   banner attributes, and optionally seeding test users (`--seed-test-users`).
+9. **Credential permissions:** sets `0444` on `secrets/guardian_credential` and
+   (under Cloudflare ingress) `secrets/cloudflared_token`.
+10. **Start & Keycloak reconciliation:** starts the stack and waits for health
+    checks (`--no-start` stops here), removes any stale `cloudflared` container
+    under `direct` ingress, reloads services whose TLS certificates rotated,
+    and reconciles Keycloak idempotently via `kcadm` as `bootstrap-admin`:
+    - Updates `guardian-app` redirect URLs and profile idle timeout.
+    - Syncs client secrets, `kc-admin-api` scope, and least-privilege roles on
+      `guardian-accounts`, `guardian-audit`, and `guardian-service-accounts`.
+    - Applies the `guardian` login theme, AC-8 banner, and profile security
+      policies (lockout, password policy, sessions, events, TOTP) to both
+      `guardian` and `master` realms, and enables `CONFIGURE_TOTP` as a default
+      action in `master`.
+    - Ensures the `guardian-sa-tokens` scope (mappers + role mapping), the
+      two-branch role hierarchy (`admin → manager + auditor`; `manager → user`;
+      `auditor` standalone), and isolated `guardian-external-auditor` /
+      `guardian-service-account` roles exist.
+    - Creates `--first-admin <name>` if requested (writing its temporary
+      password to `./secrets/first-admin.env`, mode `0400`).
+    - Each step runs independently; if `bootstrap-admin` is disabled or any
+      step fails, `setup.sh` prints the exact manual `kcadm`/console steps.
+
+### More than one stack on a host
+
+Docker Compose scopes containers, networks, and compose-managed volumes by
+project name, but image tags and external TLS volumes are host-wide. For a
+second stack on the same host, set all four in its `secrets/.env` (and bind
+port 443 to a separate `GUARDIAN_BIND_ADDR` or omit publishing):
+
+```env
+COMPOSE_PROJECT_NAME=guardian-two
+GUARDIAN_IMAGE_NAMESPACE=guardian-two
+GUARDIAN_IMAGE_TAG=latest
+GUARDIAN_VOLUME_PREFIX=guardian-two
+```
+
+### The login banner
+
+Keycloak renders the profile's AC-8 system-use notice before sign-in on both
+the `guardian` and `master` realms; the sign-in form remains disabled until the
+user acknowledges consent. Profiles define `GUARDIAN_LOGIN_BANNER_ENABLED`,
+`GUARDIAN_LOGIN_BANNER_TITLE`, and `GUARDIAN_LOGIN_BANNER_TEXT`, which can be
+overridden in `secrets/.env`. `setup.sh` derives `GUARDIAN_LOGIN_BANNER`
+(`on`/`off`) for the console and reconciles the banner attributes in Keycloak
+without requiring a rebuild or realm re-import.
+
+If `bootstrap-admin` is disabled, apply banner updates manually to both
+`realms/guardian` and `realms/master` (always include `--merge` to preserve
+custom realm attributes such as `acr.loa.map`):
+
+```bash
+kcadm.sh update realms/guardian --merge \
+  -s loginTheme=guardian \
+  -s 'attributes.guardianLoginBannerTitle=<title>' \
+  -s 'attributes.guardianLoginBannerText=<text>'
+```
+
+### Realm control: console or CLI
+
+`GUARDIAN_CONSOLE_CONTROL` (`on` by default) controls how operators execute
+node blocks, compartment moves, and subnet updates:
+- **`on`:** executed from the console via per-realm admin nodes holding a
+  temporary 10-minute control credential.
+- **`off`:** admin nodes never hold control capabilities; operators download a
+  short-lived CLI control manifest (max 24 hours) and run commands via
+  `conflux` ([overlay.md](overlay.md#from-the-cli-with-console-control-off)).
+
+All actions and issued control credentials are logged in `control_events`. Edit
+`secrets/.env` and re-run `./setup.sh` to toggle this setting.
+
+## After first run
+
+1. **First admin:** in standalone mode, run `./setup.sh --first-admin <name>`
+   (or set it during the wizard), sign in using `./secrets/first-admin.env`,
+   configure TOTP and a new password, and delete `first-admin.env`. Create
+   subsequent users on the console's **People** page
+   ([identity.md](identity.md#accounts-in-the-console)). In brokered mode,
+   accounts and groups come from your agency IdP.
+2. **Replace `bootstrap-admin`:** open **Stack & compliance** (`/deployment`)
+   as a `guardian-admin` and click **Replace bootstrap-admin** using
+   `./secrets/keycloak_bootstrap_password` to create a permanent break-glass
+   admin (with TOTP) and disable `bootstrap-admin`.
+3. **Configure SIEM forwarding** for `pgaudit` and Keycloak audit logs.
+4. **In brokered mode**, drill the break-glass admin sign-in with the upstream
+   IdP unreachable and record the drill on `/deployment`.
+
+## Air-gapped install
+
+Running the stack requires zero internet access, though building or pulling
+images must happen on a connected host. Save all nine images on a connected
+host and transfer the archive:
+
+```bash
+docker save \
+  ghcr.io/veil-net/guardian/deploy:latest \
+  ghcr.io/veil-net/guardian/keycloak:latest \
+  ghcr.io/veil-net/guardian/postgres:latest \
+  ghcr.io/veil-net/guardian/api:latest \
+  ghcr.io/veil-net/guardian/app:latest \
+  ghcr.io/veil-net/guardian/mcp:latest \
+  ghcr.io/veil-net/guardian/caddy:latest \
+  ghcr.io/veil-net/guardian/collector:latest \
+  ghcr.io/veil-net/guardian/prometheus:latest \
+  | zstd -19 -o guardian-images.tar.zst
+```
+
+`node-fips` does not need to be saved separately because it is baked into `api`,
+`app`, and `mcp`. Include `deploy` whenever deploying with standalone
+`setup.sh` (or adjust namespace/tag if using a custom mirror or dated tag).
+
+On the air-gapped target host:
+
+```bash
+zstd -d -c guardian-images.tar.zst | docker load
+./setup.sh --skip-build --credential /path/to/guardian.credentials
+```
+
+With `--skip-build`, `setup.sh` extracts templates from the loaded `deploy`
+image, verifies all required stack images are loaded before touching
+`secrets/`, stages TLS volumes using the loaded `postgres` image, reads the
+embedded `conflux` channel off the loaded `api` image, and starts Compose with
+`--no-build --pull never`. Set `GUARDIAN_CONFLUX_UPDATES=off` so the API makes
+no outbound GitHub checks.
+
+Transfer the realm credential separately from the container archive, as it
+contains the realm's private key (revoking a realm relies on delegation expiry
+rather than key recall; see
+[overlay.md](overlay.md#the-credential-this-guardian-is-given)). Generate
+per-image SBOMs (`syft` or `docker buildx build --sbom=true`) on the connected
+host before transferring.
+
+## Verifying a deployment
+
+```bash
+# FIPS active in Node: 1 on opt-in FIPS base, 0 on stock Node
+docker compose exec api node -e "console.log(require('crypto').getFips())"
+
+# OpenSSL FIPS provider loaded (opt-in FIPS base only)
+docker compose exec api /opt/openssl/bin/openssl list -providers
+
+# Keycloak strict FIPS mode
+docker compose logs keycloak | grep -i fips
+
+# PostgreSQL TLS enforced (should return 'on')
+docker compose exec postgres psql -U postgres -c "SHOW ssl;"
+
+# Plaintext rejected (should fail)
+docker compose exec postgres psql "postgresql://guardian@postgres/guardian?sslmode=disable"
+
+# Audit logs present
+docker compose exec postgres ls -la /var/log/postgresql/
+```
+
+## Backup and restore
+
+Dump both PostgreSQL databases:
+
+```bash
+docker compose exec postgres pg_dumpall -U postgres | gzip > backup.sql.gz
+```
+
+Back up `./secrets/` **separately and under separate custody** from the
+database dump. `./secrets/` contains `secrets/.env`, the realm credential,
+generated passwords, the internal CA, and `guardian_seal_key`. Storing the
+database dump and `guardian_seal_key` together compromises field-level sealing.
+
+To restore onto a fresh host (using standalone `setup.sh` or a `main` checkout),
+copy `./secrets/` into place and restore PostgreSQL **before** starting the
+remaining services:
+
+```bash
+./setup.sh --no-start                      # keeps secrets/, stages TLS volumes
+docker compose up -d --wait postgres
+gunzip -c backup.sql.gz | docker compose exec -T postgres psql -U postgres -d postgres
+./setup.sh                                 # starts the remaining services on restored data
+```
+
+(`already exists` messages from `psql` for default roles/databases are expected.)
+
+## Upgrades
+
+### Re-running `./setup.sh`
+
+Re-running `./setup.sh` on an existing deployment (`secrets/.env` present,
+without `--force`) enters **update mode**:
+- In standalone mode, refreshes `docker-compose.yml` and `.guardian/` templates
+  from the `deploy` bundle image.
+- Preserves existing secrets, PKI, and valid values in `secrets/.env`.
+- Prompts **only** for newly added required settings or missing/invalid items
+  (or fails fast under `--non-interactive`).
+- Accepts `--credential /path/to/new.credentials` to validate and rotate
+  `secrets/guardian_credential` (backing up the previous file as `.bak`).
+- Pulls updated GHCR images (or rebuilds with `--build`), restarts changed
+  services, and reconciles Keycloak. If `bootstrap-admin` is disabled, prints
+  exact manual steps for any newly changed Keycloak settings or clients.
+
+### Automatic schema upgrades
+
+Guardian applies incremental Drizzle SQL migrations under `api/drizzle/`
+automatically at API startup. Existing deployments upgrade in place without
+resetting PostgreSQL: realms, nodes, renewal history, CAs, certificates, and
+audit records remain intact.
+
+If you intentionally need to reset Guardian's database while preserving
+Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
+tables first, then recreate the `guardian` database:
+
+```bash
+# Optional: archive audit tables before resetting
+docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
+  -t account_events -t service_account_events -t control_events -t pki_events -t node_renewals \
+  -t keycloak_events -t audit_state \
+  -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
+  -t audit_test_transitions -t audit_test_settings \
+  -t audits -t audit_members -t audit_requests -t audit_request_comments \
+  | gzip > guardian-records-$(date -u +%F).sql.gz
+
+docker compose stop api
+docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+DROP DATABASE guardian WITH (FORCE);
+CREATE DATABASE guardian OWNER guardian ENCODING 'UTF8';
+REVOKE ALL ON DATABASE guardian FROM PUBLIC;
+GRANT CONNECT ON DATABASE guardian TO guardian;
+ALTER DATABASE guardian SET pgaudit.log = 'write, ddl, role, function';
+\c guardian
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pgaudit;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT ALL ON SCHEMA public TO guardian;
+SQL
+./setup.sh
+```
+
+Note that recreating the `guardian` database regenerates evidence-pack signing
+keys; archive public keys (`GET /audit/signing-keys`) alongside any previously
+exported signed evidence packs so they remain verifiable.
+
+### Re-importing the Keycloak realm
+
+Keycloak's `--import-realm` runs only on an empty `keycloak` database. For
+changes that cannot be reconciled by `setup.sh` or `kcadm`, drop and recreate
+the `keycloak` database (in standalone mode, export or plan to recreate local
+operator accounts first):
+
+```bash
+docker compose stop keycloak
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+DROP DATABASE keycloak;
+CREATE DATABASE keycloak OWNER keycloak ENCODING 'UTF8';
+REVOKE ALL ON DATABASE keycloak FROM PUBLIC;
+GRANT CONNECT ON DATABASE keycloak TO keycloak;
+ALTER DATABASE keycloak SET pgaudit.log = 'write, ddl, role';
+ALTER DATABASE keycloak SET pgaudit.log_parameter = off;
+SQL
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d keycloak <<'SQL'
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT ALL ON SCHEMA public TO keycloak;
+SQL
+docker compose start keycloak
+```
+
+### Standard upgrade checklist
+
+1. Read upstream release notes (especially Keycloak, as Liquibase schema
+   migrations are one-way).
+2. Back up `pgdata` and `./secrets/`.
+3. Standalone deployments: run `./setup.sh` (or `./setup.sh --tag YYYYMMDD-HHMMSS`)
+   to refresh the `deploy` bundle, pull updated GHCR images, fill any new
+   settings, and restart. Source-build checkouts: `git pull --ff-only` and run
+   `./setup.sh --build`.
+4. Verify service health (`docker compose ps`).
+5. Collect updated SBOMs or build-provenance attestations.
+
+Keycloak runs Liquibase migrations on first boot after an upgrade; the
+healthcheck allows a 120-second start period.

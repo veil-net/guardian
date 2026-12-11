@@ -1,0 +1,50 @@
+# The system suite's stack, sealed: over docker-compose.yml, never instead of it.
+#
+# **No container this run starts can reach anything outside the host.** Every
+# network is internal: the stack's two, and `outside`, which stands in for the
+# world -- the run's machines and its test runner join it and nothing else, and
+# reach the stack the way a browser or a node in the field does, through caddy
+# under GUARDIAN_HOST. caddy publishes nothing.
+#
+# The credential behind this stack is the CI tree's (ci/tree/), offline and under a
+# genesis nothing real trusts, and it lists no bootstrap address: the tree runs on
+# its own genesis nodes, as it does on an air-gapped host.
+#
+# One deviation from a deployment: the api joins `outside`. Its admin nodes dial
+# the genesis nodes' public addresses over UDP, which in the field leaves through
+# the host's own routing; here the genesis nodes are on `outside`. It means the
+# api's port 3001 is reachable from there, which no deployment allows -- the
+# suite never uses it.
+services:
+  caddy:
+    ports: !reset []
+    # Nothing is published, so there is no host 443 mapped onto caddy's 8443:
+    # it listens on 443 itself, where every manifest says it is. Its user is
+    # unprivileged, so the port floor is lowered for its network namespace alone.
+    environment:
+      CADDY_HTTPS_PORT: "443"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "443"
+    networks:
+      guardian-edge: {}
+      outside:
+        aliases: ["${GUARDIAN_HOST}"]
+
+  api:
+    networks:
+      guardian-internal: {}
+      guardian-edge: {}
+      outside: {}
+
+  prometheus:
+    volumes:
+      - ./ci/system/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+networks:
+  guardian-edge:
+    internal: true
+  outside:
+    name: ${COMPOSE_PROJECT_NAME}-outside
+    internal: true
+    labels:
+      guardian-system.run: ${GUARDIAN_SYSTEM_RUN}

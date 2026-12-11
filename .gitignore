@@ -1,0 +1,43 @@
+# The deployment: the realm credential, the settings (secrets/.env), generated
+# secrets, the PKI and the rendered Keycloak realm. Never commit -- back it up.
+/secrets/
+
+# A realm credential kept beside the checkout rather than in ./secrets/ -- one
+# saved here on its way to secrets/guardian_credential, say. Same material, same
+# rule. (The suites sign beneath ci/tree/'s, which nothing real trusts.)
+/guardian.credentials
+
+# The system suite's report and redacted logs (ci/system/run.sh).
+/system-report/
+
+# ./.env is only compose's link to secrets/.env. .env.example is the committed
+# template; copies of a real .env stay out with it.
+/.env
+/.env.*
+!/.env.example
+
+# SBOMs (docs/deployment.md#air-gapped-install)
+/sbom/
+
+# OS / editor
+.DS_Store
+*.swp
+
+# The pinned anchor pair the api specs run on (api/src/testing/credential.ts),
+# built by CI from anchor's source and pinned to ci/tree/. 50 MB of opaque,
+# garbled binary that does not belong in the repository. A deployment never
+# reads it: the API image takes its pair out of conflux.
+/bin/
+/conflux-ci/
+
+# anchor's and conflux's sources, which CI checks out into the workspace to build
+# that pair and conflux (ci/anchor-pair.sh, ci/conflux-build.sh): never guardian's,
+# and never copied into the system suite's tree.
+/.anchor-src/
+/.conflux-src/
+
+# A conflux given to setup.sh --conflux, copied here for the API image's build.
+/api/conflux-local/
+
+# Python bytecode, written when ci/system/redact.py runs.
+__pycache__/

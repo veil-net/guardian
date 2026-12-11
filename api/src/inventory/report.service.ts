@@ -1,0 +1,102 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+import { recordDownload } from '../audit/evidence/download';
+import type { GuardianRole } from '../auth/roles';
+import type { Actor } from '../common/actor';
+import type { GuardianConfig } from '../config/guardian.config';
+import { DRIZZLE, type Database } from '../database/database.module';
+import { guardian } from '../database/schema';
+import { EndpointsService } from '../pki/pki.endpoints';
+import { PkiService } from '../pki/pki.service';
+import { RealmService } from '../realm/realm.service';
+import type { InventoryQuery } from './inventory.dto';
+import { InventoryService } from './inventory.service';
+import { readinessReport, type ReadinessReport } from './report';
+
+/**
+ * A readiness report, read once and recorded: one realm's, or every active
+ * realm's. Everything it says is read first -- the realms (a realm that is
+ * not one is a 404, recorded nowhere), each realm's scope, guardian's
+ * endpoints and certificates -- then the read is recorded in
+ * `evidence_downloads` (`readiness-report`), and the record's id and time are
+ * the report's own. A record that fails sends no report.
+ */
+@Injectable()
+export class ReportService {
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly inventory: InventoryService,
+    private readonly realms: RealmService,
+    private readonly endpoints: EndpointsService,
+    private readonly pki: PkiService,
+    private readonly config: ConfigService,
+  ) {}
+
+  async report(
+    realmId: string | null,
+    q: InventoryQuery,
+    actor: Actor,
+    role: GuardianRole | null,
+    options: { includeGlobal?: boolean } = {},
+  ): Promise<ReadinessReport> {
+    const includeGlobal = options.includeGlobal ?? true;
+    const [asked, active] = await Promise.all([
+      realmId ? this.realms.findOne(realmId).then((r) => [r]) : null,
+      includeGlobal ? this.realms.findAll('active') : Promise.resolve([]),
+    ]);
+    const inScope = asked ?? active;
+    const [scopes, endpoints, certificates, deployment] = await Promise.all([
+      Promise.all(inScope.map((r) => this.inventory.scope(r.id, q, true))),
+      includeGlobal ? this.endpoints.list() : Promise.resolve([]),
+      includeGlobal ? this.pki.certificates() : Promise.resolve([]),
+      this.deployment(includeGlobal ? active : inScope),
+    ]);
+    const realms = inScope.map((r, i) => ({
+      realm: { id: r.id, name: r.name, cidr: r.cidr },
+      scope: scopes[i],
+    }));
+    const now = scopes[0]?.now ?? Date.now();
+    const since = scopes[0]?.since ?? now;
+
+    const { id, at } = await recordDownload(this.db, actor, {
+      item: 'readiness-report',
+      from: new Date(since),
+      to: new Date(now),
+      realmId,
+    });
+    const settings = this.config.getOrThrow<GuardianConfig>('guardian');
+    return readinessReport({
+      id,
+      generatedAt: at,
+      q,
+      profile: settings.profile,
+      marking: settings.reportMarking,
+      deployment,
+      preparedBy: { username: actor.username ?? actor.subject, role },
+      all: realmId === null,
+      realms,
+      others:
+        asked && includeGlobal
+          ? active.filter((r) => r.id !== realmId).map((r) => r.name)
+          : [],
+      endpoints,
+      certificates,
+    });
+  }
+
+  /** What this guardian is called, as its status names it; its root realm's name before a credential is ingested. */
+  private async deployment(
+    active: { name: string; parentRealmId: string | null }[],
+  ): Promise<string> {
+    const [row] = await this.db
+      .select({ name: guardian.guardianName })
+      .from(guardian)
+      .limit(1);
+    return (
+      row?.name ??
+      active.find((r) => r.parentRealmId === null)?.name ??
+      'guardian'
+    );
+  }
+}

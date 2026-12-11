@@ -1,0 +1,127 @@
+import { cookies } from "next/headers"
+import { redirect } from "next/navigation"
+import { connection } from "next/server"
+
+import type { SessionInit } from "@/components/console/session-hydrator"
+import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
+import { highestRole } from "@/lib/guardian/map"
+import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
+import { currentSession, KeycloakUnreachable } from "./api"
+import { dataMode, liveConfig } from "./config"
+import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
+
+const FIXTURE_ROLE = "guardian_fixture_role"
+/** The fixture console as an outside auditor sees it: its audits, and nothing else. */
+const FIXTURE_OUTSIDER = "external-auditor"
+/** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
+const FIXTURE_SCOPED_MANAGER = "scoped-manager"
+
+const initials = (name: string) =>
+  name
+    .split(/[\s._@-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("") || "?"
+
+/**
+ * What the console's app store starts from: the mode, the signed-in operator and
+ * the settings no API route reports. Sends a visitor with no session to sign in;
+ * `noRole` when the account exists but carries no guardian role yet. An account
+ * holding guardian-external-auditor alone is an outside auditor's
+ * (`session.externalAuditor`): the console is its audits, and nothing else.
+ */
+export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser }> {
+  // At request time, never at build: fixtures or live is decided by the
+  // environment the container runs with, and one image serves both. Without
+  // this, a build with no API_INTERNAL_URL prerenders the fixture session into
+  // the console and serves it to every live operator.
+  await connection()
+  if (dataMode() === "fixtures") {
+    // A fixture session may be tried as another tier: the `guardian_fixture_role`
+    // cookie names it (the UI suite's role checks set it). Never read live.
+    const asked = (await cookies()).get(FIXTURE_ROLE)?.value
+    const role = fixtureRole(asked)
+    return {
+      mode: "fixtures",
+      session:
+        asked === FIXTURE_OUTSIDER
+          ? { ...OUTSIDE_AUDITOR }
+          : asked === FIXTURE_SCOPED_MANAGER
+            ? { ...SCOPED_MANAGER_SESSION }
+            : { ...SESSION, role },
+      settings: {
+        appUrl: DEPLOYMENT.appUrl,
+        apiUrl: DEPLOYMENT.apiUrl,
+        host: DEPLOYMENT.host,
+        identityMode: DEPLOYMENT.identityMode,
+        profile: DEPLOYMENT.profile,
+        keycloakUrl: DEPLOYMENT.keycloakUrl,
+        otlpEndpoint: DEPLOYMENT.otlpEndpoint,
+        bindAddr: DEPLOYMENT.bindAddr,
+        tls: DEPLOYMENT.tls,
+        nodeBase: DEPLOYMENT.nodeBase,
+      },
+    }
+  }
+
+  // Keycloak out of reach is no reason to sign anyone out: the shell is drawn
+  // from the session as it stands, and the console's first read of the fleet
+  // answers 503 and offers to try again.
+  let current = await currentSession().catch(async (error: unknown) => {
+    if (!(error instanceof KeycloakUnreachable)) throw error
+    const id = (await cookies()).get(SESSION_COOKIE)?.value
+    const session = readSession(id)
+    return id && session ? { id, session } : undefined
+  })
+  if (!current) redirect("/login")
+  // Roles change only when the token is refreshed, and the no-role page calls
+  // nothing that would bring a refresh about: a role granted since the last one
+  // would wait out the token, fifteen minutes, reloads and all. So a page that
+  // finds none asks afresh first. A refresh Keycloak refuses ends the session
+  // as any does; one it cannot answer leaves things as they are. An outside
+  // auditor's account holds a role of its own, so is not asked afresh at every page.
+  const ranked = (roles: string[]) => !!highestRole(roles) || roles.includes(EXTERNAL_AUDITOR)
+  if (!ranked(current.session.user.roles)) {
+    try {
+      const fresh = await currentSession({ refuse: current.session.tokens.accessToken })
+      if (!fresh) redirect("/login")
+      current = fresh
+    } catch (error) {
+      if (!(error instanceof KeycloakUnreachable)) throw error
+    }
+  }
+  const { user, idleSeconds } = current.session
+  const role = highestRole(user.roles) ?? null
+  const outsider = !role && user.roles.includes(EXTERNAL_AUDITOR)
+  if (!role && !outsider) return { noRole: user }
+
+  const c = liveConfig()
+  return {
+    mode: "live",
+    session: {
+      role,
+      ...(outsider ? { externalAuditor: true } : {}),
+      ...(user.realmScope ? { realmScope: user.realmScope } : {}),
+      ...(user.memberships ? { memberships: user.memberships } : {}),
+      ...(user.permissions ? { permissions: user.permissions } : {}),
+      subject: user.subject,
+      name: user.username,
+      username: user.username,
+      initials: initials(user.username),
+      idleSeconds,
+    },
+    settings: {
+      appUrl: c.appUrl,
+      apiUrl: c.apiUrl,
+      host: new URL(c.appUrl).host,
+      identityMode: c.identityMode,
+      profile: c.profile as SessionInit["settings"]["profile"],
+      keycloakUrl: c.keycloakPublicUrl,
+      otlpEndpoint: c.otlpEndpoint,
+      bindAddr: c.bindAddr,
+      tls: c.tls,
+      nodeBase: c.nodeBase,
+    },
+  }
+}

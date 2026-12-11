@@ -1,0 +1,14 @@
+# A TCP echo on 5432 -- a database's port, for a flow that reads as one -- on
+# the overlay address only.
+[Unit]
+Description=system suite: TCP echo on the overlay address
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/guardian-system/machine.env
+ExecStart=/usr/bin/socat TCP-LISTEN:5432,bind=${BIND},reuseaddr,fork EXEC:/bin/cat
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

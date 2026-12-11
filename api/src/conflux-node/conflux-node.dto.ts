@@ -1,0 +1,481 @@
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsIP,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Length,
+  Matches,
+  Max,
+  Min,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+
+import { NAME, trim } from '../common/dto';
+import {
+  nodes,
+  type FallbackCarriers,
+  type FallbackTls,
+  type NodeFallback,
+  type NodeRenewalRow,
+  type NodeRow,
+} from '../database/schema';
+import { FALLBACK_CARRIERS, FALLBACK_TLS } from './conflux-node.fallback';
+import { ANCHOR_ID } from './conflux-node.manifest';
+
+/**
+ * What conflux will carry as a compartment label (`internal/config/spec.go`,
+ * `ValidateTaint`).
+ *
+ * Printable ASCII, and none of space, comma, `+` or `@`: a comma would split one
+ * label into two, and `+` and `@` bind a served network to compartments
+ * (`SUBNET@a+b`), so conflux refuses all three at import. The ranges below are
+ * `!` to `*`, `-` to `?` and `A` to `~`.
+ *
+ * Deliberately a shade stricter than conflux, which accepts any printing UTF-8.
+ * Excluding it keeps `@Length` exact: the limit is 64 *bytes*, and a JavaScript
+ * string length only equals a byte count while the characters are ASCII.
+ *
+ * Restated rather than imported because this is the last point a bad label can
+ * be refused to somebody's face. Past here it reaches a manifest, and the
+ * complaint arrives from conflux at import, about a value chosen at
+ * commissioning.
+ */
+export const TAINT = /^[\x21-\x2a\x2d-\x3f\x41-\x7e]+$/;
+
+/**
+ * Stream-fallback listener settings when commissioning a genesis node.
+ * Omitted sub-fields take their defaults (`443`, `self-signed`, `/anchor`).
+ */
+export class CommissionNodeFallbackDto {
+  @IsIn(FALLBACK_CARRIERS)
+  carriers!: FallbackCarriers;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(65_535)
+  listenPort?: number;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsIn(FALLBACK_TLS)
+  tls?: FallbackTls;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsString()
+  @Length(0, 253)
+  @trim()
+  domain?: string;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsString()
+  @Length(1, 255)
+  @trim()
+  path?: string;
+}
+
+/**
+ * Full stream-fallback settings on PATCH: all four core fields are required so
+ * a partial edit never silently resets another field to a default.
+ */
+export class UpdateNodeFallbackDto {
+  @IsIn(FALLBACK_CARRIERS)
+  carriers!: FallbackCarriers;
+
+  @IsInt()
+  @Min(1)
+  @Max(65_535)
+  listenPort!: number;
+
+  @IsIn(FALLBACK_TLS)
+  tls!: FallbackTls;
+
+  @ValidateIf((_, v) => v !== undefined)
+  @IsString()
+  @Length(0, 253)
+  @trim()
+  domain?: string;
+
+  @IsString()
+  @Length(1, 255)
+  @trim()
+  path!: string;
+}
+
+/**
+ * Commissioning one machine.
+ *
+ * **There is no `role` here, and that is the point.** What a node does follows
+ * from the realm it is in — a node in the guardian's own realm is a genesis
+ * node, a node in a sub-realm is a member — so accepting it would make the
+ * combinations that do not exist askable for. A "genesis node" in a sub-realm is
+ * a bootstrap address nothing beneath it can use; a "member node" in the
+ * guardian realm is a machine in the tier that carries everyone's traffic and
+ * can read none of it. Both would mint cleanly and fail as something else.
+ *
+ * `address` and `taints` **are** here, and both are optional. The realm's range
+ * still decides an address when none is given — lowest free first, inside the
+ * transaction that inserts the row — and no taint is a real answer too: the
+ * realm's shared compartment. What changed is that an operator who has
+ * already written a machine into a routing table, or who runs compartments
+ * inside a realm, can say so at commissioning rather than editing each machine
+ * afterwards.
+ */
+export class CommissionNodeDto {
+  @IsString()
+  @Length(1, 64)
+  @Matches(NAME)
+  @trim()
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 256)
+  description?: string;
+
+  /**
+   * `host:port`, as a client dials it. **Genesis nodes only**, and required
+   * there.
+   *
+   * Refused on a member node rather than ignored. Both directions are errors
+   * because both are somebody believing something untrue about their tree, and
+   * a field that is silently dropped on one path and load-bearing on another is
+   * the kind of difference an operator discovers by wondering why it will not
+   * stick.
+   */
+  @IsOptional()
+  @IsString()
+  @Length(1, 255)
+  @trim()
+  publicAddr?: string;
+
+  /**
+   * The overlay address this machine should hold, out of its realm's range.
+   *
+   * A bare address, not a prefix: the realm's `cidr` decides the prefix and a
+   * caller repeating it could only disagree. Containment and collision are
+   * checked against the realm inside the allocating transaction, so asking for
+   * an address in another realm's range, or one an active node already holds,
+   * is refused rather than written.
+   *
+   * Omit it and the allocator picks the lowest free one, which is what almost
+   * everybody should do. This exists for the machine whose address is already in
+   * somebody's firewall.
+   */
+  @IsOptional()
+  @IsIP()
+  @trim()
+  address?: string;
+
+  /**
+   * The compartments this machine sits in, inside its realm. Its credential
+   * commits to them, so it starts under exactly these and no others.
+   *
+   * Empty or omitted is the realm's default compartment, which every untainted
+   * node in the realm shares: one flat network, which is what a sub-realm
+   * usually is.
+   *
+   * anchor's rule is containment rather than overlap: two anchors exchange data
+   * only if one carries every taint the other does. So listing two here narrows
+   * this machine to peers that carry both, which is rarely what somebody means
+   * the first time.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Length(1, 64, { each: true })
+  @Matches(TAINT, { each: true })
+  taints?: string[];
+
+  /**
+   * Whether the node exports flow records: who it talks to, on what port, and
+   * how much. On unless turned off here. They are recorded by conflux's
+   * observer, which the console's commands start (`conflux up --observe`), so
+   * turning them off later is `conflux up --no-observe` on the machine, and on
+   * again for one commissioned with them off `conflux up --observe --export
+   * <collector>`: its export block says flows off until `--export` turns them on.
+   */
+  @IsOptional()
+  @IsBoolean()
+  flows?: boolean;
+
+  /**
+   * Forward-only gateway mode (member nodes only). Skips overlay IPv4
+   * allocation and writes `gateway: true` into the manifest.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsBoolean()
+  gateway?: boolean;
+
+  /**
+   * Internet exit hint (member gateway nodes only; requires `gateway: true`).
+   * Writes `exit: true` into the manifest so `conflux enrol` prints the
+   * `--serve-exit --gateway` command.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsBoolean()
+  exit?: boolean;
+
+  /**
+   * Stream-fallback listener settings (genesis nodes only). Defaults to
+   * `{ carriers: 'both', listenPort: 443, tls: 'self-signed', path: '/anchor' }`
+   * when omitted on a genesis node; refused on member nodes.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => CommissionNodeFallbackDto)
+  fallback?: CommissionNodeFallbackDto;
+}
+
+export class ListNodesDto {
+  @IsOptional()
+  @IsIn(['active', 'revoked'])
+  status?: 'active' | 'revoked';
+
+  /** Only the machines this account owns: a Keycloak `sub`, a UUID. */
+  @IsOptional()
+  @IsUUID()
+  owner?: string;
+}
+
+/**
+ * Changing a node: its owner (any active node) and/or its stream-fallback
+ * listener settings (active genesis nodes only). At least one field must be
+ * provided.
+ */
+export class UpdateNodeDto {
+  /**
+   * The account that answers for this machine from now on: a Keycloak `sub`,
+   * a UUID, as `GET /accounts` lists it. An enabled person, never a service
+   * account. Checked as a UUID before it reaches a Keycloak path.
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsUUID()
+  @trim()
+  owner?: string;
+
+  /**
+   * Updated stream-fallback listener settings (active genesis nodes only).
+   */
+  @ValidateIf((_, v) => v !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => UpdateNodeFallbackDto)
+  fallback?: UpdateNodeFallbackDto;
+}
+
+/**
+ * What a machine presents to renew, as conflux sends it: `{anchorId, taints}`.
+ * Its bearer is in the header. A refusal past here records `anchorId` in the
+ * node's history, so only an AnchorID's exact form gets that far.
+ */
+export class RenewNodeDto {
+  @IsString()
+  @Matches(ANCHOR_ID, { message: 'anchorId must be a valid anchor ID' })
+  anchorId!: string;
+
+  /**
+   * The taints the node's current credential grants. Accepted and not acted on:
+   * the renewed credential commits to the set this node was commissioned with,
+   * which is what it runs, and a node cannot widen its own compartments by
+   * asking.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(32)
+  @IsString({ each: true })
+  taints?: string[];
+}
+
+/**
+ * A node as an operator sees it, built **field by field**.
+ *
+ * Five sealed columns exist on this row — the identity seed, the renewal
+ * secret, the collector secret, the taints and the taint grant — and the
+ * credential chain besides. None of them is
+ * listed below, and the way that stays true is that this never starts from the
+ * row. A spread with deletions would leak the next sealed column somebody adds,
+ * silently, on every list request.
+ */
+export interface NodeView {
+  id: string;
+  realmId: string;
+  name: string;
+  description: string;
+  anchorId: string;
+  role: string;
+  publicAddr: string | null;
+  address: string | null;
+  gateway: boolean;
+  exit: boolean;
+  fallback: NodeFallback | null;
+  notAfter: string;
+  exports: boolean;
+  /** Whether its export block turned flow records on. */
+  flows: boolean;
+  status: string;
+  issuedBy: string;
+  issuedAt: string;
+  revokedBy: string | null;
+  revokedAt: string | null;
+  lastRenewedAt: string | null;
+  /** Who answers for it: the commissioner, until a manager hands it on. */
+  owner: { subject: string; username: string | null };
+}
+
+/**
+ * The columns a `NodeView` is built from, and all a listing reads: none of
+ * the sealed ones, and not the chain, which is tens of kilobytes a node.
+ */
+export const nodeViewColumns = {
+  id: nodes.id,
+  realmId: nodes.realmId,
+  name: nodes.name,
+  description: nodes.description,
+  anchorId: nodes.anchorId,
+  role: nodes.role,
+  publicAddr: nodes.publicAddr,
+  address: nodes.address,
+  gateway: nodes.gateway,
+  exit: nodes.exit,
+  fallback: nodes.fallback,
+  notAfter: nodes.notAfter,
+  exports: nodes.exports,
+  flows: nodes.flows,
+  status: nodes.status,
+  issuedBy: nodes.issuedBy,
+  issuedAt: nodes.issuedAt,
+  revokedBy: nodes.revokedBy,
+  revokedAt: nodes.revokedAt,
+  lastRenewedAt: nodes.lastRenewedAt,
+  ownerSubject: nodes.ownerSubject,
+  ownerUsername: nodes.ownerUsername,
+};
+
+/** A node as a listing reads it: see `nodeViewColumns`. */
+export type NodeViewRow = Pick<NodeRow, keyof typeof nodeViewColumns>;
+
+export function toNodeView(row: NodeViewRow): NodeView {
+  return {
+    id: row.id,
+    realmId: row.realmId,
+    name: row.name,
+    description: row.description,
+    anchorId: row.anchorId,
+    role: row.role,
+    publicAddr: row.publicAddr,
+    address: row.address,
+    gateway: row.gateway ?? false,
+    exit: row.exit ?? false,
+    fallback: row.fallback ?? null,
+    notAfter: row.notAfter.toISOString(),
+    exports: row.exports,
+    flows: row.flows,
+    status: row.status,
+    issuedBy: row.issuedBy,
+    issuedAt: row.issuedAt.toISOString(),
+    revokedBy: row.revokedBy,
+    revokedAt: row.revokedAt?.toISOString() ?? null,
+    lastRenewedAt: row.lastRenewedAt?.toISOString() ?? null,
+    owner: { subject: row.ownerSubject, username: row.ownerUsername },
+  };
+}
+
+/**
+ * What commissioning returns: the node, and the one file its operator installs.
+ *
+ * **It carries the identity seed and the renewal bearer**, so anyone holding it
+ * *is* that anchor and can keep it current — the same statement conflux's own
+ * security documentation makes about the file on the machine.
+ *
+ * Two routes return it and both are `manager`: this one, and
+ * `GET /realms/:realmId/nodes/:id/manifest` for a machine being rebuilt. The
+ * second is why the four columns behind it are sealed rather than hashed, and
+ * why it is logged every time.
+ *
+ * `manager` rather than `user` because this is the tier that *hands credentials
+ * out*; a user is who receives one.
+ */
+export interface CommissionedNodeView {
+  node: NodeView;
+  /** base64. Install with `sudo conflux enrol --manifest FILE` — it needs nothing else. */
+  manifest: string;
+  /** Repeated back so the operator can see the URL that was written into it. */
+  renewalUrl: string;
+}
+
+/**
+ * One renewal attempt, as an operator reads it.
+ *
+ * Built field by field like everything else here, though there is nothing
+ * sealed on this row — the habit is the protection, because the next column
+ * somebody adds is the one that would have been leaked by a spread.
+ */
+export interface RenewalView {
+  id: string;
+  at: string;
+  outcome: string;
+  reason: string | null;
+  sourceAddr: string | null;
+  presentedAnchorId: string | null;
+}
+
+/** A renewal in a realm-wide record: which node it was, as well. */
+export interface RealmRenewalView extends RenewalView {
+  nodeId: string;
+}
+
+/** One hour of a realm's last day: when it began, and how its renewals went. */
+export interface RenewalHour {
+  at: string;
+  renewed: number;
+  refused: number;
+}
+
+/**
+ * The furthest a node's renewals are counted: a count of this many means at
+ * least this many, so a revoked machine retrying every minute costs this many
+ * index entries rather than its whole history.
+ */
+export const RENEWAL_COUNT_CAP = 1000;
+
+/** `GET /realms/:realmId/renewals`: the realm's last day at a glance. */
+export interface RealmRenewalSummary {
+  /** The last 24 hours, an hour at a time, oldest first, counted in Postgres. */
+  hours: RenewalHour[];
+  /** The latest refusal in those 24 hours, or null. */
+  lastRefusal: RealmRenewalView | null;
+  /** Every node's latest attempt, revoked nodes' included, newest first. */
+  latest: RealmRenewalView[];
+  /**
+   * Every node's attempts ever, by node id, revoked nodes' included and a
+   * node with none as 0, counted no further than `RENEWAL_COUNT_CAP`.
+   */
+  counts: Record<string, number>;
+}
+
+export function toRealmRenewalView(row: NodeRenewalRow): RealmRenewalView {
+  return { nodeId: row.nodeId, ...toRenewalView(row) };
+}
+
+export function toRenewalView(row: NodeRenewalRow): RenewalView {
+  return {
+    id: row.id,
+    at: row.at.toISOString(),
+    outcome: row.outcome,
+    reason: row.reason,
+    sourceAddr: row.sourceAddr,
+    presentedAnchorId: row.presentedAnchorId,
+  };
+}

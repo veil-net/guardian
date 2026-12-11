@@ -1,0 +1,7 @@
+# The labels the organisation's self-hosted runner carries beyond GitHub's own.
+self-hosted-runner:
+  labels:
+    - Docker
+    - Nodejs
+    - Golang
+    - Python

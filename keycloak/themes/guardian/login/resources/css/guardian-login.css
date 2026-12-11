@@ -1,0 +1,423 @@
+/*
+ * Guardian's sign-in, in the console's look: Keycloak's keycloak.v2 page
+ * (PatternFly 5) drawn as the console's own sign-in is, one square card on the
+ * muted surface, the page beside the VeilNet mark on the dark surface. The
+ * mark itself is drawn by resources/js/veilnet-globe.js, in the panel laid out
+ * here.
+ *
+ * The colours are the console's theme values (app/app/globals.css), copied
+ * here, light and dark, and nothing else: no colour of this theme's own. Keep
+ * them in step when globals.css changes.
+ *
+ * Keycloak serves a theme's files for thirty days under an address that moves
+ * with Keycloak's release, not with this theme, and a proxy in front keeps
+ * them as long. A file here that changes what a reader sees takes a new name
+ * with the change, in theme.properties too.
+ */
+
+:root {
+    --guardian-background: oklch(1 0 0);
+    --guardian-foreground: oklch(0.145 0 0);
+    --guardian-card: oklch(1 0 0);
+    --guardian-primary: oklch(0.52 0.105 223.128);
+    --guardian-primary-foreground: oklch(0.984 0.019 200.873);
+    --guardian-muted: oklch(0.97 0 0);
+    --guardian-muted-foreground: oklch(0.556 0 0);
+    --guardian-destructive: oklch(0.577 0.245 27.325);
+    --guardian-border: oklch(0.922 0 0);
+    --guardian-input: oklch(0.922 0 0);
+    --guardian-ring: oklch(0.708 0 0);
+    --guardian-sidebar-primary: oklch(0.609 0.126 221.723);
+    /* Text and marks on a dark surface use --sidebar-primary: --primary is too dark there. */
+    --guardian-link: var(--guardian-primary);
+    /*
+     * The mark's panel is the dark theme's surface in either theme, as the console's is.
+     * The primary pair and --guardian-dark-sidebar-primary are read by veilnet-globe.js,
+     * which draws the mark in them, and by nothing in this file.
+     */
+    --guardian-dark-background: oklch(0.145 0 0);
+    --guardian-dark-foreground: oklch(0.985 0 0);
+    --guardian-dark-primary: oklch(0.45 0.085 224.283);
+    --guardian-dark-primary-foreground: oklch(0.984 0.019 200.873);
+    --guardian-dark-sidebar-primary: oklch(0.715 0.143 215.221);
+    --guardian-font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --guardian-font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+html.pf-v5-theme-dark {
+    --guardian-background: oklch(0.145 0 0);
+    --guardian-foreground: oklch(0.985 0 0);
+    --guardian-card: oklch(0.205 0 0);
+    --guardian-primary: oklch(0.45 0.085 224.283);
+    --guardian-primary-foreground: oklch(0.984 0.019 200.873);
+    --guardian-muted: oklch(0.269 0 0);
+    --guardian-muted-foreground: oklch(0.708 0 0);
+    --guardian-destructive: oklch(0.704 0.191 22.216);
+    --guardian-border: oklch(1 0 0 / 10%);
+    --guardian-input: oklch(1 0 0 / 15%);
+    --guardian-ring: oklch(0.556 0 0);
+    --guardian-sidebar-primary: oklch(0.715 0.143 215.221);
+    --guardian-link: var(--guardian-sidebar-primary);
+}
+
+/* PatternFly's own variables, set to the console's: type, square corners, text, surfaces, the accent. */
+:root,
+html.pf-v5-theme-dark {
+    --pf-v5-global--FontFamily--text: var(--guardian-font);
+    --pf-v5-global--FontFamily--heading: var(--guardian-font);
+    --pf-v5-global--FontFamily--monospace: var(--guardian-font-mono);
+    --pf-v5-global--BorderRadius--sm: 0;
+    --pf-v5-global--BorderRadius--lg: 0;
+    --pf-v5-global--Color--100: var(--guardian-foreground);
+    --pf-v5-global--Color--200: var(--guardian-muted-foreground);
+    --pf-v5-global--BackgroundColor--100: var(--guardian-card);
+    --pf-v5-global--BackgroundColor--200: var(--guardian-muted);
+    --pf-v5-global--BorderColor--100: var(--guardian-border);
+    --pf-v5-global--BorderColor--200: var(--guardian-input);
+    --pf-v5-global--BorderColor--300: var(--guardian-input);
+    --pf-v5-global--primary-color--100: var(--guardian-primary);
+    --pf-v5-global--primary-color--200: var(--guardian-primary);
+    --pf-v5-global--active-color--100: var(--guardian-primary);
+    --pf-v5-global--link--Color: var(--guardian-link);
+    --pf-v5-global--link--Color--hover: var(--guardian-link);
+    --pf-v5-global--danger-color--100: var(--guardian-destructive);
+    --pf-v5-global--danger-color--200: var(--guardian-destructive);
+}
+
+.login-pf body {
+    background: var(--guardian-muted);
+    color: var(--guardian-foreground);
+    font-family: var(--guardian-font);
+    font-size: 14px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+}
+
+/* One card: the page at the start, the mark at the end, from 64rem up. */
+.pf-v5-c-login {
+    min-height: 100vh;
+    min-height: 100svh;
+    padding: 2.5rem 1.5rem;
+    align-items: center;
+    justify-items: center;
+}
+
+.pf-v5-c-login__container {
+    display: grid;
+    width: 100%;
+    max-width: 28rem;
+    padding: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "header" "main";
+    grid-template-rows: auto 1fr;
+    gap: 0;
+    background: var(--guardian-card);
+    border: 1px solid var(--guardian-border);
+}
+
+@media (min-width: 64rem) {
+    .pf-v5-c-login__container {
+        max-width: 60rem;
+        min-height: 37.5rem;
+        grid-template-columns: minmax(0, 1fr) 25rem;
+        grid-template-areas: "header aside" "main aside";
+    }
+
+    /* The panel beside the page: the dark surface with VEILNET at its foot, and the mark over it. */
+    .pf-v5-c-login__container::before {
+        grid-area: aside;
+        content: "VeilNet";
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        padding-bottom: 1.75rem;
+        background: var(--guardian-dark-background);
+        color: var(--guardian-dark-foreground);
+        font-size: 20px;
+        line-height: 28px;
+        font-weight: 600;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+    }
+}
+
+/*
+ * The mark: the square veilnet-globe.js draws its canvas in, the console's own
+ * 26.25rem, which is wider than the 25rem panel there as here: centred on it
+ * and cut at its sides. Not laid out under 64rem, where there is no panel, and
+ * the script then asks for no frames.
+ */
+.guardian-mark {
+    display: none;
+}
+
+@media (min-width: 64rem) {
+    .guardian-mark {
+        grid-area: aside;
+        align-self: center;
+        justify-self: center;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 26.25rem;
+        height: 26.25rem;
+        clip-path: inset(0 0.625rem);
+        overflow: hidden;
+        pointer-events: none;
+    }
+
+    .guardian-mark canvas {
+        display: block;
+    }
+}
+
+/* Its name: the realm's display name, small and muted after the logo square, as the console's sign-in says "VeilNet Guardian". */
+.pf-v5-c-login__header {
+    margin: 0;
+    padding: 1.5rem 1.5rem 0;
+}
+
+#kc-header-wrapper {
+    display: block;
+    margin: 0;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    letter-spacing: normal;
+    text-transform: none;
+    text-align: start;
+    color: var(--guardian-muted-foreground) !important;
+}
+
+/* The logo square: the accent, the shield on it in the accent's own foreground. */
+#kc-header-wrapper {
+    position: relative;
+    padding-inline-start: 1.75rem;
+    min-height: 1.25rem;
+}
+
+#kc-header-wrapper::before,
+#kc-header-wrapper::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+#kc-header-wrapper::before {
+    inset-inline-start: 0;
+    width: 1.25rem;
+    height: 1.25rem;
+    background: var(--guardian-primary);
+}
+
+#kc-header-wrapper::after {
+    inset-inline-start: 0.25rem;
+    width: 0.75rem;
+    height: 0.75rem;
+    background: var(--guardian-primary-foreground);
+    -webkit-mask: url("../img/shield.svg") center / contain no-repeat;
+    mask: url("../img/shield.svg") center / contain no-repeat;
+}
+
+.pf-v5-c-login__main {
+    margin: 0;
+    padding: 0.25rem 1.5rem 1.5rem;
+    background: transparent;
+    box-shadow: none;
+}
+
+@media (min-width: 64rem) {
+    .pf-v5-c-login__header {
+        padding: 2.5rem 3rem 0;
+    }
+
+    .pf-v5-c-login__main {
+        padding: 0.25rem 3rem 2.5rem;
+    }
+}
+
+.pf-v5-c-login__main-header {
+    padding: 0 0 1.25rem;
+    border-top: 0;
+}
+
+#kc-page-title {
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--guardian-foreground);
+}
+
+.pf-v5-c-login__main-body,
+.pf-v5-c-login__main-footer {
+    padding: 0;
+}
+
+/*
+ * The system-use notice (AC-8, login.ftl): the profile's words on the muted
+ * surface, ruled down its left in the accent. Until its box is ticked, the
+ * sign-in form and every identity provider are not on the page at all -- not
+ * merely disabled -- so there is nothing to type into or follow. :has() is in
+ * every browser Keycloak 26 supports.
+ */
+body:has(#guardian-consent:not(:checked)) .guardian-gated {
+    display: none;
+}
+
+#guardian-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    margin: 0 0 1.25rem;
+    padding: 0.875rem 1rem;
+    border: 0;
+    background: var(--guardian-muted);
+    box-shadow: inset 2px 0 0 var(--guardian-sidebar-primary);
+    color: var(--guardian-foreground);
+}
+
+#guardian-banner .pf-v5-c-alert__icon {
+    display: none;
+}
+
+#guardian-banner-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--guardian-foreground);
+}
+
+#guardian-banner-title::before {
+    content: "i";
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1rem;
+    height: 1rem;
+    border: 2px solid var(--guardian-sidebar-primary);
+    border-radius: 50%;
+    box-sizing: border-box;
+    color: var(--guardian-sidebar-primary);
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 700;
+}
+
+#guardian-banner .pf-v5-c-alert__description {
+    margin: 0;
+    padding: 0;
+}
+
+#guardian-banner-text {
+    margin: 0;
+    white-space: pre-line;
+    color: var(--guardian-foreground);
+}
+
+.guardian-consent {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin: 0 0 1.25rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--guardian-border);
+    cursor: pointer;
+}
+
+.guardian-consent .pf-v5-c-check__input {
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    transform: none;
+    accent-color: var(--guardian-primary);
+}
+
+.guardian-consent .pf-v5-c-check__label {
+    font-weight: 500;
+    color: var(--guardian-foreground);
+    cursor: pointer;
+}
+
+/* The form, as the console draws a field: the label over a square box, the accent's ring on focus. */
+#kc-form-login {
+    gap: 0.875rem;
+}
+
+.pf-v5-c-form__label-text {
+    font-weight: 500;
+    color: var(--guardian-foreground);
+}
+
+.pf-v5-c-form-control {
+    --pf-v5-c-form-control--before--BorderBottomWidth: var(--pf-v5-global--BorderWidth--sm);
+    --pf-v5-c-form-control--before--BorderBottomColor: var(--guardian-input);
+    --pf-v5-c-form-control--after--BorderBottomWidth: 0;
+    --pf-v5-c-form-control--focus--after--BorderBottomWidth: 0;
+    --pf-v5-c-form-control--BackgroundColor: var(--guardian-card);
+    min-height: 2.5rem;
+}
+
+.pf-v5-c-form-control:focus-within {
+    outline: 3px solid color-mix(in oklch, var(--guardian-ring) 50%, transparent);
+    outline-offset: 0;
+}
+
+.pf-v5-c-form-control > input {
+    padding-inline: 0.75rem;
+    font-size: 14px;
+}
+
+.pf-v5-c-button.pf-m-control {
+    --pf-v5-c-button--m-control--after--BorderBottomColor: var(--guardian-input);
+    --pf-v5-c-button--m-control--BackgroundColor: var(--guardian-card);
+}
+
+.pf-v5-c-button.pf-m-primary {
+    --pf-v5-c-button--m-primary--BackgroundColor: var(--guardian-primary);
+    --pf-v5-c-button--m-primary--hover--BackgroundColor: color-mix(in oklch, var(--guardian-primary) 80%, transparent);
+    --pf-v5-c-button--m-primary--focus--BackgroundColor: var(--guardian-primary);
+    --pf-v5-c-button--m-primary--active--BackgroundColor: var(--guardian-primary);
+    --pf-v5-c-button--m-primary--Color: var(--guardian-primary-foreground);
+    --pf-v5-c-button--m-primary--hover--Color: var(--guardian-primary-foreground);
+    min-height: 2.5rem;
+    font-weight: 500;
+}
+
+.pf-v5-c-form__actions {
+    margin-top: 0.25rem;
+}
+
+/* Why Keycloak stopped someone, on the critical tint with its rule, the words in the page's colour. */
+.pf-v5-c-alert.pf-m-danger,
+.pf-v5-c-alert.pf-m-warning,
+.pf-v5-c-alert.pf-m-success,
+.pf-v5-c-alert.pf-m-info:not(#guardian-banner) {
+    border: 0;
+    box-shadow: inset 2px 0 0 var(--guardian-foreground);
+    background: color-mix(in oklch, var(--guardian-foreground) 6%, transparent);
+    --pf-v5-c-alert__title--Color: var(--guardian-foreground);
+    --pf-v5-c-alert__icon--Color: var(--guardian-foreground);
+}
+
+.pf-v5-c-alert.pf-m-danger {
+    box-shadow: inset 2px 0 0 var(--guardian-destructive);
+    background: color-mix(in oklch, var(--guardian-destructive) 12%, transparent);
+    --pf-v5-c-alert__icon--Color: var(--guardian-destructive);
+}
+
+.pf-v5-c-helper-text__item.pf-m-error,
+.pf-v5-c-helper-text__item-text.pf-m-error {
+    color: var(--guardian-foreground);
+}
+
+a {
+    color: var(--guardian-link);
+}
