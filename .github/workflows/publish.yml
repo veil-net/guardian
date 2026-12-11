@@ -300,13 +300,15 @@ jobs:
             done
             # --prefer-index=false preserves the exact single-arch manifest digest
             # so every tag points to the exact digest attested above.
-            docker buildx imagetools create --prefer-index=false --metadata-file tag-meta.json \
+            docker buildx imagetools create --prefer-index=false \
               "${tag_args[@]}" "${image}@${digest}"
-            tagged_digest="$(jq -r '."containerimage.digest"' tag-meta.json)"
-            if [ "$tagged_digest" != "$digest" ]; then
-              echo "::error::tagged digest for ${image} (${tagged_digest}) differs from attested digest (${digest})" >&2
-              exit 1
-            fi
+            for t in $TAGS; do
+              tagged_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${image}:${t}")"
+              if [ "$tagged_digest" != "$digest" ]; then
+                echo "::error::tagged digest for ${image}:${t} (${tagged_digest}) differs from attested digest (${digest})" >&2
+                exit 1
+              fi
+            done
             echo "${image}: ${TAGS} -> ${digest}"
             printf '| `%s` | %s | `%s` |\n' "$svc" "${tag_list[*]}" "$digest" >> "$GITHUB_STEP_SUMMARY"
           done
