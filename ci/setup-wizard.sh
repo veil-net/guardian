@@ -99,13 +99,27 @@ env_val() {
 import re, sys
 path, want = sys.argv[1:3]
 val = ""
+def unescape_dq(s):
+    out, i = [], 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] in ("\"", "\\", "$"):
+            out.append(s[i + 1])
+            i += 2
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
 for raw in open(path, encoding="utf-8").read().splitlines():
     m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", raw)
     if not m or m.group(1) != want:
         continue
     v = m.group(2)
-    if (v.startswith('"') and v.rstrip().endswith('"')) or (v.startswith("'") and v.rstrip().endswith("'")):
-        v = v.rstrip()[1:-1]
+    vr = v.rstrip()
+    if vr.startswith('"') and vr.endswith('"') and len(vr) >= 2:
+        v = unescape_dq(vr[1:-1])
+    elif vr.startswith("'") and vr.endswith("'") and len(vr) >= 2:
+        v = vr[1:-1]
     else:
         v = re.split(r"[ \t]#", v, maxsplit=1)[0].rstrip()
     val = v
@@ -283,11 +297,11 @@ direct
 0.0.0.0
 internal
 us-dod
-OFFICIAL #1
+#1 OFFICIAL
 brokered
 Agency #2 SSO
 guardian-client
-s3cr3t #keep-me
+a'b"c #keep-me
 https://idp.example.gov/auth
 https://idp.example.gov/token
 https://idp.example.gov/jwks
@@ -311,11 +325,11 @@ ANSWERS
   fi
 
   if [ "$(env_val "$dir/secrets/.env" GUARDIAN_MODE)" = "brokered" ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)" = "OFFICIAL #1" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)" = "#1 OFFICIAL" ] \
      && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_DISPLAY_NAME)" = "Agency #2 SSO" ] \
-     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)" = "s3cr3t #keep-me" ] \
+     && [ "$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)" = 'a'\''b"c #keep-me' ] \
      && [ "$(env_val "$dir/secrets/.env" AGENCY_GROUP_AUDITOR)" = "AUDITORS" ]; then
-    ok "brokered wizard collects all 11 agency fields and quotes values containing ' #' cleanly across round-trip"
+    ok "brokered wizard collects all 11 agency fields and quotes '#'-prefixed and mixed-quote values cleanly across round-trip"
   else
     fail "brokered/quoting round-trip mismatch: mark='$(env_val "$dir/secrets/.env" GUARDIAN_REPORT_MARKING)' sec='$(env_val "$dir/secrets/.env" AGENCY_IDP_CLIENT_SECRET)'"
   fi
@@ -591,7 +605,7 @@ out.extend([
 open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 
-  # Supply answers ONLY for the 6 missing/invalid items:
+  # Supply answers ONLY for the 7 missing/invalid items:
   # 1. credential, 2. cf token, 3. AGENCY_GROUP_AUDITOR, 4. DELEGATION_DAYS,
   # 5. RENEWAL_LEAD_DAYS, 6. CONSOLE_CONTROL, 7. GUARDIAN_NEW_TEMPLATE_KEY
   if ! STUB_BUNDLE_DIR="$bundle2" run_setup_expect_99 out "$dir" --no-start --interactive <<ANSWERS; then
@@ -738,6 +752,59 @@ test_non_interactive_fails_fast() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Case 15: Update mode prompts on mismatched GUARDIAN_TLS_CERT/KEY even with old edge cert
+# ---------------------------------------------------------------------------
+test_update_own_tls_mismatch_prompts() {
+  local dir="$WORK/upd-owntls" out=""
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  # First install with valid own TLS (installs secrets/tls/edge/server.{crt,key})
+  if ! run_setup_expect_99 out "$dir" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<ANSWERS; then
+wizard.example.gov
+direct
+
+0.0.0.0
+own
+$WORK/certs/server.crt
+$WORK/certs/server.key
+$WORK/certs/ca.crt
+us-dod
+
+standalone
+off
+n
+ANSWERS
+    fail "own TLS initial install failed; output: $(tail -n 20 <<<"$out")"
+    return
+  fi
+
+  # Corrupt GUARDIAN_TLS_KEY to point at the CA key (mismatched with server.crt)
+  sed -i "s|^GUARDIAN_TLS_KEY=.*|GUARDIAN_TLS_KEY=$WORK/certs/ca.key|" "$dir/secrets/.env"
+
+  # Update mode MUST detect the mismatch and prompt rather than falling back to
+  # secrets/tls/edge/server.crt and then dying in preflight.
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<ANSWERS; then
+$WORK/certs/server.crt
+$WORK/certs/server.key
+$WORK/certs/ca.crt
+ANSWERS
+    fail "update mode did not repair mismatched GUARDIAN_TLS_CERT/KEY; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS_KEY)" = "$WORK/certs/server.key" ]; then
+    ok "update mode prompts to repair mismatched GUARDIAN_TLS_CERT/KEY even when an older edge cert exists"
+  else
+    fail "expected repaired GUARDIAN_TLS_KEY=$WORK/certs/server.key"
+  fi
+}
+
 test_standalone_first_install
 test_reprompt_on_invalid
 test_brokered_and_env_quoting
@@ -752,6 +819,7 @@ test_update_credential_rotation
 test_channel_and_tag_precedence
 test_standalone_skip_build
 test_non_interactive_fails_fast
+test_update_own_tls_mismatch_prompts
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
 echo "setup-wizard: all standalone installer, wizard, and update-mode checks passed"

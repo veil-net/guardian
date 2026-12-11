@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 #
-# Guardian control plane -- setup.
-#
 # Guardian control plane -- standalone installer and deployment updater.
 #
 # First installation requires only this script and the Guardian realm
@@ -252,7 +250,20 @@ load_conf() {
     [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
     key="${BASH_REMATCH[1]}"
     value="${BASH_REMATCH[2]}"
-    if [[ "$value" =~ ^\"(.*)\"[[:space:]]*$ ]] || [[ "$value" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+    if [[ "$value" =~ ^\"(.*)\"[[:space:]]*$ ]]; then
+      local raw="${BASH_REMATCH[1]}" out="" i ch nxt
+      for ((i = 0; i < ${#raw}; i++)); do
+        ch="${raw:i:1}"
+        if [ "$ch" = '\' ] && [ $((i + 1)) -lt "${#raw}" ]; then
+          nxt="${raw:i+1:1}"
+          case "$nxt" in
+            '"'|'\'|'$') out+="$nxt"; i=$((i + 1)); continue ;;
+          esac
+        fi
+        out+="$ch"
+      done
+      value="$out"
+    elif [[ "$value" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
       value="${BASH_REMATCH[1]}"
     else
       value="${value%%[[:space:]]#*}"
@@ -546,6 +557,7 @@ if [ "$STANDALONE" -eq 1 ]; then
        && [ -d "${bundle_tmp}/profiles" ] \
        && [ -d "${bundle_tmp}/keycloak/realms" ]; then
       docker rm -f "$bundle_cid" >/dev/null 2>&1 || true
+      CLEANUP_CIDS=()
       # Strip service-level build: blocks so standalone `docker compose up -d`
       # pulls GHCR images without failing on missing ./postgres, ./api, etc.
       compose_stage="$(mktemp "${ROOT}/.docker-compose.yml.XXXXXX")"
@@ -1197,7 +1209,9 @@ wizard_first_install() {
       min_deleg="${CONF[GUARDIAN_NODE_CREDENTIAL_DAYS]}"
       [ "$min_deleg" -lt 2 ] && min_deleg=2
       def_deleg="${CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
+      [[ "$def_deleg" =~ ^[1-9][0-9]*$ ]] || def_deleg=180
       [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
+      [ "$def_deleg" -gt 3650 ] && def_deleg=3650
       while true; do
         prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
         if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
@@ -1208,6 +1222,7 @@ wizard_first_install() {
       max_lead=$((CONF[GUARDIAN_DELEGATION_DAYS] - 1))
       [ "$max_lead" -gt 365 ] && max_lead=365
       def_lead="${CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
+      [[ "$def_lead" =~ ^[1-9][0-9]*$ ]] || def_lead=14
       [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
       while true; do
         prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
@@ -1378,11 +1393,12 @@ wizard_update() {
     local c_path="${CONF[GUARDIAN_TLS_CERT]:-}" k_path="${CONF[GUARDIAN_TLS_KEY]:-}" own_ok=0
     case "$c_path" in ""|/*) ;; *) c_path="${ROOT}/${c_path}" ;; esac
     case "$k_path" in ""|/*) ;; *) k_path="${ROOT}/${k_path}" ;; esac
-    if [ -n "$c_path" ] && [ -f "$c_path" ] && [ -r "$c_path" ] \
-       && [ -n "$k_path" ] && [ -f "$k_path" ] && [ -r "$k_path" ] \
-       && cert_matches_key "$c_path" "$k_path" \
-       && [ -z "$(own_cert_problem "$c_path" "$c_path")" ]; then
-      own_ok=1
+    if [ -n "$c_path" ] && [ -f "$c_path" ] && [ -r "$c_path" ]; then
+      if [ -n "$k_path" ] && [ -f "$k_path" ] && [ -r "$k_path" ] \
+         && cert_matches_key "$c_path" "$k_path" \
+         && [ -z "$(own_cert_problem "$c_path" "$c_path")" ]; then
+        own_ok=1
+      fi
     elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ] \
          && [ -z "$(own_cert_problem "${TLS}/edge/server.crt" "secrets/tls/edge/server.crt")" ]; then
       own_ok=1
@@ -1520,7 +1536,9 @@ wizard_update() {
     prompted=1
     warn "GUARDIAN_DELEGATION_DAYS=${d_val:-<empty>} is missing or invalid (must be ${min_deleg}-3650)"
     local def_deleg="${TPL_CONF[GUARDIAN_DELEGATION_DAYS]:-180}"
+    [[ "$def_deleg" =~ ^[1-9][0-9]*$ ]] || def_deleg=180
     [ "$def_deleg" -lt "$min_deleg" ] && def_deleg="$min_deleg"
+    [ "$def_deleg" -gt 3650 ] && def_deleg=3650
     while true; do
       prompt_line val "Sub-realm delegation lifetime in days (${min_deleg}-3650)" "$def_deleg"
       if [[ "$val" =~ ^[1-9][0-9]*$ ]] && [ "$val" -ge "$min_deleg" ] && [ "$val" -le 3650 ]; then
@@ -1538,6 +1556,7 @@ wizard_update() {
     prompted=1
     warn "GUARDIAN_RENEWAL_LEAD_DAYS=${l_val:-<empty>} is missing or invalid (must be 1-${max_lead})"
     local def_lead="${TPL_CONF[GUARDIAN_RENEWAL_LEAD_DAYS]:-14}"
+    [[ "$def_lead" =~ ^[1-9][0-9]*$ ]] || def_lead=14
     [ "$def_lead" -gt "$max_lead" ] && def_lead="$max_lead"
     while true; do
       prompt_line val "Renewal lead time in days (1-${max_lead})" "$def_lead"
@@ -2408,6 +2427,7 @@ def fmt_val(v):
     sq, dq = chr(39), chr(34)
     needs_quote = (
         v != v.strip()
+        or v[0] == "#"
         or bool(re.search(r"[ \t]#", v))
         or v[0] in (sq, dq)
         or v[-1] in (sq, dq)
@@ -2416,9 +2436,10 @@ def fmt_val(v):
         return v
     if sq not in v:
         return sq + v + sq
-    return dq + v + dq
+    esc = v.replace("\\", "\\\\").replace(dq, "\\" + dq).replace("$", "\\$")
+    return dq + esc + dq
 
-ACTIVE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+ACTIVE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 COMMENTED_RE = re.compile(r"^# ?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 MARK = "# --- derived by setup.sh "
 

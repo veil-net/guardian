@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Verifies the GHCR container publish workflow, the standalone deploy bundle
-# image (deploy/Dockerfile), and that docker-compose.yml defaults to published
-# GHCR images and resolves without a repository checkout:
+# image (deploy/Dockerfile), standalone docker-compose.yml GHCR defaults, and
+# brand icon parity between the Next.js console and Keycloak's /auth theme:
 #
 #   ci/deploy-bundle.sh
 #
@@ -58,6 +58,8 @@ else:
 
 if "if: github.ref != 'refs/heads/main'" not in text:
     errors.append("missing refs/heads/main guard")
+if not re.search(r"(?ms)options:\s*(?:\[\s*latest\s*,\s*dev-latest\s*\]|\n\s*-\s*latest\s*\n\s*-\s*dev-latest\b)", text) or "latest|dev-latest)" not in text:
+    errors.append("missing latest|dev-latest channel allowlist")
 if "ghcr.io/veil-net/guardian/" not in text:
     errors.append("missing ghcr.io/veil-net/guardian/ registry prefix")
 if "--platform linux/amd64" not in text:
@@ -179,7 +181,7 @@ NODE_UID=1000
 GUARDIAN_LOGIN_BANNER=on
 EOF
 
-  if imgs="$(docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>"$WORK/compose.err")"; then
+  if imgs="$(env -u GUARDIAN_IMAGE_NAMESPACE -u GUARDIAN_IMAGE_TAG docker compose -f "$STANDALONE/docker-compose.yml" --env-file "$env_file" config --images 2>"$WORK/compose.err")"; then
     if grep -q 'variable is not set' "$WORK/compose.err"; then
       fail "standalone docker compose config warned about unset variables: $(cat "$WORK/compose.err")"
     elif run_py "$imgs" <<'PY'
@@ -270,4 +272,4 @@ else
 fi
 
 [ "$failed" -eq 0 ] || { echo "deploy-bundle: FAILED" >&2; exit 1; }
-echo "deploy-bundle: all GHCR publish & standalone bundle checks passed"
+echo "deploy-bundle: all GHCR publish, standalone bundle, and brand-icon parity checks passed"
