@@ -47,35 +47,41 @@ attention to the known-gaps register.
 
 ## Quick start
 
+You do not need to clone this repository to deploy Guardian. Copy `setup.sh`
+into a deployment directory, sign in to GitHub Container Registry if needed
+(`docker login ghcr.io`), and point it at the Guardian realm credential you
+were issued:
+
 ```bash
-# 1. The realm credential issued for this guardian, into secrets/.
-mkdir -m 700 secrets && cp ~/guardian_credential secrets/
-
-# 2. The settings: GUARDIAN_HOST -- the one address operators and nodes use --
-#    at least. The profile, who holds the accounts, where the certificate comes
-#    from and telemetry have defaults, each explained in the file.
-$EDITOR .env.example
-
-# 3. Setup checks both, populates secrets/ with everything the stack runs on --
-#    the settings included, as secrets/.env -- then builds and starts it. caddy
-#    on 443 is the only port it publishes. --first-admin makes the first guardian
-#    admin, with a temporary password in secrets/first-admin.env; everyone after
-#    it is made in the console's People page.
-./setup.sh --first-admin <name>
+./setup.sh --credential /path/to/guardian.credentials
 ```
 
-Nothing anchor-related is copied in. The API image takes conflux's `latest`,
-the production release, unless setup is told otherwise (`--channel dev-latest`),
-and its `anchord` comes out of that, pinned to the genesis the credential must
-descend from: the API checks at boot, and will not run on one pinned elsewhere.
-The same release is what the console hands to nodes, and the API moves onto
-a newer one of its channel within the hour unless `GUARDIAN_CONFLUX_UPDATES=off`.
+On first install, `setup.sh` extracts `docker-compose.yml` and the deployment
+templates from the published `ghcr.io/veil-net/guardian/deploy` bundle image,
+creates `./secrets/` (`0700`), validates and installs your credential, guides
+you interactively through all required settings (address, ingress, TLS,
+jurisdiction profile, identity mode, and optional first admin), pulls the
+published GHCR container images, and starts the stack.
+
+On subsequent runs (when `secrets/.env` already exists), `setup.sh` runs in
+update mode: it never overwrites existing values in `./secrets/` without
+`--force`, guides you only for any missing or invalid settings or files, pulls
+updated images, and reconciles Keycloak. For unattended/CI installs, pass
+`--non-interactive` (or run with non-TTY stdin) after populating `.env.example`
+and `secrets/guardian_credential`; to build images locally from a repository
+checkout instead of pulling from GHCR, pass `--build`.
+
+Nothing anchor-related is copied in. Published API images carry conflux's
+`latest` production release (or `dev-latest` with `--channel dev-latest`),
+pinned to the genesis the credential must descend from: the API checks at boot,
+and will not run on one pinned elsewhere. The same release is what the console
+hands to nodes, and the API moves onto a newer one of its channel within the
+hour unless `GUARDIAN_CONFLUX_UPDATES=off`.
 See [deployment.md](docs/deployment.md#conflux-and-the-anchor-pair).
 
-Nothing asks questions, so the same three steps are an unattended install.
 `secrets/` is the deployment: back it up. Re-running setup is always safe —
 nothing in `secrets/` is overwritten without `--force`, and a setting is changed
-by editing `secrets/.env` and running it again. See
+by editing `secrets/.env` and running `./setup.sh` again. See
 [docs/deployment.md](docs/deployment.md#first-run).
 
 **FIPS is opt-in.** The default base is stock Node, so this builds on any host.

@@ -317,24 +317,39 @@ storage this page already assumes. See
 
 ## First run
 
+### Standalone installer (recommended — no repository clone required)
+
+Copy `setup.sh` into your deployment directory (e.g. `/opt/guardian/`), sign in
+to GitHub Container Registry (`docker login ghcr.io`) if the packages are
+private, and point `setup.sh` at your Guardian realm credential:
+
 ```bash
-# 1. The realm credential issued for this guardian, into secrets/. It is the
-#    one file there that is yours to provide; setup makes everything else.
-mkdir -m 700 secrets && cp ~/guardian_credential secrets/
-
-# 2. The settings. GUARDIAN_HOST -- the one address operators and nodes use --
-#    has no default; the profile, who holds the operators' accounts and where
-#    the certificate comes from do. Each is explained where it is set.
-$EDITOR .env.example
-
-# 3. Setup. It checks every setting and the credential, and stops naming every
-#    problem before it changes anything; then populates secrets/ and builds and
-#    starts the stack. The API image is built with conflux's `latest`, the
-#    production release, unless --channel names dev-latest.
-./setup.sh
+./setup.sh --credential /path/to/guardian.credentials
 ```
 
-Nothing asks questions, so the same steps are an unattended install.
+`setup.sh` detects that it is running outside a repository checkout, pulls the
+`ghcr.io/veil-net/guardian/deploy` bundle image to stage `docker-compose.yml`
+and templates under `.guardian/`, creates `secrets/` (`0700`), validates and
+installs `secrets/guardian_credential`, walks you through every required
+setting interactively (re-prompting on invalid input), writes `secrets/.env`,
+pulls the published stack images (`ghcr.io/veil-net/guardian/<service>:latest`),
+and brings the stack up. Use `--tag <tag>` to pin a specific published release
+tag, `--namespace <registry/path>` for a private mirror, or `--channel
+dev-latest` for dev builds.
+
+### Unattended or source-build install
+
+When stdin is not a terminal (or with `--non-interactive`), `setup.sh` never
+prompts and fails fast listing every missing or invalid setting. To build
+images locally from a repository checkout instead of pulling published GHCR
+images, pass `--build` (`--conflux` and a FIPS `NODE_BASE` build locally
+automatically):
+
+```bash
+# Unattended install from a repository checkout:
+$EDITOR .env.example
+./setup.sh --non-interactive --credential ~/guardian.credentials --build
+```
 
 **`secrets/` is the deployment.** Setup writes everything the containers take
 from the host there, beside the credential:
