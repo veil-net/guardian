@@ -1064,6 +1064,297 @@ wizard_first_install() {
   esac
 }
 
+# wizard_update -- update mode for an existing deployment (secrets/.env exists
+# and not --force). Never overwrites existing valid values in secrets/; guides
+# the operator ONLY for settings or secret files that are missing or invalid,
+# including newly introduced active settings from the template.
+wizard_update() {
+  step "Update check (existing deployment in secrets/)"
+  local prompted=0 val key
+
+  # 1. Realm credential
+  if [ ! -s "$CREDENTIAL" ]; then
+    prompted=1
+    warn "secrets/guardian_credential is missing"
+    while true; do
+      prompt_line val "Path to Guardian realm credential file" ""
+      [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+      if install_credential_from "$val"; then break; fi
+    done
+  elif [ -z "$SUMMARY" ] && ! SUMMARY="$(validate_credential_file "$CREDENTIAL" 2>/dev/null)"; then
+    prompted=1
+    warn "secrets/guardian_credential is invalid"
+    while true; do
+      prompt_line val "Path to a valid Guardian realm credential file" ""
+      [ -n "$val" ] || { warn "a Guardian realm credential file is required"; continue; }
+      if install_credential_from "$val"; then break; fi
+    done
+  fi
+
+  # 2. Host address
+  HOST="${CONF[GUARDIAN_HOST]:-}"
+  HOST_KIND=""
+  if ! HOST_KIND="$(classify_host "$HOST" 2>/dev/null)"; then
+    prompted=1
+    warn "GUARDIAN_HOST is missing or invalid (${HOST:-<empty>})"
+    while true; do
+      prompt_line val "Guardian host (DNS name or IPv4 address)" "$(detect_host)"
+      if HOST_KIND="$(classify_host "$val")"; then
+        HOST="$val"
+        CONF[GUARDIAN_HOST]="$HOST"
+        UPDATED_KEYS+=(GUARDIAN_HOST)
+        break
+      fi
+    done
+  fi
+
+  # 3. Ingress mode & Cloudflare tunnel token
+  INGRESS="${CONF[GUARDIAN_INGRESS]:-direct}"
+  case "$INGRESS" in
+    direct|cloudflare) ;;
+    *)
+      prompted=1
+      warn "GUARDIAN_INGRESS=${INGRESS} is invalid"
+      while true; do
+        prompt_line val "Ingress mode (direct | cloudflare)" "direct"
+        case "$val" in
+          direct|cloudflare)
+            INGRESS="$val"
+            CONF[GUARDIAN_INGRESS]="$val"
+            UPDATED_KEYS+=(GUARDIAN_INGRESS)
+            break ;;
+          *) warn "GUARDIAN_INGRESS must be direct or cloudflare" ;;
+        esac
+      done ;;
+  esac
+  if [ "$INGRESS" = cloudflare ]; then
+    if [ "$HOST_KIND" = ip ] || [ "$HOST_KIND" = local ]; then
+      prompted=1
+      warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST})"
+      while [ "$HOST_KIND" = ip ] || [ "$HOST_KIND" = local ]; do
+        prompt_line val "Guardian DNS name for Cloudflare tunnel" ""
+        if HOST_KIND="$(classify_host "$val")"; then
+          HOST="$val"
+          CONF[GUARDIAN_HOST]="$HOST"
+          UPDATED_KEYS+=(GUARDIAN_HOST)
+        fi
+      done
+    fi
+    if [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; then
+      prompted=1
+      warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
+      prompt_cf_token
+    fi
+  fi
+
+  # 4. Optional second IP (only prompt if currently set to an invalid value)
+  EDGE_IP="${CONF[GUARDIAN_HOST_IP]:-}"
+  if [ -n "$EDGE_IP" ] && ! validate_host_ip_val "$EDGE_IP" "$HOST" 2>/dev/null; then
+    prompted=1
+    warn "GUARDIAN_HOST_IP=${EDGE_IP} is invalid"
+    while true; do
+      prompt_line val "Optional second IPv4 address (Enter to clear)" ""
+      if validate_host_ip_val "$val" "$HOST"; then
+        EDGE_IP="$val"
+        CONF[GUARDIAN_HOST_IP]="$val"
+        UPDATED_KEYS+=(GUARDIAN_HOST_IP)
+        break
+      fi
+    done
+  fi
+
+  # 5. Edge TLS mode and required cert/key/ACME inputs
+  local tls="${CONF[GUARDIAN_TLS]:-}" tls_bad=0
+  case "$tls" in
+    internal|own) ;;
+    acme)
+      if [ "$INGRESS" = cloudflare ] || [ "$HOST_KIND" != dns ] || [ -n "$EDGE_IP" ]; then
+        tls_bad=1
+      fi ;;
+    *) tls_bad=1 ;;
+  esac
+  if [ "$tls_bad" -eq 1 ]; then
+    prompted=1
+    warn "GUARDIAN_TLS=${tls:-<empty>} is missing or incompatible with current host/ingress"
+    local tls_opts="internal | own | acme"
+    if [ "$INGRESS" = cloudflare ] || [ "$HOST_KIND" != dns ] || [ -n "$EDGE_IP" ]; then
+      tls_opts="internal | own"
+    fi
+    while true; do
+      prompt_line val "Edge TLS mode (${tls_opts})" "internal"
+      case "$val" in
+        internal|own)
+          tls="$val"
+          CONF[GUARDIAN_TLS]="$val"
+          UPDATED_KEYS+=(GUARDIAN_TLS)
+          break ;;
+        acme)
+          if [ "$INGRESS" != cloudflare ] && [ "$HOST_KIND" = dns ] && [ -z "$EDGE_IP" ]; then
+            tls="acme"
+            CONF[GUARDIAN_TLS]="acme"
+            UPDATED_KEYS+=(GUARDIAN_TLS)
+            break
+          fi
+          warn "acme is not compatible with current host/ingress; choose internal or own" ;;
+        *) warn "GUARDIAN_TLS must be one of: ${tls_opts}" ;;
+      esac
+    done
+  fi
+  if [ "$tls" = own ]; then
+    local c_path="${CONF[GUARDIAN_TLS_CERT]:-}" k_path="${CONF[GUARDIAN_TLS_KEY]:-}" own_ok=0
+    case "$c_path" in ""|/*) ;; *) c_path="${ROOT}/${c_path}" ;; esac
+    case "$k_path" in ""|/*) ;; *) k_path="${ROOT}/${k_path}" ;; esac
+    if [ -n "$c_path" ] && [ -r "$c_path" ] && [ -n "$k_path" ] && [ -r "$k_path" ] \
+       && [ "$(openssl x509 -in "$c_path" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$k_path" -pubout 2>/dev/null)" ] \
+       && [ -z "$(own_cert_problem "$c_path" "$c_path")" ]; then
+      own_ok=1
+    elif [ -s "${TLS}/edge/server.crt" ] && [ -s "${TLS}/edge/server.key" ] \
+         && [ -z "$(own_cert_problem "${TLS}/edge/server.crt" "secrets/tls/edge/server.crt")" ]; then
+      own_ok=1
+    fi
+    if [ "$own_ok" -eq 0 ]; then
+      prompted=1
+      warn "GUARDIAN_TLS=own needs a valid certificate and private key covering ${HOST}"
+      prompt_own_tls
+      UPDATED_KEYS+=(GUARDIAN_TLS_CERT GUARDIAN_TLS_KEY GUARDIAN_TLS_CA)
+    fi
+  elif [ "$tls" = acme ] && [ -z "${CONF[GUARDIAN_ACME_EMAIL]:-}" ]; then
+    prompted=1
+    warn "GUARDIAN_TLS=acme requires GUARDIAN_ACME_EMAIL"
+    while true; do
+      prompt_line val "ACME expiry notice email" ""
+      [ -n "$val" ] && { CONF[GUARDIAN_ACME_EMAIL]="$val"; UPDATED_KEYS+=(GUARDIAN_ACME_EMAIL); break; }
+      warn "GUARDIAN_ACME_EMAIL is required"
+    done
+  fi
+
+  # 6. Compliance profile & optional report marking
+  local prof="${CONF[GUARDIAN_PROFILE]:-}"
+  if [ -z "$prof" ] || ! [[ "$prof" =~ ^[a-z0-9-]+$ ]] || [ ! -r "${PROFILES_DIR}/${prof}.env" ]; then
+    prompted=1
+    local -a avail_profiles=("${PROFILES_DIR}"/*.env)
+    avail_profiles=("${avail_profiles[@]##*/}")
+    local prof_list="${avail_profiles[*]%.env}"
+    warn "GUARDIAN_PROFILE=${prof:-<empty>} is missing or invalid"
+    while true; do
+      prompt_line val "Compliance profile (${prof_list// / | })" "us-dod"
+      if [[ "$val" =~ ^[a-z0-9-]+$ ]] && [ -r "${PROFILES_DIR}/${val}.env" ]; then
+        CONF[GUARDIAN_PROFILE]="$val"
+        UPDATED_KEYS+=(GUARDIAN_PROFILE)
+        break
+      fi
+      warn "GUARDIAN_PROFILE must be one of: ${prof_list}"
+    done
+  fi
+  if [ -n "${CONF[GUARDIAN_REPORT_MARKING]:-}" ] && ! validate_report_marking_val "${CONF[GUARDIAN_REPORT_MARKING]}"; then
+    prompted=1
+    warn "GUARDIAN_REPORT_MARKING is invalid"
+    while true; do
+      prompt_line val "Custom readiness-report marking (Enter for profile default)" ""
+      if [ -z "$val" ] || validate_report_marking_val "$val"; then
+        CONF[GUARDIAN_REPORT_MARKING]="$val"
+        UPDATED_KEYS+=(GUARDIAN_REPORT_MARKING)
+        break
+      fi
+      warn "GUARDIAN_REPORT_MARKING wants at most 64 printable characters, none of <, \" or \\"
+    done
+  fi
+
+  # 7. Identity mode & missing brokered IdP settings
+  local mode="${CONF[GUARDIAN_MODE]:-}"
+  case "$mode" in
+    standalone|brokered) ;;
+    *)
+      prompted=1
+      warn "GUARDIAN_MODE=${mode:-<empty>} is missing or invalid"
+      while true; do
+        prompt_line val "Identity mode (standalone | brokered)" "standalone"
+        case "$val" in
+          standalone|brokered)
+            mode="$val"
+            CONF[GUARDIAN_MODE]="$val"
+            UPDATED_KEYS+=(GUARDIAN_MODE)
+            break ;;
+          *) warn "GUARDIAN_MODE must be standalone or brokered" ;;
+        esac
+      done ;;
+  esac
+  if [ "$mode" = brokered ]; then
+    local -a broker_missing=()
+    for key in AGENCY_IDP_DISPLAY_NAME AGENCY_IDP_CLIENT_ID AGENCY_IDP_CLIENT_SECRET \
+               AGENCY_IDP_AUTH_URL AGENCY_IDP_TOKEN_URL AGENCY_IDP_JWKS_URL \
+               AGENCY_IDP_ISSUER AGENCY_GROUP_ADMIN AGENCY_GROUP_MANAGER \
+               AGENCY_GROUP_USER AGENCY_GROUP_AUDITOR; do
+      [ -n "${CONF[$key]:-}" ] || broker_missing+=("$key")
+    done
+    if [ "${#broker_missing[@]}" -gt 0 ]; then
+      prompted=1
+      warn "brokered mode is missing: ${broker_missing[*]}"
+      prompt_brokered_settings 1
+      UPDATED_KEYS+=("${broker_missing[@]}")
+    fi
+  fi
+
+  # 8. Missing required base settings & any newly added active settings in template
+  declare -A TPL_CONF=()
+  [ ! -r "$TEMPLATE" ] || load_conf "$TEMPLATE" TPL_CONF
+  for key in GUARDIAN_BIND_ADDR KC_BOOTSTRAP_ADMIN_USERNAME KC_LOG_LEVEL NODE_BASE \
+             GUARDIAN_NODE_CREDENTIAL_DAYS GUARDIAN_DELEGATION_DAYS GUARDIAN_RENEWAL_LEAD_DAYS; do
+    if [ -z "${CONF[$key]:-}" ]; then
+      prompted=1
+      warn "${key} is missing from secrets/.env"
+      while true; do
+        prompt_line val "Set ${key}" "${TPL_CONF[$key]:-}"
+        if [ -z "$val" ]; then
+          warn "${key} cannot be empty"
+          continue
+        fi
+        case "$key" in
+          GUARDIAN_NODE_CREDENTIAL_DAYS)
+            if ! [[ "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 90 ]; then
+              warn "must be a whole number between 1 and 90"; continue
+            fi ;;
+          GUARDIAN_DELEGATION_DAYS)
+            if ! [[ "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 3650 ]; then
+              warn "must be a whole number between 1 and 3650"; continue
+            fi ;;
+          GUARDIAN_RENEWAL_LEAD_DAYS)
+            if ! [[ "$val" =~ ^[1-9][0-9]*$ ]] || [ "$val" -lt 1 ] || [ "$val" -gt 365 ]; then
+              warn "must be a whole number between 1 and 365"; continue
+            fi ;;
+        esac
+        CONF[$key]="$val"
+        UPDATED_KEYS+=("$key")
+        break
+      done
+    fi
+  done
+
+  # Detect any newly introduced active setting in .env.example absent from secrets/.env
+  local k_sorted
+  if [ "${#TPL_CONF[@]}" -gt 0 ]; then
+    while IFS= read -r k_sorted; do
+      [ -n "$k_sorted" ] || continue
+      [ -z "${CONF[$k_sorted]+set}" ] || continue
+      case " ${DERIVED_KEYS[*]} " in *" ${k_sorted} "*) continue ;; esac
+      # Skip optional settings whose template default is intentionally blank.
+      case "$k_sorted" in
+        GUARDIAN_REPORT_MARKING|GUARDIAN_HOST_IP|GUARDIAN_TLS_CERT|GUARDIAN_TLS_KEY|GUARDIAN_TLS_CA|GUARDIAN_ACME_EMAIL|GUARDIAN_PROMETHEUS_URL)
+          continue ;;
+      esac
+      prompted=1
+      info "new setting in template: ${k_sorted}"
+      prompt_line val "Set ${k_sorted}" "${TPL_CONF[$k_sorted]:-}"
+      CONF[$k_sorted]="$val"
+      UPDATED_KEYS+=("$k_sorted")
+    done < <(printf '%s\n' "${!TPL_CONF[@]}" | sort)
+  fi
+
+  if [ "$prompted" -eq 0 ]; then
+    info "secrets/ configuration is complete; proceeding with update"
+  fi
+}
+
 FIRST_INSTALL=0
 if [ -f "$CONFIG" ] && [ "$FORCE" -eq 0 ]; then
   SOURCE="$CONFIG"
@@ -1078,6 +1369,7 @@ step "Settings, from ${SRC}"
 
 declare -A CONF=()
 load_conf "$SOURCE" CONF
+UPDATED_KEYS=()
 
 # Explicit --credential PATH is validated and installed before settings checks
 # so both interactive and unattended runs can point straight at a credential.
@@ -1088,15 +1380,19 @@ if [ -n "$CREDENTIAL_FROM" ]; then
 fi
 
 # Apply explicit CLI overrides for image namespace/tag before validation.
-if [ -n "$NAMESPACE_FLAG" ]; then
+if [ -n "$NAMESPACE_FLAG" ] && [ "${CONF[GUARDIAN_IMAGE_NAMESPACE]:-}" != "$NAMESPACE_FLAG" ]; then
   CONF[GUARDIAN_IMAGE_NAMESPACE]="$NAMESPACE_FLAG"
+  UPDATED_KEYS+=(GUARDIAN_IMAGE_NAMESPACE)
 fi
-if [ -n "$TAG_FLAG" ]; then
+if [ -n "$TAG_FLAG" ] && [ "${CONF[GUARDIAN_IMAGE_TAG]:-}" != "$TAG_FLAG" ]; then
   CONF[GUARDIAN_IMAGE_TAG]="$TAG_FLAG"
+  UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
 elif [ "$CHANNEL_FLAG" = dev-latest ] && [ -z "${CONF[GUARDIAN_IMAGE_TAG]:-}" ]; then
   CONF[GUARDIAN_IMAGE_TAG]="dev-latest"
+  UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
 elif [ "$CHANNEL_FLAG" = latest ] && [ "${CONF[GUARDIAN_IMAGE_TAG]:-}" = dev-latest ]; then
   CONF[GUARDIAN_IMAGE_TAG]="latest"
+  UPDATED_KEYS+=(GUARDIAN_IMAGE_TAG)
 fi
 
 # What setup derives, and writes into the block at the bottom of secrets/.env
@@ -1115,11 +1411,16 @@ for key in "${DERIVED_KEYS[@]}"; do
 done
 
 # On interactive first install (or --force), guide the operator through every
-# needed setting before running the full validation pass below.
+# needed setting; on interactive update runs, ask only for missing or invalid
+# settings/files without touching existing values in secrets/.
 WIZARD_RAN=0
-if [ "$FIRST_INSTALL" -eq 1 ] && [ "$INTERACTIVE" -eq 1 ]; then
-  wizard_first_install
-  WIZARD_RAN=1
+if [ "$INTERACTIVE" -eq 1 ]; then
+  if [ "$FIRST_INSTALL" -eq 1 ]; then
+    wizard_first_install
+    WIZARD_RAN=1
+  else
+    wizard_update
+  fi
 fi
 
 # What the last run derived, before this one replaces it: an address that moved
@@ -1825,6 +2126,63 @@ WRITECONF
   else
     info "wrote secrets/.env from .env.example"
   fi
+elif [ "${#UPDATED_KEYS[@]}" -gt 0 ]; then
+  upd_pairs=()
+  for k in $(printf '%s\n' "${UPDATED_KEYS[@]}" | sort -u); do
+    upd_pairs+=("${k}=${CONF[$k]:-}")
+  done
+  python3 - "$CONFIG" "${upd_pairs[@]}" <<'UPDCONF' || die "could not update secrets/.env"
+import os, re, sys, tempfile
+
+path = sys.argv[1]
+updates = {}
+for item in sys.argv[2:]:
+    k, _, v = item.partition("=")
+    updates[k] = v
+
+old = open(path, encoding="utf-8").read()
+lines = old.splitlines()
+MARK = "# --- derived by setup.sh "
+
+seen = set()
+out = []
+insert_at = None
+for line in lines:
+    if insert_at is None and line.startswith(MARK):
+        insert_at = len(out)
+    m_active = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+    if m_active and m_active.group(1) in updates:
+        k = m_active.group(1)
+        out.append(f"{k}={updates[k]}")
+        seen.add(k)
+        continue
+    m_commented = re.match(r"^#\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+    if m_commented and m_commented.group(1) in updates:
+        k = m_commented.group(1)
+        out.append(f"{k}={updates[k]}")
+        seen.add(k)
+        continue
+    out.append(line)
+
+missing_lines = [f"{k}={updates[k]}" for k in sorted(updates) if k not in seen]
+if missing_lines:
+    if insert_at is not None:
+        out[insert_at:insert_at] = missing_lines + [""]
+    else:
+        out.extend(missing_lines)
+
+new = "\n".join(out) + "\n"
+if new != old:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".env.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+UPDCONF
+  info "updated missing settings in secrets/.env: $(printf '%s\n' "${UPDATED_KEYS[@]}" | sort -u | paste -sd ' ' -)"
 else
   skip "secrets/.env (exists)"
 fi

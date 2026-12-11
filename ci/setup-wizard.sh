@@ -342,12 +342,208 @@ ANSWERS
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Case 7: Update mode with complete secrets/ prompts for nothing and preserves secrets
+# ---------------------------------------------------------------------------
+test_update_complete_no_prompts() {
+  local dir="$WORK/upd-complete"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  # First install
+  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<'ANSWERS' >/dev/null 2>&1 || true
+update.example.gov
+direct
+
+0.0.0.0
+internal
+us-dod
+
+standalone
+off
+n
+ANSWERS
+
+  # Record the existing seal key generated during first install to prove update mode never overwrites secrets/
+  local seal_before env_before
+  seal_before="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
+  env_before="$(sha256sum "$dir/secrets/.env" | awk '{print $1}')"
+
+  # Run update with empty stdin -- must NOT prompt or fail with EOF!
+  local out
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --interactive </dev/null 2>&1 || true)"
+
+  local seal_after env_after
+  seal_after="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
+  env_after="$(sha256sum "$dir/secrets/.env" | awk '{print $1}')"
+  if [ "$seal_before" = "$seal_after" ] && [ "$env_before" = "$env_after" ] \
+     && grep -qF "configuration is complete" <<<"$out"; then
+    ok "update mode with complete secrets/ prompts nothing and preserves secrets/.env and secrets byte-for-byte"
+  else
+    fail "update mode on complete secrets/ unexpectedly prompted or mutated secrets; output: $(tail -n 25 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 8: Update mode asks ONLY for missing settings & missing secret files
+# ---------------------------------------------------------------------------
+test_update_missing_only() {
+  local dir="$WORK/upd-missing"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  # Start with an existing standalone deployment
+  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<'ANSWERS' >/dev/null 2>&1 || true
+updmiss.example.gov
+direct
+
+0.0.0.0
+internal
+au-ism
+
+standalone
+off
+n
+ANSWERS
+
+  local seal_before
+  seal_before="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
+
+  # Simulate an upgrade where:
+  #  - operator switched GUARDIAN_INGRESS=cloudflare without creating cloudflared_token
+  #  - GUARDIAN_RENEWAL_LEAD_DAYS is missing from secrets/.env
+  #  - GUARDIAN_MODE was changed to brokered with AGENCY_GROUP_AUDITOR missing
+  python3 - "$dir/secrets/.env" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().splitlines()
+out = []
+for l in lines:
+    if l.startswith("GUARDIAN_INGRESS="):
+        out.append("GUARDIAN_INGRESS=cloudflare")
+    elif l.startswith("GUARDIAN_RENEWAL_LEAD_DAYS="):
+        continue
+    elif l.startswith("GUARDIAN_MODE="):
+        out.append("GUARDIAN_MODE=brokered")
+    else:
+        out.append(l)
+out.extend([
+    "AGENCY_IDP_DISPLAY_NAME=Agency SSO",
+    "AGENCY_IDP_CLIENT_ID=cid",
+    "AGENCY_IDP_CLIENT_SECRET=csec",
+    "AGENCY_IDP_AUTH_URL=https://idp.example.gov/auth",
+    "AGENCY_IDP_TOKEN_URL=https://idp.example.gov/token",
+    "AGENCY_IDP_JWKS_URL=https://idp.example.gov/jwks",
+    "AGENCY_IDP_ISSUER=https://idp.example.gov",
+    "AGENCY_GROUP_ADMIN=ADM",
+    "AGENCY_GROUP_MANAGER=MGR",
+    "AGENCY_GROUP_USER=USR",
+])
+open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+
+  # Only three answers supplied (token, missing AGENCY_GROUP_AUDITOR, missing GUARDIAN_RENEWAL_LEAD_DAYS)
+  local out
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --interactive <<ANSWERS 2>&1 || true
+$VALID_CF_TOKEN
+AUD-NEW
+21
+ANSWERS
+  )"
+
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "updmiss.example.gov" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROFILE)" = "au-ism" ] \
+     && [ "$(env_val "$dir/secrets/.env" AGENCY_GROUP_AUDITOR)" = "AUD-NEW" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_RENEWAL_LEAD_DAYS)" = "21" ] \
+     && [ "$(cat "$dir/secrets/cloudflared_token")" = "$VALID_CF_TOKEN" ] \
+     && [ "$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')" = "$seal_before" ]; then
+    ok "update mode prompts ONLY for missing settings and missing secret files while preserving existing values"
+  else
+    fail "update mode failed to fill missing-only items or altered existing values; output: $(tail -n 30 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 9: Update mode with --credential rotates secrets/guardian_credential
+# ---------------------------------------------------------------------------
+test_update_credential_rotation() {
+  local dir="$WORK/upd-cred"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+
+  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<'ANSWERS' >/dev/null 2>&1 || true
+rotate.example.gov
+direct
+
+0.0.0.0
+internal
+us-dod
+
+standalone
+off
+n
+ANSWERS
+
+  # Make a distinct valid copy (whitespace appended) to prove replacement occurred
+  cp "$ROOT/ci/tree/guardian.credentials" "$WORK/rotated.credentials"
+  printf '\n' >> "$WORK/rotated.credentials"
+  local seal_before
+  seal_before="$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')"
+
+  PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" \
+    --no-start --non-interactive \
+    --credential "$WORK/rotated.credentials" >/dev/null 2>&1 || true
+
+  if cmp -s "$WORK/rotated.credentials" "$dir/secrets/guardian_credential" \
+     && [ "$(sha256sum "$dir/secrets/guardian_seal_key" | awk '{print $1}')" = "$seal_before" ]; then
+    ok "update mode --credential rotates secrets/guardian_credential without disturbing other secrets"
+  else
+    fail "update mode --credential failed to rotate credential cleanly"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 10: --non-interactive fails fast on missing update settings without hanging
+# ---------------------------------------------------------------------------
+test_non_interactive_fails_fast() {
+  local dir="$WORK/non-int"
+  rm -rf "$dir"
+  mkdir -p "$dir/secrets"
+  cp "$ROOT/setup.sh" "$dir/"
+  cp "$ROOT/ci/tree/guardian.credentials" "$dir/secrets/guardian_credential"
+  printf 'GUARDIAN_HOST=nonint.example.gov\nGUARDIAN_PROFILE=us-dod\nGUARDIAN_MODE=standalone\nGUARDIAN_TLS=internal\nGUARDIAN_INGRESS=cloudflare\nGUARDIAN_BIND_ADDR=127.0.0.1\nKC_BOOTSTRAP_ADMIN_USERNAME=bootstrap-admin\nKC_LOG_LEVEL=info\nNODE_BASE=node:26-trixie-slim\nGUARDIAN_NODE_CREDENTIAL_DAYS=90\nGUARDIAN_DELEGATION_DAYS=180\nGUARDIAN_RENEWAL_LEAD_DAYS=14\n' > "$dir/secrets/.env"
+
+  local out rc=0
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && grep -qF "secrets/cloudflared_token" <<<"$out"; then
+    ok "--non-interactive fails fast reporting missing items without prompting"
+  else
+    fail "--non-interactive did not fail fast as expected (rc=$rc): $out"
+  fi
+}
+
 test_standalone_first_install
 test_reprompt_on_invalid
 test_brokered_wizard
 test_cloudflare_and_own_tls
 test_standalone_refuses_build
 test_repo_leaves_env_example_clean
+test_update_complete_no_prompts
+test_update_missing_only
+test_update_credential_rotation
+test_non_interactive_fails_fast
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
-echo "setup-wizard: all standalone installer and first-install wizard checks passed"
+echo "setup-wizard: all standalone installer, wizard, and update-mode checks passed"
