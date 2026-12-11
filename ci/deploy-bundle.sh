@@ -222,5 +222,52 @@ PY
   fi
 fi
 
+# 4. Brand icon parity between the Next.js console and Keycloak's /auth login
+#    theme (with cache-busted favicons.* declarations in theme.properties).
+if run_py <<'PY'
+import filecmp, os, sys
+
+props_path = "/repo/keycloak/themes/guardian/login/theme.properties"
+props = {}
+for raw in open(props_path, encoding="utf-8"):
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    props[k.strip()] = v.strip()
+
+errors = []
+expected = {
+    "favicons.svg": ("img/guardian-icon.svg", "image/svg+xml", "/repo/app/app/icon.svg"),
+    "favicons.ico": ("img/guardian-favicon.ico", "image/x-icon", "/repo/app/app/favicon.ico"),
+}
+for key, (rel_path, mime, app_icon) in expected.items():
+    if props.get(key) != rel_path:
+        errors.append(f"{key} must be {rel_path!r}, got {props.get(key)!r}")
+    if props.get(f"{key}.type") != mime:
+        errors.append(f"{key}.type must be {mime!r}, got {props.get(f'{key}.type')!r}")
+    kc_icon = os.path.join("/repo/keycloak/themes/guardian/login/resources", rel_path)
+    if not os.path.isfile(kc_icon):
+        errors.append(f"missing Keycloak icon {rel_path}")
+    elif not os.path.isfile(app_icon):
+        errors.append(f"missing console icon {app_icon}")
+    elif not filecmp.cmp(kc_icon, app_icon, shallow=False):
+        errors.append(f"Keycloak {rel_path} differs from {app_icon}")
+
+legacy = "/repo/keycloak/themes/guardian/login/resources/img/favicon.ico"
+if os.path.exists(legacy):
+    errors.append("legacy keycloak resources/img/favicon.ico should be removed in favour of cache-busted guardian-favicon.ico")
+
+if errors:
+    for e in errors:
+        print(e, file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  ok "Keycloak login theme declares cache-busted favicons matching app/app/{icon.svg,favicon.ico}"
+else
+  fail "Keycloak login theme favicon declarations or icon parity check failed"
+fi
+
 [ "$failed" -eq 0 ] || { echo "deploy-bundle: FAILED" >&2; exit 1; }
 echo "deploy-bundle: all GHCR publish & standalone bundle checks passed"
