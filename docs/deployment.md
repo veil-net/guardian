@@ -229,11 +229,13 @@ according to fleet size ([observability.md](observability.md#retention-sizing-an
 
 ### Standalone installer (recommended — no repository clone required)
 
-Copy `setup.sh` into a deployment directory (such as `/opt/guardian/`), sign in
-to GitHub Container Registry (`docker login ghcr.io`) if packages are private,
-and point `setup.sh` at your Guardian realm credential:
+Download `setup.sh` into a deployment directory (such as `/opt/guardian/`) and
+point it at your Guardian realm credential — all published GHCR images are
+public, so no `docker login` is required:
 
 ```bash
+curl -fsSLO https://raw.githubusercontent.com/veil-net/guardian/main/setup.sh
+chmod +x setup.sh
 ./setup.sh --credential /path/to/guardian.credentials
 ```
 

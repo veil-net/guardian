@@ -46,11 +46,13 @@ also read `compliance.md` (especially the known-gaps register) and `fips.md`.
 
 ## Quick start
 
-You do not need to clone this repository to deploy Guardian. Copy `setup.sh`
-into a deployment directory, sign in to GitHub Container Registry if needed
-(`docker login ghcr.io`), and point it at your Guardian realm credential:
+You do not need to clone this repository or sign in to GHCR to deploy Guardian.
+Download `setup.sh` into a deployment directory and point it at your Guardian
+realm credential:
 
 ```bash
+curl -fsSLO https://raw.githubusercontent.com/veil-net/guardian/main/setup.sh
+chmod +x setup.sh
 ./setup.sh --credential /path/to/guardian.credentials
 ```
 
