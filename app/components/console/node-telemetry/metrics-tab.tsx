@@ -97,7 +97,9 @@ function Now({ n }: { n: NodeView }) {
 
   const { inBand, answer, failure, askedAt } = q.data
   // An answer to the admin node's latest order is fresh whatever the realm's
-  // read, polled on its own timer, said a moment ago.
+  // read, polled on its own timer, said a moment ago. (One kept from before
+  // the realm's admin node went down passes too, until its first order after
+  // coming back: one round at most.)
   const answered = answer && !failure && inBand.state === "running"
   if (!t.silent && t.source === "otlp" && !answered)
     return (

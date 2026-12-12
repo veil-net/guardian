@@ -110,8 +110,10 @@ export class InBandTelemetry
   /**
    * Members it had no route to, by node id: whether the last connect to each
    * worked, which state the log last named, and whether a connect is out. A
-   * state is logged once when it starts or changes, not every round, and the
-   * entry goes once the member answers or is no longer active.
+   * state is logged once when it starts or changes, not every round. The
+   * entry goes once an order reaches the member again, or once no realm
+   * this guardian observes lists it (revoked, deleted, or its realm's admin
+   * node restarting, whose new anchor starts with no connections).
    */
   private readonly routes = new Map<string, MemberRoute>();
 
@@ -250,6 +252,18 @@ export class InBandTelemetry
       if (reason === Reason.REASON_ORDER_UNREACHABLE) {
         // No path yet. Open one, so the next tick has something to go on.
         this.unreachable(client, node);
+      } else {
+        // A route again, though the order failed on it: the log's last word
+        // on the route is no longer true, and the report says what is.
+        const route = this.routes.get(nodeId);
+        if (route) {
+          this.routes.delete(nodeId);
+          if (route.logged) {
+            this.logger.log(
+              `${named(node)} has an in-band route again, but: ${failureOf(reason, error)}.`,
+            );
+          }
+        }
       }
 
       this.reports.set(nodeId, {

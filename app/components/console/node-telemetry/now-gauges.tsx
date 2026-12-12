@@ -183,7 +183,7 @@ export function OtlpGauges({ t }: { t: Extract<NodeTelemetry, { silent: false }>
   )
 }
 
-/** What the answer states outright, then its samples in the panel's groups. */
+/** The status tiles, then the samples in the panel's groups. */
 function GroupedGauges({ status, samples }: { status: Gauge[]; samples: ApiInBandSample[] }) {
   return (
     <>

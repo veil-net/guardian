@@ -18,8 +18,7 @@ const WITHHELD = { state: "withheld", reason: "this guardian's delegation does n
 
 /**
  * genesis-1 as the realm's telemetry says the API merged it: reporting over
- * OTLP, last exported 20 s ago, unless `inBandFresh` says its in-band answer
- * counts. Its in-band read: `realm`'s state, the last request 28 s ago and why
+ * OTLP, last exported 20 s ago. Its in-band read: `realm`'s state, the last request 28 s ago and why
  * it failed when the realm asks, and an answer `lastAnswer` seconds old.
  */
 async function sources(
@@ -30,7 +29,8 @@ async function sources(
     lastAnswer,
   }: { realm?: { state: string; reason: string | null }; failure?: string | null; lastAnswer?: number } = {}
 ) {
-  const askedAt = realm.state === "running" ? at(28) : null
+  // An order that was answered was asked at the answer's own instant.
+  const askedAt = realm.state !== "running" ? null : !failure && lastAnswer !== undefined ? at(lastAnswer) : at(28)
   await page.route("**/api/guardian/realms/g/nodes/n-genesis-1/in-band", async (route) => {
     const answer =
       lastAnswer === undefined
@@ -114,4 +114,15 @@ test("says No response only when neither path has heard from the node", async ({
   await expect(now.getByText("No response", { exact: true })).toBeVisible()
   await expect(now).toContainText("no route from the admin node")
   await expect(now).toContainText("Figures appear here once ws-ops-03 answers or its OTLP export arrives.")
+})
+
+test("promises no OTLP figures where no metrics store would hold them", async ({ page }) => {
+  await page.route("**/api/guardian/realms/office/telemetry", async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...((await response.json()) as object), prometheus: "none" } })
+  })
+  const now = await openNow(page, "/protect/telemetry?realm=office", "ws-ops-03")
+  await expect(now.getByText("No response", { exact: true })).toBeVisible()
+  await expect(now).toContainText("Figures appear here once ws-ops-03 answers.")
+  await expect(now).not.toContainText("OTLP export arrives")
 })

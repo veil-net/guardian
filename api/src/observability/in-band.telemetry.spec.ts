@@ -161,6 +161,15 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
             }),
           )),
       unreachableAgain: () => (collect = () => Promise.reject(unreachable)),
+      timesOut: () =>
+        (collect = () =>
+          Promise.reject(
+            refusal(
+              status.DEADLINE_EXCEEDED,
+              'no answer in time',
+              Reason.REASON_ORDER_TIMEOUT,
+            ),
+          )),
       listNoOne: () => (roster = []),
       listMac: () => (roster = [mac]),
     };
@@ -220,6 +229,27 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     t.unreachableAgain();
     await t.round();
     expect(t.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs once that it has a route again when the order then fails on it', async () => {
+    const t = setup();
+    t.connectWorks();
+    await t.round();
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+
+    // Orders reach it now, and time out: the route is back, the report says why.
+    t.timesOut();
+    await t.round();
+    expect(t.log).toHaveBeenCalledTimes(1);
+    expect(t.log.mock.calls[0][0]).toEqual(
+      expect.stringContaining(
+        'mac (anchor1mac) has an in-band route again, but: no response in time',
+      ),
+    );
+    await t.round();
+    expect(t.log).toHaveBeenCalledTimes(1);
+    expect(t.telemetry.reportOf('n1')?.failure).toBe('no response in time');
   });
 
   it('logs once when a connect works and orders still find no route', async () => {
