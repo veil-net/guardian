@@ -311,9 +311,10 @@ export class InBandTelemetry
   }
 
   /**
-   * Asks the admin node to connect to a member. Never throws: a failure is
-   * logged when it is new, by its code and anchor's reason rather than its
-   * words, which carry timings and addresses that differ every time.
+   * Asks the admin node to connect to a member. Never throws: a failure that
+   * follows another is logged when it is new, by its code and anchor's reason
+   * rather than its words, which carry timings and addresses that differ
+   * every time.
    */
   private async connect(
     client: AdminNodeClient,
@@ -323,11 +324,17 @@ export class InBandTelemetry
     try {
       const { direct } = await client.connectPeer(node.anchorId, ORDER_MS);
       route.connect = { ok: true, direct };
+      route.failed = 0;
     } catch (error) {
       route.connect = { ok: false };
       // Settled after the member answered or left, which ended this entry:
       // nothing to say about it.
       if (this.routes.get(node.id) !== route) return;
+      // A first failure is not yet news: an admin node that has just come up
+      // has not learned its members, and fails a connect to each ("unknown
+      // peer") until it has, a round later. Only one that fails again is.
+      route.failed = (route.failed ?? 0) + 1;
+      if (route.failed < 2) return;
       const code = isServiceError(error) ? error.code : null;
       const reason = isServiceError(error) ? anchorReason(error) : null;
       this.say(
@@ -356,6 +363,8 @@ interface MemberRoute {
   logged: string | null;
   /** A connect is out: the next round does not start another. */
   pending?: boolean;
+  /** Connects that failed in a row since the last that worked. */
+  failed?: number;
 }
 
 /** A node as the log names it: its name, and the AnchorID an operator finds it by. */

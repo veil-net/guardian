@@ -186,11 +186,14 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     const t = setup();
     t.connectFails(status.UNAVAILABLE, 'relay refused after 10.003s');
 
+    // One failed connect is not news yet; the second in a row is.
     await t.round();
     expect(t.client.connectPeer).toHaveBeenCalledWith(
       'anchor1mac',
       expect.any(Number),
     );
+    expect(t.warn).not.toHaveBeenCalled();
+    await t.round();
     expect(t.warn).toHaveBeenCalledTimes(1);
     expect(t.warn.mock.calls[0][0]).toEqual(
       expect.stringContaining('mac (anchor1mac)'),
@@ -203,7 +206,7 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     // is the same state, and says nothing new.
     t.connectFails(status.UNAVAILABLE, 'relay refused after 10.007s');
     await t.round();
-    expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(3);
     expect(t.warn).toHaveBeenCalledTimes(1);
 
     // Another kind of failure is a new state.
@@ -219,6 +222,7 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     const t = setup();
     t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
     await t.round();
+    await t.round();
     expect(t.warn).toHaveBeenCalledTimes(1);
 
     t.answers();
@@ -230,8 +234,11 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     await t.round();
     expect(t.log).toHaveBeenCalledTimes(1);
 
-    // Lost again, for the same reason as before: logged, being a new failure.
+    // Lost again, for the same reason as before: logged once it holds, being
+    // a new failure.
     t.unreachableAgain();
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
     await t.round();
     expect(t.warn).toHaveBeenCalledTimes(2);
   });
@@ -260,6 +267,7 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
   it('takes a failure that says nothing of the route as no news of it', async () => {
     const t = setup();
     t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
+    await t.round();
     await t.round();
     expect(t.warn).toHaveBeenCalledTimes(1);
 
@@ -312,13 +320,21 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
 
     fail('relay refused the circuit');
     await t.settle();
-    expect(t.warn).toHaveBeenCalledTimes(1);
+    expect(t.warn).not.toHaveBeenCalled();
     await t.round();
     expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
+
+    // The second connect, out alone and failing, is the second in a row.
+    fail('relay refused the circuit');
+    await t.settle();
+    expect(t.warn).toHaveBeenCalledTimes(1);
   });
 
   it('says nothing of a connect that fails after the member answered', async () => {
     const t = setup();
+    // One failure already, so the hung connect's would be the second in a row.
+    t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
+    await t.round();
     const fail = t.connectHangs();
     await t.round();
     t.answers();
@@ -333,16 +349,53 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     const t = setup();
     t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
     await t.round();
+    await t.round();
     expect(t.warn).toHaveBeenCalledTimes(1);
 
     // Deleted within a round, never seen as revoked: nothing is asked of it.
     t.listNoOne();
     await t.round();
-    expect(t.client.connectPeer).toHaveBeenCalledTimes(1);
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
 
-    // Listed again, the same failure is news again: nothing was kept.
+    // Listed again, the same failure is news again once it holds: nothing
+    // was kept.
     t.listMac();
     await t.round();
+    await t.round();
     expect(t.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('says nothing of a single failed connect the next round settles', async () => {
+    const t = setup();
+    // An admin node just started, that has not learned the member yet.
+    t.connectFails(status.UNAVAILABLE, 'connecting: anchor: unknown peer: mac');
+    await t.round();
+    t.answers();
+    await t.round();
+    expect(t.warn).not.toHaveBeenCalled();
+    expect(t.log).not.toHaveBeenCalled();
+  });
+
+  it('counts failures in a row afresh after a connect that worked', async () => {
+    const t = setup();
+    t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
+    await t.round();
+    t.connectWorks();
+    await t.round();
+    // That connect gave orders no route: said once, as its own state.
+    t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+    expect(t.warn.mock.calls[0][0]).toEqual(
+      expect.stringContaining('yet orders to it still find no route'),
+    );
+    // The failure after it is the first in a row, not the second.
+    await t.settle();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(2);
+    expect(t.warn.mock.calls[1][0]).toEqual(
+      expect.stringContaining('relay refused the circuit'),
+    );
   });
 });
