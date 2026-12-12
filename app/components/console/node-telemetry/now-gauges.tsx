@@ -128,13 +128,7 @@ export function NowGauges({ answer }: { answer: Answer }) {
 
   return (
     <div className="flex flex-col gap-5">
-      <GaugeGroup title="Status" now={status} since={[]} />
-      {METRIC_GROUPS.map((group) => {
-        const here = samples.filter((s) => groupOfMetric(s.name) === group)
-        if (!here.length) return null
-        const { now, since } = gaugesOf(here)
-        return <GaugeGroup key={group} title={group} now={now} since={since} />
-      })}
+      <GroupedGauges status={status} samples={samples} />
 
       {answer.routes.length > 0 && (
         <section className="flex flex-col gap-2">
@@ -184,6 +178,15 @@ export function OtlpGauges({ t }: { t: Extract<NodeTelemetry, { silent: false }>
 
   return (
     <div className="flex flex-col gap-5">
+      <GroupedGauges status={status} samples={samples} />
+    </div>
+  )
+}
+
+/** What the answer states outright, then its samples in the panel's groups. */
+function GroupedGauges({ status, samples }: { status: Gauge[]; samples: ApiInBandSample[] }) {
+  return (
+    <>
       <GaugeGroup title="Status" now={status} since={[]} />
       {METRIC_GROUPS.map((group) => {
         const here = samples.filter((s) => groupOfMetric(s.name) === group)
@@ -191,7 +194,7 @@ export function OtlpGauges({ t }: { t: Extract<NodeTelemetry, { silent: false }>
         const { now, since } = gaugesOf(here)
         return <GaugeGroup key={group} title={group} now={now} since={since} />
       })}
-    </div>
+    </>
   )
 }
 

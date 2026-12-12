@@ -65,11 +65,19 @@ function Silent({ title, line, note }: { title: string; line: string; note?: str
 
 /** Where in-band stands for a node whose figures come from elsewhere: one line, beside them. */
 function inBandNote({ inBand, answer, failure, askedAt }: ApiNodeInBand): string {
-  if (inBand.state === "withheld" || inBand.state === "failed")
-    return `In-band: no admin node in this realm: ${inBand.reason ?? inBand.state}.`
-  if (failure) return askedAt ? `In-band: last request ${ago(askedAt)}: ${failure}.` : `In-band: ${failure}.`
-  if (answer) return `In-band: last answered ${ago(answer.at)}.`
-  return "In-band: not asked yet."
+  const last = answer ? ` Last answered ${ago(answer.at)}.` : ""
+  switch (inBand.state) {
+    case "withheld":
+      return `In-band: ${inBand.reason ?? "not granted to this guardian"}.${last}`
+    case "failed":
+      return `In-band: the realm's admin node is down: ${inBand.reason ?? "it did not start"}.${last}`
+    case "off":
+      return `In-band: off for this realm.${last}`
+    case "starting":
+      return `In-band: ${inBand.reason ?? "the admin node is starting"}.${last}`
+  }
+  if (failure) return `In-band: ${askedAt ? `last request ${ago(askedAt)}: ` : ""}${failure}.${last}`
+  return `In-band: not asked yet.${last}`
 }
 
 /**
@@ -88,7 +96,10 @@ function Now({ n }: { n: NodeView }) {
   if (q.error) return <ReadError title="Node state could not be loaded" error={q.error} retry={q} className="p-0" />
 
   const { inBand, answer, failure, askedAt } = q.data
-  if (!t.silent && t.source === "otlp")
+  // An answer to the admin node's latest order is fresh whatever the realm's
+  // read, polled on its own timer, said a moment ago.
+  const answered = answer && !failure && inBand.state === "running"
+  if (!t.silent && t.source === "otlp" && !answered)
     return (
       <div className="flex flex-col gap-4">
         <p className="text-xs text-foreground/60">
@@ -105,7 +116,7 @@ function Now({ n }: { n: NodeView }) {
         <Silent
           title="No response"
           line={askedAt ? `Last request ${ago(askedAt)}: ${failure}.` : `The admin node's last request: ${failure}.`}
-          note={`The admin node queries every node at a short interval. Figures appear here once ${n.name} answers${n.exports ? " or its OTLP export arrives" : ""}.`}
+          note={`The admin node queries every node at a short interval. Figures appear here once ${n.name} answers${n.exports && g.store !== "none" ? " or its OTLP export arrives" : ""}.`}
         />
       )
     if (t.silent && t.why === "never reported")
