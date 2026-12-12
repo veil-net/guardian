@@ -108,11 +108,12 @@ export class InBandTelemetry
   private readonly reports = new Map<string, InBandReport>();
 
   /**
-   * Why connecting to a member it could not reach last failed, by node id:
-   * logged once when it starts or changes, not every round, and dropped once
-   * the member answers or a connect succeeds.
+   * Members it had no route to, by node id: whether the last connect to each
+   * worked, which state the log last named, and whether a connect is out. A
+   * state is logged once when it starts or changes, not every round, and the
+   * entry goes once the member answers or is no longer active.
    */
-  private readonly connectFailures = new Map<string, string>();
+  private readonly routes = new Map<string, MemberRoute>();
 
   private timer?: NodeJS.Timeout;
   private stopped = false;
@@ -182,6 +183,8 @@ export class InBandTelemetry
     // waits out the order's deadline for each member it cannot reach, and a
     // realm with enough of those outlasts the freshness window, flipping the
     // healthy members to their OTLP figures.
+    const seen = new Set<string>();
+    let whole = true;
     await Promise.allSettled(
       this.adminNodes.observing().map(async ({ realm, client }) => {
         try {
@@ -191,18 +194,31 @@ export class InBandTelemetry
 
           // Forget the nodes that are no longer active in this realm.
           for (const node of nodes) {
-            if (node.status !== 'active') {
-              this.reports.delete(node.id);
-              this.connectFailures.delete(node.id);
-            }
+            if (node.status !== 'active') this.forget(node.id);
+            else seen.add(node.id);
           }
         } catch (error) {
+          whole = false;
           this.logger.error(
             `Could not ask the nodes in ${realm.name}: ${describe(error)}`,
           );
         }
       }),
     );
+
+    // A member no realm listed (deleted within a round, or in a realm no
+    // longer observed) has nothing left to connect to. Only after a round
+    // that read every realm, so a failed read forgets nobody.
+    if (whole) {
+      for (const id of this.routes.keys()) {
+        if (!seen.has(id)) this.routes.delete(id);
+      }
+    }
+  }
+
+  private forget(nodeId: string): void {
+    this.reports.delete(nodeId);
+    this.routes.delete(nodeId);
   }
 
   private async ask(
@@ -222,15 +238,18 @@ export class InBandTelemetry
         askedAt,
         failure: null,
       });
-      if (this.connectFailures.delete(nodeId)) {
-        this.logger.log(`${named(node)} answers in-band again.`);
+      const route = this.routes.get(nodeId);
+      if (route) {
+        this.routes.delete(nodeId);
+        if (route.logged)
+          this.logger.log(`${named(node)} answers in-band again.`);
       }
     } catch (error) {
       const reason = isServiceError(error) ? anchorReason(error) : null;
 
       if (reason === Reason.REASON_ORDER_UNREACHABLE) {
         // No path yet. Open one, so the next tick has something to go on.
-        void this.connect(client, node);
+        this.unreachable(client, node);
       }
 
       this.reports.set(nodeId, {
@@ -243,28 +262,77 @@ export class InBandTelemetry
   }
 
   /**
-   * Asks the admin node to connect to a member it has no route to. Never
-   * throws: a failure is logged when it is new, so a member that is never
-   * reachable in-band says why (NAT, relay, realm) without a line every round.
+   * A member the admin node has no route to. If the last connect to it
+   * worked and orders still find no route, that is logged; then the admin
+   * node is asked to connect again, one connect at a time per member.
+   */
+  private unreachable(
+    client: AdminNodeClient,
+    node: Pick<NodeRosterRow, 'id' | 'name' | 'anchorId'>,
+  ): void {
+    const route = this.routes.get(node.id) ?? { connect: null, logged: null };
+    this.routes.set(node.id, route);
+
+    if (route.connect?.ok) {
+      this.say(
+        route,
+        'unusable',
+        `${named(node)}: the admin node connected to it ` +
+          `(${route.connect.direct ? 'directly' : 'through a relay'}), ` +
+          'yet orders to it still find no route.',
+      );
+    }
+    if (route.pending) return;
+    route.pending = true;
+    void this.connect(client, node, route);
+  }
+
+  /**
+   * Asks the admin node to connect to a member. Never throws: a failure is
+   * logged when it is new, by its code and anchor's reason rather than its
+   * words, which carry timings and addresses that differ every time.
    */
   private async connect(
     client: AdminNodeClient,
     node: Pick<NodeRosterRow, 'id' | 'name' | 'anchorId'>,
+    route: MemberRoute,
   ): Promise<void> {
     try {
-      await client.connectPeer(node.anchorId, ORDER_MS);
-      if (this.connectFailures.delete(node.id)) {
-        this.logger.log(`Connected to ${named(node)} for in-band telemetry.`);
-      }
+      const { direct } = await client.connectPeer(node.anchorId, ORDER_MS);
+      route.connect = { ok: true, direct };
     } catch (error) {
-      const why = describe(error);
-      if (this.connectFailures.get(node.id) === why) return;
-      this.connectFailures.set(node.id, why);
-      this.logger.warn(
-        `No in-band route to ${named(node)}, and connecting to it failed: ${why}`,
+      route.connect = { ok: false };
+      // Settled after the member answered or left, which ended this entry:
+      // nothing to say about it.
+      if (this.routes.get(node.id) !== route) return;
+      const code = isServiceError(error) ? error.code : null;
+      const reason = isServiceError(error) ? anchorReason(error) : null;
+      this.say(
+        route,
+        `failed:${code}:${reason}`,
+        `No in-band route to ${named(node)}, and connecting to it failed: ${describe(error)}`,
       );
+    } finally {
+      route.pending = false;
     }
   }
+
+  /** Warns of a member's state, once while it holds. */
+  private say(route: MemberRoute, state: string, line: string): void {
+    if (route.logged === state) return;
+    route.logged = state;
+    this.logger.warn(line);
+  }
+}
+
+/** Where the admin node stands with a member it had no route to. */
+interface MemberRoute {
+  /** How the last connect went, once one has settled. */
+  connect: { ok: true; direct: boolean } | { ok: false } | null;
+  /** The state the log last named, so it is named once while it holds. */
+  logged: string | null;
+  /** A connect is out: the next round does not start another. */
+  pending?: boolean;
 }
 
 /** A node as the log names it: its name, and the AnchorID an operator finds it by. */

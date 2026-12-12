@@ -4,9 +4,9 @@ import { ConfigService } from '@nestjs/config';
 
 import { Reason } from '../anchor/gen/anchor/v1/common';
 import { CollectTelemetryResponse } from '../anchor/gen/anchor/v1/node';
-import { refusal } from '../testing/anchord.errors';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { GuardianService } from '../guardian/guardian.service';
+import { refusal } from '../testing/anchord.errors';
 import type { AdminNodeService } from './admin-node.service';
 import { InBandTelemetry } from './in-band.telemetry';
 
@@ -88,9 +88,9 @@ describe('InBandTelemetry.tick', () => {
 
 /**
  * A member the admin node has no route to is asked to connect, so the next
- * round finds a path (#70). When that connect fails, the log says why: once
- * for each new reason, not every round, and again once it has recovered and
- * fails anew.
+ * round finds a path (#70). Why that does not work is logged: once for each
+ * new state, not every round, and again once it has recovered and is lost
+ * anew.
  */
 describe('InBandTelemetry connecting to a member it cannot reach', () => {
   const unreachable = refusal(
@@ -100,8 +100,16 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
   );
 
   const setup = () => {
-    let connect: () => Promise<unknown> = () => Promise.resolve({});
+    let connect: () => Promise<unknown> = () =>
+      Promise.resolve({ direct: false });
     let collect: () => Promise<unknown> = () => Promise.reject(unreachable);
+    const mac = {
+      id: 'n1',
+      name: 'mac',
+      anchorId: 'anchor1mac',
+      status: 'active',
+    };
+    let roster = [mac];
     const client = {
       collectTelemetry: jest.fn(() => collect()),
       connectPeer: jest.fn(() => connect()),
@@ -111,10 +119,7 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
         observing: () => [{ realm: { id: 'home', name: 'home' }, client }],
       } as unknown as AdminNodeService,
       {
-        roster: () =>
-          Promise.resolve([
-            { id: 'n1', name: 'mac', anchorId: 'anchor1mac', status: 'active' },
-          ]),
+        roster: () => Promise.resolve(roster),
       } as unknown as ConfluxNodeService,
       {} as GuardianService,
       new ConfigService({ guardian: { inBandIntervalSeconds: 30 } }),
@@ -126,19 +131,27 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
       .spyOn(Logger.prototype, 'log')
       .mockImplementation(() => undefined);
     // A round, then the connect it fired off, which nothing awaits.
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
     const round = async () => {
       await telemetry.tick();
-      await new Promise((resolve) => setImmediate(resolve));
+      await settle();
     };
 
     return {
+      telemetry,
       client,
       warn,
       log,
       round,
-      connectFails: (why: string) =>
-        (connect = () => Promise.reject(refusal(status.UNAVAILABLE, why))),
-      connectWorks: () => (connect = () => Promise.resolve({})),
+      settle,
+      connectFails: (code: number, why: string) =>
+        (connect = () => Promise.reject(refusal(code, why))),
+      connectWorks: () => (connect = () => Promise.resolve({ direct: false })),
+      connectHangs: () => {
+        let fail!: (error: Error) => void;
+        connect = () => new Promise((_, reject) => (fail = reject));
+        return (why: string) => fail(refusal(status.UNAVAILABLE, why));
+      },
       answers: () =>
         (collect = () =>
           Promise.resolve(
@@ -148,14 +161,16 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
             }),
           )),
       unreachableAgain: () => (collect = () => Promise.reject(unreachable)),
+      listNoOne: () => (roster = []),
+      listMac: () => (roster = [mac]),
     };
   };
 
   afterEach(() => jest.restoreAllMocks());
 
-  it('logs a failed connect once per reason, naming the node and why', async () => {
+  it('logs a failed connect once per state, naming the node and why', async () => {
     const t = setup();
-    t.connectFails('relay refused the circuit');
+    t.connectFails(status.UNAVAILABLE, 'relay refused after 10.003s');
 
     await t.round();
     expect(t.client.connectPeer).toHaveBeenCalledWith(
@@ -167,16 +182,18 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
       expect.stringContaining('mac (anchor1mac)'),
     );
     expect(t.warn.mock.calls[0][0]).toEqual(
-      expect.stringContaining('relay refused the circuit'),
+      expect.stringContaining('relay refused after 10.003s'),
     );
 
-    // The same failure next round says nothing new.
+    // The same failure in other words (a deadline's timings, an address)
+    // is the same state, and says nothing new.
+    t.connectFails(status.UNAVAILABLE, 'relay refused after 10.007s');
     await t.round();
     expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
     expect(t.warn).toHaveBeenCalledTimes(1);
 
-    // A new reason is a new state.
-    t.connectFails('no relay in reach');
+    // Another kind of failure is a new state.
+    t.connectFails(status.DEADLINE_EXCEEDED, 'no relay in reach');
     await t.round();
     expect(t.warn).toHaveBeenCalledTimes(2);
     expect(t.warn.mock.calls[1][0]).toEqual(
@@ -184,18 +201,17 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     );
   });
 
-  it('logs again once the node has recovered and fails anew', async () => {
+  it('logs once that it answers again, and anew when it is lost again', async () => {
     const t = setup();
-    t.connectFails('relay refused the circuit');
+    t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
     await t.round();
     expect(t.warn).toHaveBeenCalledTimes(1);
 
-    // It answers: the failure is over, and the log says so once.
     t.answers();
     await t.round();
     expect(t.log).toHaveBeenCalledTimes(1);
     expect(t.log.mock.calls[0][0]).toEqual(
-      expect.stringContaining('mac (anchor1mac)'),
+      expect.stringContaining('mac (anchor1mac) answers in-band again'),
     );
     await t.round();
     expect(t.log).toHaveBeenCalledTimes(1);
@@ -206,13 +222,75 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     expect(t.warn).toHaveBeenCalledTimes(2);
   });
 
-  it('says nothing while the connect works', async () => {
+  it('logs once when a connect works and orders still find no route', async () => {
+    const t = setup();
+    t.connectWorks();
+    // The first round connects; whether that gave orders a route, the next says.
+    await t.round();
+    expect(t.warn).not.toHaveBeenCalled();
+
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+    expect(t.warn.mock.calls[0][0]).toEqual(
+      expect.stringContaining(
+        'mac (anchor1mac): the admin node connected to it (through a relay), yet orders to it still find no route',
+      ),
+    );
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(3);
+    expect(t.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing when a connect gives orders their route', async () => {
     const t = setup();
     t.connectWorks();
     await t.round();
+    t.answers();
     await t.round();
-    expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
     expect(t.warn).not.toHaveBeenCalled();
     expect(t.log).not.toHaveBeenCalled();
+  });
+
+  it('starts no second connect while one is out', async () => {
+    const t = setup();
+    const fail = t.connectHangs();
+    await t.round();
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(1);
+
+    fail('relay refused the circuit');
+    await t.settle();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
+  });
+
+  it('says nothing of a connect that fails after the member answered', async () => {
+    const t = setup();
+    const fail = t.connectHangs();
+    await t.round();
+    t.answers();
+    await t.round();
+
+    fail('deadline exceeded after 10.002s');
+    await t.settle();
+    expect(t.warn).not.toHaveBeenCalled();
+  });
+
+  it('forgets where it stood with a member no realm lists any more', async () => {
+    const t = setup();
+    t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+
+    // Deleted within a round, never seen as revoked: nothing is asked of it.
+    t.listNoOne();
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(1);
+
+    // Listed again, the same failure is news again: nothing was kept.
+    t.listMac();
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(2);
   });
 });
