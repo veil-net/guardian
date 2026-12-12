@@ -13,7 +13,10 @@ import {
   type CollectTelemetryResponse,
 } from '../anchor/gen/anchor/v1/node';
 import type { GuardianConfig } from '../config/guardian.config';
-import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
+import {
+  ConfluxNodeService,
+  type NodeRosterRow,
+} from '../conflux-node/conflux-node.service';
 import { GuardianService } from '../guardian/guardian.service';
 import type { AdminNodeClient } from './admin-node.client';
 import { AdminNodeService } from './admin-node.service';
@@ -104,6 +107,13 @@ export class InBandTelemetry
   /** By node id. */
   private readonly reports = new Map<string, InBandReport>();
 
+  /**
+   * Why connecting to a member it could not reach last failed, by node id:
+   * logged once when it starts or changes, not every round, and dropped once
+   * the member answers or a connect succeeds.
+   */
+  private readonly connectFailures = new Map<string, string>();
+
   private timer?: NodeJS.Timeout;
   private stopped = false;
 
@@ -177,13 +187,14 @@ export class InBandTelemetry
         try {
           const nodes = await this.nodes.roster(realm.id);
           const active = nodes.filter((node) => node.status === 'active');
-          await Promise.all(
-            active.map((node) => this.ask(client, node.id, node.anchorId)),
-          );
+          await Promise.all(active.map((node) => this.ask(client, node)));
 
           // Forget the nodes that are no longer active in this realm.
           for (const node of nodes) {
-            if (node.status !== 'active') this.reports.delete(node.id);
+            if (node.status !== 'active') {
+              this.reports.delete(node.id);
+              this.connectFailures.delete(node.id);
+            }
           }
         } catch (error) {
           this.logger.error(
@@ -196,14 +207,14 @@ export class InBandTelemetry
 
   private async ask(
     client: AdminNodeClient,
-    nodeId: string,
-    anchorId: string,
+    node: Pick<NodeRosterRow, 'id' | 'name' | 'anchorId'>,
   ): Promise<void> {
+    const nodeId = node.id;
     const previous = this.reports.get(nodeId);
     const askedAt = new Date();
 
     try {
-      const answer = await client.collectTelemetry(anchorId, ORDER_MS);
+      const answer = await client.collectTelemetry(node.anchorId, ORDER_MS);
       const reading = readingOf(answer, askedAt);
       this.reports.set(nodeId, {
         reading,
@@ -211,12 +222,15 @@ export class InBandTelemetry
         askedAt,
         failure: null,
       });
+      if (this.connectFailures.delete(nodeId)) {
+        this.logger.log(`${named(node)} answers in-band again.`);
+      }
     } catch (error) {
       const reason = isServiceError(error) ? anchorReason(error) : null;
 
       if (reason === Reason.REASON_ORDER_UNREACHABLE) {
         // No path yet. Open one, so the next tick has something to go on.
-        void client.connectPeer(anchorId, ORDER_MS).catch(() => undefined);
+        void this.connect(client, node);
       }
 
       this.reports.set(nodeId, {
@@ -227,7 +241,35 @@ export class InBandTelemetry
       });
     }
   }
+
+  /**
+   * Asks the admin node to connect to a member it has no route to. Never
+   * throws: a failure is logged when it is new, so a member that is never
+   * reachable in-band says why (NAT, relay, realm) without a line every round.
+   */
+  private async connect(
+    client: AdminNodeClient,
+    node: Pick<NodeRosterRow, 'id' | 'name' | 'anchorId'>,
+  ): Promise<void> {
+    try {
+      await client.connectPeer(node.anchorId, ORDER_MS);
+      if (this.connectFailures.delete(node.id)) {
+        this.logger.log(`Connected to ${named(node)} for in-band telemetry.`);
+      }
+    } catch (error) {
+      const why = describe(error);
+      if (this.connectFailures.get(node.id) === why) return;
+      this.connectFailures.set(node.id, why);
+      this.logger.warn(
+        `No in-band route to ${named(node)}, and connecting to it failed: ${why}`,
+      );
+    }
+  }
 }
+
+/** A node as the log names it: its name, and the AnchorID an operator finds it by. */
+const named = (node: Pick<NodeRosterRow, 'name' | 'anchorId'>) =>
+  `${node.name} (${node.anchorId})`;
 
 /** An order's lifetime: the call's deadline. */
 const ORDER_MS = 10_000;

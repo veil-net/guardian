@@ -1,6 +1,10 @@
+import { status } from '@grpc/grpc-js';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { Reason } from '../anchor/gen/anchor/v1/common';
 import { CollectTelemetryResponse } from '../anchor/gen/anchor/v1/node';
+import { refusal } from '../testing/anchord.errors';
 import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { GuardianService } from '../guardian/guardian.service';
 import type { AdminNodeService } from './admin-node.service';
@@ -79,5 +83,136 @@ describe('InBandTelemetry.tick', () => {
     expect(telemetry.reportOf('n1')?.failure).toBeNull();
     // Never asked: it is no longer active.
     expect(asked).not.toContain('office:gone');
+  });
+});
+
+/**
+ * A member the admin node has no route to is asked to connect, so the next
+ * round finds a path (#70). When that connect fails, the log says why: once
+ * for each new reason, not every round, and again once it has recovered and
+ * fails anew.
+ */
+describe('InBandTelemetry connecting to a member it cannot reach', () => {
+  const unreachable = refusal(
+    status.UNAVAILABLE,
+    'no route to peer',
+    Reason.REASON_ORDER_UNREACHABLE,
+  );
+
+  const setup = () => {
+    let connect: () => Promise<unknown> = () => Promise.resolve({});
+    let collect: () => Promise<unknown> = () => Promise.reject(unreachable);
+    const client = {
+      collectTelemetry: jest.fn(() => collect()),
+      connectPeer: jest.fn(() => connect()),
+    };
+    const telemetry = new InBandTelemetry(
+      {
+        observing: () => [{ realm: { id: 'home', name: 'home' }, client }],
+      } as unknown as AdminNodeService,
+      {
+        roster: () =>
+          Promise.resolve([
+            { id: 'n1', name: 'mac', anchorId: 'anchor1mac', status: 'active' },
+          ]),
+      } as unknown as ConfluxNodeService,
+      {} as GuardianService,
+      new ConfigService({ guardian: { inBandIntervalSeconds: 30 } }),
+    );
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const log = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    // A round, then the connect it fired off, which nothing awaits.
+    const round = async () => {
+      await telemetry.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    return {
+      client,
+      warn,
+      log,
+      round,
+      connectFails: (why: string) =>
+        (connect = () => Promise.reject(refusal(status.UNAVAILABLE, why))),
+      connectWorks: () => (connect = () => Promise.resolve({})),
+      answers: () =>
+        (collect = () =>
+          Promise.resolve(
+            CollectTelemetryResponse.fromPartial({
+              uptimeNanos: 1_000_000_000n,
+              connections: 1,
+            }),
+          )),
+      unreachableAgain: () => (collect = () => Promise.reject(unreachable)),
+    };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('logs a failed connect once per reason, naming the node and why', async () => {
+    const t = setup();
+    t.connectFails('relay refused the circuit');
+
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledWith(
+      'anchor1mac',
+      expect.any(Number),
+    );
+    expect(t.warn).toHaveBeenCalledTimes(1);
+    expect(t.warn.mock.calls[0][0]).toEqual(
+      expect.stringContaining('mac (anchor1mac)'),
+    );
+    expect(t.warn.mock.calls[0][0]).toEqual(
+      expect.stringContaining('relay refused the circuit'),
+    );
+
+    // The same failure next round says nothing new.
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
+    expect(t.warn).toHaveBeenCalledTimes(1);
+
+    // A new reason is a new state.
+    t.connectFails('no relay in reach');
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(2);
+    expect(t.warn.mock.calls[1][0]).toEqual(
+      expect.stringContaining('no relay in reach'),
+    );
+  });
+
+  it('logs again once the node has recovered and fails anew', async () => {
+    const t = setup();
+    t.connectFails('relay refused the circuit');
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+
+    // It answers: the failure is over, and the log says so once.
+    t.answers();
+    await t.round();
+    expect(t.log).toHaveBeenCalledTimes(1);
+    expect(t.log.mock.calls[0][0]).toEqual(
+      expect.stringContaining('mac (anchor1mac)'),
+    );
+    await t.round();
+    expect(t.log).toHaveBeenCalledTimes(1);
+
+    // Lost again, for the same reason as before: logged, being a new failure.
+    t.unreachableAgain();
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('says nothing while the connect works', async () => {
+    const t = setup();
+    t.connectWorks();
+    await t.round();
+    await t.round();
+    expect(t.client.connectPeer).toHaveBeenCalledTimes(2);
+    expect(t.warn).not.toHaveBeenCalled();
+    expect(t.log).not.toHaveBeenCalled();
   });
 });
