@@ -256,9 +256,15 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
       }),
     };
     let fallbackPeers: string[] = [];
+    // No genesis node of this guardian's own; the fleet's list adds the
+    // issuer's addresses from the guardian's credential after them.
+    let issuer: string[] = [];
     const nodesMock = {
       genesisPeers: jest.fn(() =>
         Promise.resolve({ bootstrap: [], fallbackPeers }),
+      ),
+      fleetPeers: jest.fn(() =>
+        Promise.resolve({ bootstrap: [...issuer], fallbackPeers }),
       ),
     };
     const service = new AdminNodeService(
@@ -319,6 +325,9 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
       },
       setFallbackPeers: (next: string[]) => {
         fallbackPeers = next;
+      },
+      setIssuer: (next: string[]) => {
+        issuer = next;
       },
     };
   };
@@ -437,6 +446,31 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
       fallbackPeers: [peer],
     });
     expect(office.fallbackPeers).toEqual([peer]);
+
+    // Unchanged on the next round: no second restart.
+    await service.sync();
+    expect(office.client.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('bootstraps from the issuer’s genesis nodes when this guardian has none of its own', async () => {
+    const issuerPeer = 'genesis.issuer.example:4747';
+    const { service, running, setIssuer } = setup();
+    const office = running.get('office') as {
+      client: { start: jest.Mock<Promise<unknown>, [unknown]> };
+      bootstrap: string[];
+      reason: string | null;
+    };
+
+    // No genesis node commissioned here; the issuer's credential lists one.
+    setIssuer([issuerPeer]);
+    await service.sync();
+
+    expect(office.client.start).toHaveBeenCalledTimes(1);
+    expect(office.client.start.mock.calls[0][0]).toMatchObject({
+      bootstrap: [issuerPeer],
+    });
+    expect(office.bootstrap).toEqual([issuerPeer]);
+    expect(office.reason).toBeNull();
 
     // Unchanged on the next round: no second restart.
     await service.sync();

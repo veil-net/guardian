@@ -64,9 +64,9 @@ interface Running {
   client: AdminNodeClient;
   state: 'starting' | 'running' | 'failed';
   reason: string | null;
-  /** The genesis addresses its anchor was started with. */
+  /** The bootstrap addresses its anchor was started with: the fleet's. */
   bootstrap: string[];
-  /** The genesis stream-fallback peers its anchor was started with. */
+  /** The stream-fallback peers its anchor was started with: the fleet's. */
   fallbackPeers: string[];
   /** Whether its daemon ever listened: a failed node that never did needs a fresh one. */
   connected: boolean;
@@ -108,7 +108,10 @@ interface Running {
  * compartment of its own (`admin_nodes.taint`) that no member's taints contain,
  * so it exchanges no data with anything — taints gate data, not orders. It has
  * no TUN device, relays for nobody, maps no port and probes no LAN: it dials
- * this guardian's own genesis nodes, outbound, and asks.
+ * the fleet's bootstrap peers, outbound, and asks — this guardian's own
+ * genesis nodes first, then the issuer's from its credential, as every member
+ * does, so a guardian with no genesis node of its own still reaches its
+ * members through the tree above.
  */
 @Injectable()
 export class AdminNodeService
@@ -432,9 +435,9 @@ export class AdminNodeService
 
       const [active, peers] = await Promise.all([
         this.realms.findAll('active'),
-        this.nodes.genesisPeers(),
+        this.nodes.fleetPeers(),
       ]);
-      const { bootstrap: genesis, fallbackPeers } = peers;
+      const { bootstrap, fallbackPeers } = peers;
       const wanted = new Map(active.map((realm) => [realm.id, realm]));
 
       // Every realm side by side: each has a daemon and a lock of its own, so
@@ -446,7 +449,7 @@ export class AdminNodeService
           this.locks.run(realmId, () => this.retire(running)),
         );
       const rounds = active.map((realm) =>
-        this.reconcileOne(realm, genesis, fallbackPeers, refresh),
+        this.reconcileOne(realm, bootstrap, fallbackPeers, refresh),
       );
       const settled = await Promise.allSettled([...retiring, ...rounds]);
       for (const result of settled) {
@@ -464,7 +467,7 @@ export class AdminNodeService
   /** One realm's part of a round. */
   private async reconcileOne(
     realm: RealmRow,
-    genesis: string[],
+    bootstrap: string[],
     fallbackPeers: string[],
     refresh: (running: Running) => boolean,
   ): Promise<void> {
@@ -494,14 +497,15 @@ export class AdminNodeService
       await this.locks.run(realm.id, () => this.startAnchor(running));
     } else if (
       running.state === 'running' &&
-      (!sameMembers(running.bootstrap, genesis) ||
+      (!sameMembers(running.bootstrap, bootstrap) ||
         !sameMembers(running.fallbackPeers, fallbackPeers))
     ) {
       // anchor reads its bootstrap list at start and nowhere else, so an
       // admin node started before the first genesis node was
-      // commissioned — a fresh deployment's always is — would otherwise
-      // never find anyone. Restarting costs its connections, and only
-      // when the genesis tier changes; it waits for any action in hand.
+      // commissioned, or before a renewal moved the issuer's addresses,
+      // would otherwise keep a list that no longer holds. Restarting costs
+      // its connections, and only when the list changes; it waits for any
+      // action in hand.
       await this.locks.run(realm.id, () => this.restartAnchor(running));
     }
     if (running.state === 'running' && running.standingPending) {
@@ -573,10 +577,11 @@ export class AdminNodeService
   private async startAnchor(running: Running): Promise<void> {
     if (this.stopping) return;
     try {
-      const [guardianRow, { bootstrap, fallbackPeers }] = await Promise.all([
-        this.guardian.row(),
-        this.nodes.genesisPeers(),
-      ]);
+      // The issuer's lists from the row read here, so both come from one
+      // snapshot of it, as a member's manifest does.
+      const guardianRow = await this.guardian.row();
+      const { bootstrap, fallbackPeers } =
+        await this.nodes.fleetPeers(guardianRow);
       running.bootstrap = bootstrap;
       running.fallbackPeers = fallbackPeers;
 
@@ -602,9 +607,10 @@ export class AdminNodeService
           // routed through it and it needs no capability of the container's;
           // no relaying for others, no port mapping requests to the host's
           // gateway, no multicast probing of the container network, and no
-          // hole punching, so its UDP goes to this guardian's own genesis
-          // nodes and nowhere else (docs/deployment.md) — it reaches members
-          // through them, relayed, which is what the genesis tier is for.
+          // hole punching, so its UDP goes to the fleet's bootstrap peers and
+          // nowhere else (docs/deployment.md): this guardian's own genesis
+          // nodes, then the issuer's. It reaches members through them,
+          // relayed, which is what the genesis tier is for.
           enableTun: false,
           relay: Tristate.TRISTATE_NO,
           portMapping: Tristate.TRISTATE_NO,
@@ -619,7 +625,7 @@ export class AdminNodeService
       running.standingPending = false;
       running.reason = bootstrap.length
         ? null
-        : 'no genesis node is commissioned yet, so it has no bootstrap address';
+        : 'it has no bootstrap address: no genesis node is commissioned here, and this guardian’s credential lists no valid issuer address';
       this.logger.log(
         `Admin node ${started.id.slice(0, 16)}… is up in ${running.realm.name}`,
       );
@@ -645,7 +651,7 @@ export class AdminNodeService
   /** Starts a fresh anchor in the same daemon, with the current bootstrap list. */
   private async restartAnchor(running: Running): Promise<void> {
     this.logger.log(
-      `The genesis tier changed; restarting the admin node of ${running.realm.name}`,
+      `The bootstrap peers changed; restarting the admin node of ${running.realm.name}`,
     );
     running.state = 'starting';
     await running.client.stop().catch(() => undefined);

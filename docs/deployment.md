@@ -135,7 +135,8 @@ Smartcard sign-in does not pass through Caddy yet (see
    for offline credentials; failures do not stop local operation).
 2. Optional hourly HTTPS check to GitHub for newer `conflux` releases on the
    configured channel (disabled with `GUARDIAN_CONFLUX_UPDATES=off`).
-3. Outbound UDP from per-realm admin nodes to your own genesis nodes.
+3. Outbound UDP from per-realm admin nodes to your own genesis nodes, and to the
+   issuer's bootstrap addresses listed in Guardian's credential.
 
 With `GUARDIAN_TLS` set to `internal` or `own`, standalone or internal-IdP
 authentication, and `GUARDIAN_CONFLUX_UPDATES=off`, the stack operates with
