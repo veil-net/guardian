@@ -179,9 +179,16 @@ over `GUARDIAN_HOST:443`. No public port 443 needs to be exposed
    `GUARDIAN_OTLP_CA_FILE` empty so nodes verify Cloudflare's public edge
    certificate against their OS trust store. `GUARDIAN_TLS=acme` is rejected in
    this mode. Switching back to `direct` and re-running removes `cloudflared`.
-3. In the Cloudflare dashboard, enable **Network → gRPC** on the zone and route
-   `GUARDIAN_HOST` to `https://caddy:8444` (Caddy's internal tunnel listener)
-   with:
+3. In the Cloudflare dashboard, enable **Network → gRPC** on the zone. It is
+   off by default, and with it off Cloudflare's edge answers every node's
+   OTLP/gRPC export with a 403 of its own (`server: cloudflare`, with nothing
+   from Caddy), so no telemetry arrives and no node shows as reporting unless
+   its realm's admin node reaches it in-band. Once the stack is up,
+   `./setup.sh` checks this with one gRPC request over HTTP/2 and warns if
+   Cloudflare refuses it. (Cloudflare documents gRPC over Tunnel public
+   hostnames as unsupported; with the zone's gRPC on, this route carries it.)
+   Then route `GUARDIAN_HOST` to `https://caddy:8444` (Caddy's internal
+   tunnel listener) with:
 
 | Setting | Value | Purpose |
 |---|---|---|

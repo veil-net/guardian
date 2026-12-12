@@ -22,7 +22,9 @@
 #
 # GUARDIAN_HOST is the one name (or address) operators and nodes both use
 # (including OTLP/gRPC telemetry on both direct Caddy ingress and Cloudflare
-# Tunnel with HTTP/2 origin enabled), and GUARDIAN_HOST_IP, when it is set, is
+# Tunnel with HTTP/2 origin enabled and the zone's gRPC on: with it off,
+# Cloudflare's edge refuses every export with a 403 of its own, which setup.sh
+# checks for), and GUARDIAN_HOST_IP, when it is set, is
 # an optional second IPv4 address beside it. Requests for any other name get no
 # certificate, because Keycloak's redirect URIs, its issuer and every manifest's
 # renewalUrl are built from GUARDIAN_HOST.
