@@ -25,7 +25,9 @@
 # Tunnel with HTTP/2 origin enabled), and GUARDIAN_HOST_IP, when it is set, is
 # an optional second IPv4 address beside it. Requests for any other name get no
 # certificate, because Keycloak's redirect URIs, its issuer and every manifest's
-# renewalUrl are built from GUARDIAN_HOST.
+# renewalUrl are built from GUARDIAN_HOST. Through the tunnel, the zone's gRPC
+# setting must be on too: with it off, Cloudflare's edge refuses every node's
+# export with a 403 of its own, which setup.sh checks for.
 {
 	# Unprivileged on a high port; compose publishes the host's 443 onto it.
 	# CADDY_HTTPS_PORT is for a stack with nothing published, whose clients share

@@ -19,7 +19,7 @@ Published packages (all `linux/amd64`):
 
 ## Preconditions
 
-1. The pull request merged into `main` passed both `ci.yml` and `branch-flow.yml`.
+1. The pull request merged into `main` passed both `ci.yml` and `branch-flow.yml` (on `pull_request`).
 2. Anchor's `latest` (or `dev-latest`) release holds the commit `api/proto/anchor.lock.json` names,
    and conflux's corresponding release carries it.
 

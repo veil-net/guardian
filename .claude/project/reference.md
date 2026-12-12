@@ -220,7 +220,7 @@ Wall time: record it with the baseline.
 ## Deployment checks (local)
 
 CI's `deploy` job runs only `bash -n setup.sh` and `--help`, the channel
-choice (`ci/setup-channel.sh`), OTLP ingress/TLS derivation (`ci/setup-otel.sh`),
+choice (`ci/setup-channel.sh`), OTLP ingress/TLS derivation and the Cloudflare gRPC check (`ci/setup-otel.sh`),
 the standalone installer & guided wizard (`ci/setup-wizard.sh`), the publish
 policy & deploy bundle (`ci/deploy-bundle.sh`), the compose
 resolve, "The system suite's stack is sealed", "The system suite's scripts
@@ -231,7 +231,7 @@ published-port check run only here.
 git ls-files -z '*.sh' | xargs -0 docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 --severity=warning
 bash -n setup.sh && bash ./setup.sh --help >/dev/null
 bash ci/setup-channel.sh                       # no docker, no network: setup.sh's preflight in a scratch copy
-bash ci/setup-otel.sh                          # OTLP ingress/TLS validation and derivation
+bash ci/setup-otel.sh                          # OTLP ingress/TLS validation and derivation; the Cloudflare gRPC check's answers
 bash ci/setup-wizard.sh                        # standalone installer, wizard, update mode, non-interactive guard
 bash ci/deploy-bundle.sh                       # publish.yml policy, deploy/Dockerfile bundle, standalone compose resolve
 env="$S/guardian.env"
@@ -421,11 +421,9 @@ gh run view <id> --log-failed                  # a failure's steps
 
 Without `gh`, the GitHub MCP tools do the same (`create_pull_request` with
 `base: main`, `actions_list`/`get_job_logs`); the merge is the owner's. `branch-flow`
-runs beside `ci.yml`, from `main`'s copy of the workflow, and must pass too; a pull request
-that changes `branch-flow` itself is judged by the copy it replaces (`docs/ci.md`, Branches):
-run its own `.github/scripts/branch-flow.sh` by hand with the pull request's values and put
-that verdict in the pull request's body. `main` has no protection yet, so nothing but this
-step and the owner hold a merge to green checks. The
+runs beside `ci.yml`, on `pull_request` from the pull request's own copy of the workflow
+(`docs/ci.md`, Branches), and must pass too: `main`'s ruleset requires it and `ci.yml`'s
+checks. The
 jobs: `anchor` and `conflux` (the CI binaries, kept on the runner), `api`, `mcp`, `app`,
 `app-e2e`, `deploy`, `image-api` (the channel's real release), `images`, `system`
 (`docs/ci.md`, What CI runs).

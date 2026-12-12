@@ -191,6 +191,18 @@ over `GUARDIAN_HOST:443`. No public port 443 needs to be exposed
 
 Leave **No TLS Verify** off.
 
+The zone's gRPC setting is easy to miss. With it off, Cloudflare's edge answers
+every node's OTLP/gRPC export with a 403 of its own (`server: cloudflare`, with
+nothing from Caddy), so no telemetry arrives, and a node shows as reporting
+only where its realm's admin node reaches it in-band. Once the stack is up,
+`./setup.sh` sends a gRPC request with no credential over HTTP/2, as a node
+does, asking again for about a minute while the tunnel connects. It says
+Cloudflare passes OTLP/gRPC only when the collector's own refusal comes back
+through Cloudflare, and otherwise warns with what it got instead. Cloudflare
+documents gRPC over Tunnel public hostnames as unsupported; with the zone's
+gRPC on, this route carries it (seen on a Cloudflare-mode deployment,
+December 2026).
+
 Operational notes for Cloudflare ingress:
 - **TLS terminates at Cloudflare's edge** before being re-encrypted over the
   tunnel to Caddy. Consider this if your SC-8 boundary requires TLS termination
@@ -367,7 +379,8 @@ auto-updated.
 10. **Start & Keycloak reconciliation:** starts the stack and waits for health
     checks (`--no-start` stops here), removes any stale `cloudflared` container
     under `direct` ingress, reloads services whose TLS certificates rotated,
-    and reconciles Keycloak idempotently via `kcadm` as `bootstrap-admin`:
+    under `cloudflare` ingress checks that Cloudflare passes OTLP/gRPC through
+    the tunnel (a warning, never a stop), and reconciles Keycloak idempotently via `kcadm` as `bootstrap-admin`:
     - Updates `guardian-app` redirect URLs and profile idle timeout.
     - Syncs client secrets, `kc-admin-api` scope, and least-privilege roles on
       `guardian-accounts`, `guardian-audit`, and `guardian-service-accounts`.
