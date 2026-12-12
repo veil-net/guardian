@@ -553,6 +553,38 @@ describe('node fallback DTOs and PATCH updates', () => {
     expect(updated.fallback).toEqual(nextFallback);
   });
 
+  it('reads the issuer’s lists from the guardian row when none are passed, with no genesis node of its own', async () => {
+    const issuerPeer = `${ANCHOR}@tls://genesis.issuer.example:443`;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({ orderBy: () => Promise.resolve([]) }),
+          limit: () =>
+            Promise.resolve([
+              {
+                genesis: 'ab'.repeat(32),
+                bootstrap: ['genesis.issuer.example:4747', 'not a peer'],
+                fallbackPeers: [issuerPeer, 'not-a-valid-peer'],
+              },
+            ]),
+        }),
+      }),
+    };
+    const service = new ConfluxNodeService(
+      db as unknown as Database,
+      {} as AnchorClient,
+      {} as RealmService,
+      {} as SealService,
+      {} as ConfigService,
+    );
+
+    expect(await service.fleetPeers()).toEqual({
+      bootstrap: ['genesis.issuer.example:4747'],
+      fallbackPeers: [issuerPeer],
+      genesis: 'ab'.repeat(32),
+    });
+  });
+
   it('merges own genesis fallback peers before valid upstream peers and drops bad entries', async () => {
     const other = `anchor${'b'.repeat(51)}q`;
     const ownRows = [

@@ -54,9 +54,9 @@ nodes perform relaying for sub-realms. The stack's only presence on the overlay
 is one per-realm admin node (`anchord`), which dials outbound UDP to genesis
 nodes (this Guardian's own, then the issuer's) to query member telemetry and
 execute temporary 10-minute operator actions (blocks, compartment moves, subnet
-changes). When `GUARDIAN_CONSOLE_CONTROL=off`,
-admin nodes never receive control capabilities; operators instead download a
-short-lived CLI control manifest to run actions from `conflux`. See
+changes). When `GUARDIAN_CONSOLE_CONTROL=off`, admin nodes never receive control
+capabilities; operators instead download a short-lived CLI control manifest to
+run actions from `conflux`. See
 [overlay.md](overlay.md) and [observability.md](observability.md).
 
 ## Component choices

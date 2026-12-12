@@ -256,10 +256,13 @@ describe('AdminNodeService.sync, on a fresh root chain', () => {
       }),
     };
     let fallbackPeers: string[] = [];
-    // The fleet's list: no genesis node of this guardian's own, then the
-    // issuer's addresses from the guardian's credential.
+    // No genesis node of this guardian's own; the fleet's list adds the
+    // issuer's addresses from the guardian's credential after them.
     let issuer: string[] = [];
     const nodesMock = {
+      genesisPeers: jest.fn(() =>
+        Promise.resolve({ bootstrap: [], fallbackPeers }),
+      ),
       fleetPeers: jest.fn(() =>
         Promise.resolve({ bootstrap: [...issuer], fallbackPeers }),
       ),

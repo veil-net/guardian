@@ -577,10 +577,11 @@ export class AdminNodeService
   private async startAnchor(running: Running): Promise<void> {
     if (this.stopping) return;
     try {
-      const [guardianRow, { bootstrap, fallbackPeers }] = await Promise.all([
-        this.guardian.row(),
-        this.nodes.fleetPeers(),
-      ]);
+      // The issuer's lists from the row read here, so both come from one
+      // snapshot of it, as a member's manifest does.
+      const guardianRow = await this.guardian.row();
+      const { bootstrap, fallbackPeers } =
+        await this.nodes.fleetPeers(guardianRow);
       running.bootstrap = bootstrap;
       running.fallbackPeers = fallbackPeers;
 
@@ -624,7 +625,7 @@ export class AdminNodeService
       running.standingPending = false;
       running.reason = bootstrap.length
         ? null
-        : 'it has no bootstrap address: no genesis node is commissioned here, and the issuer’s credential lists none';
+        : 'it has no bootstrap address: no genesis node is commissioned here, and this guardian’s credential lists no valid issuer address';
       this.logger.log(
         `Admin node ${started.id.slice(0, 16)}… is up in ${running.realm.name}`,
       );
