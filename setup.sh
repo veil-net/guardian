@@ -4164,6 +4164,43 @@ report_reconciled() {
   return 0
 }
 
+# Behind a Cloudflare tunnel, every node's telemetry is OTLP/gRPC through
+# Cloudflare's edge, which answers gRPC with a 403 of its own unless the zone
+# has gRPC turned on (Network > gRPC in the dashboard): a setting nothing here
+# can see or change, and with it off no node's telemetry arrives. So it is
+# asked once, as a node asks but with no credential: the collector refusing
+# that (grpc-status 16) is the answer that says the way is open. HTTP/2, as
+# nodes send it: Cloudflare passes a gRPC request over HTTP/1.1 through either
+# way. The tunnel may still be connecting, which Cloudflare answers with a 502
+# or a 530, so those are asked again for a minute. It warns and never stops the
+# run, and a host with no curl, or a curl without HTTP/2, is told so.
+TUNNEL_GRPC_PAUSE="${TUNNEL_GRPC_PAUSE:-5}"
+check_tunnel_grpc() {
+  local host="$1" url head code tries=0
+  url="https://${host}/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
+  if ! command -v curl >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -qw HTTP2; then
+    warn "could not check that Cloudflare passes OTLP/gRPC to this guardian: no curl with HTTP/2 here. Make sure the zone has Network > gRPC on (docs/deployment.md#through-a-cloudflare-tunnel)."
+    return 0
+  fi
+  while :; do
+    head="$(curl -sS --http2 -o /dev/null -D - --max-time 15 -X POST \
+      -H 'content-type: application/grpc' -H 'te: trailers' --data-binary '' "$url" 2>/dev/null || true)"
+    code="$(printf '%s\n' "$head" | sed -n 's/^HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)"
+    case "${code:-000}" in
+      000|502|503|504|530) tries=$((tries + 1)); [ "$tries" -lt 12 ] || break; sleep "$TUNNEL_GRPC_PAUSE" ;;
+      *) break ;;
+    esac
+  done
+  if [ "$code" = 200 ] && printf '%s\n' "$head" | grep -qi '^grpc-status:'; then
+    info "Cloudflare passes OTLP/gRPC through the tunnel to the collector"
+  elif [ "$code" = 403 ] && printf '%s\n' "$head" | grep -qi '^server: *cloudflare'; then
+    warn "Cloudflare refuses OTLP/gRPC for ${host} with a 403 of its own, so no node's telemetry reaches this guardian. Turn on gRPC for the zone (dashboard: Network > gRPC) and run setup again (docs/deployment.md#through-a-cloudflare-tunnel)."
+  else
+    warn "could not confirm that Cloudflare passes OTLP/gRPC to this guardian: https://${host} answered ${code:-nothing}, not the collector's gRPC refusal. See docs/deployment.md#through-a-cloudflare-tunnel."
+  fi
+  return 0
+}
+
 APP_URL_MOVED=0
 if [ -n "$PRIOR_APP_URL" ] && [ "$PRIOR_APP_URL" != "$GUARDIAN_APP_URL" ]; then
   APP_URL_MOVED=1
@@ -4191,6 +4228,8 @@ if [ "$START" -eq 1 ]; then
   if [ "$INGRESS" = direct ]; then
     removed="$(cd "$ROOT" && docker compose rm -sf cloudflared 2>&1 || true)"
     case "$removed" in *Removed*) info "stopped the Cloudflare tunnel: GUARDIAN_INGRESS is direct" ;; esac
+  else
+    check_tunnel_grpc "$HOST"
   fi
 
   # A certificate this run reissued or installed over one a running service

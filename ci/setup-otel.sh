@@ -218,5 +218,49 @@ run_ca_lifecycle() {
 }
 run_ca_lifecycle
 
+# The check setup.sh makes once a Cloudflare-mode stack is up (#68): what each
+# answer from https://GUARDIAN_HOST says about OTLP/gRPC through the tunnel. The
+# function is taken from setup.sh as it is, with a curl that gives canned answers.
+run_tunnel_grpc() {
+  # name, the line its output must hold, curl's features, then one answer per call (the last repeats).
+  local name="$1" want="$2" features="$3" dir="$WORK/grpc" i=0
+  shift 3
+  rm -rf "$dir" && mkdir -p "$dir/bin"
+  for a in "$@"; do i=$((i + 1)); printf '%s' "$a" > "$dir/answer.$i"; done
+  cat > "$dir/bin/curl" <<STUB
+#!/usr/bin/env bash
+if [ "\${1:-}" = -V ]; then printf 'curl 8.0.0\nFeatures: SSL %s\n' "${features}"; exit 0; fi
+n=\$((\$(cat "$dir/calls" 2>/dev/null || echo 0) + 1)); echo "\$n" > "$dir/calls"
+[ -f "$dir/answer.\$n" ] || n=$i
+cat "$dir/answer.\$n"
+STUB
+  chmod +x "$dir/bin/curl"
+  local out
+  out="$(
+    info() { printf 'info %s\n' "$*"; }
+    warn() { printf 'warn %s\n' "$*"; }
+    eval "$(sed -n '/^TUNNEL_GRPC_PAUSE=/,/^}/p' "$ROOT/setup.sh")"
+    TUNNEL_GRPC_PAUSE=0 PATH="$dir/bin:$PATH" check_tunnel_grpc guardian.example.gov 2>&1
+  )"
+  if grep -qF -- "$want" <<<"$out"; then
+    echo "ok    ${name}"
+  else
+    echo "FAIL  ${name}: expected \"${want}\", got: ${out}"
+    failed=1
+  fi
+}
+run_tunnel_grpc "cloudflare: the edge's own 403 says to turn gRPC on for the zone" \
+  "Turn on gRPC for the zone" HTTP2 $'HTTP/2 403\nserver: cloudflare\ncf-ray: x\n'
+run_tunnel_grpc "cloudflare: the collector's gRPC refusal says the way is open" \
+  "info Cloudflare passes OTLP/gRPC" HTTP2 $'HTTP/2 200\nserver: cloudflare\ncontent-type: application/grpc\ngrpc-status: 16\n'
+run_tunnel_grpc "cloudflare: a tunnel still connecting is asked again" \
+  "info Cloudflare passes OTLP/gRPC" HTTP2 $'HTTP/2 530\nserver: cloudflare\n' $'HTTP/2 200\ngrpc-status: 16\n'
+run_tunnel_grpc "cloudflare: a tunnel that never connects is not taken for the way being open" \
+  "answered 530, not the collector" HTTP2 $'HTTP/2 530\nserver: cloudflare\n'
+run_tunnel_grpc "cloudflare: any other answer is not taken for the way being open" \
+  "answered 200, not the collector" HTTP2 $'HTTP/2 200\ncontent-type: text/html\n'
+run_tunnel_grpc "cloudflare: a curl without HTTP/2 says the check was not made" \
+  "no curl with HTTP/2" "" $'HTTP/2 403\nserver: cloudflare\n'
+
 [ "$failed" -eq 0 ] || { echo "setup-otel: failed" >&2; exit 1; }
 echo "setup-otel: all OTEL ingress and TLS combinations verified"
