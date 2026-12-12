@@ -436,3 +436,42 @@ test("a node with telemetry off is unlit in its tower, but its realm's words and
   expect(networkLayout(input).zones.find((z) => z.id === "lab")!.light).toBe("online")
   expect(networkLayout({ ...input, folded: ["lab"] }).blocks.find((b) => b.id === "realm:lab")!.tag).toBe("")
 })
+
+test("a node with flows off that is reporting is online, and counted in its realm's online total (#68)", async () => {
+  // The chain the map is drawn from: the API's node and telemetry (telemetryFromApi),
+  // the node's light (nodeLight), and `live` as network-view.tsx sets it. Whether a
+  // node is online is its gauges' to say, in-band or over OTLP; its flows only draw trails.
+  const { telemetryFromApi } = await import("@/lib/guardian/map")
+  const { nodeLight } = await import("@/components/console/protect/network-layout")
+  const api = (exports: boolean) =>
+    ({ id: "n-bench-3", status: "active", exports, flows: false }) as Parameters<typeof telemetryFromApi>[0]
+  const gauges = (source: "in-band" | "otlp") => ({
+    reporting: true,
+    lastSeen: new Date().toISOString(),
+    connections: 2,
+    peersKnown: 3,
+    neighbours: 1,
+    reachability: 2,
+    overlayMtuBytes: 1280,
+    routesServed: 0,
+    relayCircuits: 0,
+    source,
+    uptimeSeconds: source === "in-band" ? 60 : null,
+    inBand: { askedAt: source === "in-band" ? new Date().toISOString() : null, failure: null },
+    otlpLastSeen: source === "otlp" ? new Date().toISOString() : null,
+  })
+  // Flows off, exporting over OTLP; flows off, read in-band; and export off altogether, read in-band.
+  for (const [exports, source] of [[true, "otlp"], [true, "in-band"], [false, "in-band"]] as const) {
+    const t = telemetryFromApi(api(exports), gauges(source))
+    expect(t.silent, `exports ${exports}, ${source}`).toBe(false)
+    const input = fleet()
+    input.nodes = input.nodes.map((n) =>
+      n.name === "bench-3" ? { ...n, ...nodeLight({ block: null, days: 60, credTone: "default" }, t), live: !t.silent } : n
+    )
+    expect(input.flows).toEqual([])
+    const m = networkLayout(input)
+    expect(m.members.find((n) => n.name === "bench-3")!.light).toBe("online")
+    expect(m.zones.find((z) => z.id === "lab")!.online).toBe(3)
+    expect(m.online).toBe(networkLayout(fleet()).online)
+  }
+})
