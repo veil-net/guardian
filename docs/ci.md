@@ -39,9 +39,14 @@ unreleased `anchor` commit fail `branch-flow`. `dev-latest` is opt-in via
 - Requires a fresh push after changing a pull request's base branch so `ci.yml`
   runs against the new base.
 
-`branch-flow.yml` runs on `pull_request_target` so the base branch's workflow
-and policy script always evaluate incoming pull requests (reading only PR
-metadata and the lockfile commit, never executing PR code).
+`branch-flow.yml` runs on `pull_request`, so a pull request runs its own copy of
+the workflow and script: it reads the pull request's metadata and its head's
+lockfile, and builds or runs nothing of it. It moved off `pull_request_target`
+on 2026-12-12: that trigger runs the base branch's copy with the base's secrets
+whatever the pull request holds, GitHub blocks it by default on public
+repositories, and it is the riskier one to keep allowed. A pull request could
+rewrite its own copy to pass; CI green and the owner's merge are what hold
+`main`.
 
 ## What CI runs
 

@@ -5,9 +5,9 @@
 #   BASE=main HEAD_REF=feature/x HEAD_REPO=veil-net/guardian HEAD_SHA=<its head commit> \
 #     REPO=veil-net/guardian ANCHOR_TOKEN=<a token that reads anchor> .github/scripts/branch-flow.sh
 #
-# Run by branch-flow.yml on pull_request_target, in a checkout of the base branch: this is the
-# base's own copy, and nothing of the pull request is checked out, built or run. Its head commit,
-# HEAD_SHA, is read as data, for its anchor lock. The branch (docs/ci.md, "Branches"):
+# Run by branch-flow.yml on pull_request, in a checkout of the pull request's merge commit with
+# every branch. Its head commit, HEAD_SHA, is read as data, for its anchor lock, and nothing of
+# the pull request is built or run. The branch (docs/ci.md, "Branches"):
 #
 #   - Every pull request comes from this repository: a fork's is refused, whatever its base. Its
 #     ci.yml run is skipped for a fork, and a skipped required check counts as passing, so this is
@@ -66,10 +66,9 @@ anchor_status() {
 [ "$BASE" = main ] ||
   die "a pull request goes into main, and this one goes into $BASE. Retarget it to main."
 
-# The head's commit, for git to read, never checked out: the checkout holds every branch, so it
-# is there unless its branch was pushed over or deleted since the run was asked for. Then it is
-# nowhere this run can reach (the checkout keeps no credentials to fetch from a private
-# repository), and the run for the new head, or none, decides.
+# The head's commit, for git to read: the checkout holds every branch and the merge commit, so it
+# is there unless its branch was pushed over or deleted since the run was asked for. Then the run
+# for the new head, or none, decides.
 [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || die "HEAD_SHA is \"$HEAD_SHA\", which names no commit"
 git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null ||
   die "the pull request's head, $HEAD_SHA, is on no branch of $REPO any more: $HEAD_REF was pushed over or deleted after this run was asked for. The run for its new head decides."
