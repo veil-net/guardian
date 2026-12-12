@@ -260,7 +260,10 @@ export class InBandTelemetry
         // on the route is no longer true, and the report says what is. Only
         // for a failure that shows the order went out on a path: one with no
         // reason (the admin node's channel gone, its own deadline) or refused
-        // at this end says nothing about the route.
+        // at this end says nothing about the route. An order that hangs on a
+        // path usually ends at this call's own deadline, which carries no
+        // reason, before anchor's TIMEOUT can: such a member keeps its entry,
+        // and the last line logged of it, until an order is answered.
         const route = this.routes.get(nodeId);
         if (route) {
           this.routes.delete(nodeId);
