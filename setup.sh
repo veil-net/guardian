@@ -4174,7 +4174,7 @@ report_reconciled() {
 # over HTTP/1.1 through whether the zone's gRPC is on or off. The status and
 # version are curl's own (-w), never a proxy's CONNECT reply, and the headers
 # read are the final answer's. A tunnel still connecting is answered with a
-# 502, 503, 504 or 530, or not at all, and is asked again for up to a minute.
+# 502, 503, 504 or 530, or not at all, and is asked again for about a minute.
 # It warns and never stops the run, and a host with no curl, or a curl without
 # HTTP/2, is told the check was not made.
 check_tunnel_grpc() {

@@ -240,15 +240,20 @@ cat "$dir/answer.\$n"
 STUB
   chmod +x "$dir/bin/curl"
   local out
+  # Outside `||` and with errexit off here, so the set -e inside holds: on the
+  # left of `||`, bash ignores errexit in the substitution whatever it says.
+  set +e
   out="$(
     set -euo pipefail
     info() { printf 'info %s\n' "$*"; }
     warn() { printf 'warn %s\n' "$*"; }
-    sleep() { :; }
+    # Each pause moves the clock as a real one would, by PAUSE_TICK seconds.
+    sleep() { SECONDS=$((SECONDS + ${PAUSE_TICK:-0})); }
     eval "$(sed -n '/^check_tunnel_grpc() {/,/^}/p' "$ROOT/setup.sh")"
     PATH="$dir/bin:$PATH" check_tunnel_grpc guardian.example.gov 2>&1
     echo "returned $?"
-  )" || true
+  )"
+  set -e
   if grep -qF -- "$want" <<<"$out" && grep -qx 'returned 0' <<<"$out"; then
     echo "ok    ${name}"
   else
@@ -284,6 +289,22 @@ run_tunnel_grpc "cloudflare: a tunnel still connecting is asked again" \
   "info Cloudflare passes OTLP/gRPC" HTTP2 $'HTTP/2 530\nserver: cloudflare\n\n@@ 530 2' "$CF_PASS"
 run_tunnel_grpc "cloudflare: a tunnel that never connects points at cloudflared's log" \
   "docker compose logs cloudflared" HTTP2 $'HTTP/2 530\nserver: cloudflare\n\n@@ 530 2'
+if [ "$(cat "$WORK/grpc/calls")" = 12 ]; then
+  echo "ok    cloudflare: a tunnel that never connects is asked twelve times, no more"
+else
+  echo "FAIL  cloudflare: a tunnel that never connects was asked $(cat "$WORK/grpc/calls") times, not 12"
+  failed=1
+fi
+PAUSE_TICK=30 run_tunnel_grpc "cloudflare: the wait for the tunnel ends after a minute" \
+  "docker compose logs cloudflared" HTTP2 $'HTTP/2 530\nserver: cloudflare\n\n@@ 530 2'
+if [ "$(cat "$WORK/grpc/calls")" = 3 ]; then
+  echo "ok    cloudflare: with 30 s pauses the tunnel is asked three times in its minute"
+else
+  echo "FAIL  cloudflare: with 30 s pauses the tunnel was asked $(cat "$WORK/grpc/calls") times, not 3"
+  failed=1
+fi
+run_tunnel_grpc "cloudflare: headers before the final answer's are not read as its own" \
+  "without going through Cloudflare" HTTP2 $'HTTP/1.1 200 Connection Established\nserver: cloudflare\ncf-ray: 1-SYD\n\nHTTP/2 200\ncontent-type: application/grpc\ngrpc-status: 16\n\n@@ 200 2'
 run_tunnel_grpc "cloudflare: a 403 that is not Cloudflare's is only named" \
   "answered 403, not the collector" HTTP2 $'HTTP/2 403\nserver: other\n\n@@ 403 2'
 run_tunnel_grpc "cloudflare: any other answer is not taken for the way being open" \

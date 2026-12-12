@@ -196,7 +196,7 @@ every node's OTLP/gRPC export with a 403 of its own (`server: cloudflare`, with
 nothing from Caddy), so no telemetry arrives, and a node shows as reporting
 only where its realm's admin node reaches it in-band. Once the stack is up,
 `./setup.sh` sends a gRPC request with no credential over HTTP/2, as a node
-does, asking again for up to a minute while the tunnel connects. It says
+does, asking again for about a minute while the tunnel connects. It says
 Cloudflare passes OTLP/gRPC only when the collector's own refusal comes back
 through Cloudflare, and otherwise warns with what it got instead. Cloudflare
 documents gRPC over Tunnel public hostnames as unsupported; with the zone's
