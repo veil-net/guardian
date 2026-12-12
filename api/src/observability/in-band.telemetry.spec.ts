@@ -161,6 +161,11 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
             }),
           )),
       unreachableAgain: () => (collect = () => Promise.reject(unreachable)),
+      channelGone: () =>
+        (collect = () =>
+          Promise.reject(
+            refusal(status.UNAVAILABLE, 'No connection established'),
+          )),
       timesOut: () =>
         (collect = () =>
           Promise.reject(
@@ -250,6 +255,23 @@ describe('InBandTelemetry connecting to a member it cannot reach', () => {
     await t.round();
     expect(t.log).toHaveBeenCalledTimes(1);
     expect(t.telemetry.reportOf('n1')?.failure).toBe('no response in time');
+  });
+
+  it('takes a failure that says nothing of the route as no news of it', async () => {
+    const t = setup();
+    t.connectFails(status.UNAVAILABLE, 'relay refused the circuit');
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
+
+    // The admin node's own channel blips: no reason, so no word on the route.
+    t.channelGone();
+    await t.round();
+    expect(t.log).not.toHaveBeenCalled();
+
+    // Unreachable as before: the state it was warned of still holds.
+    t.unreachableAgain();
+    await t.round();
+    expect(t.warn).toHaveBeenCalledTimes(1);
   });
 
   it('logs once when a connect works and orders still find no route', async () => {

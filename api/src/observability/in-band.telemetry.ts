@@ -252,9 +252,15 @@ export class InBandTelemetry
       if (reason === Reason.REASON_ORDER_UNREACHABLE) {
         // No path yet. Open one, so the next tick has something to go on.
         this.unreachable(client, node);
-      } else {
+      } else if (
+        reason === Reason.REASON_ORDER_TIMEOUT ||
+        reason === Reason.REASON_ORDER_FAILED
+      ) {
         // A route again, though the order failed on it: the log's last word
-        // on the route is no longer true, and the report says what is.
+        // on the route is no longer true, and the report says what is. Only
+        // for a failure that shows the order went out on a path: one with no
+        // reason (the admin node's channel gone, its own deadline) or refused
+        // at this end says nothing about the route.
         const route = this.routes.get(nodeId);
         if (route) {
           this.routes.delete(nodeId);
