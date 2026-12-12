@@ -257,9 +257,9 @@ Remember: a subnet gateway and every peer accessing its advertised subnet must r
 | MCP (`mcp`) | — | Caddy (`/mcp`) | `guardian-edge` |
 | OTel Collector | — | Caddy (OTLP/gRPC paths) | `guardian-edge`, `guardian-internal` |
 | PostgreSQL, Prometheus | — | Internal stack services only | `guardian-internal` |
-| Admin nodes (in `api`) | Ephemeral outbound UDP | Dials this Guardian's genesis nodes; accepts no inbound connections | `guardian-edge` |
+| Admin nodes (in `api`) | Ephemeral outbound UDP | Dials this Guardian's genesis nodes, then the issuer's bootstrap addresses; accepts no inbound connections | `guardian-edge` |
 
-Genesis node UDP ports live on the operator's genesis hosts, not on the Guardian control-plane host. Guardian stores their `publicAddr` values for manifests and connects to them outbound from its admin nodes.
+Genesis node UDP ports live on the operator's genesis hosts, not on the Guardian control-plane host. Guardian stores their `publicAddr` values for manifests and connects to them outbound from its admin nodes, along with the issuer's bootstrap addresses from its credential, so admin nodes reach members through the tree above when no genesis node of Guardian's own is commissioned.
 
 ---
 

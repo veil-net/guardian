@@ -52,8 +52,9 @@ accepts only the shared bearer token mounted into the collector and API.
 Guardian does not handle peer NAT traversal or relaying; operator-hosted genesis
 nodes perform relaying for sub-realms. The stack's only presence on the overlay
 is one per-realm admin node (`anchord`), which dials outbound UDP to genesis
-nodes to query member telemetry and execute temporary 10-minute operator actions
-(blocks, compartment moves, subnet changes). When `GUARDIAN_CONSOLE_CONTROL=off`,
+nodes (this Guardian's own, then the issuer's) to query member telemetry and
+execute temporary 10-minute operator actions (blocks, compartment moves, subnet
+changes). When `GUARDIAN_CONSOLE_CONTROL=off`,
 admin nodes never receive control capabilities; operators instead download a
 short-lived CLI control manifest to run actions from `conflux`. See
 [overlay.md](overlay.md) and [observability.md](observability.md).
