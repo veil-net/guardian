@@ -5,15 +5,17 @@ import { ArrowDownIcon } from "lucide-react"
 
 import { History } from "@/components/console/node-telemetry/history"
 import { Loading, StatusDot } from "@/components/console/primitives"
-import { NowGauges } from "@/components/console/node-telemetry/now-gauges"
+import { NowGauges, OtlpGauges } from "@/components/console/node-telemetry/now-gauges"
 import { useConsole, type NodeView } from "@/hooks/use-console"
+import type { ApiNodeInBand } from "@/lib/guardian/api-types"
 import { useNodeInBand } from "@/hooks/use-node-metrics"
 import { ago } from "@/lib/guardian/format"
 import { ReadError } from "@/components/console/states"
 
 /**
  * A node's metrics: what it says now, as gauges from the admin node's last
- * in-band answer, then what it exported over OTLP, as line charts over a range.
+ * in-band answer or, when that is missing or too old to count, from the node's
+ * own OTLP export; then what it exported over OTLP, as line charts over a range.
  */
 export function MetricsTab({ n }: { n: NodeView }) {
   const historyRef = React.useRef<HTMLElement>(null)
@@ -61,7 +63,21 @@ function Silent({ title, line, note }: { title: string; line: string; note?: str
   )
 }
 
-/** The admin node's last answer, or why there is none. */
+/** Where in-band stands for a node whose figures come from elsewhere: one line, beside them. */
+function inBandNote({ inBand, answer, failure, askedAt }: ApiNodeInBand): string {
+  if (inBand.state === "withheld" || inBand.state === "failed")
+    return `In-band: no admin node in this realm: ${inBand.reason ?? inBand.state}.`
+  if (failure) return askedAt ? `In-band: last request ${ago(askedAt)}: ${failure}.` : `In-band: ${failure}.`
+  if (answer) return `In-band: last answered ${ago(answer.at)}.`
+  return "In-band: not asked yet."
+}
+
+/**
+ * The node now, as the API counts it (`mergeTelemetry`): the admin node's
+ * answer while it is fresh, the node's own OTLP export otherwise, so the panel
+ * says what the fleet's pages say. "No response" is for a node neither has
+ * heard from.
+ */
 function Now({ n }: { n: NodeView }) {
   const g = useConsole()
   const q = useNodeInBand(n.realm, n.id, { enabled: !n.revoked, poll: g.live })
@@ -72,6 +88,15 @@ function Now({ n }: { n: NodeView }) {
   if (q.error) return <ReadError title="Node state could not be loaded" error={q.error} retry={q} className="p-0" />
 
   const { inBand, answer, failure, askedAt } = q.data
+  if (!t.silent && t.source === "otlp")
+    return (
+      <div className="flex flex-col gap-4">
+        <p className="text-xs text-foreground/60">
+          OTLP · exported {t.last}, as Prometheus holds it. {inBandNote(q.data)}
+        </p>
+        <OtlpGauges t={t} />
+      </div>
+    )
   if (!answer) {
     if (inBand.state === "withheld" || inBand.state === "failed")
       return <Silent title="No admin node" line={`No admin node in this realm: ${inBand.reason ?? inBand.state}.`} />
@@ -80,7 +105,7 @@ function Now({ n }: { n: NodeView }) {
         <Silent
           title="No response"
           line={askedAt ? `Last request ${ago(askedAt)}: ${failure}.` : `The admin node's last request: ${failure}.`}
-          note={`The admin node queries every node at a short interval. Figures appear here once ${n.name} answers.`}
+          note={`The admin node queries every node at a short interval. Figures appear here once ${n.name} answers${n.exports ? " or its OTLP export arrives" : ""}.`}
         />
       )
     if (t.silent && t.why === "never reported")

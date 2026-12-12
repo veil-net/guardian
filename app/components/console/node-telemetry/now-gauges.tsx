@@ -5,6 +5,7 @@ import * as React from "react"
 import { Eyebrow } from "@/components/console/primitives"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import type { ApiInBandSample, ApiNodeInBand } from "@/lib/guardian/api-types"
+import type { NodeTelemetry } from "@/lib/guardian/types"
 import { uptime } from "@/lib/guardian/format"
 import { formatMetric, groupOfMetric, humanize, METRIC_GROUPS, unitOfName } from "@/lib/guardian/metric-format"
 import { cn } from "cn"
@@ -158,6 +159,38 @@ export function NowGauges({ answer }: { answer: Answer }) {
           </Table>
         </section>
       )}
+    </div>
+  )
+}
+
+/**
+ * The node now, as its own OTLP export last said it: the gauges the API keeps
+ * of it, grouped as the in-band tiles are. OTLP carries no uptime, and these
+ * no counters: the History below charts the rest.
+ */
+export function OtlpGauges({ t }: { t: Extract<NodeTelemetry, { silent: false }> }) {
+  const gauge = (name: string, value: number): ApiInBandSample => ({ name, labels: {}, kind: "gauge", value, observations: null })
+  const samples = [
+    gauge("anchor_connections", t.conn),
+    gauge("anchor_peers_known", t.peers),
+    gauge("anchor_neighbors", t.neigh),
+    ...(t.mtu === null ? [] : [gauge("anchor_overlay_mtu_bytes", t.mtu)]),
+    gauge("anchor_routes_served", t.routes),
+    gauge("anchor_relay_circuits", t.relay),
+  ]
+  const status: Gauge[] = [
+    { key: "reachability", label: "Reachability", value: t.reach, zero: t.reach === "unknown" },
+  ]
+
+  return (
+    <div className="flex flex-col gap-5">
+      <GaugeGroup title="Status" now={status} since={[]} />
+      {METRIC_GROUPS.map((group) => {
+        const here = samples.filter((s) => groupOfMetric(s.name) === group)
+        if (!here.length) return null
+        const { now, since } = gaugesOf(here)
+        return <GaugeGroup key={group} title={group} now={now} since={since} />
+      })}
     </div>
   )
 }

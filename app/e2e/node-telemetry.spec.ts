@@ -1,3 +1,5 @@
+import type { Page } from "@playwright/test"
+
 import { expect, nodeSheet, test } from "./fixtures"
 
 /**
@@ -112,4 +114,96 @@ test("its renewals are its own whole record, not its latest attempt alone", asyn
   // Renewed every thirty days since it was commissioned in June: four, all on one page.
   await expect(sheet.locator("tbody tr")).toHaveCount(4)
   await expect(sheet.getByRole("button", { name: "Load older" })).toHaveCount(0)
+})
+
+/**
+ * A node the admin node cannot reach in-band, whose OTLP export still lands
+ * (#70): the realm's telemetry says so, as the API merges it (`source: "otlp"`),
+ * and its in-band read has no answer. `inBand` is the in-band read's own state.
+ */
+async function otlpOnly(
+  page: Page,
+  {
+    inBand = { state: "running", reason: null },
+    lastAnswer = false,
+  }: { inBand?: { state: string; reason: string | null }; lastAnswer?: boolean } = {}
+) {
+  const askedAt = new Date(Date.now() - 28_000).toISOString()
+  const failure = inBand.state === "running" ? "no route from the admin node" : null
+  await page.route("**/api/guardian/realms/g/nodes/n-genesis-1/in-band", async (route) => {
+    // An answer from before the route was lost, kept by the API but too old to count.
+    const answer = lastAnswer
+      ? { ...((await (await route.fetch()).json()) as { answer: object }).answer, at: new Date(Date.now() - 600_000).toISOString() }
+      : null
+    await route.fulfill({ json: { inBand, askedAt: failure ? askedAt : null, failure, answer } })
+  })
+  await page.route("**/api/guardian/realms/g/telemetry", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { nodes: { node: { id: string }; telemetry: Record<string, unknown> }[] }
+    for (const x of body.nodes) {
+      if (x.node.id !== "n-genesis-1") continue
+      const lastSeen = new Date(Date.now() - 20_000).toISOString()
+      Object.assign(x.telemetry, {
+        source: "otlp",
+        lastSeen,
+        otlpLastSeen: lastSeen,
+        uptimeSeconds: null,
+        connections: 7,
+        inBand: { askedAt: failure ? askedAt : null, failure },
+      })
+    }
+    await route.fulfill({ response, json: body })
+  })
+}
+
+test("shows the OTLP figures, not No response, when only the node's OTLP export is heard", async ({ page }) => {
+  await otlpOnly(page)
+  await page.goto("/protect/telemetry")
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
+  const now = sheet.getByRole("region", { name: "Now" })
+  await expect(now.getByText(/^OTLP · exported \d+s ago/)).toBeVisible()
+  await expect(now.getByText("No response")).toHaveCount(0)
+  // The in-band failure stays in view, as a note beside the figures.
+  await expect(now).toContainText("In-band: last request")
+  await expect(now).toContainText("no route from the admin node")
+  const connectivity = now.getByRole("region", { name: "Connectivity" })
+  await expect(connectivity.getByText("Connections", { exact: true })).toBeVisible()
+  await expect(connectivity.getByText("7", { exact: true })).toBeVisible()
+})
+
+test("shows the OTLP figures when the realm has no admin node to ask", async ({ page }) => {
+  await otlpOnly(page, { inBand: { state: "withheld", reason: "the realm's credential is not held here" } })
+  await page.goto("/protect/telemetry")
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
+  const now = sheet.getByRole("region", { name: "Now" })
+  await expect(now.getByText(/^OTLP · exported \d+s ago/)).toBeVisible()
+  await expect(now.getByText("No admin node", { exact: true })).toHaveCount(0)
+  await expect(now).toContainText("no admin node in this realm: the realm's credential is not held here")
+})
+
+test("shows the OTLP figures over an in-band answer too old to count", async ({ page }) => {
+  await otlpOnly(page, { lastAnswer: true })
+  await page.goto("/protect/telemetry")
+  await page.getByRole("button", { name: "Open genesis-1" }).click()
+  const sheet = nodeSheet(page, "genesis-1")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
+  const now = sheet.getByRole("region", { name: "Now" })
+  await expect(now.getByText(/^OTLP · exported \d+s ago/)).toBeVisible()
+  await expect(now.getByText(/^In-band · answered/)).toHaveCount(0)
+  await expect(now).toContainText("no route from the admin node")
+  await expect(now.getByRole("region", { name: "Connectivity" }).getByText("7", { exact: true })).toBeVisible()
+})
+
+test("says No response only when neither path has heard from the node", async ({ page }) => {
+  await page.goto("/protect/telemetry?realm=office")
+  await page.getByRole("button", { name: "Open ws-ops-03" }).click()
+  const sheet = nodeSheet(page, "ws-ops-03")
+  await sheet.getByRole("tab", { name: "Telemetry" }).click()
+  const now = sheet.getByRole("region", { name: "Now" })
+  await expect(now.getByText("No response", { exact: true })).toBeVisible()
+  await expect(now).toContainText("no route from the admin node")
 })
