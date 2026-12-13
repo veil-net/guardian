@@ -79,6 +79,8 @@ test("the prompts carry the guards of guardian's own MCP prompts", () => {
 
 test("a hunt starts where guardian says the next run does, and one cadence back, an hour at least, where it cannot read that", () => {
   expect(promptOf("hunt", 60)).toContain("guardian://agent/last-check-in")
+  // ChatGPT reads no resources: the same answer is a tool.
+  expect(promptOf("hunt", 60)).toContain("get_last_check_in")
   expect(promptOf("hunt", 60)).toContain("start the last hour before now")
   // A cloud task runs hourly at most: a shorter span would leave the rest of each hour unhunted.
   expect(promptOf("hunt", 15)).toContain("start the last hour before now")

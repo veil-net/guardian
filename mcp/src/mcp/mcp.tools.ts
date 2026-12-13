@@ -1627,7 +1627,7 @@ export function registerGuardianTools(
     );
   }
 
-  registerHuntTools(register, api, ctx);
+  registerHuntTools(register, api, ctx, caller);
   registerPlanTools(register, api, ctx, caller);
 
   return registered;

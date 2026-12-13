@@ -150,6 +150,7 @@ test("the admin turns their agent on, to hunt every realm", async ({ as, request
       "compare_flow_windows",
       "report_finding",
       "check_in",
+      "get_last_check_in",
     ])
   )
   expect(tools).not.toContain("block_node")
@@ -377,6 +378,9 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   ).toBe(true)
   expect(every.behind, "a realm never named is furthest behind").not.toBe(realmId)
   expect(every.run).toBeNull()
+  // A client that reads no resources (ChatGPT) has the same answers as a tool.
+  expect((await tool(request, "get_last_check_in", { realmId })).hunt).toEqual(office)
+  expect((await tool(request, "get_last_check_in", {})).hunt).toEqual(every)
 })
 
 test("the console shows the three findings, and the block it suggested has not run", async ({ as }) => {
