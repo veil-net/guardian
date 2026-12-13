@@ -1645,8 +1645,10 @@ export const agentAccounts = pgTable('agent_accounts', {
   /**
    * The end guardian last gave its account: when made, or renewed by its owner
    * turning a task on. An end that differs was set by an admin on Service
-   * accounts, and guardian never moves it. Null on an agent linked before
-   * guardian kept it, whose end is taken as guardian's.
+   * accounts, and guardian never moves it. A renewal writes it in the
+   * account's own turn (`ServiceAccountsService.update`). An agent linked
+   * before guardian kept it took its account's end then (migration 0010);
+   * one still null is taken as guardian's.
    */
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true })

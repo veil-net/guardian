@@ -73,8 +73,9 @@ import { NoMatch } from "@/components/console/data-toolbar"
  * how much it fixes, the running total, and what a stricter policy would add.
  * Where an AI agent has written its analysis of a realm's plan, over the NIST
  * plan and the window it wrote for, the steps it named come first in its
- * order, with its owners, dates and guidance, and the computed plan is one
- * click away. Auditors and up.
+ * order (across realms, within that realm's places in each phase of the
+ * computed order), with its owners, dates and guidance, and the computed plan
+ * is one click away. Auditors and up.
  */
 export function PlanView() {
   return (
@@ -436,10 +437,11 @@ const agentCols = "md:grid md:grid-cols-[1.5rem_minmax(0,1fr)_7rem_3rem_7.5rem] 
 /**
  * The steps in the agent's order, each with what it said of it; then the
  * computed steps it named none of (the inventory moved on, or it left them),
- * in the plan's order. Across realms the computed order holds, so a realm
- * with no analysis keeps its urgent steps ahead of another's later ones: each
- * analysed realm's steps take that realm's places in it, those its agent named
- * first, in its order, then the rest in the plan's.
+ * in the plan's order. Across realms the computed phase order holds, so a
+ * realm with no analysis keeps its urgent steps ahead of another's later ones:
+ * each analysed realm's steps of a phase take that realm's places in that
+ * phase, those its agent named first, in its order, then the rest in the
+ * plan's. Each row the agent did not name says so.
  */
 function AgentSteps({
   plans,
@@ -467,19 +469,22 @@ function AgentSteps({
   const named = new Set(ordered.map((o) => o.c.key))
   const rest = shown.filter((c) => !named.has(c.key))
   if (new Set(shown.map((c) => c.realmId)).size > 1) {
-    // Each realm's steps, in the order they take its places: its agent's, then the plan's.
+    // Each realm's steps of a phase, in the order they take its places in that phase: its agent's, then the plan's.
+    const place = (c: ScopedStep) => `${c.realmId}|${c.phase}`
     const queue = new Map<string, { c: ScopedStep; s: ApiAgentPlanStep | null }[]>()
     for (const o of [...ordered, ...rest.map((c) => ({ c, s: null }))]) {
-      queue.set(o.c.realmId, [...(queue.get(o.c.realmId) ?? []), o])
+      const q = queue.get(place(o.c))
+      if (q) q.push(o)
+      else queue.set(place(o.c), [o])
     }
-    const across = shown.map((c) => queue.get(c.realmId)!.shift()!)
+    const across = shown.map((c) => queue.get(place(c))!.shift()!)
     return (
       <>
         <AgentHeader />
         <ol aria-label="By phase across realms, each realm's in its agent's order" className="divide-y">
           {across.map(({ c, s }) => (
             <li key={c.key}>
-              <AgentStep c={c} s={s} computed={step.get(c.key)!} flows={flows} inv={inv} scope={scope} />
+              <AgentStep c={c} s={s} computed={step.get(c.key)!} flows={flows} inv={inv} scope={scope} unnamed />
             </li>
           ))}
         </ol>
@@ -536,6 +541,7 @@ function AgentStep({
   flows,
   inv,
   scope,
+  unnamed = false,
 }: {
   c: ScopedStep
   s: ApiAgentPlanStep | null
@@ -543,6 +549,8 @@ function AgentStep({
   flows: number
   inv: ScopedInventory
   scope: PlanParams
+  /** Say, at every width, that a step it did not name is not in its analysis: no heading says so here. */
+  unnamed?: boolean
 }) {
   const phase = PHASES.find((p) => p.key === c.phase)!
   const pairs = inventoryHref({ realm: c.realmId, window: scope.window, policy: scope.policy, q: c.subject })
@@ -585,6 +593,8 @@ function AgentStep({
             </span>
             {target && <span className="text-muted-foreground">by {target}</span>}
           </>
+        ) : unnamed ? (
+          <span className="text-muted-foreground">Not in the agent&apos;s analysis</span>
         ) : (
           <span className="text-muted-foreground max-md:hidden">—</span>
         )}

@@ -71,6 +71,13 @@
       "when": 1797156835197,
       "tag": "0009_agent_expiry",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797157729580,
+      "tag": "0010_agent_expiry_backfill",
+      "breakpoints": true
     }
   ]
 }

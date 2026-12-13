@@ -232,11 +232,12 @@ const endsSoon = (sa: ApiServiceAccount) =>
 
 /**
  * Why no AI client can reach guardian as the agent, or soon will not, and how
- * that ends. An account expired or within a month of its end is renewed for a
- * year by turning a task on, the one it already does when it does one; one
- * guardian paused because every task went off (the API's `pausedByTasks`) is
- * enabled by turning one on; one an admin disabled stays so until an admin
- * enables it on Service accounts, whatever its tasks.
+ * that ends. An account expired or within a month of an end guardian gave is
+ * renewed for a year by turning a task on, the one it already does when it
+ * does one, an expired one with a new secret; an end an admin set is theirs,
+ * and only they move it; one guardian paused because every task went off (the
+ * API's `pausedByTasks`) is enabled by turning one on; one an admin disabled
+ * stays so until an admin enables it on Service accounts, whatever its tasks.
  */
 function AccountNotice({
   sa,
@@ -258,11 +259,14 @@ function AccountNotice({
   async function renew(t: AgentTask) {
     setError("")
     try {
-      const after = (await turnOn.mutateAsync({ task: t })).account
+      const change = await turnOn.mutateAsync({ task: t })
+      const after = change.account
       // Said from the answer: a turn-on the API did not renew it with says nothing it did not do.
       if (after?.expiresAt && ms(after.expiresAt) > ms(sa.expiresAt))
         g.flash("Your agent's account is renewed for a year.")
-      else setError("Its account was not renewed: the API renews it only within a month of its end.")
+      // An admin set its end since this was drawn: the notice, drawn again from the answer, says who moves it.
+      else if (!change.expiryByAdmin)
+        setError("Its account was not renewed: the API renews it only within a month of its end.")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -270,8 +274,10 @@ function AccountNotice({
   const renewal = byAdmin
     ? `An admin set its end: ${g.isAdmin ? "extend it" : "ask one to extend it"} on Service accounts.`
     : task
-      ? "Renew it for another year."
-      : "Turn a task on to renew it for a year."
+      ? sa.expired
+        ? "Renew it for another year, with a new secret for your AI clients."
+        : "Renew it for another year."
+      : `Turn a task on to renew it for a year${sa.expired ? ", with a new secret for your AI clients" : ""}.`
   const words =
     label === "Disabled"
       ? paused
@@ -416,7 +422,8 @@ function AccountExpiry({ sa }: { sa: ApiServiceAccount }) {
 /**
  * Turning a task on from Setup. An expired account is renewed only with a new
  * secret, which the API answers once: it is shown as a rotation's is, since
- * the old one stopped with the account.
+ * the old one stopped with the account, and the mutation then lets go of it,
+ * so it goes with the dialog (`gcTime: 0`) though the switch that asked stays.
  */
 function useTurnOnShowingSecret() {
   const g = useConsole()
@@ -432,6 +439,10 @@ function useTurnOnShowingSecret() {
         rotated: true,
         next: "Its old secret stopped with the account: give this one to every AI client, on the Setup tab's step 2.",
       })
+    if (change.clientSecret) {
+      turnOn.reset()
+      return { ...change, clientSecret: undefined }
+    }
     return change
   }
   return { isPending: turnOn.isPending, mutateAsync }

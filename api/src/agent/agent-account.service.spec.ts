@@ -254,9 +254,10 @@ describe('AgentAccountService', () => {
       paused = false,
       expiresAt = '2027-12-13T00:00:00.000Z',
       // The end guardian last gave it: the account's own, unless an admin moved it.
-      endGiven = expiresAt,
+      endGiven = undefined as string | null | undefined,
     } = {},
   ) => {
+    const given = endGiven === undefined ? expiresAt : endGiven;
     answers.push([
       /from "agent_accounts"/,
       scopes
@@ -268,7 +269,7 @@ describe('AgentAccountService', () => {
               blockNodes: block,
               pausedByTasks: paused,
               redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
-              expiresAt: endGiven === null ? null : new Date(endGiven),
+              expiresAt: given === null ? null : new Date(given),
               updatedAt: new Date(),
             }),
           ]
@@ -774,8 +775,9 @@ describe('AgentAccountService', () => {
     const renewed = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
     expect(applied[0]).toMatchObject({ expiresInDays: 365 });
     expect(renewed.expiryByAdmin).toBe(false);
-    // Kept as the end guardian gave, so it renews it again next year.
-    expect(endWrites()).toContain('2027-12-23T00:00:00.000Z');
+    // Kept as the end guardian gave by the renewal's own turn
+    // (`ServiceAccountsService.update`), never by a write apart from it.
+    expect(endWrites()).not.toContain('2027-12-23T00:00:00.000Z');
 
     // An admin moved its end on Service accounts: it is theirs, expired or near.
     for (const expired of [false, true]) {

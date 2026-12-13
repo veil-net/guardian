@@ -440,6 +440,17 @@ describe('ServiceAccountsService & prefix fence', () => {
     expect(sets).toContainEqual(
       expect.objectContaining({ pausedByTasks: false }),
     );
+
+    // An end the admin sets is theirs: the agent's record of the end
+    // guardian gave stays, so the two differ and read as the admin's.
+    const ends: Record<string, unknown>[] = [];
+    await svc(
+      [[saRow(['realms:read', 'findings:write'])], [], [agentRow]],
+      ends,
+    ).update('sa-uuid-1', { expiresInDays: 7 }, actor);
+    expect(ends.filter((v) => !('scopes' in v))).not.toContainEqual(
+      expect.objectContaining({ expiresAt: expect.anything() as unknown }),
+    );
   });
 
   describe('an admin’s realm edit of a person’s agent', () => {
@@ -679,7 +690,7 @@ describe('ServiceAccountsService & prefix fence', () => {
     ).resolves.toMatchObject({ scopes: ['realms:read', 'findings:write'] });
   });
 
-  it('decides guardian’s pause of a person’s agent in the same turn as its own enable or disable', async () => {
+  it('decides guardian’s pause of a person’s agent, and records its renewal’s end, in the same turn as its own change', async () => {
     /** The agent's own change, with the pause as this turn reads it; what it set. */
     const agentChange = async (
       enabled: boolean,
@@ -742,6 +753,17 @@ describe('ServiceAccountsService & prefix fence', () => {
     expect(neither.sets).not.toContainEqual(
       expect.objectContaining({ pausedByTasks: expect.anything() as unknown }),
     );
+
+    // Guardian's renewal records the end it gave in the same turn as the
+    // account's: written apart, a failure between the two would leave its
+    // own end read as an admin's for good.
+    const renewal = await agentChange(true, false, {}, () => ({
+      expiresInDays: 365,
+    }));
+    const [accountSet] = renewal.sets.filter((v) => 'scopes' in v);
+    expect(renewal.sets).toContainEqual({
+      expiresAt: accountSet.expiresAt as Date,
+    });
 
     // Nor does a disable of an account already disabled (an admin's): it
     // stays the admin's, never guardian's pause.

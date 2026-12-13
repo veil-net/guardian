@@ -215,9 +215,11 @@ function markFinding(f: unknown): unknown {
 /**
  * Where the inventory's answers carry words a remote party chose: a server's
  * name (and the `name:port` a report's example or a step's subject makes of
- * it), the application behind a pair, a TLS server name, a pair's handshake
- * facts, and an agent's report sections, which may quote them. A plan step's
- * `key` names its server too; an agent passes it back as the string it holds.
+ * it), the application behind a pair, a TLS server name, the key exchange's
+ * group (for SSH, the far end's), a pair's handshake facts and the sentence
+ * `why` builds from them (the post-quantum group a client offered). A plan
+ * step's `key` names its server too; an agent passes it back as the string it
+ * holds.
  */
 const INVENTORY_UNTRUSTED = [
   'server',
@@ -225,19 +227,27 @@ const INVENTORY_UNTRUSTED = [
   'serverName',
   'service',
   'subject',
+  'group',
   'evidence',
-  'narrative',
+  'why',
 ];
+/** An agent's report sections, which may quote those words; when and from what it wrote them is guardian's. */
+const NARRATIVE_UNTRUSTED = ['summary', 'changes', 'risks', 'recommendations'];
+/** Guardian's own catalogue: a control's evidence names guardian's records, not a remote party's words. */
+const INVENTORY_OWN = ['compliance'];
 
 function markInventoryValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(markInventoryValue);
   if (!isJson(value)) return value;
   const out: Json = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] =
-      INVENTORY_UNTRUSTED.includes(k) || (k === 'key' && 'subject' in value)
-        ? wrap(v)
-        : markInventoryValue(v);
+    out[k] = INVENTORY_OWN.includes(k)
+      ? v
+      : k === 'narrative' && isJson(v)
+        ? marked(v, NARRATIVE_UNTRUSTED)
+        : INVENTORY_UNTRUSTED.includes(k) || (k === 'key' && 'subject' in value)
+          ? wrap(v)
+          : markInventoryValue(v);
   }
   return out;
 }
@@ -585,7 +595,7 @@ export function registerHuntTools(
     {
       title: 'Get Observer Coverage',
       description:
-        'Which of a realm’s nodes are observed: sending records in the last hour, silent, or not sending flows at all, with the packet copies each node’s capture lost in the last hour. Read it first: a node not observed shows nothing, which is not the same as nothing happening. `prometheus` says whether the metrics store those losses come from was read (`ok`), is `down`, or is `none`: where it is not `ok`, a null loss is unknown, not none.',
+        'Which of a realm’s nodes are observed: sending records in the last hour, silent, or not sending flows at all, with the packet copies each node’s capture lost in the last hour. Read it first: a node not observed shows nothing, which is not the same as nothing happening. `prometheus` says whether the metrics store those losses come from was read (`ok`), is `down`, or is `none`: where it is not `ok`, every loss is null and unknown; under `ok`, a null is a node that exported no count, also unknown, and 0 is a capture that lost nothing.',
       inputSchema: { realmId: REALM },
       annotations: READ_ONLY,
     },

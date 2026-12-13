@@ -89,8 +89,9 @@ function renewable(account: { expired: boolean; expiresAt: string }): boolean {
 
 /**
  * Whether the account's end is the one guardian gave it, which turning a task
- * on may renew; one an admin set is theirs. An agent linked before guardian
- * kept its end has none recorded, and its end is taken as guardian's.
+ * on may renew; one an admin set is theirs. An agent with none recorded
+ * (migration 0010 gave each agent then its account's end) is taken as
+ * guardian's.
  */
 function endIsGuardians(
   agent: Pick<Agent, 'expiresAt'>,
@@ -402,12 +403,9 @@ export class AgentAccountService {
           actor,
           'agent',
         );
-        await this.save(
-          who,
-          account.id,
-          after,
-          renewed ? new Date(account.expiresAt) : undefined,
-        );
+        // A renewal's end was kept with the account's, in its turn
+        // (`ServiceAccountsService.update`).
+        await this.save(who, account.id, after);
         expiryByAdmin = !renewed && !endIsGuardians(given, account);
       }
       return {

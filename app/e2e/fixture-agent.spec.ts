@@ -289,6 +289,62 @@ test.describe("the agent's account", () => {
     expect(kept.expiryByAdmin).toBe(true)
   })
 
+  test("a task turned on renews guardian's end near it, and an expired one only with a new secret", () => {
+    const DAY = 24 * 60 * 60 * 1000
+    /** The fixture console's own person's agent, its account as given, its end guardian's: what a turn-on does. */
+    const turnedOn = (over: Partial<ApiServiceAccount>) => {
+      let account = { ...SERVICE_ACCOUNTS.find((s) => s.id === FIXTURE_AGENT_ID)!, ...over }
+      const rotated: string[] = []
+      const unused = () => {
+        throw new Error("not asked in this spec")
+      }
+      const agents = createFixtureAgents({
+        accounts: () => [account],
+        create: unused,
+        update: (_id, change) => (account = { ...account, ...change }),
+        rotate: (id) => {
+          rotated.push(id)
+          return { id, clientId: account.clientId, clientSecret: "gsec_rotated" }
+        },
+        record: unused,
+        realms: () => [{ id: "office", createdAt: "2026-09-01T00:00:00Z" }],
+        me: { username: SESSION.username, subject: SESSION.subject },
+        now: getNow(),
+      })
+      const caller = {
+        person: SESSION.username,
+        subject: SESSION.subject,
+        admin: true,
+        readsEveryone: true,
+        operates: null,
+        readable: null,
+      }
+      const change = agents(
+        "POST",
+        ["agent", "tasks", "hunt", "on"],
+        new URLSearchParams(),
+        {},
+        caller
+      ) as unknown as ApiAgentAccountChange
+      return { change, rotated, account }
+    }
+    const year = new Date(getNow() + 365 * DAY).toISOString()
+
+    // Ten days from guardian's end: renewed, its secret still good, so none is made.
+    const near = turnedOn({ expiresAt: new Date(getNow() + 10 * DAY).toISOString() })
+    expect(near.change.account!.expiresAt).toBe(year)
+    expect(near.change.expiryByAdmin).toBe(false)
+    expect(near.change.clientSecret).toBeUndefined()
+    expect(near.rotated).toEqual([])
+
+    // Expired on guardian's end: renewed with a new secret, answered once, so the old one stays dead.
+    const expired = turnedOn({ expiresAt: new Date(getNow() - DAY).toISOString(), expired: true })
+    expect(expired.rotated).toEqual([FIXTURE_AGENT_ID])
+    expect(expired.change.clientSecret).toBe("gsec_rotated")
+    expect(expired.change.account!).toMatchObject({ expiresAt: year, expired: false })
+    expect(expired.change.expiryByAdmin).toBe(false)
+  })
+
   test("an admin may not enable a person's agent while every task of it is off, and may with one on", () => {
     const api = backend()
     const account = accountNamed(api, "agent-r.okafor")

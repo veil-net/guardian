@@ -549,7 +549,8 @@ test.describe("the Agent page's setup, changed", () => {
     await accountIs(page, { expired: true, expiresAt: "2026-01-01T00:00:00Z" })
     await page.goto("/protect/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "has expired" })
-    await expect(notice).toContainText("Renew it for another year.")
+    // Said before the press: an expired account comes back only with a new secret.
+    await expect(notice).toContainText("Renew it for another year, with a new secret for your AI clients.")
     const renew = page.waitForRequest(
       (r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/guardian/agent/tasks/hunt/on"
     )
@@ -559,9 +560,7 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(toast(page, "Your agent's account is renewed for a year.")).toBeVisible()
   })
 
-  test("an expired account comes back only with a new secret, shown once, so the old one stays dead", async ({
-    page,
-  }) => {
+  test("a secret a turn-on answers is shown once, as a rotation's is", async ({ page }) => {
     await accountIs(page, { expired: true, expiresAt: "2026-01-01T00:00:00Z" })
     await page.route("**/api/guardian/agent/tasks/hunt/on", async (route) => {
       const res = await route.fetch()
@@ -582,6 +581,46 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(notice).toContainText("An admin set its end: extend it on Service accounts.")
     await expect(notice.getByRole("button", { name: "Renew" })).toHaveCount(0)
     await expect(notice).not.toContainText("Renew it for another year.")
+  })
+
+  test("a renewal refused because an admin has since set its end says who moves it, not why the API would", async ({
+    page,
+  }) => {
+    // Between the read and the press an admin set its end: the API answers it unrenewed, and the end theirs, from
+    // then on.
+    let byAdmin = false
+    await page.route("**/api/guardian/agent/account", async (route) => {
+      if (route.request().method() !== "GET") return route.continue()
+      const res = await route.fetch()
+      const a = (await res.json()) as { account: Record<string, unknown> | null }
+      await route.fulfill({
+        response: res,
+        json: {
+          ...a,
+          expiryByAdmin: byAdmin,
+          account: a.account && { ...a.account, expiresAt: "2026-10-03T00:00:00Z" },
+        },
+      })
+    })
+    await page.route("**/api/guardian/agent/tasks/hunt/on", async (route) => {
+      byAdmin = true
+      const res = await route.fetch()
+      const a = (await res.json()) as { account: Record<string, unknown> | null }
+      await route.fulfill({
+        response: res,
+        json: {
+          ...a,
+          account: a.account && { ...a.account, expiresAt: "2026-10-03T00:00:00Z" },
+          expiryByAdmin: true,
+        },
+      })
+    })
+    await page.goto("/protect/agent?tab=setup")
+    const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
+    await notice.getByRole("button", { name: "Renew" }).click()
+    await expect(notice).toContainText("An admin set its end: extend it on Service accounts.")
+    await expect(notice).not.toContainText("Its account was not renewed")
+    await expect(notice.getByRole("button", { name: "Renew" })).toHaveCount(0)
   })
 
   test("an account within a month of its end offers to renew it", async ({ page }) => {

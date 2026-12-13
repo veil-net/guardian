@@ -422,16 +422,25 @@ export class ServiceAccountsService {
             .where(eq(serviceAccounts.id, existing.id))
             .returning();
 
-          if (
-            body.enabled !== undefined &&
-            (from === 'agent' ? body.enabled !== existing.enabled : agent)
-          ) {
+          const agentRecord = {
             // The agent's own disable is guardian's pause, which its next task
             // turned on undoes (`AgentAccountService.turnOn`). An admin's
             // enable or disable is theirs, which it does not.
+            ...(body.enabled !== undefined &&
+            (from === 'agent' ? body.enabled !== existing.enabled : agent)
+              ? { pausedByTasks: from === 'agent' && !body.enabled }
+              : {}),
+            // The end guardian gives its agent, kept with the account's in
+            // this turn: one written apart could be lost, and its own end
+            // then read as an admin's for good.
+            ...(from === 'agent' && body.expiresInDays !== undefined
+              ? { expiresAt: nextExpiresAt }
+              : {}),
+          };
+          if (Object.keys(agentRecord).length > 0) {
             await tx
               .update(agentAccounts)
-              .set({ pausedByTasks: from === 'agent' && !body.enabled })
+              .set(agentRecord)
               .where(eq(agentAccounts.serviceAccountId, existing.id));
           }
           if (body.realmScope !== undefined || body.realmIds !== undefined) {

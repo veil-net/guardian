@@ -382,7 +382,12 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   expect(every.run).toBeNull()
   // A client that reads no resources (ChatGPT) has the same answers as a tool.
   expect((await tool(request, "get_last_check_in", { realmId })).hunt).toEqual(office)
-  expect((await tool(request, "get_last_check_in", {})).hunt).toEqual(every)
+  // Every realm's `from` is a cadence back from the clock for a realm never named, worked out on each read: the rest
+  // is the same, and it is no earlier than the resource's.
+  const viaTool: Next = (await tool(request, "get_last_check_in", {})).hunt
+  expect({ ...viaTool, from: null }).toEqual({ ...every, from: null })
+  expect(Date.parse(viaTool.from)).toBeGreaterThanOrEqual(Date.parse(every.from))
+  expect(Date.parse(viaTool.from)).toBeLessThan(Date.parse(started))
 })
 
 test("the console shows the three findings, and the block it suggested has not run", async ({ as }) => {

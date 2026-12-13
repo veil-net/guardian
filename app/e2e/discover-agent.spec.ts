@@ -144,6 +144,44 @@ test.describe("the plan with the agent's analysis", () => {
     await expect(fieldRows.nth(1)).toContainText("Replace the WireGuard tunnel")
   })
 
+  test("across realms, an agent's order never moves a step out of its phase: no exposed step follows a later one", async ({
+    page,
+  }) => {
+    // office's agent names every step, its last first: later ones ahead of those exposed now.
+    await officeAgentPlan(page, (p) => ({
+      ...p,
+      steps: [...p.steps].reverse().map((s, i) => ({ ...s, order: i + 1 })),
+    }))
+    await page.goto("/discover/plan?realm=all")
+    const rows = steps(page)
+      .getByRole("list", { name: "By phase across realms, each realm's in its agent's order" })
+      .locator(":scope > li")
+    await expect(rows).toHaveCount(18)
+    const seen = await rows.evaluateAll((lis) =>
+      lis.map((li) => ({
+        n: Number(li.querySelector("[id^=step-]")!.id.slice("step-".length)),
+        realm: new URL(li.querySelector<HTMLAnchorElement>("a[href*='realm=']")!.href).searchParams.get("realm"),
+        now: li.textContent!.includes("Exposed now"),
+      }))
+    )
+    // The computed phase order holds across realms.
+    const firstLater = seen.findIndex((r) => !r.now)
+    expect(firstLater).toBeGreaterThan(0)
+    expect(seen.slice(firstLater).some((r) => r.now)).toBe(false)
+    // Inside each realm and phase, office's in its agent's order: the reverse of the computed one.
+    for (const now of [true, false]) {
+      const office = seen.filter((r) => r.realm === "office" && r.now === now).map((r) => r.n)
+      expect(office.length).toBeGreaterThan(1)
+      expect(office).toEqual([...office].sort((x, y) => y - x))
+    }
+    // A step no analysis names says so, at every width: here every step of a realm with none.
+    const others = seen.filter((r) => r.realm !== "office" && r.realm !== "field").length
+    expect(others).toBeGreaterThan(0)
+    const unnamed = rows.filter({ hasText: "Not in the agent's analysis" })
+    await expect(unnamed).toHaveCount(others)
+    await expect(unnamed.first().getByText("Not in the agent's analysis")).toBeVisible()
+  })
+
   test("written for the NIST plan over its window, it is shown over that plan alone", async ({ page }) => {
     for (const other of ["policy=cnsa", "window=30d"]) {
       await page.goto(`/discover/plan?realm=field&${other}`)
