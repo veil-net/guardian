@@ -436,7 +436,10 @@ const agentCols = "md:grid md:grid-cols-[1.5rem_minmax(0,1fr)_7rem_3rem_7.5rem] 
 /**
  * The steps in the agent's order, each with what it said of it; then the
  * computed steps it named none of (the inventory moved on, or it left them),
- * in the plan's order.
+ * in the plan's order. Across realms the computed order holds, so a realm
+ * with no analysis keeps its urgent steps ahead of another's later ones: each
+ * analysed realm's steps take that realm's places in it, those its agent named
+ * first, in its order, then the rest in the plan's.
  */
 function AgentSteps({
   plans,
@@ -463,15 +466,29 @@ function AgentSteps({
   )
   const named = new Set(ordered.map((o) => o.c.key))
   const rest = shown.filter((c) => !named.has(c.key))
+  if (new Set(shown.map((c) => c.realmId)).size > 1) {
+    // Each realm's steps, in the order they take its places: its agent's, then the plan's.
+    const queue = new Map<string, { c: ScopedStep; s: ApiAgentPlanStep | null }[]>()
+    for (const o of [...ordered, ...rest.map((c) => ({ c, s: null }))]) {
+      queue.set(o.c.realmId, [...(queue.get(o.c.realmId) ?? []), o])
+    }
+    const across = shown.map((c) => queue.get(c.realmId)!.shift()!)
+    return (
+      <>
+        <AgentHeader />
+        <ol aria-label="By phase across realms, each realm's in its agent's order" className="divide-y">
+          {across.map(({ c, s }) => (
+            <li key={c.key}>
+              <AgentStep c={c} s={s} computed={step.get(c.key)!} flows={flows} inv={inv} scope={scope} />
+            </li>
+          ))}
+        </ol>
+      </>
+    )
+  }
   return (
     <>
-      <div aria-hidden className={cn("border-b px-4 py-2.5 text-xs font-medium text-muted-foreground max-md:hidden", agentCols)}>
-        <span>Step</span>
-        <span>Change</span>
-        <span>Phase</span>
-        <span>Share</span>
-        <span>Owner · Target</span>
-      </div>
+      <AgentHeader />
       {ordered.length > 0 && (
         <ol aria-label="In the agent's order" className="divide-y border-b">
           {ordered.map(({ c, s }) => (
@@ -497,6 +514,18 @@ function AgentSteps({
         </div>
       )}
     </>
+  )
+}
+
+function AgentHeader() {
+  return (
+    <div aria-hidden className={cn("border-b px-4 py-2.5 text-xs font-medium text-muted-foreground max-md:hidden", agentCols)}>
+      <span>Step</span>
+      <span>Change</span>
+      <span>Phase</span>
+      <span>Share</span>
+      <span>Owner · Target</span>
+    </div>
   )
 }
 

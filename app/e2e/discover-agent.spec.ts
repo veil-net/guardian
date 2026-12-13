@@ -110,13 +110,38 @@ test.describe("the plan with the agent's analysis", () => {
     await expect(ordered(page)).toBeVisible()
   })
 
-  test("across realms, what the agent named comes first and the rest keeps the computed order", async ({ page }) => {
+  test("across realms, the computed order holds and each analysed realm's steps take its agent's order", async ({
+    page,
+  }) => {
     await page.goto("/discover/plan?realm=all")
     await expect(banner(page)).toContainText("With the AI agent's analysis")
-    await expect(ordered(page).locator(":scope > li")).toHaveCount(2)
-    const rest = steps(page).getByRole("list", { name: /^Not in the agent's analysis/ })
-    // office's fifteen changes, each naming its realm, none ordered by the agent.
-    await expect(rest.locator(":scope > li").filter({ hasText: "· office" })).toHaveCount(15)
+    // One list: a realm with no analysis keeps its steps where the computed plan puts them, so its
+    // urgent ones never fall behind another realm's later ones.
+    const list = steps(page).getByRole("list", { name: "By phase across realms, each realm's in its agent's order" })
+    const rows = list.locator(":scope > li")
+    await expect(rows).toHaveCount(18)
+    await expect(steps(page).getByRole("heading", { name: /^Not in the agent's analysis/ })).toHaveCount(0)
+    const numbers = await rows.evaluateAll((lis) =>
+      lis.map((li) => Number(li.querySelector("[id^=step-]")!.id.slice("step-".length)))
+    )
+    // Each row's realm, as its link to the inventory names it.
+    const realms = await rows.evaluateAll((lis) =>
+      lis.map((li) => new URL(li.querySelector<HTMLAnchorElement>("a[href*='realm=']")!.href).searchParams.get("realm"))
+    )
+    // Every realm without an analysis keeps its steps at their computed places.
+    numbers.forEach((n, i) => {
+      if (realms[i] !== "field") expect(n).toBe(i + 1)
+    })
+    // field's two take field's places, in its agent's order (not the computed one).
+    const field = numbers.filter((_, i) => realms[i] === "field")
+    expect(field).toHaveLength(2)
+    expect(field[0]).toBeGreaterThan(field[1])
+    expect([...field].sort((x, y) => x - y)).toEqual(
+      numbers.map((_, i) => i + 1).filter((_, i) => realms[i] === "field")
+    )
+    const fieldRows = rows.filter({ hasText: "· field" })
+    await expect(fieldRows.nth(0)).toContainText("Upgrade mail.example.gov:443 to TLS 1.3")
+    await expect(fieldRows.nth(1)).toContainText("Replace the WireGuard tunnel")
   })
 
   test("written for the NIST plan over its window, it is shown over that plan alone", async ({ page }) => {
