@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -998,9 +999,15 @@ describe('Guardian (e2e)', () => {
       ).expect(200);
     });
 
+    /** When the store's whole-record case's first record ended, and started. */
+    const whole = { end: Date.now() - 60_000 };
+
     it('keeps each record whole in the flow store, once however often it is sent', async () => {
       const batch = exportLogs({ id: nodeId, name: 'observer' }, [
-        observedFlow({ [`${P}id`]: 101, 'user.name': 'store-check' }),
+        observedFlow(
+          { [`${P}id`]: 101, 'user.name': 'store-check' },
+          { start: whole.end - 30_000, end: whole.end },
+        ),
         observedFlow({
           [`${P}id`]: 102,
           [`${P}source`]: 'overlay',
@@ -1047,7 +1054,89 @@ describe('Guardian (e2e)', () => {
       ).toEqual([['0']]);
     });
 
+    it('keeps the record that ends a flow beside its last active one, and drops a revoked node’s and a record from the future', async () => {
+      // anchor's last `active` record of a flow runs to its tick; the record
+      // that ends it idle, with no packet since, starts and ends at that tick.
+      const tick = Date.now() - 120_000;
+      const pair = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedFlow(
+          {
+            [`${P}id`]: 103,
+            [`${P}end_reason`]: 'active',
+            'user.name': 'store-pair',
+          },
+          { start: tick - 60_000, end: tick },
+        ),
+        observedFlow(
+          {
+            [`${P}id`]: 103,
+            [`${P}end_reason`]: 'idle',
+            'user.name': 'store-pair',
+          },
+          { start: tick, end: tick },
+        ),
+        // A host whose clock is a day ahead: it would outlive the retention.
+        observedFlow(
+          { [`${P}id`]: 104, 'user.name': 'store-future' },
+          { end: Date.now() + 86_400_000 },
+        ),
+      ]);
+      await ingest(pair).expect(200);
+      await ingest(pair).expect(200);
+      expect(
+        deployment.sql(
+          `SELECT end_reason FROM flow_records WHERE user_name = 'store-pair' ORDER BY start_time`,
+        ),
+      ).toEqual([['active'], ['idle']]);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE user_name = 'store-future'`,
+        ),
+      ).toEqual([['0']]);
+
+      // A node revoked is dropped as one never commissioned is.
+      const retired = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'retired' })
+          .expect(201),
+      ).node.id;
+      await as('admin')
+        .delete(`/realms/${realmId}/nodes/${retired}`)
+        .expect(200);
+      await ingest(
+        exportLogs({ id: retired, name: 'retired' }, [
+          observedFlow({ [`${P}id`]: 105, 'user.name': 'store-revoked' }),
+        ]),
+      ).expect(200);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE user_name = 'store-revoked'`,
+        ),
+      ).toEqual([['0']]);
+    });
+
     it('answers an auditor’s queries of the store, and a user none', async () => {
+      // A record of another realm's node, which no query of this realm answers.
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      const fieldId = realms.find((r) => r.name === 'field')!.id;
+      const elsewhere = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${fieldId}/nodes`)
+          .send({ name: 'elsewhere' })
+          .expect(201),
+      ).node.id;
+      await ingest(
+        exportLogs({ id: elsewhere, name: 'elsewhere' }, [
+          observedFlow({ [`${P}id`]: 201, 'user.name': 'store-check' }),
+        ]),
+      ).expect(200);
+      const [[otherId]] = deployment.sql(
+        `SELECT id FROM flow_records WHERE node_id = '${elsewhere}'`,
+      );
+
       const page = body<{
         records: { id: string; process: string; clientAddress: string }[];
         next: string | null;
@@ -1071,7 +1160,8 @@ describe('Guardian (e2e)', () => {
         }),
       ]);
       expect(page.untrusted).toContain('process');
-      // The second record, on the next page, and no third.
+      // The second record, on the next page, and no third: the other
+      // realm's is not among them.
       const rest = body<{ records: { id: string }[]; next: string | null }>(
         await as('auditor')
           .post(`/realms/${realmId}/flow-records/search`)
@@ -1081,13 +1171,15 @@ describe('Guardian (e2e)', () => {
       expect(rest.records).toHaveLength(1);
       expect(rest.records[0].id).not.toBe(page.records[0].id);
       expect(rest.next).toBeNull();
+      expect([page.records[0].id, rest.records[0].id]).not.toContain(otherId);
 
       const summary = body<{
         groups: {
-          key: { process: string };
+          key: { process: string; time: string };
           flows: number;
           records: number;
         }[];
+        untrusted: string[];
       }>(
         await as('auditor')
           .post(`/realms/${realmId}/flow-records/summarize`)
@@ -1104,6 +1196,13 @@ describe('Guardian (e2e)', () => {
         flows: 2,
         records: 2,
       });
+      // A bucket in ISO 8601, as every time the API answers.
+      expect(summary.groups[0].key.time).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/,
+      );
+      expect(summary.untrusted).toEqual(
+        expect.arrayContaining(['process', 'user']),
+      );
 
       // Nothing was there the day before, so every group is new.
       const now = Date.now();
@@ -1122,16 +1221,117 @@ describe('Guardian (e2e)', () => {
         'api.example.com',
       ]);
 
-      const one = body<{
-        id: string;
-        relays: string[] | null;
-        nodeName: string;
+      // What the baseline had is not new, a missing key (no unit) matching a
+      // missing key; what it never had is.
+      await ingest(
+        exportLogs({ id: nodeId, name: 'observer' }, [
+          observedFlow(
+            { [`${P}id`]: 106, 'user.name': 'store-compare' },
+            { end: now - 2 * 86_400_000 },
+          ),
+          observedFlow({ [`${P}id`]: 107, 'user.name': 'store-compare' }),
+          observedFlow({
+            [`${P}id`]: 108,
+            'user.name': 'store-compare',
+            'process.executable.name': 'wget',
+          }),
+        ]),
+      ).expect(200);
+      const fresh = body<{
+        groups: { key: { process: string; unit: string | null } }[];
       }>(
         await as('auditor')
-          .get(`/realms/${realmId}/flow-records/${rest.records[0].id}`)
+          .post(`/realms/${realmId}/flow-records/compare`)
+          .send({
+            user: ['store-compare'],
+            baselineFrom: new Date(now - 3 * 86_400_000).toISOString(),
+            baselineTo: new Date(now - 86_400_000).toISOString(),
+            groupBy: ['process', 'unit'],
+          })
           .expect(200),
       );
-      expect(one.nodeName).toBe('observer');
+      expect(fresh.groups.map((g) => g.key)).toEqual([
+        { process: 'wget', unit: null },
+      ]);
+
+      // One record whole: every field as it came.
+      const [[wholeId]] = deployment.sql(
+        `SELECT id FROM flow_records WHERE user_name = 'store-check' AND flow_id = 101`,
+      );
+      expect(
+        body<Record<string, unknown>>(
+          await as('auditor')
+            .get(`/realms/${realmId}/flow-records/${wholeId}`)
+            .expect(200),
+        ),
+      ).toEqual({
+        id: wholeId,
+        nodeId,
+        flowId: '101',
+        endReason: 'closed',
+        startTime: new Date(whole.end - 30_000).toISOString(),
+        endTime: new Date(whole.end).toISOString(),
+        source: 'interfaces',
+        role: 'client',
+        interfaceIndex: 2,
+        networkType: 'ipv4',
+        transport: 'tcp',
+        ipProtocol: 6,
+        clientAddress: '192.0.2.10',
+        clientPort: 50_123,
+        server: 'api.example.com',
+        serverIp: '203.0.113.5',
+        serverPort: 443,
+        serverName: 'api.example.com',
+        protocol: 'tls',
+        appProtocol: null,
+        payload: null,
+        joined: false,
+        incomplete: false,
+        keyExchange: 'hybrid',
+        group: 'X25519MLKEM768',
+        standing: 'nist',
+        lagging: null,
+        clientOfferedPq: true,
+        authentication: 'unobservable',
+        tlsVersion: 'TLS 1.3',
+        cipher: 'TLS_AES_128_GCM_SHA256',
+        process: 'curl',
+        pid: 4242,
+        userId: '1000',
+        userName: 'store-check',
+        unit: null,
+        peer: null,
+        relays: null,
+        clientIpv4: null,
+        serverIpv4: null,
+        espClientSpi: null,
+        espServerSpi: null,
+        bytesToServer: 1_400,
+        bytesToClient: 9_800,
+        packetsToServer: 12,
+        packetsToClient: 15,
+        details: {
+          'tls.protocol.name': 'tls',
+          'tls.curve': 'X25519MLKEM768',
+          'tls.resumed': false,
+          'tls.supported_groups': ['X25519MLKEM768', 'x25519', 'secp256r1'],
+          'tls.key_share_groups': ['X25519MLKEM768', 'x25519'],
+          'tls.signature_schemes': ['ECDSAWithP256AndSHA256', 'PSSWithSHA256'],
+          'tls.alpn': ['h2', 'http/1.1'],
+          'tls.ech': false,
+          'tls.client.supported_ciphers': [
+            'TLS_AES_128_GCM_SHA256',
+            'TLS_AES_256_GCM_SHA384',
+            'TLS_CHACHA20_POLY1305_SHA256',
+          ],
+        },
+        nodeName: 'observer',
+      });
+      // Another realm's record is no record of this one.
+      await as('auditor')
+        .get(`/realms/${realmId}/flow-records/${otherId}`)
+        .expect(404);
 
       const coverage = body<{ nodes: { nodeId: string; state: string }[] }>(
         await as('auditor')
@@ -1141,6 +1341,7 @@ describe('Guardian (e2e)', () => {
       expect(coverage.nodes.find((n) => n.nodeId === nodeId)?.state).toBe(
         'observing',
       );
+      expect(coverage.nodes.map((n) => n.nodeId)).not.toContain(elsewhere);
 
       await as('user')
         .post(`/realms/${realmId}/flow-records/search`)
@@ -1153,12 +1354,40 @@ describe('Guardian (e2e)', () => {
     });
 
     it('keeps findings for an agent to report and a person to decide, and shows a user none', async () => {
-      // No agent has reported yet: an auditor reads an empty list.
+      // No agent has reported yet: an auditor reads an empty page.
       expect(
-        body<{ findings: unknown[]; next: string | null }>(
-          await as('auditor').get(`/findings?realm=${realmId}`).expect(200),
+        body<{ items: unknown[]; next: string | null }>(
+          await as('auditor')
+            .get(`/findings?realm=${realmId}&limit=1`)
+            .expect(200),
         ),
-      ).toEqual({ findings: [], next: null });
+      ).toEqual({ items: [], next: null });
+      // A cursor no page gave is refused as one, not run against the store.
+      const forged = Buffer.from(
+        `${new Date().toISOString()}|not-a-uuid`,
+      ).toString('base64url');
+      await as('auditor').get(`/findings?cursor=${forged}`).expect(400);
+      // The figures, every statement of them run against Postgres.
+      const from = new Date(
+        Math.floor(Date.now() / 86_400_000) * 86_400_000 - 6 * 86_400_000,
+      ).toISOString();
+      expect(
+        body<Record<string, unknown>>(
+          await as('auditor')
+            .get(
+              `/findings/summary?realm=${realmId}&days=7&from=${from}&tz=Europe/London`,
+            )
+            .expect(200),
+        ),
+      ).toMatchObject({
+        from,
+        days: 7,
+        open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+        openByCategory: {},
+        newLastWeek: 0,
+        closedByAgentLastWeek: 0,
+        acknowledgeMedianMinutes: null,
+      });
       // A person, however privileged, does not report: the agent's account does.
       const refused = await as('manager')
         .post(`/realms/${realmId}/findings`)
@@ -1216,6 +1445,17 @@ describe('Guardian (e2e)', () => {
         })
         .expect(403);
       await as('user').get('/agent/tasks').expect(403);
+      // No runs yet, paged as every log; a cursor no page gave is refused.
+      expect(
+        body<{ items: unknown[]; next: string | null }>(
+          await as('auditor').get('/agent/runs?task=hunt').expect(200),
+        ),
+      ).toEqual({ items: [], next: null });
+      await as('auditor')
+        .get(
+          `/agent/runs?task=hunt&cursor=${Buffer.from('2026-12-13T00:00:00.000Z|x').toString('base64url')}`,
+        )
+        .expect(400);
     });
 
     it('has no agent account for anyone until they turn a task on, and gives a manager’s no more than the manager holds', async () => {
@@ -1228,6 +1468,12 @@ describe('Guardian (e2e)', () => {
           account: null,
           tasks: { hunt: false, 'quantum-safety': false },
           blockNodes: false,
+          // Where an AI client may return once a link is approved: the defaults.
+          redirectUris: [
+            'https://claude.ai/api/mcp/auth_callback',
+            'https://claude.com/api/mcp/auth_callback',
+            'https://chatgpt.com/connector_platform_oauth_redirect',
+          ],
         });
       }
       expect(
@@ -1381,6 +1627,135 @@ describe('Guardian (e2e)', () => {
         await as('user').get(`/realms/${realmId}/inventory${path}`).expect(403);
       }
       await as('user').get('/inventory/report').expect(403);
+    });
+
+    /**
+     * What an AI agent adds to Discover, kept in `agent_plans` and
+     * `agent_narratives`. No service account can be made in this suite (the
+     * API has no Keycloak service-accounts client here), so no agent
+     * publishes: what is held is the empty answers, a person refused, and a
+     * report's record naming no sections.
+     */
+    describe('the AI agent’s plan and report sections', () => {
+      const plan = {
+        basedOn: new Date().toISOString(),
+        summary: 'A person tried to publish this.',
+        steps: [
+          {
+            key: 'server|legacy.example.gov:443',
+            order: 1,
+            reason: 'Exposed now.',
+            guidance: 'Upgrade it.',
+          },
+        ],
+      };
+      const sections = {
+        basedOn: plan.basedOn,
+        summary: 'A person tried.',
+        changes: 'None.',
+        risks: 'None.',
+        recommendations: 'None.',
+      };
+
+      it('answers none before an agent writes any, and 404 for a realm that is not one', async () => {
+        expect(
+          body<object>(
+            await as('auditor')
+              .get(`/realms/${realmId}/inventory/plan/agent`)
+              .expect(200),
+          ),
+        ).toEqual({ plan: null });
+        expect(
+          body<object>(
+            await as('auditor')
+              .get(`/realms/${realmId}/inventory/report/narrative`)
+              .expect(200),
+          ),
+        ).toEqual({ narrative: null });
+        expect(
+          body<object>(
+            await as('auditor').get('/inventory/report/narrative').expect(200),
+          ),
+        ).toEqual({ narrative: null });
+
+        const none = '0b6c1a5e-0000-4000-8000-00000000dead';
+        await as('admin')
+          .get(`/realms/${none}/inventory/plan/agent`)
+          .expect(404);
+        await as('admin')
+          .get(`/realms/${none}/inventory/report/narrative`)
+          .expect(404);
+      });
+
+      it('is published by a service account alone: a person, an admin included, is refused', async () => {
+        const refused = await as('admin')
+          .put(`/realms/${realmId}/inventory/plan/agent`)
+          .send(plan)
+          .expect(403);
+        expect(JSON.stringify(refused.body)).toMatch(/AI agent/);
+        await as('admin')
+          .put(`/realms/${realmId}/inventory/report/narrative`)
+          .send(sections)
+          .expect(403);
+        await as('admin')
+          .put('/inventory/report/narrative')
+          .send(sections)
+          .expect(403);
+        // Without inventory:write, refused before anything is read.
+        await as('auditor')
+          .put(`/realms/${realmId}/inventory/plan/agent`)
+          .send(plan)
+          .expect(403);
+        await as('user')
+          .get(`/realms/${realmId}/inventory/plan/agent`)
+          .expect(403);
+
+        expect(
+          deployment.sql(
+            `SELECT (SELECT count(*) FROM agent_plans), (SELECT count(*) FROM agent_narratives)`,
+          ),
+        ).toEqual([['0', '0']]);
+      });
+
+      it('records that a report carried no agent sections, and a plan’s window is one the inventory reads', async () => {
+        const report = body<{ id: string; narrative: unknown }>(
+          await as('auditor')
+            .get(`/realms/${realmId}/inventory/report?window=24h`)
+            .expect(200),
+        );
+        expect(report.narrative).toBeNull();
+        expect(
+          deployment.sql(
+            `SELECT item, narrative_id IS NULL FROM evidence_downloads WHERE id = '${report.id}'`,
+          ),
+        ).toEqual([['readiness-report', 't']]);
+
+        // The computed report alone, asked for by name, on either route.
+        for (const path of [
+          `/realms/${realmId}/inventory/report?window=24h&narrative=none`,
+          '/inventory/report?narrative=none',
+        ]) {
+          const alone = body<{ id: string; narrative: unknown }>(
+            await as('auditor').get(path).expect(200),
+          );
+          expect(alone.narrative).toBeNull();
+          expect(
+            deployment.sql(
+              `SELECT narrative_id IS NULL FROM evidence_downloads WHERE id = '${alone.id}'`,
+            ),
+          ).toEqual([['t']]);
+        }
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory/report?narrative=all`)
+          .expect(400);
+
+        // The migration holds the window to the inventory's.
+        expect(
+          deployment.sql(
+            `SELECT conname FROM pg_constraint WHERE conname = 'agent_plans_window_valid'`,
+          ),
+        ).toEqual([['agent_plans_window_valid']]);
+      });
     });
   });
 
@@ -1767,6 +2142,216 @@ describe('Guardian (e2e)', () => {
       ]) {
         await as('user').get(path).expect(403);
       }
+    });
+  });
+
+  // ==========================================================================
+  // linking an AI client to a person's agent with OAuth (entry 9b)
+  // ==========================================================================
+
+  /**
+   * The whole flow against the real database and Keycloak, as the MCP server's
+   * `/oauth/token` drives it: the owner approves with a PKCE challenge, the
+   * agent's own account redeems the code that approval made, refreshes, and
+   * is refused once the owner unlinks. Each step's refusals on the same path.
+   */
+  describe('linking an AI client with OAuth', () => {
+    const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+    const verifier = randomBytes(32).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    let clientId: string;
+    /** The agent's own Keycloak token, as `/oauth/token` gets it. */
+    let agentToken: string;
+    let accountId: string;
+
+    const asAgent = (method: 'post', url: string) =>
+      request(deployment.apiUrl)
+        [method](url)
+        .set('Authorization', `Bearer ${agentToken}`);
+    const authorize = () => ({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: CLAUDE,
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      state: 'opaque',
+    });
+    /** A code the manager's approval makes. */
+    const approved = async (): Promise<string> => {
+      const { redirectTo } = body<{ redirectTo: string }>(
+        await as('manager')
+          .post('/agent/oauth/approve')
+          .send({ ...authorize(), approve: true })
+          .expect(200),
+      );
+      const back = new URL(redirectTo);
+      expect(back.searchParams.get('state')).toBe('opaque');
+      return back.searchParams.get('code')!;
+    };
+
+    beforeAll(async () => {
+      const on = body<{
+        account: { id: string; clientId: string };
+        clientSecret?: string;
+      }>(await as('manager').post('/agent/tasks/hunt/on').send({}).expect(200));
+      accountId = on.account.id;
+      clientId = on.account.clientId;
+      // An earlier case may have made the manager's agent already: then a
+      // rotation shows its secret.
+      const secret =
+        on.clientSecret ??
+        body<{ clientSecret: string }>(
+          await as('manager').post('/agent/account/rotate').expect(200),
+        ).clientSecret;
+      const kc = await fetch(
+        `${deployment.keycloakUrl}/realms/guardian/protocol/openid-connect/token`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'client_credentials',
+            client_id: clientId,
+            client_secret: secret,
+          }),
+        },
+      );
+      expect(kc.status).toBe(200);
+      agentToken = ((await kc.json()) as { access_token: string }).access_token;
+    });
+
+    it('lets only the agent’s owner approve, and never sends anyone to an unlisted address', async () => {
+      const preview = body<{ client: string; agent: { clientId: string } }>(
+        await as('manager')
+          .post('/agent/oauth/preview')
+          .send(authorize())
+          .expect(200),
+      );
+      expect(preview.client).toBe('Claude');
+      expect(preview.agent.clientId).toBe(clientId);
+      await as('admin')
+        .post('/agent/oauth/approve')
+        .send({ ...authorize(), approve: true })
+        .expect(403);
+      const unlisted = await as('manager')
+        .post('/agent/oauth/approve')
+        .send({
+          ...authorize(),
+          redirect_uri: 'https://evil.example/cb',
+          approve: true,
+        })
+        .expect(400);
+      expect(JSON.stringify(unlisted.body)).toMatch(/not a return address/);
+    });
+
+    it('redeems a code once, with its verifier, for the agent’s own account only', async () => {
+      // A wrong verifier spends the code.
+      const first = await approved();
+      const wrong = await asAgent('post', '/agent/oauth/redeem')
+        .send({
+          code: first,
+          code_verifier: randomBytes(32).toString('base64url'),
+          redirect_uri: CLAUDE,
+        })
+        .expect(400);
+      expect(wrong.body).toMatchObject({ error: 'invalid_grant' });
+      await asAgent('post', '/agent/oauth/redeem')
+        .send({ code: first, code_verifier: verifier, redirect_uri: CLAUDE })
+        .expect(400);
+      // A person cannot redeem one.
+      const code = await approved();
+      await as('manager')
+        .post('/agent/oauth/redeem')
+        .send({ code, code_verifier: verifier, redirect_uri: CLAUDE })
+        .expect(403);
+    });
+
+    it('links, refreshes, and refuses the client once its owner unlinks it', async () => {
+      const code = await approved();
+      const issued = body<{ refreshToken: string; linkId: string }>(
+        await asAgent('post', '/agent/oauth/redeem')
+          .send({ code, code_verifier: verifier, redirect_uri: CLAUDE })
+          .expect(200),
+      );
+      // The refresh token is kept, not rotated: two refreshes with it both work.
+      for (let i = 0; i < 2; i += 1) {
+        expect(
+          body<{ linkId: string }>(
+            await asAgent('post', '/agent/oauth/refresh')
+              .send({ refresh_token: issued.refreshToken })
+              .expect(200),
+          ),
+        ).toEqual({ linkId: issued.linkId });
+      }
+      const links = body<{ id: string; client: string }[]>(
+        await as('manager').get('/agent/account/links').expect(200),
+      );
+      expect(links).toContainEqual(
+        expect.objectContaining({ id: issued.linkId, client: 'Claude' }),
+      );
+      // A replayed code ends the link it made.
+      await asAgent('post', '/agent/oauth/redeem')
+        .send({ code, code_verifier: verifier, redirect_uri: CLAUDE })
+        .expect(400);
+      await asAgent('post', '/agent/oauth/refresh')
+        .send({ refresh_token: issued.refreshToken })
+        .expect(400);
+
+      const again = body<{ refreshToken: string; linkId: string }>(
+        await asAgent('post', '/agent/oauth/redeem')
+          .send({
+            code: await approved(),
+            code_verifier: verifier,
+            redirect_uri: CLAUDE,
+          })
+          .expect(200),
+      );
+      await as('admin')
+        .delete(`/agent/account/links/${again.linkId}`)
+        .expect(404);
+      await as('manager')
+        .delete(`/agent/account/links/${again.linkId}`)
+        .expect(204);
+      const refused = await asAgent('post', '/agent/oauth/refresh')
+        .send({ refresh_token: again.refreshToken })
+        .expect(400);
+      expect(refused.body).toMatchObject({ error: 'invalid_grant' });
+      expect(
+        body<{ id: string }[]>(
+          await as('manager').get('/agent/account/links').expect(200),
+        ).map((l) => l.id),
+      ).not.toContain(again.linkId);
+    });
+
+    it('records each approval, refusal and unlink under the person who made it, and the links guardian ended', async () => {
+      await as('manager')
+        .post('/agent/oauth/approve')
+        .send({ ...authorize(), approve: false })
+        .expect(200);
+      type Event = {
+        actor: string;
+        serviceAccountId: string | null;
+        action: string;
+        outcome: string;
+        error: string | null;
+      };
+      const events = body<{ items: Event[] }>(
+        await as('admin').get('/service-accounts/events').expect(200),
+      ).items.filter((e) => e.serviceAccountId === accountId);
+      const manager = keycloak.usernames.manager;
+      const of = (action: string, outcome: string, actor: string) =>
+        events.filter(
+          (e) =>
+            e.action === action && e.outcome === outcome && e.actor === actor,
+        );
+      // The four approvals above, each recorded as it was made, whether or
+      // not its code was then redeemed.
+      expect(of('linked', 'done', manager)).toHaveLength(4);
+      expect(of('linked', 'failed', manager)).toHaveLength(1);
+      expect(of('unlinked', 'done', manager)).toHaveLength(1);
+      // The replayed code: guardian's own ending, under no person's name.
+      expect(of('unlinked', 'done', 'guardian')).toHaveLength(1);
+      // The AI client's redemption is never recorded under the owner's name.
+      expect(events.filter((e) => e.actor === clientId)).toEqual([]);
     });
   });
 
