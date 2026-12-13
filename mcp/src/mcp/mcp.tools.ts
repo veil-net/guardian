@@ -12,7 +12,7 @@ import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
-import { registerHuntTools } from './mcp.hunt';
+import { markInventory, registerHuntTools } from './mcp.hunt';
 import { registerPlanTools } from './mcp.plan';
 import {
   INVENTORY_WINDOW,
@@ -1016,6 +1016,12 @@ export function registerGuardianTools(
 
   // --- Post-quantum inventory & CBOM ----------------------------------------
 
+  // An agent (`inventory:write`) reads every name a remote party chose marked as
+  // data, as the flow tools give it; other clients read the answers unchanged.
+  const forAgent = hasAnyScope(caller, 'inventory:write')
+    ? async (read: Promise<unknown>) => markInventory(await read)
+    : (read: Promise<unknown>) => read;
+
   register(
     'get_realm_inventory',
     ['inventory:read'],
@@ -1030,9 +1036,11 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, window }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/inventory`, ctx, {
-        window,
-      }),
+      forAgent(
+        api.get(`/realms/${encodeURIComponent(realmId)}/inventory`, ctx, {
+          window,
+        }),
+      ),
   );
 
   register(
@@ -1076,10 +1084,12 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, window, source }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/plan`, ctx, {
-        window,
-        source,
-      }),
+      forAgent(
+        api.get(`/realms/${encodeURIComponent(realmId)}/inventory/plan`, ctx, {
+          window,
+          source,
+        }),
+      ),
   );
 
   register(
@@ -1097,10 +1107,12 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, serviceId, window }) =>
-      api.get(
-        `/realms/${encodeURIComponent(realmId)}/inventory/services/${encodeURIComponent(serviceId)}`,
-        ctx,
-        { window },
+      forAgent(
+        api.get(
+          `/realms/${encodeURIComponent(realmId)}/inventory/services/${encodeURIComponent(serviceId)}`,
+          ctx,
+          { window },
+        ),
       ),
   );
 
@@ -1136,9 +1148,13 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, window }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/report`, ctx, {
-        window,
-      }),
+      forAgent(
+        api.get(
+          `/realms/${encodeURIComponent(realmId)}/inventory/report`,
+          ctx,
+          { window },
+        ),
+      ),
   );
 
   if (caller.realmScope === 'all') {
@@ -1169,7 +1185,7 @@ export function registerGuardianTools(
         },
         annotations: READ_ONLY,
       },
-      ({ window }) => api.get('/inventory/report', ctx, { window }),
+      ({ window }) => forAgent(api.get('/inventory/report', ctx, { window })),
     );
   }
 

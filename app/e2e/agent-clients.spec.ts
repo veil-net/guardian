@@ -66,6 +66,8 @@ test("the prompts carry the guards of guardian's own MCP prompts", () => {
   expect(hunt).toContain("one after another, not side by side")
   expect(hunt).toContain("was not hunted")
   const plan = promptOf("quantum-safety", 10080)
+  // The inventory tools mark the names a remote party chose, a step's key among them.
+  expect(plan).toContain("marked untrusted, a step's key among them")
   expect(plan).toContain("Never call block_node in this task")
   // Its check-in's span, which check_in requires.
   expect(plan).toMatch(

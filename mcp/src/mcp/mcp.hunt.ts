@@ -212,6 +212,48 @@ function markFinding(f: unknown): unknown {
   return out;
 }
 
+/**
+ * Where the inventory's answers carry words a remote party chose: a server's
+ * name (and the `name:port` a report's example or a step's subject makes of
+ * it), the application behind a pair, a TLS server name, a pair's handshake
+ * facts, and an agent's report sections, which may quote them. A plan step's
+ * `key` names its server too; an agent passes it back as the string it holds.
+ */
+const INVENTORY_UNTRUSTED = [
+  'server',
+  'application',
+  'serverName',
+  'service',
+  'subject',
+  'evidence',
+  'narrative',
+];
+
+function markInventoryValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(markInventoryValue);
+  if (!isJson(value)) return value;
+  const out: Json = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] =
+      INVENTORY_UNTRUSTED.includes(k) || (k === 'key' && 'subject' in value)
+        ? wrap(v)
+        : markInventoryValue(v);
+  }
+  return out;
+}
+
+/**
+ * An inventory, plan, service or readiness report as an agent reads it: every
+ * name a remote party chose marked, wherever the answer holds it. Only an
+ * agent's (`inventory:write`), whose words become the plan and the report
+ * people read; other clients read these answers unchanged.
+ */
+export function markInventory(result: unknown): unknown {
+  return isJson(result)
+    ? { notice: NOTICE, ...(markInventoryValue(result) as Json) }
+    : result;
+}
+
 /** A page of findings, `{ items, next }`. */
 export function markFindings(result: unknown): unknown {
   if (!isJson(result) || !Array.isArray(result.items)) return result;
