@@ -66,8 +66,12 @@ export type ServiceAccountScope =
   | "node-control:write"
   | "realm-members:read"
   | "realm-members:write"
+  | "flow-records:read"
+  | "findings:read"
+  | "findings:write"
   | "telemetry:read"
   | "inventory:read"
+  | "inventory:write"
   | "endpoints:read"
   | "endpoints:write"
   | "pki-authorities:read"
@@ -154,6 +158,27 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     writeDetail: "Provision, allocate, update, reset passwords for, and remove sub-realm members.",
   },
   {
+    id: "flow-records",
+    label: "Flow records",
+    group: "Protect",
+    description: "Every observed flow record whole: ends, owner process, PID, user and client address included.",
+    scope: "realm",
+    privileges: ["read"],
+    serviceAccount: ["read"],
+    readDetail: "Search, summarize and compare flow records, read one whole, and read observer coverage.",
+  },
+  {
+    id: "findings",
+    label: "Agent findings",
+    group: "Protect",
+    description: "Findings an AI agent reports from the flow records, its runs, and what people decide about them.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List findings, their evidence and timelines, and the agent's runs.",
+    writeDetail: "Report and update findings and check in (an agent); acknowledge, mark not a threat and resolve (a person).",
+  },
+  {
     id: "telemetry",
     label: "Telemetry & flows",
     group: "Discover",
@@ -169,9 +194,10 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     group: "Discover",
     description: "Cryptographic inventory, migration plans, readiness reports, and CycloneDX CBOM.",
     scope: "realm",
-    privileges: ["read"],
-    serviceAccount: ["read"],
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
     readDetail: "Read cryptographic inventory, migration plans, readiness reports, CBOM, and CSV exports.",
+    writeDetail: "Publish an AI agent's migration plan and readiness-report narrative beside the computed ones.",
   },
   {
     id: "endpoints",

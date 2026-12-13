@@ -101,7 +101,8 @@ forks, and no paid tier anywhere.
   - **Keycloak & RBAC:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone.
     Authorisation is driven by one authoritative **RBAC resource catalogue**
     (`api/src/auth/permissions.ts`) defining each protected resource (`realms`,
-    `nodes`, `node-control`, `realm-members`, `telemetry`, `inventory`,
+    `nodes`, `node-control`, `realm-members`, `flow-records`, `findings`,
+    `telemetry`, `inventory`,
     `endpoints`, `accounts`, `service-accounts`, `pki-authorities`,
     `pki-certificates`, `audit-logs`, `compliance`, `audit-workspaces`, `stack`)
     with explicit `read` and (where applicable) `write` privileges (`write`
@@ -110,8 +111,10 @@ forks, and no paid tier anywhere.
     is scoped to `all` realms or `specific` active allocated sub-realms in
     `account_realm_scopes` + `realm_members`; `auditor` is standalone read-only
     across the catalogue except `stack`; `user` is strictly scoped to owned
-    nodes with read + enrolment manifest download) resolve deterministically
-    through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
+    nodes with read + enrolment manifest download; `user` holds no
+    `flow-records` or `findings`, and `inventory:write`, an agent's published
+    plan and narrative, is an admin's or a service account's alone) resolve
+    deterministically through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
     `guardian-external-auditor` (invited audit workspaces) and
     `guardian-service-account` (confidential OIDC `client_credentials` service
     accounts `guardian-sa-*` holding `<resource>:read` / `<resource>:write`

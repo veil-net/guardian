@@ -53,8 +53,10 @@ Service accounts are managed by Guardian admins under **Manage › Service accou
 | `nodes` | `read`, `write` | List/inspect nodes (`read`); commission, update owners/fallback/subnets, retrieve manifests, revoke, and delete nodes (`write`) |
 | `node-control` | `read`, `write` | List active blocks and realm-scoped control events (`read`); block/unblock nodes, inspect/move compartment taints, and update subnets (`write`) |
 | `realm-members` | `read`, `write` | List scoped sub-realm manager allocations (`read`); provision, allocate, update, reset passwords for, and delete scoped sub-realm accounts (`write`) |
+| `flow-records` | `read` | Search, summarize and compare the flow store's records, read one whole, and read observer coverage. Carries process, PID, user and client address, which no other resource exposes |
+| `findings` | `read`, `write` | List findings, their evidence and timelines, and the agent's runs (`read`); report and update findings and check in (`write`) |
 | `telemetry` | `read` | Read realm/node telemetry, live in-band status, historical metrics, network flows, and renewals |
-| `inventory` | `read` | Read PQC cryptographic inventory, migration plans, CBOMs, and readiness reports |
+| `inventory` | `read`, `write` | Read PQC cryptographic inventory, migration plans, CBOMs, and readiness reports (`read`); publish an agent's migration plan and report narrative (`write`) |
 | `endpoints` | `read`, `write` | List watched TLS endpoints (`read`); watch, probe, and remove TLS endpoints (`write`, `realmScope=all`) |
 | `pki-authorities` | `read`, `write` | Inspect PKI toolkit and authorities (`read`); create/update authorities, publish CRLs, and revoke certificates (`write`, `realmScope=all`) |
 | `pki-certificates` | `read`, `write` | List and inspect certificates (`read`); inspect CSRs, issue, and renew certificates (`write`, `realmScope=all`) |

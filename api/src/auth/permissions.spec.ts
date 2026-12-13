@@ -26,6 +26,8 @@ describe('RBAC resource catalogue', () => {
       'nodes',
       'node-control',
       'realm-members',
+      'flow-records',
+      'findings',
       'telemetry',
       'inventory',
       'endpoints',
@@ -131,6 +133,68 @@ describe('RBAC resource catalogue', () => {
 
     // External auditor sits outside the ladder.
     expect(resolveHumanPermissions([EXTERNAL_AUDITOR])).toEqual([]);
+  });
+
+  it('grants the flow store and findings as the agent design gives them', () => {
+    // flow-records: read only, by an auditor, a manager and an admin.
+    // findings: read by those three, written by a manager and an admin.
+    // inventory: written by an admin, or an agent's service account alone.
+    const holds = (role: GuardianRole) => resolveHumanPermissions([role]);
+    expect(holds(GuardianRole.Admin)).toEqual(
+      expect.arrayContaining([
+        'flow-records:read',
+        'findings:read',
+        'findings:write',
+        'inventory:write',
+      ]),
+    );
+    expect(holds(GuardianRole.Manager)).toEqual(
+      expect.arrayContaining([
+        'flow-records:read',
+        'findings:read',
+        'findings:write',
+      ]),
+    );
+    expect(holds(GuardianRole.Manager)).not.toContain('inventory:write');
+    expect(holds(GuardianRole.Auditor)).toEqual(
+      expect.arrayContaining(['flow-records:read', 'findings:read']),
+    );
+    expect(holds(GuardianRole.Auditor)).not.toContain('findings:write');
+    expect(holds(GuardianRole.Auditor)).not.toContain('inventory:write');
+    // A user sees no flow records, no findings, and writes no inventory.
+    for (const p of [
+      'flow-records:read',
+      'findings:read',
+      'findings:write',
+      'inventory:write',
+    ] as const) {
+      expect(holds(GuardianRole.User)).not.toContain(p);
+    }
+
+    // There is no flow-records:write: the store is the observers' alone.
+    expect(isPermission('flow-records:write')).toBe(false);
+    // Each is grantable to a service account: the agent's.
+    for (const p of [
+      'flow-records:read',
+      'findings:read',
+      'findings:write',
+      'inventory:write',
+    ]) {
+      expect(isServiceAccountPermission(p)).toBe(true);
+    }
+    expect(
+      resolvePrincipalPermissions({
+        roles: [SERVICE_ACCOUNT_ROLE],
+        kind: 'service',
+        scopes: ['findings:write', 'inventory:write', 'flow-records:read'],
+      }),
+    ).toEqual([
+      'flow-records:read',
+      'findings:read',
+      'findings:write',
+      'inventory:read',
+      'inventory:write',
+    ]);
   });
 
   it('resolves service-account principal permissions with write implying read', () => {
