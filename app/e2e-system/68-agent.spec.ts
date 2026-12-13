@@ -193,7 +193,7 @@ test("the admin turns their agent on, to hunt every realm", async ({ as, request
   expect((await token.json()).error).toBe("invalid_grant")
 })
 
-test("what the flow store holds before the staged traffic: the size estimate's first reading", () => {
+test("the flow store's size and rate before the staged traffic", () => {
   measure("before the staged traffic")
 })
 
@@ -538,6 +538,6 @@ test("an AI client links by OAuth: its owner signs in on the approval page, appr
   expect((left.body as { client: string }[]).map((l) => l.client)).not.toContain("Claude")
 })
 
-test("what the flow store holds after the run, staged traffic included: a record's own size", () => {
+test("the flow store's size and rate after the run, staged traffic included, and a record's own size", () => {
   measure("after the run")
 })
