@@ -730,6 +730,7 @@ function conditions(
     where.push(sql`${t.bytesToServer} + ${t.bytesToClient} >= ${f.minBytes}`);
   }
   if (f.joined !== undefined) where.push(eq(t.joined, f.joined));
+  any(t.outcome, f.outcome);
   return where;
 }
 
@@ -762,6 +763,8 @@ function groupExpr(t: Table, g: Group, bucket: Bucket = '1h'): SQL {
       return sql`${t.appProtocol}`;
     case 'peer':
       return sql`${t.peer}`;
+    case 'outcome':
+      return sql`${t.outcome}`;
     case 'time':
       return sql`date_bin(${sql.raw(`'${BUCKETS[bucket]}'`)}::interval, ${t.endTime}, timestamptz '2000-01-01')`;
   }

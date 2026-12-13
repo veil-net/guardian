@@ -137,6 +137,7 @@ describe('FlowQueryService', () => {
         ports: [22, 443],
         minBytes: 1_000_000,
         joined: false,
+        outcome: ['refused', 'unanswered'],
       });
 
       const [{ text, values }] = selects();
@@ -163,6 +164,7 @@ describe('FlowQueryService', () => {
         '"flow_records"."server_port" in ($',
         '"flow_records"."bytes_to_server" + "flow_records"."bytes_to_client" >= $',
         '"flow_records"."joined" = $',
+        '"flow_records"."outcome" in ($',
         'order by "flow_records"."end_time" desc, "flow_records"."id" desc',
       ]) {
         expect(text).toContain(part);
@@ -175,6 +177,8 @@ describe('FlowQueryService', () => {
           'sshd',
           '10.0.0.0/8',
           '203.0.113.5',
+          'refused',
+          'unanswered',
           // Lower-cased, and LIKE's own characters taken literally.
           '%.example.com',
           22,
@@ -403,6 +407,7 @@ describe('FlowQueryService', () => {
       ['protocol', '"protocol"'],
       ['application', '"app_protocol"'],
       ['peer', '"peer"'],
+      ['outcome', '"outcome"'],
       [
         'time',
         "date_bin('1 hour'::interval, \"end_time\", timestamptz '2000-01-01')",
@@ -415,7 +420,7 @@ describe('FlowQueryService', () => {
     });
 
     it('names every grouping in a case above', () => {
-      expect(GROUPS).toHaveLength(12);
+      expect(GROUPS).toHaveLength(13);
     });
 
     it('sorts by first seen oldest first, and by anything else largest first', async () => {

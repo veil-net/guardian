@@ -19,7 +19,7 @@ import {
 import { isIP } from 'node:net';
 
 import type { SavedQuery } from '../database/schema';
-import { OBSERVED_ROLES } from '../inventory/otlp.logs';
+import { OBSERVED_ROLES, OUTCOMES, type Outcome } from '../inventory/otlp.logs';
 
 /** What a query may span, from its `from` to its `to`. */
 export const MAX_SPAN_MS = 7 * 86_400_000;
@@ -128,6 +128,7 @@ export const GROUPS = [
   'protocol',
   'application',
   'peer',
+  'outcome',
   'time',
 ] as const;
 export type Group = (typeof GROUPS)[number];
@@ -317,6 +318,16 @@ export class FlowFilterDto {
   @IsOptional()
   @IsBoolean()
   joined?: boolean;
+
+  /**
+   * How it went: any of these. A record from an anchor that sends no
+   * outcome has none, and matches no outcome named.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsIn(OUTCOMES, { each: true })
+  outcome?: Outcome[];
 }
 
 /** `POST …/flow-records/search`: matching records, a page at a time. */

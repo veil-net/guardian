@@ -376,6 +376,7 @@ const GROUPS = [
   'protocol',
   'application',
   'peer',
+  'outcome',
   'time',
 ] as const;
 const SEVERITY = z.enum(['critical', 'high', 'medium', 'low', 'info']);
@@ -428,6 +429,9 @@ const FILTER = {
   ports: z.array(z.number().int().min(0).max(65535)).max(50).optional(),
   minBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   joined: z.boolean().optional().describe('Seen from its middle'),
+  outcome: SOME(z.enum(OUTCOMES)).describe(
+    'How the flow went: answered, refused (a TCP reset or an ICMP unreachable), unanswered, or unknown. A record from a node that sends no outcomes matches none',
+  ),
 };
 
 const SORT_GROUPS = z
@@ -565,7 +569,7 @@ export function registerHuntTools(
     {
       title: 'Summarize Flow Records',
       description:
-        'What a realm’s matching records add up to, grouped by up to three of node, process, unit, user, client or server address, server name (a record’s `server`: the name its client asked for, else its address), port, protocol, application, peer or a time bucket: each group’s flows, records, bytes each way, servers, first and last seen. Start here, then drill down with search.',
+        'What a realm’s matching records add up to, grouped by up to three of node, process, unit, user, client or server address, server name (a record’s `server`: the name its client asked for, else its address), port, protocol, application, peer, outcome or a time bucket: each group’s flows, records, bytes each way, servers, first and last seen. Start here, then drill down with search.',
       inputSchema: { realmId: REALM, ...SUMMARIZE },
       annotations: READ_ONLY,
     },
@@ -817,7 +821,7 @@ A record is one interval of one flow, as an anchor node's observer saw it. Field
 | \`bytesToServer\`, \`bytesToClient\`, \`packetsToServer\`, \`packetsToClient\` | Volume each way |
 | \`details\` | *untrusted*: handshake facts: an SSH banner, ALPN, a certificate's names. A list a client offers keeps its first 64 entries, fewer if its own strings come to more than 1 KB (ALPN, SSH key exchanges), down to one entry, itself cut short if it alone is past 1 KB: never dropped; beside a list so cut, \`<list>.offered\` is how many entries the client offered, present only when the list was cut: \`tls.client.supported_ciphers.offered\`, \`tls.supported_groups.offered\`, \`tls.key_share_groups.offered\`, \`tls.signature_schemes.offered\`, \`tls.alpn.offered\`, \`ssh.client_kex.offered\` |
 
-Summaries group by \`node\`, \`process\`, \`unit\`, \`user\`, \`clientAddress\`, \`serverAddress\`, \`serverName\`, \`port\`, \`protocol\`, \`application\`, \`peer\` or \`time\`. \`serverName\` groups by a record's \`server\` (the name its client asked for, else its address), not by the TLS server name. A query spans at most 7 days and runs at most 10 s; a service account makes at most 60 queries a minute and has at most 4 in flight (10 across guardian), so run them one after another. A refusal says which limit, and how to narrow.
+Summaries group by \`node\`, \`process\`, \`unit\`, \`user\`, \`clientAddress\`, \`serverAddress\`, \`serverName\`, \`port\`, \`protocol\`, \`application\`, \`peer\`, \`outcome\` or \`time\`. \`serverName\` groups by a record's \`server\` (the name its client asked for, else its address), not by the TLS server name. A query spans at most 7 days and runs at most 10 s; a service account makes at most 60 queries a minute and has at most 4 in flight (10 across guardian), so run them one after another. A refusal says which limit, and how to narrow.
 `;
 
 /** The flow store's guide, the last check-in, and the hunt as a prompt, each for an account that can use it. */
