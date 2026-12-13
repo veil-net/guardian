@@ -228,45 +228,65 @@ processors:
       log_record:
         - 'attributes["anchor.observed_flow.id"] == nil'
 
-  # The longest list a record usually carries: every cipher suite the client
-  # offered. The flow store keeps it (a client's fingerprint); the inventory
-  # never reads it. A browser offers about twenty and an older OpenSSL or Java
-  # client up to about sixty, but a client can offer thousands, which would
-  # pass the API's 4 MiB body limit and have the whole batch refused. So a
-  # longer list is cut here to its first 64, the most the API keeps of any it
-  # is sent (MAX_OFFERED, api/src/inventory/otlp.logs.ts). 64 suites at IANA's
-  # longest name (45 characters) are 4 KB of OTLP JSON a record; the batch
-  # below is sized for that (api/src/inventory/otlp.budget.spec.ts reads both
-  # numbers from here). `silent`: a record with no list is not an error worth
-  # a log line.
+  # **Every list a client offers, cut to its first 64.** anchor writes each
+  # list a ClientHello or a KEXINIT carries as it came, unbounded but by the
+  # 16 KiB it reads of a handshake: suites, groups, key shares, signature
+  # schemes, ALPN protocols, SSH key exchanges. A browser offers about twenty
+  # suites and an older OpenSSL or Java client up to about sixty, but one
+  # ClientHello can carry eight thousand groups, 400 KB of OTLP JSON, and a
+  # few such flows would pass the API's body limit and have the whole batch,
+  # every node's records for five seconds, refused. So each is cut here to the
+  # most the API keeps of any (MAX_OFFERED, api/src/inventory/otlp.logs.ts).
+  #
+  # Four lists are anchor's names for code points, 45 characters at most. ALPN
+  # protocols and SSH methods are the client's own strings, which
+  # `truncate_all` does not reach inside a list, so a list of them that is
+  # still past 1 KB once cut (as JSON, `String`) is dropped: a browser's ALPN
+  # is 17 bytes and OpenSSH's kex list about 400.
+  #
+  # api/src/inventory/otlp.budget.spec.ts reads every number here, builds the
+  # worst record anchor can write and holds a full batch of it to the API's
+  # limit. `silent`: a record without a list is not an error worth a line.
   transform/records:
     error_mode: silent
     log_statements:
       - context: log
         statements:
           - delete_index(attributes["tls.client.supported_ciphers"], 64, Len(attributes["tls.client.supported_ciphers"])) where Len(attributes["tls.client.supported_ciphers"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.supported_groups"], 64, Len(attributes["anchor.observed_flow.tls.supported_groups"])) where Len(attributes["anchor.observed_flow.tls.supported_groups"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.key_share_groups"], 64, Len(attributes["anchor.observed_flow.tls.key_share_groups"])) where Len(attributes["anchor.observed_flow.tls.key_share_groups"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.signature_schemes"], 64, Len(attributes["anchor.observed_flow.tls.signature_schemes"])) where Len(attributes["anchor.observed_flow.tls.signature_schemes"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.alpn"], 64, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 64
+          - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 64, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 64
+          - delete_key(attributes, "anchor.observed_flow.tls.alpn") where Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - delete_key(attributes, "anchor.observed_flow.ssh.client_kex") where Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
 
-  # No string longer than the API keeps (1024 bytes; less in a row's shape).
-  # Some are chosen by whoever talks to an observed host -- anchor copies a TLS
-  # server name, up to about 16 KB, from the client's ClientHello -- and a
-  # full batch of such records would otherwise pass the API's 4 MiB body limit
-  # and be refused whole. Strings inside a list are not cut (`truncate_all`
-  # reads a map's own strings only).
+  # No string longer than the API keeps (1024 bytes; less in a row's shape),
+  # and none with a control character, which the API drops anyway. Some are
+  # chosen by whoever talks to an observed host -- anchor copies a TLS server
+  # name, an SSH peer's software line and the SSH methods agreed, each up to
+  # about 16 KB, unchecked -- and a control character is six bytes of JSON
+  # (`\u0001`) where any other is one or two: stripped first, a cut string is
+  # 2 KB of JSON at most. Strings inside a list are neither stripped nor cut
+  # (both read a map's own strings only): `transform/records` bounds those.
   transform/inventory:
     error_mode: ignore
     log_statements:
       - context: log
         statements:
+          - replace_all_patterns(attributes, "value", "[[:cntrl:]]", "")
           - truncate_all(attributes, 1024)
 
   # The API's batches *are* gathered: every node's records for five seconds,
   # up to 256, become one request to the API and one statement for each of
-  # its two stores in Postgres. Bounded at 256 so that a batch stays well
-  # inside the 4 MiB the API's route reads: an ordinary record is about
-  # 3.5 KB of OTLP JSON; the longest an outside client can make (a 1 KB server
-  # name, which anchor writes twice, and 64 long suite names) about 9.4 KB,
-  # 2.4 MiB a batch of 256, which leaves room for the lists nothing here
-  # bounds (supported groups, signature schemes, ALPN).
+  # its two stores in Postgres. A refused request loses all of them, so a full
+  # batch of the worst records must fit the 16 MiB the API's route reads
+  # (OTLP_BODY_LIMIT, api/src/inventory/otlp.body.ts). An ordinary record is
+  # about 4 KB of OTLP JSON. The worst anchor can write, past the cuts above,
+  # is a TLS flow's, about 31 KB: every string someone else chose at 1 KB of
+  # `"` (server name twice, process, unit, user), each list at 64 of anchor's
+  # longest names, and an ALPN list at its 1 KB guard, all backspaces. 256 of
+  # them are 7.6 MiB, under half the limit (otlp.budget.spec.ts).
   batch/inventory:
     timeout: 5s
     send_batch_size: 256

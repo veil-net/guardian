@@ -31,7 +31,7 @@ import { observedFlows } from './otlp.logs';
  * with backoff; a fleet's flows are its volume, not a flood, and a 429 would
  * only delay them.
  *
- * Its body is read by its own parser, up to 4 MiB, mounted in `main.ts`
+ * Its body is read by its own parser, up to 16 MiB, mounted in `main.ts`
  * (`otlp.body.ts`). Answers `{}`, OTLP's empty `ExportLogsServiceResponse`:
  * records it could not use are dropped, not refused, so the collector does not
  * retry what would be dropped again -- a row the database refuses for what it

@@ -362,6 +362,9 @@ describe('observedFlows', () => {
           [`${P}tls.supported_groups`]: Array.from({ length: 500 }, (_, i) =>
             String(i),
           ),
+          [`${P}ssh.client_kex`]: Array.from({ length: 500 }, (_, i) =>
+            String(i),
+          ),
           [`${P}to_server.bytes`]: -5,
         }),
       ]),
@@ -369,7 +372,11 @@ describe('observedFlows', () => {
 
     // A DNS name is at most 253 bytes; a row's shape columns are kept short.
     expect(flow.server).toHaveLength(255);
-    expect(flow.evidence['tls.supported_groups']).toHaveLength(128);
+    // A list a client offered keeps its first 64, as the collector cuts it.
+    expect(flow.evidence['tls.supported_groups']).toEqual(
+      Array.from({ length: 64 }, (_, i) => String(i)),
+    );
+    expect(flow.evidence['ssh.client_kex']).toHaveLength(64);
     expect(flow.bytesToServer).toBe(0);
   });
 

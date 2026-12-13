@@ -150,12 +150,15 @@ const KEY_EXCHANGES = new Set([
 const MAX_TEXT = 1024;
 const MAX_NAME = 255;
 const MAX_SHAPE = 128;
+/** The most relays an overlay record's path is kept with. */
 const MAX_LIST = 128;
 /**
- * The most offered cipher suites kept, the first of a longer list: a browser
- * offers about twenty, and a client can offer thousands, which the collector
- * cuts to the same number (collector/config.yaml, `transform/records`;
- * otlp.budget.spec.ts holds the two together).
+ * The most entries kept of a list a client offered, the first of a longer
+ * one: its cipher suites, groups, key shares, signature schemes, ALPN
+ * protocols and SSH key exchanges. A browser offers about twenty suites, and a
+ * ClientHello can carry thousands of groups, which the collector cuts to the
+ * same number (collector/config.yaml, `transform/records`; otlp.budget.spec.ts
+ * holds the two together).
  */
 export const MAX_OFFERED = 64;
 
@@ -358,7 +361,7 @@ function evidence(
     } else if (Array.isArray(value)) {
       out[name] = value
         .filter((v): v is string => typeof v === 'string')
-        .slice(0, MAX_LIST)
+        .slice(0, MAX_OFFERED)
         .map((v) => clean(v, MAX_TEXT));
     }
   }

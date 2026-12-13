@@ -197,11 +197,11 @@ describe('OtlpController', () => {
   });
 
   it('refuses a caller without the bearer before reading its body, however large', async () => {
-    // Past the 4 MiB limit: read, this would be 413. Unread, it is the 401.
+    // Past the limit: read, this would be 413. Unread, it is the 401.
     const res = await supertest(app.getHttpServer())
       .post(OTLP_LOGS_PATH)
       .type('json')
-      .send(JSON.stringify({ padding: 'x'.repeat(5 * 1024 * 1024) }));
+      .send(JSON.stringify({ padding: 'x'.repeat(OTLP_BODY_LIMIT + 1_024) }));
     expect(res.status).toBe(401);
     expect(ingest).not.toHaveBeenCalled();
   });
@@ -261,12 +261,13 @@ describe('OtlpController', () => {
       });
     };
 
-    it('refuses one past 4 MiB with a 413, by its length or as it streams', async () => {
+    it('refuses one past its limit with a 413, by its length or as it streams', async () => {
       const big = JSON.stringify(sized(OTLP_BODY_LIMIT));
       expect((await post().type('json').send(big)).status).toBe(413);
 
       const mebibyte = Buffer.alloc(1024 * 1024, 'x');
-      expect(await raw(Array.from({ length: 5 }, () => mebibyte))).toBe(413);
+      const past = OTLP_BODY_LIMIT / mebibyte.length + 1;
+      expect(await raw(Array.from({ length: past }, () => mebibyte))).toBe(413);
       expect(ingest).not.toHaveBeenCalled();
     });
 
