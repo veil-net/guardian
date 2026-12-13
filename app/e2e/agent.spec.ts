@@ -357,7 +357,7 @@ test.describe("the Agent page's findings, decided", () => {
     await expect(page.getByText("Categories could not be loaded")).toBeVisible()
   })
 
-  test("a later read of the summary that fails says so in every panel it feeds, figures held or not", async ({
+  test("a later read of the summary that fails says so in every panel it feeds, and no count it gave stays", async ({
     page,
   }) => {
     expectRefusal(page, 503)
@@ -372,17 +372,22 @@ test.describe("the Agent page's findings, decided", () => {
     const figures = page.getByRole("region", { name: "The agent's figures" })
     const open = figures.getByRole("group", { name: "Findings · Open" })
     await expect(open.getByText("6", { exact: true })).toBeVisible()
+    const counted = page.getByRole("tab", { name: /^Findings\s*6$/ })
+    await expect(counted).toHaveCount(1)
     const failedRead = page.waitForResponse(
       (r) => new URL(r.url()).pathname === "/api/guardian/findings/summary" && r.status() === 503
     )
     await page.getByRole("button", { name: "Refresh findings" }).click()
     expect(await (await failedRead).finished()).toBeNull()
     await expect(open.getByText("Could not be read.")).toBeVisible()
+    await expect(counted).toHaveCount(0)
     await expect(page.getByText("Findings per day could not be loaded")).toBeVisible()
     await expect(page.getByText("Categories could not be loaded")).toBeVisible()
   })
 
-  test("a later read of the tasks that fails says so on the last run's figure", async ({ page }) => {
+  test("a later read of the tasks that fails says so on the last run's figure, and the check-in mark goes", async ({
+    page,
+  }) => {
     expectRefusal(page, 503)
     let reads = 0
     await page.route("**/api/guardian/agent/tasks", (route) => {
@@ -394,6 +399,9 @@ test.describe("the Agent page's findings, decided", () => {
     })
     await page.goto("/protect/agent?tab=setup")
     await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+    // The header's mark, and Setup's own for the task while Setup is open.
+    const mark = page.getByText(/^Checked in \d+m ago$/)
+    await expect(mark.first()).toBeVisible()
     const failedRead = page.waitForResponse(
       (r) => new URL(r.url()).pathname === "/api/guardian/agent/tasks" && r.status() === 503
     )
@@ -407,6 +415,7 @@ test.describe("the Agent page's findings, decided", () => {
       .getByRole("region", { name: "The agent's figures" })
       .getByRole("group", { name: "Last run · Records examined" })
     await expect(run.getByText("Could not be read.")).toBeVisible()
+    await expect(mark).toHaveCount(0)
   })
 
   test("the summary's days are the reader's: the browser's zone goes with it", async ({ page }) => {

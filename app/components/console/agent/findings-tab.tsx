@@ -115,7 +115,14 @@ export function FindingsTab({
         // The bars count open and acknowledged findings of any severity: the list shows those.
         onCategory={(category) => set({ category, status: "active", severity: "" })}
       />
-      <FindingsTable params={params} set={set} list={list} refresh={refresh} summary={summary.read.data} />
+      <FindingsTable
+        params={params}
+        set={set}
+        list={list}
+        refresh={refresh}
+        // Its filters' counts go with a read that has since failed, as the panels above give its error.
+        summary={summary.read.error ? undefined : summary.read.data}
+      />
     </>
   )
 }

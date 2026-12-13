@@ -49,13 +49,14 @@ function Agent() {
   const tasks = useAgentTasks(true, g.live)
   // Every realm's is polled for the nav's badge already; one realm's, here.
   const summary = useAgentSummary(params.realm, true, g.live && !!params.realm)
-  const checkIn = agentCheckIn(tasks.data)
+  // A count or mark from a read that has since failed would be old: it goes, as the panels give their error.
+  const checkIn = tasks.error ? null : agentCheckIn(tasks.data)
   const hunt = tasks.data?.find((t) => t.task === "hunt")
   // Until the agent has checked in, the page opens on Setup.
   const tab: AgentTab | null = params.tab || (tasks.isPending ? null : hasCheckedIn(tasks.data) ? "findings" : "setup")
   // Discover's setup card asks for the plan's task; only an admin's agent does it.
   const first = g.isAdmin && params.task ? params.task : "hunt"
-  const sums = summary.read.data
+  const sums = summary.read.error ? undefined : summary.read.data
   const open = sums ? severityTotal(sums.open) : undefined
 
   const tabs = (
@@ -146,7 +147,7 @@ function Meta({ params }: { params: AgentParams }) {
   const realmIds = params.realm ? [params.realm] : g.realms.map((r) => r.id)
   const coverage = useFlowCoverage(realmIds)
   const sa = account.data?.account
-  const doing = (tasks.data ?? [])
+  const doing = (tasks.error ? [] : (tasks.data ?? []))
     .filter((t) => t.enabled)
     .map((t) => `${t.task === "hunt" ? "hunting" : "plan and report"} ${cadenceWords(t.cadenceMinutes)}`)
   const unobserved = coverage.unobserved.map((n) => n.name)
