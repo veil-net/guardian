@@ -1,8 +1,11 @@
 /**
  * Who calls, as `JwtAuthGuard` would have put it on the request, read from
  * headers a spec sets: `x-roles` (comma-separated) makes a person holding
- * them, with `x-access` as their access to a realm; `x-scopes`, even empty,
- * makes the agent's service account holding those scopes over every realm.
+ * them; `x-scopes`, even empty, makes the agent's service account holding
+ * those scopes over every realm. `x-access` is the spec's own: put on the
+ * person as `access`, for a stand-in `RealmAccessService` to read as their
+ * access to a realm. No principal `JwtAuthGuard` builds carries it; the real
+ * service reads `realm_members`.
  *
  * For the specs only: `src/testing/` is outside the build (tsconfig.build.json).
  */

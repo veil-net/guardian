@@ -79,13 +79,14 @@ export class RunsQueryDto extends RangeQueryDto {
   owner?: string;
 }
 
-/** `GET /agent/runs/last`: where the next run starts, of every realm the caller sees or of one. */
+/** `GET /agent/runs/last`: where the next run starts, of every realm the agent covers that the caller sees, or of one. */
 export class LastRunQueryDto {
   @IsIn(TASKS)
   task!: AgentTask;
 
-  /** A run of this realm alone: the last that covered it. */
+  /** A run of this realm alone: where its last check-in ended. Lower-cased, as realm ids are kept. */
   @IsOptional()
+  @trimLower()
   @IsUUID()
   realm?: string;
 

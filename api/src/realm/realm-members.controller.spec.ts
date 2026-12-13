@@ -14,7 +14,11 @@ describe('RealmMembersController', () => {
       members as unknown as RealmMembersService,
       realmAccess as unknown as RealmAccessService,
     );
-    const actor = { subject: 'admin-1', name: 'admin' } as unknown as Actor;
+    const actor: Actor = {
+      subject: 'admin-1',
+      username: 'admin',
+      sourceAddr: null,
+    };
     await controller.updateAccess(
       '00000000-0000-4000-8000-000000000001',
       '00000000-0000-4000-8000-000000000002',

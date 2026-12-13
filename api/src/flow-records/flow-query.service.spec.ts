@@ -3,6 +3,7 @@ import {
   HttpException,
   HttpStatus,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
@@ -637,12 +638,22 @@ describe('FlowQueryService', () => {
       answer = [
         [NODE, 'gateway-1', 'member', true, true, iso(NOW - 60_000), 12],
       ];
-      metrics = new Error('The metrics store is unreachable');
+      metrics = new ServiceUnavailableException(
+        'The metrics store is unreachable',
+      );
       const coverage = await service().coverage(REALM, AGENT);
       expect(coverage.nodes[0]).toMatchObject({
         state: 'observing',
         captureLostLastHour: null,
       });
+    });
+
+    it('does not hide an error that is not the metrics store’s being down', async () => {
+      answer = [
+        [NODE, 'gateway-1', 'member', true, true, iso(NOW - 60_000), 12],
+      ];
+      metrics = new TypeError('a bug');
+      await expect(service().coverage(REALM, AGENT)).rejects.toThrow('a bug');
     });
   });
 
@@ -725,7 +736,7 @@ describe('FlowQueryService', () => {
       expect(String((fifth as Error).message)).toMatch(
         /4 flow queries at once/,
       );
-      // Coverage is a lookup a node, not a query of the store: not held to it.
+      // Coverage looks each node's records up by its index, not a scan: not held to it.
       await expect(queries.coverage(REALM, AGENT)).resolves.toBeDefined();
 
       // Six more, of other accounts, fill the API's ten.

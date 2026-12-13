@@ -24,7 +24,8 @@ const MISSING = '0b6c1a5e-0000-4000-8000-0000000000cc';
 /**
  * The routes over HTTP, with the real `RolesGuard` and the API's validation,
  * in front of a stand-in query service: the principal is whoever the
- * `x-roles` header says, as `JwtAuthGuard` would have put it there.
+ * `x-roles` (a person) or `x-scopes` (the agent's service account) header
+ * says, as `principalFromHeaders` reads it.
  */
 describe('FlowRecordsController', () => {
   let app: INestApplication<App>;

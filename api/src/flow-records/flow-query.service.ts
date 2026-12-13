@@ -21,7 +21,8 @@ import {
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-import { SERVICE_ACCOUNT_ROLE, type GuardianPrincipal } from '../auth/roles';
+import { isServiceAccount } from '../auth/principal-kind';
+import type { GuardianPrincipal } from '../auth/roles';
 import type { Transaction } from '../common/csv';
 import {
   DRIZZLE,
@@ -29,7 +30,10 @@ import {
   type Database,
 } from '../database/database.module';
 import { flowRecords, nodes } from '../database/schema';
-import { PrometheusClient } from '../observability/prometheus.client';
+import {
+  fromStore,
+  PrometheusClient,
+} from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
 import {
   BUCKETS,
@@ -169,8 +173,9 @@ export class QueriesInFlightExceeded extends TooManyFlowQueries {
  * How many flow-record queries each service account has made in the last
  * minute: the agent's budget, kept here rather than in the route throttle,
  * which counts one route at a time and by token, where an agent's account
- * renews its token every few minutes. A person is held by the route throttle
- * alone: the console reads each realm's coverage in turn.
+ * renews its token every few minutes. A person's minute is the route
+ * throttle's alone, since the console reads each realm's coverage in turn;
+ * how many run at once (`enter`) holds everyone.
  */
 @Injectable()
 export class QueryRate {
@@ -229,8 +234,9 @@ export class QueryRate {
  * and which nodes are observed. Every query is one realm's, the caller's
  * access to it checked by the route (`FlowRecordsController`), and held to
  * the agent design's limits: seven days a window, 10 s a statement, read
- * only, and 60 queries a minute per service account. A refusal says which
- * limit and how to narrow the query.
+ * only, 60 queries a minute per service account, and at most 4 searches,
+ * summaries and comparisons at once an account, 10 across the API. A refusal
+ * says which limit and how to narrow the query.
  */
 @Injectable()
 export class FlowQueryService {
@@ -438,26 +444,27 @@ export class FlowQueryService {
   /**
    * Each node's packet copies its capture lost in the last hour, as anchor
    * counts them (`anchor_observe_capture_dropped_total`), in one instant
-   * query. Empty where no metrics store is configured or it cannot answer:
-   * coverage goes on without it.
+   * query. Empty where no metrics store is configured or it is down
+   * (`fromStore`): coverage goes on without it.
    */
   private async captureLost(ids: string[]): Promise<Map<string, number>> {
     const matcher = nodesMatcher(ids);
-    if (!matcher || !this.prometheus.configured()) return new Map();
-    try {
-      const samples = await this.prometheus.instant(
-        `sum by (guardian_node) (increase(anchor_observe_capture_dropped_total{${matcher}}[1h]))`,
-      );
-      return new Map(
-        samples.flatMap((s) =>
-          s.labels.guardian_node
-            ? [[s.labels.guardian_node, Math.round(s.value)] as const]
-            : [],
+    if (!matcher) return new Map();
+    const { samples = [] } = await fromStore(
+      this.prometheus.configured(),
+      async () => ({
+        samples: await this.prometheus.instant(
+          `sum by (guardian_node) (increase(anchor_observe_capture_dropped_total{${matcher}}[1h]))`,
         ),
-      );
-    } catch {
-      return new Map();
-    }
+      }),
+    );
+    return new Map(
+      samples.flatMap((s) =>
+        s.labels.guardian_node
+          ? [[s.labels.guardian_node, Math.round(s.value)] as const]
+          : [],
+      ),
+    );
   }
 
   /** A summary of the rows `where` matches, grouped. */
@@ -544,9 +551,7 @@ export class FlowQueryService {
     const account = who.serviceAccountId ?? who.subject;
     const release = scan ? this.rate.enter(account) : () => undefined;
     try {
-      if (who.kind === 'service' || who.roles.includes(SERVICE_ACCOUNT_ROLE)) {
-        this.rate.take(account);
-      }
+      if (isServiceAccount(who)) this.rate.take(account);
       return await this.transaction(work);
     } finally {
       release();
@@ -587,7 +592,7 @@ export interface Window {
 /**
  * The window a query names, or the last hour; refused (400, naming `what`)
  * when a time is not one, `from` is not before `to`, or it spans past seven
- * days. Exported for a finding's saved query (`FindingsService`), which a
+ * days. Exported for a finding's saved query (`findings.rules.ts`), which a
  * rerun must not refuse.
  */
 export function span(

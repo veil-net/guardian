@@ -34,14 +34,18 @@ import {
   serviceAccounts,
   type AgentLinkRow,
 } from '../database/schema';
-import { AgentAccountService } from './agent-account.service';
+import {
+  AgentAccountService,
+  GUARDIAN_ACTOR,
+  type Agent,
+} from './agent-account.service';
 import type {
   ApproveDto,
   AuthorizeDto,
   RedeemDto,
   RefreshDto,
 } from './agent.dto';
-import { LOOPBACK } from './redirects';
+import { LOOPBACK, registered } from './redirects';
 import { everyHour, type Hourly } from '../common/hourly';
 import { serviceAccountOf } from '../auth/principal-kind';
 
@@ -113,13 +117,6 @@ interface Named {
   name: string;
 }
 
-/** Guardian itself, ending a link on its own: no person's name, no address of theirs. */
-const guardianActor = (sourceAddr: string | null): Actor => ({
-  subject: 'guardian',
-  username: null,
-  sourceAddr,
-});
-
 const invalidGrant = (why: string) =>
   new BadRequestException({ error: 'invalid_grant', message: why });
 
@@ -150,8 +147,11 @@ const secret = () => randomBytes(32).toString('base64url');
  * them inside Claude's five-minute proactive-refresh window.
  *
  * Every approval, refusal and unlink is recorded in the service account's
- * events as it happens, under the person who made it and from their address;
- * a link guardian ends itself is recorded under `guardian`.
+ * events as it happens, under the person who made it and from their address
+ * (`linked`, its detail `approved` true or false); the link a redemption
+ * makes, or why it refused the code, under the agent's own account that
+ * redeemed it (`linked`, with the link's id); a link guardian ends itself
+ * under `guardian`.
  */
 @Injectable()
 export class AgentLinksService
@@ -226,7 +226,7 @@ export class AgentLinksService
     const client = clientOf(redirectUri);
     if (!dto.approve) {
       await this.record(this.db, account, 'linked', actor, {
-        detail: { client, redirectUri },
+        detail: { client, redirectUri, approved: false },
         refused: `${agent.ownerName} refused to link ${client}.`,
       });
       return {
@@ -239,7 +239,7 @@ export class AgentLinksService
     const code = secret();
     await this.db.transaction(async (tx) => {
       await this.record(tx, account, 'linked', actor, {
-        detail: { client, redirectUri },
+        detail: { client, redirectUri, approved: true },
       });
       await tx.insert(agentOauthCodes).values({
         codeHash: sha256(code),
@@ -262,15 +262,18 @@ export class AgentLinksService
    *
    * One transaction holds the code's row from the moment it is marked used
    * until the link it made is written on it, so a second redemption racing the
-   * first waits, then finds the link to end. A refused code stays used.
+   * first waits, then finds the link to end. A refused code stays used. The
+   * link, or the refusal, is recorded under the agent's account (`actor`).
    */
   async redeem(
     who: GuardianPrincipal,
     dto: RedeemDto,
-    sourceAddr: string | null,
+    actor: Actor,
   ): Promise<IssuedRefresh> {
     const serviceAccountId = agentAccountOf(who);
     this.checkResource(dto.resource);
+    // Asked before the code is held, so the transaction needs no second connection.
+    const holder = await this.agents.findByServiceAccount(serviceAccountId);
     const hash = sha256(dto.code);
     type Outcome = { refused: string } | { issued: IssuedRefresh } | null;
     const outcome = await this.db.transaction(async (tx): Promise<Outcome> => {
@@ -285,8 +288,21 @@ export class AgentLinksService
         )
         .returning();
       if (!code) return null;
-      const refused = await this.refuseCode(code, dto, serviceAccountId);
-      if (refused) return { refused };
+      const client = clientOf(code.redirectUri);
+      const checked = refuseCode(code, dto, serviceAccountId, holder);
+      if ('refused' in checked) {
+        await this.record(
+          tx,
+          await named(tx, code.serviceAccountId),
+          'linked',
+          actor,
+          {
+            detail: { client, redirectUri: code.redirectUri },
+            refused: checked.refused,
+          },
+        );
+        return checked;
+      }
       const refreshToken = secret();
       const [link] = await tx
         .insert(agentLinks)
@@ -294,7 +310,7 @@ export class AgentLinksService
           ownerSubject: code.ownerSubject,
           serviceAccountId,
           redirectUri: code.redirectUri,
-          client: clientOf(code.redirectUri),
+          client,
           refreshHash: sha256(refreshToken),
         })
         .returning();
@@ -302,6 +318,9 @@ export class AgentLinksService
         .update(agentOauthCodes)
         .set({ linkId: link.id })
         .where(eq(agentOauthCodes.codeHash, hash));
+      await this.record(tx, checked.account, 'linked', actor, {
+        detail: { client, redirectUri: code.redirectUri, linkId: link.id },
+      });
       return { issued: { refreshToken, linkId: link.id } };
     });
     if (!outcome) {
@@ -311,7 +330,11 @@ export class AgentLinksService
         .where(eq(agentOauthCodes.codeHash, hash))
         .limit(1);
       if (spent?.linkId) {
-        await this.end(spent.linkId, 'its code was redeemed twice', sourceAddr);
+        await this.end(
+          spent.linkId,
+          'its code was redeemed twice',
+          actor.sourceAddr,
+        );
       }
       throw invalidGrant('The code is unknown or was already used.');
     }
@@ -553,37 +576,6 @@ export class AgentLinksService
     return url.toString();
   }
 
-  /** Why a code just marked used is refused, or null: it links the client. */
-  private async refuseCode(
-    code: CodeRow,
-    dto: RedeemDto,
-    serviceAccountId: string,
-  ): Promise<string | null> {
-    if (code.expiresAt.getTime() <= Date.now()) {
-      return 'The code has expired: approve the link again.';
-    }
-    if (code.serviceAccountId !== serviceAccountId) {
-      return 'The code was not made for this client.';
-    }
-    if (code.redirectUri !== dto.redirect_uri) {
-      return 'redirect_uri is not the one the code was approved for.';
-    }
-    if (!VERIFIER.test(dto.code_verifier)) {
-      return 'code_verifier is not 43 to 128 unreserved characters.';
-    }
-    const derived = createHash('sha256')
-      .update(dto.code_verifier, 'ascii')
-      .digest('base64url');
-    if (!secretMatches(code.codeChallenge, derived)) {
-      return 'code_verifier does not match the code challenge.';
-    }
-    const agent = await this.agents.find(code.ownerSubject);
-    if (agent?.account?.id !== serviceAccountId) {
-      return 'The agent no longer links this account.';
-    }
-    return null;
-  }
-
   /** Guardian ending a link itself, and the record of it. */
   private async end(linkId: string, why: string, sourceAddr: string | null) {
     await this.db.transaction(async (tx) => {
@@ -597,7 +589,7 @@ export class AgentLinksService
         tx,
         await named(tx, link.serviceAccountId),
         'unlinked',
-        guardianActor(sourceAddr),
+        { ...GUARDIAN_ACTOR, sourceAddr },
         { detail: { client: link.client, linkId: link.id, reason: why } },
       );
     });
@@ -644,6 +636,45 @@ async function named(db: Database | Tx, id: string): Promise<Named> {
   return row;
 }
 
+/**
+ * Why a code just marked used is refused, or the account it links: the
+ * agent's own (`holder`, the agent the redeeming account is).
+ */
+function refuseCode(
+  code: CodeRow,
+  dto: RedeemDto,
+  serviceAccountId: string,
+  holder: Agent | null,
+): { refused: string } | { account: Named } {
+  const refused = (why: string) => ({ refused: why });
+  if (code.expiresAt.getTime() <= Date.now()) {
+    return refused('The code has expired: approve the link again.');
+  }
+  if (code.serviceAccountId !== serviceAccountId) {
+    return refused('The code was not made for this client.');
+  }
+  if (code.redirectUri !== dto.redirect_uri) {
+    return refused('redirect_uri is not the one the code was approved for.');
+  }
+  if (!VERIFIER.test(dto.code_verifier)) {
+    return refused('code_verifier is not 43 to 128 unreserved characters.');
+  }
+  const derived = createHash('sha256')
+    .update(dto.code_verifier, 'ascii')
+    .digest('base64url');
+  if (!secretMatches(code.codeChallenge, derived)) {
+    return refused('code_verifier does not match the code challenge.');
+  }
+  const account = holder?.account;
+  if (
+    holder?.ownerSubject !== code.ownerSubject ||
+    account?.id !== serviceAccountId
+  ) {
+    return refused('The agent no longer links this account.');
+  }
+  return { account };
+}
+
 /** The last use a link may have had and still be refreshed. */
 const idleSince = () => new Date(Date.now() - LINK_IDLE_DAYS * DAY_MS);
 
@@ -653,41 +684,6 @@ function agentAccountOf(who: GuardianPrincipal): string {
     who,
     "A code or refresh token is redeemed by the agent's own account.",
   );
-}
-
-/**
- * The registered address a requested one matches: the same string, or, for a
- * desktop client's loopback address, the same but for the port (RFC 8252 7.3).
- */
-export function registered(
-  allowed: readonly string[],
-  requested: string,
-): string | null {
-  if (allowed.includes(requested)) return requested;
-  let want: URL;
-  try {
-    want = new URL(requested);
-  } catch {
-    return null;
-  }
-  if (want.protocol !== 'http:' || !LOOPBACK.has(want.hostname)) return null;
-  for (const uri of allowed) {
-    let have: URL;
-    try {
-      have = new URL(uri);
-    } catch {
-      continue;
-    }
-    if (
-      have.protocol === 'http:' &&
-      have.hostname === want.hostname &&
-      have.pathname === want.pathname &&
-      have.search === want.search
-    ) {
-      return requested;
-    }
-  }
-  return null;
 }
 
 /** The client, as its return address names it. */

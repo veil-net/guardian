@@ -8,9 +8,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
-  Req,
 } from '@nestjs/common';
-import type { Request } from 'express';
 
 import {
   AnyAccount,
@@ -19,7 +17,7 @@ import {
   RequirePermission,
 } from '../auth/decorators';
 import type { GuardianPrincipal } from '../auth/roles';
-import { CurrentActor, sourceAddrOf, type Actor } from '../common/actor';
+import { CurrentActor, type Actor } from '../common/actor';
 import { ApproveDto, AuthorizeDto, RedeemDto, RefreshDto } from './agent.dto';
 import {
   AgentLinksService,
@@ -69,9 +67,9 @@ export class AgentOAuthController {
   redeem(
     @Body() body: RedeemDto,
     @CurrentUser() user: GuardianPrincipal,
-    @Req() req: Request,
+    @CurrentActor() actor: Actor,
   ): Promise<IssuedRefresh> {
-    return this.links.redeem(user, body, sourceAddrOf(req));
+    return this.links.redeem(user, body, actor);
   }
 
   @Post('oauth/refresh')

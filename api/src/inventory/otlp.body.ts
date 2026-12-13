@@ -14,8 +14,8 @@ export const OTLP_BODY_LIMIT = 4 * 1024 * 1024;
  * The ingestion route's own JSON body parser, with its own limit.
  *
  * **Mounted in `main.ts` ahead of Nest's parsers, for this path alone**, so
- * the 100 KB every other route takes stays as it is: a batch of 512 observed
- * flows is a few megabytes of OTLP JSON. Nest's JSON parser then finds the body
+ * the 100 KB every other route takes stays as it is: a collector batch of 256
+ * observed flows is up to a few megabytes of OTLP JSON (otlp.budget.spec.ts). Nest's JSON parser then finds the body
  * read and leaves it. Named, rather than `express.json()` itself, because Nest
  * skips registering its own parser when it finds one named `jsonParser`
  * already mounted — which would leave every other route with none.

@@ -1437,9 +1437,10 @@ export interface SavedQuery {
  * finding linked to it (`previous_id`). A status a person set is the agent's
  * to leave alone (`status_by`).
  *
- * Kept 365 days from its last change, then deleted with its evidence and
- * timeline. Nothing here is ever carried out: a suggested block is a button a
- * person may press.
+ * Kept 365 days from its last change or its latest timeline entry,
+ * whichever is later (a report seen again moves only the timeline), then
+ * deleted with its evidence and timeline. Nothing here is ever carried out:
+ * a suggested block is a button a person may press.
  */
 export const findings = pgTable(
   'findings',

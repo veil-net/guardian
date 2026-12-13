@@ -7,6 +7,7 @@ import {
 import { and, eq, gt, isNull } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
+import { isServiceAccount } from './principal-kind';
 import {
   accountRealmScopes,
   nodes,
@@ -22,7 +23,6 @@ import {
   isManagerRole,
   isUserOnlyRole,
   onTheLadder,
-  SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
 } from './roles';
 
@@ -57,7 +57,7 @@ export class RealmAccessService {
   constructor(@Inject(DRIZZLE) private readonly db: Database) {}
 
   isServiceAccount(user: GuardianPrincipal): boolean {
-    return user.kind === 'service' || user.roles.includes(SERVICE_ACCOUNT_ROLE);
+    return isServiceAccount(user);
   }
 
   isAdmin(user: GuardianPrincipal): boolean {

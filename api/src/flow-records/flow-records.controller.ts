@@ -26,6 +26,7 @@ import {
   FlowCompareDto,
   FlowSearchDto,
   FlowSummaryDto,
+  RECORD_ID,
 } from './flow-query.dto';
 import {
   FlowQueryService,
@@ -38,8 +39,7 @@ import {
 
 /**
  * A 429 for a flow-query limit (a service account's minute, or queries at
- * once), with its wait in `Retry-After`, the header every other limit of the
- * API answers with and a client backs off by.
+ * once), with its wait in `Retry-After`, for a client to back off by.
  */
 @Injectable()
 export class RetryAfter implements NestInterceptor {
@@ -64,7 +64,7 @@ export class RetryAfter implements NestInterceptor {
  */
 export class RecordIdPipe implements PipeTransform<string, number> {
   transform(value: string): number {
-    if (!/^\d{1,15}$/.test(value) || Number(value) < 1) {
+    if (!RECORD_ID.test(value) || Number(value) < 1) {
       throw new BadRequestException(
         'A flow record id is a whole number of 1 to 15 digits, as a query answered it.',
       );
@@ -87,7 +87,7 @@ export class RecordIdPipe implements PipeTransform<string, number> {
  * none, or it is not the caller's), and its own nodes' records, not its
  * sub-realms'. The queries are `POST`s because their filters are a body, and
  * read nothing but the store (`FlowQueryService`, which holds them to their
- * limits).
+ * limits); coverage also asks the metrics store for capture losses.
  */
 @Controller('realms/:realmId/flow-records')
 @UseInterceptors(RetryAfter)

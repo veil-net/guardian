@@ -13,7 +13,8 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
 import { serviceAccountCatalogue } from '../auth/permissions';
-import { SERVICE_ACCOUNT_SCOPES } from '../auth/roles';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, SERVICE_ACCOUNT_SCOPES } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Actor } from '../common/actor';
 import { streamCsv } from '../common/csv';
@@ -64,6 +65,7 @@ export class ServiceAccountsService {
     private readonly keycloak: KeycloakServiceAccountsClient,
     private readonly revocations: TokenRevocations,
     private readonly config: ConfigService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   private endpoints(): { mcpUrl: string; tokenUrl: string } {
@@ -293,12 +295,19 @@ export class ServiceAccountsService {
    * Changes an account. The change may be worked out from the account as it
    * stands in this change's own turn, so one made meanwhile (an admin's, here,
    * and a person's agent's, `AgentAccountService`) is never written over.
+   * For a person's agent, whether guardian paused it is read and written in
+   * that turn too: its own disable is guardian's pause, recorded with it; its
+   * own enable, or an admin's either way, ends the pause.
    */
   async update(
     id: string,
     change:
       | UpdateServiceAccountDto
-      | ((current: ServiceAccountView) => UpdateServiceAccountDto),
+      | ((
+          current: ServiceAccountView,
+          /** For an agent's own change: whether guardian paused it, as this turn finds it. */
+          paused: boolean,
+        ) => UpdateServiceAccountDto),
     actor: Actor,
     /** `agent`: a person's agent's own change (`AgentAccountService`), which alone sets its scopes. */
     from: 'admin' | 'agent' = 'admin',
@@ -317,11 +326,12 @@ export class ServiceAccountsService {
         (await this.loadRealmIds([existing.id])).get(existing.id) ?? [];
       const body =
         typeof change === 'function'
-          ? change(toServiceAccountView(existing, currentRealms))
+          ? change(
+              toServiceAccountView(existing, currentRealms),
+              from === 'agent' && (await this.pausedByTasks(existing.id)),
+            )
           : change;
       if (typeof change === 'function') assertSomeChange(body);
-      const agent =
-        from === 'admin' ? await this.agentOf(existing, body) : null;
       const nextRealmScope = body.realmScope ?? existing.realmScope;
       const nextRealmIds =
         body.realmIds !== undefined
@@ -329,6 +339,10 @@ export class ServiceAccountsService {
           : nextRealmScope === 'specific'
             ? currentRealms
             : [];
+      const agent =
+        from === 'admin'
+          ? await this.agentOf(existing, body, nextRealmScope, nextRealmIds)
+          : null;
       this.validateRealmScope(nextRealmScope, nextRealmIds);
       if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
@@ -399,12 +413,16 @@ export class ServiceAccountsService {
             .where(eq(serviceAccounts.id, existing.id))
             .returning();
 
-          if (agent && body.enabled !== undefined) {
-            // An admin's enable or disable is theirs: the agent's next task
-            // turned on does not undo it (`AgentAccountService.turnOn`).
+          if (
+            body.enabled !== undefined &&
+            (from === 'agent' ? body.enabled !== existing.enabled : agent)
+          ) {
+            // The agent's own disable is guardian's pause, which its next task
+            // turned on undoes (`AgentAccountService.turnOn`). An admin's
+            // enable or disable is theirs, which it does not.
             await tx
               .update(agentAccounts)
-              .set({ pausedByTasks: false })
+              .set({ pausedByTasks: from === 'agent' && !body.enabled })
               .where(eq(agentAccounts.serviceAccountId, existing.id));
           }
           if (body.realmScope !== undefined || body.realmIds !== undefined) {
@@ -451,22 +469,40 @@ export class ServiceAccountsService {
     });
   }
 
+  /** Whether guardian paused the person's agent this account is: every task went off. */
+  private async pausedByTasks(serviceAccountId: string): Promise<boolean> {
+    const [agent] = await this.db
+      .select({ pausedByTasks: agentAccounts.pausedByTasks })
+      .from(agentAccounts)
+      .where(eq(agentAccounts.serviceAccountId, serviceAccountId))
+      .limit(1);
+    return agent?.pausedByTasks ?? false;
+  }
+
   /**
    * Whose agent an account an admin is changing is, when that matters: a
    * change of its scopes is refused, since they follow the tasks its owner
-   * turns on and off; disabling or revoking it is the admin's to do.
+   * turns on and off; so is a change of its realms that would let it see a
+   * realm its owner, a manager of some realms, does not operate. Disabling or
+   * revoking it, or its realms within theirs, is the admin's to do.
    */
   private async agentOf(
     existing: ServiceAccountRow,
     body: UpdateServiceAccountDto,
+    realmScope: ServiceAccountRealmScope,
+    realmIds: readonly string[],
   ): Promise<{ ownerName: string } | null> {
     const scopes =
       body.scopes !== undefined &&
       (body.scopes.length !== existing.scopes.length ||
         body.scopes.some((s) => !existing.scopes.includes(s)));
-    if (!scopes && body.enabled === undefined) return null;
+    const realms = body.realmScope !== undefined || body.realmIds !== undefined;
+    if (!scopes && !realms && body.enabled === undefined) return null;
     const [agent] = await this.db
-      .select({ ownerName: agentAccounts.ownerName })
+      .select({
+        ownerSubject: agentAccounts.ownerSubject,
+        ownerName: agentAccounts.ownerName,
+      })
       .from(agentAccounts)
       .where(eq(agentAccounts.serviceAccountId, existing.id))
       .limit(1);
@@ -475,7 +511,41 @@ export class ServiceAccountsService {
         `${existing.name} is ${agent.ownerName}'s AI agent: its scopes follow the tasks its owner turns on and off on Protect's Agent page. Disable or revoke it here instead.`,
       );
     }
+    if (agent && realms) {
+      const operated = await this.operatedBy(agent.ownerSubject);
+      const outside =
+        operated === null
+          ? undefined
+          : realmScope !== 'specific'
+            ? realmScope === 'all'
+              ? 'every realm'
+              : 'the realms it creates'
+            : realmIds.find((id) => !operated.includes(id));
+      if (outside) {
+        throw new ConflictException(
+          `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only the realms ${agent.ownerName} operates, and not ${outside}.`,
+        );
+      }
+    }
     return agent ?? null;
+  }
+
+  /**
+   * The realms an agent's owner operates when they are a manager of some
+   * realms; null when they may give it every realm. Read from their realm
+   * scope: a manager limited to some realms, or an admin whose scope the
+   * agency IdP left behind, is held to the realms they operate (a refusal,
+   * never a widening, on that guess; their own task turned on re-scopes it).
+   */
+  private async operatedBy(ownerSubject: string): Promise<string[] | null> {
+    const scope = await this.realmAccess.managerRealmScope({
+      subject: ownerSubject,
+      roles: [GuardianRole.Manager],
+    });
+    if (scope === 'all') return null;
+    return (await this.realmAccess.membershipsForSubject(ownerSubject))
+      .filter((m) => m.access === 'operator')
+      .map((m) => m.realmId);
   }
 
   async rotate(id: string, actor: Actor): Promise<RotatedServiceAccountView> {
@@ -677,16 +747,14 @@ export class ServiceAccountsService {
 
   /**
    * Records a change made around the account rather than to it, once it is
-   * made: an AI client linked to a person's agent over OAuth, or unlinked, or
-   * the agent's own settings (`updated`: where its clients may return, how
-   * often it runs). One row, settled `done`: there is nothing left to do.
+   * made: the agent's own settings (`updated`: where its clients may return,
+   * how often it runs). One row, settled `done`: there is nothing left to do.
+   * An AI client's link and unlink are recorded by `AgentLinksService`, in the
+   * transaction that makes them.
    */
   async note(
     serviceAccountId: string,
-    action: Extract<
-      ServiceAccountEventAction,
-      'linked' | 'unlinked' | 'updated'
-    >,
+    action: Extract<ServiceAccountEventAction, 'updated'>,
     actor: Actor,
     detail: Record<string, unknown>,
   ): Promise<void> {

@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
 import { requestPipe } from '../common/dto';
+import { encodeCursor } from '../common/paging';
 import { AgentController } from './agent.controller';
 import { AgentAccountService } from './agent-account.service';
 import { AgentRunsService } from './agent-runs.service';
@@ -267,6 +268,19 @@ describe('AgentController', () => {
     );
   });
 
+  it('reads a realm named in capitals as the realm it is', async () => {
+    await http()
+      .get(`/agent/runs/last?task=hunt&realm=${REALM.toUpperCase()}`)
+      .set('x-scopes', 'findings:write')
+      .expect(200);
+    expect(runs.last).toHaveBeenCalledWith(
+      expect.anything(),
+      'hunt',
+      undefined,
+      REALM,
+    );
+  });
+
   it('pages runs as every log: a period, a limit and the cursor a page gave', async () => {
     await http()
       .get(
@@ -282,6 +296,22 @@ describe('AgentController', () => {
         limit: 500,
       }),
     );
+    const cursor = encodeCursor({
+      at: new Date('2026-12-12T12:00:00.000Z'),
+      id: '5d1c2a5e-0000-4000-8000-000000000001',
+    });
+    await http()
+      .get(`/agent/runs?task=hunt&cursor=${cursor}`)
+      .set('x-roles', GuardianRole.Admin)
+      .expect(200);
+    expect(runs.runs).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ task: 'hunt', cursor }),
+    );
+    await http()
+      .get('/agent/runs?task=hunt&cursor=not%20a%20cursor')
+      .set('x-roles', GuardianRole.Admin)
+      .expect(400);
     await http()
       .get('/agent/runs?task=hunt&limit=1001')
       .set('x-roles', GuardianRole.Admin)

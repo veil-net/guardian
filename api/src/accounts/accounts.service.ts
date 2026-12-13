@@ -169,21 +169,12 @@ export class AccountsService
     for (const subject of owners) {
       let owner: { subject: string; username?: string; roles: GuardianRole[] };
       try {
-        const user = await this.keycloak.getUser(subject);
-        const { role } = await this.inspect(user);
-        owner = {
-          subject,
-          username: user.username,
-          roles: user.enabled && role ? [role] : [],
-        };
+        owner = { subject, ...(await this.holds(subject)) };
       } catch (error) {
-        if (!(error instanceof NotFoundException)) {
-          this.logger.warn(
-            `Could not ask Keycloak about ${subject}, whose AI agent waits for the next hour: ${String(error)}`,
-          );
-          continue;
-        }
-        owner = { subject, roles: [] };
+        this.logger.warn(
+          `Could not ask Keycloak about ${subject}, whose AI agent waits for the next hour: ${String(error)}`,
+        );
+        continue;
       }
       try {
         await this.agents.followOwner(owner, GUARDIAN_ACTOR);
@@ -198,24 +189,75 @@ export class AccountsService
   }
 
   /**
+   * What a person holds now, as Keycloak has it: their role, or nothing once
+   * they are disabled or Keycloak no longer has them. Any other failure is
+   * thrown: nobody is narrowed on a guess.
+   */
+  private async holds(
+    subject: string,
+  ): Promise<{ username?: string; roles: GuardianRole[] }> {
+    try {
+      const user = await this.keycloak.getUser(subject);
+      const { role } = await this.inspect(user);
+      return {
+        username: user.username,
+        roles: user.enabled && role ? [role] : [],
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) return { roles: [] };
+      throw error;
+    }
+  }
+
+  /**
+   * Brings a realm member's AI agent down to what they now hold, after their
+   * realms changed (`RealmMembersService`), with the role Keycloak holds for
+   * them now: an admin's realms are not a manager's.
+   */
+  async followAgent(
+    subject: string,
+    username: string,
+    actor: Actor,
+  ): Promise<void> {
+    await this.follow(
+      subject,
+      username,
+      async () => (await this.holds(subject)).roles,
+      actor,
+      'realm access was changed',
+    );
+  }
+
+  /**
    * Brings the person's AI agent down to what they now hold, in the same
    * change (`AgentAccountService.followOwner`). Their own change is made by
-   * then, so a failure here says that, and how to stop the agent by hand.
+   * then, so a failure here says that, and how the agent is stopped: by hand,
+   * or by the hourly check (`followAgents`), which a retry of a deletion or a
+   * removal from a realm, refused as not found, never reaches.
    */
   private async follow(
     subject: string,
     username: string,
-    roles: GuardianRole[],
+    roles: GuardianRole[] | (() => Promise<GuardianRole[]>),
     actor: Actor,
+    done = 'account was changed',
   ): Promise<void> {
+    if (!this.agents) return;
     try {
-      await this.agents?.followOwner({ subject, username, roles }, actor);
+      await this.agents.followOwner(
+        {
+          subject,
+          username,
+          roles: typeof roles === 'function' ? await roles() : roles,
+        },
+        actor,
+      );
     } catch (error) {
       this.logger.error(
         `${username}'s AI agent could not follow their change: ${String(error)}`,
       );
       throw new ServiceUnavailableException(
-        `${username}'s account was changed, but their AI agent could not follow: disable it on Service accounts, or make the change again.`,
+        `${username}'s ${done}, but their AI agent could not follow: disable it on Service accounts, or guardian brings it down within the hour.`,
       );
     }
   }
@@ -615,7 +657,7 @@ export class AccountsService
         },
       );
       await this.clearManagerScope(id, actor);
-      await this.follow(id, user.username, [], actor);
+      await this.follow(id, user.username, [], actor, 'account was deleted');
     });
   }
 

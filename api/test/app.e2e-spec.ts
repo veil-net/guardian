@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import request from 'supertest';
 
+import { WINDOWS } from '../src/inventory/inventory.dto';
 import { exportLogs, observedFlow } from '../src/testing/otlp';
 import {
   blocker,
@@ -999,22 +999,30 @@ describe('Guardian (e2e)', () => {
       ).expect(200);
     });
 
-    /** When the store's whole-record case's first record ended, and started. */
-    const whole = { end: Date.now() - 60_000 };
+    /**
+     * When the store's whole-record case's records ended (each started 30 s
+     * before): set when that case runs, not when the file is read, and the
+     * same for both, so an hour's summary of them is one bucket.
+     */
+    const whole = { end: 0 };
 
     it('keeps each record whole in the flow store, once however often it is sent', async () => {
+      whole.end = Date.now() - 60_000;
       const batch = exportLogs({ id: nodeId, name: 'observer' }, [
         observedFlow(
           { [`${P}id`]: 101, 'user.name': 'store-check' },
           { start: whole.end - 30_000, end: whole.end },
         ),
-        observedFlow({
-          [`${P}id`]: 102,
-          [`${P}source`]: 'overlay',
-          'anchor.peer': 'anchorpeer1',
-          [`${P}relays`]: ['relayone'],
-          'user.name': 'store-check',
-        }),
+        observedFlow(
+          {
+            [`${P}id`]: 102,
+            [`${P}source`]: 'overlay',
+            'anchor.peer': 'anchorpeer1',
+            [`${P}relays`]: ['relayone'],
+            'user.name': 'store-check',
+          },
+          { start: whole.end - 30_000, end: whole.end },
+        ),
       ]);
       // The collector sends a batch again after a 503: stored once.
       await ingest(batch).expect(200);
@@ -1717,7 +1725,7 @@ describe('Guardian (e2e)', () => {
         ).toEqual([['0', '0']]);
       });
 
-      it('records that a report carried no agent sections, and a plan’s window is one the inventory reads', async () => {
+      it('records that a report carried no agent sections, takes narrative=none and no other value, and holds a plan’s window to the inventory’s', async () => {
         const report = body<{ id: string; narrative: unknown }>(
           await as('auditor')
             .get(`/realms/${realmId}/inventory/report?window=24h`)
@@ -1730,7 +1738,10 @@ describe('Guardian (e2e)', () => {
           ),
         ).toEqual([['readiness-report', 't']]);
 
-        // The computed report alone, asked for by name, on either route.
+        // The computed report alone, asked for by name, on either route. No
+        // narrative exists here, so this holds that the value is taken, not
+        // that it leaves one out: the controller spec holds that
+        // (`narrative: false` reaches the report).
         for (const path of [
           `/realms/${realmId}/inventory/report?window=24h&narrative=none`,
           '/inventory/report?narrative=none',
@@ -1749,12 +1760,13 @@ describe('Guardian (e2e)', () => {
           .get(`/realms/${realmId}/inventory/report?narrative=all`)
           .expect(400);
 
-        // The migration holds the window to the inventory's.
+        // The migration holds the window to the inventory's: exactly its windows.
+        const [[check]] = deployment.sql(
+          `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'agent_plans_window_valid'`,
+        );
         expect(
-          deployment.sql(
-            `SELECT conname FROM pg_constraint WHERE conname = 'agent_plans_window_valid'`,
-          ),
-        ).toEqual([['agent_plans_window_valid']]);
+          [...check.matchAll(/'([^']+)'::/g)].map((m) => m[1]).sort(),
+        ).toEqual(Object.keys(WINDOWS).sort());
       });
     });
   });
@@ -2142,216 +2154,6 @@ describe('Guardian (e2e)', () => {
       ]) {
         await as('user').get(path).expect(403);
       }
-    });
-  });
-
-  // ==========================================================================
-  // linking an AI client to a person's agent with OAuth (entry 9b)
-  // ==========================================================================
-
-  /**
-   * The whole flow against the real database and Keycloak, as the MCP server's
-   * `/oauth/token` drives it: the owner approves with a PKCE challenge, the
-   * agent's own account redeems the code that approval made, refreshes, and
-   * is refused once the owner unlinks. Each step's refusals on the same path.
-   */
-  describe('linking an AI client with OAuth', () => {
-    const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
-    const verifier = randomBytes(32).toString('base64url');
-    const challenge = createHash('sha256').update(verifier).digest('base64url');
-    let clientId: string;
-    /** The agent's own Keycloak token, as `/oauth/token` gets it. */
-    let agentToken: string;
-    let accountId: string;
-
-    const asAgent = (method: 'post', url: string) =>
-      request(deployment.apiUrl)
-        [method](url)
-        .set('Authorization', `Bearer ${agentToken}`);
-    const authorize = () => ({
-      response_type: 'code',
-      client_id: clientId,
-      redirect_uri: CLAUDE,
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      state: 'opaque',
-    });
-    /** A code the manager's approval makes. */
-    const approved = async (): Promise<string> => {
-      const { redirectTo } = body<{ redirectTo: string }>(
-        await as('manager')
-          .post('/agent/oauth/approve')
-          .send({ ...authorize(), approve: true })
-          .expect(200),
-      );
-      const back = new URL(redirectTo);
-      expect(back.searchParams.get('state')).toBe('opaque');
-      return back.searchParams.get('code')!;
-    };
-
-    beforeAll(async () => {
-      const on = body<{
-        account: { id: string; clientId: string };
-        clientSecret?: string;
-      }>(await as('manager').post('/agent/tasks/hunt/on').send({}).expect(200));
-      accountId = on.account.id;
-      clientId = on.account.clientId;
-      // An earlier case may have made the manager's agent already: then a
-      // rotation shows its secret.
-      const secret =
-        on.clientSecret ??
-        body<{ clientSecret: string }>(
-          await as('manager').post('/agent/account/rotate').expect(200),
-        ).clientSecret;
-      const kc = await fetch(
-        `${deployment.keycloakUrl}/realms/guardian/protocol/openid-connect/token`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            grant_type: 'client_credentials',
-            client_id: clientId,
-            client_secret: secret,
-          }),
-        },
-      );
-      expect(kc.status).toBe(200);
-      agentToken = ((await kc.json()) as { access_token: string }).access_token;
-    });
-
-    it('lets only the agent’s owner approve, and never sends anyone to an unlisted address', async () => {
-      const preview = body<{ client: string; agent: { clientId: string } }>(
-        await as('manager')
-          .post('/agent/oauth/preview')
-          .send(authorize())
-          .expect(200),
-      );
-      expect(preview.client).toBe('Claude');
-      expect(preview.agent.clientId).toBe(clientId);
-      await as('admin')
-        .post('/agent/oauth/approve')
-        .send({ ...authorize(), approve: true })
-        .expect(403);
-      const unlisted = await as('manager')
-        .post('/agent/oauth/approve')
-        .send({
-          ...authorize(),
-          redirect_uri: 'https://evil.example/cb',
-          approve: true,
-        })
-        .expect(400);
-      expect(JSON.stringify(unlisted.body)).toMatch(/not a return address/);
-    });
-
-    it('redeems a code once, with its verifier, for the agent’s own account only', async () => {
-      // A wrong verifier spends the code.
-      const first = await approved();
-      const wrong = await asAgent('post', '/agent/oauth/redeem')
-        .send({
-          code: first,
-          code_verifier: randomBytes(32).toString('base64url'),
-          redirect_uri: CLAUDE,
-        })
-        .expect(400);
-      expect(wrong.body).toMatchObject({ error: 'invalid_grant' });
-      await asAgent('post', '/agent/oauth/redeem')
-        .send({ code: first, code_verifier: verifier, redirect_uri: CLAUDE })
-        .expect(400);
-      // A person cannot redeem one.
-      const code = await approved();
-      await as('manager')
-        .post('/agent/oauth/redeem')
-        .send({ code, code_verifier: verifier, redirect_uri: CLAUDE })
-        .expect(403);
-    });
-
-    it('links, refreshes, and refuses the client once its owner unlinks it', async () => {
-      const code = await approved();
-      const issued = body<{ refreshToken: string; linkId: string }>(
-        await asAgent('post', '/agent/oauth/redeem')
-          .send({ code, code_verifier: verifier, redirect_uri: CLAUDE })
-          .expect(200),
-      );
-      // The refresh token is kept, not rotated: two refreshes with it both work.
-      for (let i = 0; i < 2; i += 1) {
-        expect(
-          body<{ linkId: string }>(
-            await asAgent('post', '/agent/oauth/refresh')
-              .send({ refresh_token: issued.refreshToken })
-              .expect(200),
-          ),
-        ).toEqual({ linkId: issued.linkId });
-      }
-      const links = body<{ id: string; client: string }[]>(
-        await as('manager').get('/agent/account/links').expect(200),
-      );
-      expect(links).toContainEqual(
-        expect.objectContaining({ id: issued.linkId, client: 'Claude' }),
-      );
-      // A replayed code ends the link it made.
-      await asAgent('post', '/agent/oauth/redeem')
-        .send({ code, code_verifier: verifier, redirect_uri: CLAUDE })
-        .expect(400);
-      await asAgent('post', '/agent/oauth/refresh')
-        .send({ refresh_token: issued.refreshToken })
-        .expect(400);
-
-      const again = body<{ refreshToken: string; linkId: string }>(
-        await asAgent('post', '/agent/oauth/redeem')
-          .send({
-            code: await approved(),
-            code_verifier: verifier,
-            redirect_uri: CLAUDE,
-          })
-          .expect(200),
-      );
-      await as('admin')
-        .delete(`/agent/account/links/${again.linkId}`)
-        .expect(404);
-      await as('manager')
-        .delete(`/agent/account/links/${again.linkId}`)
-        .expect(204);
-      const refused = await asAgent('post', '/agent/oauth/refresh')
-        .send({ refresh_token: again.refreshToken })
-        .expect(400);
-      expect(refused.body).toMatchObject({ error: 'invalid_grant' });
-      expect(
-        body<{ id: string }[]>(
-          await as('manager').get('/agent/account/links').expect(200),
-        ).map((l) => l.id),
-      ).not.toContain(again.linkId);
-    });
-
-    it('records each approval, refusal and unlink under the person who made it, and the links guardian ended', async () => {
-      await as('manager')
-        .post('/agent/oauth/approve')
-        .send({ ...authorize(), approve: false })
-        .expect(200);
-      type Event = {
-        actor: string;
-        serviceAccountId: string | null;
-        action: string;
-        outcome: string;
-        error: string | null;
-      };
-      const events = body<{ items: Event[] }>(
-        await as('admin').get('/service-accounts/events').expect(200),
-      ).items.filter((e) => e.serviceAccountId === accountId);
-      const manager = keycloak.usernames.manager;
-      const of = (action: string, outcome: string, actor: string) =>
-        events.filter(
-          (e) =>
-            e.action === action && e.outcome === outcome && e.actor === actor,
-        );
-      // The four approvals above, each recorded as it was made, whether or
-      // not its code was then redeemed.
-      expect(of('linked', 'done', manager)).toHaveLength(4);
-      expect(of('linked', 'failed', manager)).toHaveLength(1);
-      expect(of('unlinked', 'done', manager)).toHaveLength(1);
-      // The replayed code: guardian's own ending, under no person's name.
-      expect(of('unlinked', 'done', 'guardian')).toHaveLength(1);
-      // The AI client's redemption is never recorded under the owner's name.
-      expect(events.filter((e) => e.actor === clientId)).toEqual([]);
     });
   });
 

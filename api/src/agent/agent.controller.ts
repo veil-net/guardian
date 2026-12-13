@@ -35,6 +35,7 @@ import {
 import {
   AgentRunsService,
   type AgentSummary,
+  type NextRun,
   type RunPage,
   type RunView,
   type TaskState,
@@ -84,7 +85,7 @@ export class AgentController {
   last(
     @Query() query: LastRunQueryDto,
     @CurrentUser() user: GuardianPrincipal,
-  ): Promise<RunView | null> {
+  ): Promise<NextRun | null> {
     return this.runs.last(user, query.task, query.owner, query.realm);
   }
 

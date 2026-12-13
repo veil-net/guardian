@@ -90,7 +90,10 @@ export interface Page<T> {
   next: string | null;
 }
 
-/** A UUID of any version, as Postgres' `uuid` takes it. */
+/**
+ * A UUID of any version, in its hyphenated form: every string it matches is
+ * one Postgres' `uuid` takes, though Postgres takes other forms too.
+ */
 export const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

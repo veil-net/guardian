@@ -228,27 +228,30 @@ processors:
       log_record:
         - 'attributes["anchor.observed_flow.id"] == nil'
 
-  # The longest list a record carries: every cipher suite the client offered.
-  # The flow store keeps it (a client's fingerprint); the inventory never reads
-  # it. A browser offers about twenty, but a client can offer thousands, and a
-  # batch of 512 such records would pass the API's 4 MiB body limit and be
-  # refused whole. So a list longer than 64 is dropped here (OTTL can count a
-  # list but not cut one), and the API keeps at most 64 of any it is sent
-  # (api/src/inventory/otlp.logs.ts). 64 suites are about 3 KB of OTLP JSON:
-  # 1.6 MiB a full batch at most. `silent`: a record with no list is not an
-  # error worth a log line.
+  # The longest list a record usually carries: every cipher suite the client
+  # offered. The flow store keeps it (a client's fingerprint); the inventory
+  # never reads it. A browser offers about twenty and an older OpenSSL or Java
+  # client up to about sixty, but a client can offer thousands, which would
+  # pass the API's 4 MiB body limit and have the whole batch refused. So a
+  # longer list is cut here to its first 64, the most the API keeps of any it
+  # is sent (MAX_OFFERED, api/src/inventory/otlp.logs.ts). 64 suites at IANA's
+  # longest name (45 characters) are 4 KB of OTLP JSON a record; the batch
+  # below is sized for that (api/src/inventory/otlp.budget.spec.ts reads both
+  # numbers from here). `silent`: a record with no list is not an error worth
+  # a log line.
   transform/records:
     error_mode: silent
     log_statements:
       - context: log
         statements:
-          - delete_key(attributes, "tls.client.supported_ciphers") where Len(attributes["tls.client.supported_ciphers"]) > 64
+          - delete_index(attributes["tls.client.supported_ciphers"], 64, Len(attributes["tls.client.supported_ciphers"])) where Len(attributes["tls.client.supported_ciphers"]) > 64
 
   # No string longer than the API keeps (1024 bytes; less in a row's shape).
   # Some are chosen by whoever talks to an observed host -- anchor copies a TLS
   # server name, up to about 16 KB, from the client's ClientHello -- and a
-  # batch of 512 such records would otherwise pass the API's 4 MiB body limit
-  # and be refused whole.
+  # full batch of such records would otherwise pass the API's 4 MiB body limit
+  # and be refused whole. Strings inside a list are not cut (`truncate_all`
+  # reads a map's own strings only).
   transform/inventory:
     error_mode: ignore
     log_statements:
@@ -257,14 +260,17 @@ processors:
           - truncate_all(attributes, 1024)
 
   # The API's batches *are* gathered: every node's records for five seconds,
-  # up to 512, become one request to the API and one statement for each of
-  # its two stores in Postgres. Bounded at 512, so a batch stays well inside the 4 MiB the API's
-  # route reads -- a record with every handshake fact is a few kilobytes of
-  # OTLP JSON once transform/inventory has cut its strings.
+  # up to 256, become one request to the API and one statement for each of
+  # its two stores in Postgres. Bounded at 256 so that a batch stays well
+  # inside the 4 MiB the API's route reads: an ordinary record is about
+  # 3.5 KB of OTLP JSON; the longest an outside client can make (a 1 KB server
+  # name, which anchor writes twice, and 64 long suite names) about 9.4 KB,
+  # 2.4 MiB a batch of 256, which leaves room for the lists nothing here
+  # bounds (supported groups, signature schemes, ALPN).
   batch/inventory:
     timeout: 5s
-    send_batch_size: 512
-    send_batch_max_size: 512
+    send_batch_size: 256
+    send_batch_max_size: 256
 
   # The connector stamps its own instance id on what it produces; with every
   # resource attribute a label, that would be a label whose value changes each

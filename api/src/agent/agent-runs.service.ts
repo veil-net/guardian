@@ -22,8 +22,10 @@ import {
   resolvePrincipalPermissions,
   type Permission,
 } from '../auth/permissions';
+import { serviceAccountOf } from '../auth/principal-kind';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
+import { everyHour, type Hourly } from '../common/hourly';
 import {
   newestFirst,
   rangeWhere,
@@ -38,6 +40,7 @@ import {
   type AgentRunRow,
   type AgentTask,
 } from '../database/schema';
+import { SKEW_MS } from '../findings/findings.rules';
 import type { ServiceAccountView } from '../service-accounts/service-accounts.dto';
 import {
   AgentAccountService,
@@ -45,8 +48,6 @@ import {
   type Agent,
 } from './agent-account.service';
 import { TASKS, type CheckInDto, type RunsQueryDto } from './agent.dto';
-import { everyHour, type Hourly } from '../common/hourly';
-import { serviceAccountOf } from '../auth/principal-kind';
 
 /** What a task needs: to check in, and to read its runs. */
 export const TASK_PRIVILEGES: Record<
@@ -59,8 +60,6 @@ export const TASK_PRIVILEGES: Record<
 
 /** A run is kept this long. */
 export const RUN_DAYS = 365;
-/** How far past now a run's range may end: a clock a little ahead. */
-const SKEW_MS = 5 * 60_000;
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 
@@ -94,10 +93,33 @@ export interface TaskState {
    * the last. A task that is off is never overdue: nothing is due of it.
    */
   state: 'never' | 'on-time' | 'overdue';
-  /** When it turns overdue, or turned; null before the first check-in, and while the task is off. */
+  /**
+   * When it turns overdue, or turned: twice the cadence after the earliest of
+   * each covered realm's last check-in's end (a realm never named counting from
+   * when it was made); null before the first check-in, and while the task is off.
+   */
   dueBy: string | null;
-  /** The realm furthest behind, which the overdue state is judged by; null while the task is off or never ran. */
+  /**
+   * The realm furthest behind (a realm never named in a check-in first, then
+   * the one whose last check-in ended earliest), as `GET /agent/runs/last`
+   * names it; null while the task is off or never ran, or the agent covers no
+   * realm the caller sees.
+   */
   behind: string | null;
+}
+
+/** `GET /agent/runs/last`: where the next run of a task starts. */
+export interface NextRun {
+  task: AgentTask;
+  /**
+   * Where it starts: the earliest of each realm's last check-in (where its
+   * span ended), and, for a realm never named in one, one cadence back.
+   */
+  from: string;
+  /** The realm furthest behind; the realm asked for, for a run of one. */
+  behind: string;
+  /** That realm's last check-in; null while it was never named in one. */
+  run: RunView | null;
 }
 
 /** One person's agent, as an admin or auditor sees it among all of them. */
@@ -248,18 +270,19 @@ export class AgentRunsService
   }
 
   /**
-   * Where the next run of an agent's task starts: the run that last covered
-   * `realm`, or, for a run of every realm it covers, the last run of the realm
-   * furthest behind, so no realm's span is skipped. Null while one of them was
-   * never named in a check-in: the run starts from its own default. The
-   * realms are the agent's own that the caller sees.
+   * Where the next run of an agent's task starts, over the realms it covers
+   * that the caller sees, or over `realm` alone: the earliest of each realm's
+   * last check-in (where its span ended), and, for a realm never named in a
+   * check-in, one cadence back. No realm's span since its last check-in is
+   * skipped; an overlap is fine. Null while there is no agent, or it covers no
+   * realm the caller sees.
    */
   async last(
     who: GuardianPrincipal,
     task: AgentTask,
     owner?: string,
     realm?: string,
-  ): Promise<RunView | null> {
+  ): Promise<NextRun | null> {
     this.mayRead(who, task);
     const agent = await this.whose(who, owner);
     const readable = await this.realmAccess.readableRealmIds(who);
@@ -271,19 +294,27 @@ export class AgentRunsService
       (r) => !realm || r.id === realm,
     );
     if (realmsOf.length === 0) return null;
-    const latest = await this.latestPerRealm(
-      agent.ownerSubject,
-      task,
+    const standing = furthestBehind(
       realmsOf,
+      await this.latestPerRealm(agent.ownerSubject, task, realmsOf),
     );
-    if (latest.size < realmsOf.length) return null;
-    const [furthest] = [...latest.values()].sort((a, b) => a.to - b.to);
-    const [row] = await this.db
-      .select()
-      .from(agentRuns)
-      .where(eq(agentRuns.id, furthest.id))
-      .limit(1);
-    return row ? toView(row, readable) : null;
+    const oneCadenceBack =
+      Date.now() - agent.tasks[task].cadenceMinutes * MINUTE_MS;
+    const from = Math.min(...standing.map((s) => s.last?.to ?? oneCadenceBack));
+    const [behind] = standing;
+    const [row] = behind.last
+      ? await this.db
+          .select()
+          .from(agentRuns)
+          .where(eq(agentRuns.id, behind.last.id))
+          .limit(1)
+      : [];
+    return {
+      task,
+      from: new Date(from).toISOString(),
+      behind: behind.realm.id,
+      run: row ? toView(row, readable) : null,
+    };
   }
 
   /** Each task of an agent the caller may read: its cadence, last check-in and whether it is overdue. */
@@ -323,10 +354,12 @@ export class AgentRunsService
   }
 
   /**
-   * A task is overdue once twice its cadence has passed since the last
-   * check-in of the realm furthest behind: a realm left out of every run
-   * shows, however often the others are hunted. A realm never named counts
-   * from when it was made, so a new one has twice the cadence to be covered.
+   * A task is overdue once twice its cadence has passed since the earliest of
+   * each covered realm's last check-in (where its span ended): a realm left
+   * out of every run shows, however often the others are hunted. A realm
+   * never named counts from when it was made, so a new one has twice the
+   * cadence to be covered. `behind` is the realm furthest behind
+   * ({@link furthestBehind}), the one `last` names too.
    */
   private async stateOf(
     agent: Agent | null,
@@ -349,16 +382,16 @@ export class AgentRunsService
       let behind: string | null = null;
       if (agent && lastCheckIn && enabled) {
         const realmsOf = covered(agent, readable, await activeRealms());
-        const latest = realmsOf.length
-          ? await this.latestPerRealm(agent.ownerSubject, task, realmsOf)
-          : new Map<string, PerRealm>();
         let since = Date.parse(lastCheckIn.at);
-        for (const r of realmsOf) {
-          const at = latest.get(r.id)?.at ?? r.createdAt.getTime();
-          if (behind === null || at < since) {
-            since = at;
-            behind = r.id;
-          }
+        if (realmsOf.length > 0) {
+          const standing = furthestBehind(
+            realmsOf,
+            await this.latestPerRealm(agent.ownerSubject, task, realmsOf),
+          );
+          behind = standing[0].realm.id;
+          since = Math.min(
+            ...standing.map((s) => s.last?.to ?? s.realm.createdAt.getTime()),
+          );
         }
         due = since + 2 * cadenceMinutes * MINUTE_MS;
       }
@@ -388,8 +421,15 @@ export class AgentRunsService
   }
 
   /**
-   * Each of these realms' newest check-in of an agent's task, by when it was
-   * made (`at`) and by where its span ended (`to`, and that run's id).
+   * Each of these realms' last check-in of an agent's task: where the span
+   * that ended latest of the runs naming it ended (`to`), and that run.
+   *
+   * Each realm walks its runs newest first (`agent_runs_agent_task_at`) to the
+   * first that names it, then reads only the runs checked in since that one's
+   * span ended, less the clock skew a check-in may have: a run's span never
+   * ends later than that past when it was checked in, so no older run can have
+   * ended later. A realm never named reads every run of the task the agent
+   * kept, once.
    */
   private async latestPerRealm(
     ownerSubject: string,
@@ -398,25 +438,32 @@ export class AgentRunsService
   ): Promise<Map<string, PerRealm>> {
     const { rows } = await this.db.execute<{
       realm: string;
-      last_at: number | string;
       last_to: number | string;
       last_id: string;
     }>(sql`
-      SELECT r.realm_id::text AS realm,
-        (extract(epoch FROM max(run.at)) * 1000)::float8 AS last_at,
-        (extract(epoch FROM max(run.range_to)) * 1000)::float8 AS last_to,
-        (array_agg(run.id::text ORDER BY run.range_to DESC, run.at DESC, run.id DESC))[1] AS last_id
-      FROM ${agentRuns} run
-      CROSS JOIN LATERAL unnest(run.realm_ids) AS r(realm_id)
-      WHERE run.owner_subject = ${ownerSubject}
-        AND run.task = ${task}
-        AND r.realm_id = ANY(${sql.param(of.map((r) => r.id))}::uuid[])
-      GROUP BY r.realm_id`);
+      SELECT r.id::text AS realm,
+        (extract(epoch FROM best.range_to) * 1000)::float8 AS last_to,
+        best.id::text AS last_id
+      FROM unnest(${sql.param(of.map((r) => r.id))}::uuid[]) AS r(id)
+      CROSS JOIN LATERAL (
+        SELECT run.range_to FROM ${agentRuns} run
+        WHERE run.owner_subject = ${ownerSubject}
+          AND run.task = ${task}
+          AND run.realm_ids @> ARRAY[r.id]
+        ORDER BY run.at DESC, run.id DESC
+        LIMIT 1
+      ) newest
+      CROSS JOIN LATERAL (
+        SELECT run.id, run.range_to FROM ${agentRuns} run
+        WHERE run.owner_subject = ${ownerSubject}
+          AND run.task = ${task}
+          AND run.realm_ids @> ARRAY[r.id]
+          AND run.at >= newest.range_to - ${sql.raw(`interval '${SKEW_MS} milliseconds'`)}
+        ORDER BY run.range_to DESC, run.at DESC, run.id DESC
+        LIMIT 1
+      ) best`);
     return new Map(
-      rows.map((r) => [
-        r.realm,
-        { at: Number(r.last_at), to: Number(r.last_to), id: r.last_id },
-      ]),
+      rows.map((r) => [r.realm, { to: Number(r.last_to), id: r.last_id }]),
     );
   }
 
@@ -503,11 +550,40 @@ interface ActiveRealm {
   createdAt: Date;
 }
 
-/** A realm's newest check-in: when (ms), where its span ended (ms), and the run that ended latest. */
+/** A realm's last check-in: where the span that ended latest ended (ms), and that run. */
 interface PerRealm {
-  at: number;
   to: number;
   id: string;
+}
+
+/** A covered realm, and its last check-in: null while it was never named in one. */
+interface Standing {
+  realm: ActiveRealm;
+  last: PerRealm | null;
+}
+
+/**
+ * The realms, furthest behind first: every realm never named in a check-in
+ * (the one made first, first), then each by where its last check-in ended,
+ * earliest first; ties by id. The first is the realm furthest behind, which
+ * `GET /agent/runs/last` and the overdue state both name.
+ */
+function furthestBehind(
+  of: readonly ActiveRealm[],
+  latest: ReadonlyMap<string, PerRealm>,
+): Standing[] {
+  const key = (s: Standing): [number, number] =>
+    s.last ? [1, s.last.to] : [0, s.realm.createdAt.getTime()];
+  return of
+    .map((realm) => ({ realm, last: latest.get(realm.id) ?? null }))
+    .sort((a, b) => {
+      const [ka, kb] = [key(a), key(b)];
+      return (
+        ka[0] - kb[0] ||
+        ka[1] - kb[1] ||
+        (a.realm.id < b.realm.id ? -1 : a.realm.id > b.realm.id ? 1 : 0)
+      );
+    });
 }
 
 /** The active realms an agent covers that the caller sees: its own, every one for an agent of every realm. */

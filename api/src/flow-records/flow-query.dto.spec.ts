@@ -61,6 +61,7 @@ describe('flow query DTOs', () => {
       '2026-12-13T10:00:00Z',
       '2026-12-13T10:00:00.123Z',
       '2026-12-13T10:00:00+01:00',
+      '2028-02-29T23:59:59-14:00',
     ]) {
       expect(rfc3339(good)).toBe(true);
     }
@@ -71,6 +72,14 @@ describe('flow query DTOs', () => {
       '20261213T100000Z',
       '2026-12-13T10Z',
       '2026-13-13T10:00:00Z',
+      // A day its month does not have, which Date rolls into the next month.
+      '2026-02-29T00:00:00Z',
+      '2026-02-30T10:00:00Z',
+      '2026-11-31T00:00:00Z',
+      // RFC 3339's hour is 00 to 23, which Date reads as the next midnight.
+      '2026-12-13T24:00:00Z',
+      '2026-12-13T10:60:00Z',
+      '2026-12-13T10:00:00+24:00',
       '2026-12-13',
       42,
     ]) {

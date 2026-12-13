@@ -3,7 +3,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
-import { observedFlows } from '../inventory/otlp.logs';
+import { observedFlows, type Batch } from '../inventory/otlp.logs';
 import { exportLogs, observedFlow } from '../testing/otlp';
 import { FlowRecordsService } from './flow-records.service';
 
@@ -56,6 +56,12 @@ describe('FlowRecordsService', () => {
   const batch = (records: Record<string, unknown>[], node = A) =>
     observedFlows(exportLogs({ id: node }, records));
 
+  /** A batch in, its nodes' realms read first, as `OtlpController` reads them. */
+  const ingest = async (b: Batch) => {
+    const store = service();
+    return store.ingest(b, await store.activeRealms(b.flows));
+  };
+
   beforeEach(() => {
     statements = [];
     active = [A];
@@ -84,7 +90,7 @@ describe('FlowRecordsService', () => {
   };
 
   it('keeps each record of a batch as a row of its own, in one statement', async () => {
-    const result = await service().ingest(
+    const result = await ingest(
       batch([
         observedFlow({ [`${P}id`]: 1 }),
         observedFlow({ [`${P}id`]: 2 }),
@@ -104,7 +110,7 @@ describe('FlowRecordsService', () => {
 
   it('puts every field of a record in its own column', async () => {
     const end = Date.now() - 60_000;
-    await service().ingest(
+    await ingest(
       batch([observedFlow({ [`${P}id`]: 1 }, { start: end - 30_000, end })]),
     );
 
@@ -182,7 +188,7 @@ describe('FlowRecordsService', () => {
   });
 
   it('puts an overlay record’s path, its owner and its payload in their columns', async () => {
-    await service().ingest(
+    await ingest(
       batch([
         observedFlow({
           [`${P}source`]: 'overlay',
@@ -226,7 +232,7 @@ describe('FlowRecordsService', () => {
     // anchor's last `active` record of a flow runs to the tick; one that
     // ends it idle after no further packet starts and ends there.
     const tick = Date.now() - 60_000;
-    const result = await service().ingest(
+    const result = await ingest(
       batch([
         observedFlow(
           { [`${P}id`]: 7, [`${P}end_reason`]: 'active' },
@@ -249,7 +255,7 @@ describe('FlowRecordsService', () => {
 
   it('drops a record dated past the next few minutes, which would outlive the retention', async () => {
     const now = Date.now();
-    const result = await service().ingest(
+    const result = await ingest(
       batch([
         observedFlow({ [`${P}id`]: 1 }, { end: now + 60_000 }),
         observedFlow({ [`${P}id`]: 2 }, { end: now + 86_400_000 }),
@@ -262,7 +268,7 @@ describe('FlowRecordsService', () => {
   });
 
   it('drops what a node it does not know, or has revoked, sent', async () => {
-    const result = await service().ingest({
+    const result = await ingest({
       flows: [
         ...batch([observedFlow({ [`${P}id`]: 1 })]).flows,
         ...batch([observedFlow({ [`${P}id`]: 2 })], REVOKED).flows,
@@ -285,14 +291,14 @@ describe('FlowRecordsService', () => {
 
   it('writes nothing, and asks nothing, for a batch of no records it can keep', async () => {
     active = [];
-    expect(await service().ingest(batch([observedFlow()]))).toEqual({
+    expect(await ingest(batch([observedFlow()]))).toEqual({
       stored: 0,
       dropped: 1,
     });
     expect(inserts()).toHaveLength(0);
 
     statements = [];
-    expect(await service().ingest({ flows: [], skipped: 0 })).toEqual({
+    expect(await ingest({ flows: [], skipped: 0 })).toEqual({
       stored: 0,
       dropped: 0,
     });
@@ -305,9 +311,7 @@ describe('FlowRecordsService', () => {
         ? new Error('Connection terminated unexpectedly')
         : null;
 
-    await expect(
-      service().ingest(batch([observedFlow()])),
-    ).rejects.toMatchObject({
+    await expect(ingest(batch([observedFlow()]))).rejects.toMatchObject({
       cause: { message: 'Connection terminated unexpectedly' },
     });
     // Not tried again row by row: nothing a row holds was refused.
@@ -321,7 +325,7 @@ describe('FlowRecordsService', () => {
         ? Object.assign(new Error('value too long'), { code: '22001' })
         : null;
 
-    const result = await service().ingest(
+    const result = await ingest(
       batch([
         observedFlow({ [`${P}id`]: 1 }),
         observedFlow({ [`${P}id`]: 2, 'user.name': 'bad' }),
@@ -348,7 +352,7 @@ describe('FlowRecordsService', () => {
     const many = Array.from({ length: 1_500 }, (_, i) =>
       observedFlow({ [`${P}id`]: i + 1 }),
     );
-    const result = await service().ingest(batch(many));
+    const result = await ingest(batch(many));
 
     expect(result).toEqual({ stored: 1_500, dropped: 0 });
     expect(inserts()).toHaveLength(2);
@@ -363,7 +367,7 @@ describe('FlowRecordsService', () => {
     it('drops a record already past the retention as it comes', async () => {
       days = 7;
       const now = Date.now();
-      const result = await service().ingest(
+      const result = await ingest(
         batch([
           observedFlow({ [`${P}id`]: 1 }, { end: now - 6 * DAY }),
           observedFlow({ [`${P}id`]: 2 }, { end: now - 8 * DAY }),

@@ -152,11 +152,12 @@ const MAX_NAME = 255;
 const MAX_SHAPE = 128;
 const MAX_LIST = 128;
 /**
- * The most offered cipher suites kept: a browser offers about twenty, and a
- * client can offer thousands, which the collector bounds too
- * (collector/config.yaml, `transform/records`).
+ * The most offered cipher suites kept, the first of a longer list: a browser
+ * offers about twenty, and a client can offer thousands, which the collector
+ * cuts to the same number (collector/config.yaml, `transform/records`;
+ * otlp.budget.spec.ts holds the two together).
  */
-const MAX_OFFERED = 64;
+export const MAX_OFFERED = 64;
 
 /**
  * The handshake facts kept as evidence, by the name the detail sheet shows:

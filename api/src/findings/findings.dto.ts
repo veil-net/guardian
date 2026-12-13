@@ -20,6 +20,7 @@ import {
 } from 'class-validator';
 
 import { trim } from '../common/dto';
+import { RECORD_ID } from '../flow-records/flow-query.dto';
 import type {
   FindingCategory,
   FindingConfidence,
@@ -108,7 +109,7 @@ const recordIds = () =>
   Transform(({ value }: { value: unknown }) =>
     Array.isArray(value)
       ? (value as unknown[]).map((v) =>
-          typeof v === 'string' && /^\d{1,15}$/.test(v) ? Number(v) : v,
+          typeof v === 'string' && RECORD_ID.test(v) ? Number(v) : v,
         )
       : value,
   );
@@ -132,7 +133,9 @@ export class SuggestedActionDto {
 
   /**
    * The node it is about: one of this report's `nodes`, or a node the finding
-   * its key names already has. Required for a block, unblock or revoke.
+   * this report adds to already has (open, acknowledged or not a threat; a
+   * resolved one's key opens a new finding, which has only this report's).
+   * Required for a block, unblock or revoke.
    */
   @IsOptional()
   @IsUUID('4')
@@ -343,8 +346,9 @@ export class FindingSummaryQueryDto {
 
   /**
    * The reader's time zone, by its IANA name (`Europe/London`): each day of the
-   * chart runs midnight to midnight there, a daylight-saving change included.
-   * Without it, days are 24 hours each from `from`.
+   * chart runs midnight to midnight there, a daylight-saving change included,
+   * worked out by the API (the name is never given to the database). Without
+   * it, days are 24 hours each from `from`.
    */
   @IsOptional()
   @IsString()

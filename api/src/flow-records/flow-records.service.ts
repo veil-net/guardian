@@ -8,17 +8,17 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 
+import { everyHour, type Hourly } from '../common/hourly';
 import { UUID } from '../common/paging';
 import type { GuardianConfig } from '../config/guardian.config';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { writeInSlices } from '../database/slices';
 import { flowRecords, nodes } from '../database/schema';
 import type { Batch, ObservedFlow } from '../inventory/otlp.logs';
-import { everyHour, type Hourly } from '../common/hourly';
 
 /**
  * Postgres binds at most 65,535 parameters to one statement; a row is about
- * fifty. A collector batch (512 records) is one statement.
+ * fifty. A collector batch (at most 256 records) is one statement.
  */
 const ROWS_PER_STATEMENT = 1_000;
 
@@ -83,16 +83,17 @@ export class FlowRecordsService
   }
 
   /**
-   * One batch: how many records were stored (or already held), and how many
-   * dropped. Throws when the database could not take the batch at all, with
-   * none of it written, which the controller answers 503.
+   * One batch, and the realm of each active node it names (`activeRealms`,
+   * read once for both stores by `OtlpController`): how many records were
+   * stored (or already held), and how many dropped. Throws when the database
+   * could not take the batch at all, with none of it written, which the
+   * controller answers 503.
    */
   async ingest(
     batch: Batch,
-    realms?: Map<string, string>,
+    realms: ReadonlyMap<string, string>,
   ): Promise<{ stored: number; dropped: number }> {
     const { flows, skipped } = batch;
-    realms ??= await this.activeRealms(flows);
     const now = Date.now();
     const since = now - this.retentionMs();
     const rows = flows.flatMap((flow) => {
@@ -156,7 +157,8 @@ export class FlowRecordsService
 
   /**
    * The realm of each active node the batch names: read once a batch, and
-   * handed to the inventory's ingest too (`OtlpController`).
+   * handed to both stores' ingest (`OtlpController`). The one lookup of a
+   * batch's nodes: what it counts as active holds for the inventory too.
    */
   async activeRealms(flows: ObservedFlow[]): Promise<Map<string, string>> {
     const named = [...new Set(flows.map((f) => f.nodeId))].filter((id) =>

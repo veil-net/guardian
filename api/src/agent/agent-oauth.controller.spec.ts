@@ -105,12 +105,21 @@ describe('AgentOAuthController', () => {
     await http()
       .post('/agent/oauth/redeem')
       .set('x-scopes', '')
+      .set('x-forwarded-for', '203.0.113.7')
       .send({
         code: 'c',
         code_verifier: 'v',
         redirect_uri: AUTHORIZE.redirect_uri,
       })
       .expect(200);
+    // The link it makes is recorded under the account that redeemed it, from
+    // the address the API saw.
+    const agent = 'service-account-guardian-sa-ai-agent';
+    expect(links.redeem).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: agent }),
+      expect.objectContaining({ code: 'c' }),
+      expect.objectContaining({ subject: agent, sourceAddr: '203.0.113.7' }),
+    );
     await http()
       .post('/agent/oauth/refresh')
       .set('x-scopes', 'findings:write')

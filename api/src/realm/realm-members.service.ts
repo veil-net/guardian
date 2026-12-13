@@ -8,10 +8,6 @@ import {
 import { and, asc, eq, isNull } from 'drizzle-orm';
 
 import { AccountsService } from '../accounts/accounts.service';
-import {
-  AgentAccountService,
-  GUARDIAN_ACTOR,
-} from '../agent/agent-account.service';
 import { GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { Turns } from '../common/turns';
@@ -41,6 +37,9 @@ import {
  *
  * Root/genesis realms (`depth === 0`) never accept scoped allocations: genesis
  * nodes bootstrap the whole tree and belong exclusively to all-realms operators.
+ *
+ * A member's AI agent follows each change of their realms in the same change
+ * (`AccountsService.followAgent`): it keeps only the realms they still operate.
  */
 @Injectable()
 export class RealmMembersService {
@@ -49,8 +48,6 @@ export class RealmMembersService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly accounts: AccountsService,
-    /** Each person's AI agent, which follows them down. Always given by Nest; optional for specs that build this by hand. */
-    private readonly agents?: AgentAccountService,
   ) {}
 
   async list(realmId: string): Promise<RealmMemberView[]> {
@@ -100,7 +97,8 @@ export class RealmMembersService {
             .returning();
           return inserted;
         });
-
+        // A manager of every realm is now limited to this one, and so is their agent.
+        await this.accounts.followAgent(account.id, account.username, actor);
         return toRealmMemberView(row);
       } catch (error) {
         if (pgErrorCode(error) === UNIQUE_VIOLATION) {
@@ -115,14 +113,13 @@ export class RealmMembersService {
 
   /**
    * Changes a member's access; their AI agent keeps only the realms they still
-   * operate. `actor` is who asked, recorded on the agent's change: absent, the
-   * change is recorded as guardian's own.
+   * operate. `actor` is who asked, recorded on the agent's change.
    */
   async updateAccess(
     realmId: string,
     subject: string,
     access: RealmMemberAccess,
-    actor: Actor = GUARDIAN_ACTOR,
+    actor: Actor,
   ): Promise<RealmMemberView> {
     return this.changes.run(async () => {
       await this.requireSubRealm(realmId, true);
@@ -142,7 +139,7 @@ export class RealmMembersService {
       if (!updated) {
         throw new NotFoundException('Realm member not found.');
       }
-      await this.agents?.followOwner({ subject }, actor);
+      await this.accounts.followAgent(subject, updated.username, actor);
       return toRealmMemberView(updated);
     });
   }
@@ -172,13 +169,13 @@ export class RealmMembersService {
           isNull(realmMembers.removedAt),
         ),
       )
-      .returning({ id: realmMembers.id });
+      .returning({ id: realmMembers.id, username: realmMembers.username });
 
     if (!updated) {
       throw new NotFoundException('Realm member not found.');
     }
     // Their agent keeps only the realms they still operate.
-    await this.agents?.followOwner({ subject }, actor);
+    await this.accounts.followAgent(subject, updated.username, actor);
   }
 
   /**

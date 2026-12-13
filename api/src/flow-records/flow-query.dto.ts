@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 import { isIP } from 'node:net';
 
+import type { SavedQuery } from '../database/schema';
 import { OBSERVED_ROLES } from '../inventory/otlp.logs';
 
 /** What a query may span, from its `from` to its `to`. */
@@ -25,6 +26,12 @@ export const MAX_SPAN_MS = 7 * 86_400_000;
 
 /** A query's window when it names none: the hour to now. */
 export const DEFAULT_SPAN_MS = 60 * 60 * 1000;
+
+/**
+ * A flow record's id as text: 1 to 15 digits, as a search answers it and MCP's
+ * tools take it (the route and a finding's evidence also refuse 0).
+ */
+export const RECORD_ID = /^\d{1,15}$/;
 
 /** The most rows one page or one summary answers. */
 export const MAX_ROWS = 500;
@@ -169,18 +176,22 @@ const IsAddressOrNetwork = (options?: ValidationOptions) =>
   );
 
 /**
- * An instant as RFC 3339 writes one, as MCP's tools take it: a date, `T`, a
- * time, and `Z` or an offset. `IsISO8601` also takes week and ordinal dates,
- * which `Date` cannot read.
+ * An instant as RFC 3339 writes one, as MCP's tools take it: a date its month
+ * has, `T`, a time (hour 00 to 23), and `Z` or an offset. `IsISO8601` also
+ * takes week and ordinal dates, which `Date` cannot read; and `Date` reads
+ * 30 February, or hour 24, as a later day rather than refusing it.
  */
 export function rfc3339(value: unknown): boolean {
-  return (
+  const m =
     typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(
+    /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.exec(
       value,
-    ) &&
-    !Number.isNaN(Date.parse(value))
-  );
+    );
+  if (!m) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day); // rolls an impossible day over
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 const IsInstant = (options?: ValidationOptions) =>
@@ -395,7 +406,7 @@ export const FLOW_QUERY_DTOS = {
   search_flow_records: FlowSearchDto,
   summarize_flow_records: FlowSummaryDto,
   compare_flow_windows: FlowCompareDto,
-} as const;
+} as const satisfies Record<SavedQuery['tool'], new () => object>;
 export type FlowQueryTool = keyof typeof FLOW_QUERY_DTOS;
 
 /**

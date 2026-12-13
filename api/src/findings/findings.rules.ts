@@ -4,7 +4,8 @@ import type {
   SavedQuery,
   SuggestedAction,
 } from '../database/schema';
-import { MAX_SPAN_MS } from '../flow-records/flow-query.dto';
+import { BadRequestException } from '@nestjs/common';
+import { compareSpans, span } from '../flow-records/flow-query.service';
 import type { SavedQueryDto, SuggestedActionDto } from './findings.dto';
 
 /**
@@ -152,12 +153,18 @@ export function seenSpan(
     ? new Date(said.lastSeen)
     : times.length
       ? new Date(Math.max(...times))
-      : now;
+      : // Nothing says when it was last seen: no earlier than it was first
+        // seen, so a first seen alone, from a clock a little ahead, is held to
+        // the future check as a last seen would be, not refused as out of order.
+        new Date(Math.max(now.getTime(), first.getTime()));
   return { first, last };
 }
 
-/** How far ahead of the API's clock a reported time may be, as a check-in's (`agent-runs.service.ts`). */
-const SKEW_MS = 5 * 60_000;
+/**
+ * How far ahead of the API's clock a reported time may be. A check-in allows
+ * the same (`agent-runs.service.ts` reads it from here).
+ */
+export const SKEW_MS = 5 * 60_000;
 
 /** Why a report's span cannot be kept, or null: it must start before it ends, and not end in the future. */
 export function spanProblem(
@@ -175,45 +182,70 @@ export function spanProblem(
 
 /**
  * Why a saved query could not show again what the agent saw, or null, as a
- * clause after "Saved query 1 (search_flow_records)": it names
- * its window (`from` and `to`, in order, at most 7 days), and a comparison's
- * baseline as well, ending by the window's start. As the flow store checks a
- * query's window (`flow-query.service.ts`, `span`), here until that check is
- * exported.
+ * clause after "Saved query 1 (search_flow_records)": it names its window
+ * (`from` and `to`), and a comparison its baseline as well, so a rerun shows
+ * the time the agent ran it over; and each is one the flow store would run,
+ * checked by the store's own `span` and `compareSpans`.
  */
 export function savedQueryProblem(
   tool: SavedQuery['tool'],
   args: Record<string, unknown>,
 ): string | null {
-  const span = (
-    from: unknown,
-    to: unknown,
-    what: string,
-  ): { problem: string } | { start: number; end: number } => {
-    if (typeof from !== 'string' || typeof to !== 'string') {
-      return {
-        problem: `needs ${what === 'the window' ? 'from and to' : 'baselineFrom and baselineTo'}, so a rerun shows the ${what === 'the window' ? 'window' : 'baseline'} it ran over`,
-      };
+  const named = (...keys: string[]) =>
+    keys.every((k) => typeof args[k] === 'string');
+  if (!named('from', 'to')) {
+    return 'needs from and to, so a rerun shows the window it ran over';
+  }
+  const compare = tool === 'compare_flow_windows';
+  if (compare && !named('baselineFrom', 'baselineTo')) {
+    return 'needs baselineFrom and baselineTo, so a rerun shows the baseline it ran over';
+  }
+  const at = args as Record<
+    'from' | 'to' | 'baselineFrom' | 'baselineTo',
+    string
+  >;
+  try {
+    if (compare) compareSpans(at);
+    else span(at.from, at.to, 'the window');
+  } catch (error) {
+    if (error instanceof BadRequestException) {
+      const why = error.message.replace(/\.$/, '');
+      return `is refused: ${why[0].toLowerCase()}${why.slice(1)}`;
     }
-    const start = Date.parse(from);
-    const end = Date.parse(to);
-    if (!(start < end))
-      return { problem: `is refused: in ${what}, from must be before to` };
-    if (end - start > MAX_SPAN_MS) {
-      return { problem: `is refused: ${what} spans at most 7 days` };
-    }
-    return { start, end };
-  };
-  const window = span(args.from, args.to, 'the window');
-  if ('problem' in window) return window.problem;
-  if (tool === 'compare_flow_windows') {
-    const baseline = span(args.baselineFrom, args.baselineTo, 'the baseline');
-    if ('problem' in baseline) return baseline.problem;
-    if (baseline.end > window.start) {
-      return "is refused: the baseline must end by the window's start (from)";
-    }
+    throw error;
   }
   return null;
+}
+
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * A zone's date, or date and time to the second, made once a zone: a summary
+ * reads a few hundred, and making one is what costs.
+ */
+function formatIn(tz: string, what: 'date' | 'time'): Intl.DateTimeFormat {
+  const key = `${what} ${tz}`;
+  let format = formats.get(key);
+  if (!format) {
+    // Held to a few dozen zones, however many spellings of names come.
+    if (formats.size >= 64) formats.clear();
+    format = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      ...(what === 'time'
+        ? {
+            hourCycle: 'h23',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }
+        : {}),
+    });
+    formats.set(key, format);
+  }
+  return format;
 }
 
 /** A day's date (`2026-12-13`) where a zone is, at an instant. */
@@ -221,12 +253,7 @@ function localDate(
   at: number,
   tz: string,
 ): { y: number; m: number; d: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(at);
+  const parts = formatIn(tz, 'date').formatToParts(at);
   const part = (type: string) =>
     Number(parts.find((p) => p.type === type)?.value);
   return { y: part('year'), m: part('month') - 1, d: part('day') };
@@ -234,16 +261,7 @@ function localDate(
 
 /** How far ahead of UTC a zone's clocks are at an instant, in milliseconds. */
 function offsetMs(at: number, tz: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(at);
+  const parts = formatIn(tz, 'time').formatToParts(at);
   const part = (type: string) =>
     Number(parts.find((p) => p.type === type)?.value);
   const wall = Date.UTC(
@@ -257,29 +275,46 @@ function offsetMs(at: number, tz: string): number {
   return wall - (at - (((at % 1000) + 1000) % 1000));
 }
 
-/** The instant a zone's day starts: its midnight (or its first moment, where a change skips midnight). */
+/**
+ * The instant a zone's day starts: its midnight, or its first moment where a
+ * change skips midnight. Midnight less the offset an instant near it has is
+ * that midnight when the offset holds there; when it does not, the guess and
+ * the candidate straddle the change, and the day starts at the later of the
+ * two (the change itself, behind UTC; the candidate, ahead of it).
+ */
 function zonedMidnight(y: number, m: number, d: number, tz: string): Date {
   const wall = Date.UTC(y, m, d);
   const guess = wall - offsetMs(wall, tz);
-  return new Date(wall - offsetMs(guess, tz));
+  const at = wall - offsetMs(guess, tz);
+  return new Date(
+    offsetMs(at, tz) === offsetMs(guess, tz) ? at : Math.max(at, guess),
+  );
 }
 
+const DAY_MS = 86_400_000;
+
 /**
- * A summary's days in the reader's zone: the date its first day is there, the
- * midnight `days` days on (where the window ends), and the midnight seven days
- * before that (where "this week" starts), each a day of that zone's clock.
+ * A summary's days: when each starts, where the last ends (`until`), and where
+ * the last seven start ("this week"). In the reader's zone (`tz`), each is a
+ * day of that zone's clock, midnight to midnight, the first the one `from`
+ * falls on; without one, 24 hours each from `from`. Worked out here, so the
+ * zone's name never reaches the database, whose tzdata may not hold every
+ * name this one does.
  */
-export function zonedDays(
+export function summaryDays(
   from: Date,
   days: number,
-  tz: string,
-): { firstDay: string; until: Date; weekStart: Date } {
-  const { y, m, d } = localDate(from.getTime(), tz);
-  const pad = (n: number) => String(n).padStart(2, '0');
+  tz?: string,
+): { starts: Date[]; until: Date; weekStart: Date } {
+  const date = tz ? localDate(from.getTime(), tz) : null;
+  const start = (i: number): Date =>
+    tz && date
+      ? zonedMidnight(date.y, date.m, date.d + i, tz)
+      : new Date(from.getTime() + i * DAY_MS);
   return {
-    firstDay: `${y}-${pad(m + 1)}-${pad(d)}`,
-    until: zonedMidnight(y, m, d + days, tz),
-    weekStart: zonedMidnight(y, m, d + days - 7, tz),
+    starts: Array.from({ length: days }, (_, i) => start(i)),
+    until: start(days),
+    weekStart: start(days - 7),
   };
 }
 

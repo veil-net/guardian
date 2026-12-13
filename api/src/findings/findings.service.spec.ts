@@ -39,7 +39,8 @@ const AUDITOR: GuardianPrincipal = {
   username: 'bob',
   roles: [GuardianRole.Auditor],
 };
-const AUDITOR_NO_RECORDS: GuardianPrincipal = {
+/** The agent's account without `flow-records:read`: it reads findings, not the records they cite. */
+const AGENT_NO_RECORDS: GuardianPrincipal = {
   ...AGENT,
   scopes: ['findings:read'],
 };
@@ -100,7 +101,8 @@ function recordRow(id: number): unknown[] {
 describe('FindingsService', () => {
   let readable: string[] | null;
 
-  const { client, statements, answers, reset } = pgStandIn();
+  const pg = pgStandIn();
+  const { client, statements, answers, reset } = pg;
   const realmAccess = {
     readableRealmIds: jest.fn(() => Promise.resolve(readable)),
   } as unknown as RealmAccessService;
@@ -872,6 +874,11 @@ describe('FindingsService', () => {
         [FINDING, 3],
       ]);
       expect(page.next).toBe(encodeCursor({ at, id: FINDING }));
+      // Each finding's own records: a single-table select names its columns
+      // bare, so the count names the finding it is for in full.
+      expect(statements[0].text).toMatch(
+        /\(select count\(\*\) from "finding_evidence" where "finding_evidence"."finding_id" = "findings"."id"\)/,
+      );
       expect(statements[0].text).toMatch(
         /order by "findings"."updated_at" desc, "findings"."id" desc limit \$\d+/,
       );
@@ -959,7 +966,7 @@ describe('FindingsService', () => {
         ],
         [/count\(\*\).*"finding_events"/, [[812]]],
       );
-      const seen = await service().get(REALM, AUDITOR_NO_RECORDS, FINDING);
+      const seen = await service().get(REALM, AGENT_NO_RECORDS, FINDING);
       const read = statements.find((s) =>
         /^select .* from "finding_events"/.test(s.text),
       )!;
@@ -973,10 +980,6 @@ describe('FindingsService', () => {
     });
 
     it('shows evidence rows only to one who may read the flow store', async () => {
-      const AGENT_NO_RECORDS: GuardianPrincipal = {
-        ...AGENT,
-        scopes: ['findings:read'],
-      };
       answers.push(
         [/from "findings" where/, [findingRow()]],
         [/count\(\*\).*"finding_evidence"/, [[2]]],
@@ -1027,7 +1030,7 @@ describe('FindingsService', () => {
           ],
         ],
         [
-          /floor\(extract\(epoch/,
+          /width_bucket/,
           [
             [0, 'high', 1],
             [2, 'critical', 1],
@@ -1061,8 +1064,13 @@ describe('FindingsService', () => {
       expect(open.values).toEqual(
         expect.arrayContaining([REALM, 'open', 'acknowledged']),
       );
-      const perDay = find(/floor\(extract\(epoch/);
-      expect(perDay.values).toEqual(expect.arrayContaining([FROM]));
+      // Without a zone, each day is 24 hours from `from`.
+      const perDay = find(/width_bucket/);
+      expect(perDay.values).toContainEqual([
+        FROM,
+        new Date(NOW - DAY).toISOString(),
+        new Date(NOW).toISOString(),
+      ]);
       expect(perDay.text).toMatch(/group by 1, "findings"."severity"/);
     });
 
@@ -1085,24 +1093,28 @@ describe('FindingsService', () => {
     it('buckets days in the reader’s zone, across a daylight-saving change', async () => {
       readable = [REALM];
       const from = '2026-03-01T05:00:00.000Z';
-      answers.push([/at time zone/, [[8, 'high', 1]]]);
+      answers.push([/width_bucket/, [[8, 'high', 1]]]);
       const s = await service().summary(MANAGER, {
         from,
         days: 30,
         tz: 'America/New_York',
       });
       const find = (re: RegExp) => statements.find((st) => re.test(st.text))!;
-      const perDay = find(/at time zone/);
+      const perDay = find(/width_bucket/);
+      // Each day's start worked out here, so the zone's name never reaches
+      // Postgres: the 8th starts at 05:00Z, the 9th, after the change, at 04:00Z.
       expect(perDay.text).toMatch(
-        /\("created_at" at time zone \$\d+\)::date - \$\d+::date/,
+        /width_bucket\((?:"findings".)?"created_at", \$\d+::timestamptz\[\]\) - 1/,
       );
+      const starts = perDay.values.find(Array.isArray) as string[];
+      expect(starts).toHaveLength(30);
+      expect(starts.slice(0, 1)).toEqual([from]);
+      expect(starts.slice(7, 9)).toEqual([
+        '2026-03-08T05:00:00.000Z',
+        '2026-03-09T04:00:00.000Z',
+      ]);
       expect(perDay.values).toEqual(
-        expect.arrayContaining([
-          'America/New_York',
-          '2026-03-01',
-          from,
-          '2026-03-31T04:00:00.000Z',
-        ]),
+        expect.arrayContaining([from, '2026-03-31T04:00:00.000Z']),
       );
       expect(s.perDay[8].high).toBe(1);
       expect(find(/^select count\(\*\) from "findings"/).values).toEqual(
@@ -1115,6 +1127,17 @@ describe('FindingsService', () => {
         tz: 'Asia/Tokyo',
       });
       expect(tokyo.from).toBe('2026-11-13T15:00:00.000Z');
+    });
+
+    it('sends no zone name to Postgres, so a name its tzdata lacks is no 500', async () => {
+      readable = [REALM];
+      // Node's ICU knows SystemV/AST4; the tzdata Postgres reads dropped it in 2020b.
+      await service().summary(MANAGER, { days: 7, tz: 'SystemV/AST4' });
+      expect(statements.length).toBeGreaterThan(0);
+      for (const st of statements) {
+        expect(st.text).not.toMatch(/time zone/);
+        expect(carried(st.values)).not.toContain('SystemV');
+      }
     });
 
     it('counts the week its chart’s last seven days draw: new by when opened, closed by when the agent closed them', async () => {
@@ -1176,13 +1199,18 @@ describe('FindingsService', () => {
   });
 
   describe('retention', () => {
-    it('deletes findings a year after their last change, timeline entries a year after they were written, and evidence after 90 days', async () => {
+    it('deletes findings a year after their last change or timeline entry, timeline entries a year after they were written, and evidence after 90 days', async () => {
       await service().prune();
       const [findings] = writes('findings');
       const [evidence] = writes('finding_evidence');
       const [events] = writes('finding_events');
-      expect(findings.text).toMatch(/"updated_at" < \$1/);
+      // A finding a person marked not a threat a year ago that the agent still
+      // sees (seen again, which leaves its last change alone) is kept.
+      expect(findings.text).toMatch(
+        /"findings"."updated_at" < \$1 and not exists \(select .* from "finding_events" where \("finding_events"."finding_id" = "findings"."id" and "finding_events"."at" >= \$2\)\)/,
+      );
       expect(findings.values).toEqual([
+        new Date(NOW - 365 * DAY).toISOString(),
         new Date(NOW - 365 * DAY).toISOString(),
       ]);
       expect(evidence.text).toMatch(/"added_at" < \$1/);
@@ -1191,21 +1219,16 @@ describe('FindingsService', () => {
       expect(events.values).toEqual([new Date(NOW - 365 * DAY).toISOString()]);
     });
 
-    it('says what it deleted though a later step fails', async () => {
-      client.query.mockImplementationOnce(
-        (config: { text: string } | string) => {
-          const text = typeof config === 'string' ? config : config.text;
-          statements.push({ text, values: [] });
-          return Promise.resolve({ rows: [], rowCount: 2 });
-        },
+    it('runs and counts each step, whatever another step does', async () => {
+      answers.push(
+        [/^delete from "findings"/, [[], []]],
+        [/^delete from "finding_events"/, [[], [], []]],
       );
-      client.query.mockImplementationOnce(() =>
-        Promise.reject(new Error('connection lost')),
-      );
+      pg.failing = /^delete from "finding_evidence"/;
       await expect(service().prune()).resolves.toEqual({
         findings: 2,
         evidence: 0,
-        events: 0,
+        events: 3,
       });
     });
   });

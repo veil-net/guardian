@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { KeycloakEventsService } from '../audit/keycloak-events.service';
@@ -500,6 +504,45 @@ describe('AccountsService', () => {
         service.update(id, { role: GuardianRole.User }, actor),
       ).rejects.toThrow(/AI agent could not follow.*Service accounts/);
       expect([...keycloak.users.get(id)!.realm]).toEqual([GuardianRole.User]);
+    });
+
+    it('says a deletion was made, and that guardian tries again within the hour, when the agent could not follow', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      const id = keycloak.add('gone', { realm: [GuardianRole.Manager] });
+      agents.followOwner.mockRejectedValueOnce(new Error('database is down'));
+      const refused = service.remove(id, actor);
+      await expect(refused).rejects.toThrow(
+        /gone's account was deleted, but their AI agent could not follow/,
+      );
+      await expect(refused).rejects.toThrow(/within the hour/);
+      await expect(refused).rejects.not.toThrow(/make the change again/);
+    });
+  });
+
+  describe('a realm member’s AI agent', () => {
+    it('follows a change of their realms with the role Keycloak holds for them now, an admin’s included', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      // Made admin by the agency IdP while still a member of some realms.
+      const id = keycloak.add('promoted', { realm: [GuardianRole.Admin] });
+      await service.followAgent(id, 'promoted', actor);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        { subject: id, username: 'promoted', roles: [GuardianRole.Admin] },
+        actor,
+      );
+    });
+
+    it('says the realm change was made when the agent could not follow it, Keycloak unreachable included', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      const id = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      agents.followOwner.mockRejectedValueOnce(new Error('database is down'));
+      await expect(service.followAgent(id, 'mgr', actor)).rejects.toThrow(
+        /mgr's realm access was changed, but their AI agent could not follow.*Service accounts.*within the hour/,
+      );
+      keycloak.getUser = () => Promise.reject(new Error('Keycloak is down'));
+      await expect(
+        service.followAgent(id, 'mgr', actor),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(agents.followOwner).toHaveBeenCalledTimes(1);
     });
   });
 

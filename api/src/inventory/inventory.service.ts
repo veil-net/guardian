@@ -21,10 +21,10 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 
+import { everyHour, type Hourly } from '../common/hourly';
 import { Turns } from '../common/turns';
 import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
-import { UUID } from '../common/paging';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { writeInSlices } from '../database/slices';
 import {
@@ -59,12 +59,11 @@ import {
   type Scope,
 } from './inventory.view';
 import type { Batch, ObservedFlow } from './otlp.logs';
-import { everyHour, type Hourly } from '../common/hourly';
 
 /**
  * Postgres binds at most 65,535 parameters to one statement; a row is 26. A
  * batch is one statement unless it is larger than this, which the collector's
- * 512-record batches never are.
+ * batches of at most 256 records never are.
  */
 const ROWS_PER_STATEMENT = 2_000;
 
@@ -117,22 +116,23 @@ export class InventoryService
   // --- in ------------------------------------------------------------------
 
   /**
-   * One OTLP batch, as `observedFlows` read it. Records from a node this
-   * guardian does not know, or has revoked, are dropped — the collector
-   * refuses a revoked node's credential from its next export, so these are the
-   * last of one — and so are records older than the retention, which the next
-   * prune would take anyway.
+   * One OTLP batch, as `observedFlows` read it, and the active nodes it names
+   * (`active`), read once for both stores (`FlowRecordsService.activeRealms`,
+   * in `OtlpController`). Records from a node this guardian does not know, or
+   * has revoked, are dropped — the collector refuses a revoked node's
+   * credential from its next export, so these are the last of one — and so
+   * are records older than the retention, which the next prune would take
+   * anyway.
    */
   async ingest(
     batch: Batch,
-    active?: ReadonlySet<string>,
+    active: ReadonlySet<string>,
   ): Promise<{ accepted: number; dropped: number; rows: number }> {
     const { flows, skipped } = batch;
     const now = Date.now();
-    const known = active ?? (await this.activeNodes(flows));
 
     const kept = flows.filter(
-      (f) => known.has(f.nodeId) && now - f.end.getTime() < RETENTION_MS,
+      (f) => active.has(f.nodeId) && now - f.end.getTime() < RETENTION_MS,
     );
     const dropped = flows.length - kept.length;
     if (dropped > 0) {
@@ -151,19 +151,6 @@ export class InventoryService
       dropped: dropped + skipped + refused,
       rows: rows - refused,
     };
-  }
-
-  /** The active nodes a batch names, where the caller has not read them already. */
-  private async activeNodes(flows: ObservedFlow[]): Promise<Set<string>> {
-    const named = [...new Set(flows.map((f) => f.nodeId))].filter((id) =>
-      UUID.test(id),
-    );
-    if (named.length === 0) return new Set();
-    const found = await this.db
-      .select({ id: nodes.id })
-      .from(nodes)
-      .where(and(inArray(nodes.id, named), eq(nodes.status, 'active')));
-    return new Set(found.map((n) => n.id));
   }
 
   /** A batch's records, folded into rows and written: how many rows, and how many the database refused. */
@@ -379,9 +366,10 @@ export class InventoryService
    * an inventory read for it. A service (`pairId`'s pair, on the realm's
    * active nodes) changed when one of its rows was first seen since -- the
    * pair is new, or seen on another machine or with another handshake, which
-   * is how a service becomes safe or regresses -- or when it was seen since
-   * and has been quiet for a day (`QUIET_MS`, "no longer observed"). The
-   * realm itself (its 404) is the caller's to read.
+   * is how a service becomes safe or regresses -- or when it was still
+   * observed at `at` (seen in the day before it, or since) and has been quiet
+   * for a day now (`QUIET_MS`, "no longer observed"). The realm itself (its
+   * 404) is the caller's to read.
    */
   async changedSince(realmId: string | null, at: Date): Promise<number> {
     const t = inventoryFlows;
@@ -394,7 +382,7 @@ export class InventoryService
         and(
           realmId ? eq(nodes.realmId, realmId) : eq(realms.status, 'active'),
           eq(nodes.status, 'active'),
-          gt(t.lastSeen, at),
+          gt(t.lastSeen, new Date(at.getTime() - QUIET_MS)),
         ),
       )
       .groupBy(

@@ -17,11 +17,7 @@ import {
   type ServiceAccountPermission,
 } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
-import {
-  GuardianRole,
-  type GuardianPrincipal,
-  type PrincipalRole,
-} from '../auth/roles';
+import { type GuardianPrincipal, type PrincipalRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { SLUG_ID } from '../common/dto';
 import { KeyedTurns } from '../common/turns';
@@ -105,10 +101,12 @@ function needs(w: Wants): Set<ServiceAccountPermission> {
 
 /**
  * The account's scopes once its tasks change from `before` to `after`: what
- * `before` needed comes off, what `after` needs goes on, and anything an admin
- * gave it by hand stays. A write a task needs stands for its read, so that
- * read is not stored beside it; a read an admin gave by hand is, so it stays
- * when the write goes.
+ * `before` needed comes off, what `after` needs goes on, and a scope the
+ * account holds that `before` does not explain stays (an admin cannot give an
+ * agent's account scopes, so that is only drift: a change of the account whose
+ * tasks were not saved after it). A write a task needs stands for its read, so
+ * that read is not stored beside it; such a read is, so it stays when the
+ * write goes.
  */
 export function scopesAfter(
   current: readonly string[],
@@ -141,7 +139,10 @@ export interface Agent {
   /** Null once its service account was revoked: a new task turned on makes another. */
   account: ServiceAccountView | null;
   blockNodes: boolean;
-  /** Guardian disabled its account because every task went off: the next task turned on enables it. */
+  /**
+   * Guardian disabled its account because every task went off, or its owner
+   * was left nothing: the next task turned on enables it.
+   */
   pausedByTasks?: boolean;
   redirectUris: string[];
   tasks: Record<AgentTask, TaskSetting>;
@@ -152,11 +153,11 @@ export interface Owner {
   subject: string;
   username?: string;
   /**
-   * What they now hold. Absent when only their realms changed: their tasks
-   * and blocking stay, and their realms are narrowed. Empty for a person
-   * disabled or deleted.
+   * What they now hold, as Keycloak has it: never guessed, since an admin's
+   * realms are read otherwise than a manager's. Empty for a person disabled or
+   * deleted.
    */
-  roles?: readonly PrincipalRole[];
+  roles: readonly PrincipalRole[];
 }
 
 export interface AgentAccountView {
@@ -164,6 +165,12 @@ export interface AgentAccountView {
   account: ServiceAccountView | null;
   tasks: Record<AgentTask, boolean>;
   blockNodes: boolean;
+  /**
+   * Guardian disabled the account because every task went off, or its owner
+   * was left nothing: the next task turned on enables it. False when it is
+   * enabled, or someone else disabled it (an admin, on Service accounts).
+   */
+  pausedByTasks: boolean;
   /** Where an AI client may send the person back after they approve linking it. */
   redirectUris: string[];
 }
@@ -201,12 +208,13 @@ type Narrowed = null | 'none' | { realmScope: 'specific'; realmIds: string[] };
  * in the same change, or is disabled when nothing is left.
  *
  * **Off is off.** With every task off the account is disabled, so its tokens
- * stop; turning one on again enables it. A revoked account is gone: the next
- * task turned on makes a new one, from nothing.
+ * stop; turning one on again enables it, when guardian disabled it, never
+ * when an admin did. A revoked account is gone: the next task turned on makes
+ * a new one, from nothing.
  *
  * Every change is a change of that service account (`ServiceAccountsService`),
- * worked out from the account as it stands in that service's own turn and
- * recorded as any is.
+ * worked out from the account as it stands in that service's own turn, its
+ * pause by guardian included, and recorded as any is.
  */
 @Injectable()
 export class AgentAccountService {
@@ -267,7 +275,7 @@ export class AgentAccountService {
   /**
    * Turns a task on: makes the person's account the first time (or once the
    * last was revoked, from nothing), widens it after, and enables it again
-   * when every task was off.
+   * when guardian disabled it because every task was off.
    */
   turnOn(
     who: GuardianPrincipal,
@@ -324,14 +332,12 @@ export class AgentAccountService {
             : still;
         account = await this.accounts.update(
           live.id,
-          (current) => ({
+          (current, paused) => ({
             scopes: scopesAfter(current.scopes, before, after),
             ...(realms ?? {}),
             // Guardian paused it when every task went off: on again with
             // this one. An account an admin disabled stays as it is.
-            ...(now?.pausedByTasks && !current.enabled
-              ? { enabled: true }
-              : {}),
+            ...(paused && !current.enabled ? { enabled: true } : {}),
             ...(renewable(current) ? { expiresInDays: EXPIRES_IN_DAYS } : {}),
           }),
           actor,
@@ -344,6 +350,8 @@ export class AgentAccountService {
         account,
         tasks: tasksOn(after),
         blockNodes: after.block,
+        // Enabled again if guardian paused it, and saved unpaused (`save`).
+        pausedByTasks: false,
         ...(clientSecret ? { clientSecret } : {}),
       };
     });
@@ -371,8 +379,9 @@ export class AgentAccountService {
               const change: UpdateServiceAccountDto = {
                 scopes: scopesAfter(current.scopes, before, after),
               };
-              // Off is off: guardian pauses it, and says so, so the next task
-              // turned on enables it again. One an admin disabled stays theirs.
+              // Off is off: guardian pauses it, recorded with the disable in
+              // the same turn, so the next task turned on enables it again.
+              // One an admin disabled stays theirs.
               if (after.tasks.length === 0 && current.enabled) {
                 change.enabled = false;
                 paused = true;
@@ -383,14 +392,13 @@ export class AgentAccountService {
             'agent',
           )
         : null;
-      await this.db.transaction(async (tx) => {
-        await this.setTask(tx, who.subject, task, { enabled: false });
-        if (paused) await this.pause(tx, who.subject);
-      });
+      await this.setTask(this.db, who.subject, task, { enabled: false });
+      const view = toView(now);
       return {
-        ...toView(now),
+        ...view,
         account,
-        tasks: { ...toView(now).tasks, [task]: false },
+        tasks: { ...view.tasks, [task]: false },
+        pausedByTasks: paused || view.pausedByTasks,
       };
     });
   }
@@ -474,10 +482,13 @@ export class AgentAccountService {
 
   /**
    * Brings a person's agent down to what they now hold, after their role,
-   * realms or account changed (`AccountsService`, `RealmMembersService`): a
-   * task their role no longer allows goes off, and blocking when they may not
-   * block; its realms narrow to those they still operate; with no task or no
-   * realm left it is disabled, every task off. It never widens anything.
+   * realms or account changed (`AccountsService`, which `RealmMembersService`
+   * asks): a task their role no longer allows goes off, and blocking when
+   * they may not block; a scope their role lacks goes; its realms narrow to
+   * those they still operate. With no realm left, nothing their role lets it
+   * read, or its last task taken off here, it is disabled, every task off: an
+   * account an admin enabled with every task already off stays theirs while
+   * its owner still holds what it reads. It never widens anything.
    */
   followOwner(owner: Owner, actor: Actor): Promise<void> {
     return this.turns.run(owner.subject, async () => {
@@ -485,46 +496,44 @@ export class AgentAccountService {
       const live = now?.account;
       if (!now || !live) return;
       const before = wants(now);
-      let after = before;
-      if (owner.roles) {
-        const held = resolveHumanPermissions(owner.roles);
-        const holds = (w: Wants) =>
-          [...needs(w)].every((s) => hasPermission(held, s));
-        after = {
-          tasks: before.tasks.filter((t) =>
-            holds({ tasks: [t], block: false }),
-          ),
-          block: before.block && holds({ tasks: [], block: true }),
-        };
-      }
+      const held = resolveHumanPermissions(owner.roles);
+      const allowed = (s: ServiceAccountPermission) => hasPermission(held, s);
+      const holds = (w: Wants) => [...needs(w)].every(allowed);
+      let after: Wants = {
+        tasks: before.tasks.filter((t) => holds({ tasks: [t], block: false })),
+        block: before.block && holds({ tasks: [], block: true }),
+      };
       const realms = await this.realmsStill(
-        {
-          subject: owner.subject,
-          roles: [...(owner.roles ?? [GuardianRole.Manager])],
-        },
+        { subject: owner.subject, roles: [...owner.roles] },
         live,
       );
-      const none = realms === 'none' || after.tasks.length === 0;
+      const none =
+        realms === 'none' ||
+        !holds(NOTHING) ||
+        (before.tasks.length > 0 && after.tasks.length === 0);
       if (none) after = { ...after, tasks: [] };
       const off = before.tasks.filter((t) => !after.tasks.includes(t));
       const narrower =
         off.length > 0 ||
         after.block !== before.block ||
         realms !== null ||
+        live.scopes.some((s) => !allowed(s)) ||
         (none && live.enabled);
       if (!narrower) return;
-      let paused = false;
       await this.accounts.update(
         live.id,
         (current) => {
+          // Never more than its owner, a scope its tasks do not explain included.
           const change: UpdateServiceAccountDto = {
-            scopes: scopesAfter(current.scopes, before, after),
+            scopes: scopesAfter(
+              current.scopes.filter(allowed),
+              before,
+              after,
+            ).filter(allowed),
           };
           if (realms && realms !== 'none') Object.assign(change, realms);
-          if (none && current.enabled) {
-            change.enabled = false;
-            paused = true;
-          }
+          // Guardian's pause, recorded with the disable in the same turn.
+          if (none && current.enabled) change.enabled = false;
           return change;
         },
         actor,
@@ -534,7 +543,6 @@ export class AgentAccountService {
         for (const task of off) {
           await this.setTask(tx, owner.subject, task, { enabled: false });
         }
-        if (paused) await this.pause(tx, owner.subject);
         if (after.block !== before.block) {
           await tx
             .update(agentAccounts)
@@ -581,14 +589,6 @@ export class AgentAccountService {
       const base = name.slice(0, 58).replace(/[._-]+$/, '');
       return create(`${base}-${randomBytes(2).toString('hex')}`);
     }
-  }
-
-  /** Records that guardian, not an admin, disabled the account: every task went off. */
-  private async pause(db: Pick<Database, 'update'>, ownerSubject: string) {
-    await db
-      .update(agentAccounts)
-      .set({ pausedByTasks: true, updatedAt: new Date() })
-      .where(eq(agentAccounts.ownerSubject, ownerSubject));
   }
 
   /** Links the account to its owner and sets its tasks to `after`, together: a task is on, so it is not paused. */
@@ -793,7 +793,7 @@ function toAgent(
     ownerName: row.ownerName,
     account: account.revoked ? null : account,
     blockNodes: row.blockNodes,
-    pausedByTasks: row.pausedByTasks ?? false,
+    pausedByTasks: row.pausedByTasks,
     redirectUris: row.redirectUris,
     tasks,
   };
@@ -805,6 +805,7 @@ function toView(agent: Agent | null): AgentAccountView {
     account: agent?.account ?? null,
     tasks: tasksOn(agent?.account ? wants(agent) : NOTHING),
     blockNodes: agent?.account ? agent.blockNodes : false,
+    pausedByTasks: agent?.account ? (agent.pausedByTasks ?? false) : false,
     redirectUris: agent?.redirectUris ?? [...DEFAULT_AGENT_REDIRECTS],
   };
 }

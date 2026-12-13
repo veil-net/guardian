@@ -19,6 +19,7 @@ import {
   gte,
   inArray,
   lt,
+  notExists,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -79,13 +80,17 @@ import {
   savedQueryProblem,
   seenSpan,
   spanProblem,
-  zonedDays,
+  summaryDays,
   zonedStart,
 } from './findings.rules';
 import { everyHour, type Hourly } from '../common/hourly';
 import { personOnly, serviceOnly } from '../auth/principal-kind';
 
-/** A finding's text, kept this long after its last change. */
+/**
+ * A finding's text, kept this long after its last activity: its last change,
+ * or its latest timeline entry (a report seen again on a closed finding moves
+ * only that).
+ */
 export const FINDING_DAYS = 365;
 /** A finding's copied records, kept this long after they were cited. */
 export const EVIDENCE_DAYS = 90;
@@ -93,8 +98,6 @@ export const EVIDENCE_DAYS = 90;
 const DAY_MS = 86_400_000;
 const DEFAULT_PAGE = 50;
 const SUMMARY_DAYS = 30;
-/** "This week": the last seven of the chart's days. */
-const WEEK_MS = 7 * DAY_MS;
 /** How far back the median time to acknowledge looks. */
 const ACK_WINDOW_MS = 30 * DAY_MS;
 /** A finding's latest timeline entries one read answers. */
@@ -161,15 +164,19 @@ export interface FindingSummary {
   /** When the first day of `perDay` starts. */
   from: string;
   days: number;
-  /** Open and acknowledged, by severity. */
+  /** Open and acknowledged, by severity: of active realms, or of the realm named. */
   open: SeverityCounts;
-  /** Open and acknowledged, by category; a category with none is absent. */
+  /** Open and acknowledged, by category, as `open`; a category with none is absent. */
   openByCategory: Partial<Record<FindingCategory, number>>;
   /** Findings opened each day, by severity, from `from`. */
   perDay: SeverityCounts[];
-  /** Opened over the last seven of the chart's days: what its last seven days add up to. */
+  /**
+   * Opened over the seven days the chart ends with: what its last seven days
+   * add up to when it has seven or more (a shorter chart's week reaches back
+   * before it).
+   */
   newLastWeek: number;
-  /** Closed by the agent as not a threat over the same seven days, and not opened again since. */
+  /** Closed by the agent as not a threat over the same seven days, while the agent's close still stands. */
   closedByAgentLastWeek: number;
   /** The median minutes from a finding opening to a person acknowledging it, over those acknowledged in the last 30 days. */
   acknowledgeMedianMinutes: number | null;
@@ -196,7 +203,8 @@ const noCounts = (): SeverityCounts => ({
  * **Every change is on the finding's timeline** (`finding_events`), with who
  * made it. Evidence is copied when cited, so it outlives the flow store's
  * retention, and kept {@link EVIDENCE_DAYS} days; a finding is deleted with
- * its timeline {@link FINDING_DAYS} days after its last change.
+ * its timeline {@link FINDING_DAYS} days after its last change or timeline
+ * entry, whichever is later.
  */
 @Injectable()
 export class FindingsService
@@ -583,8 +591,17 @@ export class FindingsService
     if (q.category?.length) where.push(inArray(F.category, q.category));
     if (q.node) where.push(arrayContains(F.nodeIds, [q.node]));
     const limit = q.limit ?? DEFAULT_PAGE;
+    // A select of one table names its columns bare, so the count is a
+    // subquery of its own, which names the finding it counts for in full.
+    const evidenceCount = this.db
+      .select({ n: count() })
+      .from(findingEvidence)
+      .where(eq(findingEvidence.findingId, F.id));
     const rows = await this.db
-      .select({ ...getTableColumns(F), evidenceCount: evidenceCountOf() })
+      .select({
+        ...getTableColumns(F),
+        evidenceCount: sql<number>`(${evidenceCount})`.mapWith(Number),
+      })
       .from(F)
       .where(and(...where))
       .orderBy(...newestFirst(F.updatedAt, F.id))
@@ -623,14 +640,11 @@ export class FindingsService
     if (!scope) return out;
     const F = findings;
     // Each day midnight to midnight in the reader's zone, or 24 hours each
-    // from `from` without one. "This week" is the chart's last seven days, so
+    // from `from` without one, its start worked out here: the zone's name
+    // never reaches Postgres. "This week" is the chart's last seven days, so
     // a tile's figure and the bars beside it count the same findings.
-    const zoned = tz ? zonedDays(from, days, tz) : null;
-    const until = zoned?.until ?? new Date(from.getTime() + days * DAY_MS);
-    const weekStart = zoned?.weekStart ?? new Date(until.getTime() - WEEK_MS);
-    const day = zoned
-      ? sql<number>`((${F.createdAt} at time zone ${tz})::date - ${zoned.firstDay}::date)`
-      : sql<number>`floor(extract(epoch from (${F.createdAt} - ${from.toISOString()}::timestamptz)) / 86400)::int`;
+    const { starts, until, weekStart } = summaryDays(from, days, tz);
+    const day = sql<number>`width_bucket(${F.createdAt}, ${sql.param(starts.map((d) => d.toISOString()))}::timestamptz[]) - 1`;
     const E = findingEvents;
 
     const [open, opened, [week], [closed], [ack]] = await Promise.all([
@@ -785,10 +799,10 @@ export class FindingsService
   }
 
   /**
-   * Deletes findings past {@link FINDING_DAYS} from their last change, and
-   * timeline entries past it from when they were written; evidence past
-   * {@link EVIDENCE_DAYS}. Each step counts what it deleted, whatever the
-   * others do.
+   * Deletes findings past {@link FINDING_DAYS} from their last change and
+   * their latest timeline entry, and timeline entries past it from when they
+   * were written; evidence past {@link EVIDENCE_DAYS}. Each step counts what
+   * it deleted, whatever the others do.
    */
   async prune(): Promise<{
     findings: number;
@@ -798,8 +812,26 @@ export class FindingsService
     const now = Date.now();
     const yearAgo = new Date(now - FINDING_DAYS * DAY_MS);
     const out = {
+      // A report seen again on a finding closed as not a threat leaves its
+      // last change, its place in the list, as a person left it; its timeline
+      // entry is what keeps the finding, and the decision on it, alive.
       findings: await this.pruneStep('findings', () =>
-        this.db.delete(findings).where(lt(findings.updatedAt, yearAgo)),
+        this.db.delete(findings).where(
+          and(
+            lt(findings.updatedAt, yearAgo),
+            notExists(
+              this.db
+                .select({ one: sql`1` })
+                .from(findingEvents)
+                .where(
+                  and(
+                    eq(findingEvents.findingId, findings.id),
+                    gte(findingEvents.at, yearAgo),
+                  ),
+                ),
+            ),
+          ),
+        ),
       ),
       evidence: await this.pruneStep('evidence records', () =>
         this.db
@@ -1009,19 +1041,6 @@ function savedQueries(queries: SavedQueryDto[]) {
   });
 }
 
-/** A finding's suggested steps, refused past {@link MAX_FINDING_ACTIONS} when the report adds to them. */
-function withStepRoom(
-  had: SuggestedAction[],
-  merged: SuggestedAction[],
-): SuggestedAction[] {
-  if (merged.length > had.length && merged.length > MAX_FINDING_ACTIONS) {
-    throw new BadRequestException(
-      `A finding holds at most ${MAX_FINDING_ACTIONS} suggested steps, and this one has ${had.length}: suggest only steps it does not hold yet when there is room, or none.`,
-    );
-  }
-  return merged;
-}
-
 /** Findings of realms still active: an archived realm's are read by naming it. */
 function activeRealms(): SQL {
   return inArray(
@@ -1030,19 +1049,37 @@ function activeRealms(): SQL {
   );
 }
 
-/** A finding's saved queries, refused past {@link MAX_FINDING_QUERIES} when the report adds to them. */
-function withRoom(had: SavedQuery[], merged: SavedQuery[]): SavedQuery[] {
-  if (merged.length > had.length && merged.length > MAX_FINDING_QUERIES) {
-    throw new BadRequestException(
-      `A finding holds at most ${MAX_FINDING_QUERIES} saved queries, and this one has ${had.length}: cite records, or a query it already holds, instead.`,
-    );
+/**
+ * What a report's merge leaves a finding, refused past `max` when the report
+ * adds to it: a list already that long keeps what it holds.
+ */
+function capped<T>(had: T[], merged: T[], max: number, refusal: string): T[] {
+  if (merged.length > had.length && merged.length > max) {
+    throw new BadRequestException(refusal);
   }
   return merged;
 }
 
-function evidenceCountOf() {
-  return sql<number>`(select count(*) from ${findingEvidence} where ${findingEvidence.findingId} = ${findings.id})::int`.mapWith(
-    Number,
+/** A finding's saved queries, held to {@link MAX_FINDING_QUERIES}. */
+function withRoom(had: SavedQuery[], merged: SavedQuery[]): SavedQuery[] {
+  return capped(
+    had,
+    merged,
+    MAX_FINDING_QUERIES,
+    `A finding holds at most ${MAX_FINDING_QUERIES} saved queries, and this one has ${had.length}: cite records, or a query it already holds, instead.`,
+  );
+}
+
+/** A finding's suggested steps, held to {@link MAX_FINDING_ACTIONS}. */
+function withStepRoom(
+  had: SuggestedAction[],
+  merged: SuggestedAction[],
+): SuggestedAction[] {
+  return capped(
+    had,
+    merged,
+    MAX_FINDING_ACTIONS,
+    `A finding holds at most ${MAX_FINDING_ACTIONS} suggested steps, and this one has ${had.length}: suggest only steps it does not hold yet when there is room, or none.`,
   );
 }
 
