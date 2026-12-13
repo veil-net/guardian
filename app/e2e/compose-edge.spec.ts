@@ -16,9 +16,11 @@ test.skip(({ isMobile }) => isMobile, "the same file on every screen")
  * no YAML parser: a service's block by its indentation, comments skipped, with
  * every block it merges (`<<: *name` or `<<: [*a, *b]`) and every block those
  * merge, and a key in either of YAML's forms (a list below it, or `[…]`
- * inline). What it cannot follow fails rather than being skipped: a merge in
- * another form or inside a key, an alias where a key's entries would be, and
- * an `env_file` or `configs`, whose contents are not in this file.
+ * inline). A secret is the API's by its name or by the file the top-level
+ * `secrets:` reads it from. What it cannot follow fails rather than being
+ * skipped: a merge in another form or inside a key, an alias where a key's
+ * entries would be, a mounted secret whose file it cannot find, and an
+ * `extends`, `env_file` or `configs`, whose contents it does not look into.
  */
 function compose(): string[] {
   const file = path.resolve(test.info().project.testDir, "../../docker-compose.yml")
@@ -125,20 +127,41 @@ function secretsOf(block: string[]): string[] {
   })
 }
 
+/** The file a secret is read from, as the top-level `secrets:` names it (`./` dropped), or null where it names none. */
+function fileOf(lines: string[], secret: string): string | null {
+  const top = lines.indexOf("secrets:")
+  if (top < 0) return null
+  const block = blockAt(lines, top)
+  const at = block.findIndex((l) => new RegExp(`^ {2}["']?${secret}["']?\\s*:\\s*(#.*)?$`).test(l))
+  if (at < 0) return null
+  for (const l of block.slice(at + 1)) {
+    if (!/^ {4}/.test(l)) break
+    const file = /^ {4}file\s*:\s*(.+?)\s*(#.*)?$/.exec(l)?.[1]
+    if (file !== undefined) return unquote(file).replace(/^\.\//, "")
+  }
+  return null
+}
+
 /**
- * What hands a service any of the API's secrets: a secret the API mounts, a
- * volume of a secrets directory (by any path) or of the whole project, or an
- * environment entry naming the database's address, the seal key or a mounted
- * secret's file; and an `env_file` or `configs`, which this reader cannot look
- * into.
+ * What hands a service any of the API's secrets: a secret the API mounts, by
+ * its name or its file, a volume of a secrets directory (by any path) or of
+ * the whole project, or an environment entry naming the database's address,
+ * the seal key or a mounted secret's file; and what this reader cannot look
+ * into: a secret whose file it cannot find, an `extends`, `env_file` or
+ * `configs`.
  */
 function apiSecretsIn(lines: string[], name: string): string[] {
   const api = new Set(secretsOf(service(lines, "api")))
   expect(api.has("guardian_seal_key") && api.has("guardian_database_url"), "the API's secrets are read").toBe(true)
+  const apiFiles = new Set([...api].map((s) => fileOf(lines, s)).filter((f) => f !== null))
   const block = service(lines, name)
-  const found = secretsOf(block)
-    .filter((s) => api.has(s))
-    .map((s) => `secret ${s}`)
+  const found: string[] = []
+  for (const s of secretsOf(block)) {
+    const file = fileOf(lines, s)
+    if (api.has(s)) found.push(`secret ${s}`)
+    else if (file === null) found.push(`secret ${s}, whose file this reader cannot find`)
+    else if (apiFiles.has(file)) found.push(`secret ${s}, from the API's ${file}`)
+  }
   for (const lines of entriesOf(block, "volumes") ?? []) {
     const text = lines.join(" ")
     if (/(^|[\s"'/])secrets(?=[/:\s"']|$)|(^|[\s"'])(\.{1,2}|\$\{?PWD\}?)\/?(?=[:\s"']|$)/.test(text))
@@ -148,7 +171,7 @@ function apiSecretsIn(lines: string[], name: string): string[] {
     const text = lines.join(" ").replace(/^ {6}(- )?/, "")
     if (/DATABASE_URL|SEAL_KEY|\/run\/secrets\//.test(text)) found.push(`environment ${text.trim()}`)
   }
-  for (const key of ["env_file", "configs"])
+  for (const key of ["extends", "env_file", "configs"])
     if (entriesOf(block, key) !== null) found.push(`${key}, which this reader does not look into`)
   return found
 }
@@ -160,10 +183,12 @@ test("the MCP server is on the edge network alone, holds no secret of the API's,
   expect(listOf(mcp, "ports") ?? []).toEqual([])
   expect(mcp.some((l) => /^ {4}(network_mode|expose)\s*:/.test(l))).toBe(false)
   expect(apiSecretsIn(lines, "mcp")).toEqual([])
+  // The API's secrets' files are found, so a secret of another name over one of them is seen.
+  expect(fileOf(lines, "guardian_seal_key")).toBe("secrets/guardian_seal_key")
 })
 
-test("the secrets check sees a secret however compose hands it over", () => {
-  // The API's block, its merges read in, then services handed the API's secrets every way compose has.
+test("the secrets check sees a secret in each form it reads, and fails on what it cannot follow", () => {
+  // The API's block, its merges read in, then services handed the API's secrets in each form this reader reads.
   const api = service(compose(), "api")
   const lines = [
     "x-s: &s",
@@ -210,6 +235,18 @@ test("the secrets check sees a secret however compose hands it over", () => {
     "      <<: *dbenv",
     "  mcp-alias:",
     "    environment: *dbenv",
+    "  mcp-renamed:",
+    "    secrets: [seal_copy, mcp_own]",
+    "  mcp-extends:",
+    "    extends:",
+    "      service: api",
+    "secrets:",
+    "  guardian_seal_key:",
+    "    file: ./secrets/guardian_seal_key",
+    "  seal_copy:",
+    '    file: "secrets/guardian_seal_key"',
+    "  mcp_own:",
+    "    environment: MCP_OWN",
   ]
   expect(apiSecretsIn(lines, "mcp")).toEqual([
     "secret guardian_seal_key",
@@ -231,6 +268,12 @@ test("the secrets check sees a secret however compose hands it over", () => {
     "env_file, which this reader does not look into",
     "configs, which this reader does not look into",
   ])
+  // Another name over the API's file is the API's secret; one read from elsewhere than a file cannot be followed.
+  expect(apiSecretsIn(lines, "mcp-renamed")).toEqual([
+    "secret seal_copy, from the API's secrets/guardian_seal_key",
+    "secret mcp_own, whose file this reader cannot find",
+  ])
+  expect(apiSecretsIn(lines, "mcp-extends")).toEqual(["extends, which this reader does not look into"])
   // What this reader cannot follow fails, rather than leaving its keys out: a merge in another form or inside a
   // key, and an alias where a key's entries would be.
   expect(() => service(["  odd:", "    <<: *a, *b"], "odd")).toThrow(/does not follow/)

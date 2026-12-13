@@ -649,11 +649,19 @@ test.describe("the Agent page's setup, changed", () => {
     const copy = page.getByRole("button", { name: "Copy the intrusion hunting prompt" })
     await expect(copy).toBeVisible()
     // A cadence change reads the tasks again, which fails: what was read, with the change, stays.
+    const failedRead = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/guardian/agent/tasks" && r.status() === 503
+    )
     await page
       .getByRole("list", { name: "How often" })
       .getByRole("combobox", { name: "Intrusion hunting" })
       .selectOption({ label: "Every day" })
-    await expect.poll(() => reads).toBeGreaterThan(1)
+    // The failed read has reached the page and been read; then a task (the query's notice of it is one) and two
+    // frames, so the page has drawn what it made of it before anything below is looked at.
+    expect(await (await failedRead).finished()).toBeNull()
+    await page.evaluate(
+      () => new Promise((done) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)), 0))
+    )
     await expect(copy).toBeVisible()
     await expect(page.getByText("start the last day before now")).toBeVisible()
     const failed = page.getByRole("alert").filter({ hasText: /The (prompts|schedule) could not be loaded/ })
