@@ -357,6 +357,58 @@ test.describe("the Agent page's findings, decided", () => {
     await expect(page.getByText("Categories could not be loaded")).toBeVisible()
   })
 
+  test("a later read of the summary that fails says so in every panel it feeds, figures held or not", async ({
+    page,
+  }) => {
+    expectRefusal(page, 503)
+    let reads = 0
+    await page.route("**/api/guardian/findings/summary?*", (route) => {
+      reads++
+      return reads === 1
+        ? route.fallback()
+        : route.fulfill({ status: 503, json: { message: "The findings could not be counted." } })
+    })
+    await page.goto("/protect/agent?tab=findings")
+    const figures = page.getByRole("region", { name: "The agent's figures" })
+    const open = figures.getByRole("group", { name: "Findings · Open" })
+    await expect(open.getByText("6", { exact: true })).toBeVisible()
+    const failedRead = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/guardian/findings/summary" && r.status() === 503
+    )
+    await page.getByRole("button", { name: "Refresh findings" }).click()
+    expect(await (await failedRead).finished()).toBeNull()
+    await expect(open.getByText("Could not be read.")).toBeVisible()
+    await expect(page.getByText("Findings per day could not be loaded")).toBeVisible()
+    await expect(page.getByText("Categories could not be loaded")).toBeVisible()
+  })
+
+  test("a later read of the tasks that fails says so on the last run's figure", async ({ page }) => {
+    expectRefusal(page, 503)
+    let reads = 0
+    await page.route("**/api/guardian/agent/tasks", (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      reads++
+      return reads === 1
+        ? route.fallback()
+        : route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
+    })
+    await page.goto("/protect/agent?tab=setup")
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+    const failedRead = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/guardian/agent/tasks" && r.status() === 503
+    )
+    await page
+      .getByRole("list", { name: "How often" })
+      .getByRole("combobox", { name: "Intrusion hunting" })
+      .selectOption({ label: "Every day" })
+    expect(await (await failedRead).finished()).toBeNull()
+    await page.getByRole("tab", { name: /^Findings/ }).click()
+    const run = page
+      .getByRole("region", { name: "The agent's figures" })
+      .getByRole("group", { name: "Last run · Records examined" })
+    await expect(run.getByText("Could not be read.")).toBeVisible()
+  })
+
   test("the summary's days are the reader's: the browser's zone goes with it", async ({ page }) => {
     const asked = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
     await page.goto("/protect/agent?tab=findings")

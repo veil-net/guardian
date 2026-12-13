@@ -199,7 +199,7 @@ function Charts({
         <div className="px-4 py-3.5">
           {summary.isPending ? (
             <Loading label="Loading categories…" lines={3} />
-          ) : !s ? (
+          ) : summary.error || !s ? (
             <ReadError title="Categories could not be loaded" error={summary.error} retry={retry} className="p-0" />
           ) : byCategory.length === 0 ? (
             <p className="text-sm text-muted-foreground">None open.</p>

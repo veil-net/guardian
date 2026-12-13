@@ -84,13 +84,14 @@ const LEGEND = [
 /**
  * Each day's findings over the summary's window, by severity, low and info
  * in one part: its placeholder while the read is in flight, its error once it
- * failed. Each bar is a day of the reader's (the API starts the window at
+ * failed, a later read's included (the figures it held would be old). Each bar is a day of the reader's (the API starts the window at
  * their zone's midnight), so the ticks name the days the bars are.
  */
 export function FindingsPerDay({ summary, retry, title }: { summary: SummaryRead; retry: Retryable; title: string }) {
   const s = summary.data
   if (summary.isPending) return <Loading label="Loading findings per day…" lines={3} />
-  if (!s) return <ReadError title="Findings per day could not be loaded" error={summary.error} retry={retry} />
+  if (summary.error || !s)
+    return <ReadError title="Findings per day could not be loaded" error={summary.error} retry={retry} />
   const days = s.perDay
   const [y, m, d] = readerDay(readerZone(), Date.parse(s.from)).split("-").map(Number)
   const dayOf = (i: number) => new Date(Date.UTC(y, m - 1, d + i)).toISOString()
