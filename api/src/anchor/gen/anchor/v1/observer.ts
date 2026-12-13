@@ -90,9 +90,17 @@ export interface ObserverState {
   credNotAfterUnixNanos: bigint;
   /**
    * CredLapsed says the credential's moment has come with no renewal since. Everything goes on,
-   * and the records and metrics of what is observed are not exported until SetObserverCred.
+   * and the records, probe summaries and metrics of what is observed are not exported until
+   * SetObserverCred.
    */
   credLapsed: boolean;
+  /**
+   * ProbeSummaries is how many probe summaries are held now, and ProbesFolded how many probes —
+   * flows that carried nothing and went unanswered or were refused — have been folded into them
+   * rather than recorded, since the observer last started: the interfaces source's, as Flows is.
+   */
+  probeSummaries: bigint;
+  probesFolded: bigint;
 }
 
 /** ObserverOverlay is what the observer is taking of a running anchor's overlay. */
@@ -108,6 +116,12 @@ export interface ObserverOverlay {
    * observed; empty in userspace, where there is none.
    */
   skippedInterface: string;
+  /**
+   * ProbeSummaries is how many probe summaries are held now, and ProbesFolded how many probes
+   * have been folded into them since the overlay began to be observed.
+   */
+  probeSummaries: bigint;
+  probesFolded: bigint;
 }
 
 /**
@@ -332,6 +346,8 @@ function createBaseObserverState(): ObserverState {
     realmPath: [],
     credNotAfterUnixNanos: 0n,
     credLapsed: false,
+    probeSummaries: 0n,
+    probesFolded: 0n,
   };
 }
 
@@ -426,6 +442,18 @@ export const ObserverState: MessageFns<ObserverState> = {
     }
     if (message.credLapsed !== false) {
       writer.uint32(152).bool(message.credLapsed);
+    }
+    if (message.probeSummaries !== 0n) {
+      if (BigInt.asIntN(64, message.probeSummaries) !== message.probeSummaries) {
+        throw new globalThis.Error("value provided for field message.probeSummaries of type int64 too large");
+      }
+      writer.uint32(160).int64(message.probeSummaries);
+    }
+    if (message.probesFolded !== 0n) {
+      if (BigInt.asIntN(64, message.probesFolded) !== message.probesFolded) {
+        throw new globalThis.Error("value provided for field message.probesFolded of type int64 too large");
+      }
+      writer.uint32(168).int64(message.probesFolded);
     }
     return writer;
   },
@@ -595,6 +623,22 @@ export const ObserverState: MessageFns<ObserverState> = {
             message.credLapsed = reader.bool();
             continue;
           }
+          case 20: {
+            if (tag !== 160) {
+              break;
+            }
+
+            message.probeSummaries = reader.int64() as bigint;
+            continue;
+          }
+          case 21: {
+            if (tag !== 168) {
+              break;
+            }
+
+            message.probesFolded = reader.int64() as bigint;
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -652,6 +696,16 @@ export const ObserverState: MessageFns<ObserverState> = {
         : isSet(object.cred_lapsed)
         ? globalThis.Boolean(object.cred_lapsed)
         : false,
+      probeSummaries: isSet(object.probeSummaries)
+        ? BigInt(object.probeSummaries)
+        : isSet(object.probe_summaries)
+        ? BigInt(object.probe_summaries)
+        : 0n,
+      probesFolded: isSet(object.probesFolded)
+        ? BigInt(object.probesFolded)
+        : isSet(object.probes_folded)
+        ? BigInt(object.probes_folded)
+        : 0n,
     };
   },
 
@@ -714,6 +768,12 @@ export const ObserverState: MessageFns<ObserverState> = {
     if (message.credLapsed !== false) {
       obj.credLapsed = message.credLapsed;
     }
+    if (message.probeSummaries !== 0n) {
+      obj.probeSummaries = message.probeSummaries.toString();
+    }
+    if (message.probesFolded !== 0n) {
+      obj.probesFolded = message.probesFolded.toString();
+    }
     return obj;
   },
 
@@ -752,12 +812,26 @@ export const ObserverState: MessageFns<ObserverState> = {
         ? BigInt(object.credNotAfterUnixNanos)
         : 0n;
     message.credLapsed = object.credLapsed ?? false;
+    message.probeSummaries = (object.probeSummaries !== undefined && object.probeSummaries !== null)
+      ? BigInt(object.probeSummaries)
+      : 0n;
+    message.probesFolded = (object.probesFolded !== undefined && object.probesFolded !== null)
+      ? BigInt(object.probesFolded)
+      : 0n;
     return message;
   },
 };
 
 function createBaseObserverOverlay(): ObserverOverlay {
-  return { anchorId: "", sinceUnixNanos: 0n, flows: 0n, packets: 0n, skippedInterface: "" };
+  return {
+    anchorId: "",
+    sinceUnixNanos: 0n,
+    flows: 0n,
+    packets: 0n,
+    skippedInterface: "",
+    probeSummaries: 0n,
+    probesFolded: 0n,
+  };
 }
 
 export const ObserverOverlay: MessageFns<ObserverOverlay> = {
@@ -785,6 +859,18 @@ export const ObserverOverlay: MessageFns<ObserverOverlay> = {
     }
     if (message.skippedInterface !== "") {
       writer.uint32(42).string(message.skippedInterface);
+    }
+    if (message.probeSummaries !== 0n) {
+      if (BigInt.asIntN(64, message.probeSummaries) !== message.probeSummaries) {
+        throw new globalThis.Error("value provided for field message.probeSummaries of type int64 too large");
+      }
+      writer.uint32(48).int64(message.probeSummaries);
+    }
+    if (message.probesFolded !== 0n) {
+      if (BigInt.asIntN(64, message.probesFolded) !== message.probesFolded) {
+        throw new globalThis.Error("value provided for field message.probesFolded of type int64 too large");
+      }
+      writer.uint32(56).int64(message.probesFolded);
     }
     return writer;
   },
@@ -842,6 +928,22 @@ export const ObserverOverlay: MessageFns<ObserverOverlay> = {
             message.skippedInterface = reader.string();
             continue;
           }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.probeSummaries = reader.int64() as bigint;
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.probesFolded = reader.int64() as bigint;
+            continue;
+          }
         }
         if ((tag & 7) === 4 || tag === 0) {
           break;
@@ -873,6 +975,16 @@ export const ObserverOverlay: MessageFns<ObserverOverlay> = {
         : isSet(object.skipped_interface)
         ? globalThis.String(object.skipped_interface)
         : "",
+      probeSummaries: isSet(object.probeSummaries)
+        ? BigInt(object.probeSummaries)
+        : isSet(object.probe_summaries)
+        ? BigInt(object.probe_summaries)
+        : 0n,
+      probesFolded: isSet(object.probesFolded)
+        ? BigInt(object.probesFolded)
+        : isSet(object.probes_folded)
+        ? BigInt(object.probes_folded)
+        : 0n,
     };
   },
 
@@ -893,6 +1005,12 @@ export const ObserverOverlay: MessageFns<ObserverOverlay> = {
     if (message.skippedInterface !== "") {
       obj.skippedInterface = message.skippedInterface;
     }
+    if (message.probeSummaries !== 0n) {
+      obj.probeSummaries = message.probeSummaries.toString();
+    }
+    if (message.probesFolded !== 0n) {
+      obj.probesFolded = message.probesFolded.toString();
+    }
     return obj;
   },
 
@@ -908,6 +1026,12 @@ export const ObserverOverlay: MessageFns<ObserverOverlay> = {
     message.flows = (object.flows !== undefined && object.flows !== null) ? BigInt(object.flows) : 0n;
     message.packets = (object.packets !== undefined && object.packets !== null) ? BigInt(object.packets) : 0n;
     message.skippedInterface = object.skippedInterface ?? "";
+    message.probeSummaries = (object.probeSummaries !== undefined && object.probeSummaries !== null)
+      ? BigInt(object.probeSummaries)
+      : 0n;
+    message.probesFolded = (object.probesFolded !== undefined && object.probesFolded !== null)
+      ? BigInt(object.probesFolded)
+      : 0n;
     return message;
   },
 };

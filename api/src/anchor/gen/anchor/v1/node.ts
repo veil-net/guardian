@@ -433,6 +433,47 @@ export interface GetMetricsResponse {
   samples: Sample[];
 }
 
+export interface GetRefusalsRequest {
+}
+
+export interface GetRefusalsResponse {
+  refusals: RefusalRecord[];
+  /** Collecting is whether the anchor is rolling refusals up now: only while flows are exported. */
+  collecting: boolean;
+}
+
+/**
+ * RefusalRecord is how many of one kind of thing the anchor turned away over a minute: the key is
+ * stage, reason, source, peer and destination, each empty where the place that refused it did not
+ * know it. See docs/observe.md, "Refusals".
+ */
+export interface RefusalRecord {
+  /**
+   * Stage is where it was refused: knock, gate, handshake, introduction, resource, switch,
+   * translation, send, circuit, relay or order. Reason is that stage's own name for why, the one
+   * its metric uses.
+   */
+  stage: string;
+  reason: string;
+  /**
+   * Source is the address it came from — the underlay's, or at the switch and the translator a
+   * member's overlay address — peer the anchor it came from or was for, in text form, and
+   * destination what it was for.
+   */
+  source: string;
+  peer: string;
+  destination: string;
+  /**
+   * Overflow says this is the stage's overflow record, counting what found no room among the
+   * minute's 4,096 keys: only its stage is set of the key.
+   */
+  overflow: boolean;
+  /** Count is how many over the minute, start to end. */
+  count: bigint;
+  startUnixNanos: bigint;
+  endUnixNanos: bigint;
+}
+
 export interface CollectTelemetryRequest {
   /** Peer is the anchor to ask, in text form. */
   peer: string;
@@ -2205,6 +2246,373 @@ export const GetMetricsResponse: MessageFns<GetMetricsResponse> = {
   fromPartial<I extends Exact<DeepPartial<GetMetricsResponse>, I>>(object: I): GetMetricsResponse {
     const message = createBaseGetMetricsResponse();
     message.samples = object.samples?.map((e) => Sample.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseGetRefusalsRequest(): GetRefusalsRequest {
+  return {};
+}
+
+export const GetRefusalsRequest: MessageFns<GetRefusalsRequest> = {
+  encode(_: GetRefusalsRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetRefusalsRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseGetRefusalsRequest();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(_: any): GetRefusalsRequest {
+    return {};
+  },
+
+  toJSON(_: GetRefusalsRequest): unknown {
+    const obj: any = {};
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GetRefusalsRequest>, I>>(base?: I): GetRefusalsRequest {
+    return GetRefusalsRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GetRefusalsRequest>, I>>(_: I): GetRefusalsRequest {
+    const message = createBaseGetRefusalsRequest();
+    return message;
+  },
+};
+
+function createBaseGetRefusalsResponse(): GetRefusalsResponse {
+  return { refusals: [], collecting: false };
+}
+
+export const GetRefusalsResponse: MessageFns<GetRefusalsResponse> = {
+  encode(message: GetRefusalsResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.refusals) {
+      RefusalRecord.encode(v!, writer.uint32(10).fork()).join();
+    }
+    if (message.collecting !== false) {
+      writer.uint32(16).bool(message.collecting);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetRefusalsResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseGetRefusalsResponse();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.refusals.push(RefusalRecord.decode(reader, reader.uint32()));
+            continue;
+          }
+          case 2: {
+            if (tag !== 16) {
+              break;
+            }
+
+            message.collecting = reader.bool();
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): GetRefusalsResponse {
+    return {
+      refusals: globalThis.Array.isArray(object?.refusals)
+        ? object.refusals.map((e: any) => RefusalRecord.fromJSON(e))
+        : [],
+      collecting: isSet(object.collecting) ? globalThis.Boolean(object.collecting) : false,
+    };
+  },
+
+  toJSON(message: GetRefusalsResponse): unknown {
+    const obj: any = {};
+    if (message.refusals?.length) {
+      obj.refusals = message.refusals.map((e) => RefusalRecord.toJSON(e));
+    }
+    if (message.collecting !== false) {
+      obj.collecting = message.collecting;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<GetRefusalsResponse>, I>>(base?: I): GetRefusalsResponse {
+    return GetRefusalsResponse.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<GetRefusalsResponse>, I>>(object: I): GetRefusalsResponse {
+    const message = createBaseGetRefusalsResponse();
+    message.refusals = object.refusals?.map((e) => RefusalRecord.fromPartial(e)) || [];
+    message.collecting = object.collecting ?? false;
+    return message;
+  },
+};
+
+function createBaseRefusalRecord(): RefusalRecord {
+  return {
+    stage: "",
+    reason: "",
+    source: "",
+    peer: "",
+    destination: "",
+    overflow: false,
+    count: 0n,
+    startUnixNanos: 0n,
+    endUnixNanos: 0n,
+  };
+}
+
+export const RefusalRecord: MessageFns<RefusalRecord> = {
+  encode(message: RefusalRecord, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.stage !== "") {
+      writer.uint32(10).string(message.stage);
+    }
+    if (message.reason !== "") {
+      writer.uint32(18).string(message.reason);
+    }
+    if (message.source !== "") {
+      writer.uint32(26).string(message.source);
+    }
+    if (message.peer !== "") {
+      writer.uint32(34).string(message.peer);
+    }
+    if (message.destination !== "") {
+      writer.uint32(42).string(message.destination);
+    }
+    if (message.overflow !== false) {
+      writer.uint32(48).bool(message.overflow);
+    }
+    if (message.count !== 0n) {
+      if (BigInt.asUintN(64, message.count) !== message.count) {
+        throw new globalThis.Error("value provided for field message.count of type uint64 too large");
+      }
+      writer.uint32(56).uint64(message.count);
+    }
+    if (message.startUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.startUnixNanos) !== message.startUnixNanos) {
+        throw new globalThis.Error("value provided for field message.startUnixNanos of type int64 too large");
+      }
+      writer.uint32(64).int64(message.startUnixNanos);
+    }
+    if (message.endUnixNanos !== 0n) {
+      if (BigInt.asIntN(64, message.endUnixNanos) !== message.endUnixNanos) {
+        throw new globalThis.Error("value provided for field message.endUnixNanos of type int64 too large");
+      }
+      writer.uint32(72).int64(message.endUnixNanos);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): RefusalRecord {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const previousRecursionDepth = (reader as any).__tsProtoDecodeDepth ?? 0;
+    if (previousRecursionDepth >= 100) {
+      throw new globalThis.Error("protobuf decode recursion limit exceeded");
+    }
+    (reader as any).__tsProtoDecodeDepth = previousRecursionDepth + 1;
+    try {
+      const end = length === undefined ? reader.len : reader.pos + length;
+      const message = createBaseRefusalRecord();
+      while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+          case 1: {
+            if (tag !== 10) {
+              break;
+            }
+
+            message.stage = reader.string();
+            continue;
+          }
+          case 2: {
+            if (tag !== 18) {
+              break;
+            }
+
+            message.reason = reader.string();
+            continue;
+          }
+          case 3: {
+            if (tag !== 26) {
+              break;
+            }
+
+            message.source = reader.string();
+            continue;
+          }
+          case 4: {
+            if (tag !== 34) {
+              break;
+            }
+
+            message.peer = reader.string();
+            continue;
+          }
+          case 5: {
+            if (tag !== 42) {
+              break;
+            }
+
+            message.destination = reader.string();
+            continue;
+          }
+          case 6: {
+            if (tag !== 48) {
+              break;
+            }
+
+            message.overflow = reader.bool();
+            continue;
+          }
+          case 7: {
+            if (tag !== 56) {
+              break;
+            }
+
+            message.count = reader.uint64() as bigint;
+            continue;
+          }
+          case 8: {
+            if (tag !== 64) {
+              break;
+            }
+
+            message.startUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+          case 9: {
+            if (tag !== 72) {
+              break;
+            }
+
+            message.endUnixNanos = reader.int64() as bigint;
+            continue;
+          }
+        }
+        if ((tag & 7) === 4 || tag === 0) {
+          break;
+        }
+        reader.skip(tag & 7);
+      }
+      return message;
+    } finally {
+      (reader as any).__tsProtoDecodeDepth = previousRecursionDepth;
+    }
+  },
+
+  fromJSON(object: any): RefusalRecord {
+    return {
+      stage: isSet(object.stage) ? globalThis.String(object.stage) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : "",
+      source: isSet(object.source) ? globalThis.String(object.source) : "",
+      peer: isSet(object.peer) ? globalThis.String(object.peer) : "",
+      destination: isSet(object.destination) ? globalThis.String(object.destination) : "",
+      overflow: isSet(object.overflow) ? globalThis.Boolean(object.overflow) : false,
+      count: isSet(object.count) ? BigInt(object.count) : 0n,
+      startUnixNanos: isSet(object.startUnixNanos)
+        ? BigInt(object.startUnixNanos)
+        : isSet(object.start_unix_nanos)
+        ? BigInt(object.start_unix_nanos)
+        : 0n,
+      endUnixNanos: isSet(object.endUnixNanos)
+        ? BigInt(object.endUnixNanos)
+        : isSet(object.end_unix_nanos)
+        ? BigInt(object.end_unix_nanos)
+        : 0n,
+    };
+  },
+
+  toJSON(message: RefusalRecord): unknown {
+    const obj: any = {};
+    if (message.stage !== "") {
+      obj.stage = message.stage;
+    }
+    if (message.reason !== "") {
+      obj.reason = message.reason;
+    }
+    if (message.source !== "") {
+      obj.source = message.source;
+    }
+    if (message.peer !== "") {
+      obj.peer = message.peer;
+    }
+    if (message.destination !== "") {
+      obj.destination = message.destination;
+    }
+    if (message.overflow !== false) {
+      obj.overflow = message.overflow;
+    }
+    if (message.count !== 0n) {
+      obj.count = message.count.toString();
+    }
+    if (message.startUnixNanos !== 0n) {
+      obj.startUnixNanos = message.startUnixNanos.toString();
+    }
+    if (message.endUnixNanos !== 0n) {
+      obj.endUnixNanos = message.endUnixNanos.toString();
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<RefusalRecord>, I>>(base?: I): RefusalRecord {
+    return RefusalRecord.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<RefusalRecord>, I>>(object: I): RefusalRecord {
+    const message = createBaseRefusalRecord();
+    message.stage = object.stage ?? "";
+    message.reason = object.reason ?? "";
+    message.source = object.source ?? "";
+    message.peer = object.peer ?? "";
+    message.destination = object.destination ?? "";
+    message.overflow = object.overflow ?? false;
+    message.count = (object.count !== undefined && object.count !== null) ? BigInt(object.count) : 0n;
+    message.startUnixNanos = (object.startUnixNanos !== undefined && object.startUnixNanos !== null)
+      ? BigInt(object.startUnixNanos)
+      : 0n;
+    message.endUnixNanos = (object.endUnixNanos !== undefined && object.endUnixNanos !== null)
+      ? BigInt(object.endUnixNanos)
+      : 0n;
     return message;
   },
 };
@@ -4637,6 +5045,21 @@ export const NodeService = {
     responseDeserialize: (value: Buffer): GetMetricsResponse => GetMetricsResponse.decode(value),
   },
   /**
+   * GetRefusals returns what the anchor turned away over the last 15 minutes, a minute's
+   * roll-up at a time and the minute still open as it stands, oldest first. The anchor rolls
+   * refusals up only while flows are exported, so collecting says whether it is doing so now: a
+   * list that is empty with collecting false says nothing of what was refused.
+   */
+  getRefusals: {
+    path: "/anchor.v1.Node/GetRefusals" as const,
+    requestStream: false as const,
+    responseStream: false as const,
+    requestSerialize: (value: GetRefusalsRequest): Buffer => Buffer.from(GetRefusalsRequest.encode(value).finish()),
+    requestDeserialize: (value: Buffer): GetRefusalsRequest => GetRefusalsRequest.decode(value),
+    responseSerialize: (value: GetRefusalsResponse): Buffer => Buffer.from(GetRefusalsResponse.encode(value).finish()),
+    responseDeserialize: (value: Buffer): GetRefusalsResponse => GetRefusalsResponse.decode(value),
+  },
+  /**
    * CollectTelemetry asks one anchor in this realm to report its own status, routes and
    * counters: a Telemetry order, which this anchor's credential must grant (the telemetry
    * capability).
@@ -4950,6 +5373,13 @@ export interface NodeServer extends UntypedServiceImplementation {
    */
   getMetrics: handleUnaryCall<GetMetricsRequest, GetMetricsResponse>;
   /**
+   * GetRefusals returns what the anchor turned away over the last 15 minutes, a minute's
+   * roll-up at a time and the minute still open as it stands, oldest first. The anchor rolls
+   * refusals up only while flows are exported, so collecting says whether it is doing so now: a
+   * list that is empty with collecting false says nothing of what was refused.
+   */
+  getRefusals: handleUnaryCall<GetRefusalsRequest, GetRefusalsResponse>;
+  /**
    * CollectTelemetry asks one anchor in this realm to report its own status, routes and
    * counters: a Telemetry order, which this anchor's credential must grant (the telemetry
    * capability).
@@ -5216,6 +5646,27 @@ export interface NodeClient extends Client {
     metadata: Metadata,
     options: Partial<CallOptions>,
     callback: (error: ServiceError | null, response: GetMetricsResponse) => void,
+  ): ClientUnaryCall;
+  /**
+   * GetRefusals returns what the anchor turned away over the last 15 minutes, a minute's
+   * roll-up at a time and the minute still open as it stands, oldest first. The anchor rolls
+   * refusals up only while flows are exported, so collecting says whether it is doing so now: a
+   * list that is empty with collecting false says nothing of what was refused.
+   */
+  getRefusals(
+    request: GetRefusalsRequest,
+    callback: (error: ServiceError | null, response: GetRefusalsResponse) => void,
+  ): ClientUnaryCall;
+  getRefusals(
+    request: GetRefusalsRequest,
+    metadata: Metadata,
+    callback: (error: ServiceError | null, response: GetRefusalsResponse) => void,
+  ): ClientUnaryCall;
+  getRefusals(
+    request: GetRefusalsRequest,
+    metadata: Metadata,
+    options: Partial<CallOptions>,
+    callback: (error: ServiceError | null, response: GetRefusalsResponse) => void,
   ): ClientUnaryCall;
   /**
    * CollectTelemetry asks one anchor in this realm to report its own status, routes and

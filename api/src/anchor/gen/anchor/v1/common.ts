@@ -366,6 +366,19 @@ export enum Reason {
    * FAILED_PRECONDITION.
    */
   REASON_TUN_NEEDS_IPV4 = 41,
+  /**
+   * REASON_STORE_KEY_LOST - kyberspaced: the keystore no longer holds the key of a store still on disk, so what the store
+   * sealed cannot be opened, and nothing is written over it. Every call but ClearStoredConfig,
+   * GetStatus, StopAlpha, Derive and the Watch stream answers this until a sign-out
+   * (ClearStoredConfig) removes the store. DATA_LOSS.
+   */
+  REASON_STORE_KEY_LOST = 42,
+  /**
+   * REASON_KEYSTORE_REFUSED - kyberspaced: the user's keystore refused as a store's key was read, made or deleted: locked,
+   * say, or not answering. The same call tried again once it answers is not refused for this.
+   * UNAVAILABLE.
+   */
+  REASON_KEYSTORE_REFUSED = 43,
   UNRECOGNIZED = -1,
 }
 
@@ -479,6 +492,12 @@ export function reasonFromJSON(object: any): Reason {
     case 41:
     case "REASON_TUN_NEEDS_IPV4":
       return Reason.REASON_TUN_NEEDS_IPV4;
+    case 42:
+    case "REASON_STORE_KEY_LOST":
+      return Reason.REASON_STORE_KEY_LOST;
+    case 43:
+    case "REASON_KEYSTORE_REFUSED":
+      return Reason.REASON_KEYSTORE_REFUSED;
     case -1:
     case "UNRECOGNIZED":
     default:
@@ -560,6 +579,10 @@ export function reasonToJSON(object: Reason): string {
       return "REASON_NOT_OBSERVING";
     case Reason.REASON_TUN_NEEDS_IPV4:
       return "REASON_TUN_NEEDS_IPV4";
+    case Reason.REASON_STORE_KEY_LOST:
+      return "REASON_STORE_KEY_LOST";
+    case Reason.REASON_KEYSTORE_REFUSED:
+      return "REASON_KEYSTORE_REFUSED";
     case Reason.UNRECOGNIZED:
     default:
       return "UNRECOGNIZED";
