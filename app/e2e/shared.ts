@@ -77,6 +77,14 @@ export async function fillSignIn(page: Page, username: string, password: string)
   // mode only), and a brokered stack's "Sign in with agency SSO" leads to the
   // agency, which holds none of them.
   await page.getByRole("link", { name: "Sign in", exact: true }).click()
+  await fillSignInForm(page, username, password)
+}
+
+/**
+ * Keycloak's sign-in form, however the page was sent to it: consent to the
+ * system-use notice, then the username and the password.
+ */
+export async function fillSignInForm(page: Page, username: string, password: string) {
   await page.waitForURL(/\/auth\/realms\/guardian\//)
   await consent(page)
   await page.fill("#username", username)

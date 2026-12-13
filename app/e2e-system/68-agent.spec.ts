@@ -21,6 +21,10 @@ import { node, person } from "./support/state"
  * What counts as a scan, a new session or a large upload is the script's
  * judgement, as it would be the AI's: guardian has no detection rules.
  *
+ * The agent's owner also links an AI client by OAuth, as Claude would: through
+ * caddy's MCP address, the console's approval page signed in through Keycloak,
+ * and a code redeemed with PKCE for a bearer that reaches MCP as the agent.
+ *
  * Before the staged traffic, and after the run, what the flow store holds and
  * how fast it grows: the figure docs/observability.md's estimate of its size is
  * taken from (the first, the fleet's own traffic).
@@ -152,9 +156,9 @@ test("the admin turns their agent on, to hunt every realm", async ({ as, request
   expect(tools).not.toContain("publish_migration_plan")
 
   // An AI client that links by OAuth finds the server through caddy, as Claude and ChatGPT do.
-  const resource = await request.get(`${BASE}/.well-known/oauth-protected-resource/mcp`)
-  expect(resource.status(), "protected-resource metadata").toBe(200)
-  const issuer = (await resource.json()).authorization_servers?.[0]
+  const protectedResource = await request.get(`${BASE}/.well-known/oauth-protected-resource/mcp`)
+  expect(protectedResource.status(), "protected-resource metadata").toBe(200)
+  const issuer = (await protectedResource.json()).authorization_servers?.[0]
   expect(issuer, "it names its authorization server").toBeTruthy()
   const server = await request.get(`${BASE}/.well-known/oauth-authorization-server`)
   expect(server.status(), "authorization-server metadata").toBe(200)
@@ -173,96 +177,6 @@ test("the admin turns their agent on, to hunt every realm", async ({ as, request
   })
   expect(token.status(), "a code nobody issued").toBe(400)
   expect((await token.json()).error).toBe("invalid_grant")
-})
-
-test("an AI client links by OAuth: its owner signs in on the approval page, approves, and it redeems the code with PKCE", async ({
-  as,
-  browser,
-  request,
-}) => {
-  const { resource } = await (await request.get(`${BASE}/.well-known/oauth-protected-resource/mcp`)).json()
-  // As Claude sends its owner: its own return address, a PKCE challenge, a state, and the MCP address.
-  const back = "https://claude.ai/api/mcp/auth_callback"
-  const verifier = randomBytes(32).toString("base64url")
-  const state = randomBytes(16).toString("base64url")
-  const query = new URLSearchParams({
-    response_type: "code",
-    client_id: agent.clientId,
-    redirect_uri: back,
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    code_challenge_method: "S256",
-    state,
-    resource,
-  })
-
-  // Signed out, as a person is the first time their client sends them here.
-  const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
-  let code = ""
-  try {
-    const page = await context.newPage()
-    // The client's return address is answered here: nothing leaves the stack.
-    const returned: { url?: URL } = {}
-    await page.route(`${back}**`, (route) => {
-      returned.url = new URL(route.request().url())
-      return route.fulfill({ status: 200, contentType: "text/plain", body: "linked" })
-    })
-    await page.goto(`/oauth/authorize?${query}`)
-    await expect(page.getByRole("heading", { name: "Sign in to link an AI client" })).toBeVisible()
-    await page.getByRole("link", { name: "Sign in", exact: true }).click()
-    await signIn(page, person("sysadmin"), { atForm: true })
-
-    // Back on the approval page, with the request as the client sent it.
-    await expect(page).toHaveURL(/\/oauth\/authorize\?/)
-    await expect(page.getByText("Claude", { exact: false }).first()).toBeVisible()
-    await page.getByRole("button", { name: "Approve link" }).click()
-    await expect
-      .poll(() => returned.url?.origin ?? "", { message: "sent back to the client" })
-      .toBe("https://claude.ai")
-    expect(returned.url!.searchParams.get("state"), "the client's own state, unchanged").toBe(state)
-    code = returned.url!.searchParams.get("code") ?? ""
-    expect(code.length > 0, "a code").toBe(true)
-  } finally {
-    await context.close()
-  }
-
-  const token = (form: Record<string, string>) =>
-    request.post(`${BASE}/oauth/token`, {
-      form: { ...form, client_id: agent.clientId, client_secret: agent.secret },
-      failOnStatusCode: false,
-    })
-  const redeem = { grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: back, resource }
-
-  // The code, with the verifier only the client holds, is the agent's access and a refresh token.
-  const issued = await token(redeem)
-  expect(issued.status(), "the code redeemed").toBe(200)
-  const granted = await issued.json()
-  expect(granted.token_type).toBe("Bearer")
-  expect(typeof granted.refresh_token === "string" && granted.refresh_token.length > 0, "a refresh token").toBe(true)
-  const tools = (
-    (await mcp(request, "tools/list", {}, `Bearer ${granted.access_token}`)) as {
-      tools: { name: string }[]
-    }
-  ).tools.map((t) => t.name)
-  expect(tools, "the bearer reaches MCP as the agent").toContain("search_flow_records")
-  expect(tools).not.toContain("block_node")
-
-  // A refresh is a new access token; the owner sees the link on their Agent page.
-  const refreshed = await token({ grant_type: "refresh_token", refresh_token: granted.refresh_token, resource })
-  expect(refreshed.status(), "a refresh").toBe(200)
-  const admin = await as("sysadmin")
-  const links = await call(admin, "GET", "/agent/account/links")
-  expect(links.status).toBe(200)
-  expect((links.body as { client: string }[]).map((l) => l.client)).toContain("Claude")
-
-  // The same code again is refused, and ends the link it made: its refresh token goes with it.
-  const replay = await token(redeem)
-  expect(replay.status(), "a code used twice").toBe(400)
-  expect((await replay.json()).error).toBe("invalid_grant")
-  const after = await token({ grant_type: "refresh_token", refresh_token: granted.refresh_token, resource })
-  expect(after.status(), "the ended link's refresh token").toBe(400)
-  expect((await after.json()).error).toBe("invalid_grant")
-  const left = await call(admin, "GET", "/agent/account/links")
-  expect((left.body as { client: string }[]).map((l) => l.client)).not.toContain("Claude")
 })
 
 test("what the flow store holds from the fleet's own traffic: the size estimate's figure", () => {
@@ -374,11 +288,12 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   )
   expect(fresh).toBeTruthy()
 
-  // A large upload: the most bytes any node sent in the window.
+  // A large upload: among the most bytes, both ways, of any node and port in the
+  // window. The upload's own carrier flows (each end's host interface) rank with it.
   const sent: number = await eventually(
-    "client's upload to web, at the top of the window by bytes",
+    "client's upload to web, among the largest of the window by bytes",
     async () => {
-      const g = (await byNodePort("bytes", 5)).find((g) => g.key.node === clientNode && Number(g.key.port) === SINK)
+      const g = (await byNodePort("bytes", 50)).find((g) => g.key.node === clientNode && Number(g.key.port) === SINK)
       return g && g.bytesToServer >= UPLOAD * 0.9 ? g.bytesToServer : null
     },
     240_000,
@@ -431,10 +346,11 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   ]
   for (const f of written) expect(f.id, "each finding written").toBeTruthy()
 
+  const checkedTo = new Date().toISOString()
   const run = await tool(request, "check_in", {
     task: "hunt",
     from: started,
-    to: new Date().toISOString(),
+    to: checkedTo,
     realms: [realmId],
     recordsExamined: SCAN.length + 2,
     findingsWritten: written.length,
@@ -442,10 +358,22 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   })
   expect(run).toBeTruthy()
 
-  // Where the next run starts: read as any client reads it. Every realm the
-  // agent sees is not yet named in a check-in, so the hunt's is null, with no refusal.
-  const last = JSON.parse(await resource(request, "guardian://agent/last-check-in"))
-  expect(last).toHaveProperty("hunt")
+  // Where the next run starts, read as any client reads it, with no refusal. For
+  // office, where this check-in ended; for every realm, no later than that, and
+  // the realm furthest behind is one never named in a check-in.
+  type Next = { from: string; behind: string; run: { id: string } | null }
+  const one = JSON.parse(await resource(request, `guardian://agent/last-check-in/${realmId}`))
+  expect(one).not.toHaveProperty("note")
+  const office: Next = one.hunt
+  expect(Date.parse(office.from), "office's next run starts where its check-in ended").toBe(Date.parse(checkedTo))
+  expect(office.behind).toBe(realmId)
+  expect(office.run, "the check-in just made").toBeTruthy()
+  const all = JSON.parse(await resource(request, "guardian://agent/last-check-in"))
+  expect(all).not.toHaveProperty("note")
+  const every: Next = all.hunt
+  expect(Date.parse(every.from) <= Date.parse(checkedTo), "no realm's span is skipped").toBe(true)
+  expect(every.behind, "a realm never named is furthest behind").not.toBe(realmId)
+  expect(every.run).toBeNull()
 })
 
 test("the console shows the three findings, and the block it suggested has not run", async ({ as }) => {
@@ -477,6 +405,110 @@ test("the console shows the three findings, and the block it suggested has not r
   const sheet = admin.getByRole("dialog", { name: "Port scan of web from client" })
   await expect(sheet).toContainText("Inspect the host")
   await evidence(admin, "68-agent-finding")
+})
+
+test("an AI client links by OAuth: its owner signs in on the approval page, approves, and it redeems the code with PKCE", async ({
+  as,
+  request,
+}) => {
+  const { resource: address } = await (await request.get(`${BASE}/.well-known/oauth-protected-resource/mcp`)).json()
+  // As Claude sends its owner: its own return address, a PKCE challenge, a state, and the MCP address.
+  const back = "https://claude.ai/api/mcp/auth_callback"
+  const verifier = randomBytes(32).toString("base64url")
+  const state = randomBytes(16).toString("base64url")
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: agent.clientId,
+    redirect_uri: back,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    state,
+    resource: address,
+  })
+
+  // Signed out, as a person is the first time their client sends them here.
+  const page = await as.signedOut("approval")
+  let code = ""
+  {
+    // The client's return address is answered here: nothing leaves the stack.
+    const returned: { url?: URL } = {}
+    await page.route(`${back}**`, (route) => {
+      returned.url = new URL(route.request().url())
+      return route.fulfill({ status: 200, contentType: "text/plain", body: "linked" })
+    })
+    await page.goto(`/oauth/authorize?${query}`)
+    await expect(page.getByRole("heading", { name: "Sign in to link an AI client" })).toBeVisible()
+    await page.getByRole("link", { name: "Sign in", exact: true }).click()
+    await signIn(page, person("sysadmin"), { atForm: true })
+
+    // Back on the approval page, with the request as the client sent it.
+    await expect(page).toHaveURL(/\/oauth\/authorize\?/)
+    await expect(page.getByRole("heading", { name: "Link Claude to your agent?" })).toBeVisible()
+    await page.getByRole("button", { name: "Approve link" }).click()
+    await expect
+      .poll(() => returned.url?.origin ?? "", { message: "sent back to the client" })
+      .toBe("https://claude.ai")
+    expect(returned.url!.searchParams.get("state"), "the client's own state, unchanged").toBe(state)
+    code = returned.url!.searchParams.get("code") ?? ""
+    expect(code.length > 0, "a code").toBe(true)
+  }
+
+  const token = (form: Record<string, string>) =>
+    request.post(`${BASE}/oauth/token`, {
+      form: { ...form, client_id: agent.clientId, client_secret: agent.secret },
+      failOnStatusCode: false,
+    })
+  const redeem = {
+    grant_type: "authorization_code",
+    code,
+    code_verifier: verifier,
+    redirect_uri: back,
+    resource: address,
+  }
+
+  // The code, with the verifier only the client holds, is the agent's access and a refresh token.
+  const issued = await token(redeem)
+  expect(issued.status(), "the code redeemed").toBe(200)
+  const granted = await issued.json()
+  expect(granted.token_type).toBe("Bearer")
+  expect(typeof granted.refresh_token === "string" && granted.refresh_token.length > 0, "a refresh token").toBe(true)
+  const tools = (
+    (await mcp(request, "tools/list", {}, `Bearer ${granted.access_token}`)) as {
+      tools: { name: string }[]
+    }
+  ).tools.map((t) => t.name)
+  expect(tools, "the bearer reaches MCP as the agent").toContain("search_flow_records")
+  expect(tools).not.toContain("block_node")
+
+  // A refresh is a new access token that reaches MCP; the link is on the owner's
+  // links list (what their Agent page shows).
+  const refreshed = await token({
+    grant_type: "refresh_token",
+    refresh_token: granted.refresh_token,
+    resource: address,
+  })
+  expect(refreshed.status(), "a refresh").toBe(200)
+  const renewed = await refreshed.json()
+  expect(renewed.token_type).toBe("Bearer")
+  expect(typeof renewed.access_token === "string" && renewed.access_token.length > 0, "a new access token").toBe(true)
+  const again = (
+    (await mcp(request, "tools/list", {}, `Bearer ${renewed.access_token}`)) as { tools: { name: string }[] }
+  ).tools.map((t) => t.name)
+  expect(again, "the refreshed bearer reaches MCP").toContain("search_flow_records")
+  const admin = await as("sysadmin")
+  const links = await call(admin, "GET", "/agent/account/links")
+  expect(links.status).toBe(200)
+  expect((links.body as { client: string }[]).map((l) => l.client)).toContain("Claude")
+
+  // The same code again is refused, and ends the link it made: its refresh token goes with it.
+  const replay = await token(redeem)
+  expect(replay.status(), "a code used twice").toBe(400)
+  expect((await replay.json()).error).toBe("invalid_grant")
+  const after = await token({ grant_type: "refresh_token", refresh_token: granted.refresh_token, resource: address })
+  expect(after.status(), "the ended link's refresh token").toBe(400)
+  expect((await after.json()).error).toBe("invalid_grant")
+  const left = await call(admin, "GET", "/agent/account/links")
+  expect((left.body as { client: string }[]).map((l) => l.client)).not.toContain("Claude")
 })
 
 test("what the flow store holds after the run, staged traffic included", () => {

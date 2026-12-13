@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test"
 
-import { consent, fillSecret, fillSignIn } from "../../e2e/shared"
+import { fillSecret, fillSignIn, fillSignInForm } from "../../e2e/shared"
 import { docker } from "./docker"
 import { secret, service } from "./env"
 import { evidence } from "./evidence"
@@ -30,10 +30,7 @@ export async function signIn(
 ): Promise<void> {
   if (opts.atForm) {
     // Reached by a link of the page's own, such as an AI client's approval page.
-    await page.waitForURL(/\/auth\/realms\/guardian\//)
-    await consent(page)
-    await page.fill("#username", person.username)
-    await fillSecret(page, "#password", person.password)
+    await fillSignInForm(page, person.username, person.password)
   } else {
     await fillSignIn(page, person.username, person.password)
   }
