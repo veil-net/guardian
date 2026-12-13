@@ -74,6 +74,10 @@ test.describe("screens @visual", () => {
     ["settings", "/settings"],
     ["settings-general", "/settings?section=general"],
     ["login-error", "/login?error=expired"],
+    [
+      "agent-link",
+      "/oauth/authorize?response_type=code&client_id=guardian-sa-agt03e4f&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=s",
+    ],
   ] as const
 
   for (const [name, path] of PAGES) {

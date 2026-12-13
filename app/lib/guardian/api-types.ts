@@ -1465,3 +1465,37 @@ export interface ApiRotatedServiceAccount {
   clientId: string
   clientSecret: string
 }
+
+/** `POST /agent/oauth/preview`: what the approval page asks its owner to approve, matching `LinkPreview`. */
+export interface ApiLinkPreview {
+  agent: {
+    name: string
+    clientId: string
+    ownerName: string
+    scopes: ServiceAccountScope[]
+    realmScope: RealmScope
+    realmIds: string[]
+  }
+  /** Claude, ChatGPT, a desktop client, or the return address's host. */
+  client: string
+  redirectUri: string
+}
+
+/** The same, when the client's request is malformed: said, then sent back (`LinkRefusal`). */
+export interface ApiLinkRefusal {
+  error: "invalid_request" | "unsupported_response_type" | "invalid_target"
+  errorDescription: string
+  redirectTo: string
+}
+
+/** An AI client's authorization request, as `/oauth/authorize` carries it (`AuthorizeDto`). */
+export interface ApiAuthorizeRequest {
+  response_type: string
+  client_id: string
+  redirect_uri: string
+  code_challenge?: string
+  code_challenge_method?: string
+  resource?: string
+  scope?: string
+  state?: string
+}

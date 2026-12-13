@@ -165,7 +165,31 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
     revokedBy: null,
     revokedAt: null,
   },
+  {
+    // r.okafor's AI agent (`agent_accounts`), hunting intrusions in every realm.
+    id: "5f1c0a2e-0000-4000-8000-000000005a03",
+    name: "agent-r.okafor",
+    description: "r.okafor's AI agent, linked to guardian over MCP: its tasks set what it holds.",
+    clientId: "guardian-sa-agt03e4f",
+    subject: "5f1c0a2e-0000-4000-8000-00000000aa03",
+    scopes: ["realms:read", "nodes:read", "telemetry:read", "inventory:read", "flow-records:read", "findings:write"],
+    realmScope: "all",
+    realmIds: [],
+    enabled: true,
+    expired: false,
+    revoked: false,
+    expiresAt: "2027-11-01T00:00:00Z",
+    createdBy: "r.okafor",
+    createdAt: "2026-11-01T09:00:00Z",
+    updatedAt: "2026-11-01T09:00:00Z",
+    lastUsedAt: "2026-11-03T05:58:00Z",
+    revokedBy: null,
+    revokedAt: null,
+  },
 ]
+
+/** The fixture agent's service account: r.okafor's. */
+export const FIXTURE_AGENT_ID = "5f1c0a2e-0000-4000-8000-000000005a03"
 
 export const REALM_MEMBERS: ApiRealmMember[] = [
   {

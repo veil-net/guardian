@@ -47,6 +47,7 @@ import {
   CONFLUX,
   CONTROL_EVENTS,
   DEPLOYMENT,
+  FIXTURE_AGENT_ID,
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureControlManifest,
   fixtureManifest,
@@ -78,6 +79,7 @@ import {
   type Attachment,
 } from "@/lib/server/fixture-inventory"
 import { fixtureReport } from "@/lib/server/fixture-report"
+import { AgentRefusal, createFixtureAgent } from "@/lib/server/fixture-agent"
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
@@ -192,7 +194,9 @@ function toApiTelemetry(n: ApiNode): ApiTelemetry {
 class Refusal extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    /** What the API's body says beside its message: an OAuth error's name. */
+    readonly body?: Record<string, unknown>
   ) {
     super(message)
   }
@@ -288,6 +292,8 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["PATCH", pathOf("audit/(reviews/:id/items/:id|tests/:id)"), ["admin"]],
   ["POST", pathOf("audit/tests/run"), ["admin"]],
   ["GET", pathOf("audit/.+"), ["auditor"]],
+
+  ["POST", pathOf("agent/oauth/(preview|approve)"), ["manager"]],
 ]
 
 const allowedRoles = (method: string, path: string) => ALLOWED.find(([m, p]) => m === method && p.test(path))?.[2]
@@ -463,6 +469,11 @@ function createFixtureBackend(): FixtureBackend {
   }
   // Keycloak's own records, as guardian keeps them.
   const audit = createFixtureAudit(() => accounts)
+  // r.okafor's AI agent, and the approval page that links a client to it.
+  const agent = createFixtureAgent(
+    () => serviceAccounts.find((s) => s.id === FIXTURE_AGENT_ID && !s.revoked),
+    () => me.username
+  )
 
   function route(method: string, path: string, query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown {
     const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
@@ -502,7 +513,9 @@ function createFixtureBackend(): FixtureBackend {
         (a === "health" && id === "ready") ||
         (a === "guardian" && !id && method === "GET") ||
         (a === "conflux" && method === "GET") ||
-        (a === "accounts" && id === "owners" && !b && method === "GET")
+        (a === "accounts" && id === "owners" && !b && method === "GET") ||
+        // A manager of some realms may link an agent of their own (`findings:write`).
+        (a === "agent" && id === "oauth" && method === "POST")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {
@@ -574,6 +587,17 @@ function createFixtureBackend(): FixtureBackend {
       }
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer instanceof AuditFile ? new Download(answer.file) : answer
+    }
+
+    if (a === "agent") {
+      try {
+        const answer = agent(method, path.split("/").filter(Boolean), body, caller.role !== "scoped-manager")
+        if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
+        return answer
+      } catch (e) {
+        if (e instanceof AgentRefusal) throw new Refusal(e.status, e.message, e.body)
+        throw e
+      }
     }
 
     if (a === "pki") {
@@ -1622,7 +1646,7 @@ function createFixtureBackend(): FixtureBackend {
       }
       return answer instanceof Answer ? { status: answer.status, body: answer.body } : { status: 200, body: answer }
     } catch (e) {
-      if (e instanceof Refusal) return { status: e.status, body: { statusCode: e.status, message: e.message } }
+      if (e instanceof Refusal) return { status: e.status, body: { statusCode: e.status, ...e.body, message: e.message } }
       throw e
     }
   }

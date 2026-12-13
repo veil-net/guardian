@@ -46,6 +46,21 @@ interface PendingLogin {
   verifier: string
   nonce: string
   expiresAt: number
+  /** Where to land after sign-in when not the dashboard: only an AI client's approval page (`returnPath`). */
+  returnTo?: string
+}
+
+/**
+ * The one place a sign-in may come back to besides the dashboard: the approval
+ * page an AI client sent the person to (`/oauth/authorize?…`), so they can
+ * approve the link once signed in. Anything else, the dashboard.
+ */
+export function returnPath(next: string | null): string | undefined {
+  if (!next || next.length > 4000) return undefined
+  if (!next.startsWith("/oauth/authorize?") && next !== "/oauth/authorize") return undefined
+  // A path on this origin, nothing a browser could read as another host.
+  if (/[\\\s]/.test(next) || next.startsWith("//")) return undefined
+  return next
 }
 
 /**
