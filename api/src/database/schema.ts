@@ -1572,6 +1572,82 @@ export const findingEvents = pgTable(
   ],
 );
 
+/** What the one agent does on a schedule: hunt intrusions, or keep Discover's plan current. */
+export type AgentTask = 'hunt' | 'quantum-safety';
+
+/**
+ * Each task's schedule, as Setup sets it: how often a run is expected, so a
+ * check-in later than twice that is overdue. A task with no row runs on its
+ * default (`agent/`).
+ */
+export const agentTasks = pgTable(
+  'agent_tasks',
+  {
+    task: text('task').$type<AgentTask>().primaryKey(),
+    cadenceMinutes: integer('cadence_minutes').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    /** Keycloak `sub` of the admin who set it. */
+    updatedBy: text('updated_by').notNull(),
+  },
+  (table) => [
+    check(
+      'agent_tasks_task_valid',
+      sql`${table.task} IN ('hunt', 'quantum-safety')`,
+    ),
+    check(
+      'agent_tasks_cadence_valid',
+      sql`${table.cadenceMinutes} BETWEEN 5 AND 43200`,
+    ),
+  ],
+);
+
+/**
+ * One run of an agent's task, as it checked in at the end: what it covered,
+ * what it examined and wrote, in its own words. Where the next run starts,
+ * and the Runs tab. Kept 365 days.
+ */
+export const agentRuns = pgTable(
+  'agent_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    task: text('task').$type<AgentTask>().notNull(),
+    /** Milliseconds, so a page of runs names its last exactly (`common/paging.ts`). */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    /** The span of records the run covered. */
+    rangeFrom: timestamp('range_from', { withTimezone: true }).notNull(),
+    rangeTo: timestamp('range_to', { withTimezone: true }).notNull(),
+    realmIds: uuid('realm_ids').array().notNull(),
+    recordsExamined: bigint('records_examined', { mode: 'number' }).notNull(),
+    findingsWritten: integer('findings_written').notNull(),
+    summary: text('summary').notNull(),
+    /** The service account that ran it: Keycloak `sub`, and its name. */
+    subject: text('subject').notNull(),
+    accountName: text('account_name').notNull(),
+  },
+  (table) => [
+    check(
+      'agent_runs_task_valid',
+      sql`${table.task} IN ('hunt', 'quantum-safety')`,
+    ),
+    check(
+      'agent_runs_range_valid',
+      sql`${table.rangeFrom} <= ${table.rangeTo}`,
+    ),
+    // A task's runs, newest first: the Runs tab and the last check-in.
+    index('agent_runs_task_at').on(
+      table.task,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // The prune.
+    index('agent_runs_at').on(table.at),
+  ],
+);
+
 /** One CA certificate of an authority, as `conflux cert show` describes it. */
 export interface AuthorityTier {
   role: 'root' | 'issuing';
@@ -1962,6 +2038,7 @@ export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;
 export type FlowRecordRow = typeof flowRecords.$inferSelect;
 export type FindingRow = typeof findings.$inferSelect;
 export type FindingEventRow = typeof findingEvents.$inferSelect;
+export type AgentRunRow = typeof agentRuns.$inferSelect;
 export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
 export type CertificateRow = typeof certificates.$inferSelect;
 export type CertEndpointRow = typeof certEndpoints.$inferSelect;

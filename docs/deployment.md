@@ -584,6 +584,10 @@ audit records remain intact.
 filled from the next collector batch, with no backfill. It grows with the fleet's
 flow records and is pruned by age, so size the database volume for it.
 
+`0004_findings` and `0005_agent_runs` add an AI agent's findings, their copied
+evidence and timeline, and its runs and schedules
+([observability.md](observability.md#findings)): empty until an agent reports.
+
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
 tables first, then recreate the `guardian` database:

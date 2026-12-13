@@ -8,6 +8,7 @@ import accountsConfig from './accounts/accounts.config';
 import auditConfig from './audit/audit.config';
 import { AuditModule } from './audit/audit.module';
 import { EvidenceModule } from './audit/evidence/evidence.module';
+import { AgentModule } from './agent/agent.module';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -116,6 +117,7 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // ObservabilityModule, with a table of its own; nothing depends on it.
     InventoryModule,
     FindingsModule,
+    AgentModule,
 
     // The certificates this guardian issues and the TLS endpoints it probes,
     // made and checked by conflux cert. Its own tables; nothing depends on it.

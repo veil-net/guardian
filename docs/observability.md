@@ -151,6 +151,14 @@ What an AI agent concluded from the flow store, with the records it rests on and
 - **Reads** (`findings:read`: `guardian-auditor`, `guardian-manager` in permitted realms, `guardian-admin`, service accounts granted it; never `guardian-user`): `GET /findings` (the caller's realms, most recently changed first, by status, severity, category, realm or node, 200 a page with a cursor) and `GET /realms/:realmId/findings/:id` (one whole, with its timeline). Its evidence records only with `flow-records:read` as well.
 - **Retention:** a finding is deleted with its timeline 365 days after its last change; its copied records 90 days after they were cited. Both hourly from boot.
 
+### The agent's runs
+
+The one AI agent does two tasks on schedules of their own: `hunt` (intrusions, hourly by default) and `quantum-safety` (Discover's plan and report, weekly by default). Each run ends with a check-in, kept 365 days in `agent_runs`.
+
+- **Check-in** (`POST /agent/check-ins`, a service account holding the task's privilege: `findings:write` for the hunt, `inventory:write` for quantum-safety): the span of records the run covered (ending no later than now), the realms (each one the account may see), records examined, findings written and a summary in the agent's words.
+- **Reads** (`findings:read` for the hunt's runs, `inventory:read` for quantum-safety's; a scoped manager sees the runs that covered one of their realms): `GET /agent/runs?task=` (newest first, each marked when longer than twice the cadence passed since the run before it), `GET /agent/runs/last?task=` (where the next scheduled run starts) and `GET /agent/tasks` (each task's cadence, last check-in and state: `never`, `on-time`, or `overdue` once twice the cadence has passed since the last check-in, so no findings never passes for no intrusions).
+- **Cadence:** `PUT /agent/tasks/:task` with `cadenceMinutes` (5 minutes to 30 days), an admin's (`service-accounts:write`), as Setup's schedule step sets it.
+
 ### Risk classification
 
 Risk tiers are computed dynamically at read time (`api/src/inventory/inventory.risk.ts`) so policy switches (`?policy=nist|cnsa`) apply immediately to historical data:

@@ -1177,6 +1177,50 @@ describe('Guardian (e2e)', () => {
       await as('user').get('/findings').expect(403);
     });
 
+    it('shows each agent task never checked in, on the cadence an admin sets', async () => {
+      type State = { task: string; cadenceMinutes: number; state: string };
+      expect(
+        body<State[]>(await as('auditor').get('/agent/tasks').expect(200)),
+      ).toEqual([
+        expect.objectContaining({
+          task: 'hunt',
+          cadenceMinutes: 60,
+          state: 'never',
+        }),
+        expect.objectContaining({
+          task: 'quantum-safety',
+          cadenceMinutes: 10080,
+          state: 'never',
+        }),
+      ]);
+      await as('manager')
+        .put('/agent/tasks/hunt')
+        .send({ cadenceMinutes: 30 })
+        .expect(403);
+      await as('admin')
+        .put('/agent/tasks/hunt')
+        .send({ cadenceMinutes: 30 })
+        .expect(200);
+      const [hunt] = body<State[]>(
+        await as('auditor').get('/agent/tasks').expect(200),
+      );
+      expect(hunt.cadenceMinutes).toBe(30);
+      // A run is the agent's to check in, never a person's.
+      await as('admin')
+        .post('/agent/check-ins')
+        .send({
+          task: 'hunt',
+          from: new Date(Date.now() - 3_600_000).toISOString(),
+          to: new Date().toISOString(),
+          realms: [realmId],
+          recordsExamined: 0,
+          findingsWritten: 0,
+          summary: 'A person trying.',
+        })
+        .expect(403);
+      await as('user').get('/agent/tasks').expect(403);
+    });
+
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
       const view = body<{
         coverage: { reporting: number; lastRecordAt: string | null };
