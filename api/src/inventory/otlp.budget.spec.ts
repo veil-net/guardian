@@ -3,7 +3,12 @@ import { join } from 'node:path';
 
 import { exportLogs, observedFlow } from '../testing/otlp';
 import { OTLP_BODY_LIMIT } from './otlp.body';
-import { MAX_OFFERED, OFFERED_COUNT, OFFERED_LISTS } from './otlp.logs';
+import {
+  MAX_OFFERED,
+  OFFERED_COUNT,
+  OFFERED_LISTS,
+  TCP_FLAGS,
+} from './otlp.logs';
 
 /**
  * The collector's `logs/inventory` pipeline against the API's body limit:
@@ -287,7 +292,16 @@ const OVERLAY = {
   [`${P}server.ipv4`]: '255.255.255.255',
   'user.id': '4294967295',
   'process.pid': INT64_MIN,
+  // How it went: the longest outcome, ICMP error name (observe/analyzer.go,
+  // `unreachableName`) and every flag each way.
+  [`${P}outcome`]: 'unanswered',
+  [`${P}icmp_error`]: 'source-routing-header-error',
+  [`${P}tcp.flags_to_server`]: [...TCP_FLAGS],
+  [`${P}tcp.flags_to_client`]: [...TCP_FLAGS],
 };
+
+/** The flag lists anchor writes of a TCP flow, a name each of TCP's six flags. */
+const FLAG_LISTS = [`${P}tcp.flags_to_server`, `${P}tcp.flags_to_client`];
 
 /**
  * The two worst records anchor can write, past the collector: a TLS flow's
@@ -527,6 +541,19 @@ describe('the collector’s batches to the API', () => {
     ]) {
       const where = list.length > 64 || goJsonBytes(list) > guardOf(kex).n;
       expect(collectorCounts(kex, list) !== undefined).toBe(where);
+    }
+  });
+
+  it('cuts each TCP flag list to the six flags TCP has, and drops one a forged sender made long', () => {
+    for (const key of FLAG_LISTS) {
+      expect(cutOf(key).n).toBe(TCP_FLAGS.length);
+      // Six names are 37 bytes of JSON: past 64, a list is not anchor's.
+      expect(goJsonBytes([...TCP_FLAGS])).toBeLessThanOrEqual(guardOf(key).n);
+      expect(guardOf(key).n).toBe(64);
+      // Cut, then dropped if still past the length; both in the processor
+      // that runs before the batch, after its scrub.
+      expect(cutOf(key).index).toBeGreaterThan(SCRUB);
+      expect(guardOf(key).index).toBeGreaterThan(cutOf(key).index);
     }
   });
 

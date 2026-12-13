@@ -100,6 +100,10 @@ export const RECORD_FIELDS = [
   'serverIpv4',
   'espClientSpi',
   'espServerSpi',
+  'outcome',
+  'icmpError',
+  'tcpFlagsToServer',
+  'tcpFlagsToClient',
   'bytesToServer',
   'bytesToClient',
   'packetsToServer',
@@ -117,11 +121,20 @@ export const KEY_EXCHANGES = [
   'unknown',
 ] as const;
 
+/** How a flow went (anchor's docs/observe.md, "Records"). */
+export const OUTCOMES = [
+  'answered',
+  'refused',
+  'unanswered',
+  'unknown',
+] as const;
+
 /** Why anchor ended an interval (its internal/observe/record.go). */
 export const END_REASONS = [
   'active',
   'idle',
   'closed',
+  'reset',
   'evicted',
   'stopped',
   'unknown',
@@ -395,7 +408,7 @@ const FILTER = {
   keyExchange: SOME(z.enum(KEY_EXCHANGES)),
   peer: NAMES.describe('The overlay’s far anchor'),
   endReason: SOME(z.enum(END_REASONS)).describe(
-    'Why the interval ended: still going (`active`), idle, closed, evicted or the observer stopped',
+    'Why the interval ended: still going (`active`), idle, closed by FINs, reset, evicted or the observer stopped',
   ),
   clientAddress: z
     .string()
@@ -798,6 +811,9 @@ A record is one interval of one flow, as an anchor node's observer saw it. Field
 | \`relays\` | On the overlay, the relays taken; empty for a direct path |
 | \`clientIpv4\`, \`serverIpv4\` | On the overlay, the IPv4 addresses the ends stand for |
 | \`espClientSpi\`, \`espServerSpi\` | An ESP flow's SPIs |
+| \`outcome\` | How the flow went: ${list(OUTCOMES)}. \`answered\`: the end it asked sent something back; \`refused\`: a TCP reset or an ICMP destination unreachable turned it away before any answer; \`unanswered\`: nothing came back by its answer deadline (10 s for a TCP SYN, 5 s otherwise); \`unknown\`: joined midway, multicast, or no notion of an answer. Null from a node whose anchor sends no outcomes (\`get_observer_coverage\`) |
+| \`icmpError\` | The ICMP destination unreachable that refused the flow, where one did: \`port-unreachable\`, \`admin-prohibited\` … |
+| \`tcpFlagsToServer\`, \`tcpFlagsToClient\` | The TCP flags each end has sent: \`SYN\`, \`ACK\`, \`FIN\`, \`RST\`, \`PSH\`, \`URG\` |
 | \`bytesToServer\`, \`bytesToClient\`, \`packetsToServer\`, \`packetsToClient\` | Volume each way |
 | \`details\` | *untrusted*: handshake facts: an SSH banner, ALPN, a certificate's names. A list a client offers keeps its first 64 entries, fewer if its own strings come to more than 1 KB (ALPN, SSH key exchanges), down to one entry, itself cut short if it alone is past 1 KB: never dropped; beside a list so cut, \`<list>.offered\` is how many entries the client offered, present only when the list was cut: \`tls.client.supported_ciphers.offered\`, \`tls.supported_groups.offered\`, \`tls.key_share_groups.offered\`, \`tls.signature_schemes.offered\`, \`tls.alpn.offered\`, \`ssh.client_kex.offered\` |
 

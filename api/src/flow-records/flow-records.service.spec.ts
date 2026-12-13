@@ -162,6 +162,10 @@ describe('FlowRecordsService', () => {
       server_ipv4: null,
       esp_client_spi: null,
       esp_server_spi: null,
+      outcome: 'answered',
+      icmp_error: null,
+      tcp_flags_to_server: '{"SYN","ACK","FIN","PSH"}',
+      tcp_flags_to_client: '{"SYN","ACK","FIN","PSH"}',
       bytes_to_server: 1_400,
       bytes_to_client: 9_800,
       packets_to_server: 12,
@@ -184,6 +188,70 @@ describe('FlowRecordsService', () => {
           'TLS_CHACHA20_POLY1305_SHA256',
         ],
       },
+    });
+  });
+
+  it('keeps how a refused flow went: its outcome, the ICMP error and the flags each end sent', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}outcome`]: 'refused',
+          [`${P}icmp_error`]: 'port-unreachable',
+          [`${P}tcp.flags_to_server`]: ['SYN'],
+          [`${P}tcp.flags_to_client`]: ['RST', 'ACK'],
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      outcome: 'refused',
+      icmp_error: 'port-unreachable',
+      tcp_flags_to_server: '{"SYN"}',
+      // In anchor's order, whichever order they came in.
+      tcp_flags_to_client: '{"ACK","RST"}',
+    });
+  });
+
+  it('keeps no outcome or flags for a record from an anchor that sent none', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}outcome`]: undefined,
+          [`${P}tcp.flags_to_server`]: undefined,
+          [`${P}tcp.flags_to_client`]: undefined,
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      outcome: null,
+      icmp_error: null,
+      tcp_flags_to_server: null,
+      tcp_flags_to_client: null,
+    });
+  });
+
+  it('reads an outcome it does not know as unknown, and keeps only the flags TCP has, once each', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}outcome`]: 'ignored-me',
+          [`${P}tcp.flags_to_server`]: [
+            'SYN',
+            'SYN',
+            'ECE',
+            'x'.repeat(5_000),
+            'ACK',
+          ],
+          [`${P}tcp.flags_to_client`]: [],
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      outcome: 'unknown',
+      tcp_flags_to_server: '{"SYN","ACK"}',
+      tcp_flags_to_client: '{}',
     });
   });
 

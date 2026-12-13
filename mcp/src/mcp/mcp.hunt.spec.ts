@@ -1,6 +1,11 @@
 import { GuardianApiError } from '../guardian/guardian-api.client';
 import { mcpHarness } from '../testing/mcp-harness';
-import { END_REASONS, KEY_EXCHANGES, RECORD_FIELDS } from './mcp.hunt';
+import {
+  END_REASONS,
+  KEY_EXCHANGES,
+  OUTCOMES,
+  RECORD_FIELDS,
+} from './mcp.hunt';
 
 const REALM = '11111111-1111-4111-8111-111111111111';
 const FINDING = '33333333-3333-4333-8333-333333333333';
@@ -577,6 +582,7 @@ describe('MCP: hunting intrusions', () => {
       'active',
       'idle',
       'closed',
+      'reset',
       'evicted',
       'stopped',
       'unknown',
@@ -586,6 +592,8 @@ describe('MCP: hunting intrusions', () => {
     for (const v of KEY_EXCHANGES)
       expect(row('keyExchange')).toContain(`\`${v}\``);
     for (const v of END_REASONS) expect(row('endReason')).toContain(`\`${v}\``);
+    expect(OUTCOMES).toEqual(['answered', 'refused', 'unanswered', 'unknown']);
+    for (const v of OUTCOMES) expect(row('outcome')).toContain(`\`${v}\``);
     expect(guide).not.toContain('`pq`');
     expect(guide).not.toContain('`interval`');
     for (const v of ['client', 'server', 'nist', 'obsolete', 'non-nist']) {

@@ -1341,6 +1341,18 @@ export const flowRecords = pgTable(
     espClientSpi: bigint('esp_client_spi', { mode: 'number' }),
     espServerSpi: bigint('esp_server_spi', { mode: 'number' }),
 
+    /**
+     * How the flow went: `answered`, `refused`, `unanswered` or `unknown`
+     * (anchor's docs/observe.md, "Records"); null from an anchor that sent
+     * none. The ICMP destination unreachable that refused it, where one did,
+     * and the TCP flags each end has sent (`SYN`, `ACK`, `FIN`, `RST`,
+     * `PSH`, `URG`), null where the record carried none.
+     */
+    outcome: text('outcome'),
+    icmpError: text('icmp_error'),
+    tcpFlagsToServer: text('tcp_flags_to_server').array(),
+    tcpFlagsToClient: text('tcp_flags_to_client').array(),
+
     /** Whole IP bytes and packets each way, in the interval. */
     bytesToServer: bigint('bytes_to_server', { mode: 'number' }).notNull(),
     bytesToClient: bigint('bytes_to_client', { mode: 'number' }).notNull(),

@@ -264,6 +264,12 @@ processors:
   # api/src/inventory/otlp.budget.spec.ts reads every number here, builds the
   # worst record anchor can write and holds a full batch of it to the API's
   # limit. `silent`: a record without a list is not an error worth a line.
+  #
+  # **TCP's flags, six at most.** anchor writes the flags each end of a TCP
+  # flow sent, a name each of the six TCP has (`SYN` … `URG`), so a longer
+  # list, or one whose JSON is past 64 bytes (six names are 37), is a forged
+  # sender's: cut to six, and dropped past the length. The API keeps only
+  # TCP's own names in any case (`tcpFlags`, api/src/inventory/otlp.logs.ts).
   transform/records:
     error_mode: silent
     log_statements:
@@ -294,6 +300,10 @@ processors:
           - set(attributes["anchor.observed_flow.ssh.client_kex"][0], Substring(attributes["anchor.observed_flow.ssh.client_kex"][0], 0, 1020, true)) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) == 1 and Len(attributes["anchor.observed_flow.ssh.client_kex"][0]) > 1020 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
           - set(attributes["anchor.observed_flow.ssh.client_kex"][0], Substring(attributes["anchor.observed_flow.ssh.client_kex"][0], 0, 170, true)) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) == 1 and Len(attributes["anchor.observed_flow.ssh.client_kex"][0]) > 170 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
           - delete_key(attributes, "anchor.observed_flow.ssh.client_kex") where Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - delete_index(attributes["anchor.observed_flow.tcp.flags_to_server"], 6, Len(attributes["anchor.observed_flow.tcp.flags_to_server"])) where Len(attributes["anchor.observed_flow.tcp.flags_to_server"]) > 6
+          - delete_key(attributes, "anchor.observed_flow.tcp.flags_to_server") where Len(String(attributes["anchor.observed_flow.tcp.flags_to_server"])) > 64
+          - delete_index(attributes["anchor.observed_flow.tcp.flags_to_client"], 6, Len(attributes["anchor.observed_flow.tcp.flags_to_client"])) where Len(attributes["anchor.observed_flow.tcp.flags_to_client"]) > 6
+          - delete_key(attributes, "anchor.observed_flow.tcp.flags_to_client") where Len(String(attributes["anchor.observed_flow.tcp.flags_to_client"])) > 64
 
   # No string longer than the API keeps (1024 bytes; less in a row's shape),
   # and none with a control character, which the API drops anyway. Some are

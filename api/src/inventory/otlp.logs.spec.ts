@@ -131,6 +131,10 @@ describe('observedFlows', () => {
           ],
           // No list was cut, so no count.
           offered: {},
+          outcome: 'answered',
+          icmpError: null,
+          tcpFlagsToServer: ['SYN', 'ACK', 'FIN', 'PSH'],
+          tcpFlagsToClient: ['SYN', 'ACK', 'FIN', 'PSH'],
         },
       },
     ]);
@@ -187,6 +191,10 @@ describe('observedFlows', () => {
         'TLS_CHACHA20_POLY1305_SHA256',
       ],
       offered: {},
+      outcome: 'answered',
+      icmpError: null,
+      tcpFlagsToServer: ['SYN', 'ACK', 'FIN', 'PSH'],
+      tcpFlagsToClient: ['SYN', 'ACK', 'FIN', 'PSH'],
     });
 
     // A direct path names no relays, which is not the same as none recorded.

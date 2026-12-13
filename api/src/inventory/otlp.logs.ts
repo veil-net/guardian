@@ -112,6 +112,36 @@ export interface RecordDetail {
    * a list kept whole has none. The inventory never reads it.
    */
   offered: Record<string, number>;
+  /**
+   * How the flow went (`answered`, `refused`, `unanswered`, `unknown`; any
+   * other word read as `unknown`), null from an anchor that sends none; the
+   * ICMP error that refused it; the TCP flags each end sent, only TCP's own,
+   * once each and in anchor's order, null where the record carried none.
+   */
+  outcome: Outcome | null;
+  icmpError: string | null;
+  tcpFlagsToServer: string[] | null;
+  tcpFlagsToClient: string[] | null;
+}
+
+/** How a flow went, as anchor's docs/observe.md, "Records", names it. */
+export const OUTCOMES = [
+  'answered',
+  'refused',
+  'unanswered',
+  'unknown',
+] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+const OUTCOME_SET = new Set<string>(OUTCOMES);
+
+/** TCP's flags, in the order anchor writes them (`observe.FlagNames`). */
+export const TCP_FLAGS = ['SYN', 'ACK', 'FIN', 'RST', 'PSH', 'URG'] as const;
+
+/** A list of flags as anchor writes it, whatever the sender put in it; null for none. */
+function tcpFlags(v: Value | undefined): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const sent = new Set(v.filter((f): f is string => typeof f === 'string'));
+  return TCP_FLAGS.filter((f) => sent.has(f));
 }
 
 /** What one request held. */
@@ -367,8 +397,15 @@ function recordDetail(
           .map((v) => clean(v, MAX_SHAPE))
       : null,
     offered: offeredCounts(a),
+    outcome: outcome(text(`${P}outcome`)),
+    icmpError: text(`${P}icmp_error`),
+    tcpFlagsToServer: tcpFlags(a.get(`${P}tcp.flags_to_server`)),
+    tcpFlagsToClient: tcpFlags(a.get(`${P}tcp.flags_to_client`)),
   };
 }
+
+const outcome = (v: string | null): Outcome | null =>
+  v === null ? null : OUTCOME_SET.has(v) ? (v as Outcome) : 'unknown';
 
 /**
  * Each count the collector wrote of a list it cut, as a non-negative integer,
