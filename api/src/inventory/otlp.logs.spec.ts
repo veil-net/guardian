@@ -1,6 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 
-import { exportLogs, keyValue, nanos, observedFlow } from '../testing/otlp';
+import {
+  exportLogs,
+  keyValue,
+  nanos,
+  observedFlow,
+  observedProbe,
+} from '../testing/otlp';
 import { anyValue, attributes, clean, observedFlows } from './otlp.logs';
 
 const NODE = { id: '6f1c2a5e-0000-4000-8000-000000000001' };
@@ -322,7 +328,7 @@ describe('observedFlows', () => {
     };
     body.resourceLogs[0].resource.attributes = [];
 
-    expect(observedFlows(body)).toEqual({ flows: [], skipped: 1 });
+    expect(observedFlows(body)).toEqual({ flows: [], probes: [], skipped: 1 });
   });
 
   it('takes a verdict or a role it does not know as unknown', () => {
@@ -482,6 +488,133 @@ describe('observedFlows', () => {
     expect(sni('\u0000\u0001')).toBeUndefined();
   });
 
+  describe('probe summaries', () => {
+    const Q = 'anchor.observed_probe.';
+
+    it('reads one of anchor’s probe summaries whole, apart from the flows', () => {
+      const end = Date.now() - 60_000;
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          observedFlow(),
+          observedProbe({}, { start: end - 60_000, end }),
+        ]),
+      );
+      expect(batch.flows).toHaveLength(1);
+      expect(batch.skipped).toBe(0);
+      expect(batch.probes).toEqual([
+        {
+          nodeId: NODE.id,
+          probeId: '7',
+          endReason: 'idle',
+          start: new Date(end - 60_000),
+          end: new Date(end),
+          direction: 'inbound',
+          overflow: false,
+          source: 'interfaces',
+          prober: '198.51.100.7',
+          peer: null,
+          interfaceIndex: 2,
+          transport: 'tcp',
+          ipProtocol: 6,
+          targetAddresses: 1,
+          targetAddressesEstimated: false,
+          targetPorts: 1_000,
+          targetPortsEstimated: false,
+          addressSample: ['192.0.2.10'],
+          portSample: [22, 23, 25, 80, 443],
+          probes: 1_000,
+          refused: 990,
+          unanswered: 10,
+          pid: null,
+          process: null,
+          userId: null,
+          userName: null,
+          unit: null,
+        },
+      ]);
+    });
+
+    it('reads an overflow summary, which names no prober, transport, ports or interface', () => {
+      const [probe] = observedFlows(
+        exportLogs(NODE, [
+          observedProbe({
+            [`${Q}overflow`]: true,
+            [`${Q}source`]: 'overlay',
+            [`${Q}prober`]: undefined,
+            [`${Q}interface`]: undefined,
+            [`${Q}ip_protocol`]: undefined,
+            'network.transport': undefined,
+            [`${Q}targets.ports`]: undefined,
+            [`${Q}targets.ports_estimated`]: undefined,
+            [`${Q}targets.port_sample`]: undefined,
+            [`${Q}targets.addresses`]: 70_000,
+            [`${Q}targets.addresses_estimated`]: true,
+          }),
+        ]),
+      ).probes;
+      expect(probe).toMatchObject({
+        overflow: true,
+        source: 'overlay',
+        prober: null,
+        interfaceIndex: null,
+        transport: null,
+        ipProtocol: null,
+        targetPorts: null,
+        portSample: [],
+        targetAddresses: 70_000,
+        targetAddressesEstimated: true,
+      });
+    });
+
+    it('keeps at most anchor’s samples, only addresses and ports, whatever a sender wrote', () => {
+      const [probe] = observedFlows(
+        exportLogs(NODE, [
+          observedProbe({
+            [`${Q}targets.address_sample`]: [
+              'fe80::1%eth0',
+              'not-an-address',
+              ...Array.from({ length: 40 }, (_, i) => `10.0.0.${i}`),
+            ],
+            [`${Q}targets.port_sample`]: [
+              -1,
+              70_000,
+              ...Array.from({ length: 40 }, (_, i) => i),
+            ],
+          }),
+        ]),
+      ).probes;
+      // The first 16 and 32 entries, less what is not one.
+      expect(probe.addressSample).toEqual([
+        'fe80::1',
+        ...Array.from({ length: 14 }, (_, i) => `10.0.0.${i}`),
+      ]);
+      expect(probe.portSample).toEqual(Array.from({ length: 30 }, (_, i) => i));
+    });
+
+    it('skips what is not a whole probe summary', () => {
+      const body = exportLogs(NODE, [
+        observedProbe(),
+        observedProbe({ [`${Q}id`]: 'seven' }),
+        observedProbe({ [`${Q}direction`]: 'sideways' }),
+        observedProbe({ [`${Q}source`]: undefined }),
+        observedProbe(
+          {
+            [`${Q}end_time_unix_nano`]: undefined,
+            [`${Q}start_time_unix_nano`]: undefined,
+          },
+          {},
+        ),
+      ]) as {
+        resourceLogs: {
+          scopeLogs: { logRecords: { timeUnixNano?: string }[] }[];
+        }[];
+      };
+      delete body.resourceLogs[0].scopeLogs[0].logRecords[4].timeUnixNano;
+      expect(observedFlows(body)).toMatchObject({ skipped: 4 });
+      expect(observedFlows(body).probes).toHaveLength(1);
+    });
+  });
+
   it('cleans by code point and cuts by UTF-8 bytes', () => {
     expect(clean('héllo', 3)).toBe('hé');
     expect(clean('\u{1F600}x', 4)).toBe('\u{1F600}');
@@ -495,6 +628,7 @@ describe('observedFlows', () => {
     }
     expect(observedFlows({ resourceLogs: [] })).toEqual({
       flows: [],
+      probes: [],
       skipped: 0,
     });
   });

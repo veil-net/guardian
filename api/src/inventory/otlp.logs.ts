@@ -147,9 +147,66 @@ function tcpFlags(v: Value | undefined): string[] | null {
 /** What one request held. */
 export interface Batch {
   flows: ObservedFlow[];
-  /** Log records that were not observed flows, or were missing what makes one. */
+  /** Probe summaries (`anchor.observed_probe`), kept by the flow store alone. */
+  probes: ObservedProbe[];
+  /**
+   * Log records that were neither, or were missing what makes one: a circuit,
+   * a daemon's log line.
+   */
   skipped: number;
 }
+
+/**
+ * One probe summary (`anchor.observed_probe`): one prober's probes one way,
+ * over one protocol, on one interface, folded for an interval (anchor's
+ * docs/observe.md, "Probes"). An overflow summary names no prober, transport,
+ * port count or interface. Each is null where the record did not carry it.
+ */
+export interface ObservedProbe {
+  nodeId: string;
+  /** anchor's summary id, the same on every record of it, as a decimal string. */
+  probeId: string;
+  /** Why the record was made: `active`, `idle` or `stopped`. */
+  endReason: string;
+  start: Date;
+  end: Date;
+  /** `inbound` (something probed the host) or `outbound` (the host probed out). */
+  direction: ProbeDirection;
+  overflow: boolean;
+  source: 'interfaces' | 'overlay';
+  /** The end that asked: the far end inbound, the host's address outbound. */
+  prober: string | null;
+  /** On the overlay, the anchor on the far side. */
+  peer: string | null;
+  interfaceIndex: number | null;
+  transport: string | null;
+  ipProtocol: number | null;
+  /** How many distinct addresses and ports the probes reached, and whether each count is estimated. */
+  targetAddresses: number;
+  targetAddressesEstimated: boolean;
+  targetPorts: number | null;
+  targetPortsEstimated: boolean;
+  /** The first addresses and ports reached, at most `MAX_ADDRESS_SAMPLE` and `MAX_PORT_SAMPLE`. */
+  addressSample: string[];
+  portSample: number[];
+  /** The probes folded in the interval, and of them those refused and unanswered. */
+  probes: number;
+  refused: number;
+  unanswered: number;
+  /** Outbound, the owner of the host's end, where found. */
+  pid: number | null;
+  process: string | null;
+  userId: string | null;
+  userName: string | null;
+  unit: string | null;
+}
+
+export const PROBE_DIRECTIONS = ['inbound', 'outbound'] as const;
+export type ProbeDirection = (typeof PROBE_DIRECTIONS)[number];
+
+/** What anchor samples of a summary's targets (internal/observe, its probe table). */
+export const MAX_ADDRESS_SAMPLE = 16;
+export const MAX_PORT_SAMPLE = 32;
 
 const P = 'anchor.observed_flow.';
 
@@ -259,6 +316,7 @@ export function observedFlows(body: unknown): Batch {
   }
 
   const flows: ObservedFlow[] = [];
+  const probes: ObservedProbe[] = [];
   let skipped = 0;
 
   for (const resourceLogs of body.resourceLogs) {
@@ -274,22 +332,110 @@ export function observedFlows(body: unknown): Batch {
       if (!isObject(scope) || !Array.isArray(scope.logRecords)) continue;
 
       for (const record of scope.logRecords) {
-        const flow = isObject(record) ? observedFlow(resource, record) : null;
+        if (!isObject(record)) {
+          skipped += 1;
+          continue;
+        }
+        // What a record is, by the id its kind carries.
+        const a = attributes(record.attributes);
+        const flow = a.has(`${P}id`) ? observedFlow(resource, record, a) : null;
+        const probe = a.has(`${Q}id`)
+          ? observedProbe(resource, record, a)
+          : null;
         if (flow) flows.push(flow);
+        else if (probe) probes.push(probe);
         else skipped += 1;
       }
     }
   }
 
-  return { flows, skipped };
+  return { flows, probes, skipped };
+}
+
+const Q = 'anchor.observed_probe.';
+const DIRECTIONS = new Set<string>(PROBE_DIRECTIONS);
+
+/** One probe summary, or null when it is not a whole one. */
+function observedProbe(
+  resource: Map<string, Value>,
+  record: Record<string, unknown>,
+  a: Map<string, Value>,
+): ObservedProbe | null {
+  const text = (key: string, bytes = MAX_SHAPE) => bounded(a.get(key), bytes);
+  const int = (key: string) => integer(a.get(key));
+  const ranged = (key: string, max: number) => {
+    const n = int(key);
+    return n !== null && n >= 0 && n <= max ? n : null;
+  };
+
+  const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
+  const probeId = a.get(`${Q}id`);
+  const direction = text(`${Q}direction`);
+  const source = text(`${Q}source`);
+  if (
+    !nodeId ||
+    (typeof probeId !== 'bigint' && typeof probeId !== 'number') ||
+    direction === null ||
+    !DIRECTIONS.has(direction) ||
+    (source !== 'interfaces' && source !== 'overlay')
+  ) {
+    return null;
+  }
+  const end =
+    nanos(a.get(`${Q}end_time_unix_nano`)) ?? nanos(record.timeUnixNano);
+  if (!end) return null;
+  const start = nanos(a.get(`${Q}start_time_unix_nano`)) ?? end;
+  const addresses = a.get(`${Q}targets.address_sample`);
+  const ports = a.get(`${Q}targets.port_sample`);
+
+  return {
+    nodeId,
+    probeId: String(probeId),
+    endReason: text(`${Q}end_reason`) ?? 'unknown',
+    start: start <= end ? start : end,
+    end,
+    direction: direction as ProbeDirection,
+    overflow: a.get(`${Q}overflow`) === true,
+    source,
+    prober: address(text(`${Q}prober`)),
+    peer: text('anchor.peer'),
+    interfaceIndex: ranged(`${Q}interface`, 2 ** 32 - 1),
+    transport: text('network.transport'),
+    ipProtocol: ranged(`${Q}ip_protocol`, 255),
+    targetAddresses: count(int(`${Q}targets.addresses`)),
+    targetAddressesEstimated: a.get(`${Q}targets.addresses_estimated`) === true,
+    targetPorts: ranged(`${Q}targets.ports`, Number.MAX_SAFE_INTEGER),
+    targetPortsEstimated: a.get(`${Q}targets.ports_estimated`) === true,
+    addressSample: Array.isArray(addresses)
+      ? addresses.slice(0, MAX_ADDRESS_SAMPLE).flatMap((v) => {
+          const ip =
+            typeof v === 'string' ? address(clean(v, MAX_SHAPE)) : null;
+          return ip ? [ip] : [];
+        })
+      : [],
+    portSample: Array.isArray(ports)
+      ? ports.slice(0, MAX_PORT_SAMPLE).flatMap((v) => {
+          const n = integer(v);
+          return n !== null && n >= 0 && n <= 65_535 ? [n] : [];
+        })
+      : [],
+    probes: count(int(`${Q}flows`)),
+    refused: count(int(`${Q}refused`)),
+    unanswered: count(int(`${Q}unanswered`)),
+    pid: ranged('process.pid', 2 ** 32 - 1),
+    process: text('process.executable.name', MAX_NAME),
+    userId: text('user.id'),
+    userName: text('user.name', MAX_NAME),
+    unit: text(`${Q}unit`, MAX_TEXT),
+  };
 }
 
 /** One record, or null when it is not a whole observed flow. */
 function observedFlow(
   resource: Map<string, Value>,
   record: Record<string, unknown>,
+  a: Map<string, Value>,
 ): ObservedFlow | null {
-  const a = attributes(record.attributes);
   // In a row's shape, so short (MAX_SHAPE); the rest, MAX_TEXT.
   const text = (key: string, bytes = MAX_SHAPE) => bounded(a.get(key), bytes);
   const int = (key: string) => integer(a.get(key));

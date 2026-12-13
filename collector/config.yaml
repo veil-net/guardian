@@ -20,8 +20,10 @@
 #    source, with its handshake's facts. The API keeps each record as it came
 #    in the flow store (`flow_records`, api/src/flow-records/), which an AI
 #    agent queries, and folds it into the post-quantum inventory
-#    (api/src/inventory/), both in Postgres. Nothing else reaches it:
-#    `filter/inventory` drops every record that is not an observed flow --
+#    (api/src/inventory/), both in Postgres. A probe summary
+#    (`anchor.observed_probe`: a scan, folded per prober) goes the same way
+#    into its own store (`probe_records`), and never into the inventory.
+#    Nothing else reaches it: `filter/inventory` drops every other record --
 #    circuits, and any daemon log line -- first.
 
 extensions:
@@ -221,12 +223,13 @@ processors:
   # export is already one request per interval, so there is nothing to gather.
 
   # The API's records and nothing else: an observed flow is a record carrying
-  # anchor's flow id. A circuit, or a daemon log line, is dropped here.
+  # anchor's flow id, and a probe summary one carrying its summary id. A
+  # circuit, or a daemon log line, is dropped here.
   filter/inventory:
     error_mode: ignore
     logs:
       log_record:
-        - 'attributes["anchor.observed_flow.id"] == nil'
+        - 'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil'
 
   # **Every list a client offers, cut to its first 64.** anchor writes each
   # list a ClientHello or a KEXINIT carries as it came, unbounded but by the
@@ -270,6 +273,12 @@ processors:
   # list, or one whose JSON is past 64 bytes (six names are 37), is a forged
   # sender's: cut to six, and dropped past the length. The API keeps only
   # TCP's own names in any case (`tcpFlags`, api/src/inventory/otlp.logs.ts).
+  #
+  # **A probe summary's samples, as anchor takes them.** anchor names the
+  # first 16 addresses and 32 ports a summary's probes reached: a longer
+  # sample, or one past 1 KB of JSON (16 IPv6 addresses with zones are about
+  # 950 bytes) or 256 bytes (32 ports are 193), is a forged sender's, cut to
+  # anchor's number and dropped past the length.
   transform/records:
     error_mode: silent
     log_statements:
@@ -304,6 +313,10 @@ processors:
           - delete_key(attributes, "anchor.observed_flow.tcp.flags_to_server") where Len(String(attributes["anchor.observed_flow.tcp.flags_to_server"])) > 64
           - delete_index(attributes["anchor.observed_flow.tcp.flags_to_client"], 6, Len(attributes["anchor.observed_flow.tcp.flags_to_client"])) where Len(attributes["anchor.observed_flow.tcp.flags_to_client"]) > 6
           - delete_key(attributes, "anchor.observed_flow.tcp.flags_to_client") where Len(String(attributes["anchor.observed_flow.tcp.flags_to_client"])) > 64
+          - delete_index(attributes["anchor.observed_probe.targets.address_sample"], 16, Len(attributes["anchor.observed_probe.targets.address_sample"])) where Len(attributes["anchor.observed_probe.targets.address_sample"]) > 16
+          - delete_key(attributes, "anchor.observed_probe.targets.address_sample") where Len(String(attributes["anchor.observed_probe.targets.address_sample"])) > 1024
+          - delete_index(attributes["anchor.observed_probe.targets.port_sample"], 32, Len(attributes["anchor.observed_probe.targets.port_sample"])) where Len(attributes["anchor.observed_probe.targets.port_sample"]) > 32
+          - delete_key(attributes, "anchor.observed_probe.targets.port_sample") where Len(String(attributes["anchor.observed_probe.targets.port_sample"])) > 256
 
   # No string longer than the API keeps (1024 bytes; less in a row's shape),
   # and none with a control character, which the API drops anyway. Some are

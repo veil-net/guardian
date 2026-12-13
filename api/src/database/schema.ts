@@ -1398,6 +1398,91 @@ export const flowRecords = pgTable(
   ],
 );
 
+/**
+ * The probe store: anchor's probe summaries (`anchor.observed_probe`), one
+ * row each, kept beside the flow store for an agent to query. A scan is one
+ * summary, not a flow a port: a flow that carried nothing and went unanswered
+ * or was refused is folded into its prober's summary, which anchor reports
+ * every 60 s while the probes go on (anchor's docs/observe.md, "Probes").
+ *
+ * Fed by the same batches as `flow_records` (`FlowRecordsService`), kept and
+ * pruned as long, a summary sent again stored once; never folded into the
+ * inventory.
+ */
+export const probeRecords = pgTable(
+  'probe_records',
+  {
+    id: bigint('id', { mode: 'number' })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+
+    /** anchor's summary id, the same on every record of the summary. */
+    probeId: bigint('probe_id', { mode: 'bigint' }).notNull(),
+    /** `active` while the probes went on, else `idle` or `stopped`. */
+    endReason: text('end_reason').notNull(),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+
+    /** `inbound`: something probed the host or a network it forwards; `outbound`: the host probed out. */
+    direction: text('direction').notNull(),
+    /** Its direction's overflow summary: names no prober, transport, ports or interface. */
+    overflow: boolean('overflow').notNull().default(false),
+    /** `interfaces` or `overlay`. */
+    source: text('source').notNull(),
+    /** The end that asked: the far end inbound, the host's address outbound. */
+    prober: inet('prober'),
+    /** On the overlay, the anchor on the far side. */
+    peer: text('peer'),
+    interfaceIndex: bigint('interface_index', { mode: 'number' }),
+    transport: text('transport'),
+    ipProtocol: integer('ip_protocol'),
+
+    /** Distinct addresses and ports the interval's probes reached, and whether estimated. */
+    targetAddresses: bigint('target_addresses', { mode: 'number' }).notNull(),
+    targetAddressesEstimated: boolean('target_addresses_estimated')
+      .notNull()
+      .default(false),
+    targetPorts: bigint('target_ports', { mode: 'number' }),
+    targetPortsEstimated: boolean('target_ports_estimated')
+      .notNull()
+      .default(false),
+    /** The first addresses (16) and ports (32) reached. */
+    addressSample: text('address_sample').array().notNull(),
+    portSample: integer('port_sample').array().notNull(),
+
+    /** Probes folded in the interval, and of them those refused and unanswered. */
+    probes: bigint('probes', { mode: 'number' }).notNull(),
+    refused: bigint('refused', { mode: 'number' }).notNull(),
+    unanswered: bigint('unanswered', { mode: 'number' }).notNull(),
+
+    /** Outbound, the owner of the host's end, where the observer found it. */
+    process: text('process'),
+    pid: bigint('pid', { mode: 'number' }),
+    userId: text('user_id'),
+    userName: text('user_name'),
+    unit: text('unit'),
+  },
+  (table) => [
+    // One interval of one summary: what makes a batch sent again a no-op.
+    unique('probe_records_record').on(
+      table.nodeId,
+      table.endTime,
+      table.probeId,
+      table.startTime,
+    ),
+    index('probe_records_realm_end').on(table.realmId, table.endTime.desc()),
+    index('probe_records_realm_prober').on(table.realmId, table.prober),
+    // The hourly prune.
+    index('probe_records_end').on(table.endTime),
+  ],
+);
+
 export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type FindingStatus =
   'open' | 'acknowledged' | 'not-a-threat' | 'resolved';

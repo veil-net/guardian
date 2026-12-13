@@ -11,8 +11,11 @@ const P = 'anchor.observed_flow.';
 
 export type Attribute = string | number | bigint | boolean | string[];
 
-/** One `KeyValue`, as OTLP's JSON writes it: an int64 as a decimal string. */
-export function keyValue(key: string, value: Attribute) {
+/**
+ * One `KeyValue`, as OTLP's JSON writes it: an int64 as a decimal string, and
+ * a list of numbers as a list of int64s (an `Int64Slice`).
+ */
+export function keyValue(key: string, value: Attribute | number[]) {
   if (typeof value === 'string') return { key, value: { stringValue: value } };
   if (typeof value === 'boolean') return { key, value: { boolValue: value } };
   if (typeof value === 'number' || typeof value === 'bigint') {
@@ -21,7 +24,13 @@ export function keyValue(key: string, value: Attribute) {
   return {
     key,
     value: {
-      arrayValue: { values: value.map((v) => ({ stringValue: v })) },
+      arrayValue: {
+        values: (value as (string | number)[]).map((v) =>
+          typeof v === 'number'
+            ? { intValue: v.toString() }
+            : { stringValue: v },
+        ),
+      },
     },
   };
 }
@@ -134,5 +143,59 @@ export function exportLogs(
         ],
       },
     ],
+  };
+}
+
+const Q = 'anchor.observed_probe.';
+
+/**
+ * An inbound TCP scan of the host, from `198.51.100.7`, on its interfaces:
+ * one probe summary, the minute it went on, as anchor exports it
+ * (`otelbridge/records.go`, `EmitObservedProbe`). `over` replaces attributes,
+ * and removes one given as `undefined`.
+ */
+export function observedProbe(
+  over: Record<string, Attribute | number[] | undefined> = {},
+  at: { start?: number; end?: number } = {},
+): Record<string, unknown> {
+  const end = at.end ?? Date.now() - 60_000;
+  const start = at.start ?? end - 60_000;
+  const attributes: Record<string, Attribute | number[] | undefined> = {
+    [`${Q}id`]: 7,
+    [`${Q}end_reason`]: 'idle',
+    [`${Q}start_time_unix_nano`]: nanos(start),
+    [`${Q}end_time_unix_nano`]: nanos(end),
+    [`${Q}direction`]: 'inbound',
+    [`${Q}overflow`]: false,
+    [`${Q}source`]: 'interfaces',
+    [`${Q}targets.addresses`]: 1,
+    [`${Q}targets.addresses_estimated`]: false,
+    [`${Q}targets.address_sample`]: ['192.0.2.10'],
+    [`${Q}flows`]: 1_000,
+    [`${Q}refused`]: 990,
+    [`${Q}unanswered`]: 10,
+    [`${Q}interface`]: 2,
+    [`${Q}ip_protocol`]: 6,
+    'network.transport': 'tcp',
+    [`${Q}targets.ports`]: 1_000,
+    [`${Q}targets.ports_estimated`]: false,
+    [`${Q}prober`]: '198.51.100.7',
+    [`${Q}targets.port_sample`]: [22, 23, 25, 80, 443],
+    ...over,
+  };
+
+  return {
+    timeUnixNano: nanos(end).toString(),
+    observedTimeUnixNano: nanos(Date.now()).toString(),
+    severityNumber: 9,
+    severityText: 'INFO',
+    eventName: 'anchor.observed_probe',
+    body: {
+      stringValue:
+        'tcp inbound 198.51.100.7: 1000 probes to 1 addresses, 1000 ports',
+    },
+    attributes: Object.entries(attributes)
+      .filter((e): e is [string, Attribute | number[]] => e[1] !== undefined)
+      .map(([key, value]) => keyValue(key, value)),
   };
 }
