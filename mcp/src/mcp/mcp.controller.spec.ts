@@ -1,71 +1,17 @@
 import {
   ServiceUnavailableException,
   UnauthorizedException,
-  type INestApplication,
 } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import supertest from 'supertest';
-import type { App } from 'supertest/types';
-import {
-  McpAuthService,
-  type AuthenticatedCaller,
-} from '../auth/mcp-auth.service';
-import {
-  GuardianApiClient,
-  GuardianApiError,
-} from '../guardian/guardian-api.client';
-import { mcpConfig } from '../config/mcp.config';
-import { McpController } from './mcp.controller';
-import { McpServerFactory } from './mcp.factory';
-import { parseRpc } from '../testing/mcp-harness';
+import { GuardianApiError } from '../guardian/guardian-api.client';
+import { mcpHarness, parseRpc } from '../testing/mcp-harness';
 
 const REALM_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('McpController (Streamable HTTP)', () => {
-  let app: INestApplication<App>;
-  const auth = {
-    authenticate: jest.fn<
-      Promise<AuthenticatedCaller>,
-      [string | undefined, string | undefined]
-    >(),
-  };
-  const api = {
-    get: jest.fn(),
-    post: jest.fn(),
-    patch: jest.fn(),
-    put: jest.fn(),
-    delete: jest.fn(),
-    checkReady: jest.fn().mockResolvedValue(true),
-  };
-
-  beforeAll(async () => {
-    const module = await Test.createTestingModule({
-      controllers: [McpController],
-      providers: [
-        McpServerFactory,
-        { provide: McpAuthService, useValue: auth },
-        { provide: GuardianApiClient, useValue: api },
-        {
-          provide: mcpConfig.KEY,
-          useValue: { publicUrl: 'https://guardian.example.gov' },
-        },
-      ],
-    }).compile();
-
-    app = module.createNestApplication();
-    await app.init();
-  });
-
-  afterAll(async () => {
-    await app.close();
-  });
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
+  const { auth, api, http } = mcpHarness();
 
   const rpc = (body: object, authHeader?: string) => {
-    const req = supertest(app.getHttpServer())
+    const req = http()
       .post('/mcp')
       .set('Accept', 'application/json, text/event-stream')
       .set('Content-Type', 'application/json');
@@ -103,11 +49,24 @@ describe('McpController (Streamable HTTP)', () => {
     expect(res.headers['www-authenticate']).toContain(
       'Bearer realm="guardian", error="invalid_token", resource_metadata="https://guardian.example.gov/.well-known/oauth-protected-resource/mcp"',
     );
+    // A header the sign-in check cannot split (scheme, one space, credential)
+    // was malformed, not a token refused: the challenge names no error.
+    auth.authenticate.mockRejectedValueOnce(
+      new UnauthorizedException('Malformed Authorization header'),
+    );
+    const malformed = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      'Bearer\tabc',
+    );
+    expect(malformed.status).toBe(401);
+    expect(malformed.headers['www-authenticate']).not.toContain(
+      'invalid_token',
+    );
     for (const method of ['get', 'delete'] as const) {
       auth.authenticate.mockRejectedValueOnce(
         new UnauthorizedException('Missing Authorization header'),
       );
-      const bare = await supertest(app.getHttpServer())[method]('/mcp');
+      const bare = await http()[method]('/mcp');
       expect(bare.status).toBe(401);
       expect(bare.headers['www-authenticate']).toContain(
         'Bearer realm="guardian", resource_metadata="https://guardian.example.gov/.well-known/oauth-protected-resource/mcp"',
@@ -275,13 +234,13 @@ describe('McpController (Streamable HTTP)', () => {
       realmScope: 'all',
     });
 
-    const getRes = await supertest(app.getHttpServer())
+    const getRes = await http()
       .get('/mcp')
       .set('Authorization', 'Bearer tok')
       .expect(405);
     expect(getRes.headers.allow).toBe('POST');
 
-    const delRes = await supertest(app.getHttpServer())
+    const delRes = await http()
       .delete('/mcp')
       .set('Authorization', 'Bearer tok')
       .expect(405);

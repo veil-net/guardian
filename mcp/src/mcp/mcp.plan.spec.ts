@@ -164,9 +164,12 @@ describe('MCP: keeping the plan and report current', () => {
       expect(text).toContain(`\`${step}\``);
     }
     expect(text).toContain(REALM);
-    // check_in takes findingsWritten and a span: the prompt names both.
-    expect(text).toContain('`findingsWritten` 0');
-    expect(text).toContain('coverage.lastRecordAt');
+    // check_in takes findingsWritten and a span: its step names both.
+    const checkIn = text
+      .split('\n')
+      .find((line) => line.startsWith('6. Call `check_in`'));
+    expect(checkIn).toContain('`findingsWritten` 0');
+    expect(checkIn).toMatch(/`to` .*coverage\.lastRecordAt.*`from` /);
     // Names in the inventory are unmarked: nothing read in this task is a reason to block.
     expect(text).toMatch(/never call `block_node`/i);
   });

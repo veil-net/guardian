@@ -20,6 +20,7 @@ import {
   BASIC_CHALLENGE,
   McpAuthService,
   PROTECTED_RESOURCE_METADATA,
+  splitAuthorization,
 } from '../auth/mcp-auth.service';
 import { GuardianApiError } from '../guardian/guardian-api.client';
 import { McpServerFactory } from './mcp.factory';
@@ -39,6 +40,12 @@ export function wwwAuthenticate(
     `Bearer realm="guardian",${error} resource_metadata="${publicUrl}${PROTECTED_RESOURCE_METADATA}"`,
     BASIC_CHALLENGE,
   ];
+}
+
+/** A bearer credential was sent, as the sign-in check reads the header, so a refusal is the token's. */
+function sentBearer(header: string | undefined): boolean {
+  const split = splitAuthorization(header);
+  return split?.scheme === 'bearer' && split.credential !== '';
 }
 
 /**
@@ -142,7 +149,7 @@ export class McpController {
           'WWW-Authenticate',
           wwwAuthenticate(
             this.config.publicUrl,
-            /^bearer\s+\S/i.test(req.headers.authorization?.trim() ?? ''),
+            sentBearer(req.headers.authorization),
           ),
         );
         res.status(HttpStatus.UNAUTHORIZED).json({

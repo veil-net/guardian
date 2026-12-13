@@ -53,7 +53,9 @@ export function caller(
 
 /**
  * Starts the endpoint for the enclosing `describe` and resets every stand-in
- * before each case. Call it in the `describe`'s body.
+ * before each case. Call it in the `describe`'s body. `http()` is a request
+ * to the endpoint with no header set, for a case about the HTTP exchange
+ * itself (a missing or refused credential, a method other than POST).
  */
 export function mcpHarness() {
   let app: INestApplication<App>;
@@ -64,7 +66,7 @@ export function mcpHarness() {
     patch: jest.fn(),
     put: jest.fn(),
     delete: jest.fn(),
-    checkReady: jest.fn().mockResolvedValue(true),
+    checkReady: jest.fn(),
   };
 
   beforeAll(async () => {
@@ -86,8 +88,9 @@ export function mcpHarness() {
   afterAll(() => app.close());
   beforeEach(() => jest.resetAllMocks());
 
+  const http = () => supertest(app.getHttpServer());
   const answer = async <T>(method: string, params?: object) => {
-    const res = await supertest(app.getHttpServer())
+    const res = await http()
       .post('/mcp')
       .set('Accept', 'application/json, text/event-stream')
       .set('Content-Type', 'application/json')
@@ -121,5 +124,5 @@ export function mcpHarness() {
     };
   };
 
-  return { auth, api, answer, rpc, as, tools, resources, call };
+  return { auth, api, http, answer, rpc, as, tools, resources, call };
 }

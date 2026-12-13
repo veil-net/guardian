@@ -3,7 +3,7 @@ import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
-import { McpAuthService } from './mcp-auth.service';
+import { McpAuthService, decodeBasic } from './mcp-auth.service';
 
 describe('McpAuthService', () => {
   const config = {
@@ -194,13 +194,57 @@ describe('McpAuthService', () => {
     const again = await service.clientToken('guardian-sa-agent', 'secret');
     expect(again.accessToken).toBe('kc-token-2');
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    // The secret the Basic caller cached, once Keycloak stops taking it.
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
     await expect(
-      service.clientToken('guardian-sa-agent', 'rotated-away'),
+      service.clientToken('guardian-sa-agent', 'secret'),
     ).rejects.toThrow(UnauthorizedException);
     await expect(service.clientToken('someone-else', 'secret')).rejects.toThrow(
       UnauthorizedException,
     );
+  });
+
+  it('passes on the seconds Keycloak gave, whole, and 300 when it gave none that make sense', async () => {
+    const { service } = makeService();
+    const issued = (expiresIn: unknown) =>
+      new Response(
+        JSON.stringify({ access_token: 'kc', expires_in: expiresIn }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    for (const [given, told] of [
+      [299.7, 299],
+      [0, 300],
+      [-5, 300],
+      ['300', 300],
+    ] as const) {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(issued(given)) as typeof fetch;
+      const { expiresIn } = await service.clientToken(
+        'guardian-sa-agent',
+        'secret',
+      );
+      expect(expiresIn).toBe(told);
+    }
+  });
+
+  it('form-urldecodes a Basic id and secret only at the token endpoint (RFC 6749 2.3.1)', () => {
+    const basic = (raw: string) => Buffer.from(raw).toString('base64');
+    const encoded = basic('guardian-sa-x:a%2Bb%3Ac+d');
+    expect(decodeBasic(encoded, { formEncoded: true })).toEqual({
+      clientId: 'guardian-sa-x',
+      clientSecret: 'a+b:c d',
+    });
+    expect(decodeBasic(encoded)).toEqual({
+      clientId: 'guardian-sa-x',
+      clientSecret: 'a%2Bb%3Ac+d',
+    });
+    expect(() =>
+      decodeBasic(basic('guardian-sa-x:%E0'), { formEncoded: true }),
+    ).toThrow(UnauthorizedException);
   });
 
   it('rejects Basic credentials for non-service-account clients before contacting Keycloak', async () => {

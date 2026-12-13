@@ -104,14 +104,11 @@ export class McpAuthService {
       );
     }
 
-    const trimmed = authorizationHeader.trim();
-    const space = trimmed.indexOf(' ');
-    if (space <= 0) {
+    const split = splitAuthorization(authorizationHeader);
+    if (!split) {
       throw new UnauthorizedException('Malformed Authorization header');
     }
-
-    const scheme = trimmed.slice(0, space).toLowerCase();
-    const credential = trimmed.slice(space + 1).trim();
+    const { scheme, credential } = split;
     if (!credential) {
       throw new UnauthorizedException('Empty Authorization credential');
     }
@@ -347,6 +344,23 @@ export class McpAuthService {
         : 300;
     return { accessToken: payload.access_token, expiresIn };
   }
+}
+
+/**
+ * An Authorization header's scheme, lower-cased, and its credential, split at
+ * the first space; null when there is no scheme before one. The one reading
+ * of the header: the sign-in check and the 401's challenge both use it.
+ */
+export function splitAuthorization(
+  header: string | undefined,
+): { scheme: string; credential: string } | null {
+  const trimmed = header?.trim() ?? '';
+  const space = trimmed.indexOf(' ');
+  if (space <= 0) return null;
+  return {
+    scheme: trimmed.slice(0, space).toLowerCase(),
+    credential: trimmed.slice(space + 1).trim(),
+  };
 }
 
 /** Only a guardian service account signs in with its id and secret. */
