@@ -59,6 +59,9 @@ describe('InventoryService', () => {
       if (config.text.startsWith('delete from "inventory_flows"')) {
         return Promise.resolve({ rows: [], rowCount: deleted });
       }
+      if (config.text.startsWith('select count(*)')) {
+        return Promise.resolve({ rows: [['3']] });
+      }
       return Promise.resolve({ rows: [] });
     }),
   };
@@ -541,6 +544,54 @@ describe('InventoryService', () => {
       await expect(service().service(REALM, '../x', Q)).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    describe('changedSince', () => {
+      const AT = new Date('2026-12-08T06:00:00.000Z');
+
+      it('counts in one statement the services of the realm’s active nodes seen anew, or gone quiet, since the moment: every network’s, uncapped', async () => {
+        await expect(service().changedSince(REALM, AT)).resolves.toBe(3);
+
+        expect(statements).toHaveLength(1);
+        const [{ text, values }] = statements;
+        expect(text).toMatch(/^select count\(\*\) from \(select /);
+        // Rows seen since the moment, of the realm's active nodes, from either source.
+        expect(text).toContain(
+          'inner join "nodes" on "nodes"."id" = "inventory_flows"."node_id"',
+        );
+        expect(text).toMatch(
+          /where \("nodes"\."realm_id" = \$\d+ and "nodes"\."status" = \$\d+ and "inventory_flows"\."last_seen" > \$\d+\)/,
+        );
+        expect(text).not.toMatch(/"inventory_flows"\."source" = /);
+        // A service is a pair, as the inventory names one, in its realm.
+        expect(text).toContain(
+          `group by "nodes"."realm_id", "inventory_flows"."source", "inventory_flows"."server", "inventory_flows"."server_port", "inventory_flows"."transport", coalesce("inventory_flows"."protocol", ''), coalesce("inventory_flows"."application", '')`,
+        );
+        // A row first seen since (a new pair, machine or handshake: how a
+        // service turns safe or regresses), or the pair quiet for a day since.
+        expect(text).toMatch(
+          /having \(max\("inventory_flows"\."first_seen"\) > \$\d+ or max\("inventory_flows"\."last_seen"\) < \$\d+\)/,
+        );
+        expect(values).toEqual(
+          expect.arrayContaining([REALM, 'active', AT.toISOString()]),
+        );
+        // No inventory read, and no realm read: the caller reads the realm.
+        expect(nodes.roster).not.toHaveBeenCalled();
+        expect(realms.findOne).not.toHaveBeenCalled();
+      });
+
+      it('counts across every active realm, a realm’s services apart from another’s', async () => {
+        await expect(service().changedSince(null, AT)).resolves.toBe(3);
+
+        const [{ text, values }] = statements;
+        expect(text).toContain(
+          'inner join "realms" on "realms"."id" = "nodes"."realm_id"',
+        );
+        expect(text).toMatch(/"realms"\."status" = \$\d+/);
+        expect(text).not.toMatch(/"nodes"\."realm_id" = \$/);
+        expect(values.filter((v) => v === 'active')).toHaveLength(2);
+        expect(realms.findAll).not.toHaveBeenCalled();
+      });
     });
 
     it('is 404 for a realm that is not one, as the realm lookup says', async () => {

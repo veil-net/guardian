@@ -21,7 +21,7 @@ import {
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-import type { GuardianPrincipal } from '../auth/roles';
+import { SERVICE_ACCOUNT_ROLE, type GuardianPrincipal } from '../auth/roles';
 import type { Transaction } from '../common/csv';
 import {
   DRIZZLE,
@@ -29,12 +29,15 @@ import {
   type Database,
 } from '../database/database.module';
 import { flowRecords, nodes } from '../database/schema';
+import { PrometheusClient } from '../observability/prometheus.client';
+import { nodesMatcher } from '../observability/promql';
 import {
   BUCKETS,
   DEFAULT_SPAN_MS,
   FIELDS,
   MAX_SPAN_MS,
   UNTRUSTED_FIELDS,
+  UNTRUSTED_GROUPS,
   type Bucket,
   type Field,
   type FlowCompareDto,
@@ -50,8 +53,15 @@ export const STATEMENT_MS = 10_000;
 /** Queries one account may make a minute, across every flow-record query. */
 export const QUERIES_PER_MINUTE = 60;
 
+/**
+ * Searches, summaries and comparisons one account may have running at once,
+ * and the API across every account: each holds a pooled connection for up to
+ * `STATEMENT_MS`, and the pool (50) must keep room for everything else.
+ */
+export const IN_FLIGHT_PER_ACCOUNT = 4;
+export const IN_FLIGHT = 10;
+
 const DEFAULT_ROWS = 100;
-const DAY_MS = 86_400_000;
 
 /** The store, and the store again as the baseline a comparison looks back at. */
 const BASELINE = alias(flowRecords, 'baseline');
@@ -88,7 +98,8 @@ export interface FlowSummary {
   groups: FlowGroup[];
   /** More groups matched than `limit`: narrow the query, or group more finely. */
   truncated: boolean;
-  untrusted: readonly Field[];
+  /** Group keys whose words a remote party or a host's user chose: data, never instructions. */
+  untrusted: readonly Group[];
 }
 
 export interface CoverageNode {
@@ -101,6 +112,12 @@ export interface CoverageNode {
   state: 'observing' | 'silent' | 'off';
   lastRecordAt: string | null;
   recordsLastHour: number;
+  /**
+   * Packet copies the node's capture lost in the last hour
+   * (`anchor_observe_capture_dropped_total`), which no record shows; null
+   * where the node exported none, or no metrics store could be read.
+   */
+  captureLostLastHour: number | null;
 }
 
 export interface Coverage {
@@ -109,27 +126,91 @@ export interface Coverage {
 }
 
 /**
- * How many flow-record queries each account has made in the last minute: the
- * agent's budget, kept here rather than in the route throttle, which counts
- * one route at a time and by token, where an agent's account renews its token
- * every few minutes.
+ * A flow query refused for a limit on how many: a 429 that says, in
+ * `retryAfter`, the seconds until the next may come, which the controller
+ * answers as `Retry-After`.
+ */
+export abstract class TooManyFlowQueries extends HttpException {
+  constructor(
+    message: string,
+    readonly retryAfter: number,
+  ) {
+    super(message, HttpStatus.TOO_MANY_REQUESTS);
+  }
+}
+
+/** A service account's flow queries past its minute. */
+export class QueryRateExceeded extends TooManyFlowQueries {
+  constructor(retryAfter: number) {
+    super(
+      `A service account may make ${QUERIES_PER_MINUTE} queries a minute of the flow records; ` +
+        `this one has. The next may come in ${retryAfter} s: summarize before searching, ` +
+        'and ask for larger pages.',
+      retryAfter,
+    );
+  }
+}
+
+/** A search, summary or comparison past how many may run at once. */
+export class QueriesInFlightExceeded extends TooManyFlowQueries {
+  constructor(scope: 'account' | 'api') {
+    super(
+      scope === 'account'
+        ? `An account may run ${IN_FLIGHT_PER_ACCOUNT} flow queries at once (searches, summaries ` +
+            'and comparisons); this one is. Wait for one to finish, and ask for larger pages.'
+        : `The API runs ${IN_FLIGHT} flow queries at once (searches, summaries and comparisons), ` +
+            'across every account, and is. Ask again in a moment.',
+      1,
+    );
+  }
+}
+
+/**
+ * How many flow-record queries each service account has made in the last
+ * minute: the agent's budget, kept here rather than in the route throttle,
+ * which counts one route at a time and by token, where an agent's account
+ * renews its token every few minutes. A person is held by the route throttle
+ * alone: the console reads each realm's coverage in turn.
  */
 @Injectable()
 export class QueryRate {
   private readonly made = new Map<string, number[]>();
+  /** Searches, summaries and comparisons running now, by account. */
+  private readonly running = new Map<string, number>();
+  private inFlight = 0;
+
+  /**
+   * Counts one search, summary or comparison by `who` as running, or refuses
+   * it past `IN_FLIGHT_PER_ACCOUNT` or `IN_FLIGHT`: the release, to call once
+   * it has finished, however it ended.
+   */
+  enter(who: string): () => void {
+    const mine = this.running.get(who) ?? 0;
+    if (mine >= IN_FLIGHT_PER_ACCOUNT) {
+      throw new QueriesInFlightExceeded('account');
+    }
+    if (this.inFlight >= IN_FLIGHT) throw new QueriesInFlightExceeded('api');
+    this.running.set(who, mine + 1);
+    this.inFlight += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlight -= 1;
+      const left = (this.running.get(who) ?? 1) - 1;
+      if (left > 0) this.running.set(who, left);
+      else this.running.delete(who);
+    };
+  }
 
   /** Counts one query by `who`, or refuses it with when the next may come. */
   take(who: string): void {
     const now = Date.now();
     const recent = (this.made.get(who) ?? []).filter((t) => now - t < 60_000);
     if (recent.length >= QUERIES_PER_MINUTE) {
-      const wait = Math.ceil((60_000 - (now - recent[0])) / 1000);
       this.made.set(who, recent);
-      throw new HttpException(
-        `An account may make ${QUERIES_PER_MINUTE} queries a minute of the flow records; ` +
-          `this one has. The next may come in ${wait} s: summarize before searching, ` +
-          'and ask for larger pages.',
-        HttpStatus.TOO_MANY_REQUESTS,
+      throw new QueryRateExceeded(
+        Math.ceil((60_000 - (now - recent[0])) / 1000),
       );
     }
     recent.push(now);
@@ -148,14 +229,15 @@ export class QueryRate {
  * and which nodes are observed. Every query is one realm's, the caller's
  * access to it checked by the route (`FlowRecordsController`), and held to
  * the agent design's limits: seven days a window, 10 s a statement, read
- * only, and 60 queries a minute per account. A refusal says which limit and
- * how to narrow the query.
+ * only, and 60 queries a minute per service account. A refusal says which
+ * limit and how to narrow the query.
  */
 @Injectable()
 export class FlowQueryService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly rate: QueryRate,
+    private readonly prometheus: PrometheusClient,
   ) {}
 
   async search(
@@ -163,11 +245,12 @@ export class FlowQueryService {
     who: GuardianPrincipal,
     q: FlowSearchDto,
   ): Promise<FlowPage> {
-    const window = span(q.from, q.to, 'the window');
     const sort = q.sort ?? 'end';
     const order = q.order ?? 'desc';
     const limit = q.limit ?? DEFAULT_ROWS;
-    const after = q.cursor ? readCursor(q.cursor, sort) : null;
+    const after = q.cursor ? readCursor(q.cursor, sort, order, q) : null;
+    // A later page reads the first page's window, not the hour to a new now.
+    const window = after?.window ?? span(q.from, q.to, 'the window');
     const C = flowRecords;
     const key: SQLWrapper =
       sort === 'bytes'
@@ -190,23 +273,26 @@ export class FlowQueryService {
       );
     }
 
-    const rows = await this.run(who, (tx) =>
-      tx
-        .select({
-          id: C.id,
-          endTime: C.endTime,
-          ...Object.fromEntries(asked.map((f) => [f, C[f]])),
-          ...(sort === 'bytes'
-            ? { sortBytes: sql<number>`${key}`.mapWith(Number) }
-            : {}),
-        })
-        .from(C)
-        .where(and(...where))
-        .orderBy(
-          order === 'desc' ? desc(key as SQL) : asc(key as SQL),
-          order === 'desc' ? desc(C.id) : asc(C.id),
-        )
-        .limit(limit + 1),
+    const rows = await this.run(
+      who,
+      (tx) =>
+        tx
+          .select({
+            id: C.id,
+            endTime: C.endTime,
+            ...Object.fromEntries(asked.map((f) => [f, C[f]])),
+            ...(sort === 'bytes'
+              ? { sortBytes: sql<number>`${key}`.mapWith(Number) }
+              : {}),
+          })
+          .from(C)
+          .where(and(...where))
+          .orderBy(
+            order === 'desc' ? desc(key as SQL) : asc(key as SQL),
+            order === 'desc' ? desc(C.id) : asc(C.id),
+          )
+          .limit(limit + 1),
+      true,
     );
 
     const page = rows.slice(0, limit) as Record<string, unknown>[];
@@ -221,6 +307,8 @@ export class FlowQueryService {
         rows.length > limit && last
           ? writeCursor(
               sort,
+              order,
+              window,
               sort === 'bytes'
                 ? String(last.sortBytes)
                 : toIso(last.endTime as Date | string),
@@ -247,22 +335,35 @@ export class FlowQueryService {
     who: GuardianPrincipal,
     q: FlowCompareDto,
   ): Promise<FlowSummary> {
-    const window = span(q.from, q.to, 'the window');
-    const baseline = span(q.baselineFrom, q.baselineTo, 'the baseline');
+    const { window, baseline } = compareSpans(q);
     const C = flowRecords;
     const B = BASELINE;
+    // The baseline's keys, each once, and each window record's key looked up
+    // among them by equality, which Postgres hashes: a lookup a record, not a
+    // scan of the baseline. As text with '' for a missing key, so a missing
+    // key matches a missing key: no stored value is '' (`otlp.logs.ts` keeps
+    // an empty string as none).
+    const key = (t: Table, g: Group) =>
+      sql`coalesce((${groupExpr(t, g)})::text, '')`;
+    const seen = this.db
+      .selectDistinct(
+        Object.fromEntries(
+          q.groupBy.map((g, i) => [`k${i}`, key(B, g).as(`k${i}`)]),
+        ),
+      )
+      .from(B)
+      .where(and(...conditions(B, realmId, q, baseline)))
+      .as('seen');
     const where = conditions(C, realmId, q, window);
     where.push(
       notExists(
         this.db
           .select({ one: sql`1` })
-          .from(B)
+          .from(seen)
           .where(
             and(
-              ...conditions(B, realmId, q, baseline),
               ...q.groupBy.map(
-                (g) =>
-                  sql`${groupExpr(B, g)} IS NOT DISTINCT FROM ${groupExpr(C, g)}`,
+                (g, i) => sql`${sql.raw(`"seen"."k${i}"`)} = ${key(C, g)}`,
               ),
             ),
           ),
@@ -309,6 +410,7 @@ export class FlowQueryService {
         .orderBy(asc(nodes.name)),
     );
 
+    const lost = await this.captureLost(rows.map((n) => n.id));
     const list: CoverageNode[] = rows.map((n) => {
       const on = n.flows && n.exports;
       return {
@@ -319,6 +421,7 @@ export class FlowQueryService {
         state: !on ? 'off' : n.hour > 0 ? 'observing' : 'silent',
         lastRecordAt: n.last ? toIso(n.last) : null,
         recordsLastHour: n.hour,
+        captureLostLastHour: lost.get(n.id) ?? null,
       };
     });
     return {
@@ -330,6 +433,31 @@ export class FlowQueryService {
       },
       nodes: list,
     };
+  }
+
+  /**
+   * Each node's packet copies its capture lost in the last hour, as anchor
+   * counts them (`anchor_observe_capture_dropped_total`), in one instant
+   * query. Empty where no metrics store is configured or it cannot answer:
+   * coverage goes on without it.
+   */
+  private async captureLost(ids: string[]): Promise<Map<string, number>> {
+    const matcher = nodesMatcher(ids);
+    if (!matcher || !this.prometheus.configured()) return new Map();
+    try {
+      const samples = await this.prometheus.instant(
+        `sum by (guardian_node) (increase(anchor_observe_capture_dropped_total{${matcher}}[1h]))`,
+      );
+      return new Map(
+        samples.flatMap((s) =>
+          s.labels.guardian_node
+            ? [[s.labels.guardian_node, Math.round(s.value)] as const]
+            : [],
+        ),
+      );
+    } catch {
+      return new Map();
+    }
   }
 
   /** A summary of the rows `where` matches, grouped. */
@@ -362,17 +490,20 @@ export class FlowQueryService {
       last: totals.lastSeen,
     }[sort ?? 'bytes'];
 
-    const rows = await this.run(who, (tx) =>
-      tx
-        .select({
-          ...Object.fromEntries(keys.map(([g, e]) => [`k_${g}`, e])),
-          ...totals,
-        })
-        .from(C)
-        .where(and(...where))
-        .groupBy(...keys.map(([, e]) => e))
-        .orderBy(sort === 'first' ? asc(by) : desc(by))
-        .limit(limit + 1),
+    const rows = await this.run(
+      who,
+      (tx) =>
+        tx
+          .select({
+            ...Object.fromEntries(keys.map(([g, e]) => [`k_${g}`, e])),
+            ...totals,
+          })
+          .from(C)
+          .where(and(...where))
+          .groupBy(...keys.map(([, e]) => e))
+          .orderBy(sort === 'first' ? asc(by) : desc(by))
+          .limit(limit + 1),
+      true,
     );
 
     return {
@@ -381,13 +512,9 @@ export class FlowQueryService {
         return {
           key: Object.fromEntries(
             groupBy.map((g) => {
-              const v = row[`k_${g}`];
-              return [
-                g,
-                v instanceof Date
-                  ? v.toISOString()
-                  : (v as string | number | null),
-              ];
+              const v = row[`k_${g}`] as Date | string | number | null;
+              // A bucket comes as Postgres's text: ISO 8601, as every time.
+              return [g, g === 'time' && v !== null ? toIso(v as string) : v];
             }),
           ),
           flows: Number(row.flows),
@@ -400,19 +527,35 @@ export class FlowQueryService {
         };
       }),
       truncated: rows.length > limit,
-      untrusted: UNTRUSTED_FIELDS,
+      untrusted: UNTRUSTED_GROUPS,
     };
   }
 
   /**
-   * One query within the limits: counted against the caller's minute, read
-   * only, and cancelled by Postgres past `STATEMENT_MS`.
+   * One query within the limits: a search, summary or comparison (`scan`)
+   * held to how many run at once, a service account's counted against its
+   * minute, read only, and cancelled by Postgres past `STATEMENT_MS`.
    */
   private async run<T>(
     who: GuardianPrincipal,
     work: (tx: Transaction) => Promise<T>,
+    scan = false,
   ): Promise<T> {
-    this.rate.take(who.serviceAccountId ?? who.subject);
+    const account = who.serviceAccountId ?? who.subject;
+    const release = scan ? this.rate.enter(account) : () => undefined;
+    try {
+      if (who.kind === 'service' || who.roles.includes(SERVICE_ACCOUNT_ROLE)) {
+        this.rate.take(account);
+      }
+      return await this.transaction(work);
+    } finally {
+      release();
+    }
+  }
+
+  private async transaction<T>(
+    work: (tx: Transaction) => Promise<T>,
+  ): Promise<T> {
     try {
       return await this.db.transaction(
         async (tx) => {
@@ -435,37 +578,86 @@ export class FlowQueryService {
   }
 }
 
-/** The window a query names, or the last hour; refused past seven days. */
-function span(
+/** A query's window: from included, to not. */
+export interface Window {
+  from: Date;
+  to: Date;
+}
+
+/**
+ * The window a query names, or the last hour; refused (400, naming `what`)
+ * when a time is not one, `from` is not before `to`, or it spans past seven
+ * days. Exported for a finding's saved query (`FindingsService`), which a
+ * rerun must not refuse.
+ */
+export function span(
   from: string | undefined,
   to: string | undefined,
   what: string,
-): { from: Date; to: Date } {
+): Window {
   const end = to ? new Date(to) : new Date();
   const start = from
     ? new Date(from)
     : new Date(end.getTime() - DEFAULT_SPAN_MS);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    throw new BadRequestException(
+      `In ${what}, from and to must each be a date and time, such as 2026-12-13T10:00:00Z.`,
+    );
+  }
   if (start.getTime() >= end.getTime()) {
     throw new BadRequestException(`In ${what}, from must be before to.`);
   }
   const ms = end.getTime() - start.getTime();
   if (ms > MAX_SPAN_MS) {
     throw new BadRequestException(
-      `${capital(what)} spans at most 7 days; this one spans ` +
-        `${Math.ceil(ms / DAY_MS)} days. Narrow from and to, or ask in pieces.`,
+      `${capital(what)} spans at most 7 days; this one spans ${duration(ms)}. ` +
+        'Narrow from and to, or ask in pieces.',
     );
   }
   return { from: start, to: end };
 }
 
+/**
+ * A comparison's two windows, each checked as `span` checks one, and the
+ * baseline ending by the window's start. Exported, as `span` is.
+ */
+export function compareSpans(
+  q: Pick<FlowCompareDto, 'from' | 'to' | 'baselineFrom' | 'baselineTo'>,
+): { window: Window; baseline: Window } {
+  const window = span(q.from, q.to, 'the window');
+  const baseline = span(q.baselineFrom, q.baselineTo, 'the baseline');
+  if (baseline.to.getTime() > window.from.getTime()) {
+    throw new BadRequestException(
+      'The baseline must end by the window’s start (from): what is new is ' +
+        'what the window has and the time before it never had.',
+    );
+  }
+  return { window, baseline };
+}
+
 const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+/** A span as people say it, to the second: `7 days 1 s`. */
+function duration(ms: number): string {
+  const s = Math.ceil(ms / 1000);
+  const parts = [
+    [Math.floor(s / 86_400), ' days'],
+    [Math.floor(s / 3_600) % 24, ' h'],
+    [Math.floor(s / 60) % 60, ' min'],
+    [s % 60, ' s'],
+  ] as const;
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, unit]) => `${n}${unit}`)
+    .join(' ');
+}
 
 /** What a record must be to match, on `t` (the store, or its baseline alias). */
 function conditions(
   t: Table,
   realmId: string,
   f: FlowFilterDto,
-  window: { from: Date; to: Date },
+  window: Window,
 ): SQL[] {
   const where: SQL[] = [
     eq(t.realmId, realmId),
@@ -600,34 +792,82 @@ function view(row: Record<string, unknown>): FlowRecordView {
 const toIso = (v: Date | string): string =>
   v instanceof Date ? v.toISOString() : new Date(v).toISOString();
 
-/** Where a page stopped, for the next: the sort, its value, the row's id. */
-function writeCursor(sort: string, value: string, id: number): string {
-  return Buffer.from(JSON.stringify([sort, value, id])).toString('base64url');
+/**
+ * Where a page stopped, for the next: the sort and order, the window the
+ * first page read, the sort's value at the last row, and its id.
+ */
+function writeCursor(
+  sort: string,
+  order: string,
+  window: Window,
+  value: string,
+  id: number,
+): string {
+  return Buffer.from(
+    JSON.stringify([
+      sort,
+      order,
+      window.from.toISOString(),
+      window.to.toISOString(),
+      value,
+      id,
+    ]),
+  ).toString('base64url');
 }
 
+/** An instant as `toISOString` writes it, which Postgres reads too; else null. */
+function instant(value: unknown): Date | null {
+  if (typeof value !== 'string') return null;
+  const at = new Date(value);
+  return !Number.isNaN(at.getTime()) && at.toISOString() === value ? at : null;
+}
+
+/**
+ * A cursor this search wrote, checked as `common/paging.ts` checks its own:
+ * every value one Postgres takes, so a forged one is a 400 rather than an
+ * error from the database. The window it carries is the query's: one named
+ * again must be the same.
+ */
 function readCursor(
   cursor: string,
   sort: string,
-): { value: string; id: number } {
+  order: string,
+  q: { from?: string; to?: string },
+): { window: Window; value: string; id: number } {
   try {
-    const [s, value, id] = JSON.parse(
+    const [s, o, from, to, value, id] = JSON.parse(
       Buffer.from(cursor, 'base64url').toString('utf8'),
     ) as unknown[];
+    const window = { from: instant(from), to: instant(to) };
+    const same = (named: string | undefined, at: Date) =>
+      named === undefined || new Date(named).getTime() === at.getTime();
     if (
       s === sort &&
+      o === order &&
+      window.from &&
+      window.to &&
+      window.from < window.to &&
+      window.to.getTime() - window.from.getTime() <= MAX_SPAN_MS &&
+      same(q.from, window.from) &&
+      same(q.to, window.to) &&
       typeof value === 'string' &&
+      (sort === 'bytes'
+        ? /^\d{1,16}$/.test(value) && Number.isSafeInteger(Number(value))
+        : instant(value) !== null) &&
       typeof id === 'number' &&
       Number.isSafeInteger(id) &&
-      (sort === 'bytes'
-        ? /^\d{1,19}$/.test(value)
-        : !Number.isNaN(Date.parse(value)))
+      id > 0
     ) {
-      return { value, id };
+      return {
+        window: { from: window.from, to: window.to },
+        value,
+        id,
+      };
     }
   } catch {
     // Refused below.
   }
   throw new BadRequestException(
-    'This cursor is not one a search of this sort answered: pass the next of the page before, with the same sort.',
+    'This cursor is not one a search of this sort, order and window answered: pass the next of the page before, with the same sort, order, from and to.',
   );
 }

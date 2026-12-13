@@ -49,6 +49,13 @@ describe('OtlpController', () => {
   const TOKEN = 'k'.repeat(43);
   const ingest = jest.fn().mockResolvedValue({ accepted: 0, dropped: 0 });
   const store = jest.fn().mockResolvedValue({ stored: 0, dropped: 0 });
+  const REALMS = new Map([
+    [
+      '6f1c2a5e-0000-4000-8000-000000000001',
+      '6f1c2a5e-0000-4000-8000-0000000000aa',
+    ],
+  ]);
+  const activeRealms = jest.fn().mockResolvedValue(REALMS);
   let app: INestApplication<App>;
 
   const build = async (token: string) => {
@@ -57,7 +64,10 @@ describe('OtlpController', () => {
       controllers: [OtlpController, EchoController],
       providers: [
         { provide: InventoryService, useValue: { ingest } },
-        { provide: FlowRecordsService, useValue: { ingest: store } },
+        {
+          provide: FlowRecordsService,
+          useValue: { ingest: store, activeRealms },
+        },
         {
           provide: ConfigService,
           useValue: {
@@ -89,6 +99,7 @@ describe('OtlpController', () => {
   beforeEach(() => {
     ingest.mockClear();
     store.mockClear();
+    activeRealms.mockClear();
   });
 
   const post = () =>
@@ -104,9 +115,14 @@ describe('OtlpController', () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({});
-    // Read once, and handed to both stores: the flow store first.
-    expect(store).toHaveBeenCalledWith(observedFlows(BATCH));
-    expect(ingest).toHaveBeenCalledWith(observedFlows(BATCH));
+    // Read once, its active nodes looked up once, and handed to both stores:
+    // the flow store first.
+    expect(activeRealms).toHaveBeenCalledTimes(1);
+    expect(store).toHaveBeenCalledWith(observedFlows(BATCH), REALMS);
+    expect(ingest).toHaveBeenCalledWith(
+      observedFlows(BATCH),
+      new Set(REALMS.keys()),
+    );
     expect(store.mock.invocationCallOrder[0]).toBeLessThan(
       ingest.mock.invocationCallOrder[0],
     );
@@ -270,7 +286,10 @@ describe('OtlpController', () => {
     it('reads gzip, the exporter’s default, bounded once inflated too', async () => {
       const gzip = { 'content-encoding': 'gzip' };
       expect(await raw([gzipSync(JSON.stringify(BATCH))], gzip)).toBe(200);
-      expect(ingest).toHaveBeenCalledWith(observedFlows(BATCH));
+      expect(ingest).toHaveBeenCalledWith(
+        observedFlows(BATCH),
+        expect.any(Set),
+      );
 
       // Small on the wire, past the limit inflated.
       const bomb = gzipSync(JSON.stringify(sized(OTLP_BODY_LIMIT + 1_024)));

@@ -123,6 +123,12 @@ describe('observedFlows', () => {
           serverIpv4: null,
           espClientSpi: null,
           espServerSpi: null,
+          // The flow store's alone: the inventory's evidence leaves it out.
+          offeredCiphers: [
+            'TLS_AES_128_GCM_SHA256',
+            'TLS_AES_256_GCM_SHA384',
+            'TLS_CHACHA20_POLY1305_SHA256',
+          ],
         },
       },
     ]);
@@ -173,6 +179,11 @@ describe('observedFlows', () => {
       serverIpv4: '10.0.0.9',
       espClientSpi: 4_000_000_000,
       espServerSpi: 17,
+      offeredCiphers: [
+        'TLS_AES_128_GCM_SHA256',
+        'TLS_AES_256_GCM_SHA384',
+        'TLS_CHACHA20_POLY1305_SHA256',
+      ],
     });
 
     // A direct path names no relays, which is not the same as none recorded.
@@ -360,6 +371,32 @@ describe('observedFlows', () => {
     expect(flow.server).toHaveLength(255);
     expect(flow.evidence['tls.supported_groups']).toHaveLength(128);
     expect(flow.bytesToServer).toBe(0);
+  });
+
+  it('keeps the first 64 cipher suites a client offered, for the flow store alone', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'tls.client.supported_ciphers': Array.from(
+            { length: 500 },
+            (_, i) => `0x${i.toString(16)}${'x'.repeat(300)}`,
+          ),
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record.offeredCiphers).toHaveLength(64);
+    expect(flow.record.offeredCiphers![0]).toBe(`0x0${'x'.repeat(125)}`);
+    expect(Object.keys(flow.evidence)).not.toContain(
+      'tls.client.supported_ciphers',
+    );
+
+    const [none] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({ 'tls.client.supported_ciphers': undefined }),
+      ]),
+    ).flows;
+    expect(none.record.offeredCiphers).toBeNull();
   });
 
   it('keeps nothing a client could pick that the database would refuse', () => {

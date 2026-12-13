@@ -9,11 +9,14 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   and,
+  count,
   eq,
+  gt,
   gte,
   inArray,
   lt,
   max,
+  or,
   sql,
   type SQLWrapper,
 } from 'drizzle-orm';
@@ -21,13 +24,15 @@ import {
 import { Turns } from '../common/turns';
 import type { GuardianConfig } from '../config/guardian.config';
 import { ConfluxNodeService } from '../conflux-node/conflux-node.service';
-import type { Transaction } from '../common/csv';
+import { UUID } from '../common/paging';
+import { DRIZZLE, type Database } from '../database/database.module';
+import { writeInSlices } from '../database/slices';
 import {
-  DRIZZLE,
-  pgErrorCode,
-  type Database,
-} from '../database/database.module';
-import { inventoryFlows, nodes, type RealmRow } from '../database/schema';
+  inventoryFlows,
+  nodes,
+  realms,
+  type RealmRow,
+} from '../database/schema';
 import { RealmService } from '../realm/realm.service';
 import { cbom, mergeBoms, type CycloneDx } from './inventory.cbom';
 import { csv } from './inventory.csv';
@@ -48,14 +53,13 @@ import {
 import {
   inventoryView,
   machinesView,
+  QUIET_MS,
   serviceDetail,
   type CoverageScope,
   type Scope,
 } from './inventory.view';
 import type { Batch, ObservedFlow } from './otlp.logs';
-
-/** How often rows past the retention are deleted, and running flows swept. */
-const PRUNE_MS = 60 * 60 * 1000;
+import { everyHour, type Hourly } from '../common/hourly';
 
 /**
  * Postgres binds at most 65,535 parameters to one statement; a row is 26. A
@@ -63,20 +67,6 @@ const PRUNE_MS = 60 * 60 * 1000;
  * 512-record batches never are.
  */
 const ROWS_PER_STATEMENT = 2_000;
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Whether the database refused a statement for what a row holds -- SQLSTATE
- * class 22, a data exception (a sum past a bigint), or 23, an integrity
- * constraint -- which it would refuse again however often it was sent.
- * Anything else is the database unable to take a statement at all: a
- * connection lost or refused (08), resources short (53), an operator's
- * shutdown (57P0x), a connection ended under a query, which carries no code.
- */
-function refusedRow(error: unknown): boolean {
-  return /^2[23]/.test(pgErrorCode(error) ?? '');
-}
 
 /** The value `ON CONFLICT DO UPDATE` would have inserted, for a column. */
 const excluded = (column: string) => sql.raw(`excluded."${column}"`);
@@ -106,7 +96,7 @@ export class InventoryService
    * their undoing.
    */
   private readonly batches = new Turns();
-  private timer?: NodeJS.Timeout;
+  private hourly?: Hourly;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -116,44 +106,30 @@ export class InventoryService
   ) {}
 
   onApplicationBootstrap(): void {
-    void this.prune();
-    // `unref`, so the timer never holds the process open at shutdown.
-    this.timer = setInterval(() => void this.prune(), PRUNE_MS);
-    this.timer.unref();
+    this.hourly = everyHour(() => this.prune());
   }
 
   async onApplicationShutdown(): Promise<void> {
-    if (this.timer) clearInterval(this.timer);
+    this.hourly?.stop();
     await this.batches.idle();
   }
 
   // --- in ------------------------------------------------------------------
 
   /**
-   * One OTLP batch, as `observedFlows` read it. Records from a node this guardian does not know, or has
-   * revoked, are dropped — the collector refuses a revoked node's credential
-   * from its next export, so these are the last of one — and so are records
-   * older than the retention, which the next prune would take anyway.
+   * One OTLP batch, as `observedFlows` read it. Records from a node this
+   * guardian does not know, or has revoked, are dropped — the collector
+   * refuses a revoked node's credential from its next export, so these are the
+   * last of one — and so are records older than the retention, which the next
+   * prune would take anyway.
    */
   async ingest(
     batch: Batch,
+    active?: ReadonlySet<string>,
   ): Promise<{ accepted: number; dropped: number; rows: number }> {
     const { flows, skipped } = batch;
     const now = Date.now();
-
-    const named = [...new Set(flows.map((f) => f.nodeId))].filter((id) =>
-      UUID.test(id),
-    );
-    const known = new Set(
-      named.length === 0
-        ? []
-        : (
-            await this.db
-              .select({ id: nodes.id })
-              .from(nodes)
-              .where(and(inArray(nodes.id, named), eq(nodes.status, 'active')))
-          ).map((n) => n.id),
-    );
+    const known = active ?? (await this.activeNodes(flows));
 
     const kept = flows.filter(
       (f) => known.has(f.nodeId) && now - f.end.getTime() < RETENTION_MS,
@@ -177,6 +153,19 @@ export class InventoryService
     };
   }
 
+  /** The active nodes a batch names, where the caller has not read them already. */
+  private async activeNodes(flows: ObservedFlow[]): Promise<Set<string>> {
+    const named = [...new Set(flows.map((f) => f.nodeId))].filter((id) =>
+      UUID.test(id),
+    );
+    if (named.length === 0) return new Set();
+    const found = await this.db
+      .select({ id: nodes.id })
+      .from(nodes)
+      .where(and(inArray(nodes.id, named), eq(nodes.status, 'active')));
+    return new Set(found.map((n) => n.id));
+  }
+
   /** A batch's records, folded into rows and written: how many rows, and how many the database refused. */
   private async write(
     kept: ObservedFlow[],
@@ -187,22 +176,11 @@ export class InventoryService
     if (rows.length === 0) return { rows: 0, refused: 0 };
     let refused: number;
     try {
-      // One statement is all or nothing on its own, and the collector's
-      // batches are one. One that takes several is one transaction, so a
-      // database lost after the first leaves none of it written.
-      refused =
-        rows.length <= ROWS_PER_STATEMENT
-          ? await this.upsertEach(this.db, rows)
-          : await this.db.transaction(async (tx) => {
-              let n = 0;
-              for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-                n += await this.upsertEach(
-                  tx,
-                  rows.slice(i, i + ROWS_PER_STATEMENT),
-                );
-              }
-              return n;
-            });
+      refused = await writeInSlices(this.db, rows, {
+        perStatement: ROWS_PER_STATEMENT,
+        statement: (db, slice) => this.upsert(db, slice),
+        dropped: (row, error) => this.dropped(row, error),
+      });
     } catch (error) {
       // Not written, so not counted: the collector sends the batch again on
       // the 503 this becomes (`OtlpController`), and counts it then.
@@ -212,58 +190,12 @@ export class InventoryService
     return { rows: rows.length, refused };
   }
 
-  /**
-   * A statement for the rows. Refused for what a row holds (`refusedRow`),
-   * each row is written again on its own, and one the database refuses is
-   * dropped: it would be refused again however often the collector sent it,
-   * and must not cost the batch every other node's records with it -- nor,
-   * alone in its batch, have the batch sent again for minutes. Answers how
-   * many rows were refused.
-   *
-   * Anything else -- the database down, restarting or out of connections --
-   * fails the batch with none of it written: its rows one by one are written
-   * in one transaction, each under a savepoint, so the 503 the collector sends
-   * the batch again on is counted then as if never seen. `db` is the pool, or
-   * the transaction of a batch of several statements, in which the statement
-   * runs under a savepoint too: a refused one would otherwise end it.
-   */
-  private async upsertEach(
-    db: Database | Transaction,
-    rows: RowDelta[],
-  ): Promise<number> {
-    try {
-      await (db === this.db
-        ? this.upsert(db, rows)
-        : db.transaction((all) => this.upsert(all, rows)));
-      return 0;
-    } catch (error) {
-      if (!refusedRow(error)) throw error;
-      if (rows.length === 1) return this.dropped(rows[0], error);
-    }
-    // Row by row, each under a savepoint, in a transaction of their own, or
-    // in the batch's: it already holds them all or none.
-    const each = async (tx: Transaction) => {
-      let refused = 0;
-      for (const row of rows) {
-        try {
-          await tx.transaction((one) => this.upsert(one, [row]));
-        } catch (error) {
-          if (!refusedRow(error)) throw error;
-          refused += this.dropped(row, error);
-        }
-      }
-      return refused;
-    };
-    return db === this.db ? this.db.transaction(each) : each(db as Transaction);
-  }
-
-  /** Says a row was dropped, and why; counts it. */
-  private dropped(row: RowDelta, error: unknown): number {
+  /** Says a row was dropped, and why. */
+  private dropped(row: RowDelta, error: unknown): void {
     this.logger.warn(
       `Dropped an inventory row for node ${row.nodeId} the database ` +
         `refused: ${(error as Error).message}`,
     );
-    return 1;
   }
 
   /**
@@ -438,6 +370,51 @@ export class InventoryService
       this.scope(realmId, q),
     ]);
     return { realm, csv: csv(scope, q) };
+  }
+
+  /**
+   * How many services changed in a realm since `at`, or across every active
+   * realm (`realmId` null), each realm's services apart: over every network's
+   * traffic, whatever the window, counted in the database rather than from
+   * an inventory read for it. A service (`pairId`'s pair, on the realm's
+   * active nodes) changed when one of its rows was first seen since -- the
+   * pair is new, or seen on another machine or with another handshake, which
+   * is how a service becomes safe or regresses -- or when it was seen since
+   * and has been quiet for a day (`QUIET_MS`, "no longer observed"). The
+   * realm itself (its 404) is the caller's to read.
+   */
+  async changedSince(realmId: string | null, at: Date): Promise<number> {
+    const t = inventoryFlows;
+    const changed = this.db
+      .select({ pair: sql`1` })
+      .from(t)
+      .innerJoin(nodes, eq(nodes.id, t.nodeId))
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          realmId ? eq(nodes.realmId, realmId) : eq(realms.status, 'active'),
+          eq(nodes.status, 'active'),
+          gt(t.lastSeen, at),
+        ),
+      )
+      .groupBy(
+        nodes.realmId,
+        t.source,
+        t.server,
+        t.serverPort,
+        t.transport,
+        sql`coalesce(${t.protocol}, '')`,
+        sql`coalesce(${t.application}, '')`,
+      )
+      .having(
+        or(
+          gt(max(t.firstSeen), at),
+          lt(max(t.lastSeen), new Date(Date.now() - QUIET_MS)),
+        ),
+      )
+      .as('changed');
+    const [row] = await this.db.select({ n: count() }).from(changed);
+    return row?.n ?? 0;
   }
 
   /**

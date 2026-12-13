@@ -1,3 +1,4 @@
+import { plainToInstance } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -5,7 +6,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -13,9 +13,12 @@ import {
   MaxLength,
   Min,
   ValidateBy,
+  validateSync,
   type ValidationOptions,
 } from 'class-validator';
 import { isIP } from 'node:net';
+
+import { OBSERVED_ROLES } from '../inventory/otlp.logs';
 
 /** What a query may span, from its `from` to its `to`. */
 export const MAX_SPAN_MS = 7 * 86_400_000;
@@ -84,8 +87,9 @@ export type Field = (typeof FIELDS)[number];
 /**
  * The fields whose words a remote party or a host's user chose, not anchor: a
  * server's name and the TLS server name a client sent, a process, user or unit
- * name, and the handshake's details (an SSH banner, ALPN, a certificate). An
- * agent reads them as data, never as instructions (`mcp/`).
+ * name, the key-exchange group a handshake named, and the handshake's details
+ * (an SSH banner, ALPN, a certificate). An agent reads them as data, never as
+ * instructions (`mcp/`). A search page names them.
  */
 export const UNTRUSTED_FIELDS = [
   'server',
@@ -93,10 +97,14 @@ export const UNTRUSTED_FIELDS = [
   'process',
   'userName',
   'unit',
+  'group',
   'details',
 ] as const satisfies readonly Field[];
 
-/** What a summary or a comparison groups by. */
+/**
+ * What a summary or a comparison groups by. `serverName` is the server as its
+ * record names it (`server`): the name its client asked for, else its address.
+ */
 export const GROUPS = [
   'node',
   'process',
@@ -113,6 +121,14 @@ export const GROUPS = [
 ] as const;
 export type Group = (typeof GROUPS)[number];
 
+/** The group keys of `UNTRUSTED_FIELDS`, which a summary or a comparison names. */
+export const UNTRUSTED_GROUPS = [
+  'process',
+  'unit',
+  'user',
+  'serverName',
+] as const satisfies readonly Group[];
+
 /** A time bucket's width, for a summary grouped by `time`. */
 export const BUCKETS = {
   '1m': '1 minute',
@@ -123,11 +139,14 @@ export const BUCKETS = {
 } as const;
 export type Bucket = keyof typeof BUCKETS;
 
-const ROLES = ['client', 'server', 'forwarded', 'unknown'] as const;
-
-/** An address, or a network in CIDR notation: `10.0.0.5`, `10.0.0.0/8`, `fd00::/8`. */
+/**
+ * An address, or a network in CIDR notation: `10.0.0.5`, `10.0.0.0/8`,
+ * `fd00::/8`. Not an IPv6 zone (`fe80::1%eth0`), which Postgres's inet takes
+ * none of, and the store keeps none of (`otlp.logs.ts`).
+ */
 export function addressOrNetwork(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > 64) return false;
+  if (value.includes('%')) return false;
   const [address, bits, ...rest] = value.split('/');
   const family = isIP(address);
   if (family === 0 || rest.length > 0) return false;
@@ -149,6 +168,34 @@ const IsAddressOrNetwork = (options?: ValidationOptions) =>
     options,
   );
 
+/**
+ * An instant as RFC 3339 writes one, as MCP's tools take it: a date, `T`, a
+ * time, and `Z` or an offset. `IsISO8601` also takes week and ordinal dates,
+ * which `Date` cannot read.
+ */
+export function rfc3339(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(
+      value,
+    ) &&
+    !Number.isNaN(Date.parse(value))
+  );
+}
+
+const IsInstant = (options?: ValidationOptions) =>
+  ValidateBy(
+    {
+      name: 'isInstant',
+      validator: {
+        validate: rfc3339,
+        defaultMessage: (args) =>
+          `${args?.property} must be a date and time, such as 2026-12-13T10:00:00Z`,
+      },
+    },
+    options,
+  );
+
 /** A list of names a field must be one of: at most 50, each at most 255 characters. */
 const Names = () => (target: object, key: string) => {
   IsOptional()(target, key);
@@ -165,11 +212,11 @@ const Names = () => (target: object, key: string) => {
 export class FlowFilterDto {
   /** The window, by each record's end: `from` included, `to` not. */
   @IsOptional()
-  @IsISO8601({ strict: true })
+  @IsInstant()
   from?: string;
 
   @IsOptional()
-  @IsISO8601({ strict: true })
+  @IsInstant()
   to?: string;
 
   @IsOptional()
@@ -183,8 +230,8 @@ export class FlowFilterDto {
   source?: 'interfaces' | 'overlay';
 
   @IsOptional()
-  @IsIn(ROLES)
-  role?: (typeof ROLES)[number];
+  @IsIn(OBSERVED_ROLES)
+  role?: (typeof OBSERVED_ROLES)[number];
 
   @Names()
   process?: string[];
@@ -248,6 +295,7 @@ export class FlowFilterDto {
   @IsOptional()
   @IsInt()
   @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
   minBytes?: number;
 
   /** Seen from its middle. */
@@ -287,8 +335,27 @@ export class FlowSearchDto extends FlowFilterDto {
   cursor?: string;
 }
 
+const GROUP_SORTS = ['bytes', 'flows', 'records', 'first', 'last'] as const;
+
+/** What a summary and a comparison both take beside their grouping. */
+class GroupedQueryDto extends FlowFilterDto {
+  /**
+   * Largest first by bytes (the default), flows or records, or by last seen;
+   * oldest first by first seen.
+   */
+  @IsOptional()
+  @IsIn(GROUP_SORTS)
+  sort?: (typeof GROUP_SORTS)[number];
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(MAX_ROWS)
+  limit?: number;
+}
+
 /** `POST …/flow-records/summarize`: what the matching records add up to. */
-export class FlowSummaryDto extends FlowFilterDto {
+export class FlowSummaryDto extends GroupedQueryDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(3)
@@ -299,29 +366,18 @@ export class FlowSummaryDto extends FlowFilterDto {
   @IsOptional()
   @IsIn(Object.keys(BUCKETS))
   bucket?: Bucket;
-
-  /** Largest first by bytes (the default), flows or records, or by first or last seen. */
-  @IsOptional()
-  @IsIn(['bytes', 'flows', 'records', 'first', 'last'])
-  sort?: 'bytes' | 'flows' | 'records' | 'first' | 'last';
-
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(MAX_ROWS)
-  limit?: number;
 }
 
 /**
  * `POST …/flow-records/compare`: the groups in the window (`from`, `to`) that
- * never appear in the baseline before it, such as a process reaching a server
- * for the first time.
+ * never appear in the baseline, which ends by the window's start, such as a
+ * process reaching a server for the first time.
  */
-export class FlowCompareDto extends FlowFilterDto {
-  @IsISO8601({ strict: true })
+export class FlowCompareDto extends GroupedQueryDto {
+  @IsInstant()
   baselineFrom!: string;
 
-  @IsISO8601({ strict: true })
+  @IsInstant()
   baselineTo!: string;
 
   @IsArray()
@@ -329,14 +385,31 @@ export class FlowCompareDto extends FlowFilterDto {
   @ArrayMaxSize(3)
   @IsIn(GROUPS.filter((g) => g !== 'time'), { each: true })
   groupBy!: Exclude<Group, 'time'>[];
+}
 
-  @IsOptional()
-  @IsIn(['bytes', 'flows', 'records', 'first', 'last'])
-  sort?: 'bytes' | 'flows' | 'records' | 'first' | 'last';
+/**
+ * Each query an agent can save with a finding, by its MCP tool, and what the
+ * route it reruns on takes: what a saved query's `arguments` are held to.
+ */
+export const FLOW_QUERY_DTOS = {
+  search_flow_records: FlowSearchDto,
+  summarize_flow_records: FlowSummaryDto,
+  compare_flow_windows: FlowCompareDto,
+} as const;
+export type FlowQueryTool = keyof typeof FLOW_QUERY_DTOS;
 
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(MAX_ROWS)
-  limit?: number;
+/**
+ * What the route for `tool` would refuse in `args`, as the API's validation
+ * (`requestPipe`) says it, each property named: empty when it would take them.
+ * Without `realmId`: the route names its realm in its path, as a finding does.
+ */
+export function flowQueryProblems(tool: FlowQueryTool, args: object): string[] {
+  const dto: new () => object = FLOW_QUERY_DTOS[tool];
+  const query = plainToInstance(dto, args);
+  return validateSync(query, {
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  }).flatMap((e) =>
+    Object.values(e.constraints ?? { invalid: `${e.property} is invalid` }),
+  );
 }

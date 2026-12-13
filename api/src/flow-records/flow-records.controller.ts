@@ -1,14 +1,22 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
   HttpCode,
   HttpStatus,
+  Injectable,
   Param,
-  ParseIntPipe,
   ParseUUIDPipe,
   Post,
+  UseInterceptors,
+  type CallHandler,
+  type ExecutionContext,
+  type NestInterceptor,
+  type PipeTransform,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { catchError, throwError, type Observable } from 'rxjs';
 
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
@@ -21,11 +29,49 @@ import {
 } from './flow-query.dto';
 import {
   FlowQueryService,
+  TooManyFlowQueries,
   type Coverage,
   type FlowPage,
   type FlowRecordView,
   type FlowSummary,
 } from './flow-query.service';
+
+/**
+ * A 429 for a flow-query limit (a service account's minute, or queries at
+ * once), with its wait in `Retry-After`, the header every other limit of the
+ * API answers with and a client backs off by.
+ */
+@Injectable()
+export class RetryAfter implements NestInterceptor {
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    return next.handle().pipe(
+      catchError((error: unknown) => {
+        if (error instanceof TooManyFlowQueries) {
+          context
+            .switchToHttp()
+            .getResponse<Response>()
+            .setHeader('Retry-After', String(error.retryAfter));
+        }
+        return throwError(() => error);
+      }),
+    );
+  }
+}
+
+/**
+ * A record's id: 1 to 15 digits, as MCP's tools take one. Past a bigint, or
+ * not a number, it is a 400 rather than an error from the database.
+ */
+export class RecordIdPipe implements PipeTransform<string, number> {
+  transform(value: string): number {
+    if (!/^\d{1,15}$/.test(value) || Number(value) < 1) {
+      throw new BadRequestException(
+        'A flow record id is a whole number of 1 to 15 digits, as a query answered it.',
+      );
+    }
+    return Number(value);
+  }
+}
 
 /**
  * A realm's flow records, as an AI agent queries them over MCP: search,
@@ -44,6 +90,7 @@ import {
  * limits).
  */
 @Controller('realms/:realmId/flow-records')
+@UseInterceptors(RetryAfter)
 export class FlowRecordsController {
   constructor(
     private readonly queries: FlowQueryService,
@@ -101,7 +148,7 @@ export class FlowRecordsController {
   @RequirePermission('flow-records:read')
   async get(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id', RecordIdPipe) id: number,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<FlowRecordView> {
     await this.realm(realmId, user);

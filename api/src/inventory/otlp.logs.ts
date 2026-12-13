@@ -23,7 +23,10 @@ import { isIP } from 'node:net';
 /** One `AnyValue`, decoded. A 64-bit integer stays exact as a bigint. */
 export type Value = string | bigint | number | boolean | Value[];
 
-/** One flow interval, as the inventory folds it. */
+/**
+ * One flow interval, as the flow store keeps it and the inventory folds it:
+ * what the inventory reads, and the rest of the record in `record`.
+ */
 export interface ObservedFlow {
   /** The `guardian_node` resource attribute: the node's id, as its export block names it. */
   nodeId: string;
@@ -34,7 +37,7 @@ export interface ObservedFlow {
   start: Date;
   end: Date;
   source: 'interfaces' | 'overlay';
-  role: 'client' | 'server' | 'forwarded' | 'unknown';
+  role: ObservedRole;
   server: string;
   serverPort: number;
   transport: string;
@@ -54,7 +57,7 @@ export interface ObservedFlow {
   bytesToClient: number;
   packetsToServer: number;
   packetsToClient: number;
-  /** The handshake's facts, for the detail sheet: see `EVIDENCE`. */
+  /** The handshake's facts, for the detail sheet and the store: see `EVIDENCE`. */
   evidence: Record<string, string | number | boolean | string[]>;
   /** The rest of the record, which the flow store keeps and the inventory does not fold. */
   record: RecordDetail;
@@ -96,6 +99,12 @@ export interface RecordDetail {
   serverIpv4: string | null;
   espClientSpi: number | null;
   espServerSpi: number | null;
+  /**
+   * The cipher suites a TLS client offered, in its order, at most
+   * `MAX_OFFERED`: a client's fingerprint, for the flow store's `details`.
+   * The inventory never reads it.
+   */
+  offeredCiphers: string[] | null;
 }
 
 /** What one request held. */
@@ -107,7 +116,16 @@ export interface Batch {
 
 const P = 'anchor.observed_flow.';
 
-const ROLES = new Set(['client', 'server', 'forwarded', 'unknown']);
+/** The host's part in a flow, as a record is stored with it. */
+export const OBSERVED_ROLES = [
+  'client',
+  'server',
+  'forwarded',
+  'unknown',
+] as const;
+export type ObservedRole = (typeof OBSERVED_ROLES)[number];
+
+const ROLES = new Set<string>(OBSERVED_ROLES);
 const KEY_EXCHANGES = new Set([
   'pqc',
   'hybrid',
@@ -133,6 +151,12 @@ const MAX_TEXT = 1024;
 const MAX_NAME = 255;
 const MAX_SHAPE = 128;
 const MAX_LIST = 128;
+/**
+ * The most offered cipher suites kept: a browser offers about twenty, and a
+ * client can offer thousands, which the collector bounds too
+ * (collector/config.yaml, `transform/records`).
+ */
+const MAX_OFFERED = 64;
 
 /**
  * The handshake facts kept as evidence, by the name the detail sheet shows:
@@ -248,7 +272,7 @@ function observedFlow(
     start: start <= end ? start : end,
     end,
     source,
-    role: (ROLES.has(role) ? role : 'unknown') as ObservedFlow['role'],
+    role: (ROLES.has(role) ? role : 'unknown') as ObservedRole,
     server,
     serverPort,
     transport,
@@ -283,6 +307,7 @@ function recordDetail(
     return n !== null && n >= 0 && n <= max ? n : null;
   };
   const relays = a.get(`${P}relays`);
+  const offered = a.get('tls.client.supported_ciphers');
   return {
     networkType: text('network.type'),
     ipProtocol: ranged(`${P}ip_protocol`, 255),
@@ -308,6 +333,12 @@ function recordDetail(
     serverIpv4: address(text(`${P}server.ipv4`)),
     espClientSpi: ranged(`${P}esp.client_spi`, 2 ** 32 - 1),
     espServerSpi: ranged(`${P}esp.server_spi`, 2 ** 32 - 1),
+    offeredCiphers: Array.isArray(offered)
+      ? offered
+          .filter((v): v is string => typeof v === 'string')
+          .slice(0, MAX_OFFERED)
+          .map((v) => clean(v, MAX_SHAPE))
+      : null,
   };
 }
 

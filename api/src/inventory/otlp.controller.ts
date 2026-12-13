@@ -45,7 +45,8 @@ import { observedFlows } from './otlp.logs';
  * (`FlowRecordsService`) and then folded into the inventory. The store goes
  * first and skips a record it already holds, so a batch the inventory could
  * not take is sent again and lands once in each: a 503 from either is a batch
- * the inventory has not counted.
+ * the inventory has not counted. So a batch the flow store cannot take is not
+ * folded into the inventory either, until it can.
  */
 @Controller('otlp')
 @Public()
@@ -64,15 +65,17 @@ export class OtlpController {
   async logs(@Body() body: unknown): Promise<Record<string, never>> {
     const batch = observedFlows(body);
     try {
-      await this.records.ingest(batch);
-      await this.inventory.ingest(batch);
+      // The batch's active nodes, read once for both.
+      const realms = await this.records.activeRealms(batch.flows);
+      await this.records.ingest(batch, realms);
+      await this.inventory.ingest(batch, new Set(realms.keys()));
     } catch (error) {
       if (error instanceof HttpException) throw error;
       this.logger.warn(
-        `Could not write an inventory batch, which the collector sends again: ${(error as Error).message}`,
+        `Could not write a batch of observed flows, which the collector sends again: ${(error as Error).message}`,
       );
       throw new ServiceUnavailableException(
-        'The inventory could not be written just now.',
+        'The batch could not be written just now.',
       );
     }
     return {};

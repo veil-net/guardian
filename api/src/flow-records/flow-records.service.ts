@@ -8,24 +8,19 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 
-import type { Transaction } from '../common/csv';
+import { UUID } from '../common/paging';
 import type { GuardianConfig } from '../config/guardian.config';
-import {
-  DRIZZLE,
-  pgErrorCode,
-  type Database,
-} from '../database/database.module';
+import { DRIZZLE, type Database } from '../database/database.module';
+import { writeInSlices } from '../database/slices';
 import { flowRecords, nodes } from '../database/schema';
 import type { Batch, ObservedFlow } from '../inventory/otlp.logs';
+import { everyHour, type Hourly } from '../common/hourly';
 
 /**
  * Postgres binds at most 65,535 parameters to one statement; a row is about
  * fifty. A collector batch (512 records) is one statement.
  */
 const ROWS_PER_STATEMENT = 1_000;
-
-/** How often records past the retention are deleted. */
-const PRUNE_MS = 60 * 60 * 1000;
 
 /**
  * Rows one prune statement deletes: a slice, so no statement holds the table
@@ -35,18 +30,14 @@ const PRUNE_SLICE = 5_000;
 
 const DAY_MS = 86_400_000;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * How far past now a record may end: a host's clock a little ahead. One dated
+ * later would outlive the retention, which counts from its end, and keep its
+ * node looking observed (coverage) after it fell silent.
+ */
+const AHEAD_MS = 5 * 60 * 1000;
 
 type NewRecord = typeof flowRecords.$inferInsert;
-
-/**
- * Whether the database refused a statement for what a row holds (SQLSTATE
- * class 22 or 23), which it would refuse again however often it was sent, as
- * the inventory tells it (`inventory.service.ts`).
- */
-function refusedRow(error: unknown): boolean {
-  return /^2[23]/.test(pgErrorCode(error) ?? '');
-}
 
 /**
  * The flow store: every observed flow record kept as it came, one row each,
@@ -59,14 +50,15 @@ function refusedRow(error: unknown): boolean {
  * again after a 503 is stored once.
  *
  * **Kept** `GUARDIAN_RECORD_RETENTION_DAYS` from each interval's end: a record
- * already older is dropped as it comes, and the rest deleted hourly, from boot.
+ * already older, or ending more than a few minutes from now (`AHEAD_MS`), is
+ * dropped as it comes, and the rest deleted hourly, from boot.
  */
 @Injectable()
 export class FlowRecordsService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(FlowRecordsService.name);
-  private timer?: NodeJS.Timeout;
+  private hourly?: Hourly;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
@@ -74,14 +66,11 @@ export class FlowRecordsService
   ) {}
 
   onApplicationBootstrap(): void {
-    void this.prune();
-    // `unref`, so the timer never holds the process open at shutdown.
-    this.timer = setInterval(() => void this.prune(), PRUNE_MS);
-    this.timer.unref();
+    this.hourly = everyHour(() => this.prune());
   }
 
   onApplicationShutdown(): void {
-    if (this.timer) clearInterval(this.timer);
+    this.hourly?.stop();
   }
 
   /** How long a record is kept, in milliseconds. */
@@ -98,19 +87,26 @@ export class FlowRecordsService
    * dropped. Throws when the database could not take the batch at all, with
    * none of it written, which the controller answers 503.
    */
-  async ingest(batch: Batch): Promise<{ stored: number; dropped: number }> {
+  async ingest(
+    batch: Batch,
+    realms?: Map<string, string>,
+  ): Promise<{ stored: number; dropped: number }> {
     const { flows, skipped } = batch;
-    const realms = await this.realmsOf(flows);
-    const since = Date.now() - this.retentionMs();
+    realms ??= await this.activeRealms(flows);
+    const now = Date.now();
+    const since = now - this.retentionMs();
     const rows = flows.flatMap((flow) => {
       const realmId = realms.get(flow.nodeId);
-      return realmId && flow.end.getTime() >= since ? [row(flow, realmId)] : [];
+      const end = flow.end.getTime();
+      return realmId && end >= since && end <= now + AHEAD_MS
+        ? [row(flow, realmId)]
+        : [];
     });
     if (rows.length < flows.length) {
       this.logger.warn(
         `Dropped ${flows.length - rows.length} flow record(s): from a node ` +
-          'this guardian does not know or has revoked, or older than the ' +
-          'store keeps',
+          'this guardian does not know or has revoked, older than the store ' +
+          'keeps, or dated ahead of now',
       );
     }
 
@@ -158,8 +154,11 @@ export class FlowRecordsService
     return deleted;
   }
 
-  /** The realm of each active node the batch names. */
-  private async realmsOf(flows: ObservedFlow[]): Promise<Map<string, string>> {
+  /**
+   * The realm of each active node the batch names: read once a batch, and
+   * handed to the inventory's ingest too (`OtlpController`).
+   */
+  async activeRealms(flows: ObservedFlow[]): Promise<Map<string, string>> {
     const named = [...new Set(flows.map((f) => f.nodeId))].filter((id) =>
       UUID.test(id),
     );
@@ -171,68 +170,20 @@ export class FlowRecordsService
     return new Map(found.map((n) => [n.id, n.realmId]));
   }
 
-  /**
-   * The rows, in one statement where they fit and one transaction where they
-   * do not. Answers how many the database refused for what they hold.
-   */
-  private async write(rows: NewRecord[]): Promise<number> {
-    if (rows.length === 0) return 0;
-    if (rows.length <= ROWS_PER_STATEMENT)
-      return this.insertEach(this.db, rows);
-    return this.db.transaction(async (tx) => {
-      let refused = 0;
-      for (let i = 0; i < rows.length; i += ROWS_PER_STATEMENT) {
-        refused += await this.insertEach(
-          tx,
-          rows.slice(i, i + ROWS_PER_STATEMENT),
-        );
-      }
-      return refused;
+  /** The rows, written in slices: how many the database refused for what they hold. */
+  private write(rows: NewRecord[]): Promise<number> {
+    return writeInSlices(this.db, rows, {
+      perStatement: ROWS_PER_STATEMENT,
+      statement: insert,
+      dropped: (r, error) => this.dropped(r, error),
     });
   }
 
-  /**
-   * A statement for the rows. Refused for what a row holds, each is written
-   * again under a savepoint and one the database refuses is dropped: it would
-   * be refused however often the collector sent it, and must not cost the
-   * batch every other record. Anything else fails the batch, none of it
-   * written. `db` is the pool, or the transaction of a larger batch, in which
-   * the statement runs under a savepoint: a refusal would otherwise end it.
-   */
-  private async insertEach(
-    db: Database | Transaction,
-    rows: NewRecord[],
-  ): Promise<number> {
-    try {
-      await (db === this.db
-        ? insert(db, rows)
-        : db.transaction((one) => insert(one, rows)));
-      return 0;
-    } catch (error) {
-      if (!refusedRow(error)) throw error;
-      if (rows.length === 1) return this.dropped(rows[0], error);
-    }
-    const each = async (tx: Transaction) => {
-      let refused = 0;
-      for (const r of rows) {
-        try {
-          await tx.transaction((one) => insert(one, [r]));
-        } catch (error) {
-          if (!refusedRow(error)) throw error;
-          refused += this.dropped(r, error);
-        }
-      }
-      return refused;
-    };
-    return db === this.db ? this.db.transaction(each) : each(db as Transaction);
-  }
-
-  private dropped(r: NewRecord, error: unknown): number {
+  private dropped(r: NewRecord, error: unknown): void {
     this.logger.warn(
       `Dropped a flow record from node ${r.nodeId} the database refused: ` +
         (error as Error).message,
     );
-    return 1;
   }
 }
 
@@ -245,9 +196,28 @@ async function insert(
     .insert(flowRecords)
     .values(rows)
     .onConflictDoNothing({
-      target: [flowRecords.nodeId, flowRecords.flowId, flowRecords.endTime],
+      target: [
+        flowRecords.nodeId,
+        flowRecords.endTime,
+        flowRecords.flowId,
+        flowRecords.startTime,
+      ],
     });
 }
+
+/**
+ * The handshake facts a row has a column for (`row`), which its `details`
+ * leave out rather than keep twice.
+ */
+const IN_COLUMNS = new Set([
+  'network.protocol.name',
+  'payload',
+  'incomplete',
+  'joined',
+  'tls.protocol.version',
+  'tls.cipher',
+  'tls.client.server_name',
+]);
 
 /** One record as its row. */
 function row(f: ObservedFlow, realmId: string): NewRecord {
@@ -299,6 +269,14 @@ function row(f: ObservedFlow, realmId: string): NewRecord {
     bytesToClient: f.bytesToClient,
     packetsToServer: f.packetsToServer,
     packetsToClient: f.packetsToClient,
-    details: f.evidence,
+    details: {
+      ...Object.fromEntries(
+        Object.entries(f.evidence).filter(([key]) => !IN_COLUMNS.has(key)),
+      ),
+      // The store's alone: the inventory never reads what a client offered.
+      ...(r.offeredCiphers
+        ? { 'tls.client.supported_ciphers': r.offeredCiphers }
+        : {}),
+    },
   };
 }
