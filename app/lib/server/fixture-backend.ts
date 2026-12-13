@@ -83,8 +83,8 @@ import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-ag
 import { createFixtureAgents } from "@/lib/server/fixture-agent"
 import { createFixtureFindings } from "@/lib/server/fixture-findings"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
-import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
-import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
+import { AuditFile, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
+import { createFixturePki, PkiFile } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
 import { ROLE_LADDER, type ConfluxNode, type OverlayRealm, type Role } from "@/lib/guardian/types"
 
@@ -553,15 +553,21 @@ function createFixtureBackend(): FixtureBackend {
     serviceAccounts = [sa, ...serviceAccounts]
     return { serviceAccount: sa, clientSecret: `gsec_${hex(saId, 32)}` }
   }
-  /** A change an agent's owner makes to its account: its scopes, realms or whether it is enabled. */
+  /** A change to an account, an admin's on Service accounts or an agent's owner's: given, or worked out from it as it is. */
   const updateServiceAccount = (
     id: string,
-    change: Partial<Pick<ApiServiceAccount, "scopes" | "enabled" | "realmScope" | "realmIds">>
+    change:
+      | Partial<Pick<ApiServiceAccount, "scopes" | "enabled" | "realmScope" | "realmIds" | "description" | "expiresAt" | "expired">>
+      | ((current: ApiServiceAccount) => Partial<ApiServiceAccount>)
   ) => {
     const existing = serviceAccounts.find((s) => s.id === id)
     if (!existing) throw new Refusal(404, "Service account not found")
     if (existing.revoked) throw new Refusal(409, "Cannot modify a revoked service account.")
-    const updated: ApiServiceAccount = { ...existing, ...change, updatedAt: stamp() }
+    const updated: ApiServiceAccount = {
+      ...existing,
+      ...(typeof change === "function" ? change(existing) : change),
+      updatedAt: stamp(),
+    }
     serviceAccounts = serviceAccounts.map((s) => (s.id === id ? updated : s))
     return updated
   }
@@ -596,6 +602,7 @@ function createFixtureBackend(): FixtureBackend {
         ...serviceAccountEvents,
       ]
     },
+    realms: () => realms.filter((r) => r.status === "active").map((r) => ({ id: r.id, createdAt: r.createdAt })),
     me: { username: me.username, subject: me.id },
     now: getNow(),
   })
@@ -667,6 +674,8 @@ function createFixtureBackend(): FixtureBackend {
         if (!id) {
           if (method !== "GET") throw new Refusal(403, "Forbidden resource")
         } else {
+          // The API's pipes refuse a findings or flow-records request before its controller checks access.
+          if (b === "findings" || b === "flow-records") findingsOf.check(method, path.split("/").filter(Boolean), body)
           const membership = myMemberships.find((m) => m.realmId === id)
           if (!membership) throw new Refusal(404, "Realm not found")
           const isOperator = membership.access === "operator"
@@ -733,13 +742,7 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (a === "audit") {
-      let answer: unknown
-      try {
-        answer = audit(method, path.split("/").filter(Boolean), query, body, caller)
-      } catch (e) {
-        if (e instanceof AuditRefusal) throw new Refusal(e.status, e.message)
-        throw e
-      }
+      const answer = audit(method, path.split("/").filter(Boolean), query, body, caller)
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer instanceof AuditFile ? new Download(answer.file) : answer
     }
@@ -762,8 +765,10 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (a === "findings" || (a === "realms" && (b === "findings" || b === "flow-records"))) {
-      // The realm first, as the API's controllers look it up before anything else.
-      if (a === "realms") realmOf(id)
+      // The API's pipes first, then its access check, then its lookups: a report and the flow records look the
+      // realm up (404 for none), every other route reads a finding of the realm, which answers 404 for none.
+      findingsOf.check(method, path.split("/").filter(Boolean), body)
+      if (a === "realms" && (b === "flow-records" || (b === "findings" && method === "POST" && !nodeId))) realmOf(id)
       const answer = findingsOf(method, path.split("/").filter(Boolean), query, body, {
         readable: (realmId) => !scopedRealms || scopedRealms.includes(realmId),
         person,
@@ -773,13 +778,8 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (a === "pki") {
-      try {
-        const answer = pki(method, path.split("/").filter(Boolean), query, body)
-        return answer instanceof PkiFile ? new Download(answer.file) : answer
-      } catch (e) {
-        if (e instanceof PkiRefusal) throw new Refusal(e.status, e.message)
-        throw e
-      }
+      const answer = pki(method, path.split("/").filter(Boolean), query, body)
+      return answer instanceof PkiFile ? new Download(answer.file) : answer
     }
 
     if (a === "guardian" && id === "checklist") {
@@ -954,20 +954,15 @@ function createFixtureBackend(): FixtureBackend {
         const made = createServiceAccount(body as CreateServiceAccountBody, me.username)
         return new Answer(201, { ...made, mcpUrl, tokenUrl })
       }
-      const existing = serviceAccounts.find((s) => s.id === id)
-      if (!existing) throw new Refusal(404, "Service account not found")
-      if (id && !b && method === "GET") return existing
       if (id && !b && method === "PATCH") {
-        if (existing.revoked) throw new Refusal(409, "Cannot modify a revoked service account.")
+        // The body first, as the API's pipe refuses it before the account is looked up.
         const raw = body as Record<string, unknown>
         if ("name" in raw) throw new Refusal(400, "property name should not exist")
         const input = body as UpdateServiceAccountBody
         if (input.expiresInDays !== undefined && (!Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365)) {
           throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
         }
-        const now = stamp()
-        const updated: ApiServiceAccount = {
-          ...existing,
+        const updated = updateServiceAccount(id, (existing) => ({
           description: input.description !== undefined ? input.description.trim() : existing.description,
           scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
           realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
@@ -985,11 +980,14 @@ function createFixtureBackend(): FixtureBackend {
               ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
               : existing.expiresAt,
           expired: input.expiresInDays !== undefined ? false : existing.expired,
-          updatedAt: now,
-        }
-        serviceAccounts = serviceAccounts.map((s) => (s.id === id ? updated : s))
+        }))
+        // An admin's enable or disable is theirs: an agent's account is no longer one its tasks paused.
+        if (input.enabled !== undefined) agents.adminSet(id)
         return updated
       }
+      const existing = serviceAccounts.find((s) => s.id === id)
+      if (!existing) throw new Refusal(404, "Service account not found")
+      if (id && !b && method === "GET") return existing
       if (id && b === "rotate" && method === "POST") return rotateServiceAccount(id)
       if (id && !b && method === "DELETE") {
         if (existing.revoked) throw new Refusal(409, "Service account is already revoked.")

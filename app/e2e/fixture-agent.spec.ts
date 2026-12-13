@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto"
 
 import { expect, test } from "@playwright/test"
 
-import type { ApiAgentAccountChange, ApiServiceAccount } from "@/lib/guardian/api-types"
-import { SCOPED_MANAGER_SESSION } from "@/lib/guardian/fixtures"
+import { agentAccountName } from "@/components/console/agent/account-name"
+import type { ApiAgentAccountChange, ApiAgentTask, ApiServiceAccount } from "@/lib/guardian/api-types"
+import { FIXTURE_AGENT_NAME, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
+import { getNow } from "@/lib/guardian/format"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
+import { zonedMidnight } from "@/lib/server/fixture-findings"
 
 // The fixture backend itself, not a screen: one project runs it.
 test.skip(({ isMobile }) => isMobile, "no screen")
@@ -18,6 +21,8 @@ test.skip(({ isMobile }) => isMobile, "no screen")
 type Caller = { role?: string }
 const ADMIN: Caller = { role: "admin" }
 const SCOPED: Caller = { role: "scoped-manager" }
+/** The fixture console's own person, with a manager's role: what their agent holds outgrows them. */
+const MANAGER: Caller = { role: "manager" }
 
 function backend() {
   const call = fixtureBackendFor(`spec-${randomUUID()}`)
@@ -79,17 +84,31 @@ test.describe("the agent's OAuth approval", () => {
       ["linked", "failed"],
       ["linked", "done"],
     ])
+    expect(events.every((e: { actor: string; name: string }) => e.actor === SESSION.username)).toBe(true)
+    expect(events.every((e: { actor: string; name: string }) => e.name === FIXTURE_AGENT_NAME)).toBe(true)
     expect(events[0].detail).toEqual({ client: "ChatGPT", linkId: link.id })
-    expect(events[1].detail.client).toBe("ChatGPT")
+    expect(events[1].detail).toMatchObject({ client: "ChatGPT", approved: false })
+    expect(events[2].detail).toMatchObject({ client: "ChatGPT", approved: true })
     expect(events[1].error).toBe("r.okafor refused to link ChatGPT.")
   })
 
-  test("a manager's agent is named as the API names it, and an admin's revoked agent starts over", () => {
+  test("a manager's agent is named as the API names it, and an admin's revoked agent is gone", () => {
     const api = backend()
     expect(api("POST", "/agent/tasks/hunt/on", {}, SCOPED).body.account.name).toBe("agent-t.chen")
     const own = api("GET", "/agent/account").body.account
     expect(api("DELETE", `/service-accounts/${own.id}`).status).toBe(204)
     expect(api("GET", "/agent/account").body.account).toBeNull()
+  })
+
+  test("an agent's name is the API's `defaultName` of its owner's username", () => {
+    expect(agentAccountName("T Chen")).toBe("agent-t-chen")
+    expect(agentAccountName("__x")).toBe("agent-x")
+    // Cut at 63 characters, where a `.` falls, which a name may not end with.
+    const long = agentAccountName(`${"a".repeat(56)}.${"b".repeat(14)}`)
+    expect(long).toBe(`agent-${"a".repeat(56)}`)
+    expect(long.length).toBeLessThanOrEqual(63)
+    expect(agentAccountName("___")).toBe("agent")
+    expect(agentAccountName(null)).toBe("agent-agent")
   })
 
   test("an agent follows its owner down: no realm operated, and it is disabled with every task off", () => {
@@ -109,6 +128,58 @@ test.describe("the agent's OAuth approval", () => {
     const refused = api("POST", "/agent/oauth/preview", request(account.clientId))
     expect(refused.status).toBe(400)
     expect(refused.body).toEqual({ error: "invalid_client", message: "agent-r.okafor is disabled or expired." })
+  })
+
+  test("an account an admin disabled stays disabled whatever its owner turns on or off", () => {
+    const api = backend()
+    const account = accountNamed(api, "agent-r.okafor")
+    api("PATCH", `/service-accounts/${account.id}`, { enabled: false })
+    expect(api("PUT", "/agent/account/block", { blockNodes: false }).body.account.enabled).toBe(false)
+    expect(api("POST", "/agent/tasks/quantum-safety/off", {}).body.account.enabled).toBe(false)
+    expect(api("POST", "/agent/tasks/quantum-safety/on", {}).body.account.enabled).toBe(false)
+    expect(api("POST", "/agent/tasks/quantum-safety/off", {}).body.account.enabled).toBe(false)
+    const off = api("POST", "/agent/tasks/hunt/off", {}).body as ApiAgentAccountChange
+    expect(off.account!.enabled).toBe(false)
+    // Disabled by an admin, not paused by its tasks.
+    expect(off.pausedByTasks).toBe(false)
+    expect(api("POST", "/agent/tasks/hunt/on", {}).body.account.enabled).toBe(false)
+    expect(api("POST", "/agent/oauth/preview", request(account.clientId)).status).toBe(400)
+  })
+
+  test("an agent its owner's realms took down is not turned on again over a realm they no longer operate", () => {
+    const api = backend()
+    api("POST", "/agent/tasks/hunt/on", {}, SCOPED)
+    api("PATCH", `/realms/lab/members/${SCOPED_MANAGER_SESSION.subject}`, { access: "viewer" })
+    const again = api("POST", "/agent/tasks/hunt/on", {}, SCOPED)
+    expect(again.status).toBe(400)
+    expect(again.body.message).toBe("You operate no realm, so your agent would see none.")
+    expect(api("GET", "/agent/account", undefined, SCOPED).body.account.enabled).toBe(false)
+    // Made an operator again, the owner turns it on, and the account guardian paused is enabled with it.
+    api("PATCH", `/realms/lab/members/${SCOPED_MANAGER_SESSION.subject}`, { access: "operator" })
+    const back = api("POST", "/agent/tasks/hunt/on", {}, SCOPED).body as ApiAgentAccountChange
+    expect(back.account).toMatchObject({ enabled: true, realmScope: "specific", realmIds: ["lab"] })
+  })
+
+  test("taking blocking away is never refused, whatever the owner's role now holds", () => {
+    const api = backend()
+    api("POST", "/agent/tasks/quantum-safety/on", {})
+    api("PUT", "/agent/account/block", { blockNodes: true })
+    const on = api("PUT", "/agent/account/block", { blockNodes: true }, MANAGER)
+    expect(on.status).toBe(403)
+    const off = api("PUT", "/agent/account/block", { blockNodes: false }, MANAGER)
+    expect(off.status).toBe(200)
+    expect(off.body.account.scopes).not.toContain("node-control:write")
+  })
+
+  test("turning a task on refuses the bodies the API refuses", () => {
+    const api = backend()
+    const loose = api("POST", "/agent/tasks/quantum-safety/on", { realmIds: ["lab"] })
+    expect(loose.status).toBe(400)
+    expect(loose.body.message).toBe('realmIds may be given only with realmScope "specific".')
+    const renamed = api("POST", "/agent/tasks/quantum-safety/on", { name: "agent-other" })
+    expect(renamed.status).toBe(400)
+    expect(renamed.body.message).toBe("name is given only when the account is made: rename it on Service accounts.")
+    expect(api("POST", "/agent/tasks/hunt/on", { realmIds: ["lab"] }, SCOPED).status).toBe(400)
   })
 })
 
@@ -145,18 +216,41 @@ test.describe("the agent's account", () => {
     expect(off.account!.scopes).toContain("audit-logs:read")
     expect(off.account!.scopes).not.toContain("findings:write")
     expect(off.account!.enabled).toBe(false)
+    expect(off.pausedByTasks).toBe(true)
     const on = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
     expect(on.account!.enabled).toBe(true)
+    expect(on.pausedByTasks).toBe(false)
+    // Paused again, then enabled by an admin and disabled by one: the next task turned on leaves it theirs.
+    api("POST", "/agent/tasks/hunt/off", {})
+    api("PATCH", `/service-accounts/${account.id}`, { enabled: true })
+    expect(api("GET", "/agent/account").body.pausedByTasks).toBe(false)
+    api("PATCH", `/service-accounts/${account.id}`, { enabled: false })
+    expect(api("POST", "/agent/tasks/hunt/on", {}).body.account.enabled).toBe(false)
     expect(on.account!.id).toBe(account.id)
   })
 
-  test("a revoked account's tasks still read as set, and turning one off needs no live account", () => {
+  test("a revoked account shows every task off, and turning one off needs no live account", () => {
     const api = backend()
     api("DELETE", `/service-accounts/${accountNamed(api, "agent-r.okafor").id}`)
     const view = api("GET", "/agent/account").body
     expect(view.account).toBeNull()
-    expect(view.tasks.hunt).toBe(true)
-    expect(api("POST", "/agent/tasks/hunt/off", {}).status).toBe(200)
+    expect(view.tasks).toEqual({ hunt: false, "quantum-safety": false })
+    expect(view.blockNodes).toBe(false)
+    const off = api("POST", "/agent/tasks/hunt/off", {})
+    expect(off.status).toBe(200)
+    expect(off.body.tasks).toEqual({ hunt: false, "quantum-safety": false })
+  })
+
+  test("a task that is off is never due, and never overdue", () => {
+    const api = backend()
+    const tasks = () => api("GET", "/agent/tasks").body as ApiAgentTask[]
+    const plan = tasks().find((t) => t.task === "quantum-safety")!
+    expect(plan.enabled).toBe(false)
+    expect(plan.lastCheckIn).not.toBeNull()
+    expect(plan).toMatchObject({ state: "on-time", dueBy: null })
+    expect(tasks().find((t) => t.task === "hunt")!.dueBy).not.toBeNull()
+    api("POST", "/agent/tasks/hunt/off", {})
+    expect(tasks().find((t) => t.task === "hunt")).toMatchObject({ state: "on-time", dueBy: null })
   })
 
   test("refuses a manager who operates no realm, and a return address the API refuses", () => {
@@ -182,6 +276,34 @@ test.describe("the agent's account", () => {
     expect(slower.some((r: { gapBefore: boolean }) => r.gapBefore)).toBe(false)
   })
 
+  test("a change the API's pipe refuses is a 400 before the account is looked up", () => {
+    const api = backend()
+    const account = accountNamed(api, FIXTURE_AGENT_NAME)
+    api("DELETE", `/service-accounts/${account.id}`)
+    const renamed = api("PATCH", `/service-accounts/${account.id}`, { name: "x" })
+    expect(renamed.status).toBe(400)
+    expect(api("PATCH", `/service-accounts/${randomUUID()}`, { name: "x" }).status).toBe(400)
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true }).status).toBe(409)
+  })
+
+  test("the next run starts where the realm furthest behind stopped, or one cadence back for a realm never named", () => {
+    const api = backend()
+    const next = api("GET", "/agent/runs/last", undefined, ADMIN, "task=hunt").body
+    const newest = api("GET", "/agent/runs", undefined, ADMIN, "task=hunt&limit=1").body.items[0]
+    expect(next).toMatchObject({ task: "hunt", from: newest.to })
+    expect(newest.realms).toContain(next.behind)
+    expect(next.run.to).toBe(newest.to)
+    const hunt = (api("GET", "/agent/tasks").body as ApiAgentTask[]).find((t) => t.task === "hunt")!
+    expect(hunt.behind).toBe(next.behind)
+    expect(Date.parse(hunt.dueBy!)).toBe(Date.parse(newest.to) + 2 * 60 * 60_000)
+    // With no agent, there is no next run; a manager's new one never checked in, so it starts one cadence back.
+    expect(api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt").body).toBeNull()
+    api("POST", "/agent/tasks/hunt/on", {}, SCOPED)
+    const fresh = api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt").body
+    expect(fresh).toMatchObject({ behind: "lab", run: null })
+    expect(Math.abs(getNow() - 60 * 60_000 - Date.parse(fresh.from))).toBeLessThan(60_000)
+  })
+
   test("routes the API lacks are 404, and what is only the agent's is refused a person", () => {
     const api = backend()
     expect(api("DELETE", "/agent/account").status).toBe(404)
@@ -189,7 +311,10 @@ test.describe("the agent's account", () => {
     const checkIn = api("POST", "/agent/check-ins", {})
     expect(checkIn.status).toBe(403)
     expect(checkIn.body.message).toBe("A run is checked in by the agent's service account.")
-    expect(api("POST", "/agent/check-ins", {}, { role: "user" }).status).toBe(403)
+    // A user is stopped at the role gate, before the route's own refusal.
+    const user = api("POST", "/agent/check-ins", {}, { role: "user" })
+    expect(user.status).toBe(403)
+    expect(user.body.message).toBe("Forbidden resource")
   })
 })
 
@@ -244,8 +369,30 @@ test.describe("the agent's findings", () => {
 
   test("a person may not report or update a finding: the agent does", () => {
     const api = backend()
-    expect(api("POST", "/realms/office/findings", {}).status).toBe(403)
-    expect(api("POST", `/realms/office/findings/${scan}/updates`, {}).status).toBe(403)
+    const agentOnly = /^Findings are reported and updated by the agent's service account/
+    const report = {
+      title: "Port scan",
+      summary: "A scan of the office range.",
+      severity: "high",
+      category: "scanning",
+      confidence: "high",
+    }
+    for (const [path, body] of [
+      ["/realms/office/findings", report],
+      [`/realms/office/findings/${scan}/updates`, {}],
+    ] as const) {
+      const refused = api("POST", path, body)
+      expect(refused.status).toBe(403)
+      expect(refused.body.message).toMatch(agentOnly)
+    }
+    // A report the API's pipe would refuse is a 400 first, as for anyone.
+    const empty = api("POST", "/realms/office/findings", {})
+    expect(empty.status).toBe(400)
+    expect(empty.body.message).toBe("title must be a string")
+    // A user is stopped at the role gate.
+    const user = api("POST", "/realms/office/findings", report, { role: "user" })
+    expect(user.status).toBe(403)
+    expect(user.body.message).toBe("Forbidden resource")
   })
 
   test("coverage marks a node that should report and is silent, and an unknown realm is 404", () => {
@@ -272,15 +419,20 @@ test.describe("the agent's findings", () => {
     const api = backend()
     api("PATCH", `/realms/lab/members/${SCOPED_MANAGER_SESSION.subject}`, { access: "viewer" })
     expect(api("POST", "/realms/lab/flow-records/search", { process: ["rsync"] }, SCOPED).status).toBe(200)
-    expect(api("GET", "/findings", undefined, SCOPED).body.items.length).toBeGreaterThan(0)
+    const lab = api("GET", "/findings", undefined, SCOPED, "realm=lab").body.items as { id: string }[]
+    expect(lab.length).toBeGreaterThan(0)
     api("DELETE", "/realms/lab")
-    const left = api("GET", "/findings", undefined, SCOPED).body.items as { realmId: string }[]
-    expect(left.filter((f) => f.realmId === "lab")).toHaveLength(0)
+    // Named, an archived realm's findings are an admin's to read, not a manager's.
+    expect(api("GET", "/findings", undefined, ADMIN, "realm=lab").body.items.length).toBeGreaterThan(0)
+    expect(api("GET", "/findings", undefined, SCOPED, "realm=lab").body.items).toHaveLength(0)
+    expect(api("GET", `/realms/lab/findings/${lab[0].id}`, undefined, SCOPED).status).toBe(404)
   })
 
   test("one who only views a realm reads its findings, and may not decide them or tick a step", () => {
     const api = backend()
-    // t.chen views field, which has an open finding.
+    // t.chen is made a viewer of field, which has an open finding.
+    const added = api("POST", "/realms/field/members", { subject: SCOPED_MANAGER_SESSION.subject, access: "viewer" })
+    expect(added.status).toBe(201)
     const open = (api("GET", "/findings", undefined, SCOPED).body.items as { id: string; realmId: string }[]).find(
       (f) => f.realmId === "field"
     )!
@@ -346,20 +498,105 @@ test.describe("the agent's findings", () => {
     expect(api("GET", "/findings/summary", undefined, ADMIN, "tz=Mars/Olympus").status).toBe(400)
   })
 
+  test("a zone's day starts at its first instant, as the API's: midnight, or later where a change skips midnight", () => {
+    // Santiago and Havana skip midnight in spring, Beirut too, east of UTC; London changes at 01:00.
+    expect(new Date(zonedMidnight(2026, 8, 6, "America/Santiago")).toISOString()).toBe("2026-09-06T04:00:00.000Z")
+    expect(new Date(zonedMidnight(2026, 2, 8, "America/Havana")).toISOString()).toBe("2026-03-08T05:00:00.000Z")
+    expect(new Date(zonedMidnight(2026, 2, 29, "Asia/Beirut")).toISOString()).toBe("2026-03-28T22:00:00.000Z")
+    expect(new Date(zonedMidnight(2026, 2, 29, "Europe/London")).toISOString()).toBe("2026-03-29T00:00:00.000Z")
+    // Santiago's autumn turns 00:00 back to 23:00: the day starts at the 00:00 that stays, as the API's does.
+    expect(new Date(zonedMidnight(2026, 3, 5, "America/Santiago")).toISOString()).toBe("2026-04-05T04:00:00.000Z")
+  })
+
   test("a finding answers its latest timeline with how many entries it has", () => {
     const api = backend()
     const detail = api("GET", `/realms/office/findings/${scan}`).body
     expect(detail.timelineTotal).toBe(detail.timeline.length)
   })
 
-  test("its saved query is one the API would save: a window of at most 7 days, no realmId, no node it cannot read", () => {
+  test("its saved query is one the API would save: a window of at most 7 days, and no realmId", () => {
     const api = backend()
     const args = api("GET", `/realms/office/findings/${scan}`).body.queries[0].arguments
     expect(typeof args.from).toBe("string")
     expect(Date.parse(args.to) - Date.parse(args.from)).toBeLessThan(7 * 24 * 3_600_000 + 1)
     expect(args.realmId).toBeUndefined()
-    for (const node of args.nodes ?? [])
-      expect(node).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    // The fixture fleet's node ids are not the UUIDs the API takes, so the seed names none.
+    expect(args.nodes).toBeUndefined()
+  })
+
+  test("a request the API's pipes refuse is a 400 before any access or lookup refusal", () => {
+    const api = backend()
+    // A realm the manager cannot see, and one that does not exist.
+    const unseen = api("POST", "/realms/office/flow-records/search", { process: "python3" }, SCOPED)
+    expect(unseen.status).toBe(400)
+    expect(unseen.body.message).toBe("process must be an array")
+    expect(api("POST", "/realms/nope/findings", {}).status).toBe(400)
+    expect(api("GET", "/realms/office/findings/not-a-uuid").status).toBe(400)
+    // A step's index is checked before the finding is looked up.
+    const missing = api("POST", `/realms/office/findings/${randomUUID()}/actions/x/done`, {})
+    expect(missing.status).toBe(400)
+    expect(missing.body.message).toBe("Validation failed (numeric string is expected)")
+  })
+
+  test("one record is asked for by the id a query answered, as the API's pipe reads it", () => {
+    const api = backend()
+    const id = api("GET", `/realms/office/findings/${scan}`).body.evidence[0].record.id as string
+    expect(api("GET", `/realms/office/flow-records/0${id}`).status).toBe(200)
+    for (const bad of ["0", "-1", "abc", "1234567890123456"]) {
+      const refused = api("GET", `/realms/office/flow-records/${bad}`)
+      expect(refused.status).toBe(400)
+      expect(refused.body.message).toBe("A flow record id is a whole number of 1 to 15 digits, as a query answered it.")
+    }
+  })
+
+  test("a search filters by key exchange as by every other name, a list", () => {
+    const api = backend()
+    expect(api("POST", "/realms/office/flow-records/search", { keyExchange: "x25519" }).status).toBe(400)
+    const none = api("POST", "/realms/office/flow-records/search", { keyExchange: ["no-such-group"] }).body
+    expect(none.records).toHaveLength(0)
+  })
+
+  test("a finding's evidence reads oldest first, as the API orders it", () => {
+    const api = backend()
+    const added = (api("GET", `/realms/office/findings/${scan}`).body.evidence as { addedAt: string }[]).map(
+      (e) => e.addedAt
+    )
+    expect(added).toEqual([...added].sort())
+  })
+
+  test("a summary from a given time counts its first day from that time", () => {
+    const api = backend()
+    const opened = (api("GET", "/findings", undefined, ADMIN, "limit=200").body.items as { createdAt: string }[])
+      .map((f) => Date.parse(f.createdAt))
+      .sort((x, y) => y - x)[0]
+    // A minute after the newest finding was made: it falls before the summary, on no day.
+    const from = new Date(opened + 60_000).toISOString()
+    const zoned = api("GET", "/findings/summary", undefined, ADMIN, `from=${from}&tz=Europe/London&days=2`).body
+    expect(zoned.from).toBe(from)
+    const day0 = Object.values(zoned.perDay[0] as Record<string, number>).reduce((n, v) => n + v, 0)
+    const plain = api("GET", "/findings/summary", undefined, ADMIN, `from=${from}&days=2`).body
+    expect(day0).toBe(Object.values(plain.perDay[0] as Record<string, number>).reduce((n, v) => n + v, 0))
+  })
+
+  test("the list refuses a cursor the API would not have made", () => {
+    const api = backend()
+    for (const forged of [
+      "2026-12-13|x",
+      `2026-12-13|${randomUUID()}`,
+      "not a date|00000000-0000-4000-8000-000000000000",
+    ])
+      expect(
+        api("GET", "/findings", undefined, ADMIN, `cursor=${Buffer.from(forged).toString("base64url")}`).status
+      ).toBe(400)
+  })
+
+  test("a finding that follows a closed one says so where it was reported", () => {
+    const api = backend()
+    const later = (
+      api("GET", "/findings", undefined, ADMIN, "limit=200").body.items as { id: string; previousId: string | null }[]
+    ).find((f) => f.previousId)!
+    const reported = api("GET", `/realms/office/findings/${later.id}`).body.timeline[0]
+    expect(reported).toMatchObject({ action: "reported", details: { previousId: later.previousId } })
   })
 
   test("a summary marks its untrusted group keys, a search its untrusted fields, and groups as asked", () => {

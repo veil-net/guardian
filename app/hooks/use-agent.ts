@@ -13,13 +13,11 @@ import type {
   ApiLinkPreview,
   ApiLinkRefusal,
   ApiRotatedServiceAccount,
-  ApiServiceAccount,
-  ApiServiceAccountsList,
 } from "@/lib/guardian/api-types"
 import type { AccountRealmScope } from "@/lib/guardian/types"
 import { jsonBody, read, readOnce, recordQuery, retryUnlessAnswered } from "@/lib/query"
 import { useRefresh } from "@/hooks/use-refresh"
-import { serviceAccountKeys } from "@/hooks/use-service-accounts"
+import { putServiceAccount, serviceAccountKeys } from "@/hooks/use-service-accounts"
 
 /**
  * A person's AI agent: their own account, what it does, its runs, and the AI
@@ -94,22 +92,9 @@ function useAgentLinks(enabled: boolean) {
  * loaded, made or replaced by id.
  */
 function putAccount(client: QueryClient, change: ApiAgentAccountChange) {
-  const { account, tasks, blockNodes, redirectUris } = change
-  client.setQueryData<ApiAgentAccount>(agentKeys.account, { account, tasks, blockNodes, redirectUris })
+  const { account, tasks, blockNodes, redirectUris, pausedByTasks } = change
+  client.setQueryData<ApiAgentAccount>(agentKeys.account, { account, tasks, blockNodes, redirectUris, pausedByTasks })
   if (account) putServiceAccount(client, account)
-}
-
-function putServiceAccount(client: QueryClient, account: ApiServiceAccount) {
-  client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
-    list
-      ? {
-          ...list,
-          serviceAccounts: list.serviceAccounts.some((s) => s.id === account.id)
-            ? list.serviceAccounts.map((s) => (s.id === account.id ? account : s))
-            : [account, ...list.serviceAccounts],
-        }
-      : list
-  )
 }
 
 /** Each write to the agent's account is in Service accounts' record: the API's to say. */
@@ -174,9 +159,11 @@ function useSetAgentCadence() {
       client.setQueryData<ApiAgentTask[]>(agentKeys.tasks, (tasks) =>
         tasks?.map((t) => (t.task === task ? { ...t, cadenceMinutes } : t))
       ),
-    // When it turns overdue moves with the cadence: the API's to say.
-    onSettled: (_data, _error, _vars, _result, { client }) =>
-      void client.invalidateQueries({ queryKey: agentKeys.tasks, exact: true }),
+    // When it turns overdue moves with the cadence, and the change is in Service accounts' record: the API's to say.
+    onSettled: (_data, _error, _vars, _result, { client }) => {
+      void client.invalidateQueries({ queryKey: agentKeys.tasks, exact: true })
+      invalidateEvents(client)
+    },
   })
 }
 
@@ -201,6 +188,7 @@ function useSetAgentRedirects() {
       ),
     onSuccess: (redirectUris, _vars, _result, { client }) =>
       client.setQueryData<ApiAgentAccount>(agentKeys.account, (a) => (a ? { ...a, redirectUris } : a)),
+    onSettled: (_data, _error, _vars, _result, { client }) => invalidateEvents(client),
   })
 }
 

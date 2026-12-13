@@ -71,9 +71,10 @@ import { NoMatch } from "@/components/console/data-toolbar"
  * decrypt later threatens, each by the at-risk flows its change fixes, as the
  * API works it out from the inventory. The side that must change for each,
  * how much it fixes, the running total, and what a stricter policy would add.
- * Where an AI agent has written its analysis of a realm's plan, the steps it
- * named come first in its order, with its owners, dates and guidance, and the
- * computed plan is one click away. Auditors and up.
+ * Where an AI agent has written its analysis of a realm's plan, over the NIST
+ * plan and the window it wrote for, the steps it named come first in its
+ * order, with its owners, dates and guidance, and the computed plan is one
+ * click away. Auditors and up.
  */
 export function PlanView() {
   return (

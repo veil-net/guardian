@@ -142,7 +142,7 @@ function Figures({ summary, tasks }: { summary: SummaryRead; tasks: HuntRead }) 
         label: "About time to acknowledge",
         text: "From the agent reporting a finding to a person acknowledging it: the median over the last 30 days.",
       },
-      figure: s?.acknowledgeMedianMinutes != null ? uptime(Math.round(s.acknowledgeMedianMinutes) * 60) : "—",
+      figure: s?.acknowledgeMedianMinutes != null ? uptime(Math.round(s.acknowledgeMedianMinutes * 60)) : "—",
       context: s?.acknowledgeMedianMinutes != null ? "median over 30 days" : "none acknowledged in 30 days",
       state: summaryState(summary),
     },
@@ -424,7 +424,7 @@ function FindingsTable({
                         </RowOpenButton>
                         <span className="text-foreground/60">
                           {realmName(f.realmId)} · {plural(f.evidenceCount, "record")} · first seen{" "}
-                          <span className="font-mono tabular-nums">{ftime(f.firstSeen)}</span>
+                          <span className="font-mono tabular-nums">{ftime(f.firstSeen)} UTC</span>
                         </span>
                       </span>
                     </TableCell>

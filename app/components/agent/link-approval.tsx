@@ -9,7 +9,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { useAnswerLink, useLinkPreview } from "@/hooks/use-agent"
-import { mayDo, mayNotDo } from "@/lib/guardian/agent-link"
+import { mayDo, mayNotDo, signInHref } from "@/lib/guardian/agent-link"
 import type { ApiAuthorizeRequest, ApiLinkPreview, ApiLinkRefusal } from "@/lib/guardian/api-types"
 import { listWords } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
@@ -83,10 +83,7 @@ export function LinkSignIn({ next }: { next: string }) {
         </p>
       </div>
       <div className="mt-auto flex flex-col gap-3">
-        <a
-          href={`/api/auth/login?next=${encodeURIComponent(next)}`}
-          className={cn(buttonVariants({ size: "lg" }), "h-10 w-full")}
-        >
+        <a href={signInHref(next)} className={cn(buttonVariants({ size: "lg" }), "h-10 w-full")}>
           Sign in
         </a>
         <AuthFootnote>The client never receives your password.</AuthFootnote>
@@ -111,7 +108,7 @@ export function LinkRoleRefused({ signer }: { signer: LinkSigner }) {
   return (
     <LinkCard signer={signer}>
       <Problem title="Your role can’t link an AI agent">
-        Only an admin or a manager has an agent of their own. Ask one of them to link theirs.
+        Only an admin or a manager has an agent of their own, and only they can link it.
       </Problem>
     </LinkCard>
   )
@@ -124,6 +121,21 @@ export function LinkRepeated({ signer, params }: { signer: LinkSigner; params: s
       <Problem title="This link request isn’t valid">
         It names <span className="font-mono">{listWords(params)}</span> more than once. Start the link again from the AI
         client.
+      </Problem>
+    </LinkCard>
+  )
+}
+
+/**
+ * A request longer than the API takes, or than a sign-in carries back here
+ * (`authorizeQuery`): no client sends one, so it is refused before the person
+ * signs in or the API is asked.
+ */
+export function LinkTooLong({ signer }: { signer?: LinkSigner }) {
+  return (
+    <LinkCard signer={signer}>
+      <Problem title="This link request is too long">
+        It is longer than an AI client’s request, so it can’t be checked. Start the link again from the AI client.
       </Problem>
     </LinkCard>
   )

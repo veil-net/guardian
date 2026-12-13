@@ -11,6 +11,7 @@ import type {
   ApiSavedQuery,
   ApiSuggestedAction,
   FindingCategory,
+  FindingConfidence,
   FindingSeverity,
   FindingStatus,
 } from "@/lib/guardian/api-types"
@@ -23,6 +24,9 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 const SEVERITIES: FindingSeverity[] = ["critical", "high", "medium", "low", "info"]
 const STATUSES: FindingStatus[] = ["open", "acknowledged", "not-a-threat", "resolved"]
+const CONFIDENCES: FindingConfidence[] = ["low", "medium", "high"]
+/** A person's note, at most (`MAX_NOTE`). */
+const MAX_NOTE = 2000
 const CATEGORIES: FindingCategory[] = [
   "scanning",
   "lateral-movement",
@@ -54,6 +58,7 @@ const NAMES: Record<string, string> = {
   transport: "transport",
   protocol: "protocol",
   application: "appProtocol",
+  keyExchange: "keyExchange",
   peer: "peer",
   endReason: "endReason",
 }
@@ -194,10 +199,11 @@ function seeds(now: number): Seed[] {
           label: "The hosts python3 reached, the last 4 hours",
         },
       ],
-      // Twelve records added at its last sighting, after the 24 it was reported with 3.4 hours before.
+      // The 24 records it was reported with, then twelve added at its last sighting 3.4 hours later: oldest
+      // first, as the API answers evidence.
       evidence: (at) => [
-        ...records(1, 12, at, "n-ws-ops-02", probe, 24),
         ...records(1, 24, at - 3.4 * HOUR, "n-ws-ops-02", probe),
+        ...records(1, 12, at, "n-ws-ops-02", probe, 24),
       ],
       timeline: (at) => [
         {
@@ -526,7 +532,13 @@ function defaultTimeline(s: Seed, at: (h: number) => string, cited: number): Api
       actor: "agent",
       actorName: AGENT,
       action: "reported",
-      details: { severity: s.severity, records: cited, queries: s.queries?.length ?? 0 },
+      details: {
+        severity: s.severity,
+        records: cited,
+        queries: s.queries?.length ?? 0,
+        // One that follows a closed finding of the same key names it, as the API logs it.
+        ...(s.follows ? { previousId: findingId(s.follows) } : {}),
+      },
     },
   ]
   let from: FindingStatus = "open"
@@ -551,6 +563,42 @@ function defaultTimeline(s: Seed, at: (h: number) => string, cited: number): Api
     })
   }
   return events
+}
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/** A finding's id in a path (`ParseUUIDPipe({ version: '4' })`). */
+function findingIdOf(id: string): string {
+  if (!UUID_V4.test(id)) throw new FixtureRefusal(400, "Validation failed (uuid v 4 is expected)")
+  return id
+}
+
+/** A step's index in a path (`ParseIntPipe`). */
+function indexOf(index: string): number {
+  if (!/^-?\d+$/.test(index)) throw new FixtureRefusal(400, "Validation failed (numeric string is expected)")
+  return Number(index)
+}
+
+/** A flow record's id in a path, as the API's `RecordIdPipe` reads it: the number a query answered. */
+function recordIdOf(id: string): string {
+  if (!/^\d{1,15}$/.test(id) || Number(id) < 1)
+    throw new FixtureRefusal(400, "A flow record id is a whole number of 1 to 15 digits, as a query answered it.")
+  return String(Number(id))
+}
+
+/** A string field of a body, as `@IsString() @MinLength(1) @MaxLength(max)` refuses one. */
+function textOf(body: Record<string, unknown>, name: string, max: number, optional = false) {
+  const v = body[name]
+  if (v === undefined && optional) return
+  if (typeof v !== "string") throw new FixtureRefusal(400, `${name} must be a string`)
+  if (v.trim().length < 1) throw new FixtureRefusal(400, `${name} must be longer than or equal to 1 characters`)
+  if (v.trim().length > max) throw new FixtureRefusal(400, `${name} must be shorter than or equal to ${max} characters`)
+}
+
+/** A body field one of `allowed` (`@IsIn`). */
+function oneOf(body: Record<string, unknown>, name: string, allowed: readonly string[]) {
+  if (!allowed.includes(body[name] as string))
+    throw new FixtureRefusal(400, `${name} must be one of the following values: ${allowed.join(", ")}`)
 }
 
 /** A comma-separated list in a query, each value one of `allowed`, or the API's 400 (`@IsIn(..., { each: true })`). */
@@ -615,14 +663,20 @@ function wallOf(at: number, tz: string) {
   }
 }
 
-/** The instant a zone's day starts, its midnight, as the API's `zonedMidnight` finds it. */
-function zonedMidnight(y: number, m: number, d: number, tz: string): number {
+/**
+ * The instant a zone's day starts, as the API's `zonedMidnight` finds it: its
+ * midnight, or where a change of offset skips midnight (Santiago's, Havana's
+ * spring), the first instant of the day, the later of the two candidates.
+ */
+export function zonedMidnight(y: number, m: number, d: number, tz: string): number {
   const offset = (at: number) => {
     const w = wallOf(at, tz)
     return Date.UTC(w.y, w.m, w.d, w.h, w.min, w.s) - (at - (((at % 1000) + 1000) % 1000))
   }
   const wall = Date.UTC(y, m, d)
-  return wall - offset(wall - offset(wall))
+  const guess = wall - offset(wall)
+  const at = wall - offset(guess)
+  return offset(at) === offset(guess) ? at : Math.max(at, guess)
 }
 
 /** The reader's midnight `back` days before today, in their zone (`zonedStart`). */
@@ -679,7 +733,10 @@ export function createFixtureFindings(
           ? zonedStart(t, days - 1, tz)
           : Math.floor(t / DAY) * DAY - (days - 1) * DAY
     // Each day midnight to midnight in the reader's zone, or 24 hours each from `from`; "this week" is the chart's last seven days.
-    const bounds = Array.from({ length: days + 1 }, (_, i) => (tz ? zonedDay(start, i, tz) : start + i * DAY))
+    // A first day asked `from` starts there, not at that day's midnight: the API counts nothing made before it.
+    const bounds = Array.from({ length: days + 1 }, (_, i) =>
+      i === 0 && asked !== null ? start : tz ? zonedDay(start, i, tz) : start + i * DAY
+    )
     const until = bounds[days]
     const weekStart = tz ? zonedDay(start, days - 7, tz) : until - 7 * DAY
     const realm = query.get("realm")
@@ -781,8 +838,8 @@ export function createFixtureFindings(
       })
   }
 
-  /** A summary or a comparison, grouped by what it was asked to group by, from the cited records. */
-  const summarize = (realmId: string, q: Record<string, unknown>, compare: boolean): ApiFlowSummary => {
+  /** What a summary or a comparison groups by, or the API's 400 for its body. */
+  const groupsOf = (q: Record<string, unknown>, compare: boolean): string[] => {
     const groupBy = q.groupBy
     if (!Array.isArray(groupBy) || groupBy.length === 0) throw new FixtureRefusal(400, "groupBy must be an array")
     const allowed = Object.keys(GROUPS).filter((g) => !compare || g !== "time")
@@ -792,9 +849,16 @@ export function createFixtureFindings(
       for (const name of ["baselineFrom", "baselineTo"])
         if (typeof q[name] !== "string" || Number.isNaN(Date.parse(q[name] as string)))
           throw new FixtureRefusal(400, `${name} must be a date and time, such as 2026-12-13T10:00:00Z`)
+    matches(q)
+    return groupBy as string[]
+  }
+
+  /** A summary or a comparison, grouped by what it was asked to group by, from the cited records. */
+  const summarize = (realmId: string, q: Record<string, unknown>, compare: boolean): ApiFlowSummary => {
+    const groupBy = groupsOf(q, compare)
     const keyOf = (r: ApiFlowRecord) =>
       Object.fromEntries(
-        (groupBy as string[]).map((g) => [g, g === "time" ? r.endTime : ((r[GROUPS[g]] as string | number) ?? null)])
+        groupBy.map((g) => [g, g === "time" ? r.endTime : ((r[GROUPS[g]] as string | number) ?? null)])
       )
     const byKey = new Map<string, ApiFlowRecord[]>()
     for (const r of cited(realmId).filter(matches(q))) {
@@ -823,13 +887,48 @@ export function createFixtureFindings(
     }
   }
 
-  return (
+  /**
+   * What the API's pipes refuse on a realm's findings or flow records, before
+   * its controller checks the caller's access or looks anything up: a path's
+   * ids, then the body. The fixture backend calls it before its own access
+   * gate, and the routes below again, so each answers in the API's order.
+   */
+  const check = (method: string, parts: string[], body: unknown) => {
+    const [realms, , what, id, sub, index, done] = parts
+    if (realms !== "realms") return
+    const q = (body ?? {}) as Record<string, unknown>
+    if (what === "flow-records") {
+      if (method === "GET" && id && id !== "coverage" && !sub) recordIdOf(id)
+      if (method === "POST" && id === "search" && !sub) matches(q)
+      if (method === "POST" && (id === "summarize" || id === "compare") && !sub) groupsOf(q, id === "compare")
+      return
+    }
+    if (what !== "findings") return
+    if (method === "POST" && !id) {
+      textOf(q, "title", 200)
+      textOf(q, "summary", 4000)
+      oneOf(q, "severity", SEVERITIES)
+      oneOf(q, "category", CATEGORIES)
+      oneOf(q, "confidence", CONFIDENCES)
+      return
+    }
+    if (!id) return
+    findingIdOf(id)
+    if (method === "POST" && sub === "status" && !index) {
+      oneOf(q, "status", STATUSES)
+      textOf(q, "note", MAX_NOTE, true)
+    }
+    if (method === "POST" && sub === "actions" && done === "done" && parts.length === 7) indexOf(index)
+  }
+
+  const route = (
     method: string,
     parts: string[],
     query: URLSearchParams,
     body: unknown,
     caller: { readable: (realmId: string) => boolean; person: string }
   ): unknown => {
+    check(method, parts, body)
     const { readable } = caller
     // GET /findings, /findings/summary
     if (parts[0] === "findings" && method === "GET") {
@@ -842,9 +941,17 @@ export function createFixtureFindings(
       const category = listOf(query, "category", CATEGORIES)
       const limit = intOf(query, "limit", 1, MAX_LIST, DEFAULT_LIST)
       const cursor = query.get("cursor")
+      // One the API made: its form (`FindingListQueryDto`), a row's id and the time it was changed, as `decodeCursor`.
       if (cursor !== null) {
         const [at, id, extra] = Buffer.from(cursor, "base64url").toString("utf8").split("|")
-        if (extra !== undefined || !id || Number.isNaN(Date.parse(at ?? "")))
+        const time = Date.parse(at ?? "")
+        if (
+          !/^[A-Za-z0-9_-]{1,200}$/.test(cursor) ||
+          extra !== undefined ||
+          !UUID_V4.test(id ?? "") ||
+          Number.isNaN(time) ||
+          new Date(time).toISOString() !== at
+        )
           throw new FixtureRefusal(400, "The cursor is invalid.")
       }
       const rows = findings
@@ -869,8 +976,7 @@ export function createFixtureFindings(
       if (!readable(realmId)) throw new FixtureRefusal(404, "Realm not found.")
       if (method === "GET" && id === "coverage" && !sub) return coverage(realmId)
       if (method === "GET" && id && !sub) {
-        if (!/^-?\d+$/.test(id)) throw new FixtureRefusal(400, "Validation failed (numeric string is expected)")
-        const record = cited(realmId).find((r) => r.id === id)
+        const record = cited(realmId).find((r) => r.id === recordIdOf(id))
         if (!record)
           throw new FixtureRefusal(404, `No flow record ${id} in this realm: it may have passed the store's retention.`)
         const owner = nodes().find((n) => n.id === record.nodeId)
@@ -908,12 +1014,7 @@ export function createFixtureFindings(
       return detail
     }
     if (method === "POST" && sub === "status" && !index) {
-      const { status, note } = (body ?? {}) as { status?: FindingStatus; note?: string }
-      if (!status || !STATUSES.includes(status))
-        throw new FixtureRefusal(
-          400,
-          "status must be one of the following values: open, acknowledged, not-a-threat, resolved"
-        )
+      const { status, note } = (body ?? {}) as { status: FindingStatus; note?: string }
       if (!(f.status === status && f.statusBy === "person")) {
         const at = new Date(getNow()).toISOString()
         const event: ApiFindingEvent = {
@@ -936,8 +1037,7 @@ export function createFixtureFindings(
       return { id: f.id, status }
     }
     if (method === "POST" && sub === "actions" && done === "done" && parts.length === 7) {
-      if (!/^-?\d+$/.test(index)) throw new FixtureRefusal(400, "Validation failed (numeric string is expected)")
-      const i = Number(index)
+      const i = indexOf(index)
       const step = f.actions[i]
       if (!step)
         throw new FixtureRefusal(400, `This finding suggests ${f.actions.length} step(s); there is no step ${i}.`)
@@ -958,4 +1058,5 @@ export function createFixtureFindings(
     }
     return undefined
   }
+  return Object.assign(route, { check })
 }

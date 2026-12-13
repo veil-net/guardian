@@ -1,5 +1,8 @@
 import type { Page } from "@playwright/test"
 
+import { agentNeeds, agentScopesAfter } from "@/lib/guardian/agent-link"
+import type { AgentTask } from "@/lib/guardian/api-types"
+
 import { asRole, expect, expectRefusal, test } from "./fixtures"
 
 /** An AI client's authorization request for the fixture agent, as ChatGPT would send it. */
@@ -19,6 +22,15 @@ const ask = (over: Record<string, string> = {}) =>
 const alertOf = (page: Page) => page.getByRole("alert").filter({ hasText: /./ })
 
 const back = (url: URL) => url.href.startsWith("https://chatgpt.com/")
+
+/** Every request the page makes of the API's OAuth routes from now on. */
+function askedOf(page: Page): string[] {
+  const asked: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.startsWith("/api/guardian/agent/oauth/")) asked.push(r.url())
+  })
+  return asked
+}
 
 test.describe("linking an AI client to a person's agent", () => {
   test.beforeEach(async ({ page }) => {
@@ -108,12 +120,14 @@ test.describe("linking an AI client to a person's agent", () => {
     await expect(alertOf(page)).toContainText("r.okafor's")
 
     // An auditor or a user has no agent of their own: the page says so, and asks the API nothing.
+    const asked = askedOf(page)
     for (const role of ["auditor", "user"] as const) {
       await asRole(page, role)
       await page.goto(ask())
       await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
       await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
     }
+    expect(asked).toEqual([])
   })
 
   test("a manager of some realms links their own agent", async ({ page, baseURL }) => {
@@ -135,5 +149,34 @@ test.describe("linking an AI client to a person's agent", () => {
   test("says a request with no client or return address is incomplete", async ({ page }) => {
     await page.goto("/oauth/authorize?response_type=code")
     await expect(page.getByRole("heading", { level: 1, name: "This link request is incomplete" })).toBeVisible()
+  })
+
+  test("says a request longer than the API takes is too long, not that its client is wrong", async ({ page }) => {
+    const asked = askedOf(page)
+    await page.goto(ask({ state: "x".repeat(2001) }))
+    await expect(page.getByRole("heading", { level: 1, name: "This link request is too long" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
+    expect(asked).toEqual([])
+  })
+})
+
+test.describe("an agent's scopes as its tasks change", () => {
+  // Words, not a screen: one project reads them.
+  test.skip(({ isMobile }) => isMobile, "the same on every screen")
+
+  test("a read an admin gave by hand stays beside a task's write, as the API keeps it", () => {
+    const hunt = { tasks: ["hunt"] as AgentTask[], block: false }
+    const both = { tasks: ["hunt", "quantum-safety"] as AgentTask[], block: false }
+    const held = [...agentNeeds(hunt.tasks, false), "findings:read"]
+    expect(agentScopesAfter(held, hunt, both)).toContain("findings:read")
+    // Turning hunt off takes its write away; the admin's read stays.
+    const after = agentScopesAfter(agentScopesAfter(held, hunt, both), both, {
+      tasks: ["quantum-safety"],
+      block: false,
+    })
+    expect(after).toContain("findings:read")
+    expect(after).not.toContain("findings:write")
+    // A read no admin gave is not kept beside the write that stands for it.
+    expect(agentScopesAfter(agentNeeds(hunt.tasks, false), hunt, both)).not.toContain("inventory:read")
   })
 })

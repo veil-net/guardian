@@ -316,16 +316,12 @@ function LatestFindings({
  * Each node named by an open or acknowledged finding, with the worst of them
  * (the latest where two are as bad): the network map marks it, and Nodes
  * needing attention lists it once, at that finding's level. The page's one
- * read of the open findings, polled where `poll` says, and read to its end so
- * an old, bad finding past the first 200 still marks its node. Empty where
- * the role reads no findings.
+ * read of the open findings, read to its end so an old, bad finding past the
+ * first 200 still marks its node, and polled where `poll` says, every page of
+ * it. Empty where the role reads no findings.
  */
 export function useNodeFindings(enabled: boolean, poll: boolean): ReadonlyMap<string, FindingMark> {
-  const open = useFindings(OPEN_FINDINGS, enabled, poll)
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = open
-  React.useEffect(() => {
-    if (enabled && hasNextPage && !isFetchingNextPage) void fetchNextPage()
-  }, [enabled, hasNextPage, isFetchingNextPage, fetchNextPage])
+  const open = useFindings(OPEN_FINDINGS, enabled, poll, true)
   const data = enabled ? open.data : undefined
   return React.useMemo(() => {
     const marks = new Map<string, FindingMark>()

@@ -11,13 +11,14 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { VeilnetMark } from "@/components/veilnet-mark"
 import { useForgetSession } from "@/hooks/use-console"
+import { signInHref } from "@/lib/guardian/agent-link"
 import type { Deployment } from "@/lib/guardian/types"
 
 /**
  * The mark beside the sign-in form, on the dark surface in either
  * theme: the panel scopes the theme's own `.dark` tokens to itself.
  * Keycloak's sign-in pages draw the same panel, the mark at this size and
- * with the numbers the form below gives it (keycloak/themes/guardian/login/).
+ * with the numbers `AuthCard` gives it (keycloak/themes/guardian/login/).
  */
 export function AuthMarkPanel(props: { nodeCount: number; innerCount: number; speed: number; glow: number }) {
   return (
@@ -112,9 +113,8 @@ export function LoginForm({
 }: React.ComponentProps<"div"> & { settings: LoginSettings }) {
   useForgetSession()
   const router = useRouter()
-  // A failed sign-in on the way back to an AI client's approval page keeps that way back; the login route checks it again.
-  const next = useSearchParams().get("next")
-  const login = next?.startsWith("/oauth/authorize") ? `/api/auth/login?next=${encodeURIComponent(next)}` : "/api/auth/login"
+  // A failed sign-in on the way back to an AI client's approval page keeps that way back (`returnPath`).
+  const login = signInHref(useSearchParams().get("next"))
   const [breakGlass, setBreakGlass] = React.useState(false)
   const { live, host } = settings
   const standalone = settings.identityMode === "standalone"

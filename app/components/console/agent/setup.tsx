@@ -12,10 +12,14 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import {
   ADMIN_ONLY,
+  agentRealmOptions,
   BLOCK_TITLE,
   blockLine,
   checkInState,
   hasCheckedIn,
+  NO_OPERATED_REALM,
+  NO_SUB_REALM,
+  roleMayTurnOn,
   TASK_LINE,
 } from "@/components/console/agent/vocabulary"
 import { CodeBlock } from "@/components/console/code-block"
@@ -26,7 +30,7 @@ import { swap } from "@/components/console/motion"
 import { Loading, Segmented, StatusDot } from "@/components/console/primitives"
 import { serviceAccountStatus, useMcpUrl } from "@/components/console/service-account-dialogs"
 import { ReadError, type Retryable } from "@/components/console/states"
-import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
+import { SubRealmMultiSelect } from "@/components/console/sub-realm-multi-select"
 import {
   useAgentAccount,
   useAgentLinks,
@@ -42,7 +46,7 @@ import {
   CADENCES,
   cadenceOf,
   CLIENTS,
-  PROMPTS,
+  promptOf,
   SCHEDULES,
   TASK_WORD,
   type ClientId,
@@ -56,10 +60,7 @@ import type {
   ApiAgentTask,
   ApiServiceAccount,
 } from "@/lib/guardian/api-types"
-import { ago, daysLeft, fdate, fday, ftime, listWords } from "@/lib/guardian/format"
-
-/** Whether this person's role lets their agent do a task, or block nodes: hunting is every manager's, the rest an admin's. */
-const mayDo = (isAdmin: boolean, what: AgentTask | "block") => what === "hunt" || isAdmin
+import { ago, DAY, fdate, fday, ftime, getNow, listWords, ms } from "@/lib/guardian/format"
 
 /**
  * Setup, in the order a person does it: turn on what the agent does, connect
@@ -103,7 +104,7 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
           {sa && <Connect account={a} sa={sa} links={links} />}
         </SetupStep>
         <SetupStep n={3} done={checkedIn} title="Give it the prompt" off={!made}>
-          {made && <Prompt account={a} />}
+          {made && <Prompt account={a} tasks={tasks.data} />}
         </SetupStep>
         <SetupStep n={4} done={checkedIn} title="Run it on a schedule" off={!made}>
           {made && (
@@ -182,7 +183,7 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
     )
   const state = serviceAccountStatus(sa)
   // A task already on that this role may turn on: turning it on again is how the API re-scopes and renews the account.
-  const again = AGENT_TASKS.find((t) => a.tasks[t] && mayDo(g.isAdmin, t))
+  const again = AGENT_TASKS.find((t) => a.tasks[t] && roleMayTurnOn(g.isAdmin, t))
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
@@ -197,9 +198,9 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
         <AccountExpiry sa={sa} />
       </div>
       {(!state.active || endsSoon(sa)) && (
-        <AccountNotice sa={sa} label={state.label} on={AGENT_TASKS.some((t) => a.tasks[t])} task={again} />
+        <AccountNotice sa={sa} label={state.label} paused={a.pausedByTasks} task={again} />
       )}
-      {asked && !a.tasks[task] && mayDo(g.isAdmin, task) && <AddTask task={task} />}
+      {asked && !a.tasks[task] && roleMayTurnOn(g.isAdmin, task) && <AddTask task={task} />}
       <ul aria-label="What it does" className="flex flex-col divide-y border">
         {AGENT_TASKS.map((t) => (
           <TaskSwitch key={t} task={t} on={a.tasks[t]} />
@@ -215,28 +216,30 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
   )
 }
 
-/** How near its end turning a task on renews the account, as the API's `RENEW_WITHIN_MS` is. */
-const RENEW_WITHIN_DAYS = 30
+/** How near its end turning a task on renews the account: the API's `RENEW_WITHIN_MS`, compared as it does, in ms. */
+const RENEW_WITHIN_MS = 30 * DAY
 
 /** An active account within a month of its end: turning a task on renews it now. */
-const endsSoon = (sa: ApiServiceAccount) => !sa.expired && !!sa.expiresAt && daysLeft(sa.expiresAt) <= RENEW_WITHIN_DAYS
+const endsSoon = (sa: ApiServiceAccount) =>
+  !sa.expired && !!sa.expiresAt && ms(sa.expiresAt) - getNow() <= RENEW_WITHIN_MS
 
 /**
  * Why no AI client can reach guardian as the agent, or soon will not, and how
  * that ends. An account expired or within a month of its end is renewed for a
  * year by turning a task on, the one it already does when it does one; one
- * paused because every task went off is enabled by turning one on; one an
- * admin disabled stays so until an admin enables it on Service accounts.
+ * guardian paused because every task went off (the API's `pausedByTasks`) is
+ * enabled by turning one on; one an admin disabled stays so until an admin
+ * enables it on Service accounts, whatever its tasks.
  */
 function AccountNotice({
   sa,
   label,
-  on,
+  paused,
   task,
 }: {
   sa: ApiServiceAccount
   label: string
-  on: boolean
+  paused: boolean
   task: AgentTask | undefined
 }) {
   const g = useConsole()
@@ -245,8 +248,11 @@ function AccountNotice({
   async function renew(t: AgentTask) {
     setError("")
     try {
-      await turnOn.mutateAsync({ task: t })
-      g.flash("Your agent's account is renewed for a year.")
+      const after = (await turnOn.mutateAsync({ task: t })).account
+      // Said from the answer: a turn-on the API did not renew it with says nothing it did not do.
+      if (after?.expiresAt && ms(after.expiresAt) > ms(sa.expiresAt))
+        g.flash("Your agent's account is renewed for a year.")
+      else setError("Its account was not renewed: the API renews it only within a month of its end.")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -254,9 +260,9 @@ function AccountNotice({
   const renewal = task ? "Renew it for another year." : "Turn a task on to renew it for a year."
   const words =
     label === "Disabled"
-      ? on
-        ? `Its account is disabled: no AI client can reach guardian as it. ${g.isAdmin ? "An admin disabled it: enable it again on Service accounts." : "An admin disabled it: ask one to enable it again on Service accounts."}`
-        : "Its account is paused while every task is off: turn one on to enable it again."
+      ? paused
+        ? "Its account is paused while every task is off: turn one on to enable it again."
+        : `Its account is disabled: no AI client can reach guardian as it. ${g.isAdmin ? "An admin disabled it: enable it again on Service accounts." : "An admin disabled it: ask one to enable it again on Service accounts."}`
       : label === "Expired"
         ? `Its account has expired: no AI client can reach guardian as it. ${renewal}`
         : `Its account expires on ${sa.expiresAt ? fdate(sa.expiresAt) : "soon"}, and its AI clients stop with it. ${renewal}`
@@ -316,18 +322,18 @@ function RealmsForm({ sa, task, onDone }: { sa: ApiServiceAccount; task: AgentTa
   const turnOn = useTurnOnTask()
   // A manager of some realms gives it some of those they operate; anyone else every realm or chosen sub-realms.
   const scoped = g.scopedManager
+  const options = agentRealmOptions(g)
   const [scope, setScope] = React.useState<"all" | "specific">(!scoped && sa.realmScope === "all" ? "all" : "specific")
-  const [ids, setIds] = React.useState<string[]>(sa.realmScope === "specific" ? sa.realmIds : [])
+  // Only the realms it may still be given: one archived since, or no longer operated, is not sent again.
+  const [ids, setIds] = React.useState<string[]>(() =>
+    sa.realmScope === "specific" ? sa.realmIds.filter((id) => options.some((o) => o.id === id)) : []
+  )
   const [error, setError] = React.useState("")
-  const options: SubRealmOption[] = scoped
-    ? g.memberships
-        .filter((m) => m.access === "operator")
-        .map((m) => ({ id: m.realmId, name: m.realmName, cidr: g.realmById(m.realmId)?.cidr ?? "" }))
-    : g.realms
-        .filter((r) => r.depth > 0 && r.status !== "archived")
-        .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr }))
+  // None to choose from: a manager of some realms operates none, or no sub-realm is left.
+  const none = options.length === 0 ? (scoped ? NO_OPERATED_REALM : NO_SUB_REALM) : null
 
   async function save() {
+    if (scope === "specific" && none) return setError(none)
     if (scope === "specific" && ids.length === 0) return setError("Choose at least one realm.")
     setError("")
     try {
@@ -366,16 +372,19 @@ function RealmsForm({ sa, task, onDone }: { sa: ApiServiceAccount; task: AgentTa
           ]}
         />
       )}
-      {scope === "specific" && (
-        <SubRealmMultiSelect
-          options={options}
-          selectedIds={ids}
-          onChange={(next) => {
-            setIds(next)
-            setError("")
-          }}
-        />
-      )}
+      {scope === "specific" &&
+        (none ? (
+          <p className="text-xs text-muted-foreground">{none}</p>
+        ) : (
+          <SubRealmMultiSelect
+            options={options}
+            selectedIds={ids}
+            onChange={(next) => {
+              setIds(next)
+              setError("")
+            }}
+          />
+        ))}
     </EditForm>
   )
 }
@@ -471,7 +480,7 @@ function TaskSwitch({ task, on }: { task: AgentTask; on: boolean }) {
   const g = useConsole()
   const turnOn = useTurnOnTask()
   const turnOff = useTurnOffTask()
-  const may = mayDo(g.isAdmin, task)
+  const may = roleMayTurnOn(g.isAdmin, task)
   return (
     <SwitchRow
       title={TASK_WORD[task]}
@@ -488,7 +497,7 @@ function TaskSwitch({ task, on }: { task: AgentTask; on: boolean }) {
 function BlockSwitch({ on }: { on: boolean }) {
   const g = useConsole()
   const set = useSetBlockNodes()
-  const may = mayDo(g.isAdmin, "block")
+  const may = roleMayTurnOn(g.isAdmin, "block")
   return (
     <SwitchRow
       title={BLOCK_TITLE}
@@ -621,9 +630,13 @@ function LinkedClients({ links, owner }: { links: ReturnType<typeof useAgentLink
   )
 }
 
-/** Step 3: the prompt for each task that is on, to copy. */
-function Prompt({ account: a }: { account: ApiAgentAccount }) {
+/** Each task's cadence until `/agent/tasks` answers: the API's defaults. */
+const DEFAULT_CADENCE: Record<AgentTask, number> = { hunt: 60, "quantum-safety": 10080 }
+
+/** Step 3: the prompt for each task that is on, to copy, written for its cadence. */
+function Prompt({ account: a, tasks }: { account: ApiAgentAccount; tasks: ApiAgentTask[] | undefined }) {
   const on = AGENT_TASKS.filter((t) => a.tasks[t])
+  const prompt = (t: AgentTask) => promptOf(t, tasks?.find((x) => x.task === t)?.cadenceMinutes ?? DEFAULT_CADENCE[t])
   if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to see its prompt.</p>
   return (
     <div className="flex flex-col gap-3">
@@ -631,9 +644,9 @@ function Prompt({ account: a }: { account: ApiAgentAccount }) {
         <div key={t} className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <span className="text-xs font-medium text-foreground/60">{TASK_WORD[t]}</span>
-            <CopyButton value={PROMPTS[t]} label={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`} />
+            <CopyButton value={prompt(t)} label={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`} />
           </div>
-          <p className="bg-muted px-3 py-2.5 text-sm/relaxed">{PROMPTS[t]}</p>
+          <p className="bg-muted px-3 py-2.5 text-sm/relaxed">{prompt(t)}</p>
         </div>
       ))}
     </div>

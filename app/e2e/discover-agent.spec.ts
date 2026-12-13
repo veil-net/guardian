@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test"
 
 import type { ApiAgentPlan } from "@/lib/guardian/api-types"
 
-import { asRole, dialog, expect, test } from "./fixtures"
+import { asRole, dialog, expect, expectRefusal, test } from "./fixtures"
 
 /**
  * Discover's plan and report with an AI agent's analysis. In the fixtures
@@ -165,6 +165,21 @@ test.describe("the plan with the agent's analysis", () => {
     await page.goto("/discover/plan?realm=field")
     await expect(banner(page)).toBeVisible()
     await expect(ordered(page)).toBeVisible()
+  })
+
+  test("an analysis that cannot be read leaves the computed plan to show at once", async ({ page }) => {
+    // A 500 is asked twice more: the first answer fails and the rest are held, so the computed
+    // plan shows only if it waits on no retry. The setup card is not offered over a failed read.
+    expectRefusal(page, 500)
+    let asked = 0
+    await page.route("**/api/guardian/realms/office/inventory/plan/agent", async (route) => {
+      asked += 1
+      if (asked === 1) await route.fulfill({ status: 500, json: { message: "The analysis could not be read." } })
+    })
+    await page.goto("/discover/plan?realm=office")
+    await expect(steps(page)).toBeVisible()
+    await expect(banner(page)).toHaveCount(0)
+    await expect(page.getByRole("heading", { name: "Keep this plan current with an AI agent" })).toHaveCount(0)
   })
 
   test("without one, an admin is offered the agent with the plan's task, and others are not", async ({ page }) => {

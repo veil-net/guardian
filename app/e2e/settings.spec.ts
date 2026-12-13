@@ -1,3 +1,5 @@
+import { DEPLOYMENT } from "@/lib/guardian/fixtures"
+
 import { asRole, dialog, expect, test } from "./fixtures"
 
 test.describe("settings", () => {
@@ -22,8 +24,8 @@ test.describe("settings", () => {
     await expect(page.getByText("GUARDIAN_NODE_CREDENTIAL_DAYS")).toBeVisible()
     await sections.getByRole("tab", { name: "Telemetry" }).click()
     await expect(page.getByRole("row", { name: /^Metrics store/ })).toContainText("prometheus:9090 Up")
-    // How long the flow store keeps a record, as the API says it is set.
-    await expect(page.getByRole("row", { name: /^Flow records/ })).toContainText("14 days")
+    // How long the flow store keeps a record, as the API says it is set: the fixtures' is not the default (14).
+    await expect(page.getByRole("row", { name: /^Flow records/ })).toContainText(`${DEPLOYMENT.recordRetentionDays} days`)
     await expect(page.getByText("GUARDIAN_RECORD_RETENTION_DAYS · secrets/.env")).toBeVisible()
   })
 

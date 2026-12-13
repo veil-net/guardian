@@ -19,11 +19,18 @@ import { ChoiceList } from "@/components/console/choice-list"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { ProblemText, type FieldProblem } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
-import { useMcpUrl } from "@/components/console/service-account-dialogs"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
-import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
+import { SubRealmMultiSelect } from "@/components/console/sub-realm-multi-select"
 import { agentAccountName } from "@/components/console/agent/account-name"
-import { ADMIN_ONLY, BLOCK_TITLE, blockLine, TASK_LINE } from "@/components/console/agent/vocabulary"
+import {
+  ADMIN_ONLY,
+  agentRealmOptions,
+  BLOCK_TITLE,
+  blockLine,
+  NO_OPERATED_REALM,
+  roleMayTurnOn,
+  TASK_LINE,
+} from "@/components/console/agent/vocabulary"
 import { useAgentAccount, useRotateAgentSecret, useTurnOnTask, useUnlinkClient } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
@@ -78,42 +85,38 @@ function TurnOnForm({ first }: { first: AgentTask }) {
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [pending, setPending] = React.useState(false)
 
-  const mcpUrl = useMcpUrl()
-  const subRealms: SubRealmOption[] = React.useMemo(
-    () =>
-      g.realms
-        .filter((r) => r.depth > 0 && r.status !== "archived")
-        .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
-    [g.realms]
-  )
-  // A manager scoped to some realms has the ones they operate, and no choice.
-  const operated = g.memberships.filter((m) => m.access === "operator")
+  // A manager scoped to some realms has the ones they operate, and no choice; anyone else chooses sub-realms.
+  const options = agentRealmOptions(g)
   // Only what the role may turn on counts, whatever was ticked or asked for: a role can change while this is open.
-  const chosen = AGENT_TASKS.filter((t) => tasks[t] && (t === "hunt" || g.isAdmin))
+  const chosen = AGENT_TASKS.filter((t) => tasks[t] && roleMayTurnOn(g.isAdmin, t))
   const blocks = block && g.isAdmin
   const name = agentAccountName(g.session.username)
   // What the account will hold, said from the scopes the API gives the chosen tasks, as the approval page says it.
   const scopes = agentNeeds(chosen, blocks)
   const holds = mayDo(scopes)
   const realmWords = g.scopedManager
-    ? listWords(operated.map((m) => m.realmName))
+    ? listWords(options.map((o) => o.name))
     : scope === "all"
       ? "All realms, and realms made later"
-      : listWords(realmIds.map((id) => subRealms.find((r) => r.id === id)?.name ?? id))
+      : listWords(realmIds.map((id) => options.find((r) => r.id === id)?.name ?? id))
 
   const doesProblem = (): string | null => (chosen.length ? null : "Choose at least one thing for it to do.")
   const realmsProblem = (): FieldProblem | null =>
-    g.scopedManager && operated.length === 0
-      ? {
-          field: "agent-realms",
-          message: "You operate no realm, so it would see none. An admin can make you an operator of one.",
-        }
+    g.scopedManager && options.length === 0
+      ? { field: "agent-realms", message: NO_OPERATED_REALM }
       : !g.scopedManager && scope === "specific" && realmIds.length === 0
         ? { field: "agent-realms", message: "Choose at least one realm." }
         : null
 
   async function submit() {
     const asked = g.state.modal
+    // The last step sends without the steps' checks, and a role can change while this is open: check again first.
+    const does = doesProblem()
+    const realms = realmsProblem()
+    if (does || realms) {
+      setProblem(realms)
+      return setError(does ?? realms?.message ?? "")
+    }
     setError("")
     setPending(true)
     try {
@@ -142,7 +145,6 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             clientId: sa.clientId,
             clientSecret: made.clientSecret,
             rotated: false,
-            mcpUrl,
             next: NEXT,
           })
         )
@@ -234,7 +236,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
               <div className="flex flex-col gap-2">
                 <SubRealmMultiSelect
                   id="agent-realms"
-                  options={subRealms}
+                  options={options}
                   selectedIds={realmIds}
                   onChange={(ids) => {
                     setRealmIds(ids)
@@ -252,7 +254,8 @@ function TurnOnForm({ first }: { first: AgentTask }) {
           label="The agent's account"
           onEdit={(i) => steps.go(i)}
           rows={[
-            ["Account", `${name}, new`, 0],
+            // The API adds four hex digits to a name another account already has.
+            ["Account", `${name}, new (four hex digits are added if the name is taken)`, 0],
             ["Does", listWords(chosen.map((t) => TASK_WORD[t])), 0],
             ["Realms", realmWords, 1],
             ["It may read", listWords(holds.read), 0],
@@ -324,7 +327,6 @@ function RotateForm() {
   const g = useConsole()
   const account = useAgentAccount(true)
   const rotate = useRotateAgentSecret()
-  const mcpUrl = useMcpUrl()
   const [error, setError] = React.useState("")
   const sa = account.data?.account
 
@@ -340,7 +342,6 @@ function RotateForm() {
           clientId: rotated.clientId,
           clientSecret: rotated.clientSecret,
           rotated: true,
-          mcpUrl,
           next: "Give it to every AI client set up with the old one, on the Setup tab's step 2.",
         })
       )

@@ -271,6 +271,8 @@ test("a node with an open finding keeps its tag and its finding's tone on its bl
   // The mark beside a tag is the worse of its light's tone and its finding's.
   expect(worseTone(LIGHT_TONE.online, "bad")).toBe("bad")
   expect(worseTone(LIGHT_TONE.expiring, "default")).toBe("warn")
+  // A medium finding on an online node is the page's colour, which the tag still draws as a mark (network-view.spec).
+  expect(worseTone(LIGHT_TONE.online, "default")).toBe("default")
   expect(worseTone(LIGHT_TONE.online, null)).toBe("ok")
   const tower = networkLayout({ ...input, folded: ["office"] }).blocks.find((b) => b.id === "realm:office")!
   expect(tower.tag).toBe("expiring · 2 with findings")

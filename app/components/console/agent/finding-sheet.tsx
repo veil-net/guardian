@@ -16,6 +16,7 @@ import {
   CONFIDENCE_WORD,
   DECIDER,
   eventWords,
+  isNodeStep,
   isSettled,
   nodeStep,
   SEVERITY_TONE,
@@ -46,7 +47,6 @@ import type {
   ApiFlowRecord,
   ApiFlowSummary,
   ApiSavedQuery,
-  ApiSuggestedAction,
   FindingStatus,
 } from "@/lib/guardian/api-types"
 import { ftime, p2, plural } from "@/lib/guardian/format"
@@ -113,8 +113,8 @@ function FindingBody({ finding: f }: { finding: ApiFindingDetail }) {
   const realm = g.realmById(f.realmId)
   const nodes = f.nodeIds.map((n) => g.nodeById(n)?.name ?? n)
   const { verdict, rest } = verdictOf(f.summary)
-  // Newest first, whatever order it came in.
-  const timeline = React.useMemo(() => [...f.timeline].sort((a, b) => b.at.localeCompare(a.at)), [f.timeline])
+  // Newest first: the API answers oldest first, entries of the same millisecond in the order they were written.
+  const timeline = React.useMemo(() => [...f.timeline].reverse(), [f.timeline])
   // The API answers the latest 500 entries and counts them all.
   const timelineTotal = Math.max(f.timelineTotal ?? 0, f.timeline.length)
 
@@ -246,7 +246,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
       <ul aria-label="Suggested actions" className="divide-y border">
         {f.actions.map((a, i) => {
           const step = nodeStep(g, a, f.realmId)
-          const named = a.kind === "block_node" || a.kind === "unblock_node" || a.kind === "revoke_node"
+          const named = isNodeStep(a.kind)
           const nodeName = step?.node.name ?? a.nodeId ?? ""
           const mark = (
             <Button
@@ -307,7 +307,7 @@ function ActButton({ step }: { step: NonNullable<ReturnType<typeof nodeStep>> })
       className="data-disabled:opacity-50"
       onClick={step.open}
     >
-      {ACTION_WORD[step.kind as ApiSuggestedAction["kind"]]}
+      {ACTION_WORD[step.kind]}
     </Button>
   )
   return step.reason ? <Blocked reason={step.reason}>{button}</Blocked> : button
@@ -329,8 +329,10 @@ function Evidence({ id, finding: f }: { id: string; finding: ApiFindingDetail })
     [f.evidence]
   )
   const { pageRows, pager } = usePager(rows, 10, f.id)
-  // The timeline still counts what the agent cited once the copies have passed their 90 days.
+  // The timeline still counts what the agent cited once the copies have passed their 90 days. It is
+  // the latest entries alone where it has more: then an older one may have cited records, and neither is said.
   const cited = f.timeline.some((e) => typeof e.details.records === "number" && e.details.records > 0)
+  const partial = (f.timelineTotal ?? 0) > f.timeline.length
   return (
     <SheetSection
       id={id}
@@ -345,7 +347,11 @@ function Evidence({ id, finding: f }: { id: string; finding: ApiFindingDetail })
         <p className="text-sm text-muted-foreground">Flow records are not part of your role.</p>
       ) : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          {cited ? "The records it cited have passed their 90 days." : "No records cited."}
+          {cited
+            ? "The records it cited have passed their 90 days."
+            : partial
+              ? "No records are held with it now."
+              : "No records cited."}
         </p>
       ) : (
         <div className="border">

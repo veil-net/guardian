@@ -3,6 +3,7 @@ import type {
   ApiAgentAccount,
   ApiAgentAccountChange,
   ApiAgentLink,
+  ApiAgentNextRun,
   ApiAgentRun,
   ApiAgentTask,
   ApiAuthorizeRequest,
@@ -125,6 +126,8 @@ interface AgentState {
   saId: string | null
   tasks: Record<AgentTask, { enabled: boolean; cadenceMinutes: number }>
   blockNodes: boolean
+  /** Guardian, not an admin, disabled the account when its last task went off: the next task on enables it again. */
+  pausedByTasks: boolean
   redirectUris: string[]
   links: ApiAgentLink[]
   /** Newest first, `gapBefore` worked out when they are read. */
@@ -221,6 +224,8 @@ export function createFixtureAgents(opts: {
     by: string,
     what: { detail: Record<string, unknown>; refused?: string }
   ) => void
+  /** Every active realm and when it was made: those an agent covers, the guardian realm's too. */
+  realms: () => { id: string; createdAt: string }[]
   me: { username: string; subject: string }
   now: number
 }) {
@@ -234,6 +239,7 @@ export function createFixtureAgents(opts: {
         saId: FIXTURE_AGENT_ID,
         tasks: { ...noTasks(), hunt: { enabled: true, cadenceMinutes: DEFAULT_CADENCE.hunt } },
         blockNodes: false,
+        pausedByTasks: false,
         redirectUris: [...DEFAULT_REDIRECTS],
         links: [
           {
@@ -258,6 +264,7 @@ export function createFixtureAgents(opts: {
         saId: null,
         tasks: noTasks(),
         blockNodes: false,
+        pausedByTasks: false,
         redirectUris: [...DEFAULT_REDIRECTS],
         links: [],
         runs: [],
@@ -267,12 +274,17 @@ export function createFixtureAgents(opts: {
     return s
   }
   const accountOf = (s: AgentState) => opts.accounts().find((a) => a.id === s.saId && !a.revoked) ?? null
+  /** A revoked agent shows every task off and blocking off, as the API's `toView`: the next starts from nothing. */
   const viewOf = (s: AgentState): ApiAgentAccount => {
     const account = accountOf(s)
     return {
       account,
-      tasks: { hunt: s.tasks.hunt.enabled, "quantum-safety": s.tasks["quantum-safety"].enabled },
+      tasks: {
+        hunt: !!account && s.tasks.hunt.enabled,
+        "quantum-safety": !!account && s.tasks["quantum-safety"].enabled,
+      },
       blockNodes: account ? s.blockNodes : false,
+      pausedByTasks: !!account && !account.enabled && s.pausedByTasks,
       redirectUris: s.redirectUris,
     }
   }
@@ -293,18 +305,71 @@ export function createFixtureAgents(opts: {
       gapBefore: i + 1 < runs.length && Date.parse(r.at) - Date.parse(runs[i + 1].at) > 2 * cadence * MINUTE,
     }))
   }
+  /**
+   * The active realms an agent covers, each with its last check-in (the run
+   * naming it whose span ended latest), furthest behind first: every realm
+   * never named (the one made first, first), then by where its last check-in
+   * ended, earliest first; ties by id. The API's `furthestBehind`.
+   */
+  const standing = (s: AgentState, task: AgentTask) => {
+    const account = accountOf(s)
+    const own = account?.realmScope === "specific" ? account.realmIds : null
+    const runs = runsOf(s, task)
+    return opts
+      .realms()
+      .filter((r) => own === null || own.includes(r.id))
+      .map((realm) => ({
+        realm,
+        last:
+          runs
+            .filter((r) => r.realms.includes(realm.id))
+            .sort((x, y) => Date.parse(y.to) - Date.parse(x.to) || y.at.localeCompare(x.at))[0] ?? null,
+      }))
+      .sort((a, b) => {
+        const key = (x: typeof a) => (x.last ? [1, Date.parse(x.last.to)] : [0, Date.parse(x.realm.createdAt)])
+        const [ka, kb] = [key(a), key(b)]
+        return ka[0] - kb[0] || ka[1] - kb[1] || a.realm.id.localeCompare(b.realm.id)
+      })
+  }
+  /**
+   * Where the next run of a task starts (the API's `last`): the earliest of
+   * each covered realm's last check-in, and one cadence back for a realm never
+   * named in one. Null with no agent, or no realm covered.
+   */
+  const nextRun = (s: AgentState | null, task: AgentTask, realm: string | null): ApiAgentNextRun | null => {
+    if (!s || s.saId === null) return null
+    const of = standing(s, task).filter((x) => !realm || x.realm.id === realm)
+    if (of.length === 0) return null
+    const oneCadenceBack = getNow() - s.tasks[task].cadenceMinutes * MINUTE
+    const from = Math.min(...of.map((x) => (x.last ? Date.parse(x.last.to) : oneCadenceBack)))
+    return { task, from: new Date(from).toISOString(), behind: of[0].realm.id, run: of[0].last }
+  }
   const taskStates = (s: AgentState | null): ApiAgentTask[] =>
     AGENT_TASKS.map((task) => {
       const last = runsOf(s, task)[0] ?? null
       const cadence = s?.tasks[task].cadenceMinutes ?? DEFAULT_CADENCE[task]
-      const due = last ? Date.parse(last.at) + 2 * cadence * MINUTE : null
+      const enabled = s?.tasks[task].enabled ?? false
+      // A task that is off is never overdue: nothing is due of it. One that is on is due twice its cadence after
+      // the earliest of each covered realm's last check-in, a realm never named counting from when it was made.
+      let due: number | null = null
+      let behind: string | null = null
+      if (s && last && enabled) {
+        const of = standing(s, task)
+        due = Date.parse(last.at)
+        if (of.length > 0) {
+          behind = of[0].realm.id
+          due = Math.min(...of.map((x) => Date.parse(x.last ? x.last.to : x.realm.createdAt)))
+        }
+        due += 2 * cadence * MINUTE
+      }
       return {
         task,
-        enabled: s?.tasks[task].enabled ?? false,
+        enabled,
         cadenceMinutes: cadence,
         lastCheckIn: last,
-        state: due === null ? "never" : getNow() > due ? "overdue" : "on-time",
+        state: !last ? "never" : due !== null && getNow() > due ? "overdue" : "on-time",
         dueBy: due === null ? null : new Date(due).toISOString(),
+        behind,
       }
     })
   /** Refuses an agent holding anything its owner's role does not (the API's `capped`). */
@@ -335,6 +400,22 @@ export function createFixtureAgents(opts: {
     if (realmIds.length === 0) throw new FixtureRefusal(400, "You operate no realm, so your agent would see none.")
     return { realmScope: "specific", realmIds }
   }
+  /**
+   * The realms an agent keeps when its owner may give it only some (the API's
+   * `realmsStill`): those of its realms the owner still operates, every one they
+   * operate for an agent of every realm. Null when nothing changes, `none` when
+   * nothing is left.
+   */
+  const realmsStill = (
+    operates: string[] | null,
+    account: ApiServiceAccount
+  ): { realmScope: "specific"; realmIds: string[] } | "none" | null => {
+    if (operates === null) return null
+    const kept = account.realmScope === "specific" ? account.realmIds.filter((id) => operates.includes(id)) : operates
+    if (kept.length === 0) return "none"
+    if (account.realmScope === "specific" && kept.length === account.realmIds.length) return null
+    return { realmScope: "specific", realmIds: kept }
+  }
   const noAgent = () => new FixtureRefusal(404, "You have no agent linked yet: turn on a task first.")
   const live = (s: AgentState) => {
     const account = accountOf(s)
@@ -343,18 +424,17 @@ export function createFixtureAgents(opts: {
   }
   /**
    * The account once its tasks or switch change: what the change takes off and
-   * puts on, anything an admin gave it by hand kept; with no task left it is
-   * disabled, so its tokens stop, and turning one on enables it again.
+   * puts on, anything an admin gave it by hand kept. Whether it is enabled is
+   * the caller's to say: only turning a task on or off changes it.
    */
   const narrow = (
     account: ApiServiceAccount,
     before: { tasks: readonly AgentTask[]; block: boolean },
     after: { tasks: readonly AgentTask[]; block: boolean },
-    extra: Partial<Pick<ApiServiceAccount, "realmScope" | "realmIds">> = {}
+    extra: Partial<Pick<ApiServiceAccount, "realmScope" | "realmIds" | "enabled">> = {}
   ) =>
     opts.update(account.id, {
       scopes: agentScopesAfter(account.scopes, before, after),
-      enabled: after.tasks.length > 0,
       ...extra,
     })
   /** A path's task (`ParseEnumPipe`), or a query's (`@IsIn`). */
@@ -411,7 +491,7 @@ export function createFixtureAgents(opts: {
     // Recorded either way, under the owner, with the client it names.
     const client = clientOf(r.redirect_uri)
     opts.record(account, "linked", caller.person, {
-      detail: { client, redirectUri: r.redirect_uri },
+      detail: { client, redirectUri: r.redirect_uri, approved: !!r.approve },
       ...(r.approve ? {} : { refused: `${owner.ownerName} refused to link ${client}.` }),
     })
     return {
@@ -433,18 +513,18 @@ export function createFixtureAgents(opts: {
   const followOwner = (subject: string, operates: string[]) => {
     const s = [...states.values()].find((x) => x.ownerSubject === subject)
     const account = s && accountOf(s)
+    // Only a realm-specific agent: the fixtures cannot tell whether its owner may give every realm.
     if (!s || !account || account.realmScope !== "specific") return
-    const kept = account.realmIds.filter((id) => operates.includes(id))
-    if (kept.length === account.realmIds.length) return
-    if (kept.length > 0) {
-      opts.update(account.id, { realmIds: kept })
+    const realms = realmsStill(operates, account)
+    if (realms === null) return
+    if (realms !== "none") {
+      opts.update(account.id, realms)
       return
     }
     const before = { tasks: enabledTasks(s), block: s.blockNodes }
-    opts.update(account.id, {
-      scopes: agentScopesAfter(account.scopes, before, { tasks: [], block: s.blockNodes }),
-      enabled: false,
-    })
+    // Guardian pauses it, as turning the last task off does; one an admin disabled stays theirs.
+    narrow(account, before, { tasks: [], block: s.blockNodes }, account.enabled ? { enabled: false } : {})
+    if (account.enabled) s.pausedByTasks = true
     for (const t of AGENT_TASKS) s.tasks[t] = { ...s.tasks[t], enabled: false }
   }
 
@@ -464,7 +544,7 @@ export function createFixtureAgents(opts: {
     if (what === "runs" && method === "GET") {
       const task = taskOf(query.get("task") ?? undefined, "query")
       const s = whose(caller, query.get("owner"))
-      if (which === "last" && !sub) return runsOf(s, task)[0] ?? null
+      if (which === "last" && !sub) return nextRun(s, task, query.get("realm"))
       if (!which) return fixturePage(runsOf(s, task), query)
       return undefined
     }
@@ -509,7 +589,8 @@ export function createFixtureAgents(opts: {
         if (typeof blockNodes !== "boolean") throw new FixtureRefusal(400, "blockNodes must be a boolean value")
         const account = live(s)
         const before = { tasks: enabledTasks(s), block: s.blockNodes }
-        capped(caller, before.tasks, blockNodes)
+        // Taking blocking away is never refused, whatever the owner now holds.
+        if (blockNodes) capped(caller, before.tasks, true)
         narrow(account, before, { ...before, block: blockNodes })
         s.blockNodes = blockNodes
         return viewOf(s)
@@ -539,11 +620,15 @@ export function createFixtureAgents(opts: {
           realmIds?: string[]
           blockNodes?: boolean
         }
+        if (dto.realmIds !== undefined && dto.realmScope !== "specific")
+          throw new FixtureRefusal(400, 'realmIds may be given only with realmScope "specific".')
         const existing = accountOf(s)
         // A revoked agent made again starts afresh: no task of the old one's, no blocking unless asked.
         const before = existing ? { tasks: enabledTasks(s), block: s.blockNodes } : { tasks: [], block: false }
         const after = { tasks: [...new Set([...before.tasks, task])], block: dto.blockNodes ?? before.block }
         capped(caller, after.tasks, after.block)
+        if (existing && dto.name !== undefined)
+          throw new FixtureRefusal(400, "name is given only when the account is made: rename it on Service accounts.")
         let clientSecret: string | undefined
         if (!existing) {
           const realms = realmsFor(caller, dto)
@@ -564,10 +649,19 @@ export function createFixtureAgents(opts: {
           ) as AgentState["tasks"]
           clientSecret = made.clientSecret
         } else {
-          narrow(existing, before, after, dto.realmScope ? realmsFor(caller, dto) : {})
+          // Re-checked each time: what the owner operates may have changed. With none of its realms left, it takes
+          // those they operate now.
+          const still = dto.realmScope ? null : realmsStill(caller.operates, existing)
+          const realms = dto.realmScope || still === "none" ? realmsFor(caller, dto) : still
+          narrow(existing, before, after, {
+            ...(realms ?? {}),
+            // Guardian paused it when every task went off: on again with this one. One an admin disabled stays so.
+            ...(s.pausedByTasks && !existing.enabled ? { enabled: true } : {}),
+          })
         }
         s.tasks[task].enabled = true
         s.blockNodes = after.block
+        s.pausedByTasks = false
         const change: ApiAgentAccountChange = { ...viewOf(s), ...(clientSecret ? { clientSecret } : {}) }
         return change
       }
@@ -575,7 +669,11 @@ export function createFixtureAgents(opts: {
         if (s.saId === null) throw noAgent()
         const account = accountOf(s)
         const before = { tasks: enabledTasks(s), block: s.blockNodes }
-        if (account) narrow(account, before, { tasks: before.tasks.filter((t) => t !== task), block: s.blockNodes })
+        const after = { tasks: before.tasks.filter((t) => t !== task), block: s.blockNodes }
+        // Off is off: guardian pauses it, so the next task turned on enables it again. One an admin disabled stays theirs.
+        const pause = !!account && after.tasks.length === 0 && account.enabled
+        if (account) narrow(account, before, after, pause ? { enabled: false } : {})
+        if (pause) s.pausedByTasks = true
         s.tasks[task].enabled = false
         return viewOf(s)
       }
@@ -583,5 +681,9 @@ export function createFixtureAgents(opts: {
     }
     return undefined
   }
-  return Object.assign(route, { followOwner })
+  /** An admin enabled or disabled the account on Service accounts: it is theirs now, not paused by its tasks. */
+  const adminSet = (serviceAccountId: string) => {
+    for (const s of states.values()) if (s.saId === serviceAccountId) s.pausedByTasks = false
+  }
+  return Object.assign(route, { followOwner, adminSet })
 }

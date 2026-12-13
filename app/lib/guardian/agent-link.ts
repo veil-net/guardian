@@ -36,8 +36,9 @@ export function agentNeeds(tasks: readonly AgentTask[], block: boolean): Service
 /**
  * The account's scopes once its tasks change from `before` to `after`, as the
  * API's `scopesAfter` works them out: what `before` needed comes off, what
- * `after` needs goes on, anything an admin gave it by hand stays, and a write
- * stands for its read.
+ * `after` needs goes on, and anything an admin gave it by hand stays. A write a
+ * task needs stands for its read, so that read is not kept beside it; a read an
+ * admin gave by hand is, so it stays when the write goes.
  */
 export function agentScopesAfter(
   current: readonly string[],
@@ -45,10 +46,10 @@ export function agentScopesAfter(
   after: { tasks: readonly AgentTask[]; block: boolean }
 ): ServiceAccountScope[] {
   const had = new Set<string>(agentNeeds(before.tasks, before.block))
-  const held = new Set(current.filter((s) => !had.has(s)))
-  for (const s of agentNeeds(after.tasks, after.block)) held.add(s)
+  const byHand = new Set(current.filter((s) => !had.has(s)))
+  const held = new Set([...byHand, ...agentNeeds(after.tasks, after.block)])
   return SERVICE_ACCOUNT_SCOPES.filter(
-    (p) => held.has(p) && !(p.endsWith(":read") && held.has(`${p.slice(0, -":read".length)}:write`))
+    (p) => held.has(p) && (byHand.has(p) || !(p.endsWith(":read") && held.has(`${p.slice(0, -":read".length)}:write`)))
   )
 }
 
@@ -92,6 +93,39 @@ export function authorizeQuery(params: URLSearchParams): string | null {
   }
   const query = kept.toString()
   return query.length > MAX_AUTHORIZE_QUERY ? null : query
+}
+
+/**
+ * The one place a sign-in may come back to besides the dashboard: the approval
+ * page an AI client sent the person to (`/oauth/authorize?…`), so they can
+ * approve the link once signed in. Anything else, the dashboard (undefined).
+ * What is kept is built again here from the request's own parameters
+ * (`authorizeQuery`), so a pending sign-in, which anyone may start, holds a
+ * couple of kilobytes at most and nothing a caller chose beyond them.
+ */
+export function returnPath(next: string | null): string | undefined {
+  if (!next || next.length > 4 * MAX_AUTHORIZE_QUERY || !next.startsWith("/oauth/authorize")) return undefined
+  const base = "http://approval.invalid"
+  let url: URL
+  try {
+    url = new URL(next, base)
+  } catch {
+    return undefined
+  }
+  if (url.origin !== base || url.pathname !== "/oauth/authorize") return undefined
+  const query = authorizeQuery(url.searchParams)
+  if (query === null) return undefined
+  return query ? `/oauth/authorize?${query}` : "/oauth/authorize"
+}
+
+/**
+ * The console's sign-in, coming back to an AI client's approval page when
+ * `next` is one (`returnPath`), otherwise to the dashboard. The login route
+ * checks `next` again.
+ */
+export function signInHref(next: string | null): string {
+  const back = returnPath(next)
+  return back ? `/api/auth/login?next=${encodeURIComponent(back)}` : "/api/auth/login"
 }
 
 /**

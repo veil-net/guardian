@@ -187,9 +187,10 @@ test("each node's block shows its light, and each genesis node is a lit beacon",
   await expect(node("gateway-1")).toHaveAttribute("data-light", "online")
   await expect(node("rugged-03")).toHaveAttribute("data-light", "expiring")
   await expect(node("rugged-04")).toHaveAttribute("data-light", "expired")
-  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag says both.
+  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag says both, then its open
+  // finding (the fixtures' seed 13, low): the light's words first.
   await expect(node("ws-ops-03")).toHaveAttribute("data-light", "silent")
-  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left$/)
+  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left · low finding$/)
   await expect(card.locator("[data-beacon]")).toHaveCount(3)
   for (const g of ["genesis-1", "genesis-2", "genesis-3"]) await expect(node(g)).toHaveAttribute("data-beacon", "lit")
   // Relayed is said in words, not drawn.
@@ -933,6 +934,9 @@ test("the map says what it shows: a card by each realm, a tag over each node tha
   await expect(card.locator('[data-tag="n-rugged-03"]')).toHaveText(/^\d+ d left$/)
   // A node with an open finding needs someone too: its tag says the finding (the fixtures' admin reads them).
   await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveText("high finding")
+  // A medium finding on a node online is marked too, in the page's colour: a lesser one is never marked more.
+  await expect(card.locator('[data-tag="n-rugged-01"]')).toHaveText("medium finding")
+  await expect(card.locator('[data-tag="n-rugged-01"] > span')).toHaveCount(1)
   await expect(card.locator('[data-tag="n-ws-ops-01"]')).toHaveCount(0)
 
   if (!isMobile(page)) {

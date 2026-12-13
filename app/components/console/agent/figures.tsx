@@ -7,7 +7,7 @@ import { Loading } from "@/components/console/primitives"
 import { ReadError, type Retryable } from "@/components/console/states"
 import type { ApiFindingSummary } from "@/lib/guardian/api-types"
 import { fday, plural } from "@/lib/guardian/format"
-import { readerZone } from "@/hooks/use-findings"
+import { readerDay, readerZone } from "@/hooks/use-findings"
 
 /**
  * The findings' figures as the Agent page and Protect's overview both show
@@ -92,15 +92,7 @@ export function FindingsPerDay({ summary, retry, title }: { summary: SummaryRead
   if (summary.isPending) return <Loading label="Loading findings per day…" lines={3} />
   if (!s) return <ReadError title="Findings per day could not be loaded" error={summary.error} retry={retry} />
   const days = s.perDay
-  const [y, m, d] = new Intl.DateTimeFormat("en-CA", {
-    timeZone: readerZone(),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(new Date(s.from))
-    .split("-")
-    .map(Number)
+  const [y, m, d] = readerDay(readerZone(), Date.parse(s.from)).split("-").map(Number)
   const dayOf = (i: number) => new Date(Date.UTC(y, m - 1, d + i)).toISOString()
   const sums = days.map(severityTotal)
   const sum = sums.reduce((n, x) => n + x, 0)

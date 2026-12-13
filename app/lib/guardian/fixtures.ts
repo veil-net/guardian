@@ -126,6 +126,11 @@ export const SCOPED_MANAGER_SESSION: Session = {
   idleSeconds: 900,
 }
 
+/** The fixture agent's service account: r.okafor's. */
+export const FIXTURE_AGENT_ID = "5f1c0a2e-0000-4000-8000-000000005a03"
+/** Its name, as the API names r.okafor's agent (`agentAccountName`), and as its findings, runs and Discover analysis are signed. */
+export const FIXTURE_AGENT_NAME = "agent-r.okafor"
+
 export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
   {
     id: "5f1c0a2e-0000-4000-8000-000000005a01",
@@ -169,8 +174,8 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
   },
   {
     // r.okafor's AI agent (`agent_accounts`), hunting intrusions in every realm.
-    id: "5f1c0a2e-0000-4000-8000-000000005a03",
-    name: "agent-r.okafor",
+    id: FIXTURE_AGENT_ID,
+    name: FIXTURE_AGENT_NAME,
     description: "r.okafor's AI agent, linked to guardian over MCP: its tasks set what it holds.",
     clientId: "guardian-sa-agt03e4f",
     subject: "5f1c0a2e-0000-4000-8000-00000000aa03",
@@ -190,11 +195,6 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
   },
 ]
 
-/** The fixture agent's service account: r.okafor's. */
-export const FIXTURE_AGENT_ID = "5f1c0a2e-0000-4000-8000-000000005a03"
-/** Its name, as the API names r.okafor's agent (`agentAccountName`), and as its findings, runs and Discover analysis are signed. */
-export const FIXTURE_AGENT_NAME = "agent-r.okafor"
-
 export const REALM_MEMBERS: ApiRealmMember[] = [
   {
     id: "5f1c0a2e-0000-4000-8000-000000009001",
@@ -205,17 +205,8 @@ export const REALM_MEMBERS: ApiRealmMember[] = [
     addedBy: "r.okafor",
     addedAt: "2026-09-04T11:20:00Z",
   },
-  // A viewer of field, which has an open finding: it reads it, and may not decide it.
-  {
-    id: "5f1c0a2e-0000-4000-8000-000000009002",
-    realmId: "field",
-    subject: SCOPED_MANAGER_SESSION.subject,
-    username: SCOPED_MANAGER_SESSION.username,
-    access: "viewer",
-    addedBy: "r.okafor",
-    addedAt: "2026-09-10T08:00:00Z",
-  },
 ]
+
 
 /** The guardian realm is always `g`; everything else is a sub-realm of it. */
 export const GUARDIAN_REALM_ID = "g"

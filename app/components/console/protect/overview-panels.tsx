@@ -97,7 +97,7 @@ function MapNode({ x, mark, onFocusNode }: { x: Reading; mark?: FindingMark; onF
           {mark && (
             <span className="text-xs">
               {" "}
-              · <ToneMark tone={SEVERITY_TONE[mark.severity]} className="mr-1" />
+              · <StatusDot tone={SEVERITY_TONE[mark.severity]} className="mr-1 size-2 align-middle" />
               {SEVERITY_WORD[mark.severity]} finding
             </span>
           )}

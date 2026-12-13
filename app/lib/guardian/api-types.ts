@@ -1627,9 +1627,6 @@ export interface ApiFindingDetail extends ApiFinding {
   timelineTotal: number
 }
 
-/** `GET /findings`: a page like every other log's (`ApiPage`), most recently changed first. */
-export type ApiFindingPage = ApiPage<ApiFinding>
-
 export type ApiSeverityCounts = Record<FindingSeverity, number>
 
 /** `GET /findings/summary`, matching `FindingSummary`. */
@@ -1692,6 +1689,12 @@ export interface ApiAgentAccount {
   account: ApiServiceAccount | null
   tasks: Record<AgentTask, boolean>
   blockNodes: boolean
+  /**
+   * Guardian, not an admin, disabled the account when its last task went off:
+   * the next task turned on enables it again. False for one an admin disabled,
+   * and with no live account.
+   */
+  pausedByTasks: boolean
   redirectUris: string[]
 }
 
@@ -1715,8 +1718,16 @@ export interface ApiAgentRun {
   gapBefore?: boolean
 }
 
-/** `GET /agent/runs`: a page like every other log's (`ApiPage`), newest first. */
-export type ApiAgentRunPage = ApiPage<ApiAgentRun>
+/** `GET /agent/runs/last`: where the next run of a task starts, matching `NextRun`; null with no agent or no realm covered. */
+export interface ApiAgentNextRun {
+  task: AgentTask
+  /** The earliest of each covered realm's last check-in (where its span ended), and one cadence back for a realm never named in one. */
+  from: string
+  /** The realm furthest behind; the realm asked for, for a run of one. */
+  behind: string
+  /** That realm's last check-in; null while it was never named in one. */
+  run: ApiAgentRun | null
+}
 
 /** `GET /agent/tasks`: each task's schedule and check-in state, matching `TaskState`. */
 export interface ApiAgentTask {
@@ -1725,7 +1736,10 @@ export interface ApiAgentTask {
   cadenceMinutes: number
   lastCheckIn: ApiAgentRun | null
   state: "never" | "on-time" | "overdue"
+  /** Twice the cadence after the earliest of each covered realm's last check-in; null before the first, and while the task is off. */
   dueBy: string | null
+  /** The realm furthest behind, as `GET /agent/runs/last` names it; null while the task is off or never ran. */
+  behind: string | null
 }
 
 /** `GET /agent/account/links`: an AI client linked by OAuth, matching `LinkView`. */

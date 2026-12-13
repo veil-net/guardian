@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { authorizeRequest, repeatedParams } from "@/lib/guardian/agent-link"
+import { authorizeQuery, authorizeRequest, repeatedParams, signInHref } from "@/lib/guardian/agent-link"
 import { returnPath } from "@/lib/server/session"
 
 // Words, not a screen: one project reads them.
@@ -39,6 +39,26 @@ test("only the parameters the API takes are kept, each within its limit", () => 
   expect(returnPath(`${request}&note=${"x".repeat(3000)}`)).toBe(request)
   expect(returnPath(`/oauth/authorize?client_id=${"x".repeat(256)}`)).toBeUndefined()
   expect(returnPath(`${request}&state=${"y".repeat(2000)}`)).toBeUndefined()
+})
+
+test("one parameter over the API's limit is too long, though the whole would fit", () => {
+  const short = new URLSearchParams({ client_id: "c", redirect_uri: "https://claude.ai/api/mcp/auth_callback" })
+  expect(authorizeQuery(short)).toBe(short.toString())
+  for (const [k, limit] of [
+    ["state", 2000],
+    ["client_id", 255],
+    ["code_challenge", 256],
+  ] as const) {
+    expect(authorizeQuery(new URLSearchParams({ [k]: "x".repeat(limit) }))).not.toBeNull()
+    expect(authorizeQuery(new URLSearchParams({ [k]: "x".repeat(limit + 1) }))).toBeNull()
+  }
+})
+
+test("a failed sign-in's link goes back to the approval page, and nowhere else", () => {
+  expect(signInHref(request)).toBe(`/api/auth/login?next=${encodeURIComponent(request)}`)
+  expect(signInHref("/oauth/authorize")).toBe(`/api/auth/login?next=${encodeURIComponent("/oauth/authorize")}`)
+  for (const next of [null, "/overview", "/oauth/authorizex?client_id=x", `/oauth/authorize?state=${"x".repeat(2001)}`])
+    expect(signInHref(next)).toBe("/api/auth/login")
 })
 
 test("a repeated parameter is refused, not chosen", () => {

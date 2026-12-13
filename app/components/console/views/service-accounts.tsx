@@ -29,7 +29,7 @@ import {
   tableHead,
   tableHeadRow,
 } from "@/components/console/primitives"
-import { REALM_SCOPE_LABEL, serviceAccountStatus } from "@/components/console/service-account-dialogs"
+import { REALM_SCOPE_LABEL, serviceAccountStatus, useMcpUrl } from "@/components/console/service-account-dialogs"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import { useRefreshServiceAccounts, useServiceAccounts } from "@/hooks/use-service-accounts"
@@ -141,6 +141,7 @@ function ServiceAccountsPanel() {
   const g = useConsole()
   const list = useServiceAccounts(g.can.audit)
   const refresh = useRefreshServiceAccounts()
+  const derivedMcpUrl = useMcpUrl()
   const [params, setParams] = useAddressParams(parse, href)
   const [query, setQuery] = React.useState("")
   const { filter } = params
@@ -170,7 +171,7 @@ function ServiceAccountsPanel() {
     setParams({ filter: "all" })
     setQuery("")
   }
-  const mcpUrl = list.data?.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
+  const mcpUrl = list.data?.mcpUrl ?? derivedMcpUrl
   const tokenUrl =
     list.data?.tokenUrl ?? `${g.deployment.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`
 

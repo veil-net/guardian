@@ -850,6 +850,14 @@ function createEngine(
       for (const g of [8, 26]) {
         for (const b of [box(own.x1 + g, mid - lh / 2), box(own.x0 - g - lw, mid - lh / 2), box(s.x - lw / 2, own.y1 + g)]) out.push({ box: b, lead: lead(b, s) })
       }
+      // A tag says what needs someone, so it always shows: higher on its stem, over the blocks behind, where it is long
+      // ("silent · 3 d left · low finding") or its realm crowded. A plain name gives way instead.
+      if (el.dataset.kind === "tag")
+        for (const lift of [80, 98, 116, 134])
+          for (const dx of [0, -(lw / 2 + 6), lw / 2 + 6]) {
+            const b = box(s.x - lw / 2 + dx, s.y - lift - lh)
+            out.push({ box: b, lead: lead(b, s) })
+          }
       return out
     }
     const out: Spot[] = []
@@ -1758,8 +1766,8 @@ export function NetworkScene({ model, focus, summary, read, facts, phone, onOpen
           const words = b.tag || b.node?.name
           if (!words) return null
           const tag = cn(label, "flex touch-pan-x touch-pan-y items-center gap-1.5 border bg-card px-1.5 font-mono text-xs select-none")
-          // Its light's tone, or its finding's where that is worse.
-          const mark = <ToneMark tone={worseTone(LIGHT_TONE[b.light], b.finding)} />
+          // Its light's tone, or its finding's where that is worse: a medium finding's is the page's colour, still a mark.
+          const mark = <StatusDot tone={worseTone(LIGHT_TONE[b.light], b.finding)} className="size-2 align-middle" />
           // The map is a picture to a screen reader, and its list the way to each node: a tag is for the pointer alone,
           // and the engine takes a press on it as one on its block (`data-select`).
           return b.node ? (

@@ -1,7 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
 
-import { authorizeQuery, MAX_AUTHORIZE_QUERY } from "@/lib/guardian/agent-link"
-
 import { liveConfig } from "./config"
 
 /**
@@ -52,28 +50,8 @@ interface PendingLogin {
   returnTo?: string
 }
 
-/**
- * The one place a sign-in may come back to besides the dashboard: the approval
- * page an AI client sent the person to (`/oauth/authorize?…`), so they can
- * approve the link once signed in. Anything else, the dashboard. What is kept
- * is built again here from the request's own parameters (`authorizeQuery`), so
- * a pending sign-in, which anyone may start, holds a couple of kilobytes at
- * most and nothing a caller chose beyond them.
- */
-export function returnPath(next: string | null): string | undefined {
-  if (!next || next.length > 4 * MAX_AUTHORIZE_QUERY || !next.startsWith("/oauth/authorize")) return undefined
-  const base = "http://approval.invalid"
-  let url: URL
-  try {
-    url = new URL(next, base)
-  } catch {
-    return undefined
-  }
-  if (url.origin !== base || url.pathname !== "/oauth/authorize") return undefined
-  const query = authorizeQuery(url.searchParams)
-  if (query === null) return undefined
-  return query ? `/oauth/authorize?${query}` : "/oauth/authorize"
-}
+/** Where a sign-in may come back to besides the dashboard: the tree's one check (`agent-link.ts`). */
+export { returnPath } from "@/lib/guardian/agent-link"
 
 /**
  * The most sign-ins this server holds open at once. Starting one needs no

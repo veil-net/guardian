@@ -2,6 +2,7 @@
 
 import type { AttentionLevel } from "@/components/console/attention-list"
 import { LevelBadge } from "@/components/console/level-badge"
+import type { SubRealmOption } from "@/components/console/sub-realm-multi-select"
 import type { NodeView, useConsole } from "@/hooks/use-console"
 import type {
   AgentTask,
@@ -223,6 +224,31 @@ export const BLOCK_TITLE = "Let it block nodes"
 export const blockLine = (on: boolean) =>
   on ? "On: it may block a node when you ask it to." : "Off: it only suggests a block, and a person presses the button."
 
+/**
+ * Whether this person's role lets their agent do a task, or block nodes:
+ * hunting is every manager's, the rest an admin's. Not what a set of scopes
+ * allows (`mayDo` in agent-link.ts): what the role may turn on.
+ */
+export const roleMayTurnOn = (isAdmin: boolean, what: AgentTask | "block") => what === "hunt" || isAdmin
+
+/**
+ * The realms this person may give their agent, to choose from: a manager of
+ * some realms the ones they operate, anyone else every active sub-realm.
+ */
+export const agentRealmOptions = (g: Console): SubRealmOption[] =>
+  g.scopedManager
+    ? g.memberships
+        .filter((m) => m.access === "operator")
+        .map((m) => ({ id: m.realmId, name: m.realmName, cidr: g.realmById(m.realmId)?.cidr ?? "" }))
+    : g.realms
+        .filter((r) => r.depth > 0 && r.status !== "archived")
+        .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr }))
+
+/** Why a manager of some realms has none to give: the realms are theirs to operate, an admin's to grant. */
+export const NO_OPERATED_REALM = "You operate no realm, so it would see none. An admin can make you an operator of one."
+/** Why there is no sub-realm to choose: every realm is still there to give. */
+export const NO_SUB_REALM = "No active sub-realm yet: choose All realms."
+
 /** Why a manager's agent may not do what only an admin's does. */
 export const ADMIN_ONLY = {
   "quantum-safety": "Publishing Discover's plan and report is an admin's.",
@@ -237,9 +263,9 @@ export const spanWords = (from: string, to: string) =>
   from.slice(0, 10) === to.slice(0, 10) ? `${hm(from)} to ${hm(to)}` : `${ftime(from)} to ${ftime(to)}`
 
 /** A suggested step that acts on a node, and the console's dialog that takes it. */
-type NodeStepKind = "block_node" | "unblock_node" | "revoke_node"
+export type NodeStepKind = "block_node" | "unblock_node" | "revoke_node"
 
-const isNodeStep = (k: ApiSuggestedAction["kind"]): k is NodeStepKind =>
+export const isNodeStep = (k: ApiSuggestedAction["kind"]): k is NodeStepKind =>
   k === "block_node" || k === "unblock_node" || k === "revoke_node"
 
 /**

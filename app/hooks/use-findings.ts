@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import {
   queryOptions,
   useInfiniteQuery,
@@ -7,6 +8,7 @@ import {
   useQueries,
   useQuery,
   type InfiniteData,
+  type Query,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query"
@@ -77,18 +79,27 @@ const listParams = (f: FindingFilters): { realm?: string; status?: string; sever
 /**
  * `GET /findings`: the filters go to the API, 200 a page, as every log's page
  * (`recordQuery`); `fetchNextPage` reads the next. Polled only while its first
- * page alone is loaded: a poll would read every page loaded again.
+ * page alone is loaded: a poll would read every page loaded again. A reader
+ * that needs every finding (`toEnd`) reads each next page itself and is polled
+ * however many pages it holds: a poll reads them all again, as many as the
+ * filters match. A next page that fails is not asked for again at once: the
+ * reader's retry, or its next poll, reads on.
  */
-function useFindings(filters: FindingFilters, enabled: boolean, poll = false) {
-  return useInfiniteQuery({
+function useFindings(filters: FindingFilters, enabled: boolean, poll = false, toEnd = false) {
+  const list = useInfiniteQuery({
     ...recordQuery<ApiFinding, ApiFinding, ReturnType<typeof listParams>>(
       findingKeys.list(filters),
       "/api/guardian/findings",
       listParams(filters)
     ),
     enabled,
-    refetchInterval: (q) => (poll && (q.state.data?.pages.length ?? 0) <= 1 ? POLL : false),
+    refetchInterval: (q) => (poll && (toEnd || (q.state.data?.pages.length ?? 0) <= 1) ? POLL : false),
   })
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list
+  React.useEffect(() => {
+    if (toEnd && enabled && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
+  }, [toEnd, enabled, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
+  return list
 }
 
 /** `GET /findings?limit=`: the few findings that changed last, whatever their status: the overview's. */
@@ -109,20 +120,53 @@ function useLatestFindings(limit: number, enabled: boolean, poll = false) {
   )
 }
 
-/** The reader's time zone, as the browser has it: a summary's days are theirs. */
+/** A zone's name as the API takes it (`tz`'s pattern on the summary's query). */
+const ZONE_NAME = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/
+
+/**
+ * The reader's time zone, as the browser has it: a summary's days are theirs.
+ * UTC where the browser names none the API could take, such as ICU's
+ * `Etc/Unknown` on a host with no zone set.
+ */
 function readerZone() {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return tz && tz !== "Etc/Unknown" && ZONE_NAME.test(tz) ? tz : "UTC"
   } catch {
     return "UTC"
   }
 }
 
-/** Today's date where the reader is (`2026-12-13`): part of a summary's key, so it moves on at their midnight. */
-function readerDay(tz: string, now = getNow()) {
+/** The date in `tz` at the instant `at` (`2026-12-13`), today's by default. */
+function readerDay(tz: string, at = getNow()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(
-    now
+    at
   )
+}
+
+/**
+ * One clock for every summary's day: a minute's tick, shared, so every reader
+ * of a summary moves to the next day's entry at the same moment, the poller
+ * included, whether or not anything else draws the page again.
+ */
+const minutes = new Set<() => void>()
+let minuteTimer: ReturnType<typeof setInterval> | undefined
+function onMinute(change: () => void) {
+  minutes.add(change)
+  minuteTimer ??= setInterval(() => minutes.forEach((c) => c()), 60_000)
+  return () => {
+    minutes.delete(change)
+    if (minutes.size === 0) {
+      clearInterval(minuteTimer)
+      minuteTimer = undefined
+    }
+  }
+}
+
+/** Today's date where the reader is: it moves on at their midnight, within the minute. */
+function useReaderDay(tz: string) {
+  const day = () => readerDay(tz)
+  return React.useSyncExternalStore(onMinute, day, day)
 }
 
 /** A summary's entry: whose realm, how many days, and where and which day the reader is. */
@@ -133,19 +177,26 @@ interface SummaryKey {
   day: string
 }
 
+/** The same summary as `key` on another day: what is shown while the new day's is read. */
+const sameSummary = (key: SummaryKey, other: SummaryKey | undefined) =>
+  !!other && other.realm === key.realm && other.days === key.days && other.tz === key.tz
+
 /**
  * `GET /findings/summary`: open findings by severity and category, each day's,
  * time to acknowledge. Its days are the reader's: the browser's zone goes as
  * `tz`, and the API starts the window at that zone's midnight `days - 1` days
- * ago, answering where it started as `from`. The key is worked out on each
- * render, so a page left open moves on with the reader's date.
+ * ago, answering where it started as `from`. The key moves on at the reader's
+ * midnight (`useReaderDay`), so a page left open does too, and the day before's
+ * figures stay up while the new day's are read.
  */
 function useFindingSummary({ realm, days }: { realm?: string; days: number }, enabled: boolean, poll = false) {
   const tz = readerZone()
-  const key: SummaryKey = { realm, days, tz, day: readerDay(tz) }
+  const key: SummaryKey = { realm, days, tz, day: useReaderDay(tz) }
   const summary = useQuery(
     queryOptions({
       queryKey: findingKeys.summary(key),
+      placeholderData: (previous: ApiFindingSummary | undefined, previousQuery?: Query<ApiFindingSummary>) =>
+        sameSummary(key, previousQuery?.queryKey[2] as SummaryKey | undefined) ? previous : undefined,
       queryFn: async () =>
         read<ApiFindingSummary>(
           await fetch(
@@ -322,6 +373,7 @@ export {
   useRefreshFindings,
   useRerunQuery,
   useSetFindingStatus,
+  readerDay,
   readerZone,
   type FindingFilters,
 }

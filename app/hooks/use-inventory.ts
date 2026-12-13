@@ -172,7 +172,8 @@ const agentPlanQuery = (realmId: string) =>
 /**
  * The AI agent's analyses of the plans in scope: one read per realm, the
  * realms it wrote one for in `plans`. A realm that could not be read is the
- * error; the computed plan stands without it.
+ * error, from its first failed attempt: the computed plan stands without it,
+ * so it does not wait on the retries.
  */
 function useScopedAgentPlans(realmIds: string[], { enabled }: { enabled: boolean }) {
   return useQueries({
@@ -184,8 +185,8 @@ function useScopedAgentPlans(realmIds: string[], { enabled }: { enabled: boolean
 function combineAgentPlans(results: UseQueryResult<ApiAgentPlan | null>[]) {
   return {
     plans: results.flatMap((r) => (r.data ? [r.data] : [])),
-    pending: results.some((r) => r.isPending),
-    error: results.find((r) => r.error)?.error ?? null,
+    pending: results.some((r) => r.isPending && r.failureCount === 0),
+    error: results.map((r) => r.error ?? (r.failureCount > 0 ? r.failureReason : null)).find(Boolean) ?? null,
   }
 }
 

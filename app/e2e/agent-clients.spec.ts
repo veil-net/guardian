@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { cadenceOf, CLIENTS, PROMPTS, SCHEDULES } from "@/lib/guardian/agent-clients"
+import { cadenceOf, CLIENTS, promptOf, SCHEDULES } from "@/lib/guardian/agent-clients"
 
 // Words, not a screen: one project reads them.
 test.skip(({ isMobile }) => isMobile, "the same words on every screen")
@@ -23,9 +23,26 @@ test("every client's setup names guardian's MCP address, and the client id where
 test("Claude Code's setup keeps the secret out of the shell's history, and can be pasted again after a rotation", () => {
   const text = CLIENTS.find((c) => c.id === "claude-code")!.text(connection)
   expect(text).not.toContain("paste the secret here")
-  expect(text).toContain("read -rs")
   expect(text.indexOf("claude mcp remove")).toBeGreaterThan(-1)
   expect(text.indexOf("claude mcp remove")).toBeLessThan(text.indexOf("claude mcp add"))
+})
+
+test("Claude Code's setup reads the secret from the terminal in bash and zsh alike, never the lines pasted with it", () => {
+  const lines = CLIENTS.find((c) => c.id === "claude-code")!
+    .text(connection)
+    .split("\n")
+  // One group, read whole before any of it runs: the secret cannot be taken from the next pasted line.
+  expect(lines[0]).toBe("{")
+  expect(lines.at(-1)).toBe("}")
+  expect(lines.slice(1, -1).every((l) => l.startsWith("  "))).toBe(true)
+  const text = lines.join("\n")
+  // zsh's `read -p` reads from a coprocess.
+  expect(text).not.toMatch(/read [^\n]*-p/)
+  expect(text).toContain("IFS= read -rs GUARDIAN_AGENT_SECRET")
+  // Nothing is changed without a secret, and the secret is neither exported nor kept.
+  expect(text).toContain('if [ -n "$GUARDIAN_AGENT_SECRET" ]; then')
+  expect(text).not.toContain("export")
+  expect(text).toContain("unset GUARDIAN_AGENT_SECRET")
 })
 
 test("claude.ai's setup says to sign in with OAuth", () => {
@@ -33,12 +50,40 @@ test("claude.ai's setup says to sign in with OAuth", () => {
 })
 
 test("the prompts carry their own steps, and the hunt checks in once, at the end", () => {
-  expect(PROMPTS.hunt).not.toMatch(/Use guardian's hunt_intrusions prompt/)
+  const hunt = promptOf("hunt", 60)
+  expect(hunt).not.toMatch(/Use guardian's hunt_intrusions prompt/)
   for (const tool of ["get_observer_coverage", "list_findings", "summarize_flow_records", "report_finding", "check_in"])
-    expect(PROMPTS.hunt).toContain(tool)
-  expect(PROMPTS.hunt).toContain("call check_in once")
+    expect(hunt).toContain(tool)
+  expect(hunt).toContain("call check_in once")
   for (const tool of ["get_realm_migration_plan", "publish_migration_plan", "publish_report_narrative", "check_in"])
-    expect(PROMPTS["quantum-safety"]).toContain(tool)
+    expect(promptOf("quantum-safety", 10080)).toContain(tool)
+})
+
+test("the prompts carry the guards of guardian's own MCP prompts", () => {
+  const hunt = promptOf("hunt", 60)
+  expect(hunt).toContain("Never block a node yourself unless your account may and a person asked you to.")
+  expect(hunt).toContain("reusing a key for the same thing")
+  expect(hunt).toContain("one after another, not side by side")
+  expect(hunt).toContain("was not hunted")
+  const plan = promptOf("quantum-safety", 10080)
+  expect(plan).toContain("Never call block_node in this task")
+  // Its check-in's span, which check_in requires.
+  expect(plan).toMatch(
+    /check_in, with task quantum-safety: to the inventory's coverage\.lastRecordAt .* from 7 days before/
+  )
+  expect(plan).toContain("findingsWritten 0")
+  // Guardian's plan prompt takes one realm, so it gives these steps a realm at a time.
+  expect(plan).toContain("for one realm at a time")
+  expect(plan).not.toContain("the same steps")
+})
+
+test("a hunt starts where guardian says the next run does, and one cadence back where it cannot read that", () => {
+  expect(promptOf("hunt", 60)).toContain("guardian://agent/last-check-in")
+  expect(promptOf("hunt", 60)).toContain("start the last hour before now")
+  expect(promptOf("hunt", 15)).toContain("start the last 15 minutes before now")
+  expect(promptOf("hunt", 360)).toContain("start the last 6 hours before now")
+  expect(promptOf("hunt", 1440)).toContain("start the last day before now")
+  expect(promptOf("hunt", 10080)).toContain("start the last week before now")
 })
 
 test("a scheduled run finds claude where its installer put it, and the plan may research the web", () => {

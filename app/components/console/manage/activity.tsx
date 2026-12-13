@@ -218,9 +218,22 @@ const SERVICE_ACCOUNT_VERB: Record<ApiServiceAccountAction, string> = {
   unlinked: "Unlinked an AI client from",
 }
 
+/**
+ * A `linked` row, by its detail: the owner's answer at the approval page
+ * (`approved`, true or false), or the link a redemption made (`linkId`, under
+ * the agent's own account). A failed one with neither is a redemption refused,
+ * its `error` saying why.
+ */
+const linkVerb = (e: ApiServiceAccountEvent) =>
+  e.detail?.approved === true
+    ? "Approved linking an AI client to"
+    : e.detail?.approved === false
+      ? "Refused linking an AI client to"
+      : SERVICE_ACCOUNT_VERB.linked
+
 export function serviceAccountEntry(e: ApiServiceAccountEvent, ctx: ActivityContext): ActivityEntry {
-  const verb = SERVICE_ACCOUNT_VERB[e.action]
-  // A link names the AI client it was: "Claude Code", "Cursor".
+  const verb = e.action === "linked" ? linkVerb(e) : SERVICE_ACCOUNT_VERB[e.action]
+  // A link names the AI client it was: "Claude", "ChatGPT", "A desktop client", or its return address's host.
   const client =
     (e.action === "linked" || e.action === "unlinked") && typeof e.detail?.client === "string" ? e.detail.client : null
   return {

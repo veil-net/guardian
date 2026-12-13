@@ -7,6 +7,7 @@ import {
   LinkRepeated,
   LinkRoleRefused,
   LinkSignIn,
+  LinkTooLong,
   LinkUnavailable,
   type LinkSigner,
 } from "@/components/agent/link-approval"
@@ -64,18 +65,22 @@ export default async function AuthorizePage({
 
   const repeated = repeatedParams(params)
   const request = authorizeRequest(params)
+  // What a sign-in carries back here, and null for a request no client sends:
+  // one check, signed in or out, so a long request is told it is long.
+  const query = authorizeQuery(
+    new URLSearchParams(
+      Object.entries(params).flatMap(([k, v]) => (v === undefined ? [] : [v].flat().map((x) => [k, x])))
+    )
+  )
   let body: React.ReactNode
   if (unavailable) {
     body = <LinkUnavailable />
-  } else if (!signer) {
-    const query = authorizeQuery(
-      new URLSearchParams(
-        Object.entries(params).flatMap(([k, v]) => (v === undefined ? [] : [v].flat().map((x) => [k, x])))
-      )
-    )
-    body = <LinkSignIn next={query ? `/oauth/authorize?${query}` : "/oauth/authorize"} />
-  } else if (!signer.mayLink) {
+  } else if (signer && !signer.mayLink) {
     body = <LinkRoleRefused signer={signer} />
+  } else if (query === null) {
+    body = <LinkTooLong signer={signer} />
+  } else if (!signer) {
+    body = <LinkSignIn next={query ? `/oauth/authorize?${query}` : "/oauth/authorize"} />
   } else if (repeated.length > 0) {
     body = <LinkRepeated signer={signer} params={repeated} />
   } else if (!request) {

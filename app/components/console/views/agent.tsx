@@ -18,7 +18,7 @@ import { RoleRequired } from "@/components/console/states"
 import { useAgentAccount, useAgentTasks } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useAgentSummary, useFlowCoverage } from "@/hooks/use-findings"
-import { PROMPTS } from "@/lib/guardian/agent-clients"
+import { promptOf } from "@/lib/guardian/agent-clients"
 import { listWords } from "@/lib/guardian/format"
 
 const TITLE = "Agent"
@@ -84,8 +84,9 @@ function Agent() {
           text: "An AI client of your choosing reads guardian's flow records over MCP, as an account of yours, and writes findings here. It suggests; a person decides, and nothing it suggests runs by itself.",
         }}
         status={checkIn && <StateMark state={checkIn} />}
-        // Runs and Setup are the agent's, whatever the realm: the scope chooses only the findings.
-        scope={tab === "findings" && <RealmScope place="page" />}
+        // The phone's scope, on every tab as the top bar's is wide: it chooses the findings and their tab's count.
+        // Runs and Setup are the agent's, whatever the realm.
+        scope={<RealmScope place="page" />}
         below={tabs}
       >
         {/* Setup's first step has the same button: one is enough. */}
@@ -93,12 +94,12 @@ function Agent() {
           ? tab !== "setup" && (
               <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: first })}>Turn on the agent</Button>
             )
-          : account.data?.tasks.hunt && <CopyPrompt />}
+          : account.data?.tasks.hunt && <CopyPrompt cadence={hunt?.cadenceMinutes ?? 60} />}
       </PageHeader>
       {tab === null ? (
         <Loading label="Loading your agent…" lines={4} />
       ) : tab === "setup" ? (
-        <AgentSetup task={first} asked={!!params.task} />
+        <AgentSetup task={first} asked={!!params.task && params.task === first} />
       ) : tab === "runs" ? (
         <RunsTab />
       ) : (
@@ -117,12 +118,12 @@ function Agent() {
   )
 }
 
-/** The hunting prompt, copied: what a person pastes into a client that already has guardian. */
-function CopyPrompt() {
+/** The hunting prompt for its cadence, copied: what a person pastes into a client that already has guardian. */
+function CopyPrompt({ cadence }: { cadence: number }) {
   const g = useConsole()
   async function copy() {
     try {
-      await navigator.clipboard.writeText(PROMPTS.hunt)
+      await navigator.clipboard.writeText(promptOf("hunt", cadence))
       g.flash("Prompt copied.")
     } catch {
       g.flash("Clipboard access was denied. Copy the prompt from Setup's step 3.")
