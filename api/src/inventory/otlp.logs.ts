@@ -106,8 +106,8 @@ export interface RecordDetail {
    */
   offeredCiphers: string[] | null;
   /**
-   * How many entries the client offered of each list the collector cut (or,
-   * its first entry alone too long, dropped), by the list's name in the store
+   * How many entries the client offered of each list the collector cut (its
+   * entries, or its one entry cut short), by the list's name in the store
    * and `.offered`: `tls.alpn.offered`. Only where the collector counted one:
    * a list kept whole has none. The inventory never reads it.
    */

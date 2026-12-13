@@ -8,7 +8,7 @@ import { bearerMatches } from './otlp.guard';
 export const OTLP_LOGS_PATH = '/otlp/v1/logs';
 
 /**
- * The largest batch read, compressed or not: three times what a full batch
+ * The largest batch read, compressed or not: about three times what a full batch
  * of the worst records anchor can write comes to past the collector's cuts,
  * about 8.0 MiB (otlp.budget.spec.ts). A batch the API refuses is every node's
  * records for five seconds lost, so the limit follows the batch, not the

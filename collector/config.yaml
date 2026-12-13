@@ -242,17 +242,22 @@ processors:
   # protocols and SSH methods are the client's own strings, which
   # `truncate_all` does not reach inside a list, so a list of them that is
   # still past 1 KB once cut (as JSON, `String`) is trimmed further, to its
-  # first 16, then 4, then 1, while it is past it; only a list whose first
-  # entry alone is past 1 KB is dropped. A browser's ALPN is 17 bytes and
-  # OpenSSH's kex list about 400; a GSS-API client (RFC 4462) that lists a
-  # method per mechanism can come near 1 KB, and keeps its first 16 past it.
+  # first 16, then 4, then 1, while it is past it, and then its one entry is
+  # cut, on a UTF-8 boundary: to 1,020 bytes, which fits plain text, and if
+  # that is still past 1 KB, to 170, which fits even at six bytes of JSON a
+  # byte (`\u0001`, `\u003c`, `\ufffd`). A list is never dropped; the
+  # `delete_key` after is a backstop nothing reaches. A browser's ALPN is 17
+  # bytes and OpenSSH's kex list about 400; a GSS-API client (RFC 4462) that
+  # lists a method per mechanism can come near 1 KB, and keeps its first 16
+  # past it.
   #
   # **A cut list says how long it was.** Before any cut, each list the
   # statements below will change gets its length in `guardian.offered.<the
   # list's key>`, an integer, so the flow store can say "offered 4,000, kept
-  # 64"; a list kept whole gets none, and a list dropped keeps its count, so
-  # its absence is explained. anchor writes nothing under `guardian.`, and
-  # whatever a sender put there is deleted first: only this pipeline counts.
+  # 64"; a list kept whole gets none, and a list whose one entry was cut gets
+  # its count too, so the entry is known not to be whole. anchor writes
+  # nothing under `guardian.`, and whatever a sender put there is deleted
+  # first, by this processor's first statement: only this pipeline counts.
   #
   # api/src/inventory/otlp.budget.spec.ts reads every number here, builds the
   # worst record anchor can write and holds a full batch of it to the API's
@@ -278,10 +283,14 @@ processors:
           - delete_index(attributes["anchor.observed_flow.tls.alpn"], 16, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 16 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
           - delete_index(attributes["anchor.observed_flow.tls.alpn"], 4, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 4 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
           - delete_index(attributes["anchor.observed_flow.tls.alpn"], 1, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 1 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - set(attributes["anchor.observed_flow.tls.alpn"][0], Substring(attributes["anchor.observed_flow.tls.alpn"][0], 0, 1020, true)) where Len(attributes["anchor.observed_flow.tls.alpn"]) == 1 and Len(attributes["anchor.observed_flow.tls.alpn"][0]) > 1020 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - set(attributes["anchor.observed_flow.tls.alpn"][0], Substring(attributes["anchor.observed_flow.tls.alpn"][0], 0, 170, true)) where Len(attributes["anchor.observed_flow.tls.alpn"]) == 1 and Len(attributes["anchor.observed_flow.tls.alpn"][0]) > 170 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
           - delete_key(attributes, "anchor.observed_flow.tls.alpn") where Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
           - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 16, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 16 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
           - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 4, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 4 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
           - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 1, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 1 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - set(attributes["anchor.observed_flow.ssh.client_kex"][0], Substring(attributes["anchor.observed_flow.ssh.client_kex"][0], 0, 1020, true)) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) == 1 and Len(attributes["anchor.observed_flow.ssh.client_kex"][0]) > 1020 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - set(attributes["anchor.observed_flow.ssh.client_kex"][0], Substring(attributes["anchor.observed_flow.ssh.client_kex"][0], 0, 170, true)) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) == 1 and Len(attributes["anchor.observed_flow.ssh.client_kex"][0]) > 170 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
           - delete_key(attributes, "anchor.observed_flow.ssh.client_kex") where Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
 
   # No string longer than the API keeps (1024 bytes; less in a row's shape),
@@ -306,12 +315,13 @@ processors:
   # batch of the worst records must fit the 24 MiB the API's route reads
   # (OTLP_BODY_LIMIT, api/src/inventory/otlp.body.ts). An ordinary record is
   # about 4 KB of OTLP JSON. The worst anchor can write, past the cuts above,
-  # is a TLS flow's on the overlay, about 32 KB: every string someone else
-  # chose at 1 KB of `"` (server name twice, process, unit, user), each list
-  # at 64 of anchor's longest names, an ALPN list at its 1 KB guard, all
-  # backspaces, a count for each list cut, and the overlay's peer, five
-  # relays and IPv4 ends, with every number at int64's width. 256 of them are
-  # 8.0 MiB, a third of the limit (otlp.budget.spec.ts).
+  # is a TLS flow's on the overlay, about 33 KB: every string someone else
+  # chose at 1 KB of `"` (server name twice, process, unit, user), the
+  # server's group and each list at anchor's longest names, 64 to a list, an
+  # ALPN list at its 1 KB guard, all backspaces, a count for each list cut,
+  # and the overlay's peer, five relays and IPv4 ends, with every number at
+  # int64's width and a body naming both IPv6 ends at their widest. 256 of
+  # them are 8.0 MiB, a third of the limit (otlp.budget.spec.ts).
   batch/inventory:
     timeout: 5s
     send_batch_size: 256

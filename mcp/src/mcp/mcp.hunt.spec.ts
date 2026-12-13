@@ -559,6 +559,9 @@ describe('MCP: hunting intrusions', () => {
       expect(guide).toContain(`\`${list}.offered\``);
     }
     expect(guide).toMatch(/present only when the list was cut/);
+    // A list is cut, never dropped: at worst its one entry is cut short.
+    expect(guide).toMatch(/never dropped/);
+    expect(guide).not.toMatch(/none if its first entry/);
     // anchor's words, as the decoder keeps them (anchor docs/observe.md,
     // internal/observe/record.go), and the filters take no others.
     expect(KEY_EXCHANGES).toEqual([
