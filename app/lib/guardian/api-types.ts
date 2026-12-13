@@ -1721,9 +1721,9 @@ export interface ApiAgentRun {
 /** `GET /agent/runs/last`: where the next run of a task starts, matching `NextRun`; null with no agent or no realm covered. */
 export interface ApiAgentNextRun {
   task: AgentTask
-  /** The earliest of each covered realm's last check-in (where its span ended), and one cadence back for a realm never named in one. */
+  /** The earliest of where each covered realm's checked-in spans ended, and one cadence back for a realm never named in one. */
   from: string
-  /** The realm furthest behind; the realm asked for, for a run of one. */
+  /** The realm furthest behind: the realm checked in longest ago (a realm never named first); the realm asked for, for a run of one. */
   behind: string
   /** That realm's last check-in; null while it was never named in one. */
   run: ApiAgentRun | null
@@ -1736,9 +1736,9 @@ export interface ApiAgentTask {
   cadenceMinutes: number
   lastCheckIn: ApiAgentRun | null
   state: "never" | "on-time" | "overdue"
-  /** Twice the cadence after the earliest of each covered realm's last check-in; null before the first, and while the task is off. */
+  /** Twice the cadence after the earliest of when each covered realm was last checked in (a realm never named, when it was made); null before the first, and while the task is off. */
   dueBy: string | null
-  /** The realm furthest behind, as `GET /agent/runs/last` names it; null while the task is off or never ran. */
+  /** The realm furthest behind, as `GET /agent/runs/last` names it: the realm checked in longest ago (a realm never named first); null while the task is off or never ran. */
   behind: string | null
 }
 

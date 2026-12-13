@@ -759,6 +759,7 @@ function createFixtureBackend(): FixtureBackend {
         admin: !scoped && tier === "admin",
         readsEveryone: !scoped && (tier === "admin" || tier === "auditor"),
         operates: myMemberships?.filter((m) => m.access === "operator").map((m) => m.realmId) ?? null,
+        readable: scopedRealms,
       })
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer === NO_CONTENT ? new Answer(204, null) : answer
@@ -962,25 +963,30 @@ function createFixtureBackend(): FixtureBackend {
         if (input.expiresInDays !== undefined && (!Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365)) {
           throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
         }
-        const updated = updateServiceAccount(id, (existing) => ({
-          description: input.description !== undefined ? input.description.trim() : existing.description,
-          scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
-          realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
-          realmIds:
-            input.realmScope !== undefined
-              ? input.realmScope === "specific"
-                ? [...(input.realmIds ?? [])]
-                : []
-              : input.realmIds !== undefined
-                ? [...input.realmIds]
-                : existing.realmIds,
-          enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
-          expiresAt:
-            input.expiresInDays !== undefined
-              ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
-              : existing.expiresAt,
-          expired: input.expiresInDays !== undefined ? false : existing.expired,
-        }))
+        const updated = updateServiceAccount(id, (existing) => {
+          // A person's agent with every task off would serve none (the API's `agentOf`), after the revoked 409.
+          const refused = input.enabled === true && !existing.enabled ? agents.enableRefused(existing) : null
+          if (refused) throw new Refusal(409, refused)
+          return {
+            description: input.description !== undefined ? input.description.trim() : existing.description,
+            scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
+            realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
+            realmIds:
+              input.realmScope !== undefined
+                ? input.realmScope === "specific"
+                  ? [...(input.realmIds ?? [])]
+                  : []
+                : input.realmIds !== undefined
+                  ? [...input.realmIds]
+                  : existing.realmIds,
+            enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+            expiresAt:
+              input.expiresInDays !== undefined
+                ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
+                : existing.expiresAt,
+            expired: input.expiresInDays !== undefined ? false : existing.expired,
+          }
+        })
         // An admin's enable or disable is theirs: an agent's account is no longer one its tasks paused.
         if (input.enabled !== undefined) agents.adminSet(id)
         return updated

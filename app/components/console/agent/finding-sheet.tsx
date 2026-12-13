@@ -113,7 +113,7 @@ function FindingBody({ finding: f }: { finding: ApiFindingDetail }) {
   const realm = g.realmById(f.realmId)
   const nodes = f.nodeIds.map((n) => g.nodeById(n)?.name ?? n)
   const { verdict, rest } = verdictOf(f.summary)
-  // Newest first: the API answers oldest first, entries of the same millisecond in the order they were written.
+  // Newest first: the API answers oldest first. Entries of the same millisecond come in no set order (its tie-break is a random id).
   const timeline = React.useMemo(() => [...f.timeline].reverse(), [f.timeline])
   // The API answers the latest 500 entries and counts them all.
   const timelineTotal = Math.max(f.timelineTotal ?? 0, f.timeline.length)

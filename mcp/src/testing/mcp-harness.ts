@@ -59,7 +59,12 @@ export function caller(
  */
 export function mcpHarness() {
   let app: INestApplication<App>;
-  const auth = { authenticate: jest.fn() };
+  const auth = {
+    authenticate: jest.fn<
+      Promise<AuthenticatedCaller>,
+      [string | undefined, string | undefined]
+    >(),
+  };
   const api = {
     get: jest.fn(),
     post: jest.fn(),

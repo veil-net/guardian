@@ -27,6 +27,26 @@ const STATUSES: FindingStatus[] = ["open", "acknowledged", "not-a-threat", "reso
 const CONFIDENCES: FindingConfidence[] = ["low", "medium", "high"]
 /** A person's note, at most (`MAX_NOTE`). */
 const MAX_NOTE = 2000
+/** What one report or update may bring, at most (`MAX_RECORDS_PER_CALL`, `MAX_QUERIES`, `MAX_NODES`, `MAX_ACTIONS`). */
+const MAX_RECORDS_PER_CALL = 200
+const MAX_QUERIES = 20
+const MAX_NODES = 50
+const MAX_ACTIONS = 10
+/** A report's fields (`ReportFindingDto`). */
+const REPORT_FIELDS = [
+  "records",
+  "queries",
+  "key",
+  "title",
+  "summary",
+  "severity",
+  "category",
+  "confidence",
+  "nodes",
+  "actions",
+  "firstSeen",
+  "lastSeen",
+]
 const CATEGORIES: FindingCategory[] = [
   "scanning",
   "lateral-movement",
@@ -589,16 +609,64 @@ function recordIdOf(id: string): string {
 /** A string field of a body, as `@IsString() @MinLength(1) @MaxLength(max)` refuses one. */
 function textOf(body: Record<string, unknown>, name: string, max: number, optional = false) {
   const v = body[name]
-  if (v === undefined && optional) return
+  // `@IsOptional()` lets null through as it does undefined.
+  if ((v === undefined || v === null) && optional) return
   if (typeof v !== "string") throw new FixtureRefusal(400, `${name} must be a string`)
   if (v.trim().length < 1) throw new FixtureRefusal(400, `${name} must be longer than or equal to 1 characters`)
   if (v.trim().length > max) throw new FixtureRefusal(400, `${name} must be shorter than or equal to ${max} characters`)
 }
 
-/** A body field one of `allowed` (`@IsIn`). */
-function oneOf(body: Record<string, unknown>, name: string, allowed: readonly string[]) {
+/** A body field one of `allowed` (`@IsIn`), or with `optional` absent (`@IsOptional()`). */
+function oneOf(body: Record<string, unknown>, name: string, allowed: readonly string[], optional = false) {
+  if ((body[name] === undefined || body[name] === null) && optional) return
   if (!allowed.includes(body[name] as string))
     throw new FixtureRefusal(400, `${name} must be one of the following values: ${allowed.join(", ")}`)
+}
+
+/** A body holds only the DTO's own fields (`requestPipe()`'s `forbidNonWhitelisted`). */
+function onlyKnown(body: Record<string, unknown>, known: readonly string[]) {
+  const stray = Object.keys(body).find((k) => !known.includes(k))
+  if (stray !== undefined) throw new FixtureRefusal(400, `property ${stray} should not exist`)
+}
+
+/** An optional body list of at most `max` (`@IsOptional() @IsArray() @ArrayMaxSize`), each item `each`'s. */
+function listIn(
+  body: Record<string, unknown>,
+  name: string,
+  max: number,
+  each: { ok: (v: unknown) => boolean; message: string } | null = null
+) {
+  const v = body[name]
+  if (v === undefined || v === null) return
+  if (!Array.isArray(v)) throw new FixtureRefusal(400, `${name} must be an array`)
+  if (v.length > max) throw new FixtureRefusal(400, `${name} must contain no more than ${max} elements`)
+  if (each && !v.every(each.ok)) throw new FixtureRefusal(400, each.message)
+}
+
+/** What a report and an update may both bring (`EvidenceDto`): record ids as a query answered them, and saved queries. */
+function evidenceOf(body: Record<string, unknown>) {
+  listIn(body, "records", MAX_RECORDS_PER_CALL, {
+    ok: (v) =>
+      (typeof v === "string" && /^\d{1,15}$/.test(v) && Number(v) >= 1) ||
+      (typeof v === "number" && Number.isSafeInteger(v) && v >= 1),
+    message: "each value in records must be an integer number",
+  })
+  listIn(body, "queries", MAX_QUERIES, {
+    ok: (v) => typeof v === "object" && v !== null && !Array.isArray(v),
+    message: "each value in nested property queries must be either object or array",
+  })
+}
+
+/** An optional strict RFC 3339 time (`@IsOptional() @IsISO8601({ strict: true })`). */
+function timeOf(body: Record<string, unknown>, name: string) {
+  const v = body[name]
+  if (v === undefined || v === null) return
+  if (
+    typeof v !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v) ||
+    Number.isNaN(Date.parse(v))
+  )
+    throw new FixtureRefusal(400, `${name} must be a valid ISO 8601 date string`)
 }
 
 /** A comma-separated list in a query, each value one of `allowed`, or the API's 400 (`@IsIn(..., { each: true })`). */
@@ -899,24 +967,51 @@ export function createFixtureFindings(
     const q = (body ?? {}) as Record<string, unknown>
     if (what === "flow-records") {
       if (method === "GET" && id && id !== "coverage" && !sub) recordIdOf(id)
-      if (method === "POST" && id === "search" && !sub) matches(q)
+      if (method === "POST" && id === "search" && !sub) {
+        matches(q)
+        oneOf(q, "sort", ["end", "bytes"], true)
+        oneOf(q, "order", ["asc", "desc"], true)
+      }
       if (method === "POST" && (id === "summarize" || id === "compare") && !sub) groupsOf(q, id === "compare")
       return
     }
     if (what !== "findings") return
     if (method === "POST" && !id) {
+      onlyKnown(q, REPORT_FIELDS)
+      if (q.key !== undefined && q.key !== null && (typeof q.key !== "string" || !/^[\x21-\x7e]{1,200}$/.test(q.key)))
+        throw new FixtureRefusal(400, "key must be 1 to 200 printable ASCII characters, no spaces")
       textOf(q, "title", 200)
       textOf(q, "summary", 4000)
       oneOf(q, "severity", SEVERITIES)
       oneOf(q, "category", CATEGORIES)
       oneOf(q, "confidence", CONFIDENCES)
+      listIn(q, "nodes", MAX_NODES, {
+        ok: (v) => typeof v === "string" && UUID_V4.test(v),
+        message: "each value in nodes must be a UUID",
+      })
+      listIn(q, "actions", MAX_ACTIONS, {
+        ok: (v) => typeof v === "object" && v !== null && !Array.isArray(v),
+        message: "each value in nested property actions must be either object or array",
+      })
+      timeOf(q, "firstSeen")
+      timeOf(q, "lastSeen")
+      evidenceOf(q)
       return
     }
     if (!id) return
     findingIdOf(id)
     if (method === "POST" && sub === "status" && !index) {
+      onlyKnown(q, ["status", "note"])
       oneOf(q, "status", STATUSES)
       textOf(q, "note", MAX_NOTE, true)
+    }
+    if (method === "POST" && sub === "updates" && !index) {
+      onlyKnown(q, ["records", "queries", "note", "severity", "close"])
+      evidenceOf(q)
+      textOf(q, "note", MAX_NOTE, true)
+      oneOf(q, "severity", SEVERITIES, true)
+      if (q.close !== undefined && q.close !== null && typeof q.close !== "boolean")
+        throw new FixtureRefusal(400, "close must be a boolean value")
     }
     if (method === "POST" && sub === "actions" && done === "done" && parts.length === 7) indexOf(index)
   }
@@ -984,9 +1079,15 @@ export function createFixtureFindings(
       }
       if (method === "POST" && id === "search" && !sub) {
         const q = (body ?? {}) as Record<string, unknown>
+        // Sorted as the API sorts a search, by the interval's end unless asked by bytes, newest or most first unless
+        // asked otherwise, ties by id: never in the order the findings cited them.
+        const key = (r: ApiFlowRecord) =>
+          q.sort === "bytes" ? Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0) : Date.parse(r.endTime)
+        const way = q.order === "asc" ? 1 : -1
         const page: ApiFlowPage = {
           records: cited(realmId)
             .filter(matches(q))
+            .sort((a, b) => way * (key(a) - key(b) || Number(a.id) - Number(b.id)))
             .slice(0, typeof q.limit === "number" ? q.limit : 50),
           next: null,
           untrusted: UNTRUSTED,

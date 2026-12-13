@@ -220,13 +220,37 @@ test.describe("the agent's account", () => {
     const on = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
     expect(on.account!.enabled).toBe(true)
     expect(on.pausedByTasks).toBe(false)
-    // Paused again, then enabled by an admin and disabled by one: the next task turned on leaves it theirs.
-    api("POST", "/agent/tasks/hunt/off", {})
-    api("PATCH", `/service-accounts/${account.id}`, { enabled: true })
-    expect(api("GET", "/agent/account").body.pausedByTasks).toBe(false)
+    // Disabled by an admin while a task is on: the next task turned on leaves it theirs.
     api("PATCH", `/service-accounts/${account.id}`, { enabled: false })
+    expect(api("GET", "/agent/account").body.pausedByTasks).toBe(false)
+    api("POST", "/agent/tasks/hunt/off", {})
     expect(api("POST", "/agent/tasks/hunt/on", {}).body.account.enabled).toBe(false)
     expect(on.account!.id).toBe(account.id)
+  })
+
+  test("an admin may not enable a person's agent while every task of it is off, and may with one on", () => {
+    const api = backend()
+    const account = accountNamed(api, "agent-r.okafor")
+    api("POST", "/agent/tasks/hunt/off", {})
+    const refused = api("PATCH", `/service-accounts/${account.id}`, { enabled: true })
+    expect(refused.status).toBe(409)
+    expect(refused.body.message).toBe(
+      "agent-r.okafor is r.okafor's AI agent, and every task of it is off, so it would serve none: turn a task on from the Agent page first."
+    )
+    // Still guardian's pause: the next task turned on enables it.
+    expect(api("GET", "/agent/account").body).toMatchObject({ account: { enabled: false }, pausedByTasks: true })
+    // A body the API's pipe refuses is a 400 first.
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true, name: "x" }).status).toBe(400)
+    // With a task on, an admin's disable and enable are theirs.
+    api("POST", "/agent/tasks/hunt/on", {})
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: false }).status).toBe(200)
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true }).body.enabled).toBe(true)
+    // An account that is no agent's is enabled as ever.
+    const other = (api("GET", "/service-accounts").body.serviceAccounts as ApiServiceAccount[]).find(
+      (s) => !s.revoked && s.id !== account.id && !s.name.startsWith("agent-")
+    )!
+    api("PATCH", `/service-accounts/${other.id}`, { enabled: false })
+    expect(api("PATCH", `/service-accounts/${other.id}`, { enabled: true }).status).toBe(200)
   })
 
   test("a revoked account shows every task off, and turning one off needs no live account", () => {
@@ -290,18 +314,46 @@ test.describe("the agent's account", () => {
     const api = backend()
     const next = api("GET", "/agent/runs/last", undefined, ADMIN, "task=hunt").body
     const newest = api("GET", "/agent/runs", undefined, ADMIN, "task=hunt&limit=1").body.items[0]
-    expect(next).toMatchObject({ task: "hunt", from: newest.to })
-    expect(newest.realms).toContain(next.behind)
-    expect(next.run.to).toBe(newest.to)
+    // Every seeded hunt names every realm, so each was last checked in by the newest, and the tie goes by id.
+    expect(next).toMatchObject({ task: "hunt", from: newest.to, behind: "field" })
+    expect(next.run).toEqual({ ...newest, gapBefore: undefined })
     const hunt = (api("GET", "/agent/tasks").body as ApiAgentTask[]).find((t) => t.task === "hunt")!
     expect(hunt.behind).toBe(next.behind)
-    expect(Date.parse(hunt.dueBy!)).toBe(Date.parse(newest.to) + 2 * 60 * 60_000)
+    // Due twice the cadence after it was checked in, not after where its span ended.
+    expect(Date.parse(hunt.dueBy!)).toBe(Date.parse(newest.at) + 2 * 60 * 60_000)
+    // One realm asked for: its own last check-in.
+    const office = api("GET", "/agent/runs/last", undefined, ADMIN, "task=hunt&realm=office").body
+    expect(office).toMatchObject({ behind: "office", from: newest.to })
+    expect(office.run.id).toBe(newest.id)
+    // A realm never named is furthest behind, before every realm checked in, and starts one cadence back; it is
+    // due twice the cadence after it was made, later than the others, so the task is due as before.
+    expect(api("POST", "/realms", { name: "annex", cidr: "10.40.0.0/24" }).body.id).toBe("annex")
+    const annex = api("GET", "/agent/runs/last", undefined, ADMIN, "task=hunt").body
+    expect(annex).toMatchObject({ behind: "annex", run: null })
+    expect(Math.abs(getNow() - 60 * 60_000 - Date.parse(annex.from))).toBeLessThan(60_000)
+    const after = (api("GET", "/agent/tasks").body as ApiAgentTask[]).find((t) => t.task === "hunt")!
+    expect(after).toMatchObject({ behind: "annex", dueBy: hunt.dueBy })
     // With no agent, there is no next run; a manager's new one never checked in, so it starts one cadence back.
     expect(api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt").body).toBeNull()
     api("POST", "/agent/tasks/hunt/on", {}, SCOPED)
     const fresh = api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt").body
     expect(fresh).toMatchObject({ behind: "lab", run: null })
     expect(Math.abs(getNow() - 60 * 60_000 - Date.parse(fresh.from))).toBeLessThan(60_000)
+  })
+
+  test("the next run and the overdue state count only the realms the caller sees", () => {
+    const api = backend()
+    api("POST", "/agent/tasks/hunt/on", {}, SCOPED)
+    // A realm the caller may not see is refused, and an empty one is no realm id.
+    const office = api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt&realm=office")
+    expect(office.status).toBe(403)
+    expect(office.body.message).toBe("Realm office is not one you may see.")
+    expect(api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt&realm=").status).toBe(400)
+    // Taken off its realm, the owner sees none: the agent, disabled but keeping lab, has no next run they may see.
+    api("DELETE", `/realms/lab/members/${SCOPED_MANAGER_SESSION.subject}`)
+    const last = api("GET", "/agent/runs/last", undefined, SCOPED, "task=hunt")
+    expect(last.status).toBe(200)
+    expect(last.body).toBeNull()
   })
 
   test("routes the API lacks are 404, and what is only the agent's is refused a person", () => {
@@ -554,6 +606,51 @@ test.describe("the agent's findings", () => {
     expect(api("POST", "/realms/office/flow-records/search", { keyExchange: "x25519" }).status).toBe(400)
     const none = api("POST", "/realms/office/flow-records/search", { keyExchange: ["no-such-group"] }).body
     expect(none.records).toHaveLength(0)
+  })
+
+  test("a search answers newest first, as the API sorts it by default, whatever order the evidence was cited in", () => {
+    const api = backend()
+    const search = (q: Record<string, unknown>) =>
+      api("POST", "/realms/office/flow-records/search", { process: ["python3"], ...q }).body.records as {
+        id: string
+        endTime: string
+        bytesToServer?: number
+        bytesToClient?: number
+      }[]
+    const ends = (rs: { endTime: string }[]) => rs.map((r) => Date.parse(r.endTime))
+    const desc = ends(search({ limit: 5 }))
+    expect(desc).toEqual([...desc].sort((a, b) => b - a))
+    // The five newest the realm's records hold, not five of the oldest.
+    const all = ends(search({ limit: 200 }))
+    expect(desc).toEqual([...all].sort((a, b) => b - a).slice(0, 5))
+    const asc = ends(search({ limit: 5, order: "asc" }))
+    expect(asc).toEqual([...all].sort((a, b) => a - b).slice(0, 5))
+    const bytes = (r: { bytesToServer?: number; bytesToClient?: number }) =>
+      (r.bytesToServer ?? 0) + (r.bytesToClient ?? 0)
+    const heaviest = search({ limit: 200, sort: "bytes" }).map(bytes)
+    expect(heaviest).toEqual([...heaviest].sort((a, b) => b - a))
+  })
+
+  test("an update's body, and the unknown fields of any body, are refused as the API's pipes refuse them", () => {
+    const api = backend()
+    for (const body of [{ note: "" }, { severity: "x" }, { close: "yes" }, { note: "seen again", extra: 1 }]) {
+      expect(api("POST", `/realms/office/findings/${scan}/updates`, body).status).toBe(400)
+    }
+    const stray = api("POST", `/realms/office/findings/${scan}/status`, { status: "resolved", extra: 1 })
+    expect(stray.status).toBe(400)
+    expect(stray.body.message).toBe("property extra should not exist")
+    const report = {
+      title: "t",
+      summary: "s",
+      severity: "low",
+      category: "scanning",
+      confidence: "high",
+    }
+    for (const extra of [{ records: ["x"] }, { key: "has space" }, { nodes: ["n-1"] }, { firstSeen: "yesterday" }]) {
+      expect(api("POST", "/realms/office/findings", { ...report, ...extra }).status).toBe(400)
+    }
+    // A null note is no note, as `@IsOptional()` reads it.
+    expect(api("POST", `/realms/office/findings/${scan}/status`, { status: "resolved", note: null }).status).toBe(200)
   })
 
   test("a finding's evidence reads oldest first, as the API orders it", () => {

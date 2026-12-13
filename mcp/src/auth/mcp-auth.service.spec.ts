@@ -218,7 +218,7 @@ describe('McpAuthService', () => {
       [299.7, 299],
       [0, 300],
       [-5, 300],
-      ['300', 300],
+      ['120', 300],
     ] as const) {
       global.fetch = jest
         .fn()

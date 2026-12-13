@@ -94,7 +94,8 @@ function Agent() {
           ? tab !== "setup" && (
               <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: first })}>Turn on the agent</Button>
             )
-          : account.data?.tasks.hunt && <CopyPrompt cadence={hunt?.cadenceMinutes ?? 60} />}
+          : // Written for the hunt's cadence, so only once the tasks have said it.
+            account.data?.tasks.hunt && hunt && <CopyPrompt cadence={hunt.cadenceMinutes} />}
       </PageHeader>
       {tab === null ? (
         <Loading label="Loading your agent…" lines={4} />

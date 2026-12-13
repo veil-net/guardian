@@ -371,7 +371,10 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   const all = JSON.parse(await resource(request, "guardian://agent/last-check-in"))
   expect(all).not.toHaveProperty("note")
   const every: Next = all.hunt
-  expect(Date.parse(every.from) <= Date.parse(checkedTo), "no realm's span is skipped").toBe(true)
+  expect(
+    Date.parse(every.from) < Date.parse(started),
+    "a realm never named starts a cadence back: no span is skipped"
+  ).toBe(true)
   expect(every.behind, "a realm never named is furthest behind").not.toBe(realmId)
   expect(every.run).toBeNull()
 })

@@ -82,8 +82,10 @@ const listParams = (f: FindingFilters): { realm?: string; status?: string; sever
  * page alone is loaded: a poll would read every page loaded again. A reader
  * that needs every finding (`toEnd`) reads each next page itself and is polled
  * however many pages it holds: a poll reads them all again, as many as the
- * filters match. A next page that fails is not asked for again at once: the
- * reader's retry, or its next poll, reads on.
+ * filters match. It reads on only while nothing else is being read, since a
+ * next page asked for cancels a read in flight: a poll or a retry refreshes
+ * the pages held first, then reads on from them. A next page that fails is
+ * not asked for again at once: the reader's retry, or its next poll, reads on.
  */
 function useFindings(filters: FindingFilters, enabled: boolean, poll = false, toEnd = false) {
   const list = useInfiniteQuery({
@@ -95,10 +97,10 @@ function useFindings(filters: FindingFilters, enabled: boolean, poll = false, to
     enabled,
     refetchInterval: (q) => (poll && (toEnd || (q.state.data?.pages.length ?? 0) <= 1) ? POLL : false),
   })
-  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list
+  const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = list
   React.useEffect(() => {
-    if (toEnd && enabled && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
-  }, [toEnd, enabled, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
+    if (toEnd && enabled && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage()
+  }, [toEnd, enabled, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage])
   return list
 }
 

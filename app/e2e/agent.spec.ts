@@ -67,8 +67,10 @@ test.describe("the Agent page", () => {
     const open = figures.getByRole("group", { name: "Findings · Open" })
     await expect(open.getByText("6", { exact: true })).toBeVisible()
     for (const count of ["1critical", "1high", "2medium", "2low"]) await expect(open).toContainText(count)
-    // Said as every duration on the console is: "42m", "3h 5m", "2d 4h".
-    await expect(figures.getByRole("group", { name: "People · Time to acknowledge" })).toContainText(/\d+[dhm]\b/)
+    // Said as every duration on the console is: "42m", "3h 5m", "2d 4h", with its context after it.
+    await expect(figures.getByRole("group", { name: "People · Time to acknowledge" })).toContainText(
+      /\d+[dhm]median over 30 days/
+    )
     await expect(page.getByText(/^Coverage/)).toContainText("nodes observed")
 
     // Open and acknowledged, each of them.
@@ -500,10 +502,9 @@ test.describe("the Agent page's setup, changed", () => {
     )
   })
 
-  test("an account an admin disabled is not called paused when its tasks are off too: a task does not enable it", async ({
-    page,
-  }) => {
-    // The API's `pausedByTasks` tells the two apart: false where an admin disabled it, whatever its tasks.
+  test("an account an admin disabled is not called paused when its tasks are off too", async ({ page }) => {
+    // The API's `pausedByTasks` tells the two apart: false where an admin disabled it, whatever its tasks. That a
+    // task turned on leaves it disabled is the fixture's, held in fixture-agent.spec.ts.
     await accountIs(page, { enabled: false }, { tasks: { hunt: false, "quantum-safety": false }, pausedByTasks: false })
     await page.goto("/protect/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toContainText("An admin disabled it")
@@ -601,6 +602,60 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(page.getByRole("list", { name: "What it does" })).toBeVisible()
     await expect(page.getByText(/^Add .* to your agent$/)).toHaveCount(0)
   })
+
+  test("the prompts wait for the tasks' cadence: nothing to copy until it is read", async ({ page }) => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    await page.route("**/api/guardian/agent/tasks", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      await held
+      await route.fallback()
+    })
+    await page.goto("/protect/agent?tab=setup")
+    await expect(page.getByRole("status").filter({ hasText: "Loading the prompts…" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
+    release()
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toBeVisible()
+  })
+
+  test("prompts the tasks could not be read for are not written from a guess", async ({ page }) => {
+    expectRefusal(page, 503)
+    await page.route("**/api/guardian/agent/tasks", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
+        : route.fallback()
+    )
+    await page.goto("/protect/agent?tab=setup")
+    const failed = page.getByRole("alert").filter({ hasText: "The prompts could not be loaded" })
+    await expect(failed).toBeVisible()
+    await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible()
+    await expect(page.getByText(/start the last/)).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
+  })
+
+  for (const [cadenceMinutes, span] of [
+    [1440, "day"],
+    // A routine runs hourly at most: a shorter cadence still falls back an hour.
+    [15, "hour"],
+  ] as const) {
+    test(`a hunt every ${cadenceMinutes} minutes falls back the last ${span} when it cannot read its last check-in`, async ({
+      page,
+    }) => {
+      await page.route("**/api/guardian/agent/tasks", async (route) => {
+        if (route.request().method() !== "GET") return route.fallback()
+        const res = await route.fetch()
+        const tasks = (await res.json()) as { task: string }[]
+        await route.fulfill({
+          response: res,
+          json: tasks.map((t) => (t.task === "hunt" ? { ...t, cadenceMinutes } : t)),
+        })
+      })
+      await page.goto("/protect/agent?tab=setup")
+      await expect(page.getByText(`start the last ${span} before now`)).toBeVisible()
+    })
+  }
 
   test("the realm scope stays on every tab, as the top bar's does wide: the findings' count follows it", async ({
     page,

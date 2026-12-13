@@ -130,7 +130,7 @@ interface AgentState {
   pausedByTasks: boolean
   redirectUris: string[]
   links: ApiAgentLink[]
-  /** Newest first, `gapBefore` worked out when they are read. */
+  /** Newest first, ties to the larger id; `gapBefore` worked out when the runs list is read. */
   runs: ApiAgentRun[]
 }
 
@@ -198,6 +198,8 @@ export interface AgentCaller {
   readsEveryone: boolean
   /** A manager of some realms: the realms they operate. Null for one who may give every realm. */
   operates: string[] | null
+  /** The realms they may read (the API's `readableRealmIds`): null for every realm. */
+  readable: string[] | null
 }
 
 /**
@@ -295,70 +297,94 @@ export function createFixtureAgents(opts: {
       throw new FixtureRefusal(403, "Reading another person's agent needs service-accounts:read.")
     return [...states.values()].find((s) => s.ownerSubject === owner && s.saId !== null) ?? null
   }
+  /**
+   * A task's runs the caller sees, as the API's `scopeOf` and `toView` read
+   * them: every run, or those over a realm they may read, naming only those.
+   */
+  const seenRuns = (s: AgentState | null, task: AgentTask, readable: string[] | null): ApiAgentRun[] => {
+    const runs = s ? s.runs.filter((r) => r.task === task) : []
+    if (readable === null) return runs
+    return runs
+      .filter((r) => r.realms.some((id) => readable.includes(id)))
+      .map((r) => ({ ...r, realms: r.realms.filter((id) => readable.includes(id)) }))
+  }
   /** A task's runs, newest first, each marked when the one before it came more than two cadences earlier. */
-  const runsOf = (s: AgentState | null, task: AgentTask): ApiAgentRun[] => {
+  const runsOf = (s: AgentState | null, task: AgentTask, readable: string[] | null): ApiAgentRun[] => {
     if (!s) return []
     const cadence = s.tasks[task].cadenceMinutes
-    const runs = s.runs.filter((r) => r.task === task)
+    const runs = seenRuns(s, task, readable)
     return runs.map((r, i) => ({
       ...r,
       gapBefore: i + 1 < runs.length && Date.parse(r.at) - Date.parse(runs[i + 1].at) > 2 * cadence * MINUTE,
     }))
   }
   /**
-   * The active realms an agent covers, each with its last check-in (the run
-   * naming it whose span ended latest), furthest behind first: every realm
-   * never named (the one made first, first), then by where its last check-in
-   * ended, earliest first; ties by id. The API's `furthestBehind`.
+   * The active realms an agent covers that the caller sees (the API's
+   * `covered`), each with its last check-in (the run naming it checked in
+   * latest) and where the span of the runs naming it ended latest, furthest
+   * behind first: every realm never named (the one made first, first), then
+   * by when it was last checked in, earliest first; ties by id. The API's
+   * `furthestBehind`.
    */
-  const standing = (s: AgentState, task: AgentTask) => {
+  const standing = (s: AgentState, task: AgentTask, readable: string[] | null) => {
     const account = accountOf(s)
     const own = account?.realmScope === "specific" ? account.realmIds : null
-    const runs = runsOf(s, task)
+    // Newest first, ties to the larger id, as the API's `newestFirst`.
+    const runs = seenRuns(s, task, readable)
     return opts
       .realms()
-      .filter((r) => own === null || own.includes(r.id))
-      .map((realm) => ({
-        realm,
-        last:
-          runs
-            .filter((r) => r.realms.includes(realm.id))
-            .sort((x, y) => Date.parse(y.to) - Date.parse(x.to) || y.at.localeCompare(x.at))[0] ?? null,
-      }))
+      .filter((r) => (own === null || own.includes(r.id)) && (readable === null || readable.includes(r.id)))
+      .map((realm) => {
+        const naming = runs.filter((r) => r.realms.includes(realm.id))
+        return {
+          realm,
+          last: naming[0] ?? null,
+          to: naming.length ? Math.max(...naming.map((r) => Date.parse(r.to))) : null,
+        }
+      })
       .sort((a, b) => {
-        const key = (x: typeof a) => (x.last ? [1, Date.parse(x.last.to)] : [0, Date.parse(x.realm.createdAt)])
+        const key = (x: typeof a) => (x.last ? [1, Date.parse(x.last.at)] : [0, Date.parse(x.realm.createdAt)])
         const [ka, kb] = [key(a), key(b)]
         return ka[0] - kb[0] || ka[1] - kb[1] || a.realm.id.localeCompare(b.realm.id)
       })
   }
   /**
    * Where the next run of a task starts (the API's `last`): the earliest of
-   * each covered realm's last check-in, and one cadence back for a realm never
-   * named in one. Null with no agent, or no realm covered.
+   * where each covered realm's runs ended, and one cadence back for a realm
+   * never named in one. `behind` is the realm furthest behind, `run` its last
+   * check-in. Null with no agent, or no realm covered that the caller sees.
    */
-  const nextRun = (s: AgentState | null, task: AgentTask, realm: string | null): ApiAgentNextRun | null => {
+  const nextRun = (
+    s: AgentState | null,
+    task: AgentTask,
+    realm: string | null,
+    readable: string[] | null
+  ): ApiAgentNextRun | null => {
+    if (realm !== null && readable !== null && !readable.includes(realm))
+      throw new FixtureRefusal(403, `Realm ${realm} is not one you may see.`)
     if (!s || s.saId === null) return null
-    const of = standing(s, task).filter((x) => !realm || x.realm.id === realm)
+    const of = standing(s, task, readable).filter((x) => realm === null || x.realm.id === realm)
     if (of.length === 0) return null
     const oneCadenceBack = getNow() - s.tasks[task].cadenceMinutes * MINUTE
-    const from = Math.min(...of.map((x) => (x.last ? Date.parse(x.last.to) : oneCadenceBack)))
+    const from = Math.min(...of.map((x) => x.to ?? oneCadenceBack))
     return { task, from: new Date(from).toISOString(), behind: of[0].realm.id, run: of[0].last }
   }
-  const taskStates = (s: AgentState | null): ApiAgentTask[] =>
+  const taskStates = (s: AgentState | null, readable: string[] | null): ApiAgentTask[] =>
     AGENT_TASKS.map((task) => {
-      const last = runsOf(s, task)[0] ?? null
+      const last = seenRuns(s, task, readable)[0] ?? null
       const cadence = s?.tasks[task].cadenceMinutes ?? DEFAULT_CADENCE[task]
       const enabled = s?.tasks[task].enabled ?? false
       // A task that is off is never overdue: nothing is due of it. One that is on is due twice its cadence after
-      // the earliest of each covered realm's last check-in, a realm never named counting from when it was made.
+      // the earliest of when each covered realm was last checked in, a realm never named counting from when it was
+      // made.
       let due: number | null = null
       let behind: string | null = null
       if (s && last && enabled) {
-        const of = standing(s, task)
+        const of = standing(s, task, readable)
         due = Date.parse(last.at)
         if (of.length > 0) {
           behind = of[0].realm.id
-          due = Math.min(...of.map((x) => Date.parse(x.last ? x.last.to : x.realm.createdAt)))
+          due = Math.min(...of.map((x) => Date.parse(x.last ? x.last.at : x.realm.createdAt)))
         }
         due += 2 * cadence * MINUTE
       }
@@ -543,12 +569,16 @@ export function createFixtureAgents(opts: {
       throw new FixtureRefusal(403, "A run is checked in by the agent's service account.")
     if (what === "runs" && method === "GET") {
       const task = taskOf(query.get("task") ?? undefined, "query")
+      // `@trimLower() @IsUUID()`: the fixtures' realm ids are no UUIDs, so only one that is empty is refused.
+      const realm = query.get("realm")?.trim().toLowerCase() ?? null
+      if (which === "last" && realm === "") throw new FixtureRefusal(400, "realm must be a UUID")
       const s = whose(caller, query.get("owner"))
-      if (which === "last" && !sub) return nextRun(s, task, query.get("realm"))
-      if (!which) return fixturePage(runsOf(s, task), query)
+      if (which === "last" && !sub) return nextRun(s, task, realm, caller.readable)
+      if (!which) return fixturePage(runsOf(s, task, caller.readable), query)
       return undefined
     }
-    if (what === "tasks" && method === "GET" && !which) return taskStates(whose(caller, query.get("owner")))
+    if (what === "tasks" && method === "GET" && !which)
+      return taskStates(whose(caller, query.get("owner")), caller.readable)
 
     const s = stateOf(caller)
     if (what === "account") {
@@ -685,5 +715,15 @@ export function createFixtureAgents(opts: {
   const adminSet = (serviceAccountId: string) => {
     for (const s of states.values()) if (s.saId === serviceAccountId) s.pausedByTasks = false
   }
-  return Object.assign(route, { followOwner, adminSet })
+  /**
+   * Why an admin may not enable this account, as the API's `agentOf` refuses
+   * it: a person's agent with every task off would serve none. Null for one
+   * with a task on, and for an account that is no agent's.
+   */
+  const enableRefused = (account: ApiServiceAccount): string | null => {
+    const s = [...states.values()].find((x) => x.saId === account.id)
+    if (!s || enabledTasks(s).length > 0) return null
+    return `${account.name} is ${s.ownerName}'s AI agent, and every task of it is off, so it would serve none: turn a task on from the Agent page first.`
+  }
+  return Object.assign(route, { followOwner, adminSet, enableRefused })
 }

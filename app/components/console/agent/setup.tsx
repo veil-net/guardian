@@ -104,7 +104,9 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
           {sa && <Connect account={a} sa={sa} links={links} />}
         </SetupStep>
         <SetupStep n={3} done={checkedIn} title="Give it the prompt" off={!made}>
-          {made && <Prompt account={a} tasks={tasks.data} />}
+          {made && (
+            <Prompt account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasks.error} retry={tasks} />
+          )}
         </SetupStep>
         <SetupStep n={4} done={checkedIn} title="Run it on a schedule" off={!made}>
           {made && (
@@ -630,25 +632,43 @@ function LinkedClients({ links, owner }: { links: ReturnType<typeof useAgentLink
   )
 }
 
-/** Each task's cadence until `/agent/tasks` answers: the API's defaults. */
-const DEFAULT_CADENCE: Record<AgentTask, number> = { hunt: 60, "quantum-safety": 10080 }
-
-/** Step 3: the prompt for each task that is on, to copy, written for its cadence. */
-function Prompt({ account: a, tasks }: { account: ApiAgentAccount; tasks: ApiAgentTask[] | undefined }) {
-  const on = AGENT_TASKS.filter((t) => a.tasks[t])
-  const prompt = (t: AgentTask) => promptOf(t, tasks?.find((x) => x.task === t)?.cadenceMinutes ?? DEFAULT_CADENCE[t])
+/**
+ * Step 3: the prompt for each task that is on, to copy, written for its
+ * cadence: only once `/agent/tasks` has said it, never from a guess, since a
+ * hunt's prompt says how far back to start.
+ */
+function Prompt({
+  account: a,
+  tasks,
+  pending,
+  error,
+  retry,
+}: {
+  account: ApiAgentAccount
+  tasks: ApiAgentTask[]
+  pending: boolean
+  error: Error | null
+  retry: Retryable
+}) {
+  if (pending) return <Loading label="Loading the prompts…" lines={2} />
+  if (error) return <ReadError title="The prompts could not be loaded" error={error} retry={retry} />
+  // Which tasks are on is the account's to say, as step 4 reads it; each one's cadence is its task's.
+  const on = tasks.filter((t) => a.tasks[t.task])
   if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to see its prompt.</p>
   return (
     <div className="flex flex-col gap-3">
-      {on.map((t) => (
-        <div key={t} className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-foreground/60">{TASK_WORD[t]}</span>
-            <CopyButton value={prompt(t)} label={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`} />
+      {on.map(({ task: t, cadenceMinutes }) => {
+        const prompt = promptOf(t, cadenceMinutes)
+        return (
+          <div key={t} className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-foreground/60">{TASK_WORD[t]}</span>
+              <CopyButton value={prompt} label={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`} />
+            </div>
+            <p className="bg-muted px-3 py-2.5 text-sm/relaxed">{prompt}</p>
           </div>
-          <p className="bg-muted px-3 py-2.5 text-sm/relaxed">{prompt(t)}</p>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

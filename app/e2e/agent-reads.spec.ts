@@ -15,9 +15,13 @@ test("a reader whose browser names no zone the API takes reads its summary in UT
       return { ...resolved.call(this), timeZone: "Etc/Unknown" }
     }
   })
-  const asked = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
+  const answered = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/guardian/findings/summary")
   await page.goto("/protect/agent?tab=findings")
-  expect(new URL((await asked).url()).searchParams.get("tz")).toBe("UTC")
+  const answer = await answered
+  expect(new URL(answer.url()).searchParams.get("tz")).toBe("UTC")
+  expect(answer.status()).toBe(200)
+  // Drawn from that answer: the chart, and no error in its place.
+  await expect(page.getByText(/^Findings per day · last \d+ days, by severity$/)).toBeVisible()
   await expect(page.getByText("Findings per day could not be loaded")).toHaveCount(0)
 })
 
@@ -43,11 +47,12 @@ test("the open findings' next page that fails is asked for once, not again at on
 })
 
 test.describe("a finding's sheet", () => {
-  test("lists the timeline newest first, entries of the same millisecond included", async ({ page }) => {
+  test("lists the timeline newest first, the reverse of the order the API answers", async ({ page }) => {
     const at = "2026-09-23T05:00:00.123Z"
     await page.route(`**/api/guardian/realms/office/findings/*`, async (route) => {
       const f = await (await route.fetch()).json()
-      // Oldest first, as the API answers: the report, then a person's decision in the same millisecond.
+      // Oldest first, as the API answers: the report, then a person's decision. Within one millisecond the API's order
+      // is its ids', not the order they were written; the sheet reverses whatever order it is given.
       const timeline = [
         { at, actor: "agent", actorName: "agent-r.okafor", action: "reported", details: { severity: "high" } },
         { at, actor: "person", actorName: "r.okafor", action: "status", details: { to: "acknowledged" } },

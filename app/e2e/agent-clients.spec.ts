@@ -77,10 +77,13 @@ test("the prompts carry the guards of guardian's own MCP prompts", () => {
   expect(plan).not.toContain("the same steps")
 })
 
-test("a hunt starts where guardian says the next run does, and one cadence back where it cannot read that", () => {
+test("a hunt starts where guardian says the next run does, and one cadence back, an hour at least, where it cannot read that", () => {
   expect(promptOf("hunt", 60)).toContain("guardian://agent/last-check-in")
   expect(promptOf("hunt", 60)).toContain("start the last hour before now")
-  expect(promptOf("hunt", 15)).toContain("start the last 15 minutes before now")
+  // A cloud task runs hourly at most: a shorter span would leave the rest of each hour unhunted.
+  expect(promptOf("hunt", 15)).toContain("start the last hour before now")
+  expect(promptOf("hunt", 30)).toContain("start the last hour before now")
+  expect(promptOf("hunt", 15)).not.toContain("minutes before now")
   expect(promptOf("hunt", 360)).toContain("start the last 6 hours before now")
   expect(promptOf("hunt", 1440)).toContain("start the last day before now")
   expect(promptOf("hunt", 10080)).toContain("start the last week before now")
