@@ -370,6 +370,31 @@ async function drawn(page: Page, points: { x: number; y: number }[], hide = OVER
 }
 const luma = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
 
+/**
+ * A delegation's light trail comes round once in this long, in ms: its dash
+ * pattern is 4 cells, run at 2.2 cells a second (`lightTrail` and its wires
+ * in network-scene.tsx). A point under the line is lit by its streak and head,
+ * 1.45 cells of the 4, for under two fifths of the round.
+ */
+const TRAIL_ROUND = (4 / 2.2) * 1000
+
+/**
+ * How bright what holds still at each point is: the darkest of three of
+ * `drawn`'s pictures, each a round and a third after the last by the page's
+ * own clock, so the trails are a third of the way further on each time. A
+ * delegation passing under a point lights it in two of them at most, as its
+ * trail goes by; an edge, a block or a label over the point is in all three.
+ */
+async function steady(page: Page, points: { x: number; y: number }[], hide?: string) {
+  const pictures: number[][] = []
+  const start = await page.evaluate(() => performance.now())
+  for (let k = 0; k < 3; k++) {
+    await page.waitForFunction((at) => performance.now() >= at, start + k * TRAIL_ROUND * (4 / 3))
+    pictures.push((await drawn(page, points, hide)).map(luma))
+  }
+  return points.map((_, i) => Math.min(...pictures.map((p) => p[i])))
+}
+
 test("a realm's name and subnet lie on open floor beside its zone, with no edge, block or label over them", async ({ page }) => {
   test.skip(isMobile(page), "a phone shows one realm, its nodes in a panel over the map's foot")
   // With flows empty, what is drawn is all four zones, their blocks and the delegations.
@@ -405,14 +430,14 @@ test("a realm's name and subnet lie on open floor beside its zone, with no edge,
     const under = shown.filter((p) => labels.some((l) => p.x >= l.left && p.x <= l.right && p.y >= l.top && p.y <= l.bottom))
     expect.soft(under.length, `${name} under a label`).toBe(0)
   }
-  // Under each name, its words hidden, nothing shows brighter than the floor's grid.
+  // Under each name, its words hidden, nothing that holds still shows brighter than the floor's grid.
   const all = names.flatMap((n) => n.points)
-  const shown = await drawn(page, all, "[data-bare] [data-zone] * { color: transparent !important }")
+  const shown = await steady(page, all, "[data-bare] [data-zone] * { color: transparent !important }")
   // And under its strip too, the canvas itself: no edge, glow or block, only, at most, a delegation's thin line passing under it.
-  const bare = await drawn(page, all)
+  const bare = await steady(page, all)
   let i = 0
   for (const { name, points } of names) {
-    const [seen, under] = [shown, bare].map((c) => c.slice(i, i + points.length).map(luma))
+    const [seen, under] = [shown, bare].map((c) => c.slice(i, i + points.length))
     i += points.length
     expect.soft(Math.max(...seen), `${name}'s strip`).toBeLessThan(60)
     expect.soft(under.filter((l) => l >= 60).length, `${name}'s floor`).toBeLessThanOrEqual(points.length * 0.04)
