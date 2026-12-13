@@ -1,34 +1,30 @@
 "use client"
 
 import * as React from "react"
-import Link from "next/link"
 import { ExternalLinkIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { agentHref } from "@/components/console/agent/params"
 import { linkText, StatusDot } from "@/components/console/primitives"
 import type { ApiAgentPlan, ApiAgentPlanStep, ApiNarrative } from "@/lib/guardian/api-types"
-import { fdate, ftime, plural } from "@/lib/guardian/format"
+import { fdate, plural } from "@/lib/guardian/format"
 
 /**
  * What an AI agent adds to Discover's plan and report: its analysis over the
  * computed facts, which stay as they are. Each shows when it was written and
  * how much of the inventory changed since, and the computed version stands
  * one click away. Without an agent, an admin is offered the way to set one up
- * with the plan's task chosen.
+ * with the plan's task chosen (`AgentSetupCard`).
  */
-
-/** Where Discover's setup card goes: the Agent page's Setup, with the plan's task chosen. */
-export const PLAN_TASK_SETUP = agentHref({ tab: "setup", task: "quantum-safety" })
 
 /** "3 services changed since", or nothing when none did. */
 export const changedWords = (n: number, since = "since") => (n ? `${plural(n, "service")} changed ${since}` : null)
 
 /**
  * Over the plan's steps: which version is shown, when the agent wrote it, how
- * much changed since, and the other version one click away.
+ * much changed since, and the other version one click away. Only over the
+ * plan the agent analysed: NIST's, over the window it wrote for.
  */
 export function AgentPlanBanner({
   plans,
@@ -51,8 +47,8 @@ export function AgentPlanBanner({
         {showing === "agent" ? "With the AI agent's analysis" : "The computed plan"}
         <span className="text-muted-foreground">
           {showing === "agent"
-            ? `, written ${ftime(newest.writtenAt)}`
-            : `; the agent's is from ${ftime(newest.writtenAt)}`}
+            ? `, written ${fdate(newest.writtenAt)}`
+            : `; the agent's is from ${fdate(newest.writtenAt)}`}
         </span>
       </span>
       {changed && (
@@ -142,27 +138,6 @@ function hostOf(url: string) {
 
 /** "31 Jan 2027": a target day. */
 export const targetWords = (day: string | null) => (day ? fdate(`${day}T00:00:00Z`) : null)
-
-/**
- * An admin's way to have an agent write what the computed plan or report
- * leaves out: a card of its own, or a row inside a panel (`inset`).
- */
-export function AgentSetupCard({ title, text, inset = false }: { title: string; text: string; inset?: boolean }) {
-  const Heading = inset ? "h3" : "h2"
-  const body = (
-    <>
-      <div className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
-        <Heading className="text-sm font-semibold">{title}</Heading>
-        <p className="text-sm text-muted-foreground">{text}</p>
-      </div>
-      <Link href={PLAN_TASK_SETUP} className={cn(buttonVariants({ variant: "outline" }), "max-sm:w-full")}>
-        Set up the agent
-      </Link>
-    </>
-  )
-  const row = "flex-row flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3"
-  return inset ? <div className={cn("flex border-t", row)}>{body}</div> : <Card className={row}>{body}</Card>
-}
 
 const SECTIONS: { key: "summary" | "changes" | "risks" | "recommendations"; title: string }[] = [
   { key: "summary", title: "Summary" },

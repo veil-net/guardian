@@ -12,19 +12,26 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams
   // A code, never text: the sign-in page says only its own sentences, so no
   // link can put words of its choosing on the genuine page. The detail goes to
-  // this server's log, where an administrator can read it.
-  const fail = (code: SignInError, detail?: string) => {
+  // this server's log, where an administrator can read it. A sign-in that was
+  // to return to an AI client's approval page keeps that return
+  // (`returnPath`), so the next attempt still goes back to the request.
+  const fail = (code: SignInError, detail?: string, returnTo?: string) => {
     if (detail) console.error(`Sign-in failed (${code}): ${detail}`)
-    const res = NextResponse.redirect(`${appUrl}/login?error=${code}`)
+    const next = returnTo ? `&next=${encodeURIComponent(returnTo)}` : ""
+    const res = NextResponse.redirect(`${appUrl}/login?error=${code}${next}`)
     res.cookies.delete(STATE_COOKIE)
     res.headers.set("Cache-Control", "no-store")
     return res
   }
 
-  if (params.get("error")) return fail("refused", params.get("error_description") ?? params.get("error")!)
   const state = params.get("state")
+  const ours = !!state && request.cookies.get(STATE_COOKIE)?.value === state
+  if (params.get("error")) {
+    const refused = ours ? takePending(state) : undefined
+    return fail("refused", params.get("error_description") ?? params.get("error")!, refused?.returnTo)
+  }
   const code = params.get("code")
-  if (!state || !code || request.cookies.get(STATE_COOKIE)?.value !== state) return fail("elsewhere")
+  if (!state || !code || !ours) return fail("elsewhere")
   const pending = takePending(state)
   if (!pending) return fail("expired")
 
@@ -47,6 +54,6 @@ export async function GET(request: NextRequest) {
     res.headers.set("Cache-Control", "no-store")
     return res
   } catch (e) {
-    return fail("failed", e instanceof Error ? e.message : String(e))
+    return fail("failed", e instanceof Error ? e.message : String(e), pending.returnTo)
   }
 }

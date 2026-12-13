@@ -55,16 +55,41 @@ test.describe("linking an AI client to a person's agent", () => {
     expect(url.searchParams.has("code")).toBe(false)
   })
 
-  test("never sends anyone to an unknown client or an unregistered address", async ({ page }) => {
+  test("never sends anyone to an unknown client or an unregistered address, nor repeats what the link chose", async ({
+    page,
+  }) => {
     expectRefusal(page, 400)
-    await page.goto(ask({ client_id: "guardian-sa-nope" }))
+    await page.goto(ask({ client_id: "guardian-sa-nope-call-0800-000-000" }))
     await expect(page.getByRole("heading", { level: 1, name: "This client can’t be linked" })).toBeVisible()
-    await expect(alertOf(page)).toContainText("not a linked agent's client id")
+    await expect(alertOf(page)).toContainText("Its client id or return address isn’t your agent’s")
+    // The link's own words are never shown: whoever wrote it chose them.
+    await expect(page.getByText("0800-000-000")).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
 
     await page.goto(ask({ redirect_uri: "https://evil.example/cb" }))
-    await expect(alertOf(page)).toContainText("not a return address of this agent")
+    await expect(page.getByRole("heading", { level: 1, name: "This client can’t be linked" })).toBeVisible()
+    await expect(page.getByText("evil.example")).toHaveCount(0)
     await expect(page.getByRole("link", { name: "Return to the client" })).toHaveCount(0)
+  })
+
+  test("follows the return addresses Setup lists", async ({ page, baseURL }) => {
+    const changed = await page.request.put("/api/guardian/agent/account/redirects", {
+      headers: { origin: new URL(baseURL!).origin },
+      data: {
+        redirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect", "https://client.example/callback"],
+      },
+    })
+    expect(changed.ok()).toBe(true)
+    await page.goto(ask({ redirect_uri: "https://client.example/callback" }))
+    await expect(page.getByRole("heading", { level: 1, name: /^Link .+ to your agent\?$/ })).toBeVisible()
+    await expect(page.getByText("https://client.example/callback")).toBeVisible()
+  })
+
+  test("refuses a request that names a parameter twice", async ({ page }) => {
+    await page.goto(`${ask()}&redirect_uri=${encodeURIComponent("https://evil.example/cb")}`)
+    await expect(page.getByRole("heading", { level: 1, name: "This link request isn’t valid" })).toBeVisible()
+    await expect(alertOf(page)).toContainText("redirect_uri")
+    await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
   })
 
   test("says what is wrong with a malformed request, then lets the client hear it", async ({ page }) => {
@@ -82,10 +107,29 @@ test.describe("linking an AI client to a person's agent", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Only the agent’s owner can link it" })).toBeVisible()
     await expect(alertOf(page)).toContainText("r.okafor's")
 
-    await asRole(page, "auditor")
-    await page.goto(ask())
-    await expect(page.getByRole("heading", { level: 1, name: "Only the agent’s owner can link it" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
+    // An auditor or a user has no agent of their own: the page says so, and asks the API nothing.
+    for (const role of ["auditor", "user"] as const) {
+      await asRole(page, role)
+      await page.goto(ask())
+      await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
+    }
+  })
+
+  test("a manager of some realms links their own agent", async ({ page, baseURL }) => {
+    await asRole(page, "scoped-manager")
+    const on = await page.request.post("/api/guardian/agent/tasks/hunt/on", {
+      headers: { origin: new URL(baseURL!).origin },
+      data: {},
+    })
+    expect(on.ok()).toBe(true)
+    const clientId: string = (await on.json()).account.clientId
+    await page.goto(ask({ client_id: clientId }))
+    await expect(page.getByRole("heading", { level: 1, name: "Link ChatGPT to your agent?" })).toBeVisible()
+    await expect(page.getByText("agent-t.chen")).toBeVisible()
+    await page.getByRole("button", { name: "Approve link" }).click()
+    await page.waitForURL(back)
+    expect(new URL(page.url()).searchParams.get("code")).toBeTruthy()
   })
 
   test("says a request with no client or return address is incomplete", async ({ page }) => {

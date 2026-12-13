@@ -1,26 +1,31 @@
 import type { Metadata } from "next"
 import { connection } from "next/server"
 
-import { LinkApproval, LinkIncomplete, LinkSignIn, type LinkSigner } from "@/components/agent/link-approval"
-import { authorizeRequest } from "@/lib/guardian/agent-link"
-import { ROLE_LADDER } from "@/lib/guardian/types"
-import { currentSession } from "@/lib/server/api"
+import {
+  LinkApproval,
+  LinkIncomplete,
+  LinkRepeated,
+  LinkRoleRefused,
+  LinkSignIn,
+  LinkUnavailable,
+  type LinkSigner,
+} from "@/components/agent/link-approval"
+import { authorizeQuery, authorizeRequest, repeatedParams } from "@/lib/guardian/agent-link"
+import { highestRole } from "@/lib/guardian/map"
+import { ROLE_LADDER, type Role } from "@/lib/guardian/types"
+import { currentSession, KeycloakUnreachable } from "@/lib/server/api"
 import { dataMode } from "@/lib/server/config"
 import { consoleInit } from "@/lib/server/console"
 
 export const metadata: Metadata = { title: "Link an AI client" }
 
-const ROLE_NAME: Record<string, string> = {
-  "guardian-admin": "Admin",
-  "guardian-manager": "Manager",
-  "guardian-auditor": "Auditor",
-  "guardian-user": "User",
-}
-
-/** The highest role of the ladder among a person's, as the console names it. */
-function roleOf(roles: readonly string[]): string | null {
-  const top = ROLE_LADDER.find((r) => roles.includes(r.id))
-  return top ? ROLE_NAME[top.id] : null
+/** Who is signed in, and whether their role may have an agent: an admin's or a manager's (`findings:write`). */
+function signerOf(username: string, role: Role | null | undefined): LinkSigner & { mayLink: boolean } {
+  return {
+    username,
+    role: ROLE_LADDER.find((r) => r.role === role)?.word ?? null,
+    mayLink: role === "admin" || role === "manager",
+  }
 }
 
 /**
@@ -29,6 +34,8 @@ function roleOf(roles: readonly string[]): string | null {
  * looks like the sign-in page, the globe beside it. Signed out, it asks them to
  * sign in and comes back here; signed in, the API checks the request and its
  * owner approves or denies (docs/mcp.md, "Linking an AI client with OAuth").
+ * It says only its own sentences: nothing the request carries is shown until
+ * the API has checked it.
  */
 export default async function AuthorizePage({
   searchParams,
@@ -38,32 +45,39 @@ export default async function AuthorizePage({
   const params = await searchParams
   // The mode is the running container's environment, not the build's.
   await connection()
-  const request = authorizeRequest(params)
-  let signer: LinkSigner | undefined
+  let signer: (LinkSigner & { mayLink: boolean }) | undefined
+  let unavailable = false
   if (dataMode() === "live") {
-    const current = await currentSession().catch(() => undefined)
-    if (current) signer = { username: current.session.user.username, role: roleOf(current.session.user.roles) }
+    const current = await currentSession().catch((error: unknown) => {
+      // Keycloak restarting is a moment's wait, not a reason to sign in again.
+      if (error instanceof KeycloakUnreachable) return "unavailable" as const
+      throw error
+    })
+    unavailable = current === "unavailable"
+    if (current && current !== "unavailable")
+      signer = signerOf(current.session.user.username, highestRole(current.session.user.roles))
   } else {
     // The fixture person, tried as the tier the UI suite's cookie names.
     const init = await consoleInit()
-    if ("session" in init) {
-      const ladder = ROLE_LADDER.find((r) => r.role === init.session.role)
-      signer = { username: init.session.username, role: ladder ? ROLE_NAME[ladder.id] : null }
-    }
+    if ("session" in init) signer = signerOf(init.session.username, init.session.role)
   }
 
+  const repeated = repeatedParams(params)
+  const request = authorizeRequest(params)
   let body: React.ReactNode
-  if (!signer) {
-    const query = new URLSearchParams(
-      Object.entries(params).flatMap(([k, v]) => (typeof v === "string" ? [[k, v] as [string, string]] : []))
+  if (unavailable) {
+    body = <LinkUnavailable />
+  } else if (!signer) {
+    const query = authorizeQuery(
+      new URLSearchParams(
+        Object.entries(params).flatMap(([k, v]) => (v === undefined ? [] : [v].flat().map((x) => [k, x])))
+      )
     )
-    let host: string | null = null
-    try {
-      host = request ? new URL(request.redirect_uri).host : null
-    } catch {
-      host = null
-    }
-    body = <LinkSignIn next={`/oauth/authorize?${query}`} host={host} />
+    body = <LinkSignIn next={query ? `/oauth/authorize?${query}` : "/oauth/authorize"} />
+  } else if (!signer.mayLink) {
+    body = <LinkRoleRefused signer={signer} />
+  } else if (repeated.length > 0) {
+    body = <LinkRepeated signer={signer} params={repeated} />
   } else if (!request) {
     body = <LinkIncomplete signer={signer} />
   } else {

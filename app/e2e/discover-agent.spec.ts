@@ -1,5 +1,7 @@
 import type { Page } from "@playwright/test"
 
+import type { ApiAgentPlan } from "@/lib/guardian/api-types"
+
 import { asRole, dialog, expect, test } from "./fixtures"
 
 /**
@@ -15,13 +17,59 @@ const ordered = (page: Page) => steps(page).getByRole("list", { name: "In the ag
 const card = (page: Page) => page.getByRole("region", { name: "Readiness report", exact: true })
 const SETUP = "/protect/agent?tab=setup&task=quantum-safety"
 
+/**
+ * Answers office's agent plan, which the fixtures have none of, as one naming
+ * every step of its computed plan in that order, then `change`d: the shape
+ * the API answers, over the window and policy the page shows by default.
+ */
+async function officeAgentPlan(page: Page, change: (plan: ApiAgentPlan) => ApiAgentPlan = (p) => p) {
+  let computed = 0
+  await page.route("**/api/guardian/realms/office/inventory/plan/agent", async (route) => {
+    const url = route
+      .request()
+      .url()
+      .replace(/\/agent$/, "?window=7d&source=all&policy=nist")
+    const plan: { steps: { key: string }[] } = await (await route.fetch({ url })).json()
+    computed = plan.steps.length
+    const steps = plan.steps.map((s, i) => ({
+      key: s.key,
+      order: i + 1,
+      reason: "Named by the test.",
+      owner: null,
+      targetDate: null,
+      guidance: "",
+      sources: [],
+      group: null,
+      blocked: null,
+    }))
+    await route.fulfill({
+      json: {
+        plan: change({
+          id: "a9e1c2d3-0000-4000-8000-0000000000ff",
+          realmId: "office",
+          writtenAt: "2026-09-21T06:02:00Z",
+          basedOn: "2026-09-17T06:00:00Z",
+          window: "7d",
+          summary: "Every step, in the computed order.",
+          steps,
+          writtenBy: "agent-r.okafor",
+          changedSince: 0,
+        }),
+      },
+    })
+  })
+  return () => computed
+}
+
 test.describe("the plan with the agent's analysis", () => {
   test("shows the agent's order first, with when it wrote it, and the computed plan one click away", async ({
     page,
     expectAccessible,
   }) => {
     await page.goto("/discover/plan?realm=field")
-    await expect(banner(page)).toContainText("With the AI agent's analysis, written 21 Sep 06:02")
+    await expect(banner(page)).toContainText("With the AI agent's analysis, written 21 Sep 2026")
+    // Nothing in field changed since it read the inventory, so the banner says nothing of it.
+    await expect(banner(page)).not.toContainText("changed since")
     await expect(page.getByRole("heading", { name: "Summary · AI agent" })).toBeVisible()
     await expect(page.getByText(/^Two changes carry all of the exposure/)).toBeVisible()
 
@@ -32,10 +80,18 @@ test.describe("the plan with the agent's analysis", () => {
     await expect(items.nth(0)).toContainText("Field IT")
     await expect(items.nth(0)).toContainText("by 28 Feb 2027")
     await expect(items.nth(0)).toContainText("Field TLS")
-    await expect(items.nth(0).getByRole("link", { name: /^vendor\.example\/releases\/4\.2/ })).toHaveAttribute("target", "_blank")
+    await expect(items.nth(0).getByRole("link", { name: /^vendor\.example\/releases\/4\.2/ })).toHaveAttribute(
+      "target",
+      "_blank"
+    )
     await expect(items.nth(1)).toContainText("Replace the WireGuard tunnel")
     await expect(items.nth(1)).toContainText("Field team")
     await expect(items.nth(1)).toContainText("Blocked: The vendor has no post-quantum IKE yet.")
+    // Each row's number is its computed step's, which its anchor and every "step N" link name; the order is its place.
+    for (const item of [items.nth(0), items.nth(1)]) {
+      const anchor = (await item.locator("[id^=step-]").getAttribute("id"))!.slice("step-".length)
+      await expect(item.locator("[id^=step-] > span[aria-hidden]").first()).toHaveText(anchor)
+    }
     // Both are field's own steps: nothing is left out.
     await expect(steps(page).getByRole("heading", { name: /^Not in the agent's analysis/ })).toHaveCount(0)
     // No setup card where an agent already writes the plan.
@@ -43,10 +99,12 @@ test.describe("the plan with the agent's analysis", () => {
     await expectAccessible()
 
     await banner(page).getByRole("button", { name: "Show the computed plan" }).click()
-    await expect(banner(page)).toContainText("The computed plan; the agent's is from 21 Sep 06:02")
+    await expect(banner(page)).toContainText("The computed plan; the agent's is from 21 Sep 2026")
     await expect(ordered(page)).toHaveCount(0)
     await expect(page.getByRole("heading", { name: "Summary · AI agent" })).toHaveCount(0)
-    await expect(steps(page).getByRole("heading", { level: 3 }).first()).toHaveText(/^(Exposed now|Harvest now, decrypt later)/)
+    await expect(steps(page).getByRole("heading", { level: 3 }).first()).toHaveText(
+      /^(Exposed now|Harvest now, decrypt later)/
+    )
 
     await banner(page).getByRole("button", { name: "Show the agent's analysis" }).click()
     await expect(ordered(page)).toBeVisible()
@@ -59,6 +117,47 @@ test.describe("the plan with the agent's analysis", () => {
     const rest = steps(page).getByRole("list", { name: /^Not in the agent's analysis/ })
     // office's fifteen changes, each naming its realm, none ordered by the agent.
     await expect(rest.locator(":scope > li").filter({ hasText: "· office" })).toHaveCount(15)
+  })
+
+  test("written for the NIST plan over its window, it is shown over that plan alone", async ({ page }) => {
+    for (const other of ["policy=cnsa", "window=30d"]) {
+      await page.goto(`/discover/plan?realm=field&${other}`)
+      await expect(steps(page)).toBeVisible()
+      await expect(banner(page)).toHaveCount(0)
+      await expect(ordered(page)).toHaveCount(0)
+      await expect(page.getByRole("heading", { name: "Summary · AI agent" })).toHaveCount(0)
+      await expect(steps(page).getByRole("heading", { level: 3 }).first()).toHaveText(
+        /^(Exposed now|Harvest now, decrypt later)/
+      )
+      // It has an analysis, so there is nothing to set up.
+      await expect(page.getByRole("heading", { name: "Keep this plan current with an AI agent" })).toHaveCount(0)
+    }
+  })
+
+  test("a stale analysis says how much changed, and leaves out a step the plan no longer has", async ({ page }) => {
+    const computed = await officeAgentPlan(page, (p) => ({
+      ...p,
+      changedSince: 3,
+      steps: [{ ...p.steps[0], key: "server|gone.example.gov:443", order: 0 }, ...p.steps],
+    }))
+    await page.goto("/discover/plan?realm=office")
+    await expect(banner(page)).toContainText("3 services changed since")
+    await expect(ordered(page).locator(":scope > li")).toHaveCount(computed())
+    await expect(steps(page).getByRole("heading", { name: /^Not in the agent's analysis/ })).toHaveCount(0)
+  })
+
+  test("its order keeps what the computed plan marks: a regressed pair and a server already ready", async ({
+    page,
+  }) => {
+    await officeAgentPlan(page)
+    await page.goto("/discover/plan?realm=office")
+    await expect(ordered(page)).toBeVisible()
+    await expect(
+      ordered(page)
+        .locator(":scope > li")
+        .filter({ hasText: /Regressed \d+ \w+/ })
+    ).toHaveCount(1)
+    await expect(ordered(page).locator(":scope > li").filter({ hasText: "Server ready" })).not.toHaveCount(0)
   })
 
   test("an auditor reads the analysis too", async ({ page }) => {
@@ -112,7 +211,33 @@ test.describe("the report with the agent's analysis", () => {
     await page.goto("/discover/reports?realm=all")
     const analysis = card(page).getByRole("region", { name: "The AI agent's analysis" })
     await expect(analysis).toContainText("Written by the AI agent on 21 Sep 2026")
-    await expect(analysis).toContainText(/\d+ services? changed since it was written/)
+    await expect(analysis).toContainText("6 services changed since it was written")
+  })
+
+  test("a stale analysis can be left out: the report then opens with the computed figures alone", async ({ page }) => {
+    await page.goto("/discover/reports?realm=all")
+    const analysis = card(page).getByRole("region", { name: "The AI agent's analysis" })
+    const include = analysis.getByRole("switch", { name: "Include the AI agent's analysis" })
+    const open = card(page).getByRole("link", { name: "Open report" })
+    await expect(include).toBeChecked()
+    await expect(open).not.toHaveAttribute("href", /narrative=none/)
+
+    await include.click()
+    await expect(analysis).toContainText("The report opens with the computed figures alone.")
+    await expect(analysis.getByRole("heading", { name: "Summary." })).toHaveCount(0)
+    await expect(open).toHaveAttribute("href", /narrative=none/)
+    await open.click()
+    const doc = page.getByRole("article", { name: "Readiness report" })
+    await expect(doc.getByRole("group", { name: "Figures" })).toBeVisible()
+    await expect(doc.getByRole("region", { name: "The AI agent's analysis" })).toHaveCount(0)
+  })
+
+  test("a fresh analysis has no switch: nothing changed since it was written", async ({ page }) => {
+    await page.goto("/discover/reports?realm=field")
+    const analysis = card(page).getByRole("region", { name: "The AI agent's analysis" })
+    await expect(analysis).toContainText("Written by the AI agent on 21 Sep 2026")
+    await expect(analysis.getByRole("switch")).toHaveCount(0)
+    await expect(card(page).getByRole("link", { name: "Open report" })).not.toHaveAttribute("href", /narrative=none/)
   })
 
   test("without one, an admin is offered the agent; an auditor sees the computed report alone", async ({ page }) => {

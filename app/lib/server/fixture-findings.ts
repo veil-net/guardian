@@ -14,24 +14,69 @@ import type {
   FindingSeverity,
   FindingStatus,
 } from "@/lib/guardian/api-types"
+import { FIXTURE_AGENT_NAME, SESSION } from "@/lib/guardian/fixtures"
 import { DAY, getNow } from "@/lib/guardian/format"
-
-export class FindingRefusal extends Error {
-  constructor(
-    readonly status: number,
-    message: string
-  ) {
-    super(message)
-  }
-}
+import { fixturePage } from "@/lib/server/fixture-paging"
+import { FixtureRefusal } from "@/lib/server/fixture-refusal"
 
 const MIN = 60_000
 const HOUR = 60 * MIN
 const SEVERITIES: FindingSeverity[] = ["critical", "high", "medium", "low", "info"]
 const STATUSES: FindingStatus[] = ["open", "acknowledged", "not-a-threat", "resolved"]
-const AGENT = "agent-r.okafor"
+const CATEGORIES: FindingCategory[] = [
+  "scanning",
+  "lateral-movement",
+  "command-and-control",
+  "exfiltration",
+  "credential-access",
+  "unusual-cryptography",
+  "policy",
+  "other",
+]
+const AGENT = FIXTURE_AGENT_NAME
+/** Who decided the seeded findings a person decided: the fixture console's own person. */
+const PERSON = SESSION.username
+/** A list's page, at most and when unasked (`FindingListQueryDto`). */
+const MAX_LIST = 200
+const DEFAULT_LIST = 50
+/** A summary's days, at most and when unasked (`FindingSummaryQueryDto`). */
+const MAX_SUMMARY_DAYS = 90
+const SUMMARY_DAYS = 30
+/** The fields an attacker can choose, which the API marks on a search page (`UNTRUSTED_FIELDS`). */
+const UNTRUSTED = ["server", "serverName", "process", "userName", "unit", "group", "details"]
+/** The group keys among them, which a summary or a comparison names (`UNTRUSTED_GROUPS`). */
+const UNTRUSTED_GROUPS = ["process", "unit", "user", "serverName"]
+/** A flow search's filters that name things: each a list (`FlowFilterDto`'s `@Names()`), with the record field it matches. */
+const NAMES: Record<string, string> = {
+  process: "process",
+  unit: "unit",
+  user: "userName",
+  transport: "transport",
+  protocol: "protocol",
+  application: "appProtocol",
+  peer: "peer",
+  endReason: "endReason",
+}
+/** What a summary groups by (`GROUPS`), and the record field each reads. */
+const GROUPS: Record<string, string> = {
+  node: "nodeId",
+  process: "process",
+  unit: "unit",
+  user: "userName",
+  clientAddress: "clientAddress",
+  serverAddress: "serverIp",
+  serverName: "server",
+  port: "serverPort",
+  protocol: "protocol",
+  application: "appProtocol",
+  peer: "peer",
+  time: "time",
+}
 
-type Stored = ApiFindingDetail
+/** A finding as the store holds it: its whole timeline, of which the API answers the latest {@link MAX_TIMELINE}. */
+type Stored = Omit<ApiFindingDetail, "timelineTotal">
+/** How many of a finding's latest timeline entries one read answers (`MAX_TIMELINE`). */
+const MAX_TIMELINE = 500
 
 /** A fixed id per seed, so links into the fixtures keep working. */
 const findingId = (n: number) => `7a1c2a5e-0000-4000-8000-${String(n).padStart(12, "0")}`
@@ -42,10 +87,13 @@ function records(
   count: number,
   at: number,
   node: string,
-  make: (i: number) => Partial<ApiFlowRecord>
+  make: (i: number) => Partial<ApiFlowRecord>,
+  /** The first record's number among the seed's, for a second batch cited later. */
+  offset = 0
 ): ApiFindingDetail["evidence"] & object {
-  return Array.from({ length: count }, (_, i) => {
-    const end = at - i * 7_000
+  return Array.from({ length: count }, (_, k) => {
+    const i = offset + k
+    const end = at - k * 7_000
     const id = seed * 1000 + i
     return {
       recordId: id,
@@ -74,6 +122,8 @@ interface Seed {
   confidence: ApiFinding["confidence"]
   status: FindingStatus
   statusBy?: "agent" | "person"
+  /** The seed of the same key it follows, closed before this one opened (`previousId`). */
+  follows?: number
   /** Hours before now it was first reported, and last seen. */
   opened: number
   last: number
@@ -85,6 +135,24 @@ interface Seed {
 }
 
 const PORTS = [5432, 3306, 22, 445, 8443, 443, 80, 139, 3389, 6379]
+
+/**
+ * One probe of the scan: a third answered, a third refused, a third
+ * unanswered, said in what the store holds today -- the end reason anchor
+ * sends, and no bytes back -- since an outcome of its own waits on stage 6.
+ */
+const probe = (i: number): Partial<ApiFlowRecord> => ({
+  process: "python3",
+  pid: 48211,
+  userName: "svc-backup",
+  clientAddress: "10.20.0.6",
+  serverIp: `10.20.0.${((i * 7) % 60) + 2}`,
+  server: `10.20.0.${((i * 7) % 60) + 2}`,
+  serverPort: PORTS[i % PORTS.length],
+  endReason: i % 3 === 1 ? "idle" : "closed",
+  bytesToServer: i % 3 === 2 ? 74 : 0,
+  bytesToClient: i % 3 === 2 ? 312 : 0,
+})
 
 function seeds(now: number): Seed[] {
   const iso = (h: number) => new Date(now - h * HOUR).toISOString()
@@ -113,46 +181,54 @@ function seeds(now: number): Seed[] {
         },
       ],
       queries: [
+        // One the API would save (`savedQueries`): its window given, at most 7 days, no realmId. It names
+        // no node, since the API takes node ids as UUIDs and the fixture fleet's are `n-<name>`.
         {
           tool: "search_flow_records",
-          arguments: { from: iso(4), to: iso(0), nodes: ["n-ws-ops-02"], process: "python3", limit: 50 },
-          label: "python3 on ws-ops-02, the last 4 hours",
+          arguments: { from: iso(4), to: iso(0), process: ["python3"], user: ["svc-backup"], limit: 50 },
+          label: "python3 run by svc-backup, the last 4 hours",
+        },
+        {
+          tool: "summarize_flow_records",
+          arguments: { from: iso(4), to: iso(0), process: ["python3"], groupBy: ["serverName"] },
+          label: "The hosts python3 reached, the last 4 hours",
         },
       ],
-      evidence: (at) =>
-        records(1, 36, at, "n-ws-ops-02", (i) => ({
-          process: "python3",
-          pid: 48211,
-          userName: "svc-backup",
-          clientAddress: "10.20.0.6",
-          serverIp: `10.20.0.${((i * 7) % 60) + 2}`,
-          server: `10.20.0.${((i * 7) % 60) + 2}`,
-          serverPort: PORTS[i % PORTS.length],
-          endReason: i % 3 === 2 ? "answered" : i % 3 === 1 ? "unanswered" : "refused",
-          bytesToServer: i % 3 === 2 ? 74 : 0,
-          bytesToClient: i % 3 === 2 ? 312 : 0,
-        })),
+      // Twelve records added at its last sighting, after the 24 it was reported with 3.4 hours before.
+      evidence: (at) => [
+        ...records(1, 12, at, "n-ws-ops-02", probe, 24),
+        ...records(1, 24, at - 3.4 * HOUR, "n-ws-ops-02", probe),
+      ],
       timeline: (at) => [
         {
-          at: at(0.1),
+          at: at(3.5),
           actor: "agent",
           actorName: AGENT,
-          action: "added",
-          details: { records: 12, note: "Scan now covers 31 hosts." },
+          action: "reported",
+          details: { severity: "high", records: 24, queries: 1 },
         },
         {
           at: at(2.5),
           actor: "agent",
           actorName: AGENT,
           action: "updated",
-          details: { severity: { from: "high", to: "critical" }, note: "svc-backup has never scanned before." },
+          details: {
+            severity: { from: "high", to: "critical" },
+            note: "svc-backup has never scanned before.",
+            queries: 1,
+          },
         },
         {
-          at: at(3.5),
+          at: at(0.1),
           actor: "agent",
           actorName: AGENT,
-          action: "reported",
-          details: { severity: "high", records: 24 },
+          action: "added",
+          details: {
+            severity: "critical",
+            title: "Port scan of the office subnet from ws-ops-02",
+            records: 12,
+            queries: 0,
+          },
         },
       ],
     },
@@ -189,13 +265,19 @@ function seeds(now: number): Seed[] {
         })),
       timeline: (at) => [
         {
+          at: at(7),
+          actor: "agent",
+          actorName: AGENT,
+          action: "reported",
+          details: { severity: "high", records: 6, queries: 0 },
+        },
+        {
           at: at(6.4),
           actor: "person",
-          actorName: "r.okafor",
+          actorName: PERSON,
           action: "status",
           details: { from: "open", to: "acknowledged" },
         },
-        { at: at(7), actor: "agent", actorName: AGENT, action: "reported", details: { severity: "high", records: 6 } },
       ],
     },
     {
@@ -256,6 +338,90 @@ function seeds(now: number): Seed[] {
       opened: 9 * 24 + 3,
       last: 8 * 24,
       acknowledgedAfter: 1.1,
+    },
+    // A second open finding on ws-ops-02: the node is named once among those needing attention.
+    {
+      n: 12,
+      realmId: "office",
+      node: "n-ws-ops-02",
+      title: "ws-ops-02 copied 340 MB to an address it has never reached",
+      summary:
+        "An scp run by svc-backup sent 340 MB to 203.0.113.77 over SSH, an hour after the scan began. It may be the backup's new target, or the scan's next step.",
+      severity: "medium",
+      category: "exfiltration",
+      confidence: "low",
+      status: "open",
+      opened: 2.2,
+      last: 2.1,
+      evidence: (at) =>
+        records(12, 2, at, "n-ws-ops-02", () => ({
+          process: "scp",
+          userName: "svc-backup",
+          clientAddress: "10.20.0.6",
+          serverIp: "203.0.113.77",
+          server: "203.0.113.77",
+          serverPort: 22,
+          protocol: "ssh",
+          endReason: "closed",
+          bytesToServer: 170_000_000,
+          bytesToClient: 52_000,
+        })),
+    },
+    // On ws-ops-03, which already needs care for its credential, and the same thing as seed 6 again: it follows it.
+    {
+      n: 13,
+      realmId: "office",
+      node: "n-ws-ops-03",
+      follows: 6,
+      title: "Failed logins to the domain controller from ws-ops-03 again",
+      summary:
+        "Kerberos pre-authentication failed 46 times in ten minutes for four accounts. The same as twelve days ago, which its owner closed as a stale saved password.",
+      severity: "low",
+      category: "credential-access",
+      confidence: "medium",
+      status: "open",
+      opened: 5,
+      last: 4.6,
+      evidence: (at) =>
+        records(13, 3, at, "n-ws-ops-03", () => ({
+          process: "lsass",
+          clientAddress: "10.20.0.7",
+          serverIp: "10.20.0.2",
+          server: "10.20.0.2",
+          serverPort: 88,
+          transport: "udp",
+          endReason: "idle",
+          bytesToServer: 1_400,
+          bytesToClient: 900,
+        })),
+    },
+    // On rugged-05, blocked when it was reported lost: the block it suggests is already in force.
+    {
+      n: 14,
+      realmId: "field",
+      node: "n-rugged-05",
+      title: "rugged-05 tried to reach the field gateway after it was reported lost",
+      summary:
+        "Its overlay address sent handshakes to uplink-1 every few minutes this morning. The block in force refused each one.",
+      severity: "low",
+      category: "policy",
+      confidence: "high",
+      status: "open",
+      opened: 6,
+      last: 1,
+      actions: [{ kind: "block_node", nodeId: "n-rugged-05", reason: "Keeps it shut out of field." }],
+      evidence: (at) =>
+        records(14, 3, at, "n-rugged-05", () => ({
+          process: null,
+          clientAddress: "10.30.0.14",
+          serverIp: "10.30.0.1",
+          server: "10.30.0.1",
+          serverPort: 4700,
+          transport: "udp",
+          endReason: "idle",
+          bytesToServer: 148,
+          bytesToClient: 0,
+        })),
     },
     // Older, settled: the chart's history.
     ...(
@@ -325,7 +491,7 @@ function seed(s: Seed, now: number): Stored {
   return {
     id: findingId(s.n),
     realmId: s.realmId,
-    key: `seed-${s.n}`,
+    key: `seed-${s.follows ?? s.n}`,
     title: s.title,
     summary: s.summary,
     severity: s.severity,
@@ -337,7 +503,7 @@ function seed(s: Seed, now: number): Stored {
     actions: (s.actions ?? []).map((a) => ({ ...a, done: null })),
     queries: s.queries ?? [],
     reportedBy: AGENT,
-    previousId: null,
+    previousId: s.follows ? findingId(s.follows) : null,
     firstSeen: at(s.opened),
     lastSeen: at(s.last),
     createdAt: at(s.opened),
@@ -345,13 +511,68 @@ function seed(s: Seed, now: number): Stored {
     acknowledgedAt: s.acknowledgedAfter !== undefined ? at(s.opened - s.acknowledgedAfter) : null,
     evidenceCount: evidence.length,
     evidence,
-    timeline: s.timeline?.(at) ?? [
-      { at: at(s.opened), actor: "agent", actorName: AGENT, action: "reported", details: { severity: s.severity } },
-    ],
+    timeline: s.timeline?.(at) ?? defaultTimeline(s, at, evidence.length),
   }
 }
 
-const listOf = (v: string | null) => (v ? v.split(",").filter(Boolean) : [])
+/**
+ * A seed's timeline oldest first, as the API answers it: reported, then each
+ * status it was given and by whom -- acknowledged, then settled.
+ */
+function defaultTimeline(s: Seed, at: (h: number) => string, cited: number): ApiFindingEvent[] {
+  const events: ApiFindingEvent[] = [
+    {
+      at: at(s.opened),
+      actor: "agent",
+      actorName: AGENT,
+      action: "reported",
+      details: { severity: s.severity, records: cited, queries: s.queries?.length ?? 0 },
+    },
+  ]
+  let from: FindingStatus = "open"
+  if (s.acknowledgedAfter !== undefined) {
+    events.push({
+      at: at(s.opened - s.acknowledgedAfter),
+      actor: "person",
+      actorName: PERSON,
+      action: "status",
+      details: { from, to: "acknowledged" },
+    })
+    from = "acknowledged"
+  }
+  if (s.status !== from) {
+    const agent = (s.statusBy ?? "agent") === "agent"
+    events.push({
+      at: at(s.last),
+      actor: agent ? "agent" : "person",
+      actorName: agent ? AGENT : PERSON,
+      action: "status",
+      details: { from, to: s.status },
+    })
+  }
+  return events
+}
+
+/** A comma-separated list in a query, each value one of `allowed`, or the API's 400 (`@IsIn(..., { each: true })`). */
+function listOf<T extends string>(query: URLSearchParams, name: string, allowed: readonly T[]): T[] {
+  const v = query.get(name)
+  const values = v === null ? [] : v.split(",")
+  if (values.some((x) => !allowed.includes(x as T)))
+    throw new FixtureRefusal(400, `each value in ${name} must be one of the following values: ${allowed.join(", ")}`)
+  return values as T[]
+}
+
+/** A whole number in a query, within its bounds, or the API's 400; `fallback` when absent. */
+function intOf(query: URLSearchParams, name: string, min: number, max: number, fallback: number): number {
+  const v = query.get(name)
+  if (v === null) return fallback
+  const n = Number(v)
+  if (!Number.isInteger(n)) throw new FixtureRefusal(400, `${name} must be an integer number`)
+  if (n < min) throw new FixtureRefusal(400, `${name} must not be less than ${min}`)
+  if (n > max) throw new FixtureRefusal(400, `${name} must not be greater than ${max}`)
+  return n
+}
+
 /** A finding as the list answers it: without its evidence and timeline. */
 const view = (s: Stored): ApiFinding => {
   const f: Partial<Stored> = { ...s }
@@ -360,26 +581,107 @@ const view = (s: Stored): ApiFinding => {
   return f as ApiFinding
 }
 
+/** A time zone the API takes (`IsTimeZone`): an IANA name `Intl` knows. */
+function validZone(tz: string): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/.test(tz)) return false
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** A zone's wall clock at an instant, as its parts (`findings.rules.ts`). */
+function wallOf(at: number, tz: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(at)
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value)
+  return {
+    y: part("year"),
+    m: part("month") - 1,
+    d: part("day"),
+    h: part("hour"),
+    min: part("minute"),
+    s: part("second"),
+  }
+}
+
+/** The instant a zone's day starts, its midnight, as the API's `zonedMidnight` finds it. */
+function zonedMidnight(y: number, m: number, d: number, tz: string): number {
+  const offset = (at: number) => {
+    const w = wallOf(at, tz)
+    return Date.UTC(w.y, w.m, w.d, w.h, w.min, w.s) - (at - (((at % 1000) + 1000) % 1000))
+  }
+  const wall = Date.UTC(y, m, d)
+  return wall - offset(wall - offset(wall))
+}
+
+/** The reader's midnight `back` days before today, in their zone (`zonedStart`). */
+function zonedStart(now: number, back: number, tz: string): number {
+  const { y, m, d } = wallOf(now, tz)
+  return zonedMidnight(y, m, d - back, tz)
+}
+
+/** The midnight `n` days after the zone's day that holds `from`. */
+function zonedDay(from: number, n: number, tz: string): number {
+  const { y, m, d } = wallOf(from, tz)
+  return zonedMidnight(y, m, d + n, tz)
+}
+
+/** What a person sends where only the agent may write, and the API's answer to it (`agentOnly`). */
+const AGENT_ONLY =
+  "Findings are reported and updated by the agent's service account; a person acknowledges, marks not a threat or resolves them."
+
 /**
  * The fleet's findings, as the API's `FindingsService` answers a person:
  * shared per realm, each caller reading the realms it may, and only a person
- * deciding. The role policy is the fixture backend's `ALLOWED`.
+ * deciding. The role policy is the fixture backend's `ALLOWED`; a node is
+ * silent when the rest of the fixtures say it is (`silent`).
  */
-export function createFixtureFindings(nodes: () => ApiNode[]) {
+export function createFixtureFindings(
+  nodes: () => ApiNode[],
+  silent: (node: ApiNode) => boolean,
+  /** Whether a realm is still active: an archived realm's findings are read by naming it. */
+  active: (realmId: string) => boolean = () => true
+) {
   const now = getNow()
   let findings: Stored[] = seeds(now).map((s) => seed(s, now))
 
   const one = (readable: (realmId: string) => boolean, realmId: string, id: string) => {
+    if (!readable(realmId)) throw new FixtureRefusal(404, "Realm not found.")
     const f = findings.find((x) => x.id === id && x.realmId === realmId)
-    if (!f || !readable(realmId)) throw new FindingRefusal(404, "Finding not found")
+    if (!f) throw new FixtureRefusal(404, `No finding ${id} in this realm.`)
     return f
   }
 
   const summary = (readable: (realmId: string) => boolean, query: URLSearchParams): ApiFindingSummary => {
-    const days = Math.min(90, Math.max(1, Number(query.get("days") ?? 30) || 30))
+    const days = intOf(query, "days", 1, MAX_SUMMARY_DAYS, SUMMARY_DAYS)
     const t = getNow()
-    const from = query.get("from") ?? new Date(Math.floor(t / DAY) * DAY - (days - 1) * DAY).toISOString()
-    const start = new Date(from).getTime()
+    const asked = query.get("from")
+    if (asked !== null && (Number.isNaN(Date.parse(asked)) || !/^\d{4}-\d{2}-\d{2}/.test(asked)))
+      throw new FixtureRefusal(400, "from must be a valid ISO 8601 date string")
+    const tz = query.get("tz")
+    if (tz !== null && !validZone(tz))
+      throw new FixtureRefusal(400, "tz must be an IANA time zone name, such as Europe/London")
+    const start =
+      asked !== null
+        ? Date.parse(asked)
+        : tz
+          ? zonedStart(t, days - 1, tz)
+          : Math.floor(t / DAY) * DAY - (days - 1) * DAY
+    // Each day midnight to midnight in the reader's zone, or 24 hours each from `from`; "this week" is the chart's last seven days.
+    const bounds = Array.from({ length: days + 1 }, (_, i) => (tz ? zonedDay(start, i, tz) : start + i * DAY))
+    const until = bounds[days]
+    const weekStart = tz ? zonedDay(start, days - 7, tz) : until - 7 * DAY
     const realm = query.get("realm")
     const mine = findings.filter((f) => readable(f.realmId) && (!realm || f.realmId === realm))
     const counts = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<FindingSeverity, number>
@@ -394,16 +696,26 @@ export function createFixtureFindings(nodes: () => ApiNode[]) {
       acknowledgeMedianMinutes: null,
     }
     const waits: number[] = []
+    const within = (at: string, from: number) => new Date(at).getTime() >= from && new Date(at).getTime() < until
     for (const f of mine) {
       const created = new Date(f.createdAt).getTime()
-      if (f.status === "open" || f.status === "acknowledged") {
+      // An archived realm's open findings count when it is named alone.
+      if ((f.status === "open" || f.status === "acknowledged") && (realm || active(f.realmId))) {
         out.open[f.severity] += 1
         out.openByCategory[f.category] = (out.openByCategory[f.category] ?? 0) + 1
       }
-      const day = Math.floor((created - start) / DAY)
-      if (day >= 0 && day < days) out.perDay[day][f.severity] += 1
-      if (created >= t - 7 * DAY) out.newLastWeek += 1
-      if (f.status === "not-a-threat" && f.statusBy === "agent" && new Date(f.updatedAt).getTime() >= t - 7 * DAY)
+      const day = bounds.findIndex((b, i) => i < days && created >= b && created < bounds[i + 1])
+      if (day >= 0) out.perDay[day][f.severity] += 1
+      if (within(f.createdAt, weekStart)) out.newLastWeek += 1
+      // A close counts by its own entry on the timeline, and only while the agent's close still stands.
+      if (
+        f.status === "not-a-threat" &&
+        f.statusBy === "agent" &&
+        f.timeline.some(
+          (e) =>
+            e.action === "status" && e.actor === "agent" && e.details.to === "not-a-threat" && within(e.at, weekStart)
+        )
+      )
         out.closedByAgentLastWeek += 1
       if (f.acknowledgedAt && new Date(f.acknowledgedAt).getTime() >= t - 30 * DAY)
         waits.push((new Date(f.acknowledgedAt).getTime() - created) / MIN)
@@ -416,25 +728,98 @@ export function createFixtureFindings(nodes: () => ApiNode[]) {
     return out
   }
 
+  /** Each node's observer: off when not asked to, silent when asked and quiet, observing otherwise; by name. */
   const coverage = (realmId: string): ApiFlowCoverage => {
-    const own = nodes().filter((n) => n.realmId === realmId && !n.revokedAt)
-    const rows = own.map((n) => ({
-      nodeId: n.id,
-      name: n.name,
-      role: n.role ?? "node",
-      flows: n.flows,
-      state: (n.flows ? "observing" : "off") as "observing" | "off",
-      lastRecordAt: n.flows ? new Date(getNow() - 2 * MIN).toISOString() : null,
-      recordsLastHour: n.flows ? 600 + n.name.length * 37 : 0,
-    }))
+    const own = nodes()
+      .filter((n) => n.realmId === realmId && n.status === "active")
+      .sort((x, y) => x.name.localeCompare(y.name))
+    const rows = own.map((n) => {
+      // Asked to export flow records only where it exports at all.
+      const on = n.flows && n.exports
+      const state: ApiFlowCoverage["nodes"][number]["state"] = !on ? "off" : silent(n) ? "silent" : "observing"
+      return {
+        nodeId: n.id,
+        name: n.name,
+        role: n.role ?? "node",
+        flows: on,
+        state,
+        lastRecordAt: state === "observing" ? new Date(getNow() - 2 * MIN).toISOString() : null,
+        recordsLastHour: state === "observing" ? 600 + n.name.length * 37 : 0,
+        // What its capture lost in the hour, from the metrics it exports: some on a busy gateway, none elsewhere.
+        captureLostLastHour: state !== "observing" ? null : n.gateway ? 140 + n.name.length : 0,
+      }
+    })
     return {
       summary: {
         nodes: rows.length,
         observing: rows.filter((r) => r.state === "observing").length,
-        silent: 0,
+        silent: rows.filter((r) => r.state === "silent").length,
         off: rows.filter((r) => r.state === "off").length,
       },
       nodes: rows,
+    }
+  }
+
+  /** The records the realm's findings cite: the fixture store, which holds nothing else. */
+  const cited = (realmId: string) =>
+    findings.filter((f) => f.realmId === realmId).flatMap((f) => (f.evidence ?? []).map((e) => e.record))
+
+  /** A flow query's name filters, each a list as the API takes it, or its 400. */
+  const matches = (q: Record<string, unknown>) => {
+    for (const name of Object.keys(NAMES)) {
+      const v = q[name]
+      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+        throw new FixtureRefusal(400, `${name} must be an array`)
+    }
+    if (q.nodes !== undefined && !Array.isArray(q.nodes)) throw new FixtureRefusal(400, "nodes must be an array")
+    const nodeIds = (q.nodes as string[] | undefined) ?? []
+    return (r: ApiFlowRecord) =>
+      (!nodeIds.length || nodeIds.includes(String(r.nodeId))) &&
+      Object.entries(NAMES).every(([name, field]) => {
+        const want = q[name] as string[] | undefined
+        return !want?.length || want.includes(String(r[field]))
+      })
+  }
+
+  /** A summary or a comparison, grouped by what it was asked to group by, from the cited records. */
+  const summarize = (realmId: string, q: Record<string, unknown>, compare: boolean): ApiFlowSummary => {
+    const groupBy = q.groupBy
+    if (!Array.isArray(groupBy) || groupBy.length === 0) throw new FixtureRefusal(400, "groupBy must be an array")
+    const allowed = Object.keys(GROUPS).filter((g) => !compare || g !== "time")
+    if (groupBy.some((g) => !allowed.includes(g)))
+      throw new FixtureRefusal(400, `each value in groupBy must be one of the following values: ${allowed.join(", ")}`)
+    if (compare)
+      for (const name of ["baselineFrom", "baselineTo"])
+        if (typeof q[name] !== "string" || Number.isNaN(Date.parse(q[name] as string)))
+          throw new FixtureRefusal(400, `${name} must be a date and time, such as 2026-12-13T10:00:00Z`)
+    const keyOf = (r: ApiFlowRecord) =>
+      Object.fromEntries(
+        (groupBy as string[]).map((g) => [g, g === "time" ? r.endTime : ((r[GROUPS[g]] as string | number) ?? null)])
+      )
+    const byKey = new Map<string, ApiFlowRecord[]>()
+    for (const r of cited(realmId).filter(matches(q))) {
+      const k = JSON.stringify(keyOf(r))
+      byKey.set(k, [...(byKey.get(k) ?? []), r])
+    }
+    const bytes = (rows: ApiFlowRecord[], field: string) => rows.reduce((n, r) => n + (Number(r[field]) || 0), 0)
+    return {
+      groups: [...byKey.values()]
+        .map((rows) => {
+          const ends = rows.map((r) => r.endTime).sort()
+          return {
+            key: keyOf(rows[0]),
+            flows: rows.length,
+            records: rows.length,
+            bytesToServer: bytes(rows, "bytesToServer"),
+            bytesToClient: bytes(rows, "bytesToClient"),
+            servers: new Set(rows.map((r) => r.server ?? r.serverIp)).size,
+            firstSeen: ends[0],
+            lastSeen: ends[ends.length - 1],
+          }
+        })
+        .sort((a, b) => b.bytesToServer + b.bytesToClient - (a.bytesToServer + a.bytesToClient)),
+      truncated: false,
+      untrusted: UNTRUSTED_GROUPS,
     }
   }
 
@@ -448,77 +833,84 @@ export function createFixtureFindings(nodes: () => ApiNode[]) {
     const { readable } = caller
     // GET /findings, /findings/summary
     if (parts[0] === "findings" && method === "GET") {
-      if (parts[1] === "summary") return summary(readable, query)
+      if (parts[1] === "summary" && parts.length === 2) return summary(readable, query)
       if (parts.length > 1) return undefined
       const realm = query.get("realm")
-      const status = listOf(query.get("status"))
-      const severity = listOf(query.get("severity"))
-      const category = listOf(query.get("category"))
-      if ([...status].some((s) => !STATUSES.includes(s as FindingStatus)))
-        throw new FindingRefusal(400, "each value in status must be one of the following values")
+      const node = query.get("node")
+      const status = listOf(query, "status", STATUSES)
+      const severity = listOf(query, "severity", SEVERITIES)
+      const category = listOf(query, "category", CATEGORIES)
+      const limit = intOf(query, "limit", 1, MAX_LIST, DEFAULT_LIST)
+      const cursor = query.get("cursor")
+      if (cursor !== null) {
+        const [at, id, extra] = Buffer.from(cursor, "base64url").toString("utf8").split("|")
+        if (extra !== undefined || !id || Number.isNaN(Date.parse(at ?? "")))
+          throw new FixtureRefusal(400, "The cursor is invalid.")
+      }
       const rows = findings
         .filter((f) => readable(f.realmId))
-        .filter((f) => !realm || f.realmId === realm)
+        // An archived realm's findings are read by naming it, not among the rest.
+        .filter((f) => (realm ? f.realmId === realm : active(f.realmId)))
+        .filter((f) => !node || f.nodeIds.includes(node))
         .filter((f) => !status.length || status.includes(f.status))
         .filter((f) => !severity.length || severity.includes(f.severity))
         .filter((f) => !category.length || category.includes(f.category))
-        .sort((x, y) => y.updatedAt.localeCompare(x.updatedAt) || y.id.localeCompare(x.id))
-      const limit = Math.min(200, Number(query.get("limit") ?? 50) || 50)
-      const cursor = query.get("cursor")
-      const start = cursor ? rows.findIndex((f) => f.id === Buffer.from(cursor, "base64url").toString("utf8")) + 1 : 0
-      const page = rows.slice(start, start + limit)
-      const more = start + limit < rows.length
-      return {
-        findings: page.map(view),
-        next: more ? Buffer.from(page[page.length - 1].id, "utf8").toString("base64url") : null,
-      }
+      // Most recently changed first, a page like every log's (`common/paging.ts`).
+      const page = fixturePage(
+        rows.map((f) => ({ at: f.updatedAt, id: f.id, f })),
+        new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) })
+      )
+      return { items: page.items.map((r) => view(r.f)), next: page.next }
     }
 
     // /realms/:realmId/(findings|flow-records)/…
     const [, realmId, what, id, sub, index, done] = parts
     if (what === "flow-records") {
-      if (!readable(realmId)) throw new FindingRefusal(404, "Realm not found")
-      if (method === "GET" && id === "coverage") return coverage(realmId)
-      if (method === "POST" && id === "search") {
-        const q = (body ?? {}) as { nodes?: string[]; process?: string; limit?: number }
-        const cited = findings
-          .filter((f) => f.realmId === realmId)
-          .flatMap((f) => f.evidence ?? [])
-          .map((e) => e.record)
-          .filter(
-            (r) => (!q.nodes?.length || q.nodes.includes(String(r.nodeId))) && (!q.process || r.process === q.process)
-          )
+      if (!readable(realmId)) throw new FixtureRefusal(404, "Realm not found.")
+      if (method === "GET" && id === "coverage" && !sub) return coverage(realmId)
+      if (method === "GET" && id && !sub) {
+        if (!/^-?\d+$/.test(id)) throw new FixtureRefusal(400, "Validation failed (numeric string is expected)")
+        const record = cited(realmId).find((r) => r.id === id)
+        if (!record)
+          throw new FixtureRefusal(404, `No flow record ${id} in this realm: it may have passed the store's retention.`)
+        const owner = nodes().find((n) => n.id === record.nodeId)
+        return { ...record, nodeName: owner?.name ?? null }
+      }
+      if (method === "POST" && id === "search" && !sub) {
+        const q = (body ?? {}) as Record<string, unknown>
         const page: ApiFlowPage = {
-          records: cited.slice(0, q.limit ?? 50),
+          records: cited(realmId)
+            .filter(matches(q))
+            .slice(0, typeof q.limit === "number" ? q.limit : 50),
           next: null,
-          untrusted: ["process", "userName", "server"],
+          untrusted: UNTRUSTED,
         }
         return page
       }
-      if (method === "POST" && (id === "summarize" || id === "compare")) {
-        const groups: ApiFlowSummary["groups"] = [
-          {
-            key: { process: "python3", user: "svc-backup" },
-            flows: 1912,
-            records: 1912,
-            bytesToServer: 48_000,
-            bytesToClient: 212_000,
-            servers: 31,
-            firstSeen: new Date(getNow() - 4 * HOUR).toISOString(),
-            lastSeen: new Date(getNow() - 6 * MIN).toISOString(),
-          },
-        ]
-        return { groups, truncated: false, untrusted: ["process", "user"] } satisfies ApiFlowSummary
-      }
+      if (method === "POST" && (id === "summarize" || id === "compare") && !sub)
+        return summarize(realmId, (body ?? {}) as Record<string, unknown>, id === "compare")
       return undefined
     }
-    if (what !== "findings" || !id) return undefined
+    if (what !== "findings") return undefined
+    // Reporting and updating are the agent's account's, never a person's.
+    if (method === "POST" && (!id || (sub === "updates" && !index))) {
+      if (!readable(realmId)) throw new FixtureRefusal(404, "Realm not found.")
+      throw new FixtureRefusal(403, AGENT_ONLY)
+    }
+    if (!id) return undefined
     const f = one(readable, realmId, id)
-    if (method === "GET" && !sub) return f
-    if (method === "POST" && sub === "status") {
+    if (method === "GET" && !sub) {
+      const detail: ApiFindingDetail = {
+        ...f,
+        timeline: f.timeline.slice(-MAX_TIMELINE),
+        timelineTotal: f.timeline.length,
+      }
+      return detail
+    }
+    if (method === "POST" && sub === "status" && !index) {
       const { status, note } = (body ?? {}) as { status?: FindingStatus; note?: string }
       if (!status || !STATUSES.includes(status))
-        throw new FindingRefusal(
+        throw new FixtureRefusal(
           400,
           "status must be one of the following values: open, acknowledged, not-a-threat, resolved"
         )
@@ -537,16 +929,18 @@ export function createFixtureFindings(nodes: () => ApiNode[]) {
           statusBy: "person",
           acknowledgedAt: status === "acknowledged" ? (f.acknowledgedAt ?? at) : f.acknowledgedAt,
           updatedAt: at,
-          timeline: [event, ...f.timeline],
+          timeline: [...f.timeline, event],
         }
         findings = findings.map((x) => (x.id === f.id ? next : x))
       }
       return { id: f.id, status }
     }
-    if (method === "POST" && sub === "actions" && done === "done") {
+    if (method === "POST" && sub === "actions" && done === "done" && parts.length === 7) {
+      if (!/^-?\d+$/.test(index)) throw new FixtureRefusal(400, "Validation failed (numeric string is expected)")
       const i = Number(index)
       const step = f.actions[i]
-      if (!step) throw new FindingRefusal(400, `This finding suggests no step ${i}.`)
+      if (!step)
+        throw new FixtureRefusal(400, `This finding suggests ${f.actions.length} step(s); there is no step ${i}.`)
       if (step.done) return { id: f.id, actions: f.actions }
       const at = new Date(getNow()).toISOString()
       const actions = f.actions.map((a, n) => (n === i ? { ...a, done: { by: caller.person, at } } : a))
@@ -555,10 +949,10 @@ export function createFixtureFindings(nodes: () => ApiNode[]) {
         actor: "person",
         actorName: caller.person,
         action: "action-done",
-        details: { index: i, kind: step.kind },
+        details: { index: i, kind: step.kind, nodeId: step.nodeId },
       }
       findings = findings.map((x) =>
-        x.id === f.id ? { ...x, actions, updatedAt: at, timeline: [event, ...x.timeline] } : x
+        x.id === f.id ? { ...x, actions, updatedAt: at, timeline: [...x.timeline, event] } : x
       )
       return { id: f.id, actions }
     }

@@ -22,6 +22,7 @@ import type {
 } from "./api-types"
 import { DAY, h32, ms, seeded, daysLeft, uptime } from "./format"
 import { DEFAULT_GENESIS_FALLBACK } from "./fallback"
+import { agentScopesAfter } from "./agent-link"
 import {
   ROLE_LADDER,
   type ConfluxNode,
@@ -59,7 +60,8 @@ export const DEPLOYMENT: Deployment = {
   nodeCredentialDays: 90,
   delegationDays: 180,
   renewalLeadDays: 14,
-  recordRetentionDays: 14,
+  // Not the default (14), so a page that shows it can be told from one that assumes it.
+  recordRetentionDays: 21,
   credentialRefused: null,
   credentialUnchecked: null,
   pathLen: 1,
@@ -172,7 +174,7 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
     description: "r.okafor's AI agent, linked to guardian over MCP: its tasks set what it holds.",
     clientId: "guardian-sa-agt03e4f",
     subject: "5f1c0a2e-0000-4000-8000-00000000aa03",
-    scopes: ["realms:read", "nodes:read", "telemetry:read", "inventory:read", "flow-records:read", "findings:write"],
+    scopes: agentScopesAfter([], { tasks: [], block: false }, { tasks: ["hunt"], block: false }),
     realmScope: "all",
     realmIds: [],
     enabled: true,
@@ -190,6 +192,8 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
 
 /** The fixture agent's service account: r.okafor's. */
 export const FIXTURE_AGENT_ID = "5f1c0a2e-0000-4000-8000-000000005a03"
+/** Its name, as the API names r.okafor's agent (`agentAccountName`), and as its findings, runs and Discover analysis are signed. */
+export const FIXTURE_AGENT_NAME = "agent-r.okafor"
 
 export const REALM_MEMBERS: ApiRealmMember[] = [
   {
@@ -201,8 +205,17 @@ export const REALM_MEMBERS: ApiRealmMember[] = [
     addedBy: "r.okafor",
     addedAt: "2026-09-04T11:20:00Z",
   },
+  // A viewer of field, which has an open finding: it reads it, and may not decide it.
+  {
+    id: "5f1c0a2e-0000-4000-8000-000000009002",
+    realmId: "field",
+    subject: SCOPED_MANAGER_SESSION.subject,
+    username: SCOPED_MANAGER_SESSION.username,
+    access: "viewer",
+    addedBy: "r.okafor",
+    addedAt: "2026-09-10T08:00:00Z",
+  },
 ]
-
 
 /** The guardian realm is always `g`; everything else is a sub-realm of it. */
 export const GUARDIAN_REALM_ID = "g"

@@ -49,8 +49,10 @@ function ReadinessReport() {
     }
     return s
   })
+  // `narrative=none`: the computed report alone, as the Reports card's switch asked, without the AI agent's sections.
+  const [narrative] = React.useState(() => (sp.get("narrative") === "none" ? ("none" as const) : ("agent" as const)))
   const canRunReport = g.can.discover && (g.can.discoverGlobal || scope.realm !== ALL_REALMS)
-  const report = useReadinessReport(scope.realm, scope, {
+  const report = useReadinessReport(scope.realm, { ...scope, narrative }, {
     enabled: canRunReport,
   })
   usePrintLight()

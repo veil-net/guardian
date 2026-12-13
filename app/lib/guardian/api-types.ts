@@ -1621,13 +1621,14 @@ export type ApiFlowRecord = Record<string, unknown> & { id: string; endTime: str
 export interface ApiFindingDetail extends ApiFinding {
   /** Null without `flow-records:read`. */
   evidence: { recordId: number; record: ApiFlowRecord; addedAt: string }[] | null
+  /** Its latest entries (at most 500), oldest of them first. */
   timeline: ApiFindingEvent[]
+  /** How many entries its timeline has, those not answered included. */
+  timelineTotal: number
 }
 
-export interface ApiFindingPage {
-  findings: ApiFinding[]
-  next: string | null
-}
+/** `GET /findings`: a page like every other log's (`ApiPage`), most recently changed first. */
+export type ApiFindingPage = ApiPage<ApiFinding>
 
 export type ApiSeverityCounts = Record<FindingSeverity, number>
 
@@ -1647,6 +1648,7 @@ export interface ApiFindingSummary {
 export interface ApiFlowPage {
   records: ApiFlowRecord[]
   next: string | null
+  /** Record fields whose words a remote party or a host's user chose (`UNTRUSTED_FIELDS`). */
   untrusted: string[]
 }
 
@@ -1663,6 +1665,7 @@ export interface ApiFlowSummary {
     lastSeen: string
   }[]
   truncated: boolean
+  /** Group keys whose words a remote party or a host's user chose (`UNTRUSTED_GROUPS`): process, unit, user, serverName. */
   untrusted: string[]
 }
 
@@ -1677,6 +1680,8 @@ export interface ApiFlowCoverage {
     state: "observing" | "silent" | "off"
     lastRecordAt: string | null
     recordsLastHour: number
+    /** Packet copies its capture lost in the last hour, which no record shows; null where it exported none or no metrics store answered. */
+    captureLostLastHour: number | null
   }[]
 }
 
@@ -1710,10 +1715,8 @@ export interface ApiAgentRun {
   gapBefore?: boolean
 }
 
-export interface ApiAgentRunPage {
-  runs: ApiAgentRun[]
-  next: string | null
-}
+/** `GET /agent/runs`: a page like every other log's (`ApiPage`), newest first. */
+export type ApiAgentRunPage = ApiPage<ApiAgentRun>
 
 /** `GET /agent/tasks`: each task's schedule and check-in state, matching `TaskState`. */
 export interface ApiAgentTask {

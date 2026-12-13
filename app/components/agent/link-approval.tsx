@@ -1,17 +1,17 @@
 "use client"
 
 import * as React from "react"
-import { BotIcon, CircleAlertIcon, LockIcon } from "lucide-react"
+import { BotIcon } from "lucide-react"
 import { cn } from "cn"
 
-import { AuthMarkPanel } from "@/components/login-form"
+import { AuthAlert, AuthCard, AuthFootnote } from "@/components/login-form"
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { useAnswerLink, useLinkPreview } from "@/hooks/use-agent"
-import { listed, mayDo, mayNotDo } from "@/lib/guardian/agent-link"
+import { mayDo, mayNotDo } from "@/lib/guardian/agent-link"
 import type { ApiAuthorizeRequest, ApiLinkPreview, ApiLinkRefusal } from "@/lib/guardian/api-types"
+import { listWords } from "@/lib/guardian/format"
 import { ApiError } from "@/lib/query"
 
 /** Who is signed in, as the page's first line says. */
@@ -28,26 +28,19 @@ export interface LinkSigner {
  */
 function LinkCard({ signer, children }: { signer?: LinkSigner; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-6">
-      <Card className="overflow-hidden p-0">
-        <CardContent className="grid p-0 md:min-h-150 md:grid-cols-[minmax(0,1fr)_25rem]">
-          <div className="flex min-w-0 flex-col gap-6 p-6 md:px-12 md:py-10">
-            <span className="text-xs font-medium text-muted-foreground">
-              VeilNet Guardian
-              {signer && (
-                <>
-                  {" · signed in as "}
-                  <span className="font-mono">{signer.username}</span>
-                  {signer.role && ` (${signer.role})`}
-                </>
-              )}
-            </span>
-            {children}
-          </div>
-          <AuthMarkPanel nodeCount={80} innerCount={22} speed={0.18} glow={1} />
-        </CardContent>
-      </Card>
-    </div>
+    <AuthCard>
+      <span className="text-xs font-medium text-muted-foreground">
+        VeilNet Guardian
+        {signer && (
+          <>
+            {" · signed in as "}
+            <span className="font-mono">{signer.username}</span>
+            {signer.role && ` (${signer.role})`}
+          </>
+        )}
+      </span>
+      {children}
+    </AuthCard>
   )
 }
 
@@ -55,32 +48,38 @@ function Problem({ title, children }: { title: string; children: React.ReactNode
   return (
     <>
       <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-      <div
-        role="alert"
-        className="flex items-start gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26"
-      >
-        <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
-        <span>{children}</span>
-      </div>
+      <AuthAlert>{children}</AuthAlert>
     </>
   )
 }
 
+/**
+ * What a refusal from the API says, in the page's own sentences: the API's
+ * message for a 400 quotes the request's client id or return address, which
+ * whoever wrote the link chose, so it is never shown here.
+ */
+function refusalWords(e: unknown): { title: string; line: string } {
+  if (e instanceof ApiError && e.status === 401)
+    return { title: "Your session has ended", line: "Reload this page to sign in again." }
+  if (e instanceof ApiError && e.status === 400)
+    return {
+      title: "This client can’t be linked",
+      line: "Its client id or return address isn’t your agent’s, or the agent’s account is disabled or expired. Check them on Protect, Agent, then start again from the AI client.",
+    }
+  return {
+    title: "The request couldn’t be checked",
+    line: "Guardian could not check this request just now. Try again in a moment.",
+  }
+}
+
 /** Signed out: the client's request waits while the person signs in, and comes back here. */
-export function LinkSignIn({ next, host }: { next: string; host: string | null }) {
+export function LinkSignIn({ next }: { next: string }) {
   return (
     <LinkCard>
       <div className="flex flex-col gap-1">
         <h1 className="text-2xl font-semibold tracking-tight">Sign in to link an AI client</h1>
         <p className="text-sm text-muted-foreground">
-          {host ? (
-            <>
-              An AI client at <span className="font-mono text-foreground">{host}</span> asks to act as your agent.
-            </>
-          ) : (
-            "An AI client asks to act as your agent."
-          )}{" "}
-          Sign in, and you will be asked to approve it.
+          An AI client asks to act as your agent. Sign in, and you will be asked to approve it.
         </p>
       </div>
       <div className="mt-auto flex flex-col gap-3">
@@ -90,11 +89,42 @@ export function LinkSignIn({ next, host }: { next: string; host: string | null }
         >
           Sign in
         </a>
-        <p className="inline-flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
-          <LockIcon aria-hidden className="size-3 shrink-0" />
-          The client never receives your password.
-        </p>
+        <AuthFootnote>The client never receives your password.</AuthFootnote>
       </div>
+    </LinkCard>
+  )
+}
+
+/** Keycloak cannot be reached just now: the person is signed in, but cannot be told so yet. */
+export function LinkUnavailable() {
+  return (
+    <LinkCard>
+      <Problem title="Sign-in is unavailable for a moment">
+        Guardian cannot reach its sign-in service just now. Reload this page in a moment.
+      </Problem>
+    </LinkCard>
+  )
+}
+
+/** A role with no agent: only an admin or a manager has one to link. */
+export function LinkRoleRefused({ signer }: { signer: LinkSigner }) {
+  return (
+    <LinkCard signer={signer}>
+      <Problem title="Your role can’t link an AI agent">
+        Only an admin or a manager has an agent of their own. Ask one of them to link theirs.
+      </Problem>
+    </LinkCard>
+  )
+}
+
+/** The request names a parameter more than once (RFC 6749 3.1): it is refused rather than one value chosen. */
+export function LinkRepeated({ signer, params }: { signer: LinkSigner; params: string[] }) {
+  return (
+    <LinkCard signer={signer}>
+      <Problem title="This link request isn’t valid">
+        It names <span className="font-mono">{listWords(params)}</span> more than once. Start the link again from the AI
+        client.
+      </Problem>
     </LinkCard>
   )
 }
@@ -127,7 +157,8 @@ function Question({
 }: {
   preview: ApiLinkPreview
   onAnswer: (approve: boolean) => void
-  busy: boolean
+  /** Which answer is on its way. */
+  busy: boolean | null
 }) {
   const { client, agent } = preview
   const may = mayDo(agent.scopes)
@@ -135,7 +166,7 @@ function Question({
   const realms =
     agent.realmScope === "all"
       ? "All realms"
-      : `${agent.realmIds.length} ${agent.realmIds.length === 1 ? "realm" : "realms"} you chose for it`
+      : `${agent.realmIds.length} ${agent.realmIds.length === 1 ? "realm" : "realms"}`
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -153,23 +184,24 @@ function Question({
         <Row label="Realms">{realms}</Row>
         <Row label="It may">
           {[
-            may.read.length > 0 && `read ${listed(may.read)}`,
-            may.write.length > 0 && `read and write ${listed(may.write)}`,
+            may.read.length > 0 && `read ${listWords(may.read)}`,
+            may.write.length > 0 && `read and write ${listWords(may.write)}`,
           ]
             .filter(Boolean)
             .join("; ")
             .replace(/^./, (c) => c.toUpperCase())}
         </Row>
-        <Row label="It may not">{listed(mayNot).replace(/^./, (c) => c.toUpperCase())}</Row>
+        <Row label="It may not">{listWords(mayNot).replace(/^./, (c) => c.toUpperCase())}</Row>
       </dl>
       <div className="mt-auto flex flex-col gap-3">
         <div className="flex justify-end gap-2">
-          <Button variant="outline" size="lg" disabled={busy} onClick={() => onAnswer(false)}>
-            Deny
+          <Button variant="outline" size="lg" disabled={busy !== null} onClick={() => onAnswer(false)}>
+            {busy === false && <Spinner />}
+            {busy === false ? "Denying…" : "Deny"}
           </Button>
-          <Button size="lg" disabled={busy} onClick={() => onAnswer(true)}>
-            {busy && <Spinner />}
-            Approve link
+          <Button size="lg" disabled={busy !== null} onClick={() => onAnswer(true)}>
+            {busy === true && <Spinner />}
+            {busy === true ? "Approving…" : "Approve link"}
           </Button>
         </div>
         <p className="inline-flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">
@@ -185,16 +217,18 @@ function Question({
 export function LinkApproval({ request, signer }: { request: ApiAuthorizeRequest; signer: LinkSigner }) {
   const preview = useLinkPreview(request)
   const answer = useAnswerLink()
+  // The answer the API took: the page says so only once it has.
   const [answered, setAnswered] = React.useState<boolean | null>(null)
   const client = preview.data && "client" in preview.data ? preview.data.client : "The client"
 
   function onAnswer(approve: boolean) {
-    setAnswered(approve)
     answer.mutate(
       { ...request, approve },
       {
-        onSuccess: ({ redirectTo }) => window.location.assign(redirectTo),
-        onError: () => setAnswered(null),
+        onSuccess: ({ redirectTo }) => {
+          setAnswered(approve)
+          window.location.assign(redirectTo)
+        },
       }
     )
   }
@@ -210,15 +244,13 @@ export function LinkApproval({ request, signer }: { request: ApiAuthorizeRequest
     )
   } else if (preview.isError) {
     const e = preview.error
+    const words = refusalWords(e)
+    // A 403 is the owner check's: the agent is someone else's, whom the API names.
     body =
       e instanceof ApiError && e.status === 403 ? (
         <Problem title="Only the agent’s owner can link it">{e.message}</Problem>
-      ) : e instanceof ApiError && e.status === 400 ? (
-        <Problem title="This client can’t be linked">{e.message}</Problem>
       ) : (
-        <Problem title="The request couldn’t be checked">
-          Guardian could not check this request just now. Try again in a moment.
-        </Problem>
+        <Problem title={words.title}>{words.line}</Problem>
       )
   } else if ("error" in preview.data) {
     const refused: ApiLinkRefusal = preview.data
@@ -235,10 +267,10 @@ export function LinkApproval({ request, signer }: { request: ApiAuthorizeRequest
   } else if (answered === true) {
     body = (
       <div className="flex flex-col gap-2" role="status">
-        <h1 className="text-2xl font-semibold tracking-tight">{client} is linked</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Link approved</h1>
         <p className="flex items-center gap-2 text-sm">
           <Spinner />
-          Returning you to {client}.
+          Returning you to {client}, which finishes the link.
         </p>
         <p className="text-sm text-muted-foreground">Unlink it any time on Protect, Agent.</p>
       </div>
@@ -254,18 +286,18 @@ export function LinkApproval({ request, signer }: { request: ApiAuthorizeRequest
     body = (
       <>
         {answer.isError && (
-          <div
-            role="alert"
-            className="flex items-start gap-2.5 bg-destructive/12 px-3 py-2.5 text-sm dark:bg-destructive/26"
-          >
-            <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
-            <span>
-              Your answer wasn’t sent.{" "}
-              {answer.error instanceof ApiError ? answer.error.message : "Try again in a moment."}
-            </span>
-          </div>
+          <AuthAlert>
+            Your answer wasn’t sent.{" "}
+            {answer.error instanceof ApiError && answer.error.status === 403
+              ? answer.error.message
+              : refusalWords(answer.error).line}
+          </AuthAlert>
         )}
-        <Question preview={preview.data} onAnswer={onAnswer} busy={answer.isPending} />
+        <Question
+          preview={preview.data}
+          onAnswer={onAnswer}
+          busy={answer.isPending ? (answer.variables?.approve ?? null) : null}
+        />
       </>
     )
   }
