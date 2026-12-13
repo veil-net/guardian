@@ -57,6 +57,13 @@
       "when": 1797142046742,
       "tag": "0007_agent_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797147610789,
+      "tag": "0008_flow_keys_and_agent_pause",
+      "breakpoints": true
     }
   ]
 }
