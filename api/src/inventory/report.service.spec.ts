@@ -8,6 +8,7 @@ import type { EndpointsService } from '../pki/pki.endpoints';
 import type { PkiService } from '../pki/pki.service';
 import type { RealmService } from '../realm/realm.service';
 import type { InventoryService } from './inventory.service';
+import type { AgentPlanService, NarrativeView } from './agent-plan.service';
 import { ReportService } from './report.service';
 
 const OFFICE = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -79,6 +80,11 @@ function harness({ recordFails = false } = {}) {
   };
   const endpoints = { list: jest.fn(() => Promise.resolve([])) };
   const pki = { certificates: jest.fn(() => Promise.resolve([])) };
+  const agentPlans = {
+    narrative: jest.fn((): Promise<NarrativeView | null> =>
+      Promise.resolve(null),
+    ),
+  };
   const service = new ReportService(
     db as unknown as Database,
     inventory as unknown as InventoryService,
@@ -88,8 +94,9 @@ function harness({ recordFails = false } = {}) {
     new ConfigService({
       guardian: { profile: 'au-ism', reportMarking: 'OFFICIAL: Sensitive' },
     }),
+    agentPlans as unknown as AgentPlanService,
   );
-  return { service, order, recorded, inventory };
+  return { service, order, recorded, inventory, agentPlans };
 }
 
 describe('ReportService', () => {
@@ -114,8 +121,10 @@ describe('ReportService', () => {
         periodFrom: new Date(NOW - 7 * 86_400_000),
         periodTo: new Date(NOW),
         realmId: OFFICE,
+        narrativeId: null,
       },
     ]);
+    expect(report.narrative).toBeNull();
     expect(report).toMatchObject({
       id: 'report-1',
       generatedAt: AT.toISOString(),
@@ -142,6 +151,29 @@ describe('ReportService', () => {
     expect(recorded[0]).toMatchObject({ realmId: null });
     expect(report.scope).toMatchObject({ all: true });
     expect(report.scope.realms.map((r) => r.name)).toEqual(['office', 'field']);
+  });
+
+  it('carries the AI agent’s newest sections for the same report, and its record names them', async () => {
+    const { service, recorded, agentPlans } = harness();
+    const written: NarrativeView = {
+      id: 'narrative-1',
+      realmId: OFFICE,
+      writtenAt: '2026-12-08T06:02:00.000Z',
+      basedOn: '2026-12-08T06:00:00.000Z',
+      summary: 'Readiness rose from 49% to 55%.',
+      changes: 'Hybrid groups on the office gateways.',
+      risks: 'The file share’s RSA key transport.',
+      recommendations: 'Upgrade the file share to 4.2.',
+      writtenBy: 'agent-r.okafor',
+      changedSince: 3,
+    };
+    agentPlans.narrative.mockResolvedValueOnce(written);
+    const report = await service.report(OFFICE, Q, actor, GuardianRole.Admin);
+
+    expect(agentPlans.narrative).toHaveBeenCalledWith(OFFICE);
+    expect(recorded[0]).toMatchObject({ narrativeId: 'narrative-1' });
+    expect(report.narrative).toEqual({ ...written, realmId: undefined });
+    expect(report.narrative).not.toHaveProperty('realmId');
   });
 
   it('records nothing for a realm that is not one', async () => {

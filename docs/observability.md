@@ -200,11 +200,17 @@ GET /realms/:realmId/inventory                Coverage, summary, ranked service 
 GET /realms/:realmId/inventory/services/:id   Single service pair detail and evidence
 GET /realms/:realmId/inventory/machines       Per-node observer coverage and readiness
 GET /realms/:realmId/inventory/plan           Prioritised migration steps and policy diff
+GET /realms/:realmId/inventory/plan/agent     An AI agent's newest analysis of the plan, or null
+PUT /realms/:realmId/inventory/plan/agent     An agent publishes its analysis (inventory:write)
+GET /realms/:realmId/inventory/report/narrative   An agent's newest report sections, or null
+PUT /realms/:realmId/inventory/report/narrative   An agent publishes them (inventory:write)
 GET /realms/:realmId/inventory/cbom           CycloneDX 1.6 CBOM for one realm
 GET /realms/:realmId/inventory/csv            CSV export (one row per service pair)
 GET /realms/:realmId/inventory/report         Readiness report for one realm (logged)
 GET /inventory/cbom                           Merged CycloneDX 1.6 CBOM across all active realms
 GET /inventory/report                         Combined readiness report across all active realms (logged)
+GET /inventory/report/narrative               An agent's newest sections for it, or null
+PUT /inventory/report/narrative               An agent publishes them (inventory:write, all realms)
 ```
 
 ### Readiness reports and migration plans
@@ -212,6 +218,7 @@ GET /inventory/report                         Combined readiness report across a
 - **Migration plan (`/plan`):** Groups all Critical and High service pairs into deduplicated remediation steps (one per server, client application, or protocol replacement), ordered with Critical findings first and then by affected flow volume, mapped against the active profile's regulatory deadlines (`us-dod` OMB M-26-15 / EO 14412 / CNSA 2.0, `au-ism` end of 2030, `uk-mod` NCSC 2028/2031/2035). Also returns `other` comparing results under the alternate policy (`nist` vs `cnsa`).
 - **Merged CBOM (`/inventory/cbom`):** Combines all active realms into a single schema-validated CycloneDX 1.6 document with realm-qualified `bom-ref` identifiers (`realm/<id>/service/<pair>`) and deduplicated cryptographic assets.
 - **Readiness report (`/report`):** Aggregates posture, coverage exclusions, numbered findings (`PQ-01`–`PQ-13` mapping directly to `riskCode`), migration steps (`S-01`+), control catalogue links, and appendices for print/PDF export. Every read is recorded in `evidence_downloads` (`readiness-report`) before returning; the report ID matches that audit record (see [gap 21](compliance.md#21-the-readiness-report-is-unsigned)).
+- **An AI agent's plan and report sections (`/plan/agent`, `/report/narrative`):** on top of the computed plan and report, never in their place. An agent's service account (`inventory:write`, which only `guardian-admin` holds among people, so only an admin's agent gets it; a person is refused) publishes, for one realm's plan, a summary and, for each computed step named by its `key`, an order and reason, an owner, a target day, guidance with its https sources, a group, or why it is blocked; a key the plan over the same window does not have, or one named twice, is refused. For a report, one realm's or every realm's (all realms only), it publishes four sections: summary, what changed, top risks, recommendations. Each publication is kept (`agent_plans`, `agent_narratives`) and the newest is shown, with `changedSince`: the services that appeared, became safe, regressed or stopped being seen after the inventory moment it was based on (`basedOn`), so the console can offer the computed version. A readiness report carries its realm's (or every realm's) newest sections as `narrative`, labelled as the agent's, and its `evidence_downloads` record names them (`narrative_id`). Counts, tables and the CBOM stay computed.
 
 ### Telemetry response guarantees
 

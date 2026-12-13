@@ -14,6 +14,7 @@ import {
   type RequestContext,
 } from '../guardian/guardian-api.client';
 import { registerHuntTools } from './mcp.hunt';
+import { registerPlanTools } from './mcp.plan';
 
 const UUID = z.string().uuid();
 const SAFE_SEGMENT = z
@@ -1642,6 +1643,7 @@ export function registerGuardianTools(
   }
 
   registerHuntTools(register, api, ctx);
+  registerPlanTools(register, api, ctx);
 
   return registered;
 }

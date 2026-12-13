@@ -15,6 +15,8 @@ export interface Downloaded {
   to: Date | null;
   /** The realm, when one was named; every realm otherwise. */
   realmId: string | null;
+  /** A readiness report's AI agent sections, when it carried them. */
+  narrativeId?: string | null;
 }
 
 /**
@@ -38,6 +40,7 @@ export async function recordDownload(
       periodFrom: what.from,
       periodTo: what.to,
       realmId: what.realmId,
+      narrativeId: what.narrativeId ?? null,
     })
     .returning({ id: evidenceDownloads.id, at: evidenceDownloads.at });
   return row;

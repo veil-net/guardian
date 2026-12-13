@@ -10,9 +10,14 @@ import { guardian } from '../database/schema';
 import { EndpointsService } from '../pki/pki.endpoints';
 import { PkiService } from '../pki/pki.service';
 import { RealmService } from '../realm/realm.service';
+import { AgentPlanService, type NarrativeView } from './agent-plan.service';
 import type { InventoryQuery } from './inventory.dto';
 import { InventoryService } from './inventory.service';
-import { readinessReport, type ReadinessReport } from './report';
+import {
+  readinessReport,
+  type ReadinessReport,
+  type ReportNarrative,
+} from './report';
 
 /**
  * A readiness report, read once and recorded: one realm's, or every active
@@ -20,7 +25,9 @@ import { readinessReport, type ReadinessReport } from './report';
  * not one is a 404, recorded nowhere), each realm's scope, guardian's
  * endpoints and certificates -- then the read is recorded in
  * `evidence_downloads` (`readiness-report`), and the record's id and time are
- * the report's own. A record that fails sends no report.
+ * the report's own. A record that fails sends no report. The AI agent's
+ * newest written sections for the same report, if any, go with it, and the
+ * record names them.
  */
 @Injectable()
 export class ReportService {
@@ -31,6 +38,7 @@ export class ReportService {
     private readonly endpoints: EndpointsService,
     private readonly pki: PkiService,
     private readonly config: ConfigService,
+    private readonly agentPlans: AgentPlanService,
   ) {}
 
   async report(
@@ -46,12 +54,14 @@ export class ReportService {
       includeGlobal ? this.realms.findAll('active') : Promise.resolve([]),
     ]);
     const inScope = asked ?? active;
-    const [scopes, endpoints, certificates, deployment] = await Promise.all([
-      Promise.all(inScope.map((r) => this.inventory.scope(r.id, q, true))),
-      includeGlobal ? this.endpoints.list() : Promise.resolve([]),
-      includeGlobal ? this.pki.certificates() : Promise.resolve([]),
-      this.deployment(includeGlobal ? active : inScope),
-    ]);
+    const [scopes, endpoints, certificates, deployment, narrative] =
+      await Promise.all([
+        Promise.all(inScope.map((r) => this.inventory.scope(r.id, q, true))),
+        includeGlobal ? this.endpoints.list() : Promise.resolve([]),
+        includeGlobal ? this.pki.certificates() : Promise.resolve([]),
+        this.deployment(includeGlobal ? active : inScope),
+        this.agentPlans.narrative(realmId),
+      ]);
     const realms = inScope.map((r, i) => ({
       realm: { id: r.id, name: r.name, cidr: r.cidr },
       scope: scopes[i],
@@ -64,6 +74,7 @@ export class ReportService {
       from: new Date(since),
       to: new Date(now),
       realmId,
+      narrativeId: narrative?.id ?? null,
     });
     const settings = this.config.getOrThrow<GuardianConfig>('guardian');
     return readinessReport({
@@ -82,6 +93,7 @@ export class ReportService {
           : [],
       endpoints,
       certificates,
+      narrative: narrative && withoutRealm(narrative),
     });
   }
 
@@ -99,4 +111,11 @@ export class ReportService {
       'guardian'
     );
   }
+}
+
+/** The sections as a report carries them: the report already names its realm. */
+function withoutRealm(narrative: NarrativeView): ReportNarrative {
+  const shown: Partial<NarrativeView> = { ...narrative };
+  delete shown.realmId;
+  return shown as ReportNarrative;
 }

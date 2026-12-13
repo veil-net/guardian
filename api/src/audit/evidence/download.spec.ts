@@ -54,6 +54,7 @@ describe('recordDownload', () => {
         periodFrom: from,
         periodTo: null,
         realmId: 'realm-1',
+        narrativeId: null,
       },
     ]);
   });

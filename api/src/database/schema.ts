@@ -1751,6 +1751,85 @@ export const agentRuns = pgTable(
   ],
 );
 
+/** One step of an agent's migration plan: the computed step it is about, by its key, and what the agent adds. */
+export interface AgentPlanStep {
+  /** The computed step's key (`inventory.plan.ts`). */
+  key: string;
+  /** Where the agent puts it, from 1. */
+  order: number;
+  reason: string;
+  owner: string | null;
+  /** A day, `YYYY-MM-DD`. */
+  targetDate: string | null;
+  guidance: string;
+  /** Where the guidance comes from: https addresses. */
+  sources: string[];
+  /** Steps the agent would make together share a group's name. */
+  group: string | null;
+  /** Why the step cannot be made yet, when it cannot. */
+  blocked: string | null;
+}
+
+/**
+ * An AI agent's analysis of one realm's migration plan, on top of the
+ * computed one: an order, owners, dates and guidance for the computed steps,
+ * by their keys, and a summary. Each publication is a row; the newest is the
+ * realm's. Kept as written: the plan a person acted on stays readable.
+ */
+export const agentPlans = pgTable(
+  'agent_plans',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    /** The inventory moment it was based on: the newest record the agent read. */
+    basedOn: timestamp('based_on', { withTimezone: true }).notNull(),
+    /** The inventory window it read the plan over. */
+    window: text('window').notNull(),
+    summary: text('summary').notNull(),
+    steps: jsonb('steps').$type<AgentPlanStep[]>().notNull(),
+    /** The service account that wrote it: Keycloak `sub`, and its name. */
+    subject: text('subject').notNull(),
+    writtenBy: text('written_by').notNull(),
+  },
+  (table) => [index('agent_plans_realm_at').on(table.realmId, table.at.desc())],
+);
+
+/**
+ * An AI agent's written analysis for a readiness report, one realm's or every
+ * realm's (no realm): four sections the report shows beside its computed
+ * figures. Each publication is a row, the newest shown; a downloaded report
+ * names the one it carried (`evidence_downloads.narrative_id`), so none is
+ * deleted.
+ */
+export const agentNarratives = pgTable(
+  'agent_narratives',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Null: the report across every realm. */
+    realmId: uuid('realm_id').references(() => realms.id, {
+      onDelete: 'restrict',
+    }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    basedOn: timestamp('based_on', { withTimezone: true }).notNull(),
+    summary: text('summary').notNull(),
+    changes: text('changes').notNull(),
+    risks: text('risks').notNull(),
+    recommendations: text('recommendations').notNull(),
+    subject: text('subject').notNull(),
+    writtenBy: text('written_by').notNull(),
+  },
+  (table) => [
+    index('agent_narratives_realm_at').on(table.realmId, table.at.desc()),
+  ],
+);
+
 /** One CA certificate of an authority, as `conflux cert show` describes it. */
 export interface AuthorityTier {
   role: 'root' | 'issuing';
@@ -2330,6 +2409,10 @@ export const evidenceDownloads = pgTable(
     periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
     periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
     realmId: uuid('realm_id'),
+    /** For a readiness report, the agent's written analysis it carried. */
+    narrativeId: uuid('narrative_id').references(() => agentNarratives.id, {
+      onDelete: 'restrict',
+    }),
   },
   (table) => [
     index('evidence_downloads_at').on(table.at.desc(), table.id.desc()),

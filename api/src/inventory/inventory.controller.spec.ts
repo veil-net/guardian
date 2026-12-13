@@ -14,6 +14,7 @@ import {
   AllRealmsInventoryController,
   InventoryController,
 } from './inventory.controller';
+import { AgentPlanService } from './agent-plan.service';
 import { InventoryService } from './inventory.service';
 import { ReportService } from './report.service';
 
@@ -43,6 +44,12 @@ describe('InventoryController', () => {
   const reports = {
     report: jest.fn().mockResolvedValue({ id: 'r-1' }),
   };
+  const agentPlans = {
+    plan: jest.fn().mockResolvedValue(null),
+    publishPlan: jest.fn().mockResolvedValue({ id: 'p-1' }),
+    narrative: jest.fn().mockResolvedValue(null),
+    publishNarrative: jest.fn().mockResolvedValue({ id: 'n-1' }),
+  };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -50,6 +57,7 @@ describe('InventoryController', () => {
       providers: [
         { provide: InventoryService, useValue: inventory },
         { provide: ReportService, useValue: reports },
+        { provide: AgentPlanService, useValue: agentPlans },
         {
           provide: RealmAccessService,
           useValue: {
@@ -98,22 +106,30 @@ describe('InventoryController', () => {
       '/cbom',
       '/csv',
       '/report',
+      '/plan/agent',
+      '/report/narrative',
     ]) {
       const res = await supertest(app.getHttpServer())
         .get(base + path)
         .set('x-roles', GuardianRole.User);
       expect(res.status).toBe(403);
     }
-    for (const path of ['/inventory/report', '/inventory/cbom']) {
+    for (const path of [
+      '/inventory/report',
+      '/inventory/cbom',
+      '/inventory/report/narrative',
+    ]) {
       await supertest(app.getHttpServer())
         .get(path)
         .set('x-roles', GuardianRole.User)
         .expect(403);
     }
     expect(
-      [...Object.values(inventory), reports.report].some(
-        (f) => f.mock.calls.length,
-      ),
+      [
+        ...Object.values(inventory),
+        reports.report,
+        ...Object.values(agentPlans),
+      ].some((f) => f.mock.calls.length),
     ).toBe(false);
 
     const perms = (method: keyof InventoryController) =>
@@ -130,8 +146,13 @@ describe('InventoryController', () => {
       'cbom',
       'csv',
       'report',
+      'agentPlan',
+      'narrative',
     ] as const) {
       expect(perms(method)).toEqual(['inventory:read']);
+    }
+    for (const method of ['publishAgentPlan', 'publishNarrative'] as const) {
+      expect(perms(method)).toEqual(['inventory:write']);
     }
     expect(
       Reflect.getMetadata(
@@ -251,5 +272,69 @@ describe('InventoryController', () => {
       /^attachment; filename="pqc-office-\d{4}-\d{2}-\d{2}-inventory\.csv"$/,
     );
     expect(res.text).toBe('System,Service\r\n');
+  });
+
+  const plan = {
+    basedOn: '2026-12-08T06:00:00Z',
+    summary: 'Fix the file share first.',
+    steps: [
+      {
+        key: 'server|files:443',
+        order: 1,
+        reason: 'Exposed now.',
+        guidance: 'Release 4.2 adds X25519MLKEM768.',
+        sources: ['https://vendor.example/4.2'],
+      },
+    ],
+  };
+  const put = (url: string, body: object, roles: string) =>
+    supertest(app.getHttpServer()).put(url).set('x-roles', roles).send(body);
+
+  it('reads the agent’s plan and report sections where the inventory is read, null with none', async () => {
+    const res = await auditor(`${base}/plan/agent`).expect(200);
+    expect(res.body).toEqual({ plan: null });
+    expect(agentPlans.plan).toHaveBeenCalledWith(REALM);
+    expect(
+      (await auditor(`${base}/report/narrative`).expect(200)).body,
+    ).toEqual({ narrative: null });
+    expect(
+      (await auditor('/inventory/report/narrative').expect(200)).body,
+    ).toEqual({ narrative: null });
+    expect(agentPlans.narrative.mock.calls).toEqual([[REALM], [null]]);
+  });
+
+  it('publishes only with inventory:write, which an auditor and a manager lack', async () => {
+    for (const roles of [GuardianRole.Auditor, GuardianRole.Manager]) {
+      await put(`${base}/plan/agent`, plan, roles).expect(403);
+      await put('/inventory/report/narrative', plan, roles).expect(403);
+    }
+    expect(agentPlans.publishPlan).not.toHaveBeenCalled();
+    await put(`${base}/plan/agent`, plan, GuardianRole.Admin).expect(200);
+    expect(agentPlans.publishPlan).toHaveBeenCalledWith(
+      REALM,
+      expect.objectContaining({ username: 'r.okafor' }),
+      expect.objectContaining({ summary: 'Fix the file share first.' }),
+    );
+  });
+
+  it('refuses a plan with no steps, a step with no key, a source that is not https, or a day that is not one', async () => {
+    const step = plan.steps[0];
+    for (const body of [
+      { ...plan, steps: [] },
+      { ...plan, steps: [{ ...step, key: undefined }] },
+      { ...plan, steps: [{ ...step, sources: ['http://vendor.example'] }] },
+      { ...plan, steps: [{ ...step, targetDate: '28 Feb 2027' }] },
+      { ...plan, steps: [{ ...step, order: 0 }] },
+      { ...plan, basedOn: 'last week' },
+    ]) {
+      await put(`${base}/plan/agent`, body, GuardianRole.Admin).expect(400);
+    }
+    await put(
+      `${base}/report/narrative`,
+      { basedOn: plan.basedOn, summary: 'Only a summary.' },
+      GuardianRole.Admin,
+    ).expect(400);
+    expect(agentPlans.publishPlan).not.toHaveBeenCalled();
+    expect(agentPlans.publishNarrative).not.toHaveBeenCalled();
   });
 });

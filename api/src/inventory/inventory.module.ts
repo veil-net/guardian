@@ -8,6 +8,7 @@ import {
   AllRealmsInventoryController,
   InventoryController,
 } from './inventory.controller';
+import { AgentPlanService } from './agent-plan.service';
 import { InventoryService } from './inventory.service';
 import { OtlpController } from './otlp.controller';
 import { OtlpTokenGuard } from './otlp.guard';
@@ -28,7 +29,12 @@ import { ReportService } from './report.service';
     InventoryController,
     AllRealmsInventoryController,
   ],
-  providers: [InventoryService, OtlpTokenGuard, ReportService],
+  providers: [
+    AgentPlanService,
+    InventoryService,
+    OtlpTokenGuard,
+    ReportService,
+  ],
   exports: [InventoryService],
 })
 export class InventoryModule {}
