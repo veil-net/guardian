@@ -1584,6 +1584,8 @@ export const agentTasks = pgTable(
   'agent_tasks',
   {
     task: text('task').$type<AgentTask>().primaryKey(),
+    /** Turned on in Setup: the agent's account holds what the task needs. */
+    enabled: boolean('enabled').notNull().default(false),
     cadenceMinutes: integer('cadence_minutes').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
@@ -1601,6 +1603,29 @@ export const agentTasks = pgTable(
       sql`${table.cadenceMinutes} BETWEEN 5 AND 43200`,
     ),
   ],
+);
+
+/**
+ * The one service account the AI agent links with: AI clients link one account
+ * per server address, so guardian keeps one, widened as a task is turned on
+ * and narrowed as one is turned off (`agent/`). One row at most.
+ */
+export const agentAccount = pgTable(
+  'agent_account',
+  {
+    id: text('id').primaryKey().default('agent'),
+    serviceAccountId: uuid('service_account_id')
+      .notNull()
+      .references(() => serviceAccounts.id, { onDelete: 'restrict' }),
+    /** "Let the agent block nodes itself": `node-control:write`, off by default. */
+    blockNodes: boolean('block_nodes').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    /** Keycloak `sub` of the admin who last changed it. */
+    updatedBy: text('updated_by').notNull(),
+  },
+  (table) => [check('agent_account_one', sql`${table.id} = 'agent'`)],
 );
 
 /**

@@ -96,6 +96,17 @@ Every service account also carries a **realm scope** enforced by `RealmAccessSer
   2. `provision_scoped_account` creates a standalone `guardian-manager` user with `realmScope = 'specific'` allocated strictly to that sub-realm (`operator` or `viewer`) and returns a one-time temporary password. At first sign-in the user updates their password and configures TOTP, then uses the standard Guardian Console (Overview, Protect, and per-realm Discover) scoped exclusively to their allocated sub-realm(s), with Manage, Audit, Stack & compliance, Settings, and all other realms hidden and blocked (`404`/`403`).
   3. Optionally `commission_node` and `get_node_manifest` pre-seed starter machines in that sub-realm.
 
+## The agent account
+
+Guardian keeps one service account for the AI agent, because AI clients such as Claude and ChatGPT link one account per server address. An admin turns its tasks on in Setup, on Protect's Agent page or from Discover (`service-accounts:write`; `GET /agent/account` reads it with `service-accounts:read`):
+
+- `POST /agent/tasks/:task/on` (`hunt` or `quantum-safety`): the first time, makes the account (`ai-agent` unless named, every realm or the ones chosen, 365 days) and answers its secret once; after that, widens it. Every task needs `realms:read`, `nodes:read`, `telemetry:read` and `inventory:read`; the hunt adds `flow-records:read` and `findings:write`, quantum-safety `inventory:write`.
+- `POST /agent/tasks/:task/off`: takes away what only that task needed. What an admin gave the account by hand on the Service accounts page stays.
+- `PUT /agent/account/block` (`blockNodes`): "Let the agent block nodes itself", `node-control:write`, off by default.
+- `POST /agent/account/rotate`: a new secret; the old one stops working.
+
+Each is a change of that service account, recorded in its events as any change is. One revoked on the Service accounts page is no longer the agent's: the next task turned on makes a new one.
+
 ## Keycloak Provisioning & Upgrades
 
 Keycloak requires `manage-realm` to create inline protocol mappers or client-level realm scope mappings via the Admin REST API. Guardian deliberately withholds `manage-realm` from `guardian-service-accounts`; instead, every dynamic `guardian-sa-*` client attaches two pre-defined default client scopes:

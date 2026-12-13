@@ -202,13 +202,14 @@ describe('AgentRunsService', () => {
   describe('state', () => {
     it('is overdue once the last check-in is older than twice the cadence', async () => {
       answers.push(
-        [/from "agent_tasks"/, [['hunt', 30, new Date(NOW), 'root-sub']]],
+        [/from "agent_tasks"/, [['hunt', true, 30, new Date(NOW), 'root-sub']]],
         [/from "agent_runs"/, [runRow(NOW - 61 * MINUTE)]],
         [/from "agent_runs"/, []],
       );
       const [hunt, quantum] = await service().state(ADMIN);
       expect(hunt).toMatchObject({
         task: 'hunt',
+        enabled: true,
         cadenceMinutes: 30,
         state: 'overdue',
         dueBy: iso(NOW - 1 * MINUTE),
@@ -216,6 +217,7 @@ describe('AgentRunsService', () => {
       // Never checked in, on its default weekly cadence.
       expect(quantum).toMatchObject({
         task: 'quantum-safety',
+        enabled: false,
         cadenceMinutes: 7 * 24 * 60,
         state: 'never',
         lastCheckIn: null,

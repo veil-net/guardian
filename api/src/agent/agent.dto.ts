@@ -2,6 +2,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsISO8601,
@@ -16,7 +17,7 @@ import {
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 
-import { trim } from '../common/dto';
+import { SLUG_ID, trim, trimLower } from '../common/dto';
 import type { AgentTask } from '../database/schema';
 
 export const TASKS = [
@@ -96,4 +97,39 @@ export class CadenceDto {
   @Min(MIN_CADENCE)
   @Max(MAX_CADENCE)
   cadenceMinutes!: number;
+}
+
+/** `POST /agent/tasks/:task/on`: the account's name, realms and switch, the first time. */
+export class TurnOnDto {
+  /** The account's name when it is made: `ai-agent` when absent. */
+  @IsOptional()
+  @IsString()
+  @trimLower()
+  @Matches(SLUG_ID, {
+    message:
+      'name must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit',
+  })
+  name?: string;
+
+  /** Every realm, or the ones named. */
+  @IsOptional()
+  @IsIn(['all', 'specific'])
+  realmScope?: 'all' | 'specific';
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsUUID('4', { each: true })
+  realmIds?: string[];
+
+  /** "Let the agent block nodes itself". */
+  @IsOptional()
+  @IsBoolean()
+  blockNodes?: boolean;
+}
+
+/** `PUT /agent/account/block`. */
+export class BlockNodesDto {
+  @IsBoolean()
+  blockNodes!: boolean;
 }

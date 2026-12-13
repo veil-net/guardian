@@ -1221,6 +1221,20 @@ describe('Guardian (e2e)', () => {
       await as('user').get('/agent/tasks').expect(403);
     });
 
+    it('has no agent account until an admin turns a task on, and lets nobody else', async () => {
+      expect(
+        body<{ account: unknown; tasks: Record<string, boolean> }>(
+          await as('auditor').get('/agent/account').expect(200),
+        ),
+      ).toEqual({
+        account: null,
+        tasks: { hunt: false, 'quantum-safety': false },
+        blockNodes: false,
+      });
+      await as('manager').post('/agent/tasks/hunt/on').send({}).expect(403);
+      await as('manager').get('/agent/account').expect(403);
+    });
+
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
       const view = body<{
         coverage: { reporting: number; lastRecordAt: string | null };

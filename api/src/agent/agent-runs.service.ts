@@ -82,6 +82,8 @@ export interface RunPage {
 
 export interface TaskState {
   task: AgentTask;
+  /** Turned on in Setup (`AgentAccountService`). */
+  enabled: boolean;
   cadenceMinutes: number;
   lastCheckIn: RunView | null;
   /** `never` checked in; `on-time`; or `overdue`, past twice the cadence since the last. */
@@ -183,7 +185,7 @@ export class AgentRunsService
     this.mayRead(who, q.task);
     const scope = await this.scope(who);
     if (!scope) return { runs: [], next: null };
-    const cadence = (await this.cadences())[q.task];
+    const cadence = (await this.tasks())[q.task].cadenceMinutes;
     const where: SQL[] = [eq(agentRuns.task, q.task), ...scope];
     if (q.cursor) {
       const c = readCursor(q.cursor);
@@ -233,17 +235,18 @@ export class AgentRunsService
   async state(who: GuardianPrincipal): Promise<TaskState[]> {
     const tasks = TASKS.filter((t) => may(who, TASK_PRIVILEGES[t].read));
     if (tasks.length === 0) return [];
-    const cadences = await this.cadences();
+    const settings = await this.tasks();
     const scope = await this.scope(who);
     const out: TaskState[] = [];
     for (const task of tasks) {
-      const cadenceMinutes = cadences[task];
+      const { cadenceMinutes, enabled } = settings[task];
       const lastCheckIn = scope ? await this.latest(task, scope) : null;
       const due = lastCheckIn
         ? Date.parse(lastCheckIn.at) + 2 * cadenceMinutes * MINUTE_MS
         : null;
       out.push({
         task,
+        enabled,
         cadenceMinutes,
         lastCheckIn,
         state:
@@ -263,7 +266,12 @@ export class AgentRunsService
     const now = new Date();
     await this.db
       .insert(agentTasks)
-      .values({ task, cadenceMinutes, updatedAt: now, updatedBy: who.subject })
+      .values({
+        task,
+        cadenceMinutes,
+        updatedAt: now,
+        updatedBy: who.subject,
+      })
       .onConflictDoUpdate({
         target: agentTasks.task,
         set: { cadenceMinutes, updatedAt: now, updatedBy: who.subject },
@@ -311,10 +319,20 @@ export class AgentRunsService
     return row ? toView(row) : null;
   }
 
-  private async cadences(): Promise<Record<AgentTask, number>> {
+  private async tasks(): Promise<
+    Record<AgentTask, { cadenceMinutes: number; enabled: boolean }>
+  > {
     const rows = await this.db.select().from(agentTasks);
-    const out = { ...DEFAULT_CADENCE };
-    for (const r of rows) out[r.task] = r.cadenceMinutes;
+    const out = {
+      hunt: { cadenceMinutes: DEFAULT_CADENCE.hunt, enabled: false },
+      'quantum-safety': {
+        cadenceMinutes: DEFAULT_CADENCE['quantum-safety'],
+        enabled: false,
+      },
+    };
+    for (const r of rows) {
+      out[r.task] = { cadenceMinutes: r.cadenceMinutes, enabled: r.enabled };
+    }
     return out;
   }
 }

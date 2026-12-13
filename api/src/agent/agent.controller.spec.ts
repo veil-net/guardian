@@ -9,6 +9,7 @@ import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
 import { requestPipe } from '../common/dto';
 import { AgentController } from './agent.controller';
+import { AgentAccountService } from './agent-account.service';
 import { AgentRunsService } from './agent-runs.service';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -28,11 +29,20 @@ describe('AgentController', () => {
     setCadence: jest.fn().mockResolvedValue({ task: 'hunt' }),
   };
 
+  const account = {
+    view: jest.fn().mockResolvedValue({ account: null }),
+    turnOn: jest.fn().mockResolvedValue({ account: null }),
+    turnOff: jest.fn().mockResolvedValue({ account: null }),
+    setBlock: jest.fn().mockResolvedValue({ account: null }),
+    rotate: jest.fn().mockResolvedValue({ clientSecret: 'x' }),
+  };
+
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       controllers: [AgentController],
       providers: [
         { provide: AgentRunsService, useValue: runs },
+        { provide: AgentAccountService, useValue: account },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();
@@ -142,5 +152,47 @@ describe('AgentController', () => {
       .set('x-roles', GuardianRole.Admin)
       .send({ cadenceMinutes: 15 })
       .expect(400);
+  });
+
+  it('lets an admin alone turn tasks on and off, switch blocking and rotate the secret', async () => {
+    const admin = (r: supertest.Test) => r.set('x-roles', GuardianRole.Admin);
+    await admin(http().post('/agent/tasks/hunt/on'))
+      .send({ name: 'ai-agent', realmScope: 'all', blockNodes: false })
+      .expect(200);
+    expect(account.turnOn).toHaveBeenCalledWith(
+      'hunt',
+      expect.objectContaining({ name: 'ai-agent', realmScope: 'all' }),
+      expect.objectContaining({ subject: 'someone' }),
+    );
+    await admin(http().post('/agent/tasks/quantum-safety/off')).expect(200);
+    await admin(http().put('/agent/account/block'))
+      .send({ blockNodes: true })
+      .expect(200);
+    await admin(http().post('/agent/account/rotate')).expect(200);
+    await admin(http().post('/agent/tasks/hunt/on'))
+      .send({ realmScope: 'own-created' })
+      .expect(400);
+
+    for (const role of [GuardianRole.Manager, GuardianRole.Auditor]) {
+      await http()
+        .post('/agent/tasks/hunt/on')
+        .set('x-roles', role)
+        .send({})
+        .expect(403);
+    }
+    // The agent cannot widen itself.
+    await http()
+      .post('/agent/tasks/hunt/on')
+      .set('x-scopes', 'findings:write')
+      .send({})
+      .expect(403);
+    await http()
+      .get('/agent/account')
+      .set('x-roles', GuardianRole.Auditor)
+      .expect(200);
+    await http()
+      .get('/agent/account')
+      .set('x-roles', GuardianRole.Manager)
+      .expect(403);
   });
 });
