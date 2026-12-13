@@ -300,3 +300,27 @@ export class FindingListQueryDto {
   @Matches(/^[A-Za-z0-9_-]{1,200}$/)
   cursor?: string;
 }
+
+/** At most this many days a summary's chart covers. */
+export const MAX_SUMMARY_DAYS = 90;
+
+/** `GET /findings/summary`: the caller's realms' findings in figures, or one realm's. */
+export class FindingSummaryQueryDto {
+  @IsOptional()
+  @IsUUID('4')
+  realm?: string;
+
+  /** When the chart's first day starts, the reader's midnight: today's UTC midnight less `days - 1` days when absent. */
+  @IsOptional()
+  @IsISO8601({ strict: true })
+  from?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? Number(value) : value,
+  )
+  @IsInt()
+  @Min(1)
+  @Max(MAX_SUMMARY_DAYS)
+  days?: number;
+}

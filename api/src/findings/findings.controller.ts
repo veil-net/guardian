@@ -18,6 +18,7 @@ import { RealmService } from '../realm/realm.service';
 import {
   FindingListQueryDto,
   FindingStatusDto,
+  FindingSummaryQueryDto,
   ReportFindingDto,
   UpdateFindingDto,
 } from './findings.dto';
@@ -25,6 +26,7 @@ import {
   FindingsService,
   type FindingDetail,
   type FindingPage,
+  type FindingSummary,
   type FindingView,
   type ReportOutcome,
 } from './findings.service';
@@ -58,6 +60,16 @@ export class FindingsController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<FindingPage> {
     return this.findings.list(user, query);
+  }
+
+  /** The same realms' findings in figures: open by severity and category, each day's, time to acknowledge. */
+  @Get('findings/summary')
+  @RequirePermission('findings:read')
+  summary(
+    @Query() query: FindingSummaryQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<FindingSummary> {
+    return this.findings.summary(user, query);
   }
 
   @Post('realms/:realmId/findings')

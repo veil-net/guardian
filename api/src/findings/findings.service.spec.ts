@@ -474,6 +474,72 @@ describe('FindingsService', () => {
     });
   });
 
+  describe('summary', () => {
+    const FROM = new Date(NOW - 2 * DAY).toISOString();
+
+    it('counts the open findings by severity and category, and each day’s by severity', async () => {
+      readable = [REALM];
+      answers.push(
+        [
+          /group by "findings"."severity", "findings"."category"/,
+          [
+            ['critical', 'scanning', 1],
+            ['high', 'scanning', 2],
+            ['medium', 'exfiltration', 1],
+          ],
+        ],
+        [
+          /floor\(extract\(epoch/,
+          [
+            [0, 'high', 1],
+            [2, 'critical', 1],
+            [2, 'medium', 3],
+          ],
+        ],
+        [/count\(\*\) filter/, [[5, 2]]],
+        [/percentile_cont/, [[38.5]]],
+      );
+      const s = await service().summary(MANAGER, { from: FROM, days: 3 });
+      expect(s).toEqual({
+        from: FROM,
+        days: 3,
+        open: { critical: 1, high: 2, medium: 1, low: 0, info: 0 },
+        openByCategory: { scanning: 3, exfiltration: 1 },
+        perDay: [
+          { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+          { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+          { critical: 1, high: 0, medium: 3, low: 0, info: 0 },
+        ],
+        newLastWeek: 5,
+        closedByAgentLastWeek: 2,
+        acknowledgeMedianMinutes: 38.5,
+      });
+      const open = statements[0];
+      expect(open.text).toMatch(/"findings"."realm_id" in \(\$\d+\)/);
+      expect(open.values).toEqual(
+        expect.arrayContaining([REALM, 'open', 'acknowledged']),
+      );
+      expect(statements[1].values).toEqual(expect.arrayContaining([FROM]));
+      expect(statements[1].text).toMatch(/group by 1, "findings"."severity"/);
+    });
+
+    it('starts at the day the window opens, and reads nothing for one with no realm', async () => {
+      readable = [];
+      const s = await service().summary(MANAGER, {});
+      expect(statements).toEqual([]);
+      expect(s.days).toBe(30);
+      expect(s.from).toBe(new Date(Date.UTC(2026, 10, 14)).toISOString());
+      expect(s.perDay).toHaveLength(30);
+      expect(s.acknowledgeMedianMinutes).toBeNull();
+
+      readable = [REALM];
+      await expect(
+        service().summary(MANAGER, { realm: STRANGER }),
+      ).resolves.toMatchObject({ newLastWeek: 0 });
+      expect(statements).toEqual([]);
+    });
+  });
+
   describe('retention', () => {
     it('deletes findings a year after their last change, and evidence after 90 days', async () => {
       await service().prune();

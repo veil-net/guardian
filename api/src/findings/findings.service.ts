@@ -17,6 +17,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gte,
   inArray,
   lt,
   or,
@@ -39,7 +40,9 @@ import {
   findings,
   nodes,
   type FindingAction,
+  type FindingCategory,
   type FindingRow,
+  type FindingSeverity,
   type FindingStatus,
   type SavedQuery,
   type SuggestedAction,
@@ -51,8 +54,10 @@ import {
 import {
   MAX_EVIDENCE,
   MAX_QUERY_JSON,
+  SEVERITIES,
   type FindingListQueryDto,
   type FindingStatusDto,
+  type FindingSummaryQueryDto,
   type ReportFindingDto,
   type UpdateFindingDto,
 } from './findings.dto';
@@ -72,6 +77,10 @@ export const EVIDENCE_DAYS = 90;
 const DAY_MS = 86_400_000;
 const PRUNE_MS = 60 * 60 * 1000;
 const DEFAULT_PAGE = 50;
+const SUMMARY_DAYS = 30;
+/** How far back "this week" and the median time to acknowledge look. */
+const WEEK_MS = 7 * DAY_MS;
+const ACK_WINDOW_MS = 30 * DAY_MS;
 
 export interface ReportOutcome {
   id: string;
@@ -125,6 +134,34 @@ export interface FindingPage {
   findings: FindingView[];
   next: string | null;
 }
+
+export type SeverityCounts = Record<FindingSeverity, number>;
+
+/** The caller's realms' findings in figures: what the Agent page's tiles and charts draw. */
+export interface FindingSummary {
+  /** When the first day of `perDay` starts. */
+  from: string;
+  days: number;
+  /** Open and acknowledged, by severity. */
+  open: SeverityCounts;
+  /** Open and acknowledged, by category; a category with none is absent. */
+  openByCategory: Partial<Record<FindingCategory, number>>;
+  /** Findings opened each day, by severity, from `from`. */
+  perDay: SeverityCounts[];
+  newLastWeek: number;
+  /** Closed by the agent as not a threat in the last week. */
+  closedByAgentLastWeek: number;
+  /** The median minutes from a finding opening to a person acknowledging it, over those acknowledged in the last 30 days. */
+  acknowledgeMedianMinutes: number | null;
+}
+
+const noCounts = (): SeverityCounts => ({
+  critical: 0,
+  high: 0,
+  medium: 0,
+  low: 0,
+  info: 0,
+});
 
 /**
  * Findings: what an AI agent concluded from the flow store, with the records
@@ -473,6 +510,96 @@ export class FindingsService
             ).toString('base64url')
           : null,
     };
+  }
+
+  /** The caller's realms' findings in figures, or one realm's. */
+  async summary(
+    who: GuardianPrincipal,
+    q: FindingSummaryQueryDto,
+  ): Promise<FindingSummary> {
+    const days = q.days ?? SUMMARY_DAYS;
+    const now = Date.now();
+    const from = q.from
+      ? new Date(q.from)
+      : new Date(Math.floor(now / DAY_MS) * DAY_MS - (days - 1) * DAY_MS);
+    const out: FindingSummary = {
+      from: from.toISOString(),
+      days,
+      open: noCounts(),
+      openByCategory: {},
+      perDay: Array.from({ length: days }, noCounts),
+      newLastWeek: 0,
+      closedByAgentLastWeek: 0,
+      acknowledgeMedianMinutes: null,
+    };
+    const readable = await this.realmAccess.readableRealmIds(who);
+    if (
+      (readable !== null && readable.length === 0) ||
+      (q.realm && readable !== null && !readable.includes(q.realm))
+    ) {
+      return out;
+    }
+    const F = findings;
+    const scope: SQL[] = [];
+    if (readable !== null) scope.push(inArray(F.realmId, readable));
+    if (q.realm) scope.push(eq(F.realmId, q.realm));
+    const until = new Date(from.getTime() + days * DAY_MS);
+    const weekAgo = new Date(now - WEEK_MS);
+    const day = sql<number>`floor(extract(epoch from (${F.createdAt} - ${from.toISOString()}::timestamptz)) / 86400)::int`;
+
+    const open = await this.db
+      .select({ severity: F.severity, category: F.category, n: count() })
+      .from(F)
+      .where(and(...scope, inArray(F.status, ['open', 'acknowledged'])))
+      .groupBy(F.severity, F.category);
+    for (const r of open) {
+      out.open[r.severity] += r.n;
+      out.openByCategory[r.category] =
+        (out.openByCategory[r.category] ?? 0) + r.n;
+    }
+
+    const opened = await this.db
+      .select({ day: day.mapWith(Number), severity: F.severity, n: count() })
+      .from(F)
+      .where(and(...scope, gte(F.createdAt, from), lt(F.createdAt, until)))
+      // By position: the day's expression carries a parameter, and a second
+      // copy of it in GROUP BY would be a different expression to Postgres.
+      .groupBy(sql`1`, F.severity);
+    for (const r of opened) {
+      const counts = out.perDay[r.day];
+      if (counts && SEVERITIES.includes(r.severity)) counts[r.severity] += r.n;
+    }
+
+    const [week] = await this.db
+      .select({
+        opened:
+          sql<number>`count(*) filter (where ${F.createdAt} >= ${weekAgo})`.mapWith(
+            Number,
+          ),
+        closed:
+          sql<number>`count(*) filter (where ${F.status} = 'not-a-threat' and ${F.statusBy} = 'agent' and ${F.updatedAt} >= ${weekAgo})`.mapWith(
+            Number,
+          ),
+      })
+      .from(F)
+      .where(and(...scope, gte(F.updatedAt, weekAgo)));
+    out.newLastWeek = week?.opened ?? 0;
+    out.closedByAgentLastWeek = week?.closed ?? 0;
+
+    const [ack] = await this.db
+      .select({
+        minutes: sql<
+          number | null
+        >`percentile_cont(0.5) within group (order by extract(epoch from (${F.acknowledgedAt} - ${F.createdAt})) / 60)`,
+      })
+      .from(F)
+      .where(
+        and(...scope, gte(F.acknowledgedAt, new Date(now - ACK_WINDOW_MS))),
+      );
+    const minutes = ack?.minutes;
+    out.acknowledgeMedianMinutes =
+      minutes === null || minutes === undefined ? null : Number(minutes);
+    return out;
   }
 
   /** One finding whole: its timeline, and its evidence for one who may read the store. */

@@ -421,6 +421,21 @@ describe('AgentAccountService', () => {
     expect(accounts.rotate).toHaveBeenCalledWith(SA, actorOf(ROOT));
   });
 
+  it('shows the person where their agent’s AI clients may return, the defaults before it is made', async () => {
+    linked(ALICE, [...BASE], ['hunt']);
+    await expect(service().view(ALICE)).resolves.toMatchObject({
+      tasks: { hunt: true, 'quantum-safety': false },
+      redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+    });
+    linked(ROOT, null, []);
+    await expect(service().view(ROOT)).resolves.toEqual({
+      account: null,
+      tasks: { hunt: false, 'quantum-safety': false },
+      blockNodes: false,
+      redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+    });
+  });
+
   it('keeps each person’s schedule and return addresses on their own agent', async () => {
     linked(ALICE, [...BASE], ['hunt']);
     await service().setCadence(ALICE, 'hunt', 15);

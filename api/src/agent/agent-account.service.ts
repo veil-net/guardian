@@ -19,7 +19,12 @@ import type { Actor } from '../common/actor';
 import { SLUG_ID } from '../common/dto';
 import { KeyedTurns } from '../common/turns';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { agentAccounts, agentTasks, type AgentTask } from '../database/schema';
+import {
+  agentAccounts,
+  agentTasks,
+  DEFAULT_AGENT_REDIRECTS,
+  type AgentTask,
+} from '../database/schema';
 import type {
   RotatedServiceAccountView,
   ServiceAccountView,
@@ -111,6 +116,8 @@ export interface AgentAccountView {
   account: ServiceAccountView | null;
   tasks: Record<AgentTask, boolean>;
   blockNodes: boolean;
+  /** Where an AI client may send the person back after they approve linking it. */
+  redirectUris: string[];
 }
 
 export interface AgentAccountChange extends AgentAccountView {
@@ -220,6 +227,7 @@ export class AgentAccountService {
       await this.setTask(who.subject, task, { enabled: true });
       const tasks = { ...toView(now).tasks, [task]: true };
       return {
+        ...toView(now),
         account,
         tasks,
         blockNodes: after.block,
@@ -251,6 +259,7 @@ export class AgentAccountService {
         : null;
       await this.setTask(who.subject, task, { enabled: false });
       return {
+        ...toView(now),
         account,
         tasks: { ...toView(now).tasks, [task]: false },
         blockNodes: now.blockNodes,
@@ -276,7 +285,7 @@ export class AgentAccountService {
         actor,
       );
       await this.link(who, live.id, blockNodes);
-      return { account, tasks: toView(now).tasks, blockNodes };
+      return { ...toView(now), account, blockNodes };
     });
   }
 
@@ -454,6 +463,7 @@ function toView(agent: Agent | null): AgentAccountView {
       'quantum-safety': agent?.tasks['quantum-safety'].enabled ?? false,
     },
     blockNodes: agent?.account ? agent.blockNodes : false,
+    redirectUris: agent?.redirectUris ?? [...DEFAULT_AGENT_REDIRECTS],
   };
 }
 

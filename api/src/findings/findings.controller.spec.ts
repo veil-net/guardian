@@ -32,6 +32,7 @@ describe('FindingsController', () => {
     update: jest.fn().mockResolvedValue({ id: FINDING }),
     setStatus: jest.fn().mockResolvedValue({ id: FINDING }),
     actionDone: jest.fn().mockResolvedValue({ id: FINDING }),
+    summary: jest.fn().mockResolvedValue({ days: 30 }),
   };
   const access = {
     assertRealmAccess: jest.fn((realmId: string) =>
@@ -172,6 +173,18 @@ describe('FindingsController', () => {
       .post(`${base}/${FINDING}/status`)
       .send({ status: 'resolved' })
       .expect(403);
+  });
+
+  it('sums findings for one who reads them, the window bounded', async () => {
+    await as(GuardianRole.Auditor)
+      .get('/findings/summary?days=7&from=2026-12-07T00:00:00.000Z')
+      .expect(200);
+    expect(service.summary).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ days: 7, from: '2026-12-07T00:00:00.000Z' }),
+    );
+    await as(GuardianRole.Auditor).get('/findings/summary?days=91').expect(400);
+    await as(GuardianRole.User).get('/findings/summary').expect(403);
   });
 
   it('shows a user no findings', async () => {
