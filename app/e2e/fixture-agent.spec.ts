@@ -3,9 +3,16 @@ import { randomUUID } from "node:crypto"
 import { expect, test } from "@playwright/test"
 
 import { agentAccountName } from "@/components/console/agent/account-name"
-import type { ApiAgentAccountChange, ApiAgentTask, ApiServiceAccount } from "@/lib/guardian/api-types"
-import { FIXTURE_AGENT_NAME, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
+import type { ApiAgentAccountChange, ApiAgentRun, ApiAgentTask, ApiServiceAccount } from "@/lib/guardian/api-types"
+import {
+  FIXTURE_AGENT_ID,
+  FIXTURE_AGENT_NAME,
+  SCOPED_MANAGER_SESSION,
+  SERVICE_ACCOUNTS,
+  SESSION,
+} from "@/lib/guardian/fixtures"
 import { getNow } from "@/lib/guardian/format"
+import { createFixtureAgents } from "@/lib/server/fixture-agent"
 import { fixtureBackendFor } from "@/lib/server/fixture-backend"
 import { zonedMidnight } from "@/lib/server/fixture-findings"
 
@@ -46,6 +53,43 @@ const accountNamed = (api: ReturnType<typeof backend>, name: string) =>
   (api("GET", "/service-accounts").body.serviceAccounts as ApiServiceAccount[]).find(
     (s) => s.name === name && !s.revoked
   )!
+
+/**
+ * The fixture console's own person's agent alone, covering the realms given
+ * (each made long ago), with the runs given, or the seed's: to hold what the
+ * seed cannot reach. Asked as its owner, who reads the realms given (null:
+ * every realm).
+ */
+function agentAlone(realms: string[], runs?: ApiAgentRun[]) {
+  const unused = () => {
+    throw new Error("not asked in this spec")
+  }
+  const agents = createFixtureAgents({
+    accounts: () => SERVICE_ACCOUNTS.filter((s) => s.id === FIXTURE_AGENT_ID),
+    create: unused,
+    update: unused,
+    rotate: unused,
+    record: unused,
+    realms: () => realms.map((id) => ({ id, createdAt: "2026-09-01T00:00:00Z" })),
+    me: { username: SESSION.username, subject: SESSION.subject },
+    now: getNow(),
+    runs,
+  })
+  return (path: string, query = "", readable: string[] | null = null) => {
+    const caller = {
+      person: SESSION.username,
+      subject: SESSION.subject,
+      admin: true,
+      readsEveryone: true,
+      operates: null,
+      readable,
+    }
+    const answer = agents("GET", path.split("/").filter(Boolean), new URLSearchParams(query), undefined, caller)
+    // A fixture answer is read as the API's JSON is, field by field.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return answer as any
+  }
+}
 
 test.describe("the agent's OAuth approval", () => {
   test("follows the return addresses Setup lists, not a fixed list", () => {
@@ -220,10 +264,10 @@ test.describe("the agent's account", () => {
     const on = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
     expect(on.account!.enabled).toBe(true)
     expect(on.pausedByTasks).toBe(false)
-    // Disabled by an admin while a task is on: the next task turned on leaves it theirs.
-    api("PATCH", `/service-accounts/${account.id}`, { enabled: false })
+    // Paused by its tasks, then disabled by an admin: the pause is theirs now, so the next task turned on leaves it.
+    expect(api("POST", "/agent/tasks/hunt/off", {}).body.pausedByTasks).toBe(true)
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: false }).status).toBe(200)
     expect(api("GET", "/agent/account").body.pausedByTasks).toBe(false)
-    api("POST", "/agent/tasks/hunt/off", {})
     expect(api("POST", "/agent/tasks/hunt/on", {}).body.account.enabled).toBe(false)
     expect(on.account!.id).toBe(account.id)
   })
@@ -235,7 +279,7 @@ test.describe("the agent's account", () => {
     const refused = api("PATCH", `/service-accounts/${account.id}`, { enabled: true })
     expect(refused.status).toBe(409)
     expect(refused.body.message).toBe(
-      "agent-r.okafor is r.okafor's AI agent, and every task of it is off, so it would serve none: turn a task on from the Agent page first."
+      "agent-r.okafor is r.okafor's AI agent, and every task of it is off, so it would serve none: ask r.okafor to turn a task on from their Agent page first."
     )
     // Still guardian's pause: the next task turned on enables it.
     expect(api("GET", "/agent/account").body).toMatchObject({ account: { enabled: false }, pausedByTasks: true })
@@ -341,7 +385,46 @@ test.describe("the agent's account", () => {
     expect(Math.abs(getNow() - 60 * 60_000 - Date.parse(fresh.from))).toBeLessThan(60_000)
   })
 
-  test("the next run and the overdue state count only the realms the caller sees", () => {
+  test("the realm furthest behind is the one checked in longest ago, whatever its spans, and its run is its newest", () => {
+    const top = Math.floor(getNow() / 60_000) * 60_000
+    const run = (n: number, minutesAgo: { at: number; from: number; to: number }, realms: string[]): ApiAgentRun => ({
+      id: `9b2c0d3e-0000-4000-8000-${String(n).padStart(12, "0")}`,
+      task: "hunt",
+      at: new Date(top - minutesAgo.at * 60_000).toISOString(),
+      from: new Date(top - minutesAgo.from * 60_000).toISOString(),
+      to: new Date(top - minutesAgo.to * 60_000).toISOString(),
+      realms,
+      recordsExamined: 1,
+      findingsWritten: 0,
+      summary: "Nothing new.",
+      accountName: FIXTURE_AGENT_NAME,
+    })
+    const both = run(1, { at: 60, from: 120, to: 60 }, ["office", "lab"])
+    // Checked in last, over a span that ended long before: lab's newest check-in, not where its spans ended.
+    const backfill = run(2, { at: 5, from: 600, to: 540 }, ["lab"])
+    const ask = agentAlone(["office", "lab"], [both, backfill])
+    // Office was checked in longest ago, though lab's newest span ended first; each starts where its latest ended.
+    const next = ask("agent/runs/last", "task=hunt")
+    expect(next).toMatchObject({ behind: "office", from: both.to })
+    expect(next.run).toEqual(both)
+    const lab = ask("agent/runs/last", "task=hunt&realm=lab")
+    expect(lab).toMatchObject({ behind: "lab", from: both.to })
+    expect(lab.run).toEqual(backfill)
+    const hunt = (ask("agent/tasks") as ApiAgentTask[]).find((t) => t.task === "hunt")!
+    expect(hunt).toMatchObject({ behind: "office", lastCheckIn: backfill })
+    expect(Date.parse(hunt.dueBy!)).toBe(Date.parse(both.at) + 2 * 60 * 60_000)
+  })
+
+  test("the overdue state counts only the realms the caller sees", () => {
+    // Every seeded hunt names every realm: to a reader of every realm the tie goes by id, to a reader of lab it is lab.
+    const ask = agentAlone(["g", "office", "field", "lab"])
+    expect((ask("agent/tasks") as ApiAgentTask[]).find((t) => t.task === "hunt")!.behind).toBe("field")
+    const hunt = (ask("agent/tasks", "", ["lab"]) as ApiAgentTask[]).find((t) => t.task === "hunt")!
+    expect(hunt.behind).toBe("lab")
+    expect(hunt.lastCheckIn!.realms).toEqual(["lab"])
+  })
+
+  test("the next run counts only the realms the caller sees", () => {
     const api = backend()
     api("POST", "/agent/tasks/hunt/on", {}, SCOPED)
     // A realm the caller may not see is refused, and an empty one is no realm id.
@@ -649,6 +732,12 @@ test.describe("the agent's findings", () => {
     for (const extra of [{ records: ["x"] }, { key: "has space" }, { nodes: ["n-1"] }, { firstSeen: "yesterday" }]) {
       expect(api("POST", "/realms/office/findings", { ...report, ...extra }).status).toBe(400)
     }
+    // A time validator's strict ISO 8601 takes passes the pipe, and a person is then refused: 403, not 400.
+    for (const firstSeen of ["2026-12-01", "2026-12-01 10:00Z", "2026-12-01T10:00:00.5z", "2026-W48-2"]) {
+      expect(api("POST", "/realms/office/findings", { ...report, firstSeen }).status).toBe(403)
+    }
+    // One that does not exist is refused by the pipe.
+    expect(api("POST", "/realms/office/findings", { ...report, lastSeen: "2026-02-30T10:00:00Z" }).status).toBe(400)
     // A null note is no note, as `@IsOptional()` reads it.
     expect(api("POST", `/realms/office/findings/${scan}/status`, { status: "resolved", note: null }).status).toBe(200)
   })

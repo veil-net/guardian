@@ -657,15 +657,31 @@ function evidenceOf(body: Record<string, unknown>) {
   })
 }
 
-/** An optional strict RFC 3339 time (`@IsOptional() @IsISO8601({ strict: true })`). */
+/**
+ * The ISO 8601 pattern validator's `isISO8601` tests (validator/lib/isISO8601.js), which takes more than RFC 3339:
+ * a date alone, a space for the `T`, a lower-case `z`, a week or ordinal date.
+ */
+const ISO8601 =
+  /^([+-]?\d{4}(?!\d{2}\b))((-?)((0[1-9]|1[0-2])(\3([12]\d|0[1-9]|3[01]))?|W([0-4]\d|5[0-3])(-?[1-7])?|(00[1-9]|0[1-9]\d|[12]\d{2}|3([0-5]\d|6[1-6])))([T\s]((([01]\d|2[0-3])((:?)[0-5]\d)?|24:?00)([.,]\d+(?!:))?)?(\17[0-5]\d([.,]\d+)?)?([zZ]|([+-])([01]\d|2[0-3]):?([0-5]\d)?)?)?)?$/
+
+/** What `strict` adds to the pattern, as validator checks it: the day exists (no 30 February, no day 366 of 2026). */
+function dayExists(v: string): boolean {
+  const ordinal = v.match(/^(\d{4})-?(\d{3})([ T]{1}\.*|$)/)
+  if (ordinal) {
+    const year = Number(ordinal[1])
+    return Number(ordinal[2]) <= ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 366 : 365)
+  }
+  const [, year, month, day] = v.match(/(\d{4})-?(\d{0,2})-?(\d*)/)!.map(Number)
+  if (!month || !day) return true
+  const d = new Date(`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`)
+  return d.getUTCFullYear() === year && d.getUTCMonth() + 1 === month && d.getUTCDate() === day
+}
+
+/** An optional ISO 8601 time, as `@IsOptional() @IsISO8601({ strict: true })` takes it. */
 function timeOf(body: Record<string, unknown>, name: string) {
   const v = body[name]
   if (v === undefined || v === null) return
-  if (
-    typeof v !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v) ||
-    Number.isNaN(Date.parse(v))
-  )
+  if (typeof v !== "string" || !ISO8601.test(v) || !dayExists(v))
     throw new FixtureRefusal(400, `${name} must be a valid ISO 8601 date string`)
 }
 

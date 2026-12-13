@@ -94,6 +94,9 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
   const working = !!sa && serviceAccountStatus(sa).active && AGENT_TASKS.some((t) => a.tasks[t])
   const linked = (links.data?.length ?? 0) > 0
   const checkedIn = hasCheckedIn(tasks.data)
+  // A failed read replaces the prompts and the schedule only while there are none:
+  // a refetch that fails keeps what was read.
+  const tasksError = tasks.data ? null : tasks.error
   return (
     <Card className="gap-0 py-0">
       <ol aria-label="Setup">
@@ -105,18 +108,12 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
         </SetupStep>
         <SetupStep n={3} done={checkedIn} title="Give it the prompt" off={!made}>
           {made && (
-            <Prompt account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasks.error} retry={tasks} />
+            <Prompt account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasksError} retry={tasks} />
           )}
         </SetupStep>
         <SetupStep n={4} done={checkedIn} title="Run it on a schedule" off={!made}>
           {made && (
-            <Schedule
-              account={a}
-              tasks={tasks.data ?? []}
-              pending={tasks.isPending}
-              error={tasks.error}
-              retry={tasks}
-            />
+            <Schedule account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasksError} retry={tasks} />
           )}
         </SetupStep>
       </ol>

@@ -541,7 +541,11 @@ function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
           items={[
             { key: "now", when: "Now", what: "Active tokens and new token exchanges are rejected immediately." },
             { key: "kept", when: "Kept", what: "Privileges, realm limits, and the client secret remain intact." },
-            { key: "undo", when: "Undo", what: "Enable this service account again at any time." },
+            {
+              key: "undo",
+              when: "Undo",
+              what: "Enable this service account again at any time; a person's AI agent, while a task of it is on.",
+            },
           ]}
         />
       )}

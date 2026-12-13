@@ -635,6 +635,31 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
   })
 
+  test("prompts already read stay when a later read of the tasks fails", async ({ page }) => {
+    expectRefusal(page, 503)
+    let reads = 0
+    await page.route("**/api/guardian/agent/tasks", (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      reads++
+      return reads === 1
+        ? route.fallback()
+        : route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
+    })
+    await page.goto("/protect/agent?tab=setup")
+    const copy = page.getByRole("button", { name: "Copy the intrusion hunting prompt" })
+    await expect(copy).toBeVisible()
+    // A cadence change reads the tasks again, which fails: what was read, with the change, stays.
+    await page
+      .getByRole("list", { name: "How often" })
+      .getByRole("combobox", { name: "Intrusion hunting" })
+      .selectOption({ label: "Every day" })
+    await expect.poll(() => reads).toBeGreaterThan(1)
+    await expect(copy).toBeVisible()
+    await expect(page.getByText("start the last day before now")).toBeVisible()
+    const failed = page.getByRole("alert").filter({ hasText: /The (prompts|schedule) could not be loaded/ })
+    await expect(failed).toHaveCount(0)
+  })
+
   for (const [cadenceMinutes, span] of [
     [1440, "day"],
     // A routine runs hourly at most: a shorter cadence still falls back an hour.

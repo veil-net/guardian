@@ -185,8 +185,12 @@ function seedRuns(now: number, accountName: string): ApiAgentRun[] {
     summary: "Published the plan (12 steps annotated) and the report's narrative.",
     accountName,
   })
-  return runs.sort((x, y) => y.at.localeCompare(x.at) || y.id.localeCompare(x.id))
+  return newestFirst(runs)
 }
+
+/** Newest first, ties to the larger id, as the API's `newestFirst`. */
+const newestFirst = (runs: ApiAgentRun[]) =>
+  [...runs].sort((x, y) => y.at.localeCompare(x.at) || y.id.localeCompare(x.id))
 
 /** Who asks, as the fixture backend knows them. */
 export interface AgentCaller {
@@ -230,6 +234,8 @@ export function createFixtureAgents(opts: {
   realms: () => { id: string; createdAt: string }[]
   me: { username: string; subject: string }
   now: number
+  /** The fixture console's own person's agent's runs: the seed's (`seedRuns`), unless a spec gives its own. */
+  runs?: ApiAgentRun[]
 }) {
   const own = opts.accounts().find((s) => s.id === FIXTURE_AGENT_ID)
   const states = new Map<string, AgentState>([
@@ -252,7 +258,7 @@ export function createFixtureAgents(opts: {
             usedAt: new Date(opts.now - 2 * MINUTE).toISOString(),
           },
         ],
-        runs: seedRuns(opts.now, own?.name ?? FIXTURE_AGENT_NAME),
+        runs: opts.runs ? newestFirst(opts.runs) : seedRuns(opts.now, own?.name ?? FIXTURE_AGENT_NAME),
       },
     ],
   ])
@@ -350,9 +356,10 @@ export function createFixtureAgents(opts: {
   }
   /**
    * Where the next run of a task starts (the API's `last`): the earliest of
-   * where each covered realm's runs ended, and one cadence back for a realm
-   * never named in one. `behind` is the realm furthest behind, `run` its last
-   * check-in. Null with no agent, or no realm covered that the caller sees.
+   * where each covered realm's latest checked-in span ended, and one cadence
+   * back for a realm never named in one. `behind` is the realm furthest
+   * behind, `run` the newest check-in that named it, whose span may end
+   * before `from`. Null with no agent, or no realm covered that the caller sees.
    */
   const nextRun = (
     s: AgentState | null,
@@ -723,7 +730,7 @@ export function createFixtureAgents(opts: {
   const enableRefused = (account: ApiServiceAccount): string | null => {
     const s = [...states.values()].find((x) => x.saId === account.id)
     if (!s || enabledTasks(s).length > 0) return null
-    return `${account.name} is ${s.ownerName}'s AI agent, and every task of it is off, so it would serve none: turn a task on from the Agent page first.`
+    return `${account.name} is ${s.ownerName}'s AI agent, and every task of it is off, so it would serve none: ask ${s.ownerName} to turn a task on from their Agent page first.`
   }
   return Object.assign(route, { followOwner, adminSet, enableRefused })
 }
