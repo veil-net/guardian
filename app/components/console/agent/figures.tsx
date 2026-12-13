@@ -23,9 +23,8 @@ export interface SummaryRead {
 }
 
 /** The tiles' state from the summary read: loading, its error, or ready. */
-// A read that fails after one landed keeps the figures it holds.
 export const summaryState = (s: SummaryRead): Tile["state"] =>
-  s.isPending ? "loading" : s.data ? "ready" : { error: "Could not be read." }
+  s.isPending ? "loading" : s.error || !s.data ? { error: "Could not be read." } : "ready"
 
 /** "Open": open and acknowledged findings, its bar and counts by severity. */
 export function openTile(s: SummaryRead, action?: Tile["action"]): Tile {

@@ -72,7 +72,7 @@ type SetParams = (change: Partial<AgentParams>) => void
 /** The page's summary read, which the tab draws its figures and charts from. */
 type Summary = ReturnType<typeof useAgentSummary>
 
-/** The tasks read, for the last run's tile: the hunt's, its state while it loads or if it failed with none held. */
+/** The tasks read, for the last run's tile: the hunt's, its state while it loads or if it failed. */
 export interface HuntRead {
   hunt: ApiAgentTask | undefined
   isPending: boolean
