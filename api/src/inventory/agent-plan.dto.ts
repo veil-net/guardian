@@ -18,7 +18,11 @@ import {
 } from 'class-validator';
 
 import { trim } from '../common/dto';
-import { WINDOWS, type InventoryWindow } from './inventory.dto';
+import {
+  InventoryQueryDto,
+  WINDOWS,
+  type InventoryWindow,
+} from './inventory.dto';
 
 /** At most as many steps as a plan could name; a computed plan names far fewer. */
 export const MAX_PLAN_STEPS = 500;
@@ -94,7 +98,11 @@ export class AgentPlanStepDto {
 
 /** `PUT /realms/:realmId/inventory/plan/agent`: the agent's analysis of the realm's plan. */
 export class PublishAgentPlanDto {
-  /** The inventory moment it was based on: the newest record the agent read (`coverage.lastRecordAt`), or when it read. */
+  /**
+   * The inventory moment it was based on: the newest record the agent read
+   * (`coverage.lastRecordAt`), or when it read. One later than now is kept as
+   * now, so it never hides a change made after it.
+   */
   @IsISO8601({ strict: true })
   basedOn!: string;
 
@@ -119,6 +127,7 @@ export class PublishAgentPlanDto {
 
 /** `PUT …/inventory/report/narrative`: four sections beside a readiness report's figures. */
 export class PublishNarrativeDto {
+  /** As a plan's: the inventory moment, never later than now. */
   @IsISO8601({ strict: true })
   basedOn!: string;
 
@@ -146,4 +155,14 @@ export class PublishNarrativeDto {
   @MinLength(1)
   @MaxLength(MAX_TEXT)
   recommendations!: string;
+}
+
+/**
+ * A readiness report's query: the inventory's, and `narrative=none` for the
+ * computed report alone, without the AI agent's sections.
+ */
+export class ReportQueryDto extends InventoryQueryDto {
+  @IsOptional()
+  @IsIn(['none'])
+  narrative?: 'none';
 }

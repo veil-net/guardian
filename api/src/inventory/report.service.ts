@@ -27,7 +27,8 @@ import {
  * `evidence_downloads` (`readiness-report`), and the record's id and time are
  * the report's own. A record that fails sends no report. The AI agent's
  * newest written sections for the same report, if any, go with it, and the
- * record names them.
+ * record names them; asked for the computed report alone (`narrative`
+ * false), it carries none and its record names none.
  */
 @Injectable()
 export class ReportService {
@@ -46,9 +47,10 @@ export class ReportService {
     q: InventoryQuery,
     actor: Actor,
     role: GuardianRole | null,
-    options: { includeGlobal?: boolean } = {},
+    options: { includeGlobal?: boolean; narrative?: boolean } = {},
   ): Promise<ReadinessReport> {
     const includeGlobal = options.includeGlobal ?? true;
+    const withNarrative = options.narrative ?? true;
     const [asked, active] = await Promise.all([
       realmId ? this.realms.findOne(realmId).then((r) => [r]) : null,
       includeGlobal ? this.realms.findAll('active') : Promise.resolve([]),
@@ -60,7 +62,8 @@ export class ReportService {
         includeGlobal ? this.endpoints.list() : Promise.resolve([]),
         includeGlobal ? this.pki.certificates() : Promise.resolve([]),
         this.deployment(includeGlobal ? active : inScope),
-        this.agentPlans.narrative(realmId),
+        // The realm was read above: its 404 is the report's.
+        withNarrative ? this.agentPlans.narrative(realmId, true) : null,
       ]);
     const realms = inScope.map((r, i) => ({
       realm: { id: r.id, name: r.name, cidr: r.cidr },

@@ -141,13 +141,15 @@ describe('ReportService', () => {
   });
 
   it('reads every active realm for every realm, recorded with none named', async () => {
-    const { service, inventory, recorded } = harness();
+    const { service, inventory, recorded, agentPlans } = harness();
     const report = await service.report(null, Q, actor, GuardianRole.Admin);
 
     expect(inventory.scope.mock.calls.map((c) => c[0])).toEqual([
       OFFICE,
       FIELD,
     ]);
+    // Every realm's report carries every realm's sections, not one realm's.
+    expect(agentPlans.narrative).toHaveBeenCalledWith(null, true);
     expect(recorded[0]).toMatchObject({ realmId: null });
     expect(report.scope).toMatchObject({ all: true });
     expect(report.scope.realms.map((r) => r.name)).toEqual(['office', 'field']);
@@ -170,10 +172,29 @@ describe('ReportService', () => {
     agentPlans.narrative.mockResolvedValueOnce(written);
     const report = await service.report(OFFICE, Q, actor, GuardianRole.Admin);
 
-    expect(agentPlans.narrative).toHaveBeenCalledWith(OFFICE);
+    // The realm is read once, by the report: the sections ask it nothing more.
+    expect(agentPlans.narrative).toHaveBeenCalledWith(OFFICE, true);
     expect(recorded[0]).toMatchObject({ narrativeId: 'narrative-1' });
     expect(report.narrative).toEqual({ ...written, realmId: undefined });
     expect(report.narrative).not.toHaveProperty('realmId');
+  });
+
+  it('carries no agent sections when asked for the computed report alone, and its record names none', async () => {
+    const { service, recorded, agentPlans } = harness();
+    agentPlans.narrative.mockResolvedValue({
+      id: 'narrative-1',
+    } as NarrativeView);
+    const one = await service.report(OFFICE, Q, actor, GuardianRole.Admin, {
+      narrative: false,
+    });
+    const all = await service.report(null, Q, actor, GuardianRole.Admin, {
+      narrative: false,
+    });
+
+    expect(agentPlans.narrative).not.toHaveBeenCalled();
+    expect(recorded.map((r) => r.narrativeId)).toEqual([null, null]);
+    expect(one.narrative).toBeNull();
+    expect(all.narrative).toBeNull();
   });
 
   it('records nothing for a realm that is not one', async () => {

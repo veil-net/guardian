@@ -14,7 +14,11 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { highest, type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import { attachment } from '../common/files';
-import { PublishAgentPlanDto, PublishNarrativeDto } from './agent-plan.dto';
+import {
+  PublishAgentPlanDto,
+  PublishNarrativeDto,
+  ReportQueryDto,
+} from './agent-plan.dto';
 import {
   AgentPlanService,
   type AgentPlanView,
@@ -109,8 +113,9 @@ export class InventoryController {
   }
 
   /**
-   * An agent publishes its analysis of the plan: `inventory:write`, an
-   * agent's service account alone, each step a computed step's key.
+   * An agent publishes its analysis of the plan: a service account holding
+   * `inventory:write` and operating the realm, never a person; each step a
+   * computed step's key.
    */
   @Put('plan/agent')
   @RequirePermission('inventory:write')
@@ -163,13 +168,14 @@ export class InventoryController {
 
   /**
    * The realm's readiness report, as one document; recorded, under the id
-   * it carries, before it is answered.
+   * it carries, before it is answered. With the AI agent's newest sections,
+   * unless `narrative=none` asks for the computed report alone.
    */
   @Get('report')
   @RequirePermission('inventory:read')
   async report(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Query() query: InventoryQueryDto,
+    @Query() query: ReportQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
@@ -182,7 +188,7 @@ export class InventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
-      { includeGlobal },
+      { includeGlobal, narrative: query.narrative !== 'none' },
     );
   }
 
@@ -272,10 +278,11 @@ export class AllRealmsInventoryController {
     };
   }
 
+  /** Every realm's report; `narrative=none` as for one realm's. */
   @Get('report')
   @RequirePermission('inventory:read')
   async report(
-    @Query() query: InventoryQueryDto,
+    @Query() query: ReportQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
@@ -288,6 +295,7 @@ export class AllRealmsInventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
+      { narrative: query.narrative !== 'none' },
     );
   }
 

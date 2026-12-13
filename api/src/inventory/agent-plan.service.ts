@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Inject,
-  Injectable,
-} from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { desc, eq, isNull } from 'drizzle-orm';
 
 import type { GuardianPrincipal } from '../auth/roles';
@@ -19,12 +14,9 @@ import type {
   PublishAgentPlanDto,
   PublishNarrativeDto,
 } from './agent-plan.dto';
-import {
-  withDefaults,
-  type InventoryView,
-  type InventoryWindow,
-} from './inventory.dto';
+import { withDefaults, type InventoryWindow } from './inventory.dto';
 import { InventoryService } from './inventory.service';
+import { serviceOnly } from '../auth/principal-kind';
 
 /** An agent's analysis of a realm's plan, and how many services changed since it was written. */
 export interface AgentPlanView {
@@ -37,7 +29,11 @@ export interface AgentPlanView {
   /** In the agent's order. */
   steps: AgentPlanStep[];
   writtenBy: string;
-  /** Services that appeared, became safe, regressed or stopped being seen since `basedOn`. */
+  /**
+   * Services that changed since `basedOn`, over every network's traffic:
+   * first seen, seen on another machine or with another handshake (how one
+   * becomes safe or regresses), or gone quiet (`InventoryService.changedSince`).
+   */
   changedSince: number;
 }
 
@@ -53,16 +49,19 @@ export interface NarrativeView {
   risks: string;
   recommendations: string;
   writtenBy: string;
+  /** As an agent plan's: across every active realm for every realm's report. */
   changedSince: number;
 }
 
 /**
  * What an AI agent adds to Discover: its analysis of a realm's migration
  * plan, and its written sections for a readiness report, each on top of the
- * computed one and never in its place. Written only by an agent's service
- * account holding `inventory:write`; read by whoever reads the inventory.
- * The newest of each is shown, and each says how many services changed since
- * the inventory it was based on, so a page can offer the computed version.
+ * computed one and never in its place. Written by a service account holding
+ * `inventory:write` (an admin's agent, given it with the quantum-safety task,
+ * or any service account an admin grants it), never by a person; read by
+ * whoever reads the inventory. The newest of each is shown, and each says how
+ * many services changed since the inventory it was based on, so a page can
+ * offer the computed version.
  */
 @Injectable()
 export class AgentPlanService {
@@ -84,7 +83,7 @@ export class AgentPlanService {
   ): Promise<AgentPlanView> {
     agentOnly(who);
     const window = dto.window ?? '7d';
-    // The plan Discover shows, over every network's traffic: the one the page lays the steps over.
+    // The plan Discover shows, over every network's traffic and under NIST: the one the page lays the steps over.
     const computed = await this.inventory.plan(
       realmId,
       withDefaults({ window, source: 'all' }),
@@ -103,14 +102,14 @@ export class AgentPlanService {
     }
     if (unknown.length > 0) {
       throw new BadRequestException(
-        `${unknown.length === 1 ? 'Step' : 'Steps'} ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''} ${unknown.length === 1 ? 'is' : 'are'} not on the realm's ${window} plan as Discover shows it. Read get_realm_migration_plan with source all and name its steps by their keys.`,
+        `${unknown.length === 1 ? 'Step' : 'Steps'} ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''} ${unknown.length === 1 ? 'is' : 'are'} not on the realm's ${window} plan under NIST as Discover shows it. Read get_realm_migration_plan with source all and name its steps by their keys.`,
       );
     }
     const [row] = await this.db
       .insert(agentPlans)
       .values({
         realmId,
-        basedOn: new Date(dto.basedOn),
+        basedOn: notLaterThanNow(dto.basedOn),
         window,
         summary: dto.summary,
         steps: [...dto.steps].sort((a, b) => a.order - b.order).map(stepOf),
@@ -118,22 +117,27 @@ export class AgentPlanService {
         writtenBy: who.username ?? who.subject,
       })
       .returning();
-    return this.planView(row, await this.inventoryOf(realmId, window));
+    return planView(
+      row,
+      await this.inventory.changedSince(realmId, row.basedOn),
+    );
   }
 
-  /** The realm's newest agent plan, or null. */
+  /** The realm's newest agent plan, or null; 404 for a realm that is not one. */
   async plan(realmId: string): Promise<AgentPlanView | null> {
-    await this.realms.findOne(realmId);
-    const [row] = await this.db
-      .select()
-      .from(agentPlans)
-      .where(eq(agentPlans.realmId, realmId))
-      .orderBy(desc(agentPlans.at))
-      .limit(1);
+    const [, [row]] = await Promise.all([
+      this.realms.findOne(realmId),
+      this.db
+        .select()
+        .from(agentPlans)
+        .where(eq(agentPlans.realmId, realmId))
+        .orderBy(desc(agentPlans.at))
+        .limit(1),
+    ]);
     if (!row) return null;
-    return this.planView(
+    return planView(
       row,
-      await this.inventoryOf(realmId, row.window as InventoryWindow),
+      await this.inventory.changedSince(realmId, row.basedOn),
     );
   }
 
@@ -149,7 +153,7 @@ export class AgentPlanService {
       .insert(agentNarratives)
       .values({
         realmId,
-        basedOn: new Date(dto.basedOn),
+        basedOn: notLaterThanNow(dto.basedOn),
         summary: dto.summary,
         changes: dto.changes,
         risks: dto.risks,
@@ -158,94 +162,84 @@ export class AgentPlanService {
         writtenBy: who.username ?? who.subject,
       })
       .returning();
-    return this.narrativeView(
+    return narrativeView(
       row,
-      await this.changedSince(realmId, row.basedOn),
+      await this.inventory.changedSince(realmId, row.basedOn),
     );
   }
 
-  /** The newest sections for one realm's report, or every realm's; null when the agent wrote none. */
-  async narrative(realmId: string | null): Promise<NarrativeView | null> {
-    if (realmId) await this.realms.findOne(realmId);
-    const [row] = await this.db
-      .select()
-      .from(agentNarratives)
-      .where(
-        realmId
-          ? eq(agentNarratives.realmId, realmId)
-          : isNull(agentNarratives.realmId),
-      )
-      .orderBy(desc(agentNarratives.at))
-      .limit(1);
+  /**
+   * The newest sections for one realm's report, or every realm's; null when
+   * the agent wrote none. A realm that is not one is a 404, unless the caller
+   * has read it already (`realmRead`), as a readiness report has.
+   */
+  async narrative(
+    realmId: string | null,
+    realmRead = false,
+  ): Promise<NarrativeView | null> {
+    const [, [row]] = await Promise.all([
+      realmId && !realmRead ? this.realms.findOne(realmId) : null,
+      this.db
+        .select()
+        .from(agentNarratives)
+        .where(
+          realmId
+            ? eq(agentNarratives.realmId, realmId)
+            : isNull(agentNarratives.realmId),
+        )
+        .orderBy(desc(agentNarratives.at))
+        .limit(1),
+    ]);
     if (!row) return null;
-    return this.narrativeView(
+    return narrativeView(
       row,
-      await this.changedSince(realmId, row.basedOn),
+      await this.inventory.changedSince(realmId, row.basedOn),
     );
-  }
-
-  private inventoryOf(realmId: string, window: InventoryWindow) {
-    return this.inventory.inventory(realmId, withDefaults({ window }));
-  }
-
-  /** Services changed since `at`, in one realm or across every active realm. */
-  private async changedSince(realmId: string | null, at: Date) {
-    const ids = realmId
-      ? [realmId]
-      : (await this.realms.findAll('active')).map((r) => r.id);
-    const views = await Promise.all(
-      ids.map((id) => this.inventoryOf(id, '30d')),
-    );
-    return views.reduce((n, v) => n + changedAfter(v, at), 0);
-  }
-
-  private planView(
-    row: typeof agentPlans.$inferSelect,
-    inventory: InventoryView,
-  ): AgentPlanView {
-    return {
-      id: row.id,
-      realmId: row.realmId,
-      writtenAt: row.at.toISOString(),
-      basedOn: row.basedOn.toISOString(),
-      window: row.window as InventoryWindow,
-      summary: row.summary,
-      steps: row.steps,
-      writtenBy: row.writtenBy,
-      changedSince: changedAfter(inventory, row.basedOn),
-    };
-  }
-
-  private narrativeView(
-    row: typeof agentNarratives.$inferSelect,
-    changedSince: number,
-  ): NarrativeView {
-    return {
-      id: row.id,
-      realmId: row.realmId,
-      writtenAt: row.at.toISOString(),
-      basedOn: row.basedOn.toISOString(),
-      summary: row.summary,
-      changes: row.changes,
-      risks: row.risks,
-      recommendations: row.recommendations,
-      writtenBy: row.writtenBy,
-      changedSince,
-    };
   }
 }
 
+function planView(
+  row: typeof agentPlans.$inferSelect,
+  changedSince: number,
+): AgentPlanView {
+  return {
+    id: row.id,
+    realmId: row.realmId,
+    writtenAt: row.at.toISOString(),
+    basedOn: row.basedOn.toISOString(),
+    window: row.window,
+    summary: row.summary,
+    steps: row.steps,
+    writtenBy: row.writtenBy,
+    changedSince,
+  };
+}
+
+function narrativeView(
+  row: typeof agentNarratives.$inferSelect,
+  changedSince: number,
+): NarrativeView {
+  return {
+    id: row.id,
+    realmId: row.realmId,
+    writtenAt: row.at.toISOString(),
+    basedOn: row.basedOn.toISOString(),
+    summary: row.summary,
+    changes: row.changes,
+    risks: row.risks,
+    recommendations: row.recommendations,
+    writtenBy: row.writtenBy,
+    changedSince,
+  };
+}
+
 /**
- * Services that changed after `at`: first seen since, or became safe,
- * regressed or stopped being seen since. Each counted once.
+ * The inventory moment an analysis rests on, never later than now: one in
+ * the future would hide every change after it for good. Times the collector
+ * sends are clamped the same way (`inventory.ingest.ts`).
  */
-export function changedAfter(view: InventoryView, at: Date): number {
-  const after = (iso: string) => Date.parse(iso) > at.getTime();
-  const ids = new Set<string>();
-  for (const s of view.services) if (after(s.firstSeen)) ids.add(s.id);
-  for (const list of Object.values(view.changes))
-    for (const c of list) if (after(c.at)) ids.add(c.id);
-  return ids.size;
+function notLaterThanNow(basedOn: string): Date {
+  return new Date(Math.min(Date.parse(basedOn), Date.now()));
 }
 
 function stepOf(s: AgentPlanStepDto): AgentPlanStep {
@@ -262,10 +256,10 @@ function stepOf(s: AgentPlanStepDto): AgentPlanStep {
   };
 }
 
+/** A service account's to publish, never a person's. */
 function agentOnly(who: GuardianPrincipal) {
-  if (who.kind !== 'service') {
-    throw new ForbiddenException(
-      "An AI agent's account publishes its analysis; the computed plan and report are everyone's.",
-    );
-  }
+  serviceOnly(
+    who,
+    "An AI agent's account publishes its analysis; the computed plan and report are everyone's.",
+  );
 }

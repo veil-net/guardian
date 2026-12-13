@@ -20,7 +20,9 @@ import { ReportService } from './report.service';
  * `InventoryController`, with the readiness report, which reads guardian's
  * probed endpoints and issued certificates beside it (`PkiModule`, which
  * depends on nothing here). Each batch is kept whole in the flow store first
- * (`FlowRecordsModule`). Its own table, and nothing depends on it.
+ * (`FlowRecordsModule`). Its tables are the inventory's rows and an AI
+ * agent's plans and report sections (`AgentPlanService`); the evidence
+ * module reads the inventory through `InventoryService`.
  */
 @Module({
   imports: [ConfluxNodeModule, FlowRecordsModule, PkiModule, RealmModule],

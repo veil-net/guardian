@@ -1,4 +1,8 @@
-import { type INestApplication, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  type INestApplication,
+  NotFoundException,
+} from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
@@ -50,6 +54,14 @@ describe('InventoryController', () => {
     narrative: jest.fn().mockResolvedValue(null),
     publishNarrative: jest.fn().mockResolvedValue({ id: 'n-1' }),
   };
+  const realmAccess = {
+    assertGlobalAccess: jest.fn(),
+    assertAllRealms: jest.fn(),
+    assertRealmAccess: jest.fn(),
+    allowedRealmIds: jest.fn().mockResolvedValue(null),
+    isServiceAccount: jest.fn().mockReturnValue(false),
+    isScopedManager: jest.fn().mockResolvedValue(false),
+  };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -58,17 +70,7 @@ describe('InventoryController', () => {
         { provide: InventoryService, useValue: inventory },
         { provide: ReportService, useValue: reports },
         { provide: AgentPlanService, useValue: agentPlans },
-        {
-          provide: RealmAccessService,
-          useValue: {
-            assertGlobalAccess: jest.fn(),
-            assertAllRealms: jest.fn(),
-            assertRealmAccess: jest.fn(),
-            allowedRealmIds: jest.fn().mockResolvedValue(null),
-            isServiceAccount: jest.fn().mockReturnValue(false),
-            isScopedManager: jest.fn().mockResolvedValue(false),
-          },
-        },
+        { provide: RealmAccessService, useValue: realmAccess },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();
@@ -177,7 +179,7 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
-      { includeGlobal: true },
+      { includeGlobal: true, narrative: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);
@@ -192,7 +194,33 @@ describe('InventoryController', () => {
       { window: '7d', source: 'interfaces', policy: 'cnsa' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
+      { narrative: true },
     );
+  });
+
+  it('reads either report without the AI agent’s sections with narrative=none, and refuses another value', async () => {
+    await auditor(`${base}/report?window=24h&narrative=none`).expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      REALM,
+      { window: '24h', source: 'interfaces', policy: 'nist' },
+      expect.objectContaining({ subject: 'someone' }),
+      GuardianRole.Auditor,
+      { includeGlobal: true, narrative: false },
+    );
+    await auditor('/inventory/report?narrative=none').expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      null,
+      { window: '7d', source: 'interfaces', policy: 'nist' },
+      expect.objectContaining({ subject: 'someone' }),
+      GuardianRole.Auditor,
+      { narrative: false },
+    );
+
+    await auditor(`${base}/report?narrative=all`).expect(400);
+    await auditor('/inventory/report?narrative=').expect(400);
+    // The other inventory routes take no such choice.
+    await auditor(`${base}?narrative=none`).expect(400);
+    expect(reports.report).toHaveBeenCalledTimes(2);
   });
 
   it('defaults to a week of the host’s interfaces under NIST', async () => {
@@ -315,6 +343,68 @@ describe('InventoryController', () => {
       expect.objectContaining({ username: 'r.okafor' }),
       expect.objectContaining({ summary: 'Fix the file share first.' }),
     );
+  });
+
+  const narrative = {
+    basedOn: plan.basedOn,
+    summary: 'Readiness rose.',
+    changes: 'Hybrid groups on the gateways.',
+    risks: 'The file share.',
+    recommendations: 'Upgrade it.',
+  };
+
+  it('publishes for a realm only where the account operates it, and every realm’s only with every realm', async () => {
+    await put(`${base}/plan/agent`, plan, GuardianRole.Admin).expect(200);
+    await put(`${base}/report/narrative`, narrative, GuardianRole.Admin).expect(
+      200,
+    );
+    expect(realmAccess.assertRealmAccess.mock.calls).toEqual([
+      [REALM, expect.objectContaining({ subject: 'someone' }), 'operator'],
+      [REALM, expect.objectContaining({ subject: 'someone' }), 'operator'],
+    ]);
+    expect(agentPlans.publishNarrative).toHaveBeenCalledWith(
+      REALM,
+      expect.objectContaining({ subject: 'someone' }),
+      expect.objectContaining({ summary: 'Readiness rose.' }),
+    );
+
+    await put(
+      '/inventory/report/narrative',
+      narrative,
+      GuardianRole.Admin,
+    ).expect(200);
+    expect(realmAccess.assertAllRealms).toHaveBeenCalledTimes(1);
+    expect(agentPlans.publishNarrative).toHaveBeenLastCalledWith(
+      null,
+      expect.objectContaining({ subject: 'someone' }),
+      expect.objectContaining({ summary: 'Readiness rose.' }),
+    );
+  });
+
+  it('publishes nothing the realm check or the every-realm check refuses', async () => {
+    realmAccess.assertRealmAccess.mockRejectedValueOnce(
+      new NotFoundException('Realm not found.'),
+    );
+    await put(`${base}/plan/agent`, plan, GuardianRole.Admin).expect(404);
+    realmAccess.assertRealmAccess.mockRejectedValueOnce(
+      new ForbiddenException('Operator access on this sub-realm is required.'),
+    );
+    await put(`${base}/report/narrative`, narrative, GuardianRole.Admin).expect(
+      403,
+    );
+    // A service account scoped to chosen realms writes no every-realm sections.
+    realmAccess.assertAllRealms.mockRejectedValueOnce(
+      new ForbiddenException(
+        'Cross-realm inventory requires access to all realms.',
+      ),
+    );
+    await put(
+      '/inventory/report/narrative',
+      narrative,
+      GuardianRole.Admin,
+    ).expect(403);
+    expect(agentPlans.publishPlan).not.toHaveBeenCalled();
+    expect(agentPlans.publishNarrative).not.toHaveBeenCalled();
   });
 
   it('refuses a plan with no steps, a step with no key, a source that is not https, or a day that is not one', async () => {

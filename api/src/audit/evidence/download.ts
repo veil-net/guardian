@@ -21,7 +21,8 @@ export interface Downloaded {
 
 /**
  * Records one download in `evidence_downloads`, before a byte of it goes:
- * who, from where, which item, for what period and realm. The one writer of
+ * who, from where, which item, for what period and realm, and, for a
+ * readiness report, the AI agent's sections it carried. The one writer of
  * the table. Answers the row's id and when it was written, which a download
  * may carry as its own.
  */

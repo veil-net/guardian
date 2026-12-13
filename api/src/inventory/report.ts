@@ -56,8 +56,9 @@ import {
  *
  * Pure, over what the routes already read: each realm's scope, composed by
  * `inventoryView`, `serviceRows`, `planView`, `machinesView` and
- * `serviceDetail`, and guardian's probed endpoints and issued certificates.
- * No risk, plan or figure is worked out here a second time. The pair list
+ * `serviceDetail`, guardian's probed endpoints and issued certificates, and
+ * the AI agent's written sections when it carries them (`narrative`), shown
+ * beside the figures as the agent's. No risk, plan or figure is worked out here a second time. The pair list
  * itself is the CBOM and the CSV, which the appendix names.
  */
 
