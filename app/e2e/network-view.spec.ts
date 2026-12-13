@@ -380,6 +380,9 @@ const luma = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 * g + 
  */
 const TRAIL_ROUND = (4 / 2.2) * 1000
 
+/** A few frames on the held clock before each picture: 48 ms moves a trail a tenth of a cell. */
+const SETTLE = 48
+
 /**
  * `drawn`'s pictures, each with what its `hide` names hidden, at three moments
  * a third of a trail's round apart, on the page's clock, held still for each
@@ -390,12 +393,13 @@ const TRAIL_ROUND = (4 / 2.2) * 1000
  */
 async function thirds(page: Page, points: { x: number; y: number }[], hides: (string | undefined)[]) {
   const pictures: [number, number, number][][][] = hides.map(() => [])
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+  // Ahead of the page's time by more than a slow renderer can spend before the pause lands.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5000)
   try {
     for (let k = 0; k < 3; k++) {
-      if (k) await page.clock.fastForward(Math.round(TRAIL_ROUND / 3))
-      // A few frames on the held clock: 48 ms moves a trail a tenth of a cell.
-      for (const [j, hide] of hides.entries()) pictures[j].push(await drawn(page, points, hide, (p) => p.clock.runFor(48)))
+      // A third of a round on from the moment before, counting the frames each picture ran.
+      if (k) await page.clock.fastForward(Math.round(TRAIL_ROUND / 3) - SETTLE * hides.length)
+      for (const [j, hide] of hides.entries()) pictures[j].push(await drawn(page, points, hide, (p) => p.clock.runFor(SETTLE)))
     }
   } finally {
     await page.clock.resume()
