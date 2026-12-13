@@ -455,6 +455,7 @@ function ServiceAccountSecretContent({ shown }: { shown: SecretOverlay }) {
             ? "The previous client secret is immediately invalid."
             : "Store this client secret in your agent or integration secret manager."}
         </ShownOnce>
+        {shown.next && <p className="text-sm">{shown.next}</p>}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium">MCP client configuration</span>

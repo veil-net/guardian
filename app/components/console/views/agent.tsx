@@ -1,0 +1,163 @@
+"use client"
+
+import * as React from "react"
+import { CopyIcon } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { FindingSheet } from "@/components/console/agent/finding-sheet"
+import { FindingsTab, useAgentSummary } from "@/components/console/agent/findings-tab"
+import { agentHref, parseAgent, type AgentParams, type AgentTab } from "@/components/console/agent/params"
+import { RunsTab } from "@/components/console/agent/runs-tab"
+import { AgentSetup } from "@/components/console/agent/setup"
+import { agentCheckIn, cadenceWords, hasCheckedIn, SEVERITIES } from "@/components/console/agent/vocabulary"
+import { RequireCredential } from "@/components/console/first-run"
+import { Loading, Page, PageHeader, toPageTop, UnderlineTabs } from "@/components/console/primitives"
+import { StateMark } from "@/components/console/protect/vocabulary"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { RoleRequired } from "@/components/console/states"
+import { useAgentAccount, useAgentTasks } from "@/hooks/use-agent"
+import { useConsole } from "@/hooks/use-console"
+import { useFlowCoverage } from "@/hooks/use-findings"
+import { PROMPTS } from "@/lib/guardian/agent-clients"
+import { listWords } from "@/lib/guardian/format"
+
+const TITLE = "Agent"
+const DESCRIPTION = "Your AI agent hunts the flow records for intrusions and reports what it finds here."
+
+export function AgentView() {
+  const g = useConsole()
+  if (!g.isManager)
+    return (
+      <Page>
+        <PageHeader title={TITLE} description={DESCRIPTION} />
+        <RoleRequired title="Manager role required">
+          Each admin and manager links an AI agent of their own; its findings are theirs to decide.
+        </RoleRequired>
+      </Page>
+    )
+  return (
+    <RequireCredential>
+      <Agent />
+    </RequireCredential>
+  )
+}
+
+function Agent() {
+  const g = useConsole()
+  const [params, set] = useScopedParams(parseAgent, agentHref)
+  const account = useAgentAccount(true)
+  const tasks = useAgentTasks(true, g.live)
+  const summary = useAgentSummary(params.realm, true)
+  const checkIn = agentCheckIn(tasks.data)
+  const hunt = tasks.data?.find((t) => t.task === "hunt")
+  // Until the agent has checked in, the page opens on Setup.
+  const tab: AgentTab | null = params.tab || (tasks.isPending ? null : hasCheckedIn(tasks.data) ? "findings" : "setup")
+  const sums = summary.read.data
+  const open = sums ? SEVERITIES.reduce((n, s) => n + sums.open[s], 0) : undefined
+
+  const tabs = (
+    <UnderlineTabs
+      label="View"
+      value={tab ?? "findings"}
+      onValueChange={(next: AgentTab) => {
+        set({ tab: next })
+        toPageTop()
+      }}
+      items={[
+        { value: "findings", label: "Findings", count: open },
+        { value: "runs", label: "Runs" },
+        { value: "setup", label: "Setup" },
+      ]}
+    />
+  )
+
+  return (
+    <Page className="flex-1">
+      <PageHeader
+        title={TITLE}
+        description={DESCRIPTION}
+        info={{
+          label: "About the agent",
+          text: "An AI client of your choosing reads guardian's flow records over MCP, as an account of yours, and writes findings here. It suggests; a person decides, and nothing it suggests runs by itself.",
+        }}
+        status={checkIn && <StateMark state={checkIn} />}
+        scope={<RealmScope place="page" />}
+        below={tabs}
+      >
+        {/* Setup's first step has the same button: one is enough. */}
+        {account.data && !account.data.account
+          ? tab !== "setup" && (
+              <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: "hunt" })}>Turn on the agent</Button>
+            )
+          : account.data?.tasks.hunt && <CopyPrompt />}
+      </PageHeader>
+      {tab === null ? (
+        <Loading label="Loading your agent…" lines={4} />
+      ) : tab === "setup" ? (
+        <AgentSetup />
+      ) : tab === "runs" ? (
+        <RunsTab />
+      ) : (
+        <>
+          <Meta params={params} />
+          <FindingsTab params={params} set={set} hunt={hunt} />
+        </>
+      )}
+      <FindingSheet open={params.finding || null} onClose={() => set({ finding: "" })} />
+    </Page>
+  )
+}
+
+/** The hunting prompt, copied: what a person pastes into a client that already has guardian. */
+function CopyPrompt() {
+  const g = useConsole()
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(PROMPTS.hunt)
+      g.flash("Prompt copied.")
+    } catch {
+      g.flash("Clipboard access was denied. Copy the prompt from Setup's step 3.")
+    }
+  }
+  return (
+    <Button variant="outline" onClick={() => void copy()}>
+      <CopyIcon data-icon="inline-start" />
+      Copy the prompt
+    </Button>
+  )
+}
+
+/** Over the figures: the account, what it does and how often, and how much of the fleet it can see. */
+function Meta({ params }: { params: AgentParams }) {
+  const g = useConsole()
+  const account = useAgentAccount(true)
+  const tasks = useAgentTasks(true)
+  const realmIds = params.realm ? [params.realm] : g.realms.map((r) => r.id)
+  const coverage = useFlowCoverage(realmIds, true)
+  const sa = account.data?.account
+  const doing = (tasks.data ?? [])
+    .filter((t) => t.enabled)
+    .map((t) => `${t.task === "hunt" ? "hunting" : "plan and report"} ${cadenceWords(t.cadenceMinutes)}`)
+  const unobserved = coverage.unobserved.map((n) => n.name)
+  return (
+    <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      {sa && (
+        <span>
+          Account <span className="font-mono text-foreground">{sa.name}</span>
+          {doing.length ? ` · ${doing.join(" · ")}` : ""}
+        </span>
+      )}
+      {!coverage.pending && !coverage.error && coverage.nodes > 0 && (
+        <span>
+          Coverage{" "}
+          <span className="text-foreground tabular-nums">
+            {coverage.observing} of {coverage.nodes} nodes observed
+          </span>
+          {unobserved.length > 0 &&
+            unobserved.length <= 3 &&
+            ` · ${listWords(unobserved)} ${unobserved.length === 1 ? "is" : "are"} not observed`}
+        </span>
+      )}
+    </p>
+  )
+}

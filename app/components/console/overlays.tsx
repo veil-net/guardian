@@ -7,6 +7,7 @@ import {
   ResetPasswordDialog,
   TemporaryPasswordDialog,
 } from "@/components/console/account-dialogs"
+import { RotateAgentSecretDialog, TurnOnAgentDialog, UnlinkClientDialog } from "@/components/console/agent/agent-dialogs"
 import { EvidencePackDialog, RotateKeysDialog } from "@/components/console/audit/pack-dialog"
 import { StartReviewDialog } from "@/components/console/audit/review-controls"
 import { NewAuditDialog } from "@/components/console/audit/workspace"
@@ -72,6 +73,9 @@ export function ConsoleOverlays() {
       <RotateServiceAccountDialog />
       <DeleteServiceAccountDialog />
       <ServiceAccountSecretDialog />
+      <TurnOnAgentDialog />
+      <RotateAgentSecretDialog />
+      <UnlinkClientDialog />
     </>
   )
 }

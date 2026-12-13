@@ -27,6 +27,7 @@ const PAGES = [
   { product: "Protect", page: "Telemetry", url: /\/protect\/telemetry$/, heading: "Telemetry" },
   { product: "Protect", page: "Access", url: /\/protect\/access$/, heading: "Access" },
   { product: "Protect", page: "Renewals", url: /\/protect\/renewals$/, heading: "Renewals" },
+  { product: "Protect", page: "Agent", url: /\/protect\/agent$/, heading: "Agent" },
   { product: "Manage", url: /\/manage$/, heading: "Manage" },
   { product: "Manage", page: "People", url: /\/manage\/people$/, heading: "People" },
   { product: "Manage", page: "Service accounts", url: /\/manage\/service-accounts$/, heading: "Service accounts" },
@@ -80,7 +81,7 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 test("every product is whole: each page it lists is its own, and no placeholder is left", async ({ page }) => {
   const products = [
     ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports"]],
-    ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/]],
+    ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/, /^Agent/]],
     ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.
     ["/audit", "Audit", ["Tests", "Controls", "Evidence", "Reviews", "Audits"]],

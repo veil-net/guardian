@@ -79,7 +79,8 @@ import {
   type Attachment,
 } from "@/lib/server/fixture-inventory"
 import { fixtureReport } from "@/lib/server/fixture-report"
-import { AgentRefusal, createFixtureAgent } from "@/lib/server/fixture-agent"
+import { AgentRefusal, createFixtureAgent, createFixtureAgents } from "@/lib/server/fixture-agent"
+import { createFixtureFindings, FindingRefusal } from "@/lib/server/fixture-findings"
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
 import { createFixturePki, PkiFile, PkiRefusal } from "@/lib/server/fixture-certificates"
 import { fixtureFlows, fixtureHistory, fixtureHour, fixtureInBand, fixtureSeries, REACH_CODE } from "@/lib/server/fixture-telemetry"
@@ -293,6 +294,17 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("audit/tests/run"), ["admin"]],
   ["GET", pathOf("audit/.+"), ["auditor"]],
 
+  ["GET", pathOf("findings(/summary)?"), ["auditor", "manager"]],
+  ["GET", pathOf("realms/:id/findings/:id"), ["auditor", "manager"]],
+  ["POST", pathOf("realms/:id/findings/:id/(status|actions/:id/done)"), ["manager"]],
+  ["GET", pathOf("realms/:id/flow-records/(coverage|:id)"), ["auditor", "manager"]],
+  ["POST", pathOf("realms/:id/flow-records/(search|summarize|compare)"), ["auditor", "manager"]],
+
+  ["GET", pathOf("agent/(account|account/links|tasks|runs|runs/last)"), ["auditor", "manager"]],
+  ["GET", pathOf("agents"), ["auditor"]],
+  ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["manager"]],
+  ["PUT", pathOf("agent/(tasks/:id|account/block|account/redirects)"), ["manager"]],
+  ["DELETE", pathOf("agent/account/links/:id"), ["manager"]],
   ["POST", pathOf("agent/oauth/(preview|approve)"), ["manager"]],
 ]
 
@@ -474,6 +486,17 @@ function createFixtureBackend(): FixtureBackend {
     () => serviceAccounts.find((s) => s.id === FIXTURE_AGENT_ID && !s.revoked),
     () => me.username
   )
+  // Each person's agent: its account, tasks, runs and linked clients.
+  const agents = createFixtureAgents({
+    accounts: () => serviceAccounts,
+    setAccounts: (next) => {
+      serviceAccounts = next
+    },
+    me: me.username,
+    now: getNow(),
+  })
+  // The agents' findings, shared per realm.
+  const findingsOf = createFixtureFindings(() => nodes)
 
   function route(method: string, path: string, query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown {
     const [a, id, b, nodeId, c] = path.split("/").filter(Boolean)
@@ -514,8 +537,9 @@ function createFixtureBackend(): FixtureBackend {
         (a === "guardian" && !id && method === "GET") ||
         (a === "conflux" && method === "GET") ||
         (a === "accounts" && id === "owners" && !b && method === "GET") ||
-        // A manager of some realms may link an agent of their own (`findings:write`).
-        (a === "agent" && id === "oauth" && method === "POST")
+        // A manager of some realms has an agent of their own (`findings:write`), and reads their realms' findings.
+        a === "agent" ||
+        (a === "findings" && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {
@@ -534,6 +558,8 @@ function createFixtureBackend(): FixtureBackend {
               b === "control-events" ||
               b === "control-events.csv" ||
               b === "inventory" ||
+              b === "findings" ||
+              (b === "flow-records" && (nodeId === "coverage" || !!nodeId)) ||
               (b === "nodes" &&
                 (!nodeId ||
                   !c ||
@@ -546,6 +572,8 @@ function createFixtureBackend(): FixtureBackend {
           const isAllowedWrite =
             isOperator &&
             ((b === "control-credentials" && method === "POST" && !nodeId) ||
+              (b === "findings" && method === "POST" && !!nodeId) ||
+              (b === "flow-records" && method === "POST" && !!nodeId) ||
               (b === "nodes" &&
                 ((method === "POST" && !nodeId) ||
                   (method === "DELETE" && !!nodeId && (!c || c === "permanent")) ||
@@ -589,13 +617,43 @@ function createFixtureBackend(): FixtureBackend {
       return answer instanceof AuditFile ? new Download(answer.file) : answer
     }
 
-    if (a === "agent") {
+    const scopedRealms =
+      caller.role === "scoped-manager"
+        ? realmMembers.filter((m) => m.subject === SCOPED_MANAGER_SESSION.subject).map((m) => m.realmId)
+        : null
+    const person = caller.role === "scoped-manager" ? SCOPED_MANAGER_SESSION.username : me.username
+
+    if (a === "agent" || a === "agents") {
       try {
-        const answer = agent(method, path.split("/").filter(Boolean), body, caller.role !== "scoped-manager")
+        const parts = path.split("/").filter(Boolean)
+        const answer =
+          a === "agent" && id === "oauth"
+            ? agent(method, parts, body, caller.role !== "scoped-manager")
+            : agents(method, parts, query, body, {
+                person,
+                admin: caller.role !== "scoped-manager" && fixtureRole(caller.role) === "admin",
+                operates: scopedRealms
+                  ? realmMembers.filter((m) => m.subject === SCOPED_MANAGER_SESSION.subject && m.access === "operator").map((m) => m.realmId)
+                  : null,
+              })
+        if (answer === undefined && method !== "DELETE") throw new Refusal(404, `No fixture for ${method} ${path}.`)
+        return answer === undefined ? new Answer(204, null) : answer
+      } catch (e) {
+        if (e instanceof AgentRefusal) throw new Refusal(e.status, e.message, e.body)
+        throw e
+      }
+    }
+
+    if (a === "findings" || (a === "realms" && (b === "findings" || b === "flow-records"))) {
+      try {
+        const answer = findingsOf(method, path.split("/").filter(Boolean), query, body, {
+          readable: (realmId) => !scopedRealms || scopedRealms.includes(realmId),
+          person,
+        })
         if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
         return answer
       } catch (e) {
-        if (e instanceof AgentRefusal) throw new Refusal(e.status, e.message, e.body)
+        if (e instanceof FindingRefusal) throw new Refusal(e.status, e.message)
         throw e
       }
     }

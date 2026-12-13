@@ -1499,3 +1499,186 @@ export interface ApiAuthorizeRequest {
   scope?: string
   state?: string
 }
+
+// ── Findings and the person's AI agent ────────────────────────────────────
+
+export type FindingSeverity = "critical" | "high" | "medium" | "low" | "info"
+export type FindingCategory =
+  | "scanning"
+  | "lateral-movement"
+  | "command-and-control"
+  | "exfiltration"
+  | "credential-access"
+  | "unusual-cryptography"
+  | "policy"
+  | "other"
+export type FindingConfidence = "low" | "medium" | "high"
+export type FindingStatus = "open" | "acknowledged" | "not-a-threat" | "resolved"
+
+/** What a finding suggests a person do, matching `SuggestedAction`. */
+export interface ApiSuggestedAction {
+  kind: "block_node" | "unblock_node" | "revoke_node" | "inspect_host" | "rotate_credentials" | "contact_owner" | "other"
+  nodeId: string | null
+  reason: string
+  done: { by: string; at: string } | null
+}
+
+/** A query the console can run again, as the agent ran it (`SavedQuery`). */
+export interface ApiSavedQuery {
+  tool: "search_flow_records" | "summarize_flow_records" | "compare_flow_windows"
+  arguments: Record<string, unknown>
+  label: string | null
+}
+
+/** `GET /findings`: one finding, matching `FindingView`. */
+export interface ApiFinding {
+  id: string
+  realmId: string
+  key: string | null
+  title: string
+  summary: string
+  severity: FindingSeverity
+  category: FindingCategory
+  confidence: FindingConfidence
+  status: FindingStatus
+  statusBy: "agent" | "person"
+  nodeIds: string[]
+  actions: ApiSuggestedAction[]
+  queries: ApiSavedQuery[]
+  reportedBy: string
+  previousId: string | null
+  firstSeen: string
+  lastSeen: string
+  createdAt: string
+  updatedAt: string
+  acknowledgedAt: string | null
+  evidenceCount: number
+}
+
+export interface ApiFindingEvent {
+  at: string
+  actor: "agent" | "person"
+  actorName: string
+  action: "reported" | "added" | "seen-again" | "reopened" | "updated" | "status" | "action-done"
+  details: Record<string, unknown>
+}
+
+/** A flow record as the store answers it: the fields asked for, `id` and `endTime` always. */
+export type ApiFlowRecord = Record<string, unknown> & { id: string; endTime: string }
+
+/** `GET /realms/:realmId/findings/:id`, matching `FindingDetail`. */
+export interface ApiFindingDetail extends ApiFinding {
+  /** Null without `flow-records:read`. */
+  evidence: { recordId: number; record: ApiFlowRecord; addedAt: string }[] | null
+  timeline: ApiFindingEvent[]
+}
+
+export interface ApiFindingPage {
+  findings: ApiFinding[]
+  next: string | null
+}
+
+export type ApiSeverityCounts = Record<FindingSeverity, number>
+
+/** `GET /findings/summary`, matching `FindingSummary`. */
+export interface ApiFindingSummary {
+  from: string
+  days: number
+  open: ApiSeverityCounts
+  openByCategory: Partial<Record<FindingCategory, number>>
+  perDay: ApiSeverityCounts[]
+  newLastWeek: number
+  closedByAgentLastWeek: number
+  acknowledgeMedianMinutes: number | null
+}
+
+/** `POST /realms/:realmId/flow-records/search`, matching `FlowPage`. */
+export interface ApiFlowPage {
+  records: ApiFlowRecord[]
+  next: string | null
+  untrusted: string[]
+}
+
+/** `POST …/flow-records/summarize` and `…/compare`, matching `FlowSummary`. */
+export interface ApiFlowSummary {
+  groups: {
+    key: Record<string, string | number | null>
+    flows: number
+    records: number
+    bytesToServer: number
+    bytesToClient: number
+    servers: number
+    firstSeen: string
+    lastSeen: string
+  }[]
+  truncated: boolean
+  untrusted: string[]
+}
+
+/** `GET /realms/:realmId/flow-records/coverage`, matching `Coverage`. */
+export interface ApiFlowCoverage {
+  summary: { nodes: number; observing: number; silent: number; off: number }
+  nodes: {
+    nodeId: string
+    name: string
+    role: string
+    flows: boolean
+    state: "observing" | "silent" | "off"
+    lastRecordAt: string | null
+    recordsLastHour: number
+  }[]
+}
+
+export type AgentTask = "hunt" | "quantum-safety"
+
+/** `GET /agent/account`: the person's own agent, matching `AgentAccountView`. */
+export interface ApiAgentAccount {
+  account: ApiServiceAccount | null
+  tasks: Record<AgentTask, boolean>
+  blockNodes: boolean
+  redirectUris: string[]
+}
+
+/** `POST /agent/tasks/:task/on`: the same, with the secret when this turn made the account. */
+export interface ApiAgentAccountChange extends ApiAgentAccount {
+  clientSecret?: string
+}
+
+/** `POST /agent/check-ins`: one run of a task, matching `RunView`. */
+export interface ApiAgentRun {
+  id: string
+  task: AgentTask
+  at: string
+  from: string
+  to: string
+  realms: string[]
+  recordsExamined: number
+  findingsWritten: number
+  summary: string
+  accountName: string
+  gapBefore?: boolean
+}
+
+export interface ApiAgentRunPage {
+  runs: ApiAgentRun[]
+  next: string | null
+}
+
+/** `GET /agent/tasks`: each task's schedule and check-in state, matching `TaskState`. */
+export interface ApiAgentTask {
+  task: AgentTask
+  enabled: boolean
+  cadenceMinutes: number
+  lastCheckIn: ApiAgentRun | null
+  state: "never" | "on-time" | "overdue"
+  dueBy: string | null
+}
+
+/** `GET /agent/account/links`: an AI client linked by OAuth, matching `LinkView`. */
+export interface ApiAgentLink {
+  id: string
+  client: string
+  redirectUri: string
+  createdAt: string
+  usedAt: string
+}
