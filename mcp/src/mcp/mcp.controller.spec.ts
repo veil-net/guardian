@@ -14,6 +14,7 @@ import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
+import { mcpConfig } from '../config/mcp.config';
 import { McpController } from './mcp.controller';
 import { McpServerFactory } from './mcp.factory';
 
@@ -58,6 +59,10 @@ describe('McpController (Streamable HTTP)', () => {
         McpServerFactory,
         { provide: McpAuthService, useValue: auth },
         { provide: GuardianApiClient, useValue: api },
+        {
+          provide: mcpConfig.KEY,
+          useValue: { publicUrl: 'https://guardian.example.gov' },
+        },
       ],
     }).compile();
 
@@ -93,7 +98,10 @@ describe('McpController (Streamable HTTP)', () => {
       method: 'tools/list',
     });
     expect(res.status).toBe(401);
-    expect(res.headers['www-authenticate']).toContain('Bearer');
+    // Where Claude and ChatGPT find guardian's sign-in (RFC 9728 5.1).
+    expect(res.headers['www-authenticate']).toContain(
+      'Bearer realm="guardian", resource_metadata="https://guardian.example.gov/.well-known/oauth-protected-resource/mcp"',
+    );
     expect(res.headers['www-authenticate']).toContain('Basic');
   });
 

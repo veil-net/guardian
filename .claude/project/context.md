@@ -136,7 +136,7 @@ forks, and no paid tier anywhere.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
   - **MCP:** an always-on NestJS 12 Streamable HTTP MCP server (`mcp/`) on
     `guardian-edge` only (zero access to `guardian-internal`, Postgres, seal keys,
-    or `anchord`), routed by Caddy at `/mcp` for scoped service accounts.
+    or `anchord`), routed by Caddy at `/mcp` (and the OAuth metadata and `/oauth/token`) for scoped service accounts.
   - **Findings:** an AI agent linked over MCP reports what it concluded from the
     flow store as findings, each resting on cited records or saved queries;
     people decide what happens to them. Nothing in a finding acts on a node: a
@@ -145,6 +145,9 @@ forks, and no paid tier anywhere.
     Each admin or manager may link one agent, a service account of their own
     that never holds more than they do (a manager's: their realms, no plan, no
     blocking); its runs and schedule are its own, findings are shared per realm.
+    Claude and ChatGPT link it by OAuth (code + PKCE, the agent's own client id
+    and secret): the owner alone approves, and the token is the agent's own
+    Keycloak token, so guardian's roles decide what it does.
   - **Collector:** OpenTelemetry. Both direct Caddy ingress (`GUARDIAN_INGRESS=direct`,
     with optional `GUARDIAN_TLS_CA` PEM support under `GUARDIAN_TLS=own`) and
     Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`, with Zone gRPC and HTTP/2

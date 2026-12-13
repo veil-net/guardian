@@ -7,6 +7,7 @@ import {
   type AuthenticatedCaller,
 } from '../auth/mcp-auth.service';
 import { GuardianApiClient } from '../guardian/guardian-api.client';
+import { mcpConfig } from '../config/mcp.config';
 import { McpController } from './mcp.controller';
 import { McpServerFactory } from './mcp.factory';
 
@@ -74,6 +75,10 @@ describe('MCP: hunting intrusions', () => {
         McpServerFactory,
         { provide: McpAuthService, useValue: auth },
         { provide: GuardianApiClient, useValue: api },
+        {
+          provide: mcpConfig.KEY,
+          useValue: { publicUrl: 'https://guardian.example.gov' },
+        },
       ],
     }).compile();
     app = module.createNestApplication();

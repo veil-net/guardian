@@ -1410,7 +1410,15 @@ export interface ApiServiceAccountsList {
   serviceAccounts: ApiServiceAccount[]
 }
 
-export type ApiServiceAccountAction = "created" | "updated" | "secret-rotated" | "disabled" | "enabled" | "revoked"
+export type ApiServiceAccountAction =
+  | "created"
+  | "updated"
+  | "secret-rotated"
+  | "disabled"
+  | "enabled"
+  | "revoked"
+  | "linked"
+  | "unlinked"
 
 /** `GET /service-accounts/events`: one service account lifecycle event, matching `ServiceAccountEventView`. */
 export interface ApiServiceAccountEvent {

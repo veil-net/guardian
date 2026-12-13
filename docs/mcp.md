@@ -28,6 +28,8 @@ External callers may authenticate to `https://<GUARDIAN_HOST>/mcp` using either:
 2. **HTTP Basic (`client_id:client_secret`):**
    Send `Authorization: Basic <base64(client_id:client_secret)>`. The `mcp` server exchanges the credentials internally against Keycloak (`https://keycloak:8443/auth/.../token`), caches the short-lived token in memory until 30 s before expiry, and automatically evicts and retries once if rotated.
 
+3. **OAuth sign-in, for a person's agent in Claude or ChatGPT** ([below](#linking-an-ai-client-with-oauth)): the client discovers guardian's sign-in from the 401, its owner approves the link in the console, and the client is handed the agent's own Keycloak token and a refresh token.
+
 Example MCP client configuration:
 
 ```json
@@ -110,6 +112,19 @@ Each person who links an AI agent gets one service account of their own, because
 - `POST /agent/account/rotate`: a new secret; the old one stops working.
 
 Each is a change of that service account, recorded in its events as any change is. One revoked on the Service accounts page is no longer the agent's: the next task turned on makes a new one. Findings stay shared per realm; each agent's runs, schedule and overdue state are its own.
+
+## Linking an AI client with OAuth
+
+Claude (claude.ai, Claude Desktop, Claude Code) and ChatGPT link a remote MCP server by OAuth: authorization code with PKCE, as their connector documentation describes (Claude's "Authentication for connectors", OpenAI's Apps SDK "Authentication", checked 2026-12-13). Guardian answers that flow for a person's agent, with the agent's own client id and secret, which its owner pastes into the client (Claude: the connector's Advanced settings; ChatGPT: a user-defined OAuth client). It offers no dynamic client registration and no client metadata documents: the agent's account is the only client.
+
+1. **Discovery.** `/mcp` answers a request with no token `401` with `WWW-Authenticate: Bearer realm="guardian", resource_metadata="https://<GUARDIAN_HOST>/.well-known/oauth-protected-resource/mcp"`. That document (also at `/.well-known/oauth-protected-resource`, RFC 9728) names the resource, exactly `https://<GUARDIAN_HOST>/mcp`, and the one authorization server, `https://<GUARDIAN_HOST>`, whose metadata is at `/.well-known/oauth-authorization-server` (RFC 8414): `response_type=code`, `authorization_code` and `refresh_token` grants, PKCE `S256` only, `client_secret_basic` and `client_secret_post`, and `authorization_response_iss_parameter_supported: true`.
+2. **Approval.** The client sends its owner to `/oauth/authorize`, the console's approval page, behind their own sign-in. Before anything is sent back, the client id must be a linked agent's and the return address one of its owner's (`PUT /agent/account/redirects`: Claude's and ChatGPT's callbacks from the start; a desktop client's `http://localhost` address matches on any port, RFC 8252). Only the agent's owner may approve. Approving sends back a one-use code, kept as a hash for a minute; refusing sends `access_denied`. Every answer carries `state` and `iss` (RFC 9207), which is what lets ChatGPT use its stable callback, `https://chatgpt.com/connector_platform_oauth_redirect`.
+3. **Token.** `POST /oauth/token` (form-encoded) takes the client's id and secret by Basic or in the form, gets the agent's own Keycloak token for them (`client_credentials`, as for Basic above), and redeems the code with it, as the agent, at the API: the same client, return address and resource, the PKCE verifier, once. The answer is that Keycloak token (`expires_in` its seconds left) and a refresh token. A code redeemed twice ends the link it made.
+4. **Refresh.** `grant_type=refresh_token` gets a fresh Keycloak token the same way and rotates the refresh token, which the API keeps as a hash; an unknown, used, unlinked or 90-day idle one is `invalid_grant`, and the client asks its owner to link again.
+
+The access token is the agent's own, so `/mcp` checks it like any bearer and the agent holds what its account holds, no more. Linking and unlinking are recorded in the service account's events (`linked`, `unlinked`). The owner sees the clients linked to their agent (`GET /agent/account/links`) and ends one (`DELETE /agent/account/links/:id`): its next refresh is refused, and the access token it holds lapses within minutes. A client given the secret can still ask Keycloak directly, so to cut an agent off at once rotate its secret or turn its tasks off.
+
+Caddy sends `/.well-known/oauth-*` and `/oauth/token` to the MCP server, which learns guardian's public address from `GUARDIAN_API_URL`.
 
 ## Keycloak Provisioning & Upgrades
 

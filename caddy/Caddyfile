@@ -4,6 +4,10 @@
 #
 #   /auth/*                        Keycloak: sign-in pages, OIDC endpoints, admin console
 #   /mcp, /mcp/*                   Guardian MCP server: Streamable HTTP for scoped service accounts
+#   /.well-known/oauth-*, POST /oauth/token
+#                                  the MCP server too: how an AI client links a person's agent
+#                                  (OAuth metadata and the token endpoint; the approval page,
+#                                  /oauth/authorize, is the app's)
 #   POST /nodes/<id>/credential    the API's only machine route: a node renewing itself
 #   GET /ca/<authority>/<file>     each certificate authority's revocation lists and CA
 #                                  certificates, which relying parties fetch: public by design
@@ -135,6 +139,18 @@
 	@otlp path /opentelemetry.proto.collector.*
 	handle @otlp {
 		reverse_proxy h2c://collector:4317 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# OAuth for a person's agent (docs/mcp.md): the metadata an AI client reads
+	# first, and the token endpoint it redeems an approval at. The approval page
+	# itself is the app's, behind the person's own sign-in.
+	@oauth {
+		path /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/* /.well-known/oauth-authorization-server /oauth/token
+	}
+	handle @oauth {
+		reverse_proxy http://mcp:3002 {
 			header_up X-Forwarded-For {client_ip}
 		}
 	}

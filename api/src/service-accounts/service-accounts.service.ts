@@ -619,6 +619,27 @@ export class ServiceAccountsService {
   }
 
   /**
+   * Records a change made around the account rather than to it, settled at
+   * once: an AI client linked to a person's agent over OAuth, or unlinked.
+   */
+  async note(
+    serviceAccountId: string,
+    action: Extract<ServiceAccountEventAction, 'linked' | 'unlinked'>,
+    actor: Actor,
+    detail: Record<string, unknown>,
+  ): Promise<void> {
+    const existing = await this.requireRow(serviceAccountId);
+    const evtId = await this.recordPending(actor, {
+      serviceAccountId,
+      clientId: existing.clientId,
+      name: existing.name,
+      action,
+      detail,
+    });
+    await this.settleEvent(evtId, serviceAccountId);
+  }
+
+  /**
    * Post-commit settle: Keycloak and the primary Postgres write already
    * succeeded, so a transient error updating the audit row must never throw
    * away a one-time secret response or mark the event failed.

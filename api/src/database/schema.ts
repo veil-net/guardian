@@ -1645,6 +1645,65 @@ export const agentTasks = pgTable(
 );
 
 /**
+ * An AI client its owner linked to their agent over OAuth (Claude, ChatGPT, a
+ * desktop client): the refresh token it holds, as a SHA-256 hash only, rotated
+ * at each use. Unlinking ends it; its next refresh is refused.
+ */
+export const agentLinks = pgTable(
+  'agent_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ownerSubject: text('owner_subject')
+      .notNull()
+      .references(() => agentAccounts.ownerSubject, { onDelete: 'cascade' }),
+    serviceAccountId: uuid('service_account_id')
+      .notNull()
+      .references(() => serviceAccounts.id, { onDelete: 'cascade' }),
+    /** Where the client was sent back to, as the owner approved it. */
+    redirectUri: text('redirect_uri').notNull(),
+    /** The client, as its return address names it: Claude, ChatGPT, a desktop client. */
+    client: text('client').notNull(),
+    refreshHash: text('refresh_hash').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    /** The last refresh: a link idle past its limit is refused. */
+    usedAt: timestamp('used_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokedBy: text('revoked_by'),
+  },
+  (table) => [index('agent_links_owner').on(table.ownerSubject)],
+);
+
+/**
+ * An authorization code its owner's approval made (RFC 6749 4.1, PKCE S256):
+ * a SHA-256 hash only, one use, a minute long. Redeemed by the agent's own
+ * service account; a second redemption ends the link the first made.
+ */
+export const agentOauthCodes = pgTable(
+  'agent_oauth_codes',
+  {
+    codeHash: text('code_hash').primaryKey(),
+    ownerSubject: text('owner_subject')
+      .notNull()
+      .references(() => agentAccounts.ownerSubject, { onDelete: 'cascade' }),
+    serviceAccountId: uuid('service_account_id')
+      .notNull()
+      .references(() => serviceAccounts.id, { onDelete: 'cascade' }),
+    redirectUri: text('redirect_uri').notNull(),
+    codeChallenge: text('code_challenge').notNull(),
+    /** RFC 8707: the MCP address the client asked for, when it named one. */
+    resource: text('resource'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    linkId: uuid('link_id').references(() => agentLinks.id, {
+      onDelete: 'set null',
+    }),
+  },
+  (table) => [index('agent_oauth_codes_expires').on(table.expiresAt)],
+);
+
+/**
  * One run of an agent's task, as it checked in at the end: what it covered,
  * what it examined and wrote, in its own words. Where the next run starts,
  * and the Runs tab. Kept 365 days.
@@ -2083,6 +2142,7 @@ export type FlowRecordRow = typeof flowRecords.$inferSelect;
 export type FindingRow = typeof findings.$inferSelect;
 export type FindingEventRow = typeof findingEvents.$inferSelect;
 export type AgentRunRow = typeof agentRuns.$inferSelect;
+export type AgentLinkRow = typeof agentLinks.$inferSelect;
 export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
 export type CertificateRow = typeof certificates.$inferSelect;
 export type CertEndpointRow = typeof certEndpoints.$inferSelect;
@@ -2680,7 +2740,14 @@ export const serviceAccountRealms = pgTable(
 );
 
 export type ServiceAccountEventAction =
-  'created' | 'updated' | 'secret-rotated' | 'enabled' | 'disabled' | 'revoked';
+  | 'created'
+  | 'updated'
+  | 'secret-rotated'
+  | 'enabled'
+  | 'disabled'
+  | 'revoked'
+  | 'linked'
+  | 'unlinked';
 
 /** Write-ahead audit log of every service-account lifecycle change. Only grows. */
 export const serviceAccountEvents = pgTable(
@@ -2710,7 +2777,7 @@ export const serviceAccountEvents = pgTable(
   (table) => [
     check(
       'service_account_events_action_valid',
-      sql`${table.action} IN ('created', 'updated', 'secret-rotated', 'enabled', 'disabled', 'revoked')`,
+      sql`${table.action} IN ('created', 'updated', 'secret-rotated', 'enabled', 'disabled', 'revoked', 'linked', 'unlinked')`,
     ),
     check(
       'service_account_events_outcome_valid',

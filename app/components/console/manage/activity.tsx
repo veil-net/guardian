@@ -214,6 +214,8 @@ const SERVICE_ACCOUNT_VERB: Record<ApiServiceAccountAction, string> = {
   disabled: "Disabled service account",
   enabled: "Enabled service account",
   revoked: "Revoked service account",
+  linked: "Linked an AI client to",
+  unlinked: "Unlinked an AI client from",
 }
 
 export function serviceAccountEntry(e: ApiServiceAccountEvent, ctx: ActivityContext): ActivityEntry {

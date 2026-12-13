@@ -149,6 +149,37 @@ export class McpAuthService {
     );
   }
 
+  /**
+   * The access token Keycloak gives a service account for its client id and
+   * secret (`client_credentials`), cached as for Basic, and how many seconds
+   * it has left: what `/oauth/token` hands an AI client.
+   */
+  async clientToken(
+    clientId: string,
+    clientSecret: string,
+    sourceAddr?: string,
+  ): Promise<{ accessToken: string; expiresIn: number }> {
+    if (!clientId.startsWith('guardian-sa-') || !clientSecret) {
+      throw new UnauthorizedException(
+        'Invalid service account client credentials',
+      );
+    }
+    const cacheKey = hashCredentials(clientId, clientSecret);
+    const accessToken =
+      this.getCachedToken(cacheKey) ??
+      (await this.exchangeClientCredentials(
+        clientId,
+        clientSecret,
+        cacheKey,
+        sourceAddr,
+      ));
+    const entry = this.tokenCache.get(cacheKey);
+    const expiresIn = entry
+      ? Math.max(1, Math.floor((entry.expiresAtMs - Date.now()) / 1_000))
+      : 1;
+    return { accessToken, expiresIn };
+  }
+
   private async resolveCaller(
     accessToken: string,
     sourceAddr?: string,

@@ -570,6 +570,9 @@ services:
       NODE_ENV: production
       PORT: "3002"
       API_INTERNAL_URL: "http://api:3001"
+      # The OAuth issuer AI clients link a person's agent at, and with /mcp the
+      # resource: the address the operator published, as the API has it.
+      GUARDIAN_API_URL: "${GUARDIAN_API_URL}"
       KEYCLOAK_TOKEN_URL: "https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token"
       NODE_EXTRA_CA_CERTS: /srv/app/tls/ca.crt
     volumes:

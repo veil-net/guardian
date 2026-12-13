@@ -169,3 +169,85 @@ export class RedirectsDto {
   @MaxLength(2000, { each: true })
   redirectUris!: string[];
 }
+
+/**
+ * `POST /agent/oauth/preview` and `/approve`: an AI client's authorization
+ * request (RFC 6749 4.1.1, PKCE RFC 7636, RFC 8707's `resource`), as the
+ * console's approval page read it from its address, names unchanged.
+ */
+export class AuthorizeDto {
+  @IsString()
+  @MaxLength(64)
+  response_type!: string;
+
+  @IsString()
+  @MaxLength(255)
+  client_id!: string;
+
+  @IsString()
+  @MaxLength(2000)
+  redirect_uri!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  code_challenge?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  code_challenge_method?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  resource?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  scope?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  state?: string;
+}
+
+/** `POST /agent/oauth/approve`: the owner's answer. */
+export class ApproveDto extends AuthorizeDto {
+  @IsBoolean()
+  approve!: boolean;
+}
+
+/** `POST /agent/oauth/redeem`: the agent's own account redeeming a code (RFC 6749 4.1.3). */
+export class RedeemDto {
+  @IsString()
+  @MaxLength(256)
+  code!: string;
+
+  @IsString()
+  @MaxLength(256)
+  code_verifier!: string;
+
+  @IsString()
+  @MaxLength(2000)
+  redirect_uri!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  resource?: string;
+}
+
+/** `POST /agent/oauth/refresh` (RFC 6749 6). */
+export class RefreshDto {
+  @IsString()
+  @MaxLength(256)
+  refresh_token!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  resource?: string;
+}

@@ -8,6 +8,7 @@ import { McpAuthService } from './mcp-auth.service';
 describe('McpAuthService', () => {
   const config = {
     apiInternalUrl: 'http://api:3001',
+    publicUrl: 'https://guardian.example.gov',
     keycloakTokenUrl:
       'https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token',
     requestTimeoutMs: 5_000,
@@ -159,6 +160,30 @@ describe('McpAuthService', () => {
       expect.objectContaining({
         'X-Forwarded-For': '203.0.113.10',
       }),
+    );
+  });
+
+  it('gives an AI client the agent’s own Keycloak token, cached, with the seconds it has left', async () => {
+    const { service } = makeService();
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ access_token: 'kc-token-1', expires_in: 300 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    global.fetch = fetchMock as typeof fetch;
+    const first = await service.clientToken('guardian-sa-agent', 'secret');
+    expect(first.accessToken).toBe('kc-token-1');
+    // 300 s less the 30 s kept back, so the client refreshes in time.
+    expect(first.expiresIn).toBeGreaterThan(260);
+    expect(first.expiresIn).toBeLessThanOrEqual(270);
+    const again = await service.clientToken('guardian-sa-agent', 'secret');
+    expect(again.accessToken).toBe('kc-token-1');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(service.clientToken('someone-else', 'secret')).rejects.toThrow(
+      UnauthorizedException,
     );
   });
 

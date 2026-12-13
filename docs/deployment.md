@@ -587,7 +587,11 @@ flow records and is pruned by age, so size the database volume for it.
 `0004_findings` and `0005_agent` add AI agents' findings, their copied
 evidence and timeline, each person's agent account, and its runs and schedules
 ([observability.md](observability.md#findings)): empty until someone links an
-agent.
+agent. `0006_agent_links` adds the AI clients a person linked to their agent
+over OAuth and the one-minute codes their approval made
+([mcp.md](mcp.md#linking-an-ai-client-with-oauth)). The MCP server now reads
+`GUARDIAN_API_URL`, and caddy routes `/.well-known/oauth-*` and `/oauth/token`
+to it: redeploy both.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
