@@ -18,8 +18,9 @@ import { MAX_OFFERED, OFFERED_COUNT, OFFERED_LISTS } from './otlp.logs';
  * 16 KiB). A local user chooses a process's name and a cgroup's path. Nothing
  * in anchor bounds a list's length or checks a string's bytes, so the bound is
  * the collector's: each list cut to its first entries, a list of the client's
- * own strings cut further while it is past a length (dropped only when its
- * first entry alone is), control characters stripped from every string and
+ * own strings cut further while it is past a length, down to one entry and
+ * that entry cut short (on a UTF-8 boundary) while it still is, never
+ * dropped, control characters stripped from every string and
  * each cut to 1 KB, and the batch's size.
  */
 const config = readFileSync(

@@ -193,7 +193,7 @@ describe('FlowRecordsService', () => {
         observedFlow({
           'guardian.offered.tls.client.supported_ciphers': 4_000,
           [`guardian.offered.${P}tls.alpn`]: 70,
-          // A list dropped whole still says how long it was.
+          // A count is kept whether or not its list came with it.
           [`${P}ssh.client_kex`]: undefined,
           [`guardian.offered.${P}ssh.client_kex`]: 1,
         }),

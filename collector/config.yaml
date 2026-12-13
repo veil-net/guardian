@@ -245,8 +245,10 @@ processors:
   # first 16, then 4, then 1, while it is past it, and then its one entry is
   # cut, on a UTF-8 boundary: to 1,020 bytes, which fits plain text, and if
   # that is still past 1 KB, to 170, which fits even at six bytes of JSON a
-  # byte (`\u0001`, `\u003c`, `\ufffd`). A list is never dropped; the
-  # `delete_key` after is a backstop nothing reaches. A browser's ALPN is 17
+  # byte (`\u0001`, `\u003c`, `\ufffd`). A list of strings, as anchor
+  # writes, is never dropped; the `delete_key` after is a backstop only
+  # something else reaches (an entry that is not a string, from a forged
+  # sender), and keeps such a list from passing unbounded. A browser's ALPN is 17
   # bytes and OpenSSH's kex list about 400; a GSS-API client (RFC 4462) that
   # lists a method per mechanism can come near 1 KB, and keeps its first 16
   # past it.
