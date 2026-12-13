@@ -12,8 +12,10 @@ import {
 import { SkipThrottle } from '@nestjs/throttler';
 
 import { Public } from '../auth/decorators';
+import { FlowRecordsService } from '../flow-records/flow-records.service';
 import { InventoryService } from './inventory.service';
 import { OtlpTokenGuard } from './otlp.guard';
+import { observedFlows } from './otlp.logs';
 
 /**
  * Where the collector hands over observed flows: OTLP/HTTP, JSON, `POST
@@ -38,6 +40,12 @@ import { OtlpTokenGuard } from './otlp.guard';
  * which the collector sends again (OTLP/HTTP retries a 429, 502, 503 or 504,
  * and drops one answered anything else); a body that is not OTLP stays the
  * 400 it is.
+ *
+ * **Two stores, one batch.** Each record is kept whole in the flow store
+ * (`FlowRecordsService`) and then folded into the inventory. The store goes
+ * first and skips a record it already holds, so a batch the inventory could
+ * not take is sent again and lands once in each: a 503 from either is a batch
+ * the inventory has not counted.
  */
 @Controller('otlp')
 @Public()
@@ -45,14 +53,19 @@ import { OtlpTokenGuard } from './otlp.guard';
 export class OtlpController {
   private readonly logger = new Logger(OtlpController.name);
 
-  constructor(private readonly inventory: InventoryService) {}
+  constructor(
+    private readonly inventory: InventoryService,
+    private readonly records: FlowRecordsService,
+  ) {}
 
   @Post('v1/logs')
   @HttpCode(HttpStatus.OK)
   @UseGuards(OtlpTokenGuard)
   async logs(@Body() body: unknown): Promise<Record<string, never>> {
+    const batch = observedFlows(body);
     try {
-      await this.inventory.ingest(body);
+      await this.records.ingest(batch);
+      await this.inventory.ingest(batch);
     } catch (error) {
       if (error instanceof HttpException) throw error;
       this.logger.warn(

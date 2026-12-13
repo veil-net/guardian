@@ -1243,6 +1243,133 @@ export const inventoryFlows = pgTable(
   ],
 );
 
+/**
+ * Every observed flow record, one row each, as anchor made it: the flow store
+ * an AI agent hunts through over MCP (`flow-records/`), where the inventory
+ * above keeps only what the records add up to.
+ *
+ * Written from the same collector batches as the inventory, before it
+ * (`OtlpController`): a batch the inventory could not take is sent again,
+ * and a record already here is skipped (`flow_records_record`), so a batch
+ * sent twice is stored once. Kept `GUARDIAN_RECORD_RETENTION_DAYS` (14 by
+ * default) by the interval's end and then deleted, hourly, a few thousand rows
+ * at a time.
+ *
+ * **What a client chose is here as it chose it.** A TLS server name, a server
+ * address that is that name, a process or user name: bounded and cleaned
+ * (`otlp.logs.ts`), never interpreted, and handed to an agent marked as data,
+ * not instructions.
+ */
+export const flowRecords = pgTable(
+  'flow_records',
+  {
+    /** The record's id, as tools and findings cite it. */
+    id: bigint('id', { mode: 'number' })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+
+    /** The realm its node was in when the record came, which every read is scoped to. */
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+
+    /** The machine that saw it, an active node when the record came. */
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+
+    /** anchor's flow id, the same on every record of the flow. */
+    flowId: bigint('flow_id', { mode: 'bigint' }).notNull(),
+
+    /** `active` while the flow went on, else how it ended. */
+    endReason: text('end_reason').notNull(),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+
+    /** `interfaces`, the host's own traffic, or `overlay`, its anchor's. */
+    source: text('source').notNull(),
+    /** The host's part: `client`, `server`, `forwarded` or `unknown`. */
+    role: text('role').notNull(),
+    /** The interface's index; 0 on the overlay. */
+    interfaceIndex: bigint('interface_index', { mode: 'number' }),
+
+    networkType: text('network_type'),
+    transport: text('transport').notNull(),
+    ipProtocol: integer('ip_protocol'),
+
+    clientAddress: text('client_address'),
+    clientPort: integer('client_port'),
+    /** The server's name where its client asked for one, else its address. */
+    server: text('server').notNull(),
+    serverIp: text('server_ip'),
+    serverPort: integer('server_port').notNull(),
+    /** The TLS server name the client sent. */
+    serverName: text('server_name'),
+
+    /** What the flow turned out to be: `tls`, `quic`, `ssh` … */
+    protocol: text('protocol'),
+    /** The application protocol, where one was named. */
+    appProtocol: text('app_protocol'),
+    /** What an unrecognised flow's bytes look like. */
+    payload: text('payload'),
+    joined: boolean('joined').notNull().default(false),
+    incomplete: boolean('incomplete').notNull().default(false),
+
+    keyExchange: text('key_exchange').notNull(),
+    group: text('kex_group'),
+    standing: text('standing'),
+    lagging: text('lagging'),
+    clientOfferedPq: boolean('client_offered_pq').notNull().default(false),
+    authentication: text('authentication'),
+    tlsVersion: text('tls_version'),
+    cipher: text('cipher'),
+
+    /** The owner of the host's end, where the observer found it. */
+    process: text('process'),
+    pid: bigint('pid', { mode: 'number' }),
+    userId: text('user_id'),
+    userName: text('user_name'),
+    unit: text('unit'),
+
+    /** On the overlay: the anchor on the far side, and the relays taken, in order. */
+    peer: text('peer'),
+    relays: text('relays').array(),
+    clientIpv4: text('client_ipv4'),
+    serverIpv4: text('server_ipv4'),
+    espClientSpi: bigint('esp_client_spi', { mode: 'number' }),
+    espServerSpi: bigint('esp_server_spi', { mode: 'number' }),
+
+    /** Whole IP bytes and packets each way, in the interval. */
+    bytesToServer: bigint('bytes_to_server', { mode: 'number' }).notNull(),
+    bytesToClient: bigint('bytes_to_client', { mode: 'number' }).notNull(),
+    packetsToServer: bigint('packets_to_server', { mode: 'number' }).notNull(),
+    packetsToClient: bigint('packets_to_client', { mode: 'number' }).notNull(),
+
+    /** The handshake's facts, as the inventory's evidence names them. */
+    details: jsonb('details')
+      .$type<Record<string, string | number | boolean | string[]>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+
+    receivedAt: timestamp('received_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    // One interval of one flow: what makes a batch sent again a no-op.
+    unique('flow_records_record').on(table.nodeId, table.flowId, table.endTime),
+    // A realm's records in a window, newest first: every query starts here.
+    index('flow_records_realm_end').on(table.realmId, table.endTime.desc()),
+    index('flow_records_node_end').on(table.nodeId, table.endTime.desc()),
+    index('flow_records_realm_server').on(table.realmId, table.server),
+    index('flow_records_realm_process').on(table.realmId, table.process),
+    index('flow_records_realm_unit').on(table.realmId, table.unit),
+    index('flow_records_realm_peer').on(table.realmId, table.peer),
+    // The hourly prune.
+    index('flow_records_end').on(table.endTime),
+  ],
+);
+
 /** One CA certificate of an authority, as `conflux cert show` describes it. */
 export interface AuthorityTier {
   role: 'root' | 'issuing';
@@ -1630,6 +1757,7 @@ export type AdminNodeRow = typeof adminNodes.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;
 export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;
+export type FlowRecordRow = typeof flowRecords.$inferSelect;
 export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
 export type CertificateRow = typeof certificates.$inferSelect;
 export type CertEndpointRow = typeof certEndpoints.$inferSelect;

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { ConfluxNodeModule } from '../conflux-node/conflux-node.module';
+import { FlowRecordsModule } from '../flow-records/flow-records.module';
 import { PkiModule } from '../pki/pki.module';
 import { RealmModule } from '../realm/realm.module';
 import {
@@ -17,10 +18,11 @@ import { ReportService } from './report.service';
  * `OtlpController`, and a realm's inventory out to auditors, through
  * `InventoryController`, with the readiness report, which reads guardian's
  * probed endpoints and issued certificates beside it (`PkiModule`, which
- * depends on nothing here). Its own table, and nothing depends on it.
+ * depends on nothing here). Each batch is kept whole in the flow store first
+ * (`FlowRecordsModule`). Its own table, and nothing depends on it.
  */
 @Module({
-  imports: [ConfluxNodeModule, PkiModule, RealmModule],
+  imports: [ConfluxNodeModule, FlowRecordsModule, PkiModule, RealmModule],
   controllers: [
     OtlpController,
     InventoryController,

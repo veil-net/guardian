@@ -579,6 +579,11 @@ automatically at API startup. Existing deployments upgrade in place without
 resetting PostgreSQL: realms, nodes, renewal history, CAs, certificates, and
 audit records remain intact.
 
+`0003_flow_records` adds the flow store's table (`flow_records`,
+[observability.md](observability.md#the-flow-store)): empty at the upgrade and
+filled from the next collector batch, with no backfill. It grows with the fleet's
+flow records and is pruned by age, so size the database volume for it.
+
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
 tables first, then recreate the `guardian` database:

@@ -50,7 +50,7 @@ Specifically:
 >
 > In-band telemetry carries no traffic or peer lists (only aggregate counters, with peer short IDs where a metric labels them).
 >
-> **OTLP flow records contain traffic metadata** (enabled by default, opt-out per node at commissioning): peer AnchorID, overlay addresses, transport, destination port, and byte/packet counts (no payloads; relayed circuits report only adjacent hops and byte counts). For non-overlay interfaces, the observer records destination endpoints, local process/systemd unit, and handshake cryptography for the post-quantum inventory. Both flows and PQC inventory are excluded from `guardian-user` and restricted to `guardian-auditor`, `guardian-manager` (permitted realms), and `guardian-admin`, retained for 90 days.
+> **OTLP flow records contain traffic metadata** (enabled by default, opt-out per node at commissioning): peer AnchorID, overlay addresses, transport, destination port, and byte/packet counts (no payloads; relayed circuits report only adjacent hops and byte counts). For non-overlay interfaces, the observer records destination endpoints, local process/systemd unit, and handshake cryptography for the post-quantum inventory. Both flows and PQC inventory are excluded from `guardian-user` and restricted to `guardian-auditor`, `guardian-manager` (permitted realms), and `guardian-admin`, retained for 90 days. Each record is also kept whole in the flow store ([below](#the-flow-store)): client addresses and ports, process IDs and user names included, which the inventory leaves out.
 
 Guardian is operated as a single-authority deployment (with optional delegation of individual sub-realms to scoped managers or service accounts); the stack administrator controls both the Collector and database.
 
@@ -120,8 +120,16 @@ The Collector's second log pipeline (`logs/inventory` in `collector/config.yaml`
 
 - **Internal-only authentication:** Caddy and the Console BFF do not route `/otlp/*`. The API validates `secrets/inventory_token` in constant time, parses JSON/gzip bodies up to 4 MiB, skips malformed individual rows (SQLSTATE 22/23) without dropping valid batch peers, and returns `503` on transient database outages so the Collector retries.
 - **Stored fields (`inventory_flows`):** Upserted per `(node, source, role, server, port, transport, protocol, application, key exchange, group, blocker, TLS version, cipher)` with flow/byte/packet totals, PQ offer flag, authentication class, systemd unit, overlay peer, first/last seen timestamps, and the latest handshake metadata (offered/selected groups, signature schemes, ALPN, ECH, SNI, TLS 1.2 leaf algorithms, SSH methods/banners, QUIC version).
-- **Excluded fields:** Client IP/port, UID, PID, flow ID, relay paths, offered cipher lists, and packet payloads. Records from unknown/revoked nodes or older than retention are discarded.
+- **Excluded fields:** Client IP/port, UID, PID, flow ID, relay paths, offered cipher lists, and packet payloads (the flow store keeps all but the last two). Records from unknown/revoked nodes or older than retention are discarded.
 - **Retention:** Rows are pruned hourly once 90 days have elapsed since `last_seen`.
+
+### The flow store
+
+The same batches are also kept record by record in `flow_records`, before the inventory folds them, so an AI agent linked over MCP can query what each flow did rather than what the flows add up to.
+
+- **One row per record:** every field anchor exports for an interval of a flow: both ends (client address and port, server name, address and port, the TLS server name), the interface, the application protocol, payload class, joined midway and cut-short handshakes, the verdict, the owner (process, PID, user id and name, systemd unit), on the overlay the peer, the relays taken and the IPv4 addresses the ends stand for, an ESP flow's SPIs, bytes and packets each way, and the handshake facts the inventory keeps as evidence. Each row carries the realm its node was in.
+- **Once per record:** a record is keyed by node, flow id and interval end. The store is written first and skips a record it already holds, so a batch the Collector sends again after a `503` is stored once here and counted once in the inventory.
+- **Dropped:** records from unknown or revoked nodes, as the inventory drops them. Circuit records are not stored.
 
 ### Risk classification
 

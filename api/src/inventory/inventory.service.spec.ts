@@ -8,6 +8,7 @@ import * as schema from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
 import { exportLogs, observedFlow } from '../testing/otlp';
 import { InventoryService } from './inventory.service';
+import { observedFlows as parsed } from './otlp.logs';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
 const A = '6f1c2a5e-0000-4000-8000-000000000001';
@@ -95,11 +96,13 @@ describe('InventoryService', () => {
   describe('ingest', () => {
     it('writes a batch in one upsert that adds to what each row holds', async () => {
       const result = await service().ingest(
-        exportLogs({ id: A }, [
-          observedFlow({ [`${P}id`]: 1 }),
-          observedFlow({ [`${P}id`]: 2 }),
-          observedFlow({ [`${P}id`]: 3, 'process.executable.name': 'wget' }),
-        ]),
+        parsed(
+          exportLogs({ id: A }, [
+            observedFlow({ [`${P}id`]: 1 }),
+            observedFlow({ [`${P}id`]: 2 }),
+            observedFlow({ [`${P}id`]: 3, 'process.executable.name': 'wget' }),
+          ]),
+        ),
       );
 
       expect(result).toEqual({ accepted: 3, dropped: 0, rows: 2 });
@@ -126,14 +129,17 @@ describe('InventoryService', () => {
     });
 
     it('drops what a node it does not know, or has revoked, sent', async () => {
-      const result = await service().ingest({
-        resourceLogs: [
-          ...(exportLogs({ id: A }, [observedFlow()]).resourceLogs as []),
-          ...(exportLogs({ id: REVOKED }, [observedFlow()]).resourceLogs as []),
-          ...(exportLogs({ id: 'not-a-uuid' }, [observedFlow()])
-            .resourceLogs as []),
-        ],
-      });
+      const result = await service().ingest(
+        parsed({
+          resourceLogs: [
+            ...(exportLogs({ id: A }, [observedFlow()]).resourceLogs as []),
+            ...(exportLogs({ id: REVOKED }, [observedFlow()])
+              .resourceLogs as []),
+            ...(exportLogs({ id: 'not-a-uuid' }, [observedFlow()])
+              .resourceLogs as []),
+          ],
+        }),
+      );
 
       expect(result).toEqual({ accepted: 1, dropped: 2, rows: 1 });
       // Asked about the two that could be nodes, and only those.
@@ -147,7 +153,7 @@ describe('InventoryService', () => {
     });
 
     it('writes nothing, and asks nothing, for a batch with nothing in it', async () => {
-      expect(await service().ingest({ resourceLogs: [] })).toEqual({
+      expect(await service().ingest(parsed({ resourceLogs: [] }))).toEqual({
         accepted: 0,
         dropped: 0,
         rows: 0,
@@ -155,7 +161,7 @@ describe('InventoryService', () => {
       expect(statements).toEqual([]);
 
       active = [];
-      await service().ingest(exportLogs({ id: A }, [observedFlow()]));
+      await service().ingest(parsed(exportLogs({ id: A }, [observedFlow()])));
       expect(inserts()).toEqual([]);
     });
 
@@ -166,11 +172,13 @@ describe('InventoryService', () => {
         text.startsWith('insert into "inventory_flows"') &&
         values.includes('refused.example');
       const result = await service().ingest(
-        exportLogs({ id: A }, [
-          observedFlow({ 'server.address': 'a.example' }),
-          observedFlow({ 'server.address': 'refused.example' }),
-          observedFlow({ 'server.address': 'c.example' }),
-        ]),
+        parsed(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'refused.example' }),
+            observedFlow({ 'server.address': 'c.example' }),
+          ]),
+        ),
       );
 
       expect(result).toEqual({ accepted: 3, dropped: 1, rows: 2 });
@@ -183,17 +191,19 @@ describe('InventoryService', () => {
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
 
       await expect(
-        service().ingest(exportLogs({ id: A }, [observedFlow()])),
+        service().ingest(parsed(exportLogs({ id: A }, [observedFlow()]))),
       ).resolves.toEqual({ accepted: 1, dropped: 1, rows: 0 });
       // Refused once, and not asked again on its own.
       expect(inserts()).toHaveLength(1);
 
       await expect(
         service().ingest(
-          exportLogs({ id: A }, [
-            observedFlow({ 'server.address': 'a.example' }),
-            observedFlow({ 'server.address': 'b.example' }),
-          ]),
+          parsed(
+            exportLogs({ id: A }, [
+              observedFlow({ 'server.address': 'a.example' }),
+              observedFlow({ 'server.address': 'b.example' }),
+            ]),
+          ),
         ),
       ).resolves.toEqual({ accepted: 2, dropped: 2, rows: 0 });
     });
@@ -204,10 +214,12 @@ describe('InventoryService', () => {
 
       const failed = await service()
         .ingest(
-          exportLogs({ id: A }, [
-            observedFlow({ 'server.address': 'a.example' }),
-            observedFlow({ 'server.address': 'b.example' }),
-          ]),
+          parsed(
+            exportLogs({ id: A }, [
+              observedFlow({ 'server.address': 'a.example' }),
+              observedFlow({ 'server.address': 'b.example' }),
+            ]),
+          ),
         )
         .then(
           () => null,
@@ -228,10 +240,12 @@ describe('InventoryService', () => {
         values.includes('s7.example');
 
       const result = await service().ingest(
-        exportLogs(
-          { id: A },
-          Array.from({ length: 2_001 }, (_, i) =>
-            observedFlow({ 'server.address': `s${i}.example` }),
+        parsed(
+          exportLogs(
+            { id: A },
+            Array.from({ length: 2_001 }, (_, i) =>
+              observedFlow({ 'server.address': `s${i}.example` }),
+            ),
           ),
         ),
       );
@@ -260,10 +274,12 @@ describe('InventoryService', () => {
 
       const failed = await service()
         .ingest(
-          exportLogs(
-            { id: A },
-            Array.from({ length: 2_001 }, (_, i) =>
-              observedFlow({ 'server.address': `s${i}.example` }),
+          parsed(
+            exportLogs(
+              { id: A },
+              Array.from({ length: 2_001 }, (_, i) =>
+                observedFlow({ 'server.address': `s${i}.example` }),
+              ),
             ),
           ),
         )
@@ -292,10 +308,12 @@ describe('InventoryService', () => {
 
       await expect(
         service().ingest(
-          exportLogs({ id: A }, [
-            observedFlow({ 'server.address': 'a.example' }),
-            observedFlow({ 'server.address': 'c.example' }),
-          ]),
+          parsed(
+            exportLogs({ id: A }, [
+              observedFlow({ 'server.address': 'a.example' }),
+              observedFlow({ 'server.address': 'c.example' }),
+            ]),
+          ),
         ),
       ).rejects.toThrow();
       // The row written before it went is rolled back with the rest.
@@ -309,7 +327,7 @@ describe('InventoryService', () => {
     it('drops a record older than the inventory keeps', async () => {
       const old = Date.now() - 91 * 86_400_000;
       const result = await service().ingest(
-        exportLogs({ id: A }, [observedFlow({}, { end: old })]),
+        parsed(exportLogs({ id: A }, [observedFlow({}, { end: old })])),
       );
       expect(result).toMatchObject({ accepted: 0, dropped: 1 });
       expect(inserts()).toEqual([]);
@@ -318,9 +336,13 @@ describe('InventoryService', () => {
     it('counts a flow once across batches', async () => {
       const inventory = service();
       await inventory.ingest(
-        exportLogs({ id: A }, [observedFlow({ [`${P}end_reason`]: 'active' })]),
+        parsed(
+          exportLogs({ id: A }, [
+            observedFlow({ [`${P}end_reason`]: 'active' }),
+          ]),
+        ),
       );
-      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+      await inventory.ingest(parsed(exportLogs({ id: A }, [observedFlow()])));
 
       // `flows` is the first column after the shape in each row's values.
       const flows = (s: { values: unknown[] }) => s.values[13];
@@ -334,11 +356,11 @@ describe('InventoryService', () => {
       ]);
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
       refusal = terminated;
-      await expect(inventory.ingest(batch)).rejects.toThrow();
+      await expect(inventory.ingest(parsed(batch))).rejects.toThrow();
 
       refuses = () => false;
-      await inventory.ingest(batch);
-      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+      await inventory.ingest(parsed(batch));
+      await inventory.ingest(parsed(exportLogs({ id: A }, [observedFlow()])));
 
       const flows = (s: { values: unknown[] }) => s.values[13];
       // The refused statement, then the one sent again, then the flow's end.
@@ -357,8 +379,8 @@ describe('InventoryService', () => {
       const settle = () => new Promise((resolve) => setImmediate(resolve));
       held = [];
       const both = Promise.allSettled([
-        inventory.ingest(batch()),
-        inventory.ingest(batch()),
+        inventory.ingest(parsed(batch())),
+        inventory.ingest(parsed(batch())),
       ]);
 
       await settle();
@@ -372,18 +394,23 @@ describe('InventoryService', () => {
 
       // Both sent again, once the database is back: counted once.
       held = null;
-      await inventory.ingest(batch());
-      await inventory.ingest(batch());
+      await inventory.ingest(parsed(batch()));
+      await inventory.ingest(parsed(batch()));
       const flows = (s: { values: unknown[] }) => s.values[13];
       expect(inserts().slice(-2).map(flows)).toEqual([1, 0]);
     });
 
     it('splits a batch only where Postgres’s parameter limit would', async () => {
       await service().ingest(
-        exportLogs(
-          { id: A },
-          Array.from({ length: 2_500 }, (_, i) =>
-            observedFlow({ [`${P}id`]: i, 'server.address': `s${i}.example` }),
+        parsed(
+          exportLogs(
+            { id: A },
+            Array.from({ length: 2_500 }, (_, i) =>
+              observedFlow({
+                [`${P}id`]: i,
+                'server.address': `s${i}.example`,
+              }),
+            ),
           ),
         ),
       );

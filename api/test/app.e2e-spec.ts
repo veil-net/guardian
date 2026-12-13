@@ -998,6 +998,55 @@ describe('Guardian (e2e)', () => {
       ).expect(200);
     });
 
+    it('keeps each record whole in the flow store, once however often it is sent', async () => {
+      const batch = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedFlow({ [`${P}id`]: 101, 'user.name': 'store-check' }),
+        observedFlow({
+          [`${P}id`]: 102,
+          [`${P}source`]: 'overlay',
+          'anchor.peer': 'anchorpeer1',
+          [`${P}relays`]: ['relayone'],
+          'user.name': 'store-check',
+        }),
+      ]);
+      // The collector sends a batch again after a 503: stored once.
+      await ingest(batch).expect(200);
+      await ingest(batch).expect(200);
+
+      const rows = deployment.sql(
+        `SELECT flow_id, realm_id, source, client_address, process, pid, relays, details->>'tls.curve' FROM flow_records WHERE user_name = 'store-check' ORDER BY flow_id`,
+      );
+      expect(rows).toEqual([
+        [
+          '101',
+          realmId,
+          'interfaces',
+          '192.0.2.10',
+          'curl',
+          '4242',
+          '',
+          'X25519MLKEM768',
+        ],
+        [
+          '102',
+          realmId,
+          'overlay',
+          '192.0.2.10',
+          'curl',
+          '4242',
+          '{relayone}',
+          'X25519MLKEM768',
+        ],
+      ]);
+
+      // A node this guardian never commissioned left nothing behind.
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE server = 'stranger.example.gov'`,
+        ),
+      ).toEqual([['0']]);
+    });
+
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
       const view = body<{
         coverage: { reporting: number; lastRecordAt: string | null };

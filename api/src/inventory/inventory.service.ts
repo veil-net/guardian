@@ -52,7 +52,7 @@ import {
   type CoverageScope,
   type Scope,
 } from './inventory.view';
-import { observedFlows, type ObservedFlow } from './otlp.logs';
+import type { Batch, ObservedFlow } from './otlp.logs';
 
 /** How often rows past the retention are deleted, and running flows swept. */
 const PRUNE_MS = 60 * 60 * 1000;
@@ -130,15 +130,15 @@ export class InventoryService
   // --- in ------------------------------------------------------------------
 
   /**
-   * One OTLP batch. Records from a node this guardian does not know, or has
+   * One OTLP batch, as `observedFlows` read it. Records from a node this guardian does not know, or has
    * revoked, are dropped — the collector refuses a revoked node's credential
    * from its next export, so these are the last of one — and so are records
    * older than the retention, which the next prune would take anyway.
    */
   async ingest(
-    body: unknown,
+    batch: Batch,
   ): Promise<{ accepted: number; dropped: number; rows: number }> {
-    const { flows, skipped } = observedFlows(body);
+    const { flows, skipped } = batch;
     const now = Date.now();
 
     const named = [...new Set(flows.map((f) => f.nodeId))].filter((id) =>
