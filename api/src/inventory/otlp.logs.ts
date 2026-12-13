@@ -55,6 +55,46 @@ export interface ObservedFlow {
   packetsToClient: number;
   /** The handshake's facts, for the detail sheet: see `EVIDENCE`. */
   evidence: Record<string, string | number | boolean | string[]>;
+  /** The rest of the record, which the flow store keeps and the inventory does not fold. */
+  record: RecordDetail;
+}
+
+/**
+ * What a record says beyond what the inventory folds: its ends, its owner and,
+ * on the overlay, its path. Kept whole by the flow store (`flow-records/`).
+ * Each is null where the record did not carry it.
+ */
+export interface RecordDetail {
+  /** `ipv4` or `ipv6`. */
+  networkType: string | null;
+  /** The IP protocol number. */
+  ipProtocol: number | null;
+  clientAddress: string | null;
+  clientPort: number | null;
+  /** The interface's index; 0 on the overlay. */
+  interfaceIndex: number | null;
+  /** The server's address, where `server` may be the name its client asked for. */
+  serverIp: string | null;
+  /** The TLS server name the client sent: chosen by the client, unchecked. */
+  serverName: string | null;
+  /** The application protocol, where one was named (`network.protocol.name`). */
+  appProtocol: string | null;
+  /** What an unrecognised flow's bytes look like. */
+  payload: string | null;
+  /** Seen from its middle. */
+  joined: boolean;
+  /** A handshake cut short by a copy. */
+  incomplete: boolean;
+  pid: number | null;
+  userId: string | null;
+  userName: string | null;
+  /** On the overlay, the relays its traffic took, in order; `[]` for a direct path. */
+  relays: string[] | null;
+  /** On the overlay, the IPv4 addresses an IPv4 flow's ends stand for. */
+  clientIpv4: string | null;
+  serverIpv4: string | null;
+  espClientSpi: number | null;
+  espServerSpi: number | null;
 }
 
 /** What one request held. */
@@ -228,6 +268,45 @@ function observedFlow(
     packetsToServer: count(int(`${P}to_server.packets`)),
     packetsToClient: count(int(`${P}to_client.packets`)),
     evidence: evidence(a),
+    record: recordDetail(a, text, int),
+  };
+}
+
+function recordDetail(
+  a: Map<string, Value>,
+  text: (key: string, bytes?: number) => string | null,
+  int: (key: string) => number | null,
+): RecordDetail {
+  const ranged = (key: string, max: number) => {
+    const n = int(key);
+    return n !== null && n >= 0 && n <= max ? n : null;
+  };
+  const relays = a.get(`${P}relays`);
+  return {
+    networkType: text('network.type'),
+    ipProtocol: ranged(`${P}ip_protocol`, 255),
+    clientAddress: text('client.address'),
+    clientPort: ranged('client.port', 65_535),
+    interfaceIndex: ranged(`${P}interface`, 2 ** 32 - 1),
+    serverIp: text(`${P}server.ip`),
+    serverName: text('tls.client.server_name', MAX_NAME),
+    appProtocol: text('network.protocol.name'),
+    payload: text(`${P}payload`),
+    joined: a.get(`${P}joined`) === true,
+    incomplete: a.get(`${P}incomplete`) === true,
+    pid: ranged('process.pid', 2 ** 32 - 1),
+    userId: text('user.id'),
+    userName: text('user.name', MAX_NAME),
+    relays: Array.isArray(relays)
+      ? relays
+          .filter((v): v is string => typeof v === 'string')
+          .slice(0, MAX_LIST)
+          .map((v) => clean(v, MAX_SHAPE))
+      : null,
+    clientIpv4: text(`${P}client.ipv4`),
+    serverIpv4: text(`${P}server.ipv4`),
+    espClientSpi: ranged(`${P}esp.client_spi`, 2 ** 32 - 1),
+    espServerSpi: ranged(`${P}esp.server_spi`, 2 ** 32 - 1),
   };
 }
 

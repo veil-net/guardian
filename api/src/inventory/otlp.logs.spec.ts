@@ -103,8 +103,105 @@ describe('observedFlows', () => {
           'tls.alpn': ['h2', 'http/1.1'],
           'tls.ech': false,
         },
+        record: {
+          networkType: 'ipv4',
+          ipProtocol: 6,
+          clientAddress: '192.0.2.10',
+          clientPort: 50_123,
+          interfaceIndex: 2,
+          serverIp: '203.0.113.5',
+          serverName: 'api.example.com',
+          appProtocol: null,
+          payload: null,
+          joined: false,
+          incomplete: false,
+          pid: 4242,
+          userId: '1000',
+          userName: 'alice',
+          relays: null,
+          clientIpv4: null,
+          serverIpv4: null,
+          espClientSpi: null,
+          espServerSpi: null,
+        },
       },
     ]);
+  });
+
+  it('reads what an overlay, ESP or unrecognised flow’s record adds', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          [`${P}source`]: 'overlay',
+          [`${P}interface`]: 0,
+          'anchor.peer': 'anchorpeer1',
+          [`${P}relays`]: ['relayone', 'relaytwo'],
+          [`${P}client.ipv4`]: '10.0.0.4',
+          [`${P}server.ipv4`]: '10.0.0.9',
+          [`${P}esp.client_spi`]: 4_000_000_000,
+          [`${P}esp.server_spi`]: 17,
+          [`${P}payload`]: 'random',
+          [`${P}joined`]: true,
+          [`${P}incomplete`]: true,
+          'network.protocol.name': 'http',
+          'network.type': 'ipv6',
+          'tls.client.server_name': undefined,
+          'process.pid': undefined,
+          'user.id': undefined,
+          'user.name': undefined,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record).toEqual({
+      networkType: 'ipv6',
+      ipProtocol: 6,
+      clientAddress: '192.0.2.10',
+      clientPort: 50_123,
+      interfaceIndex: 0,
+      serverIp: '203.0.113.5',
+      serverName: null,
+      appProtocol: 'http',
+      payload: 'random',
+      joined: true,
+      incomplete: true,
+      pid: null,
+      userId: null,
+      userName: null,
+      relays: ['relayone', 'relaytwo'],
+      clientIpv4: '10.0.0.4',
+      serverIpv4: '10.0.0.9',
+      espClientSpi: 4_000_000_000,
+      espServerSpi: 17,
+    });
+
+    // A direct path names no relays, which is not the same as none recorded.
+    const [direct] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({ [`${P}source`]: 'overlay', [`${P}relays`]: [] }),
+      ]),
+    ).flows;
+    expect(direct.record.relays).toEqual([]);
+  });
+
+  it('bounds what a client can put in the record’s own fields', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'tls.client.server_name': `a\u0000${'b'.repeat(2_000)}`,
+          'user.name': 'x'.repeat(1_000),
+          [`${P}relays`]: Array.from({ length: 500 }, (_, i) => `r${i}`),
+          'client.port': 99_999,
+          'process.pid': -1,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record.serverName).toBe(`a${'b'.repeat(254)}`);
+    expect(flow.record.userName).toHaveLength(255);
+    expect(flow.record.relays).toHaveLength(128);
+    expect(flow.record.clientPort).toBeNull();
+    expect(flow.record.pid).toBeNull();
   });
 
   it('reads an overlay flow’s peer, an SSH handshake, and a flow id past 2^53', () => {
