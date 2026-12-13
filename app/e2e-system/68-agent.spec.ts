@@ -137,7 +137,7 @@ function measure(when: string): string {
     `(${perRow} bytes a record with its indexes, the empty table's own pages included` +
     (added === null ? "" : `; ${added} bytes each record added since the first reading`) +
     `); ${perNodeDay} records and ${Math.round((perNodeDay * (added ?? perRow)) / 1048576)} MiB a node a day ` +
-    `at this rate, over ${Math.round(nodeSeconds / Math.max(nodes, 1))} s of each node's records`
+    `at this rate, over ${Math.round(nodeSeconds / Math.max(nodes, 1))} s of records a node on average`
   // In the run's log and its report.
   console.log(line)
   test.info().annotations.push({ type: "flow-store", description: line })

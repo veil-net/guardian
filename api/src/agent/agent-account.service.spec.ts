@@ -768,6 +768,31 @@ describe('AgentAccountService', () => {
     ).rejects.toThrow(
       "Your agent's account was renewed with a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
     );
+
+    // An admin set its end between the rotation and the renewal: rotated, not
+    // renewed, and the answer says only what was done.
+    pg.reset();
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expired: true,
+    });
+    accounts.rotate.mockImplementationOnce(() => {
+      stored.set(SA, {
+        ...stored.get(SA)!,
+        expiresAt: '2026-01-01T00:00:00.000Z',
+      });
+      return Promise.resolve({
+        id: SA,
+        clientId: 'guardian-sa-0123456789ab',
+        clientSecret: 'a-third-secret',
+      });
+    });
+    pg.failing = /^insert into "agent_accounts"/;
+    await expect(
+      service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT)),
+    ).rejects.toThrow(
+      "Your agent's account was given a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+    );
+    expect(applied.at(-1)!.expiresInDays).toBeUndefined();
   });
 
   it('renews an end guardian gave, leaving its record to the service accounts’ turn; never one an admin set', async () => {
