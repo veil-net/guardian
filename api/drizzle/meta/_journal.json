@@ -64,6 +64,13 @@
       "when": 1797147610789,
       "tag": "0008_flow_keys_and_agent_pause",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797156835197,
+      "tag": "0009_agent_expiry",
+      "breakpoints": true
     }
   ]
 }

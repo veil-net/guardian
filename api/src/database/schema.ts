@@ -1642,6 +1642,13 @@ export const agentAccounts = pgTable('agent_accounts', {
     // Built from the constant, so the stored default and the one shown before
     // an agent is made cannot drift; the SQL it gives is the migration's.
     .default(sql.raw(`'{${DEFAULT_AGENT_REDIRECTS.join(',')}}'::text[]`)),
+  /**
+   * The end guardian last gave its account: when made, or renewed by its owner
+   * turning a task on. An end that differs was set by an admin on Service
+   * accounts, and guardian never moves it. Null on an agent linked before
+   * guardian kept it, whose end is taken as guardian's.
+   */
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true })
     .notNull()
     .defaultNow(),

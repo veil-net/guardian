@@ -1698,6 +1698,8 @@ export interface ApiAgentAccount {
    */
   pausedByTasks: boolean
   redirectUris: string[]
+  /** An admin set the account's end on Service accounts: turning a task on never renews it. */
+  expiryByAdmin: boolean
 }
 
 /** `POST /agent/tasks/:task/on`: the same, with the secret when this turn made the account. */

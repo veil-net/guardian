@@ -87,6 +87,21 @@ function renewable(account: { expired: boolean; expiresAt: string }): boolean {
   );
 }
 
+/**
+ * Whether the account's end is the one guardian gave it, which turning a task
+ * on may renew; one an admin set is theirs. An agent linked before guardian
+ * kept its end has none recorded, and its end is taken as guardian's.
+ */
+function endIsGuardians(
+  agent: Pick<Agent, 'expiresAt'>,
+  account: { expiresAt: string },
+): boolean {
+  return (
+    !agent.expiresAt ||
+    agent.expiresAt.getTime() === Date.parse(account.expiresAt)
+  );
+}
+
 interface Wants {
   tasks: readonly AgentTask[];
   block: boolean;
@@ -160,6 +175,8 @@ export interface Agent {
    */
   pausedByTasks?: boolean;
   redirectUris: string[];
+  /** The end guardian last gave its account (`agent_accounts.expires_at`). */
+  expiresAt?: Date | null;
   tasks: Record<AgentTask, TaskSetting>;
 }
 
@@ -189,6 +206,11 @@ export interface AgentAccountView {
   pausedByTasks: boolean;
   /** Where an AI client may send the person back after they approve linking it. */
   redirectUris: string[];
+  /**
+   * An admin set the account's end on Service accounts: turning a task on
+   * never renews it, and only an admin moves it again there.
+   */
+  expiryByAdmin: boolean;
 }
 
 export interface AgentAccountChange extends AgentAccountView {
@@ -323,12 +345,14 @@ export class AgentAccountService {
       }
       let clientSecret: string | undefined;
       let account: ServiceAccountView;
+      // A new account's end is guardian's, and so is one it just renewed.
+      let expiryByAdmin = false;
       if (!live) {
         const made = await this.make(who, dto, after, actor);
         account = made.serviceAccount;
         clientSecret = made.clientSecret;
         try {
-          await this.save(who, account.id, after);
+          await this.save(who, account.id, after, new Date(account.expiresAt));
         } catch (error) {
           // Nobody holds its secret and nothing names it the person's agent.
           await this.accounts
@@ -348,20 +372,43 @@ export class AgentAccountService {
           dto.realmScope || still === 'none'
             ? await this.realms(who, dto)
             : still;
+        // An expired account is renewed only with a new secret, shown once:
+        // renewing it alone would bring back a secret it gave up. Rotated
+        // first, so a renewal that then fails leaves it expired, never live
+        // with the old secret. An end an admin set is theirs, and stays.
+        const given = now ?? {};
+        const revive = live.expired && endIsGuardians(given, live);
+        if (revive) {
+          clientSecret = (await this.accounts.rotate(live.id, actor))
+            .clientSecret;
+        }
+        let renewed = false;
         account = await this.accounts.update(
           live.id,
-          (current, paused) => ({
-            scopes: scopesAfter(current.scopes, before, after),
-            ...(realms ?? {}),
-            // Guardian paused it when every task went off: on again with
-            // this one. An account an admin disabled stays as it is.
-            ...(paused && !current.enabled ? { enabled: true } : {}),
-            ...(renewable(current) ? { expiresInDays: EXPIRES_IN_DAYS } : {}),
-          }),
+          (current, paused) => {
+            renewed =
+              renewable(current) &&
+              endIsGuardians(given, current) &&
+              (!current.expired || revive);
+            return {
+              scopes: scopesAfter(current.scopes, before, after),
+              ...(realms ?? {}),
+              // Guardian paused it when every task went off: on again with
+              // this one. An account an admin disabled stays as it is.
+              ...(paused && !current.enabled ? { enabled: true } : {}),
+              ...(renewed ? { expiresInDays: EXPIRES_IN_DAYS } : {}),
+            };
+          },
           actor,
           'agent',
         );
-        await this.save(who, account.id, after);
+        await this.save(
+          who,
+          account.id,
+          after,
+          renewed ? new Date(account.expiresAt) : undefined,
+        );
+        expiryByAdmin = !renewed && !endIsGuardians(given, account);
       }
       return {
         ...toView(now),
@@ -370,6 +417,7 @@ export class AgentAccountService {
         blockNodes: after.block,
         // Enabled again if guardian paused it, and saved unpaused (`save`).
         pausedByTasks: false,
+        expiryByAdmin,
         ...(clientSecret ? { clientSecret } : {}),
       };
     });
@@ -652,14 +700,18 @@ export class AgentAccountService {
     }
   }
 
-  /** Links the account to its owner and sets its tasks to `after`, together: a task is on, so it is not paused. */
+  /**
+   * Links the account to its owner and sets its tasks to `after`, together: a
+   * task is on, so it is not paused. `expiresAt`: the end guardian just gave it.
+   */
   private async save(
     who: GuardianPrincipal,
     serviceAccountId: string,
     after: Wants,
+    expiresAt?: Date,
   ) {
     await this.db.transaction(async (tx) => {
-      await this.link(tx, who, serviceAccountId, after.block, false);
+      await this.link(tx, who, serviceAccountId, after.block, false, expiresAt);
       for (const task of TASKS) {
         await this.setTask(tx, who.subject, task, {
           enabled: after.tasks.includes(task),
@@ -766,10 +818,15 @@ export class AgentAccountService {
     blockNodes: boolean,
     /** Whether guardian paused it; left as it is when not given. */
     pausedByTasks?: boolean,
+    /** The end guardian just gave its account; left as it is when not given. */
+    expiresAt?: Date,
   ) {
     const now = new Date();
     const ownerName = who.username ?? who.subject;
-    const paused = pausedByTasks === undefined ? {} : { pausedByTasks };
+    const paused = {
+      ...(pausedByTasks === undefined ? {} : { pausedByTasks }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    };
     await db
       .insert(agentAccounts)
       .values({
@@ -856,6 +913,7 @@ function toAgent(
     blockNodes: row.blockNodes,
     pausedByTasks: row.pausedByTasks,
     redirectUris: row.redirectUris,
+    expiresAt: row.expiresAt,
     tasks,
   };
 }
@@ -868,6 +926,9 @@ function toView(agent: Agent | null): AgentAccountView {
     blockNodes: agent?.account ? agent.blockNodes : false,
     pausedByTasks: agent?.account ? (agent.pausedByTasks ?? false) : false,
     redirectUris: agent?.redirectUris ?? [...DEFAULT_AGENT_REDIRECTS],
+    expiryByAdmin: agent?.account
+      ? !endIsGuardians(agent, agent.account)
+      : false,
   };
 }
 

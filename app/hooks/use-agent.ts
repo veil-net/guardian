@@ -92,8 +92,15 @@ function useAgentLinks(enabled: boolean) {
  * loaded, made or replaced by id.
  */
 function putAccount(client: QueryClient, change: ApiAgentAccountChange) {
-  const { account, tasks, blockNodes, redirectUris, pausedByTasks } = change
-  client.setQueryData<ApiAgentAccount>(agentKeys.account, { account, tasks, blockNodes, redirectUris, pausedByTasks })
+  const { account, tasks, blockNodes, redirectUris, pausedByTasks, expiryByAdmin } = change
+  client.setQueryData<ApiAgentAccount>(agentKeys.account, {
+    account,
+    tasks,
+    blockNodes,
+    redirectUris,
+    pausedByTasks,
+    expiryByAdmin,
+  })
   if (account) putServiceAccount(client, account)
 }
 

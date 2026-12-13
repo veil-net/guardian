@@ -253,6 +253,8 @@ describe('AgentAccountService', () => {
       realmIds = [] as string[],
       paused = false,
       expiresAt = '2027-12-13T00:00:00.000Z',
+      // The end guardian last gave it: the account's own, unless an admin moved it.
+      endGiven = expiresAt,
     } = {},
   ) => {
     answers.push([
@@ -266,6 +268,7 @@ describe('AgentAccountService', () => {
               blockNodes: block,
               pausedByTasks: paused,
               redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+              expiresAt: endGiven === null ? null : new Date(endGiven),
               updatedAt: new Date(),
             }),
           ]
@@ -714,12 +717,90 @@ describe('AgentAccountService', () => {
     expect(applied[1].enabled).toBeUndefined();
   });
 
-  it('renews an expired account when its owner turns a task on', async () => {
+  /** The end each write of the person's agent row gave it, in order (undefined: left as it was). */
+  const endWrites = () =>
+    statements
+      .filter((s) => /^insert into "agent_accounts"/.test(s.text))
+      .map((s) => {
+        const [columns, rest] = s.text.split(') values (');
+        const at = columns
+          .split(',')
+          .findIndex((c) => c.includes('"expires_at"'));
+        const param = /^\$(\d+)$/.exec(
+          rest.split(')')[0].split(',')[at]?.trim() ?? '',
+        );
+        return param ? s.values[Number(param[1]) - 1] : undefined;
+      });
+
+  it('renews an expired account only with a new secret, shown once, so the old one stays dead', async () => {
     linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
       expired: true,
     });
-    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    accounts.rotate.mockResolvedValueOnce({
+      id: SA,
+      clientId: 'guardian-sa-0123456789ab',
+      clientSecret: 'a-new-secret',
+    });
+    const out = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
     expect(applied[0]).toMatchObject({ expiresInDays: 365 });
+    expect(accounts.rotate).toHaveBeenCalledWith(SA, actorOf(ROOT));
+    // Rotated before it is valid again: a renewal that then fails leaves it
+    // expired, and never brings the old secret back.
+    expect(accounts.rotate.mock.invocationCallOrder[0]).toBeLessThan(
+      accounts.update.mock.invocationCallOrder[0],
+    );
+    expect(out.clientSecret).toBe('a-new-secret');
+  });
+
+  it('renews an end guardian gave, and records the new one; never one an admin set', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const soon = new Date(Date.now() + 10 * DAY).toISOString();
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expiresAt: soon,
+    });
+    accounts.update.mockImplementationOnce((id: string, change: unknown) => {
+      const current = stored.get(id)!;
+      applied.push(
+        (change as (c: ServiceAccountView, p: boolean) => object)(
+          current,
+          false,
+        ) as Record<string, unknown>,
+      );
+      return Promise.resolve({
+        ...current,
+        expiresAt: '2027-12-23T00:00:00.000Z',
+      });
+    });
+    const renewed = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[0]).toMatchObject({ expiresInDays: 365 });
+    expect(renewed.expiryByAdmin).toBe(false);
+    // Kept as the end guardian gave, so it renews it again next year.
+    expect(endWrites()).toContain('2027-12-23T00:00:00.000Z');
+
+    // An admin moved its end on Service accounts: it is theirs, expired or near.
+    for (const expired of [false, true]) {
+      linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+        expiresAt: soon,
+        expired,
+        endGiven: '2027-12-13T00:00:00.000Z',
+      });
+      const out = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+      expect(applied.at(-1)!.expiresInDays).toBeUndefined();
+      expect(out.clientSecret).toBeUndefined();
+      expect(out.expiryByAdmin).toBe(true);
+    }
+    expect(accounts.rotate).not.toHaveBeenCalled();
+  });
+
+  it('says whose the end is when it reads the agent, an end from before guardian kept one taken as its own', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      endGiven: '2027-01-01T00:00:00.000Z',
+    });
+    expect((await service().view(ROOT)).expiryByAdmin).toBe(true);
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      endGiven: null,
+    });
+    expect((await service().view(ROOT)).expiryByAdmin).toBe(false);
   });
 
   it('renews an account expiring within 30 days when its owner turns a task on, and not one with longer left', async () => {
@@ -735,6 +816,8 @@ describe('AgentAccountService', () => {
     });
     await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
     expect(applied[1].expiresInDays).toBeUndefined();
+    // Not expired: its secret still works, so none is made.
+    expect(accounts.rotate).not.toHaveBeenCalled();
   });
 
   it('lets an owner whose role has narrowed take blocking away', async () => {
@@ -899,6 +982,7 @@ describe('AgentAccountService', () => {
       account: null,
       tasks: { hunt: false, 'quantum-safety': false },
       blockNodes: false,
+      expiryByAdmin: false,
       pausedByTasks: false,
       redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
     });

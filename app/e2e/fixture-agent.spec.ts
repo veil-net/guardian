@@ -272,6 +272,23 @@ test.describe("the agent's account", () => {
     expect(on.account!.id).toBe(account.id)
   })
 
+  test("a task turned on renews an end guardian gave within a month of it, and never an end an admin set", () => {
+    const api = backend()
+    const account = accountNamed(api, "agent-r.okafor")
+    // A year off: nothing to renew.
+    const far = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
+    expect(far.account!.expiresAt).toBe(account.expiresAt)
+    expect(far.expiryByAdmin).toBe(false)
+    // An admin brings its end to ten days off on Service accounts: theirs now, and kept.
+    expect(api("PATCH", `/service-accounts/${account.id}`, { expiresInDays: 10 }).status).toBe(200)
+    const soon = accountNamed(api, "agent-r.okafor").expiresAt
+    expect(api("GET", "/agent/account").body.expiryByAdmin).toBe(true)
+    const kept = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
+    expect(kept.account!.expiresAt).toBe(soon)
+    expect(kept.clientSecret).toBeUndefined()
+    expect(kept.expiryByAdmin).toBe(true)
+  })
+
   test("an admin may not enable a person's agent while every task of it is off, and may with one on", () => {
     const api = backend()
     const account = accountNamed(api, "agent-r.okafor")

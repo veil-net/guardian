@@ -559,6 +559,31 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(toast(page, "Your agent's account is renewed for a year.")).toBeVisible()
   })
 
+  test("an expired account comes back only with a new secret, shown once, so the old one stays dead", async ({
+    page,
+  }) => {
+    await accountIs(page, { expired: true, expiresAt: "2026-01-01T00:00:00Z" })
+    await page.route("**/api/guardian/agent/tasks/hunt/on", async (route) => {
+      const res = await route.fetch()
+      const a = (await res.json()) as { account: Record<string, unknown> | null }
+      await route.fulfill({ response: res, json: { ...a, clientSecret: "gsec_renewed_secret" } })
+    })
+    await page.goto("/protect/agent?tab=setup")
+    await page.getByRole("status").filter({ hasText: "has expired" }).getByRole("button", { name: "Renew" }).click()
+    const secret = dialog(page, /^Secret rotated for agent-r\.okafor/)
+    await expect(secret).toContainText("Shown once")
+    await expect(secret).toContainText("gsec_renewed_secret")
+  })
+
+  test("an end an admin set is theirs: no renewal is offered, and the notice says who moves it", async ({ page }) => {
+    await accountIs(page, { expiresAt: "2026-10-03T00:00:00Z" }, { expiryByAdmin: true })
+    await page.goto("/protect/agent?tab=setup")
+    const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
+    await expect(notice).toContainText("An admin set its end: extend it on Service accounts.")
+    await expect(notice.getByRole("button", { name: "Renew" })).toHaveCount(0)
+    await expect(notice).not.toContainText("Renew it for another year.")
+  })
+
   test("an account within a month of its end offers to renew it", async ({ page }) => {
     // Ten days after the fixtures' fixed now (23 Sep 2026).
     await accountIs(page, { expiresAt: "2026-10-03T00:00:00Z" })

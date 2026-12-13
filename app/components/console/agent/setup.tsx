@@ -40,6 +40,7 @@ import {
   useSetBlockNodes,
   useTurnOffTask,
   useTurnOnTask,
+  type TurnOn,
 } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import {
@@ -204,7 +205,7 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
         <AccountExpiry sa={sa} />
       </div>
       {(!state.active || endsSoon(sa)) && (
-        <AccountNotice sa={sa} label={state.label} paused={a.pausedByTasks} task={again} />
+        <AccountNotice sa={sa} label={state.label} paused={a.pausedByTasks} byAdmin={a.expiryByAdmin} task={again} />
       )}
       {asked && !a.tasks[task] && roleMayTurnOn(g.isAdmin, task) && <AddTask task={task} />}
       <ul aria-label="What it does" className="flex flex-col divide-y border">
@@ -241,15 +242,18 @@ function AccountNotice({
   sa,
   label,
   paused,
+  byAdmin,
   task,
 }: {
   sa: ApiServiceAccount
   label: string
   paused: boolean
+  /** An admin set its end: turning a task on never renews it. */
+  byAdmin: boolean
   task: AgentTask | undefined
 }) {
   const g = useConsole()
-  const turnOn = useTurnOnTask()
+  const turnOn = useTurnOnShowingSecret()
   const [error, setError] = React.useState("")
   async function renew(t: AgentTask) {
     setError("")
@@ -263,7 +267,11 @@ function AccountNotice({
       setError(err instanceof Error ? err.message : String(err))
     }
   }
-  const renewal = task ? "Renew it for another year." : "Turn a task on to renew it for a year."
+  const renewal = byAdmin
+    ? `An admin set its end: ${g.isAdmin ? "extend it" : "ask one to extend it"} on Service accounts.`
+    : task
+      ? "Renew it for another year."
+      : "Turn a task on to renew it for a year."
   const words =
     label === "Disabled"
       ? paused
@@ -272,7 +280,7 @@ function AccountNotice({
       : label === "Expired"
         ? `Its account has expired: no AI client can reach guardian as it. ${renewal}`
         : `Its account expires on ${sa.expiresAt ? fdate(sa.expiresAt) : "soon"}, and its AI clients stop with it. ${renewal}`
-  const renews = label !== "Disabled"
+  const renews = label !== "Disabled" && !byAdmin
   return (
     <div
       role="status"
@@ -325,7 +333,7 @@ function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | un
 
 function RealmsForm({ sa, task, onDone }: { sa: ApiServiceAccount; task: AgentTask; onDone: () => void }) {
   const g = useConsole()
-  const turnOn = useTurnOnTask()
+  const turnOn = useTurnOnShowingSecret()
   // A manager of some realms gives it some of those they operate; anyone else every realm or chosen sub-realms.
   const scoped = g.scopedManager
   const options = agentRealmOptions(g)
@@ -405,9 +413,33 @@ function AccountExpiry({ sa }: { sa: ApiServiceAccount }) {
   )
 }
 
+/**
+ * Turning a task on from Setup. An expired account is renewed only with a new
+ * secret, which the API answers once: it is shown as a rotation's is, since
+ * the old one stopped with the account.
+ */
+function useTurnOnShowingSecret() {
+  const g = useConsole()
+  const turnOn = useTurnOnTask()
+  const mutateAsync = async (vars: TurnOn) => {
+    const change = await turnOn.mutateAsync(vars)
+    if (change.account && change.clientSecret)
+      g.openModal({
+        kind: "service-account-secret",
+        name: change.account.name,
+        clientId: change.account.clientId,
+        clientSecret: change.clientSecret,
+        rotated: true,
+        next: "Its old secret stopped with the account: give this one to every AI client, on the Setup tab's step 2.",
+      })
+    return change
+  }
+  return { isPending: turnOn.isPending, mutateAsync }
+}
+
 /** The task a link asked for, offered first: "Add plan and report to your agent". */
 function AddTask({ task }: { task: AgentTask }) {
-  const turnOn = useTurnOnTask()
+  const turnOn = useTurnOnShowingSecret()
   const g = useConsole()
   const [error, setError] = React.useState("")
   async function add() {
@@ -484,7 +516,7 @@ function SwitchRow({
 
 function TaskSwitch({ task, on }: { task: AgentTask; on: boolean }) {
   const g = useConsole()
-  const turnOn = useTurnOnTask()
+  const turnOn = useTurnOnShowingSecret()
   const turnOff = useTurnOffTask()
   const may = roleMayTurnOn(g.isAdmin, task)
   return (

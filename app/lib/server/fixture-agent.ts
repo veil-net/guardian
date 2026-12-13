@@ -119,6 +119,14 @@ function refusal(r: ApiAuthorizeRequest): ApiLinkRefusal | null {
   return null
 }
 
+/** Within this of its end, turning a task on renews the account (the API's `RENEW_WITHIN_MS`). */
+const RENEW_WITHIN = 30 * 24 * HOUR
+const DAY = 24 * HOUR
+
+/** Whether the account's end is the one guardian gave it, which a task turned on may renew; one an admin set is theirs. */
+const endIsGuardians = (s: { expiresAt: string | null }, account: { expiresAt: string }) =>
+  !s.expiresAt || Date.parse(s.expiresAt) === Date.parse(account.expiresAt)
+
 interface AgentState {
   ownerSubject: string
   ownerName: string
@@ -129,6 +137,8 @@ interface AgentState {
   /** Guardian, not an admin, disabled the account when its last task went off: the next task on enables it again. */
   pausedByTasks: boolean
   redirectUris: string[]
+  /** The end guardian last gave its account; null: none recorded, taken as guardian's (the API's `agent_accounts.expires_at`). */
+  expiresAt: string | null
   links: ApiAgentLink[]
   /** Newest first, ties to the larger id; `gapBefore` worked out when the runs list is read. */
   runs: ApiAgentRun[]
@@ -220,7 +230,7 @@ export function createFixtureAgents(opts: {
   create: (input: CreateServiceAccountBody, by: string) => { serviceAccount: ApiServiceAccount; clientSecret: string }
   update: (
     id: string,
-    change: Partial<Pick<ApiServiceAccount, "scopes" | "enabled" | "realmScope" | "realmIds">>
+    change: Partial<Pick<ApiServiceAccount, "scopes" | "enabled" | "realmScope" | "realmIds" | "expiresAt" | "expired">>
   ) => ApiServiceAccount
   rotate: (id: string) => { id: string; clientId: string; clientSecret: string }
   /** Writes a link's record into the service accounts' events, as the API's `AgentLinksService.record` does. */
@@ -249,6 +259,8 @@ export function createFixtureAgents(opts: {
         blockNodes: false,
         pausedByTasks: false,
         redirectUris: [...DEFAULT_REDIRECTS],
+        // Made by guardian, with the end it gave.
+        expiresAt: own?.expiresAt ?? null,
         links: [
           {
             id: "6d2e1f40-0000-4000-8000-0000000000c1",
@@ -274,6 +286,7 @@ export function createFixtureAgents(opts: {
         blockNodes: false,
         pausedByTasks: false,
         redirectUris: [...DEFAULT_REDIRECTS],
+        expiresAt: null,
         links: [],
         runs: [],
       }
@@ -294,6 +307,7 @@ export function createFixtureAgents(opts: {
       blockNodes: account ? s.blockNodes : false,
       pausedByTasks: !!account && !account.enabled && s.pausedByTasks,
       redirectUris: s.redirectUris,
+      expiryByAdmin: !!account && !endIsGuardians(s, account),
     }
   }
   /** Whose agent the caller means: their own, or with `owner` another's, for one who reads every service account. */
@@ -464,7 +478,7 @@ export function createFixtureAgents(opts: {
     account: ApiServiceAccount,
     before: { tasks: readonly AgentTask[]; block: boolean },
     after: { tasks: readonly AgentTask[]; block: boolean },
-    extra: Partial<Pick<ApiServiceAccount, "realmScope" | "realmIds" | "enabled">> = {}
+    extra: Partial<Pick<ApiServiceAccount, "realmScope" | "realmIds" | "enabled" | "expiresAt" | "expired">> = {}
   ) =>
     opts.update(account.id, {
       scopes: agentScopesAfter(account.scopes, before, after),
@@ -681,6 +695,7 @@ export function createFixtureAgents(opts: {
             caller.person
           )
           s.saId = made.serviceAccount.id
+          s.expiresAt = made.serviceAccount.expiresAt
           s.tasks = Object.fromEntries(
             AGENT_TASKS.map((t) => [t, { ...s.tasks[t], enabled: false }])
           ) as AgentState["tasks"]
@@ -690,11 +705,19 @@ export function createFixtureAgents(opts: {
           // those they operate now.
           const still = dto.realmScope ? null : realmsStill(caller.operates, existing)
           const realms = dto.realmScope || still === "none" ? realmsFor(caller, dto) : still
+          // An end guardian gave is renewed within a month of it; an expired one only with a new secret, shown once,
+          // so the old one stays dead. An end an admin set is theirs.
+          const guardians = endIsGuardians(s, existing)
+          const renew = guardians && (existing.expired || Date.parse(existing.expiresAt) - getNow() <= RENEW_WITHIN)
+          if (renew && existing.expired) clientSecret = opts.rotate(existing.id).clientSecret
+          const end = new Date(getNow() + 365 * DAY).toISOString()
           narrow(existing, before, after, {
             ...(realms ?? {}),
             // Guardian paused it when every task went off: on again with this one. One an admin disabled stays so.
             ...(s.pausedByTasks && !existing.enabled ? { enabled: true } : {}),
+            ...(renew ? { expiresAt: end, expired: false } : {}),
           })
+          if (renew) s.expiresAt = end
         }
         s.tasks[task].enabled = true
         s.blockNodes = after.block
