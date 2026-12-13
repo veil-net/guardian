@@ -137,6 +137,11 @@ forks, and no paid tier anywhere.
   - **MCP:** an always-on NestJS 12 Streamable HTTP MCP server (`mcp/`) on
     `guardian-edge` only (zero access to `guardian-internal`, Postgres, seal keys,
     or `anchord`), routed by Caddy at `/mcp` for scoped service accounts.
+  - **Findings:** an AI agent linked over MCP reports what it concluded from the
+    flow store as findings, each resting on cited records or saved queries;
+    people decide what happens to them. Nothing in a finding acts on a node: a
+    suggested block is a button for a person whose role allows it, and an agent
+    blocks only by calling `block_node` itself with `node-control:write`.
   - **Collector:** OpenTelemetry. Both direct Caddy ingress (`GUARDIAN_INGRESS=direct`,
     with optional `GUARDIAN_TLS_CA` PEM support under `GUARDIAN_TLS=own`) and
     Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`, with Zone gRPC and HTTP/2

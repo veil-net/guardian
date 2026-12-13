@@ -1370,6 +1370,208 @@ export const flowRecords = pgTable(
   ],
 );
 
+export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type FindingStatus =
+  'open' | 'acknowledged' | 'not-a-threat' | 'resolved';
+export type FindingCategory =
+  | 'scanning'
+  | 'lateral-movement'
+  | 'command-and-control'
+  | 'exfiltration'
+  | 'credential-access'
+  | 'unusual-cryptography'
+  | 'policy'
+  | 'other';
+export type FindingConfidence = 'low' | 'medium' | 'high';
+
+/** What a finding suggests a person do, and whether they have. */
+export interface SuggestedAction {
+  kind:
+    | 'block_node'
+    | 'unblock_node'
+    | 'revoke_node'
+    | 'inspect_host'
+    | 'rotate_credentials'
+    | 'contact_owner'
+    | 'other';
+  /** The node it is about, where it is about one: one of the finding's. */
+  nodeId: string | null;
+  reason: string;
+  /** Ticked by a person: who, and when. A block or revoke is done where it is done. */
+  done: { by: string; at: string } | null;
+}
+
+/** A query the console can run again, as the agent ran it over MCP. */
+export interface SavedQuery {
+  tool:
+    'search_flow_records' | 'summarize_flow_records' | 'compare_flow_windows';
+  arguments: Record<string, unknown>;
+  /** What it shows, in the agent's words. */
+  label: string | null;
+}
+
+/**
+ * What an AI agent concluded from the flow records, with its evidence and the
+ * steps it suggests; people decide what happens to it (`findings/`).
+ *
+ * **The agent reports; people decide.** A report whose `key` names an open or
+ * acknowledged finding of the realm adds to it. After a person marks one not
+ * a threat, a report with its key is "seen again" on its timeline, and reopens
+ * it only at a higher severity; after one is resolved, the key opens a new
+ * finding linked to it (`previous_id`). A status a person set is the agent's
+ * to leave alone (`status_by`).
+ *
+ * Kept 365 days from its last change, then deleted with its evidence and
+ * timeline. Nothing here is ever carried out: a suggested block is a button a
+ * person may press.
+ */
+export const findings = pgTable(
+  'findings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    /** The agent's own label for "the same thing". */
+    key: text('key'),
+    title: text('title').notNull(),
+    summary: text('summary').notNull(),
+    severity: text('severity').$type<FindingSeverity>().notNull(),
+    category: text('category').$type<FindingCategory>().notNull(),
+    confidence: text('confidence').$type<FindingConfidence>().notNull(),
+    status: text('status').$type<FindingStatus>().notNull().default('open'),
+    /** Who last set the status: the agent, or a person, whose choice holds. */
+    statusBy: text('status_by')
+      .$type<'agent' | 'person'>()
+      .notNull()
+      .default('agent'),
+    /** The nodes it is about, each one of the realm's. */
+    nodeIds: uuid('node_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    actions: jsonb('actions')
+      .$type<SuggestedAction[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    queries: jsonb('queries')
+      .$type<SavedQuery[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** The service account that reported it. */
+    reportedBy: text('reported_by').notNull(),
+    /** The finding this one follows, when its key was resolved before. */
+    previousId: uuid('previous_id').references((): AnyPgColumn => findings.id, {
+      onDelete: 'set null',
+    }),
+    /** The span the agent saw it over, from its evidence or its reports. */
+    firstSeen: timestamp('first_seen', { withTimezone: true }).notNull(),
+    lastSeen: timestamp('last_seen', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    /** When a person first acknowledged it, for the time it took. */
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      'findings_severity_valid',
+      sql`${table.severity} IN ('critical', 'high', 'medium', 'low', 'info')`,
+    ),
+    check(
+      'findings_status_valid',
+      sql`${table.status} IN ('open', 'acknowledged', 'not-a-threat', 'resolved')`,
+    ),
+    check(
+      'findings_category_valid',
+      sql`${table.category} IN ('scanning', 'lateral-movement', 'command-and-control', 'exfiltration', 'credential-access', 'unusual-cryptography', 'policy', 'other')`,
+    ),
+    check(
+      'findings_confidence_valid',
+      sql`${table.confidence} IN ('low', 'medium', 'high')`,
+    ),
+    check(
+      'findings_status_by_valid',
+      sql`${table.statusBy} IN ('agent', 'person')`,
+    ),
+    // A realm's findings, newest first: the Agent page and the overview.
+    index('findings_realm_updated').on(table.realmId, table.updatedAt.desc()),
+    // A report's key, to the finding it adds to.
+    index('findings_realm_key').on(table.realmId, table.key),
+    // The daily prune.
+    index('findings_updated').on(table.updatedAt),
+  ],
+);
+
+/**
+ * A flow record a finding cites, copied when it was cited so it outlives the
+ * flow store's retention: kept 90 days from then, the finding's text longer.
+ * Read only with `flow-records:read` as well as `findings:read`.
+ */
+export const findingEvidence = pgTable(
+  'finding_evidence',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    findingId: uuid('finding_id')
+      .notNull()
+      .references(() => findings.id, { onDelete: 'cascade' }),
+    /** The record's id in the store, as the agent cited it. */
+    recordId: bigint('record_id', { mode: 'number' }).notNull(),
+    /** The record whole, as the store answered it (`FlowQueryService.get`). */
+    record: jsonb('record').$type<Record<string, unknown>>().notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique('finding_evidence_record').on(table.findingId, table.recordId),
+    index('finding_evidence_added').on(table.addedAt),
+  ],
+);
+
+export type FindingAction =
+  | 'reported'
+  | 'added'
+  | 'seen-again'
+  | 'reopened'
+  | 'updated'
+  | 'status'
+  | 'action-done';
+
+/** A finding's timeline: every report, update, status change and action, and who. */
+export const findingEvents = pgTable(
+  'finding_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    findingId: uuid('finding_id')
+      .notNull()
+      .references(() => findings.id, { onDelete: 'cascade' }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    actor: text('actor').$type<'agent' | 'person'>().notNull(),
+    /** Keycloak `sub`, and the name to show: a username, or a service account's. */
+    actorSubject: text('actor_subject').notNull(),
+    actorName: text('actor_name'),
+    action: text('action').$type<FindingAction>().notNull(),
+    /** What changed: a status from and to, a note, a severity, evidence added. */
+    details: jsonb('details')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+  },
+  (table) => [
+    check(
+      'finding_events_actor_valid',
+      sql`${table.actor} IN ('agent', 'person')`,
+    ),
+    index('finding_events_finding_at').on(table.findingId, table.at),
+  ],
+);
+
 /** One CA certificate of an authority, as `conflux cert show` describes it. */
 export interface AuthorityTier {
   role: 'root' | 'issuing';
@@ -1758,6 +1960,8 @@ export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;
 export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;
 export type FlowRecordRow = typeof flowRecords.$inferSelect;
+export type FindingRow = typeof findings.$inferSelect;
+export type FindingEventRow = typeof findingEvents.$inferSelect;
 export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
 export type CertificateRow = typeof certificates.$inferSelect;
 export type CertEndpointRow = typeof certEndpoints.$inferSelect;

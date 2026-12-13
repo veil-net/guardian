@@ -275,26 +275,14 @@ export class FlowQueryService {
     realmId: string,
     who: GuardianPrincipal,
     id: number,
-  ): Promise<FlowRecordView & { nodeName: string | null }> {
-    const C = flowRecords;
-    const [row] = await this.run(who, (tx) =>
-      tx
-        .select({
-          ...Object.fromEntries(FIELDS.map((f) => [f, C[f]])),
-          nodeName: nodes.name,
-        })
-        .from(C)
-        .leftJoin(nodes, eq(nodes.id, C.nodeId))
-        .where(and(eq(C.id, id), eq(C.realmId, realmId)))
-        .limit(1),
-    );
+  ): Promise<CitedRecord> {
+    const [row] = await this.run(who, (tx) => recordsById(tx, realmId, [id]));
     if (!row) {
       throw new NotFoundException(
         `No flow record ${id} in this realm: it may have passed the store's retention.`,
       );
     }
-    const { nodeName, ...fields } = row as Record<string, unknown>;
-    return { ...view(fields), nodeName: (nodeName as string | null) ?? null };
+    return row;
   }
 
   async coverage(realmId: string, who: GuardianPrincipal): Promise<Coverage> {
@@ -559,6 +547,36 @@ function groupExpr(t: Table, g: Group, bucket: Bucket = '1h'): SQL {
     case 'time':
       return sql`date_bin(${sql.raw(`'${BUCKETS[bucket]}'`)}::interval, ${t.endTime}, timestamptz '2000-01-01')`;
   }
+}
+
+/** A record whole, with its node's name: what a finding copies as evidence. */
+export type CitedRecord = FlowRecordView & { nodeName: string | null };
+
+/**
+ * The realm's records by id, each whole, outside any query limit: one record
+ * an agent asks for (`get`), and the records a finding cites
+ * (`FindingsService`). An id that is not the realm's, or has expired, is
+ * simply not among them.
+ */
+export async function recordsById(
+  q: Database | Transaction,
+  realmId: string,
+  ids: number[],
+): Promise<CitedRecord[]> {
+  if (ids.length === 0) return [];
+  const C = flowRecords;
+  const rows = await q
+    .select({
+      ...Object.fromEntries(FIELDS.map((f) => [f, C[f]])),
+      nodeName: nodes.name,
+    })
+    .from(C)
+    .leftJoin(nodes, eq(nodes.id, C.nodeId))
+    .where(and(inArray(C.id, ids), eq(C.realmId, realmId)));
+  return rows.map((row) => {
+    const { nodeName, ...fields } = row as Record<string, unknown>;
+    return { ...view(fields), nodeName: (nodeName as string | null) ?? null };
+  });
 }
 
 /** A row as JSON: the flow id as a decimal string, times as ISO 8601. */

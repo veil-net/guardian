@@ -1152,6 +1152,31 @@ describe('Guardian (e2e)', () => {
         .expect(400);
     });
 
+    it('keeps findings for an agent to report and a person to decide, and shows a user none', async () => {
+      // No agent has reported yet: an auditor reads an empty list.
+      expect(
+        body<{ findings: unknown[]; next: string | null }>(
+          await as('auditor').get(`/findings?realm=${realmId}`).expect(200),
+        ),
+      ).toEqual({ findings: [], next: null });
+      // A person, however privileged, does not report: the agent's account does.
+      const refused = await as('manager')
+        .post(`/realms/${realmId}/findings`)
+        .send({
+          title: 'Port scan',
+          summary: 'A person tried to report this.',
+          severity: 'low',
+          category: 'scanning',
+          confidence: 'low',
+          queries: [
+            { tool: 'search_flow_records', arguments: {}, label: null },
+          ],
+        })
+        .expect(403);
+      expect(JSON.stringify(refused.body)).toMatch(/service account/);
+      await as('user').get('/findings').expect(403);
+    });
+
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
       const view = body<{
         coverage: { reporting: number; lastRecordAt: string | null };

@@ -329,7 +329,7 @@ describe('FlowQueryService', () => {
         NotFoundException,
       );
       const [{ text, values }] = selects();
-      expect(text).toContain('"flow_records"."id" = $');
+      expect(text).toContain('"flow_records"."id" in ($');
       expect(text).toContain('"flow_records"."realm_id" = $');
       expect(values).toEqual(expect.arrayContaining([42, REALM]));
     });

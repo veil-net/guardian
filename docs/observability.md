@@ -139,6 +139,18 @@ The same batches are also kept record by record in `flow_records`, before the in
   - Filters: window (`from`, `to`, the last hour by default), nodes, source, role, process, unit, user, transport, protocol, application, key exchange, peer, end reason, client or server address or network (CIDR), server name exactly or `*.` and every name under it, ports, minimum bytes, joined midway.
   - Limits: a window spans at most 7 days, a statement runs at most 10 s, read only, and an account makes at most 60 queries a minute across these routes; a refusal says which limit and how to narrow the query. Answers name the fields whose words a remote party or a host's user chose (`untrusted`).
 
+### Findings
+
+What an AI agent concluded from the flow store, with the records it rests on and the steps it suggests; people decide what happens to it. Three tables of their own: `findings`, `finding_evidence` and `finding_events`.
+
+- **The agent reports; people decide.** Only a service account with `findings:write` reports (`POST /realms/:realmId/findings`) and updates (`POST …/findings/:id/updates`: evidence, a note, severity, or closing a finding it judges benign). Only a person with `findings:write` operating the realm (`guardian-manager`, `guardian-admin`) acknowledges, marks not a threat, resolves or opens one again (`POST …/:id/status`) and ticks a suggested step done (`POST …/:id/actions/:index/done`). The agent never changes a status a person set.
+- **Evidence is required:** a report cites at least one flow record or one saved query the console can run again. At most 200 record ids a call and 1,000 a finding, each the realm's and still in the store; a refusal names the first that is not. Each record is copied whole into `finding_evidence` when cited, so it outlives the store's retention.
+- **A key for "the same thing":** a report whose `key` names an open or acknowledged finding of the realm adds to it (its title, summary and confidence become the latest report's, its severity is raised and never lowered, its nodes, steps and queries are added to). After Not a threat, a report with the key is "seen again" on the timeline without reopening it, unless it is more severe. After Resolved, the key opens a new finding linked to the old one. Reports of one key are taken one at a time.
+- **Nothing is carried out.** A suggested block, unblock or revoke is a button for a person whose role allows it; the step is ticked once they have made it where it is made, and the block itself is logged in `control_events` as any block. An agent blocks a node only by calling `block_node` itself, with `node-control:write`.
+- **The timeline:** every report, update, status change and step ticked, with who: the service account or the person.
+- **Reads** (`findings:read`: `guardian-auditor`, `guardian-manager` in permitted realms, `guardian-admin`, service accounts granted it; never `guardian-user`): `GET /findings` (the caller's realms, most recently changed first, by status, severity, category, realm or node, 200 a page with a cursor) and `GET /realms/:realmId/findings/:id` (one whole, with its timeline). Its evidence records only with `flow-records:read` as well.
+- **Retention:** a finding is deleted with its timeline 365 days after its last change; its copied records 90 days after they were cited. Both hourly from boot.
+
 ### Risk classification
 
 Risk tiers are computed dynamically at read time (`api/src/inventory/inventory.risk.ts`) so policy switches (`?policy=nist|cnsa`) apply immediately to historical data:

@@ -16,6 +16,7 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
+import { FindingsModule } from './findings/findings.module';
 import { HealthModule } from './health/health.module';
 import inventoryConfig from './inventory/inventory.config';
 import { InventoryModule } from './inventory/inventory.module';
@@ -114,6 +115,7 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // handed over by the collector and read by auditors. A view, like
     // ObservabilityModule, with a table of its own; nothing depends on it.
     InventoryModule,
+    FindingsModule,
 
     // The certificates this guardian issues and the TLS endpoints it probes,
     // made and checked by conflux cert. Its own tables; nothing depends on it.
