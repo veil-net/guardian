@@ -103,10 +103,14 @@ function needs(w: Wants): Set<ServiceAccountPermission> {
  * The account's scopes once its tasks change from `before` to `after`: what
  * `before` needed comes off, what `after` needs goes on (only what `within`
  * lets on, when given), and a scope the account holds that `before` does not
- * explain stays (an admin cannot give an agent's account scopes, so that is
- * only drift: a change of the account whose tasks were not saved after it). A
- * write a task needs stands for its read, so that read is not stored beside
- * it; such a read is, so it stays when the write goes.
+ * explain stays. An admin cannot give an agent's account scopes, so that is
+ * only drift: a change of the account whose task rows were not saved after it
+ * (a turn-on, or blocking switched on), or a task saved off whose account
+ * change then failed. A caller taking a task or blocking away passes it in
+ * `before` whatever its row says, so its own scopes go; `followOwner`, passing
+ * every task, takes back the rest. A write a task needs stands for its read,
+ * so that read is not stored beside it; such a read is, so it stays when the
+ * write goes.
  */
 export function scopesAfter(
   current: readonly string[],
@@ -376,16 +380,18 @@ export class AgentAccountService {
         block: now.blockNodes,
       };
       // The task goes off first, so an admin's enable in between reads it
-      // off (`ServiceAccountsService`); a change of the account that fails
-      // after it is narrowed by the hourly follow.
+      // off (`ServiceAccountsService`). A change of the account that fails
+      // after it is finished by the request sent again, since the task's
+      // scopes come off whatever its row says, or by the hourly follow.
       await this.setTask(this.db, who.subject, task, { enabled: false });
+      const had: Wants = { ...before, tasks: [...before.tasks, task] };
       let paused = false;
       const account = now.account
         ? await this.accounts.update(
             now.account.id,
             (current) => {
               const change: UpdateServiceAccountDto = {
-                scopes: scopesAfter(current.scopes, before, after),
+                scopes: scopesAfter(current.scopes, had, after),
               };
               // Off is off: guardian pauses it, recorded with the disable in
               // the same turn, so the next task turned on enables it again.
@@ -421,11 +427,14 @@ export class AgentAccountService {
       const live = linked(now);
       const before = wants(now);
       const after = { ...before, block: blockNodes };
-      // Taking blocking away is never refused, whatever the owner now holds.
+      // Taking blocking away is never refused, whatever the owner now holds,
+      // and takes `node-control:write` off whatever the switch's row says
+      // (one switched on whose row was never written).
       if (blockNodes) capped(who, after);
+      const had = blockNodes ? before : { ...before, block: true };
       const account = await this.accounts.update(
         live.id,
-        (current) => ({ scopes: scopesAfter(current.scopes, before, after) }),
+        (current) => ({ scopes: scopesAfter(current.scopes, had, after) }),
         actor,
         'agent',
       );
@@ -495,7 +504,8 @@ export class AgentAccountService {
    * only a task now off needs; its realms narrow to those they still operate.
    * With no realm left, nothing their role lets it read, or no task on, it is
    * disabled, every task off, holding what an agent with no task holds. It
-   * never widens anything, a scope its tasks need that it lacks included, and
+   * never widens anything, a scope its tasks need that it lacks included (a
+   * base read aside, which a write made for another reason may put back), and
    * an agent already brought down is left alone.
    */
   followOwner(owner: Owner, actor: Actor): Promise<void> {

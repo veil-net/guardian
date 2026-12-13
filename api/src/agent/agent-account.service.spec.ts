@@ -39,6 +39,7 @@ const actorOf = (who: GuardianPrincipal): Actor => ({
   sourceAddr: null,
 });
 const BASE = ['realms:read', 'nodes:read', 'telemetry:read'];
+const HUNT_SCOPES = ['flow-records:read', 'findings:write'];
 const ALL_REALMS = 'all' as ServiceAccountView['realmScope'];
 const sorted = (s: readonly string[]) => [...s].sort();
 
@@ -501,6 +502,33 @@ describe('AgentAccountService', () => {
     expect(seen).toEqual([['hunt', false]]);
     expect(applied[0]).toMatchObject({ enabled: false });
     expect(view.pausedByTasks).toBe(true);
+  });
+
+  it('takes the task’s scopes off whatever its row says, so a retry after a failed account change finishes the job', async () => {
+    // The hunt's row went off, and the account change after it failed: the
+    // account still holds the hunt's scopes beside the plan's.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['quantum-safety'],
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:write']));
+    expect(applied[0].enabled).toBeUndefined();
+  });
+
+  it('takes node-control:write off whatever the switch’s row says, so a retry finishes the job', async () => {
+    // Blocking was switched on and its row never written: switching it off
+    // takes the scope all the same.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:read', ...HUNT_SCOPES, 'node-control:write'],
+      ['hunt'],
+    );
+    await service().setBlock(ROOT, false, actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT_SCOPES]),
+    );
   });
 
   it('adds node-control:write only with the switch on, and takes it away again', async () => {
@@ -1260,6 +1288,44 @@ describe('AgentAccountService.followOwner', () => {
     );
     expect(accounts.update).not.toHaveBeenCalled();
     expect(taskWrites()).toEqual([]);
+    expect(blockWrites()).toEqual([]);
+  });
+
+  it('never widens on a write made for another reason: a task’s or blocking’s scope the agent does not hold stays off', async () => {
+    // The plan's write goes (a manager holds none); the hunt's scopes, which
+    // its row says are on and the account lacks, stay off.
+    agent(['hunt'], [...BASE, 'inventory:read', 'inventory:write']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read']),
+    );
+    // The plan's scope goes (its row is off); blocking, which its row says is
+    // on and the account lacks, stays off.
+    agent(['hunt'], [...BASE, 'inventory:write', ...HUNT], { block: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[1].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT]),
+    );
+    expect(blockWrites()).toEqual([]);
+  });
+
+  it('takes back blocking’s scope its row says is off', async () => {
+    // Blocking was switched on, and the switch's row never written.
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT, 'node-control:write']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT]),
+    );
+    expect(applied[0].enabled).toBeUndefined();
     expect(blockWrites()).toEqual([]);
   });
 

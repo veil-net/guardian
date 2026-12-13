@@ -84,7 +84,7 @@ export class LastRunQueryDto {
   @IsIn(TASKS)
   task!: AgentTask;
 
-  /** A run of this realm alone: where its last check-in ended. Lower-cased, as realm ids are kept. */
+  /** A run of this realm alone: from where its latest checked-in span ended. Lower-cased, as realm ids are kept. */
   @IsOptional()
   @trimLower()
   @IsUUID()
