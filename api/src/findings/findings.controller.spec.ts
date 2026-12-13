@@ -1,7 +1,10 @@
-import { type INestApplication, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  type INestApplication,
+  NotFoundException,
+} from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
@@ -12,6 +15,7 @@ import { requestPipe } from '../common/dto';
 import { RealmService } from '../realm/realm.service';
 import { FindingsController } from './findings.controller';
 import { FindingsService } from './findings.service';
+import { principalFromHeaders } from '../testing/principal-header';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
 const OTHER = '0b6c1a5e-0000-4000-8000-0000000000bb';
@@ -26,7 +30,7 @@ const FINDING = '7a1c2a5e-0000-4000-8000-0000000000f1';
 describe('FindingsController', () => {
   let app: INestApplication<App>;
   const service = {
-    list: jest.fn().mockResolvedValue({ findings: [], next: null }),
+    list: jest.fn().mockResolvedValue({ items: [], next: null }),
     get: jest.fn().mockResolvedValue({ id: FINDING }),
     report: jest.fn().mockResolvedValue({ id: FINDING, outcome: 'created' }),
     update: jest.fn().mockResolvedValue({ id: FINDING }),
@@ -34,11 +38,15 @@ describe('FindingsController', () => {
     actionDone: jest.fn().mockResolvedValue({ id: FINDING }),
     summary: jest.fn().mockResolvedValue({ days: 30 }),
   };
+  /** A caller whose `x-access` says `viewer` may read the realm, not operate it. */
   const access = {
-    assertRealmAccess: jest.fn((realmId: string) =>
-      realmId === OTHER
-        ? Promise.reject(new NotFoundException('Realm not found.'))
-        : Promise.resolve(),
+    assertRealmAccess: jest.fn(
+      (realmId: string, user: { access?: string }, level: string) =>
+        realmId === OTHER
+          ? Promise.reject(new NotFoundException('Realm not found.'))
+          : user.access === 'viewer' && level === 'operator'
+            ? Promise.reject(new ForbiddenException('Viewer access only.'))
+            : Promise.resolve(),
     ),
   };
   const realms = { findOne: jest.fn().mockResolvedValue({ id: REALM }) };
@@ -55,25 +63,7 @@ describe('FindingsController', () => {
     }).compile();
 
     app = module.createNestApplication();
-    app.use((req: Request, _res: Response, next: NextFunction) => {
-      const roles = String(req.headers['x-roles'] ?? '')
-        .split(',')
-        .filter(Boolean);
-      const scopes = req.headers['x-scopes'];
-      Object.assign(req, {
-        user:
-          scopes === undefined
-            ? { subject: 'someone', roles }
-            : {
-                subject: 'service-account-guardian-sa-ai-agent',
-                roles: ['guardian-service-account'],
-                kind: 'service',
-                scopes: String(scopes).split(','),
-                realmScope: 'all',
-              },
-      });
-      next();
-    });
+    app.use(principalFromHeaders);
     app.useGlobalPipes(requestPipe());
     await app.init();
   });
@@ -184,7 +174,134 @@ describe('FindingsController', () => {
       expect.objectContaining({ days: 7, from: '2026-12-07T00:00:00.000Z' }),
     );
     await as(GuardianRole.Auditor).get('/findings/summary?days=91').expect(400);
+    // The reader's zone, by its IANA name, and nothing else.
+    for (const tz of ['Mars/Olympus', 'Europe/London;drop', '%2B05:00']) {
+      await as(GuardianRole.Auditor)
+        .get(`/findings/summary?tz=${tz}`)
+        .expect(400);
+    }
+    await as(GuardianRole.Auditor)
+      .get('/findings/summary?tz=Europe/London')
+      .expect(200);
+    expect(service.summary).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tz: 'Europe/London' }),
+    );
     await as(GuardianRole.User).get('/findings/summary').expect(403);
+  });
+
+  it('holds each route to its level of the realm: a viewer reads, an operator decides', async () => {
+    const viewer = (req: supertest.Test) =>
+      req.set('x-roles', GuardianRole.Manager).set('x-access', 'viewer');
+    const levelOf = () => access.assertRealmAccess.mock.calls.at(-1)?.[2];
+
+    await viewer(http().get(`${base}/${FINDING}`)).expect(200);
+    expect(levelOf()).toBe('viewer');
+    await viewer(http().post(`${base}/${FINDING}/status`))
+      .send({ status: 'not-a-threat' })
+      .expect(403);
+    expect(levelOf()).toBe('operator');
+    await viewer(http().post(`${base}/${FINDING}/actions/0/done`)).expect(403);
+    expect(levelOf()).toBe('operator');
+    expect(service.setStatus).not.toHaveBeenCalled();
+    expect(service.actionDone).not.toHaveBeenCalled();
+  });
+
+  it('looks the realm up only for a report, which needs it to exist; the finding’s own read answers 404 for the rest', async () => {
+    await as(GuardianRole.Auditor).get(`${base}/${FINDING}`).expect(200);
+    await as(GuardianRole.Manager)
+      .post(`${base}/${FINDING}/status`)
+      .send({ status: 'acknowledged' })
+      .expect(200);
+    expect(realms.findOne).not.toHaveBeenCalled();
+    await agent('findings:write').post(base).send(REPORT).expect(201);
+    expect(realms.findOne).toHaveBeenCalledWith(REALM);
+  });
+
+  it('refuses each field of a report, an update, a decision and a list out of bounds', async () => {
+    const report = (over: Record<string, unknown>) =>
+      agent('findings:write')
+        .post(base)
+        .send({ ...REPORT, ...over });
+    for (const over of [
+      { key: 'has space' },
+      { key: 'k'.repeat(201) },
+      { nodes: Array.from({ length: 51 }, () => NODE) },
+      { nodes: ['web1'] },
+      { actions: [{ kind: 'shut_down', node: NODE, reason: 'x' }] },
+      { actions: [{ kind: 'block_node', node: 'web1', reason: 'x' }] },
+      { actions: [{ kind: 'block_node', node: NODE, reason: '   ' }] },
+      {
+        actions: [
+          {
+            kind: 'block_node',
+            node: NODE,
+            reason: 'x',
+            done: { by: 'agent', at: '2026-12-13T00:00:00Z' },
+          },
+        ],
+      },
+      { queries: [{ tool: 'drop_table', arguments: {} }] },
+      { queries: [{ tool: 'search_flow_records', arguments: 'all' }] },
+      {
+        queries: Array.from({ length: 21 }, () => ({
+          tool: 'search_flow_records',
+          arguments: {},
+        })),
+      },
+      {
+        queries: [
+          {
+            tool: 'search_flow_records',
+            arguments: {},
+            label: 'x'.repeat(201),
+          },
+        ],
+      },
+      { firstSeen: 'yesterday' },
+    ]) {
+      await report(over).expect(400);
+    }
+    expect(service.report).not.toHaveBeenCalled();
+
+    await agent('findings:write')
+      .post(`${base}/${FINDING}/updates`)
+      .send({ severity: 'urgent' })
+      .expect(400);
+    await as(GuardianRole.Manager)
+      .post(`${base}/${FINDING}/status`)
+      .send({ status: 'ignored' })
+      .expect(400);
+    expect(service.update).not.toHaveBeenCalled();
+    expect(service.setStatus).not.toHaveBeenCalled();
+
+    for (const query of [
+      'limit=0',
+      'limit=201',
+      'cursor=not%20a%20cursor',
+      'severity=urgent',
+      'category=phishing',
+      'node=web1',
+      'realm=everywhere',
+    ]) {
+      await as(GuardianRole.Auditor).get(`/findings?${query}`).expect(400);
+    }
+    expect(service.list).not.toHaveBeenCalled();
+    await as(GuardianRole.Auditor)
+      .get(
+        `/findings?limit=200&severity=high,critical&category=scanning&node=${NODE}&realm=${REALM}`,
+      )
+      .expect(200);
+    expect(service.list).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        limit: 200,
+        severity: ['high', 'critical'],
+        category: ['scanning'],
+        node: NODE,
+        realm: REALM,
+      }),
+    );
   });
 
   it('shows a user no findings', async () => {

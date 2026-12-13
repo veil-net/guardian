@@ -42,7 +42,9 @@ import {
  * operating the realm, or an admin): `FindingsService` holds each to its side.
  *
  * Scoped as every realm route is: the realm by its id (404 if there is none,
- * or it is not the caller's), and its own findings.
+ * or it is not the caller's), and its own findings. Only a report looks the
+ * realm up, so that one for a realm that does not exist is a 404; every other
+ * route reads a finding of the realm, which answers 404 for none.
  */
 @Controller()
 export class FindingsController {
@@ -79,7 +81,8 @@ export class FindingsController {
     @Body() body: ReportFindingDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReportOutcome> {
-    await this.realm(realmId, user, 'operator');
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    await this.realms.findOne(realmId);
     return this.findings.report(realmId, user, body);
   }
 
@@ -90,7 +93,7 @@ export class FindingsController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<FindingDetail> {
-    await this.realm(realmId, user, 'viewer');
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
     return this.findings.get(realmId, user, id);
   }
 
@@ -103,7 +106,7 @@ export class FindingsController {
     @Body() body: UpdateFindingDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Pick<FindingView, 'id' | 'status' | 'severity'>> {
-    await this.realm(realmId, user, 'operator');
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.findings.update(realmId, user, id, body);
   }
 
@@ -116,7 +119,7 @@ export class FindingsController {
     @Body() body: FindingStatusDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Pick<FindingView, 'id' | 'status'>> {
-    await this.realm(realmId, user, 'operator');
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.findings.setStatus(realmId, user, id, body);
   }
 
@@ -129,17 +132,7 @@ export class FindingsController {
     @Param('index', ParseIntPipe) index: number,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Pick<FindingView, 'id' | 'actions'>> {
-    await this.realm(realmId, user, 'operator');
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
     return this.findings.actionDone(realmId, user, id, index);
-  }
-
-  /** The caller may reach the realm at this level, and it exists. */
-  private async realm(
-    realmId: string,
-    user: GuardianPrincipal,
-    level: 'viewer' | 'operator',
-  ) {
-    await this.realmAccess.assertRealmAccess(realmId, user, level);
-    await this.realms.findOne(realmId);
   }
 }

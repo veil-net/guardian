@@ -9,6 +9,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsTimeZone,
   IsUUID,
   Matches,
   Max,
@@ -70,6 +71,13 @@ export const ACTION_KINDS = [
   'other',
 ] as const satisfies readonly SuggestedAction['kind'][];
 
+/** The steps that act on a node, so name the node they act on. */
+export const NODE_ACTION_KINDS: ReadonlySet<SuggestedAction['kind']> = new Set([
+  'block_node',
+  'unblock_node',
+  'revoke_node',
+]);
+
 export const QUERY_TOOLS = [
   'search_flow_records',
   'summarize_flow_records',
@@ -78,14 +86,20 @@ export const QUERY_TOOLS = [
 
 /** Record ids one call may cite. */
 export const MAX_RECORDS_PER_CALL = 200;
-/** Records one finding may hold, over every report and update. */
-export const MAX_EVIDENCE = 1000;
+/** Records one finding may hold, over every report and update: the design's "up to 200 record ids". */
+export const MAX_EVIDENCE = 200;
 export const MAX_TITLE = 200;
 export const MAX_SUMMARY = 4000;
 export const MAX_NOTE = 2000;
 export const MAX_NODES = 50;
+/** Suggested steps one call may bring. */
 export const MAX_ACTIONS = 10;
+/** Suggested steps one finding may hold, over every report. */
+export const MAX_FINDING_ACTIONS = 20;
+/** Saved queries one call may bring. */
 export const MAX_QUERIES = 20;
+/** Saved queries one finding may hold, over every report and update. */
+export const MAX_FINDING_QUERIES = 50;
 /** A saved query's arguments, as JSON. */
 export const MAX_QUERY_JSON = 4000;
 
@@ -116,7 +130,10 @@ export class SuggestedActionDto {
   @IsIn(ACTION_KINDS)
   kind!: SuggestedAction['kind'];
 
-  /** The node it is about, one of the finding's `nodes`. */
+  /**
+   * The node it is about: one of this report's `nodes`, or a node the finding
+   * its key names already has. Required for a block, unblock or revoke.
+   */
   @IsOptional()
   @IsUUID('4')
   node?: string;
@@ -128,7 +145,12 @@ export class SuggestedActionDto {
   reason!: string;
 }
 
-/** A query the console can run again, as the agent ran it. */
+/**
+ * A query the console can run again, as the agent ran it: its `arguments` are
+ * held to what its tool's route takes (`flow-query.dto.ts`), without `realmId`,
+ * since the finding names its realm, and name the window it ran over (`from`
+ * and `to`, and a comparison's baseline), so a rerun shows what the agent saw.
+ */
 export class SavedQueryDto {
   @IsIn(QUERY_TOOLS)
   tool!: SavedQuery['tool'];
@@ -209,7 +231,7 @@ export class ReportFindingDto extends EvidenceDto {
   @Type(() => SuggestedActionDto)
   actions?: SuggestedActionDto[];
 
-  /** The span it was seen over; from its records when absent. */
+  /** The span it was seen over; from its records when absent. In order, and not in the future. */
   @IsOptional()
   @IsISO8601({ strict: true })
   firstSeen?: string;
@@ -295,6 +317,7 @@ export class FindingListQueryDto {
   @Max(200)
   limit?: number;
 
+  /** The `next` a page gave, unchanged (`common/paging.ts`). */
   @IsOptional()
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{1,200}$/)
@@ -310,10 +333,28 @@ export class FindingSummaryQueryDto {
   @IsUUID('4')
   realm?: string;
 
-  /** When the chart's first day starts, the reader's midnight: today's UTC midnight less `days - 1` days when absent. */
+  /**
+   * When the chart's first day starts, the reader's midnight: when absent, the
+   * midnight `days - 1` days before today, in `tz` (UTC without it).
+   */
   @IsOptional()
   @IsISO8601({ strict: true })
   from?: string;
+
+  /**
+   * The reader's time zone, by its IANA name (`Europe/London`): each day of the
+   * chart runs midnight to midnight there, a daylight-saving change included.
+   * Without it, days are 24 hours each from `from`.
+   */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/, {
+    message: 'tz must be an IANA time zone name, such as Europe/London',
+  })
+  @IsTimeZone({
+    message: 'tz must be an IANA time zone name, such as Europe/London',
+  })
+  tz?: string;
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>

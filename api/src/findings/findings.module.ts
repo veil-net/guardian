@@ -13,6 +13,5 @@ import { FindingsService } from './findings.service';
   imports: [RealmModule],
   controllers: [FindingsController],
   providers: [FindingsService],
-  exports: [FindingsService],
 })
 export class FindingsModule {}

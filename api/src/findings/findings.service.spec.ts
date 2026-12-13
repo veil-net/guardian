@@ -4,16 +4,17 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { getTableColumns } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { encodeCursor } from '../common/paging';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import { FIELDS } from '../flow-records/flow-query.dto';
 import type { ReportFindingDto } from './findings.dto';
 import { FindingsService } from './findings.service';
+import { arrayRow, pgStandIn } from '../testing/pg-stand-in';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
 const NODE = '6f1c2a5e-0000-4000-8000-000000000001';
@@ -38,8 +39,18 @@ const AUDITOR: GuardianPrincipal = {
   username: 'bob',
   roles: [GuardianRole.Auditor],
 };
+const AUDITOR_NO_RECORDS: GuardianPrincipal = {
+  ...AGENT,
+  scopes: ['findings:read'],
+};
+const DEFAULT_LIMIT = 50;
 const NOW = Date.UTC(2026, 11, 13, 12);
 const DAY = 86_400_000;
+/** A saved query's window: the hour before NOW. */
+const W = {
+  from: new Date(NOW - 3_600_000).toISOString(),
+  to: new Date(NOW).toISOString(),
+};
 
 /** A finding row as `pg` hands it in array mode, in the table's column order. */
 function findingRow(over: Partial<schema.FindingRow> = {}): unknown[] {
@@ -66,9 +77,7 @@ function findingRow(over: Partial<schema.FindingRow> = {}): unknown[] {
     acknowledgedAt: null,
     ...over,
   };
-  return Object.keys(getTableColumns(schema.findings)).map(
-    (k) => row[k as keyof schema.FindingRow],
-  );
+  return arrayRow(schema.findings, row);
 }
 
 /** A flow record as `recordsById` selects it: every field, then the node's name. */
@@ -89,21 +98,9 @@ function recordRow(id: number): unknown[] {
  * statement each pattern matches.
  */
 describe('FindingsService', () => {
-  let statements: { text: string; values: unknown[] }[];
-  let answers: [RegExp, unknown[][]][];
   let readable: string[] | null;
 
-  const client = {
-    query: jest.fn(
-      (config: { text: string } | string, values: unknown[] = []) => {
-        const text = typeof config === 'string' ? config : config.text;
-        statements.push({ text, values });
-        const at = answers.findIndex(([re]) => re.test(text));
-        const rows = at >= 0 ? answers.splice(at, 1)[0][1] : [];
-        return Promise.resolve({ rows, rowCount: rows.length });
-      },
-    ),
-  };
+  const { client, statements, answers, reset } = pgStandIn();
   const realmAccess = {
     readableRealmIds: jest.fn(() => Promise.resolve(readable)),
   } as unknown as RealmAccessService;
@@ -131,20 +128,43 @@ describe('FindingsService', () => {
     actions: [{ kind: 'block_node', node: NODE, reason: 'It is scanning.' }],
   };
 
-  /** What a report of REPORT reads before it writes. */
-  const realmHas = (latest: unknown[] | null, evidence = 0) => {
+  /** The finding a key names, as the report's locked select reads it. */
+  const keyed = (
+    status: schema.FindingStatus,
+    severity: schema.FindingSeverity,
+    over: {
+      id?: string;
+      nodeIds?: string[];
+      actions?: schema.SuggestedAction[];
+      queries?: schema.SavedQuery[];
+    } = {},
+  ): unknown[] => [
+    over.id ?? FINDING,
+    status,
+    severity,
+    over.nodeIds ?? [NODE],
+    over.actions ?? [],
+    over.queries ?? [],
+  ];
+
+  /** What a report of REPORT reads before it writes: `held` of its records the finding already has. */
+  const realmHas = (latest: unknown[] | null, evidence = 0, held = 0) => {
     answers.push(
       [/from "nodes"/, [[NODE]]],
       [/from "flow_records"/, [recordRow(41), recordRow(42)]],
       [/from "findings" where .*"key"/, latest ? [latest] : []],
-      [/count\(\*\).*"finding_evidence"/, [[evidence]]],
+      [/count\(\*\).*"finding_evidence"/, [[evidence, held]]],
       [/^insert into "findings"/, [[FINDING]]],
     );
   };
+  const keyedSelect = () =>
+    statements.find((s) => /from "findings" where .*"key"/.test(s.text))!;
+  /** The JSON of a statement's values, to look for what it carried. */
+  const carried = (values: unknown[]) =>
+    values.filter((v): v is string => typeof v === 'string').join('\n');
 
   beforeEach(() => {
-    statements = [];
-    answers = [];
+    reset();
     readable = null;
     jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate'] });
   });
@@ -167,13 +187,176 @@ describe('FindingsService', () => {
     });
 
     it('refuses an action about a node the finding is not about', async () => {
+      realmHas(null);
       await expect(
         service().report(REALM, AGENT, {
           ...REPORT,
           actions: [{ kind: 'block_node', node: STRANGER, reason: 'x' }],
         }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow(
+        `A suggested block_node names node ${STRANGER}, which is not among this finding's nodes`,
+      );
+      expect(writes('findings')).toEqual([]);
+    });
+
+    it('takes an action about a node the finding already has, though this report names none', async () => {
+      realmHas(keyed('open', 'high', { nodeIds: [NODE] }));
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          nodes: [],
+          actions: [{ kind: 'inspect_host', node: NODE, reason: 'Look.' }],
+        }),
+      ).resolves.toMatchObject({ outcome: 'added' });
+    });
+
+    it('refuses a block, unblock or revoke that names no node', async () => {
+      for (const kind of [
+        'block_node',
+        'unblock_node',
+        'revoke_node',
+      ] as const) {
+        await expect(
+          service().report(REALM, AGENT, {
+            ...REPORT,
+            actions: [{ kind, reason: 'It is scanning.' }],
+          }),
+        ).rejects.toThrow(`A suggested ${kind} needs the node it is about`);
+      }
       expect(statements).toEqual([]);
+    });
+
+    it('refuses a saved query its tool would not run again, and says why', async () => {
+      const query = (args: Record<string, unknown>) => ({
+        ...REPORT,
+        records: [],
+        queries: [{ tool: 'search_flow_records' as const, arguments: args }],
+      });
+      // As the MCP tool was called, with the realm in its arguments.
+      await expect(
+        service().report(
+          REALM,
+          AGENT,
+          query({ realmId: REALM, process: ['nc'] }),
+        ),
+      ).rejects.toThrow(
+        /Saved query 1 \(search_flow_records\).*realmId should not exist/,
+      );
+      await expect(
+        service().report(REALM, AGENT, query({ process: 'python3' })),
+      ).rejects.toThrow(/process must be an array/);
+      // A rerun shows the window the agent cited, so the query names it.
+      await expect(
+        service().report(REALM, AGENT, query({ process: ['nc'] })),
+      ).rejects.toThrow(
+        /Saved query 1 \(search_flow_records\) needs from and to/,
+      );
+      await expect(
+        service().report(
+          REALM,
+          AGENT,
+          query({ from: new Date(NOW - 8 * DAY).toISOString(), to: W.to }),
+        ),
+      ).rejects.toThrow(/spans at most 7 days/);
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          queries: [
+            {
+              tool: 'summarize_flow_records',
+              arguments: { from: '2026-12-13T10:00:00.000Z' },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/Saved query 1 \(summarize_flow_records\).*groupBy/);
+      expect(statements).toEqual([]);
+
+      realmHas(null);
+      await expect(
+        service().report(
+          REALM,
+          AGENT,
+          query({
+            from: '2026-12-13T10:00:00.000Z',
+            to: '2026-12-13T11:00:00.000Z',
+            process: ['nc'],
+          }),
+        ),
+      ).resolves.toMatchObject({ outcome: 'created' });
+    });
+
+    it('refuses a span that ends before it starts, or in the future', async () => {
+      realmHas(null);
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          firstSeen: new Date(NOW).toISOString(),
+          lastSeen: new Date(NOW - DAY).toISOString(),
+        }),
+      ).rejects.toThrow(/after it was last seen/);
+      realmHas(null);
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          lastSeen: '2099-01-01T00:00:00.000Z',
+        }),
+      ).rejects.toThrow(/in the future/);
+      expect(writes('findings')).toEqual([]);
+    });
+
+    it('reads the realm’s nodes, records and keyed finding alone, the finding locked against a person’s change', async () => {
+      realmHas(keyed('open', 'high'));
+      await service().report(REALM, AGENT, REPORT);
+      for (const table of ['nodes', 'flow_records']) {
+        const read = statements.find((s) =>
+          new RegExp(`from "${table}"`).test(s.text),
+        )!;
+        expect(read.text).toMatch(
+          new RegExp(`"${table}"."realm_id" = \\$\\d+`),
+        );
+        expect(read.values).toContain(REALM);
+      }
+      const select = keyedSelect();
+      expect(select.text).toMatch(/"findings"."realm_id" = \$\d+/);
+      expect(select.values).toEqual(
+        expect.arrayContaining([REALM, 'scan-from-web1']),
+      );
+      expect(select.text).toMatch(/ for update$/);
+      // An open finding of the key first, should a person have opened an
+      // older one again after a later one followed it.
+      expect(select.text).toMatch(
+        /order by "findings"."status" in \('open', 'acknowledged'\) desc, "findings"."created_at" desc/,
+      );
+    });
+
+    it('keeps what each report said on the timeline', async () => {
+      realmHas(null);
+      await service().report(REALM, AGENT, REPORT);
+      realmHas(keyed('not-a-threat', 'high'));
+      await service().report(REALM, AGENT, {
+        ...REPORT,
+        summary: 'web1 scanned db1 again.',
+        confidence: 'high',
+      });
+      const [reported, seen] = events();
+      expect(reported).toContain('reported');
+      for (const said of [
+        '"title":"Port scan from web1"',
+        '"summary":"web1 reached 400 ports on db1 in a minute."',
+        '"category":"scanning"',
+        '"confidence":"medium"',
+      ]) {
+        expect(carried(reported)).toContain(said);
+      }
+      expect(seen).toContain('seen-again');
+      expect(carried(seen)).toContain('"summary":"web1 scanned db1 again."');
+      expect(carried(seen)).toContain('"confidence":"high"');
+    });
+
+    it('stamps each timeline entry when it is written, not when its transaction began', async () => {
+      realmHas(null);
+      await service().report(REALM, AGENT, REPORT);
+      expect(writes('finding_events')[0].text).toMatch(/clock_timestamp\(\)/);
     });
 
     it('refuses a node that is not the realm’s', async () => {
@@ -254,7 +437,7 @@ describe('FindingsService', () => {
     });
 
     it('adds to an open finding with its key, raising its severity', async () => {
-      realmHas([FINDING, 'open', 'medium', [], []]);
+      realmHas(keyed('open', 'medium'));
       await expect(service().report(REALM, AGENT, REPORT)).resolves.toEqual({
         id: FINDING,
         outcome: 'added',
@@ -265,21 +448,50 @@ describe('FindingsService', () => {
       ]);
       expect(writes('findings')[0].values).toContain('high');
       expect(events()[0]).toContain('added');
+      // The timeline says what it was raised from, as a change of severity.
+      expect(carried(events()[0])).toContain(
+        '"severity":{"from":"medium","to":"high"}',
+      );
+    });
+
+    it('logs a repeat report’s own severity when it raises nothing', async () => {
+      realmHas(keyed('open', 'critical'));
+      await service().report(REALM, AGENT, REPORT);
+      expect(carried(events()[0])).toContain('"severity":"high"');
+      expect(carried(events()[0])).not.toContain('"from"');
     });
 
     it('after Not a threat, records a report as seen again and leaves its status', async () => {
-      realmHas([FINDING, 'not-a-threat', 'high', [], []]);
+      realmHas(keyed('not-a-threat', 'high'));
       await expect(service().report(REALM, AGENT, REPORT)).resolves.toEqual({
         id: FINDING,
         outcome: 'seen-again',
         status: 'not-a-threat',
       });
-      expect(writes('findings')[0].text).not.toMatch(/"status"/);
+      // Only its span moves: its text, severity, steps, queries and place
+      // in the list stay as the person left them.
+      const [update] = writes('findings');
+      for (const column of [
+        'status',
+        'title',
+        'summary',
+        'severity',
+        'actions',
+        'queries',
+        'node_ids',
+        'updated_at',
+      ]) {
+        expect(update.text).not.toMatch(new RegExp(`"${column}"`));
+      }
+      expect(update.text).toMatch(/"last_seen" = greatest/);
+      expect(writes('finding_evidence')[0].values).toEqual(
+        expect.arrayContaining([FINDING, 41, 42]),
+      );
       expect(events()[0]).toContain('seen-again');
     });
 
     it('after Not a threat, reopens it for a more severe report', async () => {
-      realmHas([FINDING, 'not-a-threat', 'low', [], []]);
+      realmHas(keyed('not-a-threat', 'low'));
       await expect(service().report(REALM, AGENT, REPORT)).resolves.toEqual({
         id: FINDING,
         outcome: 'reopened',
@@ -289,11 +501,14 @@ describe('FindingsService', () => {
         expect.arrayContaining(['open', 'agent', 'high']),
       );
       expect(events()[0]).toContain('reopened');
+      expect(carried(events()[0])).toContain(
+        '"severity":{"from":"low","to":"high"}',
+      );
     });
 
     it('after Resolved, opens a new finding linked to the old one', async () => {
       const OLD = '7a1c2a5e-0000-4000-8000-0000000000f0';
-      realmHas([OLD, 'resolved', 'high', [], []]);
+      realmHas(keyed('resolved', 'high', { id: OLD }));
       await expect(service().report(REALM, AGENT, REPORT)).resolves.toEqual({
         id: FINDING,
         outcome: 'created',
@@ -302,12 +517,91 @@ describe('FindingsService', () => {
       expect(writes('findings')[0].values).toContain(OLD);
     });
 
-    it('holds a finding to its most records', async () => {
-      realmHas([FINDING, 'open', 'high', [], []], 999);
+    it('holds a finding to its most records, counting only those it does not hold yet', async () => {
+      realmHas(keyed('open', 'high'), 199);
       await expect(service().report(REALM, AGENT, REPORT)).rejects.toThrow(
-        /at most 1000 flow records/,
+        /at most 200 flow records, and this one has 199/,
       );
       expect(writes('finding_evidence')).toEqual([]);
+
+      // Both records cited again: nothing to add, so nothing refused.
+      statements.length = 0;
+      realmHas(keyed('open', 'high'), 200, 2);
+      await expect(
+        service().report(REALM, AGENT, REPORT),
+      ).resolves.toMatchObject({ outcome: 'added' });
+      const count = statements.find((s) =>
+        /count\(\*\).*"finding_evidence"/.test(s.text),
+      )!;
+      expect(count.text).toMatch(
+        /filter \(where "finding_evidence"."record_id" in/,
+      );
+      expect(count.values).toEqual(expect.arrayContaining([41, 42, FINDING]));
+    });
+
+    it('holds a finding to its most saved queries, a query it holds again not counted', async () => {
+      const held = Array.from({ length: 50 }, (_, i) => ({
+        tool: 'search_flow_records' as const,
+        arguments: { ...W, process: [`p${i}`] },
+        label: null,
+      }));
+      realmHas(keyed('open', 'high', { queries: held }));
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          queries: [
+            {
+              tool: 'search_flow_records',
+              arguments: { ...W, process: ['new'] },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/at most 50 saved queries/);
+
+      realmHas(keyed('open', 'high', { queries: held }));
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          queries: [
+            {
+              tool: 'search_flow_records',
+              arguments: { process: ['p7'], ...W },
+            },
+          ],
+        }),
+      ).resolves.toMatchObject({ outcome: 'added' });
+    });
+  });
+
+  describe('suggested steps', () => {
+    it('holds a finding to its most suggested steps, a step it holds again not counted', async () => {
+      const held: schema.SuggestedAction[] = Array.from(
+        { length: 20 },
+        (_, i) => ({
+          kind: 'other',
+          nodeId: null,
+          reason: `Step ${i}`,
+          done: null,
+        }),
+      );
+      realmHas(keyed('open', 'high', { actions: held }));
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          actions: [{ kind: 'other', reason: 'One more' }],
+        }),
+      ).rejects.toThrow(
+        'A finding holds at most 20 suggested steps, and this one has 20',
+      );
+      expect(writes('findings')).toEqual([]);
+
+      realmHas(keyed('open', 'high', { actions: held }));
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          actions: [{ kind: 'other', reason: 'Step 3' }],
+        }),
+      ).resolves.toMatchObject({ outcome: 'added' });
     });
   });
 
@@ -353,10 +647,76 @@ describe('FindingsService', () => {
       ).toBe(true);
     });
 
-    it('is the realm’s finding or none', async () => {
+    it('is the realm’s finding or none, read locked', async () => {
       await expect(
         service().update(REALM, AGENT, FINDING, { note: 'x' }),
       ).rejects.toThrow(NotFoundException);
+      const select = statements.find((st) => /from "findings"/.test(st.text))!;
+      expect(select.text).toMatch(
+        /"findings"."id" = \$\d+ and "findings"."realm_id" = \$\d+/,
+      );
+      expect(select.text).toMatch(/ for update$/);
+      expect(select.values).toEqual(expect.arrayContaining([FINDING, REALM]));
+    });
+
+    it('copies the records it cites, and moves first and last seen to them', async () => {
+      answers.push(
+        [/from "findings" where/, [findingRow()]],
+        [/from "flow_records"/, [recordRow(41)]],
+        [/count\(\*\).*"finding_evidence"/, [[3, 0]]],
+      );
+      await service().update(REALM, AGENT, FINDING, { records: [41] });
+      const [update] = writes('findings');
+      expect(update.text).toMatch(
+        /"first_seen" = least\("findings"."first_seen"/,
+      );
+      expect(update.text).toMatch(
+        /"last_seen" = greatest\("findings"."last_seen"/,
+      );
+      expect(update.values).toEqual(
+        expect.arrayContaining([
+          new Date(NOW - 2 * 3_600_000),
+          new Date(NOW - 3_600_000),
+        ]),
+      );
+      expect(writes('finding_evidence')[0].values).toEqual(
+        expect.arrayContaining([FINDING, 41]),
+      );
+      const read = statements.find((s) => /from "flow_records"/.test(s.text))!;
+      expect(read.values).toContain(REALM);
+    });
+
+    it('leaves the severity of a finding a person marked not a threat as they decided it', async () => {
+      answers.push([
+        /from "findings" where/,
+        [findingRow({ status: 'not-a-threat', statusBy: 'person' })],
+      ]);
+      await expect(
+        service().update(REALM, AGENT, FINDING, { severity: 'info' }),
+      ).rejects.toThrow(ConflictException);
+      expect(writes('findings')).toEqual([]);
+
+      answers.push([
+        /from "findings" where/,
+        [findingRow({ status: 'acknowledged', statusBy: 'person' })],
+      ]);
+      await expect(
+        service().update(REALM, AGENT, FINDING, { severity: 'info' }),
+      ).resolves.toMatchObject({ severity: 'info' });
+    });
+
+    it('refuses a saved query its tool would not run again', async () => {
+      await expect(
+        service().update(REALM, AGENT, FINDING, {
+          queries: [
+            {
+              tool: 'compare_flow_windows',
+              arguments: { groupBy: ['process'], realmId: REALM },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/Saved query 1 \(compare_flow_windows\)/);
+      expect(statements).toEqual([]);
     });
 
     it('is an agent’s', async () => {
@@ -382,6 +742,36 @@ describe('FindingsService', () => {
       expect(events()[0]).toEqual(
         expect.arrayContaining(['person', 'alice-sub', 'alice', 'status']),
       );
+    });
+
+    it('keeps a person’s note when the status they choose is the one it has', async () => {
+      answers.push([
+        /from "findings" where/,
+        [findingRow({ status: 'acknowledged', statusBy: 'person' })],
+      ]);
+      await expect(
+        service().setStatus(REALM, MANAGER, FINDING, {
+          status: 'acknowledged',
+          note: 'Owner contacted, waiting.',
+        }),
+      ).resolves.toEqual({ id: FINDING, status: 'acknowledged' });
+      expect(writes('findings')).toEqual([]);
+      const [event] = events();
+      expect(event).toEqual(expect.arrayContaining(['person', 'status']));
+      expect(carried(event)).toContain('"note":"Owner contacted, waiting."');
+      expect(carried(event)).toContain('"from":"acknowledged"');
+
+      // Without a note, the same decision again writes nothing.
+      statements.length = 0;
+      answers.push([
+        /from "findings" where/,
+        [findingRow({ status: 'acknowledged', statusBy: 'person' })],
+      ]);
+      await service().setStatus(REALM, MANAGER, FINDING, {
+        status: 'acknowledged',
+      });
+      expect(writes('findings')).toEqual([]);
+      expect(events()).toEqual([]);
     });
 
     it('is a person’s: the agent closes through an update', async () => {
@@ -415,6 +805,33 @@ describe('FindingsService', () => {
       expect(events()[0]).toContain('action-done');
     });
 
+    it('leaves a step already done as it is, and is a person’s', async () => {
+      const done = { by: 'bob', at: new Date(NOW - DAY).toISOString() };
+      answers.push([
+        /from "findings" where/,
+        [
+          findingRow({
+            actions: [
+              { kind: 'inspect_host', nodeId: NODE, reason: 'r', done },
+            ],
+          }),
+        ],
+      ]);
+      await expect(
+        service().actionDone(REALM, MANAGER, FINDING, 0),
+      ).resolves.toMatchObject({
+        actions: [expect.objectContaining({ done })],
+      });
+      expect(writes('findings')).toEqual([]);
+      expect(events()).toEqual([]);
+
+      statements.length = 0;
+      await expect(
+        service().actionDone(REALM, AGENT, FINDING, 0),
+      ).rejects.toThrow(ForbiddenException);
+      expect(statements).toEqual([]);
+    });
+
     it('refuses a step the finding does not suggest', async () => {
       answers.push([/from "findings" where/, [findingRow()]]);
       await expect(
@@ -427,7 +844,7 @@ describe('FindingsService', () => {
     it('lists only the caller’s realms', async () => {
       readable = [];
       await expect(service().list(MANAGER, {})).resolves.toEqual({
-        findings: [],
+        items: [],
         next: null,
       });
       expect(statements).toEqual([]);
@@ -437,6 +854,122 @@ describe('FindingsService', () => {
       const [select] = statements;
       expect(select.text).toMatch(/"findings"."realm_id" in \(\$\d+\)/);
       expect(select.values).toEqual(expect.arrayContaining([REALM, 'open']));
+    });
+
+    it('pages newest change first, and carries on from the row a page ended at', async () => {
+      readable = [REALM];
+      const SECOND = '7a1c2a5e-0000-4000-8000-0000000000f2';
+      const at = new Date(NOW - DAY / 2);
+      answers.push([
+        /from "findings"/,
+        [
+          [...findingRow({ updatedAt: at }), 3],
+          [...findingRow({ id: SECOND, updatedAt: at }), 0],
+        ],
+      ]);
+      const page = await service().list(MANAGER, { limit: 1 });
+      expect(page.items.map((f) => [f.id, f.evidenceCount])).toEqual([
+        [FINDING, 3],
+      ]);
+      expect(page.next).toBe(encodeCursor({ at, id: FINDING }));
+      expect(statements[0].text).toMatch(
+        /order by "findings"."updated_at" desc, "findings"."id" desc limit \$\d+/,
+      );
+      expect(statements[0].values).toContain(2);
+
+      statements.length = 0;
+      await service().list(MANAGER, { limit: 1, cursor: page.next! });
+      const [next] = statements;
+      expect(next.text).toMatch(
+        /\("findings"."updated_at", "findings"."id"\) < \(\$\d+::timestamptz, \$\d+::uuid\)/,
+      );
+      expect(next.values).toEqual(
+        expect.arrayContaining([at.toISOString(), FINDING]),
+      );
+    });
+
+    it('refuses a cursor no page gave, before reading anything', async () => {
+      readable = [REALM];
+      const forged = Buffer.from(
+        JSON.stringify(['2026-12-01T00:00:00.000Z', 'x']),
+      ).toString('base64url');
+      for (const cursor of [
+        forged,
+        encodeCursor({ at: new Date(NOW), id: 'x' }),
+      ]) {
+        await expect(service().list(MANAGER, { cursor })).rejects.toThrow(
+          BadRequestException,
+        );
+      }
+      expect(statements).toEqual([]);
+    });
+
+    it('leaves archived realms out of the list unless it names the realm', async () => {
+      await service().list(AUDITOR, {});
+      expect(statements[0].text).toMatch(
+        /"findings"."realm_id" in \(select "realms"."id" from "realms" where "realms"."status" = \$\d+\)/,
+      );
+      expect(statements[0].values).toContain('active');
+
+      statements.length = 0;
+      await service().list(AUDITOR, { realm: REALM });
+      expect(statements[0].text).not.toMatch(/"realms"/);
+    });
+
+    it('narrows by realm, severity, category and node, and reads nothing of a realm not the caller’s', async () => {
+      readable = [REALM];
+      await service().list(MANAGER, {
+        realm: REALM,
+        severity: ['high', 'critical'],
+        category: ['scanning'],
+        node: NODE,
+      });
+      const [select] = statements;
+      expect(select.text).toMatch(/"findings"."realm_id" = \$\d+/);
+      expect(select.text).toMatch(/"findings"."severity" in \(\$\d+, \$\d+\)/);
+      expect(select.text).toMatch(/"findings"."category" in \(\$\d+\)/);
+      expect(select.text).toMatch(/"findings"."node_ids" @> \$\d+/);
+      expect(select.values).toEqual(
+        expect.arrayContaining([REALM, 'high', 'critical', 'scanning']),
+      );
+      expect(carried(select.values)).toContain(NODE);
+      expect(select.values).toContain(DEFAULT_LIMIT + 1);
+
+      statements.length = 0;
+      await expect(
+        service().list(MANAGER, { realm: STRANGER }),
+      ).resolves.toEqual({ items: [], next: null });
+      expect(statements).toEqual([]);
+    });
+
+    it('reads a finding’s latest timeline entries, oldest of them first, and says how many it has', async () => {
+      const entry = (i: number) => [
+        new Date(NOW - i * 1000),
+        'agent',
+        'guardian-sa-ai-agent',
+        'seen-again',
+        { records: i },
+      ];
+      answers.push(
+        [/from "findings" where/, [findingRow()]],
+        [/count\(\*\).*"finding_evidence"/, [[0]]],
+        [
+          /from "finding_events"/,
+          Array.from({ length: 500 }, (_, i) => entry(i)),
+        ],
+        [/count\(\*\).*"finding_events"/, [[812]]],
+      );
+      const seen = await service().get(REALM, AUDITOR_NO_RECORDS, FINDING);
+      const read = statements.find((s) =>
+        /^select .* from "finding_events"/.test(s.text),
+      )!;
+      expect(read.text).toMatch(
+        /order by "finding_events"."at" desc, "finding_events"."id" desc limit \$\d+/,
+      );
+      expect(read.values).toEqual(expect.arrayContaining([FINDING, 500]));
+      expect(seen.timeline).toHaveLength(500);
+      expect(seen.timeline[0].details).toEqual({ records: 499 });
+      expect(seen.timelineTotal).toBe(812);
     });
 
     it('shows evidence rows only to one who may read the flow store', async () => {
@@ -455,9 +988,9 @@ describe('FindingsService', () => {
         false,
       );
 
+      statements.length = 0;
       answers.push(
         [/from "findings" where/, [findingRow()]],
-        [/count\(\*\).*"finding_evidence"/, [[1]]],
         [
           /from "finding_evidence"/,
           [[41, { id: '41', process: 'nmap' }, new Date(NOW)]],
@@ -471,6 +1004,11 @@ describe('FindingsService', () => {
           addedAt: new Date(NOW).toISOString(),
         },
       ]);
+      // The rows read are the count: no second statement counts them.
+      expect(auditor.evidenceCount).toBe(1);
+      expect(
+        statements.filter((s) => /"finding_evidence"/.test(s.text)),
+      ).toHaveLength(1);
     });
   });
 
@@ -496,7 +1034,8 @@ describe('FindingsService', () => {
             [2, 'medium', 3],
           ],
         ],
-        [/count\(\*\) filter/, [[5, 2]]],
+        [/^select count\(\*\) from "findings"/, [[5]]],
+        [/count\(distinct "finding_events"."finding_id"\)/, [[2]]],
         [/percentile_cont/, [[38.5]]],
       );
       const s = await service().summary(MANAGER, { from: FROM, days: 3 });
@@ -514,13 +1053,109 @@ describe('FindingsService', () => {
         closedByAgentLastWeek: 2,
         acknowledgeMedianMinutes: 38.5,
       });
-      const open = statements[0];
+      const find = (re: RegExp) => statements.find((st) => re.test(st.text))!;
+      const open = find(
+        /group by "findings"."severity", "findings"."category"/,
+      );
       expect(open.text).toMatch(/"findings"."realm_id" in \(\$\d+\)/);
       expect(open.values).toEqual(
         expect.arrayContaining([REALM, 'open', 'acknowledged']),
       );
-      expect(statements[1].values).toEqual(expect.arrayContaining([FROM]));
-      expect(statements[1].text).toMatch(/group by 1, "findings"."severity"/);
+      const perDay = find(/floor\(extract\(epoch/);
+      expect(perDay.values).toEqual(expect.arrayContaining([FROM]));
+      expect(perDay.text).toMatch(/group by 1, "findings"."severity"/);
+    });
+
+    it('leaves archived realms out of the open figures unless it names the realm', async () => {
+      await service().summary(AUDITOR, {});
+      const open = () =>
+        statements.find((st) =>
+          /group by "findings"."severity", "findings"."category"/.test(st.text),
+        )!;
+      expect(open().text).toMatch(
+        /"findings"."realm_id" in \(select "realms"."id" from "realms" where "realms"."status" = \$\d+\)/,
+      );
+      expect(open().values).toContain('active');
+
+      statements.length = 0;
+      await service().summary(AUDITOR, { realm: REALM });
+      expect(open().text).not.toMatch(/"realms"/);
+    });
+
+    it('buckets days in the reader’s zone, across a daylight-saving change', async () => {
+      readable = [REALM];
+      const from = '2026-03-01T05:00:00.000Z';
+      answers.push([/at time zone/, [[8, 'high', 1]]]);
+      const s = await service().summary(MANAGER, {
+        from,
+        days: 30,
+        tz: 'America/New_York',
+      });
+      const find = (re: RegExp) => statements.find((st) => re.test(st.text))!;
+      const perDay = find(/at time zone/);
+      expect(perDay.text).toMatch(
+        /\("created_at" at time zone \$\d+\)::date - \$\d+::date/,
+      );
+      expect(perDay.values).toEqual(
+        expect.arrayContaining([
+          'America/New_York',
+          '2026-03-01',
+          from,
+          '2026-03-31T04:00:00.000Z',
+        ]),
+      );
+      expect(s.perDay[8].high).toBe(1);
+      expect(find(/^select count\(\*\) from "findings"/).values).toEqual(
+        expect.arrayContaining(['2026-03-24T04:00:00.000Z']),
+      );
+
+      // With no `from`, the window starts at the zone's midnight.
+      const tokyo = await service().summary(MANAGER, {
+        days: 30,
+        tz: 'Asia/Tokyo',
+      });
+      expect(tokyo.from).toBe('2026-11-13T15:00:00.000Z');
+    });
+
+    it('counts the week its chart’s last seven days draw: new by when opened, closed by when the agent closed them', async () => {
+      readable = [REALM];
+      // Ten days from 10 days ago: the week is the last seven buckets.
+      const from = new Date(NOW - 9 * DAY);
+      const weekStart = new Date(from.getTime() + 3 * DAY).toISOString();
+      const until = new Date(from.getTime() + 10 * DAY).toISOString();
+      await service().summary(MANAGER, { from: from.toISOString(), days: 10 });
+      const find = (re: RegExp) => statements.find((st) => re.test(st.text))!;
+
+      const opened = find(/^select count\(\*\) from "findings"/);
+      expect(opened.text).toMatch(
+        /"findings"."created_at" >= \$\d+ and "findings"."created_at" < \$\d+/,
+      );
+      expect(opened.values).toEqual(
+        expect.arrayContaining([REALM, weekStart, until]),
+      );
+
+      // A close is counted by its own entry on the timeline, never by the
+      // finding's last change, which a later report or note moves.
+      const closed = find(/count\(distinct "finding_events"."finding_id"\)/);
+      expect(closed.text).not.toMatch(/"updated_at"/);
+      expect(closed.text).toMatch(/"findings"."realm_id" in \(\$\d+\)/);
+      expect(closed.text).toMatch(/"finding_events"."details"->>'to'/);
+      expect(closed.values).toEqual(
+        expect.arrayContaining([
+          REALM,
+          'status',
+          'agent',
+          'not-a-threat',
+          weekStart,
+          until,
+        ]),
+      );
+      expect(closed.text).toMatch(/"findings"."status_by" = \$\d+/);
+
+      const ack = find(/percentile_cont/);
+      expect(ack.values).toEqual(
+        expect.arrayContaining([REALM, new Date(NOW - 30 * DAY).toISOString()]),
+      );
     });
 
     it('starts at the day the window opens, and reads nothing for one with no realm', async () => {
@@ -541,16 +1176,37 @@ describe('FindingsService', () => {
   });
 
   describe('retention', () => {
-    it('deletes findings a year after their last change, and evidence after 90 days', async () => {
+    it('deletes findings a year after their last change, timeline entries a year after they were written, and evidence after 90 days', async () => {
       await service().prune();
       const [findings] = writes('findings');
       const [evidence] = writes('finding_evidence');
+      const [events] = writes('finding_events');
       expect(findings.text).toMatch(/"updated_at" < \$1/);
       expect(findings.values).toEqual([
         new Date(NOW - 365 * DAY).toISOString(),
       ]);
       expect(evidence.text).toMatch(/"added_at" < \$1/);
       expect(evidence.values).toEqual([new Date(NOW - 90 * DAY).toISOString()]);
+      expect(events.text).toMatch(/"at" < \$1/);
+      expect(events.values).toEqual([new Date(NOW - 365 * DAY).toISOString()]);
+    });
+
+    it('says what it deleted though a later step fails', async () => {
+      client.query.mockImplementationOnce(
+        (config: { text: string } | string) => {
+          const text = typeof config === 'string' ? config : config.text;
+          statements.push({ text, values: [] });
+          return Promise.resolve({ rows: [], rowCount: 2 });
+        },
+      );
+      client.query.mockImplementationOnce(() =>
+        Promise.reject(new Error('connection lost')),
+      );
+      await expect(service().prune()).resolves.toEqual({
+        findings: 2,
+        evidence: 0,
+        events: 0,
+      });
     });
   });
 });
