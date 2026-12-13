@@ -28,18 +28,17 @@ import type { GuardianPrincipal } from '../auth/roles';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   agentRuns,
-  agentTasks,
   realms,
   type AgentRunRow,
   type AgentTask,
 } from '../database/schema';
+import type { ServiceAccountView } from '../service-accounts/service-accounts.dto';
+import {
+  AgentAccountService,
+  DEFAULT_CADENCE,
+  type Agent,
+} from './agent-account.service';
 import { TASKS, type CheckInDto, type RunsQueryDto } from './agent.dto';
-
-/** How often a run is expected when Setup has set nothing: hourly hunts, weekly plans. */
-export const DEFAULT_CADENCE: Record<AgentTask, number> = {
-  hunt: 60,
-  'quantum-safety': 7 * 24 * 60,
-};
 
 /** What a task needs: to check in, and to read its runs. */
 export const TASK_PRIVILEGES: Record<
@@ -82,7 +81,7 @@ export interface RunPage {
 
 export interface TaskState {
   task: AgentTask;
-  /** Turned on in Setup (`AgentAccountService`). */
+  /** Turned on by the agent's owner (`AgentAccountService`). */
   enabled: boolean;
   cadenceMinutes: number;
   lastCheckIn: RunView | null;
@@ -92,13 +91,27 @@ export interface TaskState {
   dueBy: string | null;
 }
 
+/** One person's agent, as an admin or auditor sees it among all of them. */
+export interface AgentSummary {
+  owner: string;
+  ownerName: string;
+  account: ServiceAccountView | null;
+  blockNodes: boolean;
+  tasks: TaskState[];
+}
+
 /**
- * The agent's runs: each task (hunting intrusions, keeping Discover's plan
+ * Each agent's runs: each task (hunting intrusions, keeping Discover's plan
  * current) checks in at the end of a run with the span it covered, the realms,
  * the records it examined, the findings it wrote and a summary. The next
  * scheduled run starts where the last ended; the console marks a task overdue
  * once twice its cadence passes without one, since no findings must never look
  * like no intrusions.
+ *
+ * Every agent is one person's (`AgentAccountService`), and its runs, schedule
+ * and overdue state are its own: a person reads their agent's, the agent reads
+ * its own, and only someone who may read every service account (an admin or an
+ * auditor) names another person's. Only an agent checks in.
  */
 @Injectable()
 export class AgentRunsService
@@ -110,6 +123,7 @@ export class AgentRunsService
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly realmAccess: RealmAccessService,
+    private readonly agents: AgentAccountService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -126,6 +140,14 @@ export class AgentRunsService
     if (who.kind !== 'service') {
       throw new ForbiddenException(
         "A run is checked in by the agent's service account.",
+      );
+    }
+    const agent = who.serviceAccountId
+      ? await this.agents.findByServiceAccount(who.serviceAccountId)
+      : null;
+    if (!agent) {
+      throw new ForbiddenException(
+        "Only a person's agent checks in a run, and this service account is no one's agent.",
       );
     }
     const need = TASK_PRIVILEGES[dto.task].write;
@@ -173,6 +195,7 @@ export class AgentRunsService
         recordsExamined: dto.recordsExamined,
         findingsWritten: dto.findingsWritten,
         summary: dto.summary,
+        ownerSubject: agent.ownerSubject,
         subject: who.subject,
         accountName: who.username ?? who.subject,
       })
@@ -180,13 +203,18 @@ export class AgentRunsService
     return toView(row);
   }
 
-  /** A task's runs the caller may see, newest first. */
+  /** A task's runs of one agent, those the caller may see, newest first. */
   async runs(who: GuardianPrincipal, q: RunsQueryDto): Promise<RunPage> {
     this.mayRead(who, q.task);
+    const agent = await this.whose(who, q.owner);
     const scope = await this.scope(who);
-    if (!scope) return { runs: [], next: null };
-    const cadence = (await this.tasks())[q.task].cadenceMinutes;
-    const where: SQL[] = [eq(agentRuns.task, q.task), ...scope];
+    if (!agent || !scope) return { runs: [], next: null };
+    const cadence = agent.tasks[q.task].cadenceMinutes;
+    const where: SQL[] = [
+      eq(agentRuns.ownerSubject, agent.ownerSubject),
+      eq(agentRuns.task, q.task),
+      ...scope,
+    ];
     if (q.cursor) {
       const c = readCursor(q.cursor);
       where.push(
@@ -224,23 +252,60 @@ export class AgentRunsService
     };
   }
 
-  /** Where the last run of a task stopped: the next starts there. */
-  async last(who: GuardianPrincipal, task: AgentTask): Promise<RunView | null> {
+  /** Where the last run of an agent's task stopped: the next starts there. */
+  async last(
+    who: GuardianPrincipal,
+    task: AgentTask,
+    owner?: string,
+  ): Promise<RunView | null> {
     this.mayRead(who, task);
+    const agent = await this.whose(who, owner);
     const scope = await this.scope(who);
-    return scope ? this.latest(task, scope) : null;
+    return agent && scope ? this.latest(agent.ownerSubject, task, scope) : null;
   }
 
-  /** Each task the caller may read: its cadence, last check-in and whether it is overdue. */
-  async state(who: GuardianPrincipal): Promise<TaskState[]> {
+  /** Each task of an agent the caller may read: its cadence, last check-in and whether it is overdue. */
+  async state(who: GuardianPrincipal, owner?: string): Promise<TaskState[]> {
+    return this.stateOf(who, await this.whose(who, owner));
+  }
+
+  /** Every person's agent, with its tasks' state: an admin's or an auditor's view. */
+  async everyone(who: GuardianPrincipal): Promise<AgentSummary[]> {
+    if (!may(who, 'service-accounts:read')) {
+      throw new ForbiddenException(
+        "Seeing every person's agent needs service-accounts:read.",
+      );
+    }
+    const out: AgentSummary[] = [];
+    for (const agent of await this.agents.all()) {
+      out.push({
+        owner: agent.ownerSubject,
+        ownerName: agent.ownerName,
+        account: agent.account,
+        blockNodes: agent.blockNodes,
+        tasks: await this.stateOf(who, agent),
+      });
+    }
+    return out;
+  }
+
+  private async stateOf(
+    who: GuardianPrincipal,
+    agent: Agent | null,
+  ): Promise<TaskState[]> {
     const tasks = TASKS.filter((t) => may(who, TASK_PRIVILEGES[t].read));
     if (tasks.length === 0) return [];
-    const settings = await this.tasks();
     const scope = await this.scope(who);
     const out: TaskState[] = [];
     for (const task of tasks) {
-      const { cadenceMinutes, enabled } = settings[task];
-      const lastCheckIn = scope ? await this.latest(task, scope) : null;
+      const { cadenceMinutes, enabled } = agent?.tasks[task] ?? {
+        cadenceMinutes: DEFAULT_CADENCE[task],
+        enabled: false,
+      };
+      const lastCheckIn =
+        agent && scope
+          ? await this.latest(agent.ownerSubject, task, scope)
+          : null;
       const due = lastCheckIn
         ? Date.parse(lastCheckIn.at) + 2 * cadenceMinutes * MINUTE_MS
         : null;
@@ -255,28 +320,6 @@ export class AgentRunsService
       });
     }
     return out;
-  }
-
-  /** Setup's schedule for a task (an admin's). */
-  async setCadence(
-    who: GuardianPrincipal,
-    task: AgentTask,
-    cadenceMinutes: number,
-  ): Promise<{ task: AgentTask; cadenceMinutes: number }> {
-    const now = new Date();
-    await this.db
-      .insert(agentTasks)
-      .values({
-        task,
-        cadenceMinutes,
-        updatedAt: now,
-        updatedBy: who.subject,
-      })
-      .onConflictDoUpdate({
-        target: agentTasks.task,
-        set: { cadenceMinutes, updatedAt: now, updatedBy: who.subject },
-      });
-    return { task, cadenceMinutes };
   }
 
   /** Deletes runs past {@link RUN_DAYS}. */
@@ -309,31 +352,54 @@ export class AgentRunsService
     return [arrayOverlaps(agentRuns.realmIds, readable)];
   }
 
-  private async latest(task: AgentTask, scope: SQL[]): Promise<RunView | null> {
+  /**
+   * Whose agent the caller means: a service account means itself, and a person
+   * their own, unless they may read every service account and name another.
+   */
+  private async whose(
+    who: GuardianPrincipal,
+    owner?: string,
+  ): Promise<Agent | null> {
+    if (who.kind === 'service') {
+      const agent = who.serviceAccountId
+        ? await this.agents.findByServiceAccount(who.serviceAccountId)
+        : null;
+      if (!agent) {
+        throw new ForbiddenException(
+          "This service account is no one's agent, so it has no runs.",
+        );
+      }
+      if (owner && owner !== agent.ownerSubject) {
+        throw new ForbiddenException('An agent reads only its own runs.');
+      }
+      return agent;
+    }
+    if (owner && owner !== who.subject && !may(who, 'service-accounts:read')) {
+      throw new ForbiddenException(
+        "Reading another person's agent needs service-accounts:read.",
+      );
+    }
+    return this.agents.find(owner ?? who.subject);
+  }
+
+  private async latest(
+    ownerSubject: string,
+    task: AgentTask,
+    scope: SQL[],
+  ): Promise<RunView | null> {
     const [row] = await this.db
       .select()
       .from(agentRuns)
-      .where(and(eq(agentRuns.task, task), ...scope))
+      .where(
+        and(
+          eq(agentRuns.ownerSubject, ownerSubject),
+          eq(agentRuns.task, task),
+          ...scope,
+        ),
+      )
       .orderBy(desc(agentRuns.at), desc(agentRuns.id))
       .limit(1);
     return row ? toView(row) : null;
-  }
-
-  private async tasks(): Promise<
-    Record<AgentTask, { cadenceMinutes: number; enabled: boolean }>
-  > {
-    const rows = await this.db.select().from(agentTasks);
-    const out = {
-      hunt: { cadenceMinutes: DEFAULT_CADENCE.hunt, enabled: false },
-      'quantum-safety': {
-        cadenceMinutes: DEFAULT_CADENCE['quantum-safety'],
-        enabled: false,
-      },
-    };
-    for (const r of rows) {
-      out[r.task] = { cadenceMinutes: r.cadenceMinutes, enabled: r.enabled };
-    }
-    return out;
   }
 }
 

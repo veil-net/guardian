@@ -1,5 +1,5 @@
 {
-  "id": "c164cbf8-fcfa-4b3f-ab6a-6cfb10b3af85",
+  "id": "d18a8846-b057-4617-b378-0a386b70c928",
   "prevId": "76a5e2b7-6564-4a1d-8d67-1c06390423cc",
   "version": "7",
   "dialect": "postgresql",
@@ -563,6 +563,80 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.agent_accounts": {
+      "name": "agent_accounts",
+      "schema": "",
+      "columns": {
+        "owner_subject": {
+          "name": "owner_subject",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "owner_name": {
+          "name": "owner_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "service_account_id": {
+          "name": "service_account_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "block_nodes": {
+          "name": "block_nodes",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "redirect_uris": {
+          "name": "redirect_uris",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://chatgpt.com/connector_platform_oauth_redirect}'::text[]"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "agent_accounts_service_account_id_service_accounts_id_fk": {
+          "name": "agent_accounts_service_account_id_service_accounts_id_fk",
+          "tableFrom": "agent_accounts",
+          "tableTo": "service_accounts",
+          "columnsFrom": [
+            "service_account_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "agent_accounts_service_account_id_unique": {
+          "name": "agent_accounts_service_account_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "service_account_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.agent_runs": {
       "name": "agent_runs",
       "schema": "",
@@ -623,6 +697,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "owner_subject": {
+          "name": "owner_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "subject": {
           "name": "subject",
           "type": "text",
@@ -637,9 +717,15 @@
         }
       },
       "indexes": {
-        "agent_runs_task_at": {
-          "name": "agent_runs_task_at",
+        "agent_runs_agent_task_at": {
+          "name": "agent_runs_agent_task_at",
           "columns": [
+            {
+              "expression": "owner_subject",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
             {
               "expression": "task",
               "isExpression": false,
@@ -700,11 +786,24 @@
       "name": "agent_tasks",
       "schema": "",
       "columns": {
+        "owner_subject": {
+          "name": "owner_subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "task": {
           "name": "task",
           "type": "text",
-          "primaryKey": true,
+          "primaryKey": false,
           "notNull": true
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "cadence_minutes": {
           "name": "cadence_minutes",
@@ -718,17 +817,33 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
         }
       },
       "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
+      "foreignKeys": {
+        "agent_tasks_owner_subject_agent_accounts_owner_subject_fk": {
+          "name": "agent_tasks_owner_subject_agent_accounts_owner_subject_fk",
+          "tableFrom": "agent_tasks",
+          "tableTo": "agent_accounts",
+          "columnsFrom": [
+            "owner_subject"
+          ],
+          "columnsTo": [
+            "owner_subject"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "agent_tasks_owner_subject_task_pk": {
+          "name": "agent_tasks_owner_subject_task_pk",
+          "columns": [
+            "owner_subject",
+            "task"
+          ]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {

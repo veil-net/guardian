@@ -9,6 +9,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -1572,28 +1573,66 @@ export const findingEvents = pgTable(
   ],
 );
 
-/** What the one agent does on a schedule: hunt intrusions, or keep Discover's plan current. */
+/** What an agent does on a schedule: hunt intrusions, or keep Discover's plan current. */
 export type AgentTask = 'hunt' | 'quantum-safety';
 
 /**
- * Each task's schedule, as Setup sets it: how often a run is expected, so a
- * check-in later than twice that is overdue. A task with no row runs on its
- * default (`agent/`).
+ * Where an AI client may send a person back after they approve linking it: the
+ * callbacks claude.ai and ChatGPT use, until the agent's owner changes them.
+ */
+export const DEFAULT_AGENT_REDIRECTS = [
+  'https://claude.ai/api/mcp/auth_callback',
+  'https://claude.com/api/mcp/auth_callback',
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+];
+
+/**
+ * A person's AI agent: the one service account it links with. One per person
+ * (an admin or a manager), holding no more than they do, widened as a task is
+ * turned on and narrowed as one is turned off (`agent/`).
+ */
+export const agentAccounts = pgTable('agent_accounts', {
+  /** Keycloak `sub` of the person whose agent it is. */
+  ownerSubject: text('owner_subject').primaryKey(),
+  ownerName: text('owner_name').notNull(),
+  serviceAccountId: uuid('service_account_id')
+    .notNull()
+    .unique()
+    .references(() => serviceAccounts.id, { onDelete: 'restrict' }),
+  /** "Let the agent block nodes itself": `node-control:write`, off by default. */
+  blockNodes: boolean('block_nodes').notNull().default(false),
+  /** Where an AI client may send its owner back after a link is approved (OAuth). */
+  redirectUris: text('redirect_uris')
+    .array()
+    .notNull()
+    .default(
+      sql`'{https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://chatgpt.com/connector_platform_oauth_redirect}'::text[]`,
+    ),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * Each task of an agent: turned on or not, and how often a run is expected,
+ * so a check-in later than twice that is overdue.
  */
 export const agentTasks = pgTable(
   'agent_tasks',
   {
-    task: text('task').$type<AgentTask>().primaryKey(),
-    /** Turned on in Setup: the agent's account holds what the task needs. */
+    ownerSubject: text('owner_subject')
+      .notNull()
+      .references(() => agentAccounts.ownerSubject, { onDelete: 'cascade' }),
+    task: text('task').$type<AgentTask>().notNull(),
+    /** The agent's account holds what the task needs. */
     enabled: boolean('enabled').notNull().default(false),
     cadenceMinutes: integer('cadence_minutes').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
-    /** Keycloak `sub` of the admin who set it. */
-    updatedBy: text('updated_by').notNull(),
   },
   (table) => [
+    primaryKey({ columns: [table.ownerSubject, table.task] }),
     check(
       'agent_tasks_task_valid',
       sql`${table.task} IN ('hunt', 'quantum-safety')`,
@@ -1603,29 +1642,6 @@ export const agentTasks = pgTable(
       sql`${table.cadenceMinutes} BETWEEN 5 AND 43200`,
     ),
   ],
-);
-
-/**
- * The one service account the AI agent links with: AI clients link one account
- * per server address, so guardian keeps one, widened as a task is turned on
- * and narrowed as one is turned off (`agent/`). One row at most.
- */
-export const agentAccount = pgTable(
-  'agent_account',
-  {
-    id: text('id').primaryKey().default('agent'),
-    serviceAccountId: uuid('service_account_id')
-      .notNull()
-      .references(() => serviceAccounts.id, { onDelete: 'restrict' }),
-    /** "Let the agent block nodes itself": `node-control:write`, off by default. */
-    blockNodes: boolean('block_nodes').notNull().default(false),
-    updatedAt: timestamp('updated_at', { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    /** Keycloak `sub` of the admin who last changed it. */
-    updatedBy: text('updated_by').notNull(),
-  },
-  (table) => [check('agent_account_one', sql`${table.id} = 'agent'`)],
 );
 
 /**
@@ -1649,6 +1665,8 @@ export const agentRuns = pgTable(
     recordsExamined: bigint('records_examined', { mode: 'number' }).notNull(),
     findingsWritten: integer('findings_written').notNull(),
     summary: text('summary').notNull(),
+    /** Whose agent ran it: the person's Keycloak `sub` (`agent_accounts`). */
+    ownerSubject: text('owner_subject').notNull(),
     /** The service account that ran it: Keycloak `sub`, and its name. */
     subject: text('subject').notNull(),
     accountName: text('account_name').notNull(),
@@ -1662,8 +1680,9 @@ export const agentRuns = pgTable(
       'agent_runs_range_valid',
       sql`${table.rangeFrom} <= ${table.rangeTo}`,
     ),
-    // A task's runs, newest first: the Runs tab and the last check-in.
-    index('agent_runs_task_at').on(
+    // An agent's runs of a task, newest first: the Runs tab and the last check-in.
+    index('agent_runs_agent_task_at').on(
+      table.ownerSubject,
       table.task,
       table.at.desc(),
       table.id.desc(),

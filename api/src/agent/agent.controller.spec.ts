@@ -26,7 +26,7 @@ describe('AgentController', () => {
     runs: jest.fn().mockResolvedValue({ runs: [], next: null }),
     last: jest.fn().mockResolvedValue(null),
     state: jest.fn().mockResolvedValue([]),
-    setCadence: jest.fn().mockResolvedValue({ task: 'hunt' }),
+    everyone: jest.fn().mockResolvedValue([]),
   };
 
   const account = {
@@ -35,6 +35,8 @@ describe('AgentController', () => {
     turnOff: jest.fn().mockResolvedValue({ account: null }),
     setBlock: jest.fn().mockResolvedValue({ account: null }),
     rotate: jest.fn().mockResolvedValue({ clientSecret: 'x' }),
+    setCadence: jest.fn().mockResolvedValue({ task: 'hunt' }),
+    setRedirects: jest.fn().mockResolvedValue([]),
   };
 
   beforeAll(async () => {
@@ -130,16 +132,46 @@ describe('AgentController', () => {
       .expect(400);
   });
 
-  it('lets an admin alone set a task’s cadence, within bounds', async () => {
+  it('lets an auditor or an admin name another person’s agent, and list every agent', async () => {
     await http()
-      .put('/agent/tasks/hunt')
-      .set('x-roles', GuardianRole.Admin)
-      .send({ cadenceMinutes: 15 })
+      .get('/agent/tasks?owner=alice-sub')
+      .set('x-roles', GuardianRole.Auditor)
       .expect(200);
-    expect(runs.setCadence).toHaveBeenCalledWith(expect.anything(), 'hunt', 15);
+    expect(runs.state).toHaveBeenCalledWith(expect.anything(), 'alice-sub');
+    await http()
+      .get('/agent/runs/last?task=hunt&owner=alice-sub')
+      .set('x-roles', GuardianRole.Admin)
+      .expect(200);
+    expect(runs.last).toHaveBeenCalledWith(
+      expect.anything(),
+      'hunt',
+      'alice-sub',
+    );
+    for (const role of [GuardianRole.Auditor, GuardianRole.Admin]) {
+      await http().get('/agents').set('x-roles', role).expect(200);
+    }
+    await http()
+      .get('/agents')
+      .set('x-roles', GuardianRole.Manager)
+      .expect(403);
+  });
+
+  it('lets a person set their own agent’s cadence, within bounds', async () => {
+    for (const role of [GuardianRole.Admin, GuardianRole.Manager]) {
+      await http()
+        .put('/agent/tasks/hunt')
+        .set('x-roles', role)
+        .send({ cadenceMinutes: 15 })
+        .expect(200);
+    }
+    expect(account.setCadence).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: 'someone' }),
+      'hunt',
+      15,
+    );
     await http()
       .put('/agent/tasks/hunt')
-      .set('x-roles', GuardianRole.Manager)
+      .set('x-roles', GuardianRole.Auditor)
       .send({ cadenceMinutes: 15 })
       .expect(403);
     await http()
@@ -154,45 +186,70 @@ describe('AgentController', () => {
       .expect(400);
   });
 
-  it('lets an admin alone turn tasks on and off, switch blocking and rotate the secret', async () => {
-    const admin = (r: supertest.Test) => r.set('x-roles', GuardianRole.Admin);
-    await admin(http().post('/agent/tasks/hunt/on'))
-      .send({ name: 'ai-agent', realmScope: 'all', blockNodes: false })
-      .expect(200);
+  it('lets an admin or a manager turn their own agent’s tasks on and off, switch blocking, set return addresses and rotate its secret', async () => {
+    for (const role of [GuardianRole.Admin, GuardianRole.Manager]) {
+      const as = (r: supertest.Test) => r.set('x-roles', role);
+      await as(http().post('/agent/tasks/hunt/on'))
+        .send({ name: 'agent-root', realmScope: 'all', blockNodes: false })
+        .expect(200);
+      await as(http().post('/agent/tasks/quantum-safety/off')).expect(200);
+      await as(http().put('/agent/account/block'))
+        .send({ blockNodes: true })
+        .expect(200);
+      await as(http().put('/agent/account/redirects'))
+        .send({ redirectUris: ['http://localhost:33418/callback'] })
+        .expect(200);
+      await as(http().post('/agent/account/rotate')).expect(200);
+      await as(http().get('/agent/account')).expect(200);
+    }
     expect(account.turnOn).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: 'someone' }),
       'hunt',
-      expect.objectContaining({ name: 'ai-agent', realmScope: 'all' }),
+      expect.objectContaining({ name: 'agent-root', realmScope: 'all' }),
       expect.objectContaining({ subject: 'someone' }),
     );
-    await admin(http().post('/agent/tasks/quantum-safety/off')).expect(200);
-    await admin(http().put('/agent/account/block'))
-      .send({ blockNodes: true })
-      .expect(200);
-    await admin(http().post('/agent/account/rotate')).expect(200);
-    await admin(http().post('/agent/tasks/hunt/on'))
-      .send({ realmScope: 'own-created' })
-      .expect(400);
-
-    for (const role of [GuardianRole.Manager, GuardianRole.Auditor]) {
-      await http()
-        .post('/agent/tasks/hunt/on')
-        .set('x-roles', role)
-        .send({})
-        .expect(403);
-    }
-    // The agent cannot widen itself.
+    expect(account.setRedirects).toHaveBeenCalledWith(expect.anything(), [
+      'http://localhost:33418/callback',
+    ]);
     await http()
       .post('/agent/tasks/hunt/on')
-      .set('x-scopes', 'findings:write')
+      .set('x-roles', GuardianRole.Admin)
+      .send({ realmScope: 'own-created' })
+      .expect(400);
+    await http()
+      .put('/agent/account/redirects')
+      .set('x-roles', GuardianRole.Admin)
+      .send({ redirectUris: 'https://claude.ai/api/mcp/auth_callback' })
+      .expect(400);
+
+    // An auditor reads, and has no agent of their own to change.
+    await http()
+      .post('/agent/tasks/hunt/on')
+      .set('x-roles', GuardianRole.Auditor)
       .send({})
       .expect(403);
     await http()
       .get('/agent/account')
       .set('x-roles', GuardianRole.Auditor)
       .expect(200);
-    await http()
-      .get('/agent/account')
-      .set('x-roles', GuardianRole.Manager)
-      .expect(403);
+    for (const role of [GuardianRole.User]) {
+      await http().get('/agent/account').set('x-roles', role).expect(403);
+    }
+    // The agent cannot widen itself, nor read its account here.
+    for (const [method, path] of [
+      ['post', '/agent/tasks/hunt/on'],
+      ['put', '/agent/account/block'],
+      ['post', '/agent/account/rotate'],
+      ['get', '/agent/account'],
+    ] as const) {
+      await http()
+        [method](path)
+        .set(
+          'x-scopes',
+          'findings:write,inventory:write,service-accounts:write',
+        )
+        .send({ blockNodes: true })
+        .expect(403);
+    }
   });
 });

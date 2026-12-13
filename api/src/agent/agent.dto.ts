@@ -83,12 +83,36 @@ export class RunsQueryDto {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{1,200}$/)
   cursor?: string;
+
+  /** Whose agent: the caller's own when absent; another person's needs service-accounts:read. */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  owner?: string;
 }
 
 /** `GET /agent/runs/last`. */
 export class LastRunQueryDto {
   @IsIn(TASKS)
   task!: AgentTask;
+
+  /** Whose agent: the caller's own when absent; another person's needs service-accounts:read. */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  owner?: string;
+}
+
+/** `GET /agent/tasks`. */
+export class TasksQueryDto {
+  /** Whose agent: the caller's own when absent; another person's needs service-accounts:read. */
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  owner?: string;
 }
 
 /** `PUT /agent/tasks/:task`: how often a run is expected. */
@@ -101,7 +125,7 @@ export class CadenceDto {
 
 /** `POST /agent/tasks/:task/on`: the account's name, realms and switch, the first time. */
 export class TurnOnDto {
-  /** The account's name when it is made: `ai-agent` when absent. */
+  /** The account's name when it is made: `agent-<your username>` when absent. */
   @IsOptional()
   @IsString()
   @trimLower()
@@ -132,4 +156,16 @@ export class TurnOnDto {
 export class BlockNodesDto {
   @IsBoolean()
   blockNodes!: boolean;
+}
+
+/** At most this many places an AI client may send its owner back to. */
+export const MAX_REDIRECTS = 20;
+
+/** `PUT /agent/account/redirects`: where AI clients may return after a link is approved. */
+export class RedirectsDto {
+  @IsArray()
+  @ArrayMaxSize(MAX_REDIRECTS)
+  @IsString({ each: true })
+  @MaxLength(2000, { each: true })
+  redirectUris!: string[];
 }

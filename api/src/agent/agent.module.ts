@@ -6,14 +6,14 @@ import { AgentController } from './agent.controller';
 import { AgentRunsService } from './agent-runs.service';
 
 /**
- * The one AI agent a guardian links over MCP: its account, its runs and
- * their schedule. Its own three tables (`agent_account`, `agent_runs`,
+ * Each person's AI agent, linked over MCP: its account, its runs and their
+ * schedule. Its own three tables (`agent_accounts`, `agent_runs`,
  * `agent_tasks`).
  */
 @Module({
   imports: [ServiceAccountsModule],
   controllers: [AgentController],
   providers: [AgentRunsService, AgentAccountService],
-  exports: [AgentRunsService],
+  exports: [AgentRunsService, AgentAccountService],
 })
 export class AgentModule {}

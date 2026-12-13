@@ -98,14 +98,18 @@ Every service account also carries a **realm scope** enforced by `RealmAccessSer
 
 ## The agent account
 
-Guardian keeps one service account for the AI agent, because AI clients such as Claude and ChatGPT link one account per server address. An admin turns its tasks on in Setup, on Protect's Agent page or from Discover (`service-accounts:write`; `GET /agent/account` reads it with `service-accounts:read`):
+Each person who links an AI agent gets one service account of their own, because AI clients such as Claude and ChatGPT link one account per server address and a person links one client. Turning on Discover's task and then Protect's widens that person's account; it never makes a second. Two people get two accounts. Admins and managers may each link one, on Protect's Agent page or from Discover (`findings:write` or `inventory:write`, a person's routes only: an agent never changes its own account). `GET /agent/account` reads the caller's own; `GET /agents` lists everyone's with each task's state, for an admin or an auditor (`service-accounts:read`).
 
-- `POST /agent/tasks/:task/on` (`hunt` or `quantum-safety`): the first time, makes the account (`ai-agent` unless named, every realm or the ones chosen, 365 days) and answers its secret once; after that, widens it. Every task needs `realms:read`, `nodes:read`, `telemetry:read` and `inventory:read`; the hunt adds `flow-records:read` and `findings:write`, quantum-safety `inventory:write`.
+**Never more than its owner.** Every scope the agent would hold is one its owner's role holds, or the change is refused. A manager's agent can hunt, and cannot publish Discover's plan (`inventory:write`) or block nodes (`node-control:write`). A manager limited to some realms gives it only the realms they operate.
+
+- `POST /agent/tasks/:task/on` (`hunt` or `quantum-safety`): the first time, makes the account (`agent-<username>` unless named, 365 days; every realm or the ones chosen for an admin or an all-realm manager, the realms they operate for a scoped manager) and answers its secret once; after that, widens it. Every task needs `realms:read`, `nodes:read`, `telemetry:read` and `inventory:read`; the hunt adds `flow-records:read` and `findings:write`, quantum-safety `inventory:write`.
 - `POST /agent/tasks/:task/off`: takes away what only that task needed. What an admin gave the account by hand on the Service accounts page stays.
+- `PUT /agent/tasks/:task` (`cadenceMinutes`, 5 minutes to 30 days): how often its owner expects a run.
 - `PUT /agent/account/block` (`blockNodes`): "Let the agent block nodes itself", `node-control:write`, off by default.
+- `PUT /agent/account/redirects` (`redirectUris`): where an AI client may send its owner back once a link is approved. Claude's and ChatGPT's callbacks are there from the start; each must be https, or http to `localhost` for a desktop client.
 - `POST /agent/account/rotate`: a new secret; the old one stops working.
 
-Each is a change of that service account, recorded in its events as any change is. One revoked on the Service accounts page is no longer the agent's: the next task turned on makes a new one.
+Each is a change of that service account, recorded in its events as any change is. One revoked on the Service accounts page is no longer the agent's: the next task turned on makes a new one. Findings stay shared per realm; each agent's runs, schedule and overdue state are its own.
 
 ## Keycloak Provisioning & Upgrades
 

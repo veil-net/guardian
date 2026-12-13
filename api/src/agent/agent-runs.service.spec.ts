@@ -6,6 +6,8 @@ import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
+import { DEFAULT_CADENCE, type Agent } from './agent-account.service';
+import type { AgentAccountService } from './agent-account.service';
 import { AgentRunsService } from './agent-runs.service';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -30,6 +32,17 @@ const ADMIN: GuardianPrincipal = {
   username: 'root',
   roles: [GuardianRole.Admin],
 };
+const AUDITOR: GuardianPrincipal = {
+  subject: 'ada-sub',
+  username: 'ada',
+  roles: [GuardianRole.Auditor],
+};
+/** A service account that is no one's agent: a SOC tool's. */
+const SOC: GuardianPrincipal = {
+  ...HUNTER,
+  subject: 'service-account-guardian-sa-soc',
+  serviceAccountId: '9c1b2a5e-0000-4000-8000-0000000000cc',
+};
 const NOW = Date.UTC(2026, 11, 13, 12);
 const MINUTE = 60_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -46,6 +59,7 @@ function runRow(at: number, over: Partial<schema.AgentRunRow> = {}): unknown[] {
     recordsExamined: 12_000,
     findingsWritten: 1,
     summary: 'One port scan from web1.',
+    ownerSubject: 'root-sub',
     subject: HUNTER.subject,
     accountName: 'guardian-sa-ai-agent',
     ...over,
@@ -79,10 +93,43 @@ describe('AgentRunsService', () => {
   const realmAccess = {
     readableRealmIds: jest.fn(() => Promise.resolve(readable)),
   } as unknown as RealmAccessService;
+  /** Root's agent is HUNTER; Alice's has the hunt on a 30-minute cadence. */
+  const agentOf = (
+    ownerSubject: string,
+    cadence = DEFAULT_CADENCE.hunt,
+  ): Agent => ({
+    ownerSubject,
+    ownerName: ownerSubject.replace(/-sub$/, ''),
+    account: null,
+    blockNodes: false,
+    redirectUris: [],
+    tasks: {
+      hunt: { enabled: true, cadenceMinutes: cadence },
+      'quantum-safety': {
+        enabled: false,
+        cadenceMinutes: DEFAULT_CADENCE['quantum-safety'],
+      },
+    },
+  });
+  let people: Agent[];
+  const agents = {
+    find: jest.fn((owner: string) =>
+      Promise.resolve(people.find((a) => a.ownerSubject === owner) ?? null),
+    ),
+    findByServiceAccount: jest.fn((id: string) =>
+      Promise.resolve(
+        id === HUNTER.serviceAccountId
+          ? (people.find((a) => a.ownerSubject === 'root-sub') ?? null)
+          : null,
+      ),
+    ),
+    all: jest.fn(() => Promise.resolve(people)),
+  };
   const service = () =>
     new AgentRunsService(
       drizzle({ client, schema } as never) as unknown as Database,
       realmAccess,
+      agents as unknown as AgentAccountService,
     );
   const inserts = (table: string) =>
     statements.filter((s) => s.text.startsWith(`insert into "${table}"`));
@@ -101,12 +148,13 @@ describe('AgentRunsService', () => {
     statements = [];
     answers = [];
     readable = null;
+    people = [agentOf('root-sub'), agentOf('alice-sub', 30)];
     jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate'] });
   });
   afterEach(() => jest.useRealTimers());
 
   describe('check-in', () => {
-    it('records a run of the task, with the account that ran it', async () => {
+    it('records a run of the task, with the agent’s owner and the account that ran it', async () => {
       answers.push(
         [/from "realms"/, [[REALM]]],
         [/^insert into "agent_runs"/, [runRow(NOW)]],
@@ -123,15 +171,19 @@ describe('AgentRunsService', () => {
           12_000,
           1,
           'One port scan from web1.',
+          'root-sub',
           HUNTER.subject,
           'guardian-sa-ai-agent',
         ]),
       );
     });
 
-    it('is the agent’s, for a task its account holds', async () => {
+    it('is an agent’s, for a task its account holds', async () => {
       await expect(service().checkIn(MANAGER, CHECK_IN)).rejects.toThrow(
         ForbiddenException,
+      );
+      await expect(service().checkIn(SOC, CHECK_IN)).rejects.toThrow(
+        /no one's agent/,
       );
       await expect(
         service().checkIn(HUNTER, { ...CHECK_IN, task: 'quantum-safety' }),
@@ -162,20 +214,44 @@ describe('AgentRunsService', () => {
   });
 
   describe('runs', () => {
-    it('lists a task’s runs newest first, marking a gap over twice the cadence', async () => {
-      answers.push(
-        [/from "agent_tasks"/, []],
-        [
-          /from "agent_runs"/,
-          [runRow(NOW), runRow(NOW - 60 * MINUTE), runRow(NOW - 200 * MINUTE)],
-        ],
-      );
+    it('lists a task’s runs of the caller’s own agent newest first, marking a gap over twice its cadence', async () => {
+      answers.push([
+        /from "agent_runs"/,
+        [runRow(NOW), runRow(NOW - 60 * MINUTE), runRow(NOW - 200 * MINUTE)],
+      ]);
       const page = await service().runs(MANAGER, { task: 'hunt', limit: 2 });
+      // Alice's cadence is 30 minutes: an hour between runs is a gap.
       expect(page.runs.map((r) => [r.at, r.gapBefore])).toEqual([
         [iso(NOW), false],
         [iso(NOW - 60 * MINUTE), true],
       ]);
       expect(page.next).not.toBeNull();
+      const select = statements.find((s) => /from "agent_runs"/.test(s.text))!;
+      expect(select.text).toMatch(/"agent_runs"."owner_subject" = \$1/);
+      expect(select.values[0]).toBe('alice-sub');
+    });
+
+    it('lets only a reader of every service account name another person’s agent', async () => {
+      await service().runs(AUDITOR, { task: 'hunt', owner: 'alice-sub' });
+      const select = statements.find((s) => /from "agent_runs"/.test(s.text))!;
+      expect(select.values[0]).toBe('alice-sub');
+      await expect(
+        service().runs(MANAGER, { task: 'hunt', owner: 'root-sub' }),
+      ).rejects.toThrow(/service-accounts:read/);
+      await expect(
+        service().runs(HUNTER, { task: 'hunt', owner: 'alice-sub' }),
+      ).rejects.toThrow(/only its own/);
+      await expect(service().runs(SOC, { task: 'hunt' })).rejects.toThrow(
+        /no one's agent/,
+      );
+    });
+
+    it('is empty for a person with no agent', async () => {
+      await expect(service().runs(AUDITOR, { task: 'hunt' })).resolves.toEqual({
+        runs: [],
+        next: null,
+      });
+      expect(statements).toEqual([]);
     });
 
     it('shows a scoped reader only runs that covered one of its realms', async () => {
@@ -195,18 +271,17 @@ describe('AgentRunsService', () => {
       ).rejects.toThrow(/findings:read/);
       await expect(
         service().runs(AUDITOR_ONLY_INVENTORY, { task: 'quantum-safety' }),
-      ).resolves.toEqual({ runs: [], next: null });
+      ).resolves.toMatchObject({ runs: [] });
     });
   });
 
   describe('state', () => {
-    it('is overdue once the last check-in is older than twice the cadence', async () => {
+    it('is overdue once the agent’s last check-in is older than twice its cadence', async () => {
       answers.push(
-        [/from "agent_tasks"/, [['hunt', true, 30, new Date(NOW), 'root-sub']]],
         [/from "agent_runs"/, [runRow(NOW - 61 * MINUTE)]],
         [/from "agent_runs"/, []],
       );
-      const [hunt, quantum] = await service().state(ADMIN);
+      const [hunt, quantum] = await service().state(ADMIN, 'alice-sub');
       expect(hunt).toMatchObject({
         task: 'hunt',
         enabled: true,
@@ -226,16 +301,37 @@ describe('AgentRunsService', () => {
 
     it('is on time within twice the cadence, hourly by default for the hunt', async () => {
       answers.push([/from "agent_runs"/, [runRow(NOW - 119 * MINUTE)]]);
-      const [hunt] = await service().state(MANAGER);
+      const [hunt] = await service().state(ADMIN);
       expect(hunt).toMatchObject({ cadenceMinutes: 60, state: 'on-time' });
     });
 
-    it('lets an admin set a task’s cadence', async () => {
-      await service().setCadence(ADMIN, 'hunt', 15);
-      const [upsert] = inserts('agent_tasks');
-      expect(upsert.text).toMatch(/on conflict \("task"\) do update/);
-      expect(upsert.values).toEqual(
-        expect.arrayContaining(['hunt', 15, 'root-sub']),
+    it('is each agent’s own: one overdue says nothing of another', async () => {
+      answers.push(
+        [/from "agent_runs"/, [runRow(NOW - 10 * MINUTE)]],
+        [/from "agent_runs"/, []],
+        [/from "agent_runs"/, [runRow(NOW - 300 * MINUTE)]],
+        [/from "agent_runs"/, []],
+      );
+      const [root, alice] = await service().everyone(ADMIN);
+      expect([root.owner, root.tasks[0].state]).toEqual([
+        'root-sub',
+        'on-time',
+      ]);
+      expect([alice.owner, alice.tasks[0].state]).toEqual([
+        'alice-sub',
+        'overdue',
+      ]);
+      const owners = statements
+        .filter((s) => /from "agent_runs"/.test(s.text))
+        .map((s) => s.values[0]);
+      expect(owners).toEqual([
+        'root-sub',
+        'root-sub',
+        'alice-sub',
+        'alice-sub',
+      ]);
+      await expect(service().everyone(MANAGER)).rejects.toThrow(
+        /service-accounts:read/,
       );
     });
   });

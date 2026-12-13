@@ -1177,7 +1177,7 @@ describe('Guardian (e2e)', () => {
       await as('user').get('/findings').expect(403);
     });
 
-    it('shows each agent task never checked in, on the cadence an admin sets', async () => {
+    it('shows each agent task never checked in, before anyone links an agent', async () => {
       type State = { task: string; cadenceMinutes: number; state: string };
       expect(
         body<State[]>(await as('auditor').get('/agent/tasks').expect(200)),
@@ -1193,19 +1193,16 @@ describe('Guardian (e2e)', () => {
           state: 'never',
         }),
       ]);
-      await as('manager')
-        .put('/agent/tasks/hunt')
-        .send({ cadenceMinutes: 30 })
-        .expect(403);
+      // A schedule is a linked agent's, and only its owner's to set.
       await as('admin')
         .put('/agent/tasks/hunt')
         .send({ cadenceMinutes: 30 })
-        .expect(200);
-      const [hunt] = body<State[]>(
-        await as('auditor').get('/agent/tasks').expect(200),
-      );
-      expect(hunt.cadenceMinutes).toBe(30);
-      // A run is the agent's to check in, never a person's.
+        .expect(404);
+      await as('auditor')
+        .put('/agent/tasks/hunt')
+        .send({ cadenceMinutes: 30 })
+        .expect(403);
+      // A run is an agent's to check in, never a person's.
       await as('admin')
         .post('/agent/check-ins')
         .send({
@@ -1221,18 +1218,39 @@ describe('Guardian (e2e)', () => {
       await as('user').get('/agent/tasks').expect(403);
     });
 
-    it('has no agent account until an admin turns a task on, and lets nobody else', async () => {
+    it('has no agent account for anyone until they turn a task on, and gives a manager’s no more than the manager holds', async () => {
+      for (const who of ['admin', 'manager', 'auditor'] as const) {
+        expect(
+          body<{ account: unknown; tasks: Record<string, boolean> }>(
+            await as(who).get('/agent/account').expect(200),
+          ),
+        ).toEqual({
+          account: null,
+          tasks: { hunt: false, 'quantum-safety': false },
+          blockNodes: false,
+        });
+      }
       expect(
-        body<{ account: unknown; tasks: Record<string, boolean> }>(
-          await as('auditor').get('/agent/account').expect(200),
+        body<unknown[]>(await as('admin').get('/agents').expect(200)),
+      ).toEqual([]);
+      await as('manager').get('/agents').expect(403);
+      // Discover's plan and blocking are an admin's, so a manager's agent holds neither.
+      expect(
+        JSON.stringify(
+          (
+            await as('manager')
+              .post('/agent/tasks/quantum-safety/on')
+              .send({})
+              .expect(403)
+          ).body,
         ),
-      ).toEqual({
-        account: null,
-        tasks: { hunt: false, 'quantum-safety': false },
-        blockNodes: false,
-      });
-      await as('manager').post('/agent/tasks/hunt/on').send({}).expect(403);
-      await as('manager').get('/agent/account').expect(403);
+      ).toMatch(/inventory:write/);
+      await as('manager')
+        .post('/agent/tasks/hunt/on')
+        .send({ blockNodes: true })
+        .expect(403);
+      await as('auditor').post('/agent/tasks/hunt/on').send({}).expect(403);
+      await as('user').get('/agent/account').expect(403);
     });
 
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
