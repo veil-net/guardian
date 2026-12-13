@@ -84,9 +84,10 @@ export class AgentPlanService {
   ): Promise<AgentPlanView> {
     agentOnly(who);
     const window = dto.window ?? '7d';
+    // The plan Discover shows, over every network's traffic: the one the page lays the steps over.
     const computed = await this.inventory.plan(
       realmId,
-      withDefaults({ window }),
+      withDefaults({ window, source: 'all' }),
     );
     const known = new Set(computed.steps.map((s) => s.key));
     const seen = new Set<string>();
@@ -102,7 +103,7 @@ export class AgentPlanService {
     }
     if (unknown.length > 0) {
       throw new BadRequestException(
-        `${unknown.length === 1 ? 'Step' : 'Steps'} ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''} ${unknown.length === 1 ? 'is' : 'are'} not on the realm's ${window} plan. Read get_realm_migration_plan and name its steps by their keys.`,
+        `${unknown.length === 1 ? 'Step' : 'Steps'} ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ''} ${unknown.length === 1 ? 'is' : 'are'} not on the realm's ${window} plan as Discover shows it. Read get_realm_migration_plan with source all and name its steps by their keys.`,
       );
     }
     const [row] = await this.db

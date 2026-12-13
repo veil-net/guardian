@@ -1088,12 +1088,19 @@ export function registerGuardianTools(
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
         window: INVENTORY_WINDOW.optional(),
+        source: z
+          .enum(['interfaces', 'overlay', 'all'])
+          .optional()
+          .describe(
+            'Whose traffic: the hosts’ own (`interfaces`, the default), the overlay’s, or `all`, the plan Discover shows',
+          ),
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, window }) =>
+    ({ realmId, window, source }) =>
       api.get(`/realms/${encodeURIComponent(realmId)}/inventory/plan`, ctx, {
         window,
+        source,
       }),
   );
 

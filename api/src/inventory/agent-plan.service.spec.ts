@@ -125,9 +125,10 @@ describe('AgentPlanService', () => {
       ]),
     );
 
+    // The plan Discover shows: every network's traffic, not the API's default of the interfaces'.
     expect(inventory.plan).toHaveBeenCalledWith(
       OFFICE,
-      expect.objectContaining({ window: '7d' }),
+      expect.objectContaining({ window: '7d', source: 'all' }),
     );
     expect(written).toHaveLength(1);
     expect(written[0].table).toBe(agentPlans);
@@ -164,7 +165,7 @@ describe('AgentPlanService', () => {
       ),
     ).rejects.toThrow(
       new BadRequestException(
-        "Step server|made-up:1 is not on the realm's 7d plan. Read get_realm_migration_plan and name its steps by their keys.",
+        "Step server|made-up:1 is not on the realm's 7d plan as Discover shows it. Read get_realm_migration_plan with source all and name its steps by their keys.",
       ),
     );
     expect(written).toEqual([]);

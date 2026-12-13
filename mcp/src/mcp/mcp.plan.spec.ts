@@ -150,6 +150,21 @@ describe('MCP: keeping the plan and report current', () => {
     );
   });
 
+  it('reads the plan Discover shows when the agent asks for every network’s', async () => {
+    as(PLANNER);
+    api.get.mockResolvedValue({ steps: [] });
+    const { isError } = await call('get_realm_migration_plan', {
+      realmId: REALM,
+      source: 'all',
+    });
+    expect(isError).toBeFalsy();
+    expect(api.get).toHaveBeenCalledWith(
+      `/realms/${REALM}/inventory/plan`,
+      CTX,
+      { window: undefined, source: 'all' },
+    );
+  });
+
   it('refuses a source that is not https before the API is asked', async () => {
     as(PLANNER);
     const out = await rpc<{ isError?: boolean }>('tools/call', {
