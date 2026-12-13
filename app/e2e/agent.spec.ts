@@ -199,3 +199,89 @@ test.describe("the Agent page", () => {
     ).toBeAttached()
   })
 })
+
+test.describe("Protect's overview", () => {
+  /** One of the overview's two sections, by its heading. */
+  const section = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
+
+  test("the agent's section comes first: its figures, the steps it suggests worst first, and its latest findings", async ({
+    page,
+  }) => {
+    await page.goto("/protect")
+    const agent = section(page, "Agent")
+    const network = section(page, "Secure network")
+    await expect(agent).toBeVisible()
+    await expect(network.getByRole("heading", { name: "Network map" })).toBeVisible()
+    expect((await agent.boundingBox())!.y, "the agent's section first").toBeLessThan((await network.boundingBox())!.y)
+
+    const glance = agent.getByRole("region", { name: "The agent at a glance" })
+    await expect(glance.getByRole("group", { name: "Findings · Open" })).toContainText("3")
+    await expect(glance.getByRole("group", { name: "Agent · Last check-in" })).toContainText("On time")
+
+    const steps = agent.getByRole("region", { name: "Suggested actions" })
+    await expect(steps.getByRole("heading", { level: 3 })).toHaveText(["Critical3", "High1", "Medium1"])
+    await expect(steps.getByRole("listitem")).toHaveCount(5)
+    await expect(steps.getByRole("listitem").first()).toContainText("Block ws-ops-02")
+    await expect(steps.getByRole("listitem").first()).toContainText("Scanning")
+    // A suggested block is the console's own dialog, asked from here; nothing runs by itself.
+    await steps.getByRole("listitem").first().getByRole("button", { name: /^Block/ }).first().click()
+    await expect(dialog(page, /^Block ws-ops-02/)).toBeVisible()
+    await page.keyboard.press("Escape")
+
+    // The latest finding opens its sheet on the Agent page.
+    await agent.getByRole("link", { name: new RegExp(`^Critical ${PORT_SCAN}`) }).click()
+    await expect(page).toHaveURL(/\/protect\/agent\?.*finding=office%3A/)
+    await expect(sheet(page)).toBeVisible()
+  })
+
+  test("a node with an open finding needs attention at the finding's severity, and is marked on the map's list", async ({
+    page,
+  }) => {
+    await page.goto("/protect")
+    const care = page.getByRole("region", { name: "Nodes needing attention" })
+    const scan = care.getByRole("listitem").filter({ hasText: "ws-ops-02" })
+    await expect(scan).toContainText("Open finding: Port scan of the office subnet from ws-ops-02")
+    // Wide, its Open finding; on a phone, the row.
+    await scan.getByRole("link").first().click()
+    await expect(sheet(page)).toBeVisible()
+
+    await page.goto("/protect")
+    const map = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Network map" }) })
+    await map.getByRole("button", { name: "List view" }).click()
+    const office = map.getByRole("list", { name: "Nodes in office" })
+    await expect(office.getByRole("button", { name: /^Open ws-ops-02 · Critical finding/ })).toBeVisible()
+    await expect(office.getByRole("button", { name: /^Open gateway-1 · High finding/ })).toBeVisible()
+    await expect(office.getByRole("button", { name: /^Open ws-ops-01/ })).not.toContainText("finding")
+  })
+
+  test("a manager is offered the finding, not the block", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/protect")
+    const first = section(page, "Agent").getByRole("region", { name: "Suggested actions" }).getByRole("listitem").first()
+    await expect(first).toContainText("Block ws-ops-02")
+    await expect(first.getByRole("button", { name: /^Block/ })).toHaveCount(0)
+    await expect(first.getByRole("link").first()).toHaveAttribute("href", /\/protect\/agent\?.*finding=office%3A/)
+  })
+
+  test("a person with no agent is shown the way to link one", async ({ page }) => {
+    await asRole(page, "scoped-manager")
+    await page.goto("/protect")
+    const agent = section(page, "Agent")
+    await expect(agent).toContainText("Link an AI agent")
+    await agent.getByRole("link", { name: "Set up the agent" }).click()
+    await expect(page).toHaveURL(/\/protect\/agent\?.*tab=setup/)
+  })
+
+  test("a user sees the secure network alone, and asks for no finding", async ({ page }) => {
+    await asRole(page, "user")
+    await page.goto("about:blank")
+    const asked: string[] = []
+    page.on("request", (r) => asked.push(new URL(r.url()).pathname))
+    await page.goto("/protect")
+    await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Network map" })).toBeVisible()
+    await expect(section(page, "Agent")).toHaveCount(0)
+    await expect(section(page, "Secure network")).toHaveCount(0)
+    expect(asked.filter((p) => /\/(findings|agent)\b/.test(p))).toEqual([])
+  })
+})

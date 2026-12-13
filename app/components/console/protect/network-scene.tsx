@@ -145,6 +145,8 @@ export interface NodeFacts {
   /** Its connections and peers now, while it reports. */
   conn: number | null
   peers: number | null
+  /** Its worst open finding, "High · Port scan from …", for a role that reads findings. */
+  finding: string | null
 }
 
 interface SceneProps {
@@ -2016,6 +2018,7 @@ function Inspector({
   const known = state === "read"
   const rows: [string, React.ReactNode, boolean?][] = [
     ["State", n.genesis ? `Genesis · ${n.word}` : n.word],
+    ...(f?.finding ? ([["Finding", f.finding]] as [string, React.ReactNode][]) : []),
     [
       "Credential",
       <>

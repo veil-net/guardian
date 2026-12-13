@@ -1,10 +1,12 @@
 "use client"
 
+import * as React from "react"
 import Link from "next/link"
 import { LayersIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
+import { AgentOverview, OverviewSection, useFindingAttention, useFindingMarks } from "@/components/console/agent/overview-section"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { linkText, Page, PageHeader } from "@/components/console/primitives"
@@ -151,6 +153,11 @@ function ProtectOverview() {
     },
   ]
 
+  // The agent's findings are an admin's and a manager's: a user sees the secure network alone, as before.
+  const agent = g.isManager
+  const findingNodes = useFindingAttention(agent)
+  const marks = useFindingMarks(agent)
+
   const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
   const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
 
@@ -161,7 +168,7 @@ function ProtectOverview() {
         description={
           g.realms.length === 0
             ? "Nodes, realms and overlay traffic for your account."
-            : `Nodes, realms and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
+            : `${agent ? "Intrusions, nodes" : "Nodes"}, realms and overlay traffic across ${g.realms.length === 1 ? g.realmLabel(g.realms[0]) : `all ${g.realms.length} realms`}.`
         }
       >
         {g.can.commission && commissionRealm && (
@@ -174,19 +181,34 @@ function ProtectOverview() {
 
       <ProductPages product="protect" />
 
-      <NetworkMap />
+      {agent && (
+        <OverviewSection
+          title="Agent"
+          action={
+            <Link href="/protect/agent" className={cn(linkText, "text-xs font-medium")}>
+              Agent page
+            </Link>
+          }
+        >
+          <AgentOverview />
+        </OverviewSection>
+      )}
 
-      <TileStrip label="Fleet at a glance" tiles={tiles} />
+      <Network agent={agent}>
+        <NetworkMap marks={agent ? marks : undefined} />
 
-      <div className="flex flex-wrap items-start gap-4">
-        <NodesNeedingAttention className="min-w-0 grow-999 basis-140" />
-        {!g.scopedManager && !g.isUserOnly && <CredentialCard className="min-w-0 grow basis-80" />}
-      </div>
+        <TileStrip label="Fleet at a glance" tiles={tiles} />
 
-      <div className="flex flex-wrap items-stretch gap-4">
-        <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/protect/telemetry" />
-        {g.can.audit && <LatestControlCard className="grow basis-80" />}
-      </div>
+        <div className="flex flex-wrap items-start gap-4">
+          <NodesNeedingAttention className="min-w-0 grow-999 basis-140" findings={findingNodes} />
+          {!g.scopedManager && !g.isUserOnly && <CredentialCard className="min-w-0 grow basis-80" />}
+        </div>
+
+        <div className="flex flex-wrap items-stretch gap-4">
+          <HourCard className="grow-999 basis-140" hour={hours.data} pending={hours.pending} meta="Sum across all nodes" href="/protect/telemetry" />
+          {g.can.audit && <LatestControlCard className="grow basis-80" />}
+        </div>
+      </Network>
 
       {g.can.realm && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -202,4 +224,10 @@ function ProtectOverview() {
       )}
     </Page>
   )
+}
+
+/** The secure network: its own section under the agent's, or the whole page as before for a role with no agent. */
+function Network({ agent, children }: { agent: boolean; children: React.ReactNode }) {
+  if (!agent) return <>{children}</>
+  return <OverviewSection title="Secure network">{children}</OverviewSection>
 }

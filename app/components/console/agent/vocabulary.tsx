@@ -47,6 +47,15 @@ export function SeverityBadge({ severity }: { severity: FindingSeverity }) {
   )
 }
 
+/** A node's worst open finding, as the network map marks it. */
+export interface FindingMark {
+  severity: FindingSeverity
+  title: string
+}
+
+/** "High · Port scan from …", or null for a node with no open finding. */
+export const findingWords = (m: FindingMark | undefined) => (m ? `${SEVERITY_WORD[m.severity]} · ${m.title}` : null)
+
 export const CATEGORIES: FindingCategory[] = [
   "scanning",
   "lateral-movement",

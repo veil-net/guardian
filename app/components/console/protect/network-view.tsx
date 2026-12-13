@@ -19,6 +19,7 @@ import dynamic from "next/dynamic"
 import { ListIcon, LocateFixedIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react"
 import { cn } from "cn"
 
+import { findingWords, type FindingMark } from "@/components/console/agent/vocabulary"
 import { Segmented } from "@/components/console/primitives"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -164,6 +165,7 @@ export function NetworkView({
   readings,
   controls,
   focus,
+  marks,
   className,
 }: {
   view: NetworkViewState
@@ -172,6 +174,8 @@ export function NetworkView({
   /** What the map's buttons turn and zoom. */
   controls: React.Ref<SceneControls>
   focus: string | null
+  /** Each node's worst open finding, where the role reads findings: its panel names it. */
+  marks?: ReadonlyMap<string, FindingMark>
   className?: string
 }) {
   const g = useConsole()
@@ -245,6 +249,7 @@ export function NetworkView({
           uptime: t.silent ? null : t.uptime,
           conn: t.silent ? null : t.conn,
           peers: t.silent ? null : t.peers,
+          finding: findingWords(marks?.get(n.id)),
         },
       ])
   )

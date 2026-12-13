@@ -90,10 +90,11 @@ test("the last hour is drawn summed across every realm, and what machines run is
 
 test("the machines that need care come worst first, grouped by severity, and each opens", async ({ page }) => {
   const care = page.getByRole("region", { name: "Nodes needing attention" })
-  await expect(care).toContainText("4 nodes")
-  await expect(care.getByRole("heading", { level: 3 })).toHaveText(["Critical1", "High2", "Low1"])
+  // A node an open finding names is here too, at the finding's severity (Agent's spec has those).
+  await expect(care).toContainText("7 nodes")
+  await expect(care.getByRole("heading", { level: 3 })).toHaveText(["Critical2", "High3", "Medium1", "Low1"])
   const items = care.getByRole("listitem")
-  await expect(items).toHaveCount(4)
+  await expect(items).toHaveCount(7)
   await expect(items.first()).toContainText("rugged-04")
   await expect(items.first()).toContainText("Expired")
   await expect(items.last()).toContainText("Commissioned without telemetry export")
