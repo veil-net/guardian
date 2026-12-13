@@ -348,7 +348,7 @@ line names (a person, a certificate) is the link or button in it. A table inside
   credential, and the last hour beside the latest control activity. A node
   with an open or acknowledged finding is in Nodes needing attention once, at
   the worse of its own level and its finding's, and its map tag says the
-  finding ("critical finding"). An auditor or a user sees the Secure network alone.
+  finding ("critical finding"). A user sees the Secure network alone; an auditor has no Protect.
   What runs the fleet (conflux, in-band telemetry, the store, health) is on
   Stack & compliance, one link away.
 - The Agent page (`/protect/agent`) is an admin's or manager's own agent:
