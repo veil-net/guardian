@@ -595,20 +595,27 @@ async function overBlocks(page: Page) {
 
 test("zoomed out, a tag for a node that needs someone always shows, and a plain name gives way rather than cover another block", async ({ page }) => {
   test.skip(isMobile(page), "a phone opens flown in")
-  for (const width of [1440, 1024]) {
-    await page.setViewportSize({ width, height: 900 })
-    await overview(page)
-    const card = map(page)
-    await expect(card).toHaveAttribute("data-state", "ready")
-    await expect(card).toHaveAttribute("data-camera", "all")
-    await picture(page).scrollIntoViewIfNeeded()
-    await page.mouse.move(0, 0)
-    const tags = card.locator('[data-label^="tag:"]')
-    await expect(tags.first()).toBeVisible()
-    const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
-    expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `at ${width}: every tag that needs someone`).toEqual([])
-    expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `at ${width}: a name gave way`).toBe(true)
-    expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `at ${width}: no tag over another block`).toEqual([])
+  // With the agent's open findings, and without: a node with one needs someone, so its name is a tag that always
+  // shows, and the fixtures' findings leave no plain name in the way of a block. Drawn without them, as for a user,
+  // some plain names are, and give way.
+  for (const findings of [true, false]) {
+    if (!findings) await page.route(/\/api\/guardian\/findings(\?|$)/, (r) => r.fulfill({ json: { items: [], next: null } }))
+    for (const width of [1440, 1024]) {
+      const at = `at ${width}, ${findings ? "with" : "without"} findings`
+      await page.setViewportSize({ width, height: 900 })
+      await overview(page)
+      const card = map(page)
+      await expect(card).toHaveAttribute("data-state", "ready")
+      await expect(card).toHaveAttribute("data-camera", "all")
+      await picture(page).scrollIntoViewIfNeeded()
+      await page.mouse.move(0, 0)
+      const tags = card.locator('[data-label^="tag:"]')
+      await expect(tags.first()).toBeVisible()
+      const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
+      expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `${at}: every tag that needs someone`).toEqual([])
+      if (!findings) expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `${at}: a name gave way`).toBe(true)
+      expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `${at}: no tag over another block`).toEqual([])
+    }
   }
 })
 
@@ -1108,6 +1115,8 @@ test("without WebGL the map is the list alone, and nothing is said in the consol
 })
 
 test("leaving the overview and coming back draws again each time, and lets each context go", async ({ page }) => {
+  // Five visits, each drawing the map again and waiting for its context to go: near half a minute on a loaded runner.
+  test.slow()
   // Every WebGL2 context the page makes, the probe's included.
   await page.addInitScript(() => {
     const made: WebGL2RenderingContext[] = []
