@@ -339,11 +339,11 @@ const OVER = "[data-bare] *:not(canvas):not(:has(canvas)) { opacity: 0 !importan
  * the console's governs. Pixels are compared within one run, never with a
  * host's numbers, since software renderers differ.
  */
-async function drawn(page: Page, points: { x: number; y: number }[], hide = OVER) {
+async function drawn(page: Page, points: { x: number; y: number }[], hide = OVER, settle = rest) {
   const card = map(page)
   await card.evaluate((el) => el.setAttribute("data-bare", ""))
   const style = await page.addStyleTag({ content: hide })
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await settle(page)
   const shot = await page.screenshot({ scale: "css" })
   await style.evaluate((el) => (el as HTMLElement).remove())
   await card.evaluate((el) => el.removeAttribute("data-bare"))
@@ -368,10 +368,60 @@ async function drawn(page: Page, points: { x: number; y: number }[], hide = OVER
     await blank.close()
   }
 }
+/** Two frames drawn, so what was just hidden is hidden in the picture. */
+const rest = (page: Page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
 const luma = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+/**
+ * A delegation's light trail comes round once in this long, in ms: its dash
+ * pattern is 4 cells, run at 2.2 cells a second, and a point under its line is
+ * lit, by its streak with the head at its front, for 1.2 cells of the 4, under
+ * a third of the round (`lightTrail` and its wires in network-scene.tsx).
+ */
+const TRAIL_ROUND = (4 / 2.2) * 1000
+
+/** A few frames on the held clock before each picture: 48 ms moves a trail a tenth of a cell. */
+const SETTLE = 48
+
+/**
+ * `drawn`'s pictures, each with what its `hide` names hidden, at three moments
+ * a third of a delegation trail's round apart, on the page's clock, held still
+ * for each (the test installs the clock before the page loads). Neither test
+ * that reads them draws a flow (the strip test answers the flows empty, and a
+ * user is shown none), and the genesis beams rise over the guardian towers,
+ * away from the points they read. So what moves under those points is a
+ * delegation's trail, lighting a point in one of the three at most (two at
+ * most where two delegations share the line), the pulses round the nodes'
+ * bases, which move on between them, and an expiring block's edges, each of
+ * whose two colours holds for less than the time between two moments, so the
+ * three show both. The least of a point over the three is what holds still
+ * there, and an edge, a block or a label over the point is in all three. Each
+ * picture's three, in the order of `hides`.
+ */
+async function thirds(page: Page, points: { x: number; y: number }[], hides: (string | undefined)[]) {
+  const pictures: [number, number, number][][][] = hides.map(() => [])
+  // Ahead of the page's time by more than a slow renderer can spend before the pause lands.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5000)
+  try {
+    for (let k = 0; k < 3; k++) {
+      // A third of a round on from the moment before, counting the frames each picture ran.
+      if (k) await page.clock.fastForward(Math.round(TRAIL_ROUND / 3) - SETTLE * hides.length)
+      for (const [j, hide] of hides.entries()) pictures[j].push(await drawn(page, points, hide, (p) => p.clock.runFor(SETTLE)))
+    }
+  } finally {
+    await page.clock.resume()
+  }
+  return pictures
+}
+
+/** The least of each point over three pictures. */
+const least = (pictures: [number, number, number][][]) => pictures[0].map((_, i) => Math.min(...pictures.map((p) => luma(p[i]))))
 
 test("a realm's name and subnet lie on open floor beside its zone, with no edge, block or label over them", async ({ page }) => {
   test.skip(isMobile(page), "a phone shows one realm, its nodes in a panel over the map's foot")
+  // Two pictures, each three times a third of a trail's round apart (`thirds`).
+  test.slow()
+  await page.clock.install()
   // With flows empty, what is drawn is all four zones, their blocks and the delegations.
   await page.route("**/api/guardian/realms/*/flows*", (route) => route.fulfill({ json: { prometheus: "ok", window: "1h", flows: [] } }))
   await page.goto("/protect")
@@ -405,14 +455,15 @@ test("a realm's name and subnet lie on open floor beside its zone, with no edge,
     const under = shown.filter((p) => labels.some((l) => p.x >= l.left && p.x <= l.right && p.y >= l.top && p.y <= l.bottom))
     expect.soft(under.length, `${name} under a label`).toBe(0)
   }
-  // Under each name, its words hidden, nothing shows brighter than the floor's grid.
+  // Under each name, its words hidden, nothing that holds still shows brighter than the floor's grid.
   const all = names.flatMap((n) => n.points)
-  const shown = await drawn(page, all, "[data-bare] [data-zone] * { color: transparent !important }")
   // And under its strip too, the canvas itself: no edge, glow or block, only, at most, a delegation's thin line passing under it.
-  const bare = await drawn(page, all)
+  const [shown, bare] = (
+    await thirds(page, all, ["[data-bare] [data-zone] * { color: transparent !important }", undefined])
+  ).map(least)
   let i = 0
   for (const { name, points } of names) {
-    const [seen, under] = [shown, bare].map((c) => c.slice(i, i + points.length).map(luma))
+    const [seen, under] = [shown, bare].map((c) => c.slice(i, i + points.length))
     i += points.length
     expect.soft(Math.max(...seen), `${name}'s strip`).toBeLessThan(60)
     expect.soft(under.filter((l) => l >= 60).length, `${name}'s floor`).toBeLessThanOrEqual(points.length * 0.04)
@@ -422,6 +473,8 @@ test("a realm's name and subnet lie on open floor beside its zone, with no edge,
 test("a selected node's block is lit brighter, edges and fill, with nothing laid round it on the floor", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
   test.slow()
+  // Its frames are held still on the page's clock (`thirds`).
+  await page.clock.install()
   await asRole(page, "user")
   await page.goto("/protect")
   const card = map(page)
@@ -443,12 +496,15 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   const far = round.map((p, i) => [p, i] as const).filter(([p]) => Math.abs(p.x - b.x) > 40 || p.y < b.y - 20 || p.y > b.y + 80).map(([, i]) => i)
   const white = (c: [number, number, number]) => Math.min(...c) > 200 && Math.max(...c) - Math.min(...c) < 40
   // Three frames: the white in the first, turning or not; and each point's least over the three, since the pulses
-  // from the nodes' bases move on and what stays is what is drawn there.
+  // from the nodes' bases and the delegations' trails move on and what stays is what is drawn there.
   const read = async () => {
-    const frames = [await drawn(page, [...top, ...round]), await drawn(page, round), await drawn(page, round)]
+    const [frames] = await thirds(page, [...top, ...round], [undefined])
     const first = frames[0].slice(top.length)
-    const least = round.map((_, i) => Math.min(luma(first[i]), luma(frames[1][i]), luma(frames[2][i])))
-    return { top: frames[0].slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length, white: first.filter(white).length, least }
+    return {
+      top: frames[0].slice(0, top.length).map(luma).reduce((s, l) => s + l, 0) / top.length,
+      white: first.filter(white).length,
+      least: least(frames.map((f) => f.slice(top.length))),
+    }
   }
   const before = await read()
 

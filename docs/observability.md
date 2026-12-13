@@ -23,7 +23,7 @@ Key properties of admin nodes:
 
 - **Automatic lifecycle:** Created in the same transaction as its overlay realm (stored in `admin_nodes`, separate from fleet `nodes`) and kept running by the API.
 - **No user data:** Assigned a unique taint (`guardian-admin-<random>`) that no fleet node shares, preventing peer-to-peer data exchange while still permitting control orders.
-- **Outbound-only:** No TUN interface, no relaying, no port mapping, and no LAN discovery. Dials this Guardian's own genesis nodes over outbound UDP without publishing any port. Persists realm block state across API restarts.
+- **Outbound-only:** No TUN interface, no relaying, no port mapping, and no LAN discovery. Dials the fleet's bootstrap peers over outbound UDP without publishing any port: this Guardian's own genesis nodes first, then the issuer's addresses from its credential, as every member does, so a Guardian with no genesis node of its own still reaches its members through the tree above. Persists realm block state across API restarts.
 - **Short-lived read credential:** Holds a 7-day credential renewed daily via `SetRealmCred` carrying only `CAPABILITY_TELEMETRY`.
 - **On-demand control capabilities:** For a block, taint move, or subnet update, `AdminNodeService.withPower` mints a 10-minute credential adding the single requested capability, executes the action, and immediately restores the standing read-only credential (with reconciliation if restoration fails). See [overlay.md](overlay.md#realm-control).
 
