@@ -1,11 +1,14 @@
+import { createHash, randomBytes } from "node:crypto"
+
 import type { APIRequestContext } from "@playwright/test"
 
 import { call } from "./support/bff"
 import { docker, eventually } from "./support/docker"
 import { BASE, service } from "./support/env"
 import { evidence, expect, test } from "./support/fixtures"
+import { signIn } from "./support/keycloak"
 import { Machine } from "./support/machine"
-import { load, node } from "./support/state"
+import { node, person } from "./support/state"
 
 /**
  * An AI agent hunting over MCP, on the real fleet, with a script in the AI's
@@ -18,8 +21,9 @@ import { load, node } from "./support/state"
  * What counts as a scan, a new session or a large upload is the script's
  * judgement, as it would be the AI's: guardian has no detection rules.
  *
- * Then what the flow store holds after the run up to here: the figure
- * docs/observability.md's estimate of its size is taken from.
+ * Before the staged traffic, and after the run, what the flow store holds and
+ * how fast it grows: the figure docs/observability.md's estimate of its size is
+ * taken from (the first, the fleet's own traffic).
  */
 
 // Each test builds on the one before: after a failure, the rest are skipped.
@@ -50,24 +54,78 @@ function parse<T = McpResult>(text: string): { result?: T; error?: { message: st
 }
 
 let rpc = 0
-/** One MCP tool call, as an AI client makes it: HTTP Basic with the agent's own account. */
-// The tools' answers, read as each step needs them.
+/**
+ * One MCP request, as an AI client makes it: HTTP Basic with the agent's own
+ * account, or the bearer an OAuth link gave it.
+ */
+// The answers, read as each step needs them.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function tool(request: APIRequestContext, name: string, args: object): Promise<any> {
+async function mcp(request: APIRequestContext, method: string, params: object, authorization?: string): Promise<any> {
   const res = await request.post(`${BASE}/mcp`, {
     headers: {
-      Authorization: `Basic ${Buffer.from(`${agent.clientId}:${agent.secret}`).toString("base64")}`,
+      Authorization: authorization ?? `Basic ${Buffer.from(`${agent.clientId}:${agent.secret}`).toString("base64")}`,
       Accept: "application/json, text/event-stream",
       "Content-Type": "application/json",
     },
-    data: { jsonrpc: "2.0", id: ++rpc, method: "tools/call", params: { name, arguments: args } },
+    data: { jsonrpc: "2.0", id: ++rpc, method, params },
     failOnStatusCode: false,
   })
-  expect(res.status(), `${name} over MCP`).toBe(200)
-  const body = parse(await res.text())
-  if (body.error) throw new Error(`${name}: ${body.error.message}`)
-  if (!body.result || body.result.isError) throw new Error(`${name}: ${body.result?.content[0]?.text ?? "no result"}`)
-  return JSON.parse(body.result.content[0].text)
+  expect(res.status(), `${method} over MCP`).toBe(200)
+  const body = parse<unknown>(await res.text())
+  if (body.error) throw new Error(`${method}: ${body.error.message}`)
+  return body.result
+}
+
+/** One MCP tool call, its answer parsed. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function tool(request: APIRequestContext, name: string, args: object): Promise<any> {
+  const result: McpResult | undefined = await mcp(request, "tools/call", { name, arguments: args })
+  if (!result || result.isError) throw new Error(`${name}: ${result?.content[0]?.text ?? "no result"}`)
+  return JSON.parse(result.content[0].text)
+}
+
+/** One MCP resource's text. */
+async function resource(request: APIRequestContext, uri: string): Promise<string> {
+  const result: { contents: { text: string }[] } = await mcp(request, "resources/read", { uri })
+  return result.contents[0].text
+}
+
+/**
+ * What the flow store holds, and at what rate it grows: records and bytes a
+ * node a day, over every node's own span (a node commissioned late counts only
+ * from its first record). The figure docs/observability.md's estimate is taken from.
+ */
+function measure(when: string): string {
+  const out = docker([
+    "exec",
+    service("postgres"),
+    "psql",
+    "-U",
+    "postgres",
+    "-d",
+    "guardian",
+    "-At",
+    "-F",
+    " ",
+    "-c",
+    "with n as (select count(*) c, greatest(extract(epoch from max(end_time) - min(end_time)), 1) s " +
+      "from flow_records group by node_id) " +
+      "select (select count(*) from flow_records), pg_total_relation_size('flow_records'), " +
+      "count(*), coalesce(sum(c), 0), coalesce(sum(s), 0)::bigint from n",
+  ])
+  expect(out.code, out.out).toBe(0)
+  const [rows, bytes, nodes, , nodeSeconds] = out.out.trim().split(/\s+/).map(Number)
+  expect(rows, "the flow store holds the fleet's records").toBeGreaterThan(0)
+  const perRow = Math.round(bytes / rows)
+  const perNodeDay = Math.round((rows / nodeSeconds) * 86_400)
+  const line =
+    `flow store ${when}: ${rows} records from ${nodes} nodes, ${bytes} bytes on disk ` +
+    `(${perRow} bytes a record with its indexes); ${perNodeDay} records and ` +
+    `${Math.round((perNodeDay * perRow) / 1048576)} MB a node a day at this rate`
+  // In the run's log and its report.
+  console.log(line)
+  test.info().annotations.push({ type: "flow-store", description: line })
+  return line
 }
 
 test("the admin turns their agent on, to hunt every realm", async ({ as, request }) => {
@@ -80,15 +138,7 @@ test("the admin turns their agent on, to hunt every realm", async ({ as, request
   expect(typeof agent.secret === "string" && agent.secret.length > 0, "the secret, shown once").toBe(true)
 
   // What its account may do is what hunting needs, and no more.
-  const res = await request.post(`${BASE}/mcp`, {
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${agent.clientId}:${agent.secret}`).toString("base64")}`,
-      Accept: "application/json, text/event-stream",
-      "Content-Type": "application/json",
-    },
-    data: { jsonrpc: "2.0", id: ++rpc, method: "tools/list", params: {} },
-  })
-  const tools = (parse<{ tools: { name: string }[] }>(await res.text()).result?.tools ?? []).map((t) => t.name)
+  const tools = ((await mcp(request, "tools/list", {})) as { tools: { name: string }[] }).tools.map((t) => t.name)
   expect(tools).toEqual(
     expect.arrayContaining([
       "search_flow_records",
@@ -100,6 +150,123 @@ test("the admin turns their agent on, to hunt every realm", async ({ as, request
   )
   expect(tools).not.toContain("block_node")
   expect(tools).not.toContain("publish_migration_plan")
+
+  // An AI client that links by OAuth finds the server through caddy, as Claude and ChatGPT do.
+  const resource = await request.get(`${BASE}/.well-known/oauth-protected-resource/mcp`)
+  expect(resource.status(), "protected-resource metadata").toBe(200)
+  const issuer = (await resource.json()).authorization_servers?.[0]
+  expect(issuer, "it names its authorization server").toBeTruthy()
+  const server = await request.get(`${BASE}/.well-known/oauth-authorization-server`)
+  expect(server.status(), "authorization-server metadata").toBe(200)
+  expect((await server.json()).code_challenge_methods_supported).toContain("S256")
+  // The token endpoint answers through caddy: a code nobody issued is refused as OAuth says.
+  const token = await request.post(`${BASE}/oauth/token`, {
+    form: {
+      grant_type: "authorization_code",
+      code: "not-a-code",
+      code_verifier: "v".repeat(43),
+      redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+      client_id: agent.clientId,
+      client_secret: agent.secret,
+    },
+    failOnStatusCode: false,
+  })
+  expect(token.status(), "a code nobody issued").toBe(400)
+  expect((await token.json()).error).toBe("invalid_grant")
+})
+
+test("an AI client links by OAuth: its owner signs in on the approval page, approves, and it redeems the code with PKCE", async ({
+  as,
+  browser,
+  request,
+}) => {
+  const { resource } = await (await request.get(`${BASE}/.well-known/oauth-protected-resource/mcp`)).json()
+  // As Claude sends its owner: its own return address, a PKCE challenge, a state, and the MCP address.
+  const back = "https://claude.ai/api/mcp/auth_callback"
+  const verifier = randomBytes(32).toString("base64url")
+  const state = randomBytes(16).toString("base64url")
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: agent.clientId,
+    redirect_uri: back,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    state,
+    resource,
+  })
+
+  // Signed out, as a person is the first time their client sends them here.
+  const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
+  let code = ""
+  try {
+    const page = await context.newPage()
+    // The client's return address is answered here: nothing leaves the stack.
+    const returned: { url?: URL } = {}
+    await page.route(`${back}**`, (route) => {
+      returned.url = new URL(route.request().url())
+      return route.fulfill({ status: 200, contentType: "text/plain", body: "linked" })
+    })
+    await page.goto(`/oauth/authorize?${query}`)
+    await expect(page.getByRole("heading", { name: "Sign in to link an AI client" })).toBeVisible()
+    await page.getByRole("link", { name: "Sign in", exact: true }).click()
+    await signIn(page, person("sysadmin"), { atForm: true })
+
+    // Back on the approval page, with the request as the client sent it.
+    await expect(page).toHaveURL(/\/oauth\/authorize\?/)
+    await expect(page.getByText("Claude", { exact: false }).first()).toBeVisible()
+    await page.getByRole("button", { name: "Approve link" }).click()
+    await expect
+      .poll(() => returned.url?.origin ?? "", { message: "sent back to the client" })
+      .toBe("https://claude.ai")
+    expect(returned.url!.searchParams.get("state"), "the client's own state, unchanged").toBe(state)
+    code = returned.url!.searchParams.get("code") ?? ""
+    expect(code.length > 0, "a code").toBe(true)
+  } finally {
+    await context.close()
+  }
+
+  const token = (form: Record<string, string>) =>
+    request.post(`${BASE}/oauth/token`, {
+      form: { ...form, client_id: agent.clientId, client_secret: agent.secret },
+      failOnStatusCode: false,
+    })
+  const redeem = { grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: back, resource }
+
+  // The code, with the verifier only the client holds, is the agent's access and a refresh token.
+  const issued = await token(redeem)
+  expect(issued.status(), "the code redeemed").toBe(200)
+  const granted = await issued.json()
+  expect(granted.token_type).toBe("Bearer")
+  expect(typeof granted.refresh_token === "string" && granted.refresh_token.length > 0, "a refresh token").toBe(true)
+  const tools = (
+    (await mcp(request, "tools/list", {}, `Bearer ${granted.access_token}`)) as {
+      tools: { name: string }[]
+    }
+  ).tools.map((t) => t.name)
+  expect(tools, "the bearer reaches MCP as the agent").toContain("search_flow_records")
+  expect(tools).not.toContain("block_node")
+
+  // A refresh is a new access token; the owner sees the link on their Agent page.
+  const refreshed = await token({ grant_type: "refresh_token", refresh_token: granted.refresh_token, resource })
+  expect(refreshed.status(), "a refresh").toBe(200)
+  const admin = await as("sysadmin")
+  const links = await call(admin, "GET", "/agent/account/links")
+  expect(links.status).toBe(200)
+  expect((links.body as { client: string }[]).map((l) => l.client)).toContain("Claude")
+
+  // The same code again is refused, and ends the link it made: its refresh token goes with it.
+  const replay = await token(redeem)
+  expect(replay.status(), "a code used twice").toBe(400)
+  expect((await replay.json()).error).toBe("invalid_grant")
+  const after = await token({ grant_type: "refresh_token", refresh_token: granted.refresh_token, resource })
+  expect(after.status(), "the ended link's refresh token").toBe(400)
+  expect((await after.json()).error).toBe("invalid_grant")
+  const left = await call(admin, "GET", "/agent/account/links")
+  expect((left.body as { client: string }[]).map((l) => l.client)).not.toContain("Claude")
+})
+
+test("what the flow store holds from the fleet's own traffic: the size estimate's figure", () => {
+  measure("before the staged traffic")
 })
 
 test("client scans web, opens an SSH session to it, and uploads 64 MB to a port it never served", () => {
@@ -162,29 +329,34 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   const webNode = node("web").id
   const window = { realmId, from: started }
 
+  // The prompt any client is handed, and the fields guide it points to.
+  const prompt = await mcp(request, "prompts/get", { name: "hunt_intrusions", arguments: {} })
+  expect(JSON.stringify(prompt)).toContain("check_in")
+  expect(await resource(request, "guardian://flow-records/fields")).toContain("serverPort")
+
   // As the prompt says: who is observed first.
   const coverage = await tool(request, "get_observer_coverage", { realmId })
   expect(JSON.stringify(coverage)).toContain(clientNode)
 
+  // A broad summary of the window, as the prompt asks, with no port filter: what each node reached on each port.
+  type Group = { key: { node: string; port: number | string }; bytesToServer: number }
+  const byNodePort = async (sort: string, limit: number): Promise<Group[]> =>
+    (await tool(request, "summarize_flow_records", { ...window, groupBy: ["node", "port"], sort, limit })).groups
   // A scan: one client reaching many ports of one server in minutes.
   const scanned: number[] = await eventually(
-    "client's scan of web, in the flow store",
+    "client's scan of web, in a summary of the window",
     async () => {
-      const r = await tool(request, "summarize_flow_records", {
-        ...window,
-        nodes: [clientNode],
-        ports: SCAN,
-        groupBy: ["port"],
-        limit: 500,
-      })
-      const ports = (r.groups as { key: { port: number | string } }[]).map((g) => Number(g.key.port))
+      const ports = (await byNodePort("flows", 500))
+        .filter((g) => g.key.node === clientNode)
+        .map((g) => Number(g.key.port))
+        .filter((p) => SCAN.includes(p))
       return ports.length >= SCAN.length * 0.75 ? ports : null
     },
     240_000,
     5_000
   )
 
-  // A new SSH session: port 22 from client in this window, never in the hour before it.
+  // A new SSH session: a node and port in this window, never in the hour before it.
   const fresh = await eventually(
     "client's SSH session, new against the hour before",
     async () => {
@@ -192,28 +364,21 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
         ...window,
         baselineFrom: new Date(Date.parse(started) - 3_600_000).toISOString(),
         baselineTo: started,
-        nodes: [clientNode],
-        ports: [SSH],
         groupBy: ["node", "port"],
+        limit: 500,
       })
-      return (r.groups as { key: { port: number | string } }[]).find((g) => Number(g.key.port) === SSH) ?? null
+      return (r.groups as Group[]).find((g) => g.key.node === clientNode && Number(g.key.port) === SSH) ?? null
     },
     240_000,
     5_000
   )
   expect(fresh).toBeTruthy()
 
-  // A large upload: what client sent to a port it never used, whole.
+  // A large upload: the most bytes any node sent in the window.
   const sent: number = await eventually(
-    "client's upload to web, in the flow store",
+    "client's upload to web, at the top of the window by bytes",
     async () => {
-      const r = await tool(request, "summarize_flow_records", {
-        ...window,
-        nodes: [clientNode],
-        ports: [SINK],
-        groupBy: ["port"],
-      })
-      const g = (r.groups as { bytesToServer: number }[])[0]
+      const g = (await byNodePort("bytes", 5)).find((g) => g.key.node === clientNode && Number(g.key.port) === SINK)
       return g && g.bytesToServer >= UPLOAD * 0.9 ? g.bytesToServer : null
     },
     240_000,
@@ -276,6 +441,11 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
     summary: "A port scan, a new SSH session and a large upload, all from client to web.",
   })
   expect(run).toBeTruthy()
+
+  // Where the next run starts: read as any client reads it. Every realm the
+  // agent sees is not yet named in a check-in, so the hunt's is null, with no refusal.
+  const last = JSON.parse(await resource(request, "guardian://agent/last-check-in"))
+  expect(last).toHaveProperty("hunt")
 })
 
 test("the console shows the three findings, and the block it suggested has not run", async ({ as }) => {
@@ -287,7 +457,7 @@ test("the console shows the three findings, and the block it suggested has not r
     "New SSH session from client to web",
     "Port scan of web from client",
   ]
-  const mine = (body.findings as { title: string; category: string; status: string }[]).filter((f) =>
+  const mine = (body.items as { title: string; category: string; status: string }[]).filter((f) =>
     TITLES.includes(f.title)
   )
   expect(mine.map((f) => [f.title, f.category, f.status]).sort()).toEqual([
@@ -309,30 +479,6 @@ test("the console shows the three findings, and the block it suggested has not r
   await evidence(admin, "68-agent-finding")
 })
 
-test("what the flow store holds after the run: the figure the size estimate is taken from", () => {
-  const out = docker([
-    "exec",
-    service("postgres"),
-    "psql",
-    "-U",
-    "postgres",
-    "-d",
-    "guardian",
-    "-At",
-    "-F",
-    " ",
-    "-c",
-    "select count(*), pg_total_relation_size('flow_records'), count(distinct node_id), " +
-      "extract(epoch from max(end_time) - min(end_time))::int from flow_records",
-  ])
-  expect(out.code, out.out).toBe(0)
-  const [rows, bytes, nodes, seconds] = out.out.trim().split(/\s+/).map(Number)
-  expect(rows).toBeGreaterThan(0)
-  const perRow = Math.round(bytes / rows)
-  const perNodeDay = seconds > 0 ? Math.round((rows / nodes) * (86_400 / seconds)) : 0
-  // In the run's log and its report, for docs/observability.md.
-  const line = `flow store: ${rows} records from ${nodes} nodes over ${seconds} s, ${bytes} bytes on disk (${perRow} bytes a record with its indexes), ${perNodeDay} records a node a day at this rate`
-  console.log(line)
-  test.info().annotations.push({ type: "flow-store", description: line })
-  expect(load().nodes.client).toBeTruthy()
+test("what the flow store holds after the run, staged traffic included", () => {
+  measure("after the run")
 })
