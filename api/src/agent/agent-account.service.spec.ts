@@ -531,6 +531,30 @@ describe('AgentAccountService', () => {
     );
   });
 
+  it('never puts a scope back while narrowing: a turn-off or a block-off adds only the base reads', async () => {
+    // Blocking was switched off and its row never written: the row says on,
+    // the account holds no node-control:write. Turning a task off must not
+    // give it back.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['hunt', 'quantum-safety'],
+      { block: true },
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:write']));
+  });
+
+  it('switching blocking off puts back no task scope the account does not hold', async () => {
+    // The hunt's account change landed, its row did not: the row says on,
+    // the account holds none of the hunt's scopes.
+    linked(ROOT, [...BASE, 'inventory:read', 'node-control:write'], ['hunt'], {
+      block: true,
+    });
+    await service().setBlock(ROOT, false, actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:read']));
+  });
+
   it('adds node-control:write only with the switch on, and takes it away again', async () => {
     const hunting = [
       ...BASE,

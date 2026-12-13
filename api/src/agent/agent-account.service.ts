@@ -132,6 +132,16 @@ export function scopesAfter(
   );
 }
 
+/**
+ * What a change that only narrows may put on: what the account holds, and
+ * the base reads (the read a write that goes stood for). A scope whose task
+ * or switch row says on but that the account does not hold (an account
+ * change that landed while its row write failed) stays off.
+ */
+const heldOrBase =
+  (current: readonly string[]) => (s: ServiceAccountPermission) =>
+    BASE_SCOPES.includes(s) || current.includes(s);
+
 export interface TaskSetting {
   enabled: boolean;
   cadenceMinutes: number;
@@ -391,7 +401,12 @@ export class AgentAccountService {
             now.account.id,
             (current) => {
               const change: UpdateServiceAccountDto = {
-                scopes: scopesAfter(current.scopes, had, after),
+                scopes: scopesAfter(
+                  current.scopes,
+                  had,
+                  after,
+                  heldOrBase(current.scopes),
+                ),
               };
               // Off is off: guardian pauses it, recorded with the disable in
               // the same turn, so the next task turned on enables it again.
@@ -434,7 +449,16 @@ export class AgentAccountService {
       const had = blockNodes ? before : { ...before, block: true };
       const account = await this.accounts.update(
         live.id,
-        (current) => ({ scopes: scopesAfter(current.scopes, had, after) }),
+        (current) => ({
+          scopes: blockNodes
+            ? scopesAfter(current.scopes, had, after)
+            : scopesAfter(
+                current.scopes,
+                had,
+                after,
+                heldOrBase(current.scopes),
+              ),
+        }),
         actor,
         'agent',
       );
@@ -543,8 +567,8 @@ export class AgentAccountService {
       // disabled account, since a service account holds at least one scope:
       // nothing enables it again but a task its owner may turn on.
       const scopesFor = (current: ServiceAccountView['scopes']) => {
-        const within = (s: ServiceAccountPermission) =>
-          allowed(s) && (BASE_SCOPES.includes(s) || current.includes(s));
+        const held = heldOrBase(current);
+        const within = (s: ServiceAccountPermission) => allowed(s) && held(s);
         const kept = none
           ? scopesAfter([], NOTHING, after, within)
           : scopesAfter(current.filter(allowed), EVERY_TASK, after, within);
