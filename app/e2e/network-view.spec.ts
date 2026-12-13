@@ -385,11 +385,18 @@ const SETTLE = 48
 
 /**
  * `drawn`'s pictures, each with what its `hide` names hidden, at three moments
- * a third of a trail's round apart, on the page's clock, held still for each
- * (the test installs the clock before the page loads). The map moves all the
- * time, and a trail lights a point under its line in one of the three at most;
- * an edge, a block or a label over the point is in all three. Each picture's
- * three, in the order of `hides`.
+ * a third of a delegation trail's round apart, on the page's clock, held still
+ * for each (the test installs the clock before the page loads). Neither test
+ * that reads them draws a flow (the strip test answers the flows empty, and a
+ * user is shown none), and the genesis beams rise over the guardian towers,
+ * away from the points they read. So what moves under those points is a
+ * delegation's trail, lighting a point in one of the three at most (two at
+ * most where two delegations share the line), the pulses round the nodes'
+ * bases, which move on between them, and an expiring block's edges, each of
+ * whose two colours holds for less than the time between two moments, so the
+ * three show both. The least of a point over the three is what holds still
+ * there, and an edge, a block or a label over the point is in all three. Each
+ * picture's three, in the order of `hides`.
  */
 async function thirds(page: Page, points: { x: number; y: number }[], hides: (string | undefined)[]) {
   const pictures: [number, number, number][][][] = hides.map(() => [])
