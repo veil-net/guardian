@@ -199,3 +199,40 @@ export function observedProbe(
       .map(([key, value]) => keyValue(key, value)),
   };
 }
+
+const R = 'anchor.refused.';
+
+/**
+ * A minute of knocks the anchor refused for a bad signature, from
+ * `203.0.113.5`, as anchor exports it (`otelbridge/records.go`,
+ * `EmitRefused`). `over` replaces attributes, and removes one given as
+ * `undefined`.
+ */
+export function refusedRecord(
+  over: Record<string, Attribute | undefined> = {},
+  at: { start?: number; end?: number } = {},
+): Record<string, unknown> {
+  const end = at.end ?? Date.now() - 60_000;
+  const start = at.start ?? end - 60_000;
+  const attributes: Record<string, Attribute | undefined> = {
+    [`${R}stage`]: 'knock',
+    [`${R}count`]: 40,
+    [`${R}overflow`]: false,
+    [`${R}start_time_unix_nano`]: nanos(start),
+    [`${R}end_time_unix_nano`]: nanos(end),
+    [`${R}reason`]: 'signature',
+    [`${R}source.address`]: '203.0.113.5',
+    ...over,
+  };
+  return {
+    timeUnixNano: nanos(end).toString(),
+    observedTimeUnixNano: nanos(Date.now()).toString(),
+    severityNumber: 9,
+    severityText: 'INFO',
+    eventName: 'anchor.refused',
+    body: { stringValue: 'knock signature from 203.0.113.5: 40' },
+    attributes: Object.entries(attributes)
+      .filter((e): e is [string, Attribute] => e[1] !== undefined)
+      .map(([key, value]) => keyValue(key, value)),
+  };
+}

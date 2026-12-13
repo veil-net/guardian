@@ -13,11 +13,17 @@ import { UUID } from '../common/paging';
 import type { GuardianConfig } from '../config/guardian.config';
 import { DRIZZLE, type Database } from '../database/database.module';
 import { writeInSlices } from '../database/slices';
-import { flowRecords, nodes, probeRecords } from '../database/schema';
+import {
+  flowRecords,
+  nodes,
+  probeRecords,
+  refusalRecords,
+} from '../database/schema';
 import type {
   Batch,
   ObservedFlow,
   ObservedProbe,
+  Refusal,
 } from '../inventory/otlp.logs';
 
 /**
@@ -43,11 +49,13 @@ const AHEAD_MS = 5 * 60 * 1000;
 
 type NewRecord = typeof flowRecords.$inferInsert;
 type NewProbe = typeof probeRecords.$inferInsert;
+type NewRefusal = typeof refusalRecords.$inferInsert;
 
 /** The stores a batch is kept in, each pruned alike: what `prune` deletes from. */
 const STORES = [
   { table: flowRecords, name: 'flow record' },
   { table: probeRecords, name: 'probe summary' },
+  { table: refusalRecords, name: 'refusal record' },
 ] as const;
 
 /**
@@ -104,7 +112,7 @@ export class FlowRecordsService
     batch: Batch,
     realms: ReadonlyMap<string, string>,
   ): Promise<{ stored: number; dropped: number }> {
-    const { flows, probes, skipped } = batch;
+    const { flows, probes, refusals, skipped } = batch;
     const now = Date.now();
     const since = now - this.retentionMs();
     // From an active node, and within the retention: no older, nor dated ahead.
@@ -121,8 +129,9 @@ export class FlowRecordsService
       });
     const rows = keep(flows, row);
     const probeRows = keep(probes, probeRow);
-    const given = flows.length + probes.length;
-    const kept = rows.length + probeRows.length;
+    const refusalRows = keep(refusals, refusalRow);
+    const given = flows.length + probes.length + refusals.length;
+    const kept = rows.length + probeRows.length + refusalRows.length;
     if (kept < given) {
       this.logger.warn(
         `Dropped ${given - kept} record(s): from a node this guardian does ` +
@@ -134,7 +143,9 @@ export class FlowRecordsService
     // Each store skips what it already holds, so a batch sent again after a
     // failure part way lands once in each.
     const refused =
-      (await this.write(rows)) + (await this.writeProbes(probeRows));
+      (await this.write(rows)) +
+      (await this.writeProbes(probeRows)) +
+      (await this.writeRefusals(refusalRows));
     return {
       stored: kept - refused,
       dropped: given - kept + skipped + refused,
@@ -188,10 +199,14 @@ export class FlowRecordsService
    * batch's nodes: what it counts as active holds for the inventory too.
    */
   async activeRealms(
-    batch: Pick<Batch, 'flows' | 'probes'>,
+    batch: Pick<Batch, 'flows' | 'probes' | 'refusals'>,
   ): Promise<Map<string, string>> {
     const named = [
-      ...new Set([...batch.flows, ...batch.probes].map((r) => r.nodeId)),
+      ...new Set(
+        [...batch.flows, ...batch.probes, ...batch.refusals].map(
+          (r) => r.nodeId,
+        ),
+      ),
     ].filter((id) => UUID.test(id));
     if (named.length === 0) return new Map();
     const found = await this.db
@@ -215,6 +230,14 @@ export class FlowRecordsService
       perStatement: ROWS_PER_STATEMENT,
       statement: insertProbes,
       dropped: (r, error) => this.dropped(r, error, 'probe summary'),
+    });
+  }
+
+  private writeRefusals(rows: NewRefusal[]): Promise<number> {
+    return writeInSlices(this.db, rows, {
+      perStatement: ROWS_PER_STATEMENT,
+      statement: insertRefusals,
+      dropped: (r, error) => this.dropped(r, error, 'refusal record'),
     });
   }
 
@@ -246,6 +269,46 @@ async function insertProbes(
         probeRecords.startTime,
       ],
     });
+}
+
+/** Inserted, or skipped where the same minute of the same key is held. */
+async function insertRefusals(
+  db: Pick<Database, 'insert'>,
+  rows: NewRefusal[],
+): Promise<void> {
+  await db
+    .insert(refusalRecords)
+    .values(rows)
+    .onConflictDoNothing({
+      target: [
+        refusalRecords.nodeId,
+        refusalRecords.endTime,
+        refusalRecords.stage,
+        refusalRecords.reason,
+        refusalRecords.sourceAddress,
+        refusalRecords.peer,
+        refusalRecords.destination,
+        refusalRecords.overflow,
+        refusalRecords.startTime,
+      ],
+    });
+}
+
+/** One minute's refusals of one key as its row. */
+function refusalRow(r: Refusal, realmId: string): NewRefusal {
+  return {
+    realmId,
+    nodeId: r.nodeId,
+    stage: r.stage,
+    reason: r.reason,
+    sourceAddress: r.sourceAddress,
+    peer: r.peer,
+    destination: r.destination,
+    overflow: r.overflow,
+    count: r.count,
+    startTime: r.start,
+    endTime: r.end,
+  };
 }
 
 /** One probe summary as its row. */

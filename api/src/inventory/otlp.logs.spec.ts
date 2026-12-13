@@ -6,6 +6,7 @@ import {
   nanos,
   observedFlow,
   observedProbe,
+  refusedRecord,
 } from '../testing/otlp';
 import { anyValue, attributes, clean, observedFlows } from './otlp.logs';
 
@@ -328,7 +329,12 @@ describe('observedFlows', () => {
     };
     body.resourceLogs[0].resource.attributes = [];
 
-    expect(observedFlows(body)).toEqual({ flows: [], probes: [], skipped: 1 });
+    expect(observedFlows(body)).toEqual({
+      flows: [],
+      probes: [],
+      refusals: [],
+      skipped: 1,
+    });
   });
 
   it('takes a verdict or a role it does not know as unknown', () => {
@@ -615,6 +621,75 @@ describe('observedFlows', () => {
     });
   });
 
+  describe('refusals', () => {
+    const R = 'anchor.refused.';
+
+    it('reads a minute of what the anchor turned away, apart from the flows', () => {
+      const end = Date.now() - 60_000;
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord({}, { start: end - 60_000, end }),
+          refusedRecord({
+            [`${R}stage`]: 'gate',
+            [`${R}overflow`]: true,
+            [`${R}reason`]: undefined,
+            [`${R}source.address`]: undefined,
+            [`${R}count`]: 900,
+          }),
+        ]),
+      );
+      expect(batch.flows).toEqual([]);
+      expect(batch.skipped).toBe(0);
+      expect(batch.refusals).toEqual([
+        {
+          nodeId: NODE.id,
+          stage: 'knock',
+          reason: 'signature',
+          sourceAddress: '203.0.113.5',
+          peer: null,
+          destination: null,
+          overflow: false,
+          count: 40,
+          start: new Date(end - 60_000),
+          end: new Date(end),
+        },
+        expect.objectContaining({
+          stage: 'gate',
+          reason: null,
+          sourceAddress: null,
+          overflow: true,
+          count: 900,
+        }),
+      ]);
+    });
+
+    it('keeps a source only as an address, and bounds what a sender wrote', () => {
+      const [r] = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord({
+            [`${R}source.address`]: 'fe80::1%eth0',
+            [`${R}destination`]: `subnets ${'x'.repeat(5_000)}`,
+            'anchor.peer': 'p\u0000eer',
+          }),
+        ]),
+      ).refusals;
+      expect(r.sourceAddress).toBe('fe80::1');
+      expect(Buffer.byteLength(r.destination!)).toBe(128);
+      expect(r.peer).toBe('peer');
+    });
+
+    it('skips what is not a whole refusal record', () => {
+      const body = exportLogs(NODE, [
+        refusedRecord(),
+        refusedRecord({ [`${R}stage`]: '' }),
+        refusedRecord({ [`${R}count`]: undefined }),
+        refusedRecord({ [`${R}count`]: -1 }),
+      ]);
+      expect(observedFlows(body)).toMatchObject({ skipped: 3 });
+      expect(observedFlows(body).refusals).toHaveLength(1);
+    });
+  });
+
   it('cleans by code point and cuts by UTF-8 bytes', () => {
     expect(clean('héllo', 3)).toBe('hé');
     expect(clean('\u{1F600}x', 4)).toBe('\u{1F600}');
@@ -629,6 +704,7 @@ describe('observedFlows', () => {
     expect(observedFlows({ resourceLogs: [] })).toEqual({
       flows: [],
       probes: [],
+      refusals: [],
       skipped: 0,
     });
   });

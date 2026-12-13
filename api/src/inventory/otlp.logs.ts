@@ -149,6 +149,8 @@ export interface Batch {
   flows: ObservedFlow[];
   /** Probe summaries (`anchor.observed_probe`), kept by the flow store alone. */
   probes: ObservedProbe[];
+  /** What the node's anchor turned away (`anchor.refused`), kept by the flow store alone. */
+  refusals: Refusal[];
   /**
    * Log records that were neither, or were missing what makes one: a circuit,
    * a daemon's log line.
@@ -199,6 +201,30 @@ export interface ObservedProbe {
   userId: string | null;
   userName: string | null;
   unit: string | null;
+}
+
+/**
+ * How many of one kind of thing a node's anchor turned away over a minute
+ * (`anchor.refused`): by stage, reason, source, peer and destination, each
+ * null where the place that refused it did not know it (anchor's
+ * docs/observe.md, "Refusals"). A stage's overflow row names only its stage.
+ */
+export interface Refusal {
+  nodeId: string;
+  /** Where it was refused: `knock`, `gate`, `handshake`, `introduction` … */
+  stage: string;
+  /** That stage's own name for why. */
+  reason: string | null;
+  /** The address it came from: the underlay's, or a member's overlay address. */
+  sourceAddress: string | null;
+  /** The anchor it came from or was for. */
+  peer: string | null;
+  /** What it was for: an overlay address and port, an IPv4 address, what an order asked for. */
+  destination: string | null;
+  overflow: boolean;
+  count: number;
+  start: Date;
+  end: Date;
 }
 
 export const PROBE_DIRECTIONS = ['inbound', 'outbound'] as const;
@@ -317,6 +343,7 @@ export function observedFlows(body: unknown): Batch {
 
   const flows: ObservedFlow[] = [];
   const probes: ObservedProbe[] = [];
+  const refusals: Refusal[] = [];
   let skipped = 0;
 
   for (const resourceLogs of body.resourceLogs) {
@@ -342,14 +369,49 @@ export function observedFlows(body: unknown): Batch {
         const probe = a.has(`${Q}id`)
           ? observedProbe(resource, record, a)
           : null;
+        const refusal = a.has(`${R}stage`)
+          ? refused(resource, record, a)
+          : null;
         if (flow) flows.push(flow);
         else if (probe) probes.push(probe);
+        else if (refusal) refusals.push(refusal);
         else skipped += 1;
       }
     }
   }
 
-  return { flows, probes, skipped };
+  return { flows, probes, refusals, skipped };
+}
+
+const R = 'anchor.refused.';
+
+/** One minute's refusals of one key, or null when it is not a whole record. */
+function refused(
+  resource: Map<string, Value>,
+  record: Record<string, unknown>,
+  a: Map<string, Value>,
+): Refusal | null {
+  const text = (key: string) => bounded(a.get(key), MAX_SHAPE);
+  const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
+  const stage = text(`${R}stage`);
+  const n = integer(a.get(`${R}count`));
+  if (!nodeId || !stage || n === null || n < 0) return null;
+  const end =
+    nanos(a.get(`${R}end_time_unix_nano`)) ?? nanos(record.timeUnixNano);
+  if (!end) return null;
+  const start = nanos(a.get(`${R}start_time_unix_nano`)) ?? end;
+  return {
+    nodeId,
+    stage,
+    reason: text(`${R}reason`),
+    sourceAddress: address(text(`${R}source.address`)),
+    peer: text('anchor.peer'),
+    destination: text(`${R}destination`),
+    overflow: a.get(`${R}overflow`) === true,
+    count: n,
+    start: start <= end ? start : end,
+    end,
+  };
 }
 
 const Q = 'anchor.observed_probe.';

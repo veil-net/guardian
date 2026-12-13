@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { exportLogs, observedFlow, observedProbe } from '../testing/otlp';
+import {
+  exportLogs,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../testing/otlp';
 import { OTLP_BODY_LIMIT } from './otlp.body';
 import {
   MAX_ADDRESS_SAMPLE,
@@ -624,14 +629,41 @@ describe('the collector’s batches to the API', () => {
     }
   });
 
-  it('passes the API observed flows and probe summaries, and nothing else', () => {
+  it('passes the API observed flows, probe summaries and refusals, and nothing else', () => {
     const filter =
       /filter\/inventory:\s*\n\s*error_mode: ignore\s*\n\s*logs:\s*\n\s*log_record:\s*\n\s*- '(.*)'/.exec(
         config,
       )?.[1];
     expect(filter).toBe(
-      'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil',
+      'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil and attributes["anchor.refused.stage"] == nil',
     );
+  });
+
+  it('keeps a full batch of the worst refusal records anchor can write under half the API’s body limit', () => {
+    // Every string at the cut and all `"`: the stage and reason are anchor's,
+    // but an order's destination is what the order asked for.
+    const quoted = QUOTED(CUT);
+    const record = refusedRecord({
+      'anchor.refused.stage': quoted,
+      'anchor.refused.reason': quoted,
+      'anchor.refused.count': INT64_MIN,
+      'anchor.refused.start_time_unix_nano': INT64_MIN,
+      'anchor.refused.end_time_unix_nano': INT64_MIN,
+      'anchor.refused.source.address': IPV6,
+      'anchor.peer': ANCHOR_ID,
+      'anchor.refused.destination': quoted,
+    });
+    expect(
+      exporterBytes(
+        fullBatch({
+          ...record,
+          // "%s %s from %s: %d", at their widest.
+          body: {
+            stringValue: `${quoted} ${quoted} from ${IPV6}: ${INT64_MIN}`,
+          },
+        }),
+      ),
+    ).toBeLessThan(OTLP_BODY_LIMIT / 2);
   });
 
   it('keeps a full batch of the worst probe summaries anchor can write under half the API’s body limit', () => {

@@ -4,7 +4,12 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import { observedFlows, type Batch } from '../inventory/otlp.logs';
-import { exportLogs, observedFlow, observedProbe } from '../testing/otlp';
+import {
+  exportLogs,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../testing/otlp';
 import { FlowRecordsService } from './flow-records.service';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -372,6 +377,7 @@ describe('FlowRecordsService', () => {
         ...batch([observedFlow({ [`${P}id`]: 3 })], 'not-a-uuid').flows,
       ],
       probes: [],
+      refusals: [],
       skipped: 1,
     });
 
@@ -396,7 +402,9 @@ describe('FlowRecordsService', () => {
     expect(inserts()).toHaveLength(0);
 
     statements = [];
-    expect(await ingest({ flows: [], probes: [], skipped: 0 })).toEqual({
+    expect(
+      await ingest({ flows: [], probes: [], refusals: [], skipped: 0 }),
+    ).toEqual({
       stored: 0,
       dropped: 0,
     });
@@ -569,6 +577,7 @@ describe('FlowRecordsService', () => {
           ...batch([observedProbe({}, { end: Date.now() - 15 * 86_400_000 })])
             .probes,
         ],
+        refusals: [],
         skipped: 0,
       });
       expect(result).toEqual({ stored: 1, dropped: 2 });
@@ -586,6 +595,87 @@ describe('FlowRecordsService', () => {
       ).rejects.toMatchObject({
         cause: { message: 'Connection terminated unexpectedly' },
       });
+    });
+  });
+
+  describe('refusals', () => {
+    const refusalInserts = () =>
+      statements.filter((s) =>
+        s.text.startsWith('insert into "refusal_records"'),
+      );
+    const firstRefusal = ({
+      text,
+      values,
+    }: {
+      text: string;
+      values: unknown[];
+    }) => {
+      const columns = /^insert into "refusal_records" \(([^)]*)\)/
+        .exec(text)![1]
+        .split(', ')
+        .map((c) => c.replace(/"/g, ''));
+      const tuple = /values \(([^)]*)\)/.exec(text)![1].split(', ');
+      return Object.fromEntries(
+        columns.map((c, i) => [
+          c,
+          tuple[i] === 'default'
+            ? undefined
+            : values[Number(tuple[i].slice(1)) - 1],
+        ]),
+      );
+    };
+
+    it('keeps each minute of each key as a row of its own, stored once if sent again', async () => {
+      const end = Date.now() - 60_000;
+      const result = await ingest(
+        batch([
+          refusedRecord({}, { start: end - 60_000, end }),
+          refusedRecord({
+            'anchor.refused.stage': 'introduction',
+            'anchor.refused.reason': 'blocked',
+            'anchor.refused.source.address': undefined,
+            'anchor.peer': 'zvukrxk67n',
+            'anchor.refused.destination': '[fd00:77::20]:22',
+            'anchor.refused.count': 3,
+          }),
+        ]),
+      );
+
+      expect(result).toEqual({ stored: 2, dropped: 0 });
+      expect(refusalInserts()).toHaveLength(1);
+      // A key that leaves a part out matches one that leaves it out too.
+      expect(refusalInserts()[0].text).toContain(
+        'on conflict ("node_id","end_time","stage","reason","source_address","peer","destination","overflow","start_time") do nothing',
+      );
+      expect(firstRefusal(refusalInserts()[0])).toEqual({
+        id: undefined,
+        realm_id: REALM,
+        node_id: A,
+        stage: 'knock',
+        reason: 'signature',
+        source_address: '203.0.113.5',
+        peer: null,
+        destination: null,
+        overflow: false,
+        count: 40,
+        start_time: new Date(end - 60_000).toISOString(),
+        end_time: new Date(end).toISOString(),
+      });
+      expect(refusalInserts()[0].values).toEqual(
+        expect.arrayContaining([
+          'introduction',
+          'blocked',
+          'zvukrxk67n',
+          '[fd00:77::20]:22',
+          3,
+        ]),
+      );
+    });
+
+    it('drops refusals from a node it does not know', async () => {
+      const result = await ingest(batch([refusedRecord()], REVOKED));
+      expect(result).toEqual({ stored: 0, dropped: 1 });
+      expect(refusalInserts()).toHaveLength(0);
     });
   });
 
@@ -632,10 +722,19 @@ describe('FlowRecordsService', () => {
       ]);
     });
 
-    it('deletes the probe summaries that ended before the retention as well', async () => {
-      deletes = { flow_records: [3], probe_records: [5_000, 2] };
+    it('deletes the probe summaries and refusals that ended before the retention as well', async () => {
+      deletes = {
+        flow_records: [3],
+        probe_records: [5_000, 2],
+        refusal_records: [7],
+      };
 
-      expect(await service().prune()).toBe(5_005);
+      expect(await service().prune()).toBe(5_012);
+      expect(
+        statements.filter((s) =>
+          s.text.startsWith('delete from "refusal_records"'),
+        ),
+      ).toHaveLength(1);
 
       const sent = statements.filter((s) =>
         s.text.startsWith('delete from "probe_records"'),

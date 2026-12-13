@@ -6,7 +6,12 @@ import type { ConfluxNodeService } from '../conflux-node/conflux-node.service';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
-import { exportLogs, observedFlow, observedProbe } from '../testing/otlp';
+import {
+  exportLogs,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../testing/otlp';
 import { InventoryService } from './inventory.service';
 import { QUIET_MS } from './inventory.view';
 import { observedFlows as parsed } from './otlp.logs';
@@ -156,10 +161,10 @@ describe('InventoryService', () => {
       expect(inserts()[0].values).not.toContain(REVOKED);
     });
 
-    it('folds no probe summary: a batch of them leaves the inventory as it was', async () => {
+    it('folds no probe summary or refusal: a batch of them leaves the inventory as it was', async () => {
       expect(
         await service().ingest(
-          parsed(exportLogs({ id: A }, [observedProbe(), observedProbe()])),
+          parsed(exportLogs({ id: A }, [observedProbe(), refusedRecord()])),
           known(),
         ),
       ).toEqual({ accepted: 0, dropped: 0, rows: 0 });
