@@ -29,6 +29,7 @@ import { Turns } from '../common/turns';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   agentAccounts,
+  agentTasks,
   realms,
   serviceAccountEvents,
   serviceAccountRealms,
@@ -339,14 +340,22 @@ export class ServiceAccountsService {
           : nextRealmScope === 'specific'
             ? currentRealms
             : [];
-      const agent =
-        from === 'admin'
-          ? await this.agentOf(existing, body, nextRealmScope, nextRealmIds)
-          : null;
+      // A body that is not valid is answered so before it is refused as a
+      // person's agent's.
       this.validateRealmScope(nextRealmScope, nextRealmIds);
       if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
       }
+      const agent =
+        from === 'admin'
+          ? await this.agentOf(
+              existing,
+              currentRealms,
+              body,
+              nextRealmScope,
+              nextRealmIds,
+            )
+          : null;
 
       const action: ServiceAccountEventAction =
         body.enabled === false && existing.enabled
@@ -482,12 +491,15 @@ export class ServiceAccountsService {
   /**
    * Whose agent an account an admin is changing is, when that matters: a
    * change of its scopes is refused, since they follow the tasks its owner
-   * turns on and off; so is a change of its realms that would let it see a
-   * realm its owner, a manager of some realms, does not operate. Disabling or
-   * revoking it, or its realms within theirs, is the admin's to do.
+   * turns on and off; so is a change of its realms that adds one its owner, a
+   * manager of some realms, does not operate (realms it holds already, sent
+   * back unchanged, are no change), and its enable while every task is off,
+   * since it would serve none. Disabling or revoking it, or its realms within
+   * theirs, is the admin's to do.
    */
   private async agentOf(
     existing: ServiceAccountRow,
+    currentRealms: readonly string[],
     body: UpdateServiceAccountDto,
     realmScope: ServiceAccountRealmScope,
     realmIds: readonly string[],
@@ -496,8 +508,9 @@ export class ServiceAccountsService {
       body.scopes !== undefined &&
       (body.scopes.length !== existing.scopes.length ||
         body.scopes.some((s) => !existing.scopes.includes(s)));
-    const realms = body.realmScope !== undefined || body.realmIds !== undefined;
-    if (!scopes && !realms && body.enabled === undefined) return null;
+    const adds = added(existing, currentRealms, realmScope, realmIds);
+    const enables = body.enabled === true && !existing.enabled;
+    if (!scopes && !adds && body.enabled === undefined) return null;
     const [agent] = await this.db
       .select({
         ownerSubject: agentAccounts.ownerSubject,
@@ -506,28 +519,44 @@ export class ServiceAccountsService {
       .from(agentAccounts)
       .where(eq(agentAccounts.serviceAccountId, existing.id))
       .limit(1);
-    if (agent && scopes) {
+    if (!agent) return null;
+    if (scopes) {
       throw new ConflictException(
         `${existing.name} is ${agent.ownerName}'s AI agent: its scopes follow the tasks its owner turns on and off on Protect's Agent page. Disable or revoke it here instead.`,
       );
     }
-    if (agent && realms) {
+    if (adds) {
       const operated = await this.operatedBy(agent.ownerSubject);
       const outside =
         operated === null
           ? undefined
-          : realmScope !== 'specific'
-            ? realmScope === 'all'
-              ? 'every realm'
-              : 'the realms it creates'
-            : realmIds.find((id) => !operated.includes(id));
+          : adds === 'every realm' || adds === 'the realms it creates'
+            ? adds
+            : adds.find((id) => !operated.includes(id));
       if (outside) {
         throw new ConflictException(
           `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only the realms ${agent.ownerName} operates, and not ${outside}.`,
         );
       }
     }
-    return agent ?? null;
+    if (enables) {
+      const [on] = await this.db
+        .select({ task: agentTasks.task })
+        .from(agentTasks)
+        .where(
+          and(
+            eq(agentTasks.ownerSubject, agent.ownerSubject),
+            eq(agentTasks.enabled, true),
+          ),
+        )
+        .limit(1);
+      if (!on) {
+        throw new ConflictException(
+          `${existing.name} is ${agent.ownerName}'s AI agent, and every task of it is off, so it would serve none: turn a task on from the Agent page first.`,
+        );
+      }
+    }
+    return agent;
   }
 
   /**
@@ -816,4 +845,26 @@ function assertSomeChange(body: UpdateServiceAccountDto): void {
   ) {
     throw new BadRequestException('Specify at least one field to update.');
   }
+}
+
+/**
+ * What a change of an account's realms adds to what it sees now: a wider
+ * scope (every realm, or those it creates) it does not hold yet, or the realms
+ * named that it does not hold; nothing for the same realms sent back, or for
+ * fewer than every realm.
+ */
+function added(
+  existing: Pick<ServiceAccountRow, 'realmScope'>,
+  currentRealms: readonly string[],
+  realmScope: ServiceAccountRealmScope,
+  realmIds: readonly string[],
+): 'every realm' | 'the realms it creates' | string[] | null {
+  if (realmScope !== 'specific') {
+    if (realmScope === existing.realmScope) return null;
+    return realmScope === 'all' ? 'every realm' : 'the realms it creates';
+  }
+  if (existing.realmScope === 'all') return null;
+  const held = existing.realmScope === 'specific' ? currentRealms : [];
+  const more = realmIds.filter((id) => !held.includes(id));
+  return more.length > 0 ? more : null;
 }

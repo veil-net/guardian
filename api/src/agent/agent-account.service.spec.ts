@@ -605,9 +605,10 @@ describe('AgentAccountService', () => {
     linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
       enabled: false,
     });
-    await service().turnOff(ROOT, 'quantum-safety', actorOf(ROOT));
+    const off = await service().turnOff(ROOT, 'quantum-safety', actorOf(ROOT));
     expect(applied[0].enabled).toBeUndefined();
-    expect(pausedWrites()).toEqual([]);
+    // Told it is disabled, not paused: no task turned on enables it.
+    expect(off.pausedByTasks).toBe(false);
     linked(ROOT, [...BASE], [], { enabled: false, paused: false });
     await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
     expect(applied[1].enabled).toBeUndefined();
@@ -1121,13 +1122,19 @@ describe('AgentAccountService.followOwner', () => {
     expect(taskWrites()).toEqual([]);
   });
 
-  it('leaves an agent an admin enabled with every task off as they left it, while its owner still holds what it reads', async () => {
-    agent([], [...BASE, 'inventory:read'], { enabled: true });
+  it('disables an agent left enabled with every task off, a turn-on that failed half way, taking back what no task explains', async () => {
+    // The account was enabled and given the hunt's scopes; its task was
+    // never saved. An admin may not enable an agent with every task off
+    // (`ServiceAccountsService`), so this is the only way here.
+    agent([], [...BASE, 'inventory:read', ...HUNT], { enabled: true });
     await service().followOwner(
       { subject: ALICE.subject, roles: [GuardianRole.Manager] },
       ADMIN_ACTOR,
     );
-    expect(accounts.update).not.toHaveBeenCalled();
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read']),
+    );
 
     // Its owner left nothing: disabled all the same.
     agent([], [...BASE, 'inventory:read'], { enabled: true });
@@ -1135,7 +1142,62 @@ describe('AgentAccountService.followOwner', () => {
       { subject: ALICE.subject, roles: [] },
       ADMIN_ACTOR,
     );
+    expect(applied[1]).toMatchObject({ enabled: false });
+  });
+
+  it('keeps the base reads on the disabled agent of a person left nothing, as a service account holds at least one scope', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
     expect(applied[0]).toMatchObject({ enabled: false });
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read']),
+    );
+    // A user keeps only the reads their role holds.
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.User] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[1].scopes as string[])).toEqual(sorted(BASE));
+  });
+
+  it('changes nothing, hour after hour, of an agent already brought down', async () => {
+    // A person left nothing, their agent disabled with the base reads.
+    agent([], [...BASE, 'inventory:read'], { enabled: false });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    // An owner who operates none of its realms any more.
+    managerScope = 'specific';
+    memberships = [{ realmId: OTHER, access: 'viewer' }];
+    agent([], [...BASE, 'inventory:read'], {
+      enabled: false,
+      realmScope: 'specific',
+      realmIds: [REALM],
+    });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+  });
+
+  it('asks for its owner’s roles only when they have a live agent, in its own turn', async () => {
+    const roles = jest.fn(() => Promise.resolve([GuardianRole.Manager]));
+    await service().followOwner({ subject: 'nobody', roles }, ADMIN_ACTOR);
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], { revoked: true });
+    await service().followOwner({ subject: ALICE.subject, roles }, ADMIN_ACTOR);
+    expect(roles).not.toHaveBeenCalled();
+
+    agent(['hunt', 'quantum-safety'], [...BASE, 'inventory:write', ...HUNT]);
+    await service().followOwner({ subject: ALICE.subject, roles }, ADMIN_ACTOR);
+    expect(roles).toHaveBeenCalledTimes(1);
+    // Followed with what it answered: a manager holds no plan.
+    expect(taskWrites()).toEqual([['quantum-safety', false]]);
   });
 
   it('reads an admin’s realms as an admin’s, whatever a manager’s scope row left behind', async () => {

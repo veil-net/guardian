@@ -148,16 +148,17 @@ export interface Agent {
   tasks: Record<AgentTask, TaskSetting>;
 }
 
-/** Who the agent's owner now is: their roles, when those changed, and their subject. */
+/** Who the agent's owner now is: their subject, and the roles they now hold. */
 export interface Owner {
   subject: string;
   username?: string;
   /**
    * What they now hold, as Keycloak has it: never guessed, since an admin's
    * realms are read otherwise than a manager's. Empty for a person disabled or
-   * deleted.
+   * deleted. A function is asked only when they have a live agent, inside its
+   * turn: a person with none costs Keycloak nothing.
    */
-  roles: readonly PrincipalRole[];
+  roles: readonly PrincipalRole[] | (() => Promise<readonly PrincipalRole[]>);
 }
 
 export interface AgentAccountView {
@@ -203,9 +204,9 @@ type Narrowed = null | 'none' | { realmScope: 'specific'; realmIds: string[] };
  * **Never more than its owner.** Each scope it would hold is one its owner's
  * role holds, and a manager limited to some realms gives it only the realms
  * they operate. That holds after a change of the owner too: `AccountsService`
- * and `RealmMembersService` call {@link followOwner} when a person's role,
- * realms or account change, and the agent comes down to what they now hold
- * in the same change, or is disabled when nothing is left.
+ * calls {@link followOwner} when a person's role, realms (for
+ * `RealmMembersService`) or account change, and the agent comes down to what
+ * they now hold in the same change, or is disabled when nothing is left.
  *
  * **Off is off.** With every task off the account is disabled, so its tokens
  * stop; turning one on again enables it, when guardian disabled it, never
@@ -483,20 +484,22 @@ export class AgentAccountService {
   /**
    * Brings a person's agent down to what they now hold, after their role,
    * realms or account changed (`AccountsService`, which `RealmMembersService`
-   * asks): a task their role no longer allows goes off, and blocking when
-   * they may not block; a scope their role lacks goes; its realms narrow to
-   * those they still operate. With no realm left, nothing their role lets it
-   * read, or its last task taken off here, it is disabled, every task off: an
-   * account an admin enabled with every task already off stays theirs while
-   * its owner still holds what it reads. It never widens anything.
+   * asks), and every hour: a task their role no longer allows goes off, and
+   * blocking when they may not block; a scope their role lacks goes; its
+   * realms narrow to those they still operate. With no realm left, nothing
+   * their role lets it read, or no task on, it is disabled, every task off,
+   * holding what an agent with no task holds. It never widens anything, and
+   * an agent already brought down is left alone.
    */
   followOwner(owner: Owner, actor: Actor): Promise<void> {
     return this.turns.run(owner.subject, async () => {
       const now = await this.find(owner.subject);
       const live = now?.account;
       if (!now || !live) return;
+      const roles =
+        typeof owner.roles === 'function' ? await owner.roles() : owner.roles;
       const before = wants(now);
-      const held = resolveHumanPermissions(owner.roles);
+      const held = resolveHumanPermissions(roles);
       const allowed = (s: ServiceAccountPermission) => hasPermission(held, s);
       const holds = (w: Wants) => [...needs(w)].every(allowed);
       let after: Wants = {
@@ -504,32 +507,41 @@ export class AgentAccountService {
         block: before.block && holds({ tasks: [], block: true }),
       };
       const realms = await this.realmsStill(
-        { subject: owner.subject, roles: [...owner.roles] },
+        { subject: owner.subject, roles: [...roles] },
         live,
       );
+      // Every task off is off: an admin may not enable an agent with none on
+      // (`ServiceAccountsService`), so one enabled is a turn-on that failed
+      // half way.
       const none =
-        realms === 'none' ||
-        !holds(NOTHING) ||
-        (before.tasks.length > 0 && after.tasks.length === 0);
+        realms === 'none' || !holds(NOTHING) || after.tasks.length === 0;
       if (none) after = { ...after, tasks: [] };
+      // Never more than its owner, a scope its tasks do not explain included;
+      // with every task off, only what an agent with none holds. An owner left
+      // none of the base reads leaves them on the disabled account, since a
+      // service account holds at least one scope: nothing enables it again
+      // but a task its owner may turn on.
+      const scopesFor = (current: ServiceAccountView['scopes']) => {
+        const kept = (
+          none
+            ? scopesAfter([], NOTHING, after)
+            : scopesAfter(current.filter(allowed), before, after)
+        ).filter(allowed);
+        return kept.length > 0 ? kept : [...BASE_SCOPES];
+      };
       const off = before.tasks.filter((t) => !after.tasks.includes(t));
       const narrower =
         off.length > 0 ||
         after.block !== before.block ||
-        realms !== null ||
-        live.scopes.some((s) => !allowed(s)) ||
+        (realms !== null && realms !== 'none') ||
+        !sameSet(scopesFor(live.scopes), live.scopes) ||
         (none && live.enabled);
       if (!narrower) return;
       await this.accounts.update(
         live.id,
         (current) => {
-          // Never more than its owner, a scope its tasks do not explain included.
           const change: UpdateServiceAccountDto = {
-            scopes: scopesAfter(
-              current.scopes.filter(allowed),
-              before,
-              after,
-            ).filter(allowed),
+            scopes: scopesFor(current.scopes),
           };
           if (realms && realms !== 'none') Object.assign(change, realms);
           // Guardian's pause, recorded with the disable in the same turn.
@@ -752,6 +764,11 @@ export class AgentAccountService {
         set: { ...change, updatedAt: now },
       });
   }
+}
+
+function sameSet(a: readonly string[], b: readonly string[]): boolean {
+  const of = new Set(b);
+  return a.length === of.size && a.every((s) => of.has(s));
 }
 
 /** Refuses an agent holding anything its owner's role does not. */

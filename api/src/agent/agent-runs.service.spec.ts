@@ -329,13 +329,18 @@ describe('AgentRunsService', () => {
       /from "realms"/,
       rows.map(([id, at]) => [id, new Date(at).toISOString()]),
     ]);
-  /** Each realm's last check-in, as the per-realm query answers it: where its span ended, and that run. */
-  const perRealm = (...rows: [string, number, string?][]) =>
+  /**
+   * Each realm's last check-in, as the per-realm query answers it: where its
+   * latest span ended, the newest run naming it and when that was checked in
+   * (where the span ended, unless given).
+   */
+  const perRealm = (...rows: [string, number, string?, number?][]) =>
     answers.push([
       /from unnest/i,
-      rows.map(([realm, to, id]) => ({
+      rows.map(([realm, to, id, at]) => ({
         realm,
         last_to: to,
+        last_at: at ?? to,
         last_id: id ?? (realm === OTHER ? RUN_OTHER : RUN_REALM),
       })),
     ]);
@@ -512,6 +517,32 @@ describe('AgentRunsService', () => {
       expect(statements.some((s) => /from unnest/i.test(s.text))).toBe(false);
     });
 
+    it('names the realm checked in longest ago as furthest behind, starting where the earliest span ended', async () => {
+      readable = [REALM, OTHER];
+      activeRealms([REALM, LONG_AGO], [OTHER, LONG_AGO]);
+      // REALM was checked in ten minutes ago with a span that ended five
+      // hours ago (an inventory with nothing newer); OTHER an hour ago.
+      perRealm(
+        [REALM, NOW - 300 * MINUTE, RUN_REALM, NOW - 10 * MINUTE],
+        [OTHER, NOW - 70 * MINUTE, RUN_OTHER, NOW - 60 * MINUTE],
+      );
+      answers.push([
+        /from "agent_runs"/,
+        [runRow(NOW - 60 * MINUTE, { id: RUN_OTHER, realmIds: [OTHER] })],
+      ]);
+      await expect(service().last(HUNTER, 'hunt')).resolves.toMatchObject({
+        from: iso(NOW - 300 * MINUTE),
+        behind: OTHER,
+        run: { id: RUN_OTHER },
+      });
+      expect(byId().map((s) => s.values[0])).toEqual([RUN_OTHER]);
+      const query = statements.find((s) => /from unnest/i.test(s.text))!;
+      // The last check-in is the newest run naming the realm; the span's end
+      // is the latest of those checked in since.
+      expect(query.text).toMatch(/newest\.id::text as last_id/i);
+      expect(query.text).toMatch(/newest\.at\) \* 1000\)::float8 as last_at/i);
+    });
+
     it('names the same realm furthest behind as the overdue state', async () => {
       people[0] = { ...people[0], account: null };
       for (const named of [
@@ -599,6 +630,30 @@ describe('AgentRunsService', () => {
       perRealm([REALM, NOW - 10 * MINUTE]);
       const [again] = await service().state(ADMIN, 'alice-sub');
       expect(again).toMatchObject({ state: 'overdue', behind: OTHER });
+    });
+
+    it('is on time while each realm is checked in on cadence, however long ago its span ended', async () => {
+      // A plan checks in with its span ending at the inventory's newest
+      // record: three cadences (of 30 minutes) before it checked in.
+      people[1] = {
+        ...people[1],
+        account: {
+          realmScope: 'specific',
+          realmIds: [REALM, OTHER],
+        } as unknown as Agent['account'],
+      };
+      answers.push([/from "agent_runs"/, [runRow(NOW - 10 * MINUTE)]]);
+      activeRealms([REALM, LONG_AGO], [OTHER, LONG_AGO]);
+      perRealm(
+        [REALM, NOW - 100 * MINUTE, RUN_REALM, NOW - 10 * MINUTE],
+        [OTHER, NOW - 200 * MINUTE, RUN_OTHER, NOW - 20 * MINUTE],
+      );
+      const [hunt] = await service().state(ADMIN, 'alice-sub');
+      expect(hunt).toMatchObject({
+        state: 'on-time',
+        dueBy: iso(NOW + 40 * MINUTE),
+        behind: OTHER,
+      });
     });
 
     it('never calls a task that is off overdue', async () => {

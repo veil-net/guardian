@@ -30,6 +30,9 @@ describe('everyHour', () => {
     );
     jest.advanceTimersByTime(HOUR_MS);
     expect(job).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(logged).toHaveBeenCalledTimes(2);
     hourly.stop();
     logged.mockRestore();
   });

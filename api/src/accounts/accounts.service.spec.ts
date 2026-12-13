@@ -14,7 +14,10 @@ import { GuardianRole } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Database } from '../database/database.module';
 import type { Actor } from '../common/actor';
-import type { AgentAccountService } from '../agent/agent-account.service';
+import type {
+  AgentAccountService,
+  Owner,
+} from '../agent/agent-account.service';
 import { AccountsService } from './accounts.service';
 import type {
   KeycloakAdmin,
@@ -520,15 +523,43 @@ describe('AccountsService', () => {
   });
 
   describe('a realm member’s AI agent', () => {
+    /** As `AgentAccountService.followOwner` does: the roles are asked for only of a person with a live agent. */
+    const live = (agents: ReturnType<typeof setup>['agents']) => {
+      const asked: (readonly string[])[] = [];
+      agents.followOwner.mockImplementation((async (owner: Owner) => {
+        asked.push(
+          typeof owner.roles === 'function' ? await owner.roles() : owner.roles,
+        );
+      }) as never);
+      return asked;
+    };
+
     it('follows a change of their realms with the role Keycloak holds for them now, an admin’s included', async () => {
       const { agents, keycloak, service, actor } = setup();
+      const asked = live(agents);
       // Made admin by the agency IdP while still a member of some realms.
       const id = keycloak.add('promoted', { realm: [GuardianRole.Admin] });
       await service.followAgent(id, 'promoted', actor);
       expect(agents.followOwner).toHaveBeenCalledWith(
-        { subject: id, username: 'promoted', roles: [GuardianRole.Admin] },
+        expect.objectContaining({ subject: id, username: 'promoted' }),
         actor,
       );
+      expect(asked).toEqual([[GuardianRole.Admin]]);
+    });
+
+    it('asks Keycloak nothing for a person with no agent, so its being down refuses nothing', async () => {
+      const { keycloak, service, actor } = setup();
+      const id = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      let asked = 0;
+      keycloak.getUser = () => {
+        asked++;
+        return Promise.reject(new Error('Keycloak is down'));
+      };
+      // No agent: followOwner finds none and never asks for the roles.
+      await expect(service.followAgent(id, 'mgr', actor)).resolves.toBe(
+        undefined,
+      );
+      expect(asked).toBe(0);
     });
 
     it('says the realm change was made when the agent could not follow it, Keycloak unreachable included', async () => {
@@ -538,11 +569,12 @@ describe('AccountsService', () => {
       await expect(service.followAgent(id, 'mgr', actor)).rejects.toThrow(
         /mgr's realm access was changed, but their AI agent could not follow.*Service accounts.*within the hour/,
       );
+      live(agents);
       keycloak.getUser = () => Promise.reject(new Error('Keycloak is down'));
       await expect(
         service.followAgent(id, 'mgr', actor),
       ).rejects.toBeInstanceOf(ServiceUnavailableException);
-      expect(agents.followOwner).toHaveBeenCalledTimes(1);
+      expect(agents.followOwner).toHaveBeenCalledTimes(2);
     });
   });
 

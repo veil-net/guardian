@@ -18,6 +18,7 @@ import { Turns } from '../common/turns';
 import {
   AgentAccountService,
   GUARDIAN_ACTOR,
+  type Owner,
 } from '../agent/agent-account.service';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
@@ -212,7 +213,9 @@ export class AccountsService
   /**
    * Brings a realm member's AI agent down to what they now hold, after their
    * realms changed (`RealmMembersService`), with the role Keycloak holds for
-   * them now: an admin's realms are not a manager's.
+   * them now: an admin's realms are not a manager's. Keycloak is asked only
+   * for a person who has a live agent, in its own turn (`followOwner`), so a
+   * member with none is never refused for Keycloak being down.
    */
   async followAgent(
     subject: string,
@@ -238,20 +241,13 @@ export class AccountsService
   private async follow(
     subject: string,
     username: string,
-    roles: GuardianRole[] | (() => Promise<GuardianRole[]>),
+    roles: Owner['roles'],
     actor: Actor,
     done = 'account was changed',
   ): Promise<void> {
     if (!this.agents) return;
     try {
-      await this.agents.followOwner(
-        {
-          subject,
-          username,
-          roles: typeof roles === 'function' ? await roles() : roles,
-        },
-        actor,
-      );
+      await this.agents.followOwner({ subject, username, roles }, actor);
     } catch (error) {
       this.logger.error(
         `${username}'s AI agent could not follow their change: ${String(error)}`,

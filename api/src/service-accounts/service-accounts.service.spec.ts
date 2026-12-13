@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
+import { getTableName } from 'drizzle-orm';
+
 import type { Actor } from '../common/actor';
 import {
   SERVICE_ACCOUNT_PREFIX,
@@ -53,6 +55,50 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
       fn(db),
   };
   return db;
+}
+
+/**
+ * A database whose selects are answered by the table they read, each in turn,
+ * so a test does not hang on the order the service reads them in; writes as
+ * {@link fakeDb}'s, recording each `set`.
+ */
+function tableDb(
+  selects: Record<string, unknown[][]>,
+  writeResults: unknown[][] = [],
+) {
+  const db = fakeDb([], writeResults);
+  const sets: Record<string, unknown>[] = [];
+  const read: string[] = [];
+  db.select = () => {
+    let table = '';
+    const next = () => Promise.resolve(selects[table]?.shift() ?? []);
+    const obj: Record<string, unknown> = {
+      from: (t: Parameters<typeof getTableName>[0]) => {
+        table = getTableName(t);
+        read.push(table);
+        return obj;
+      },
+      where: () => obj,
+      orderBy: () => obj,
+      limit: () => next(),
+      then: (
+        onFulfilled: (v: unknown) => unknown,
+        onRejected?: (e: unknown) => unknown,
+      ) => next().then(onFulfilled, onRejected),
+    };
+    return obj;
+  };
+  const update = db.update;
+  db.update = () => {
+    const chain = update() as { set: (v: Record<string, unknown>) => unknown };
+    const set = chain.set;
+    chain.set = (v) => {
+      sets.push(v);
+      return set(v);
+    };
+    return chain;
+  };
+  return { db, sets, read };
 }
 
 /** Realm access for a test that changes no agent's realms. */
@@ -392,12 +438,20 @@ describe('ServiceAccountsService & prefix fence', () => {
     );
   });
 
-  it('refuses an admin’s realm edit of a person’s agent beyond the realms its owner operates, and allows one within', async () => {
+  describe('an admin’s realm edit of a person’s agent', () => {
     const OPERATED = '0b6c1a5e-0000-4000-8000-0000000000aa';
     const VIEWED = '0b6c1a5e-0000-4000-8000-0000000000bb';
+    const OTHER = '0b6c1a5e-0000-4000-8000-0000000000cc';
     const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
-    /** Alice, a manager limited to some realms (or not), owns this agent. */
-    const svc = (scope: 'all' | 'specific', selects: unknown[][]) => {
+    /**
+     * Alice, a manager limited to some realms (or not), owns this agent, which
+     * sees these realms; `exist` are the active sub-realms of those named.
+     */
+    const svc = (
+      scope: 'all' | 'specific',
+      held: { realmScope: string; realmIds?: string[] },
+      exist: string[] = [OPERATED, VIEWED, OTHER],
+    ) => {
       const realmAccess = {
         managerRealmScope: jest.fn(() => Promise.resolve(scope)),
         membershipsForSubject: jest.fn(() =>
@@ -407,62 +461,171 @@ describe('ServiceAccountsService & prefix fence', () => {
           ]),
         ),
       };
+      let named: string[] = [];
+      const { db } = tableDb(
+        {
+          service_accounts: [
+            [saRow(['realms:read'], { realmScope: held.realmScope })],
+          ],
+          service_account_realms: [
+            (held.realmIds ?? []).map((realmId) => ({
+              serviceAccountId: 'sa-uuid-1',
+              realmId,
+            })),
+          ],
+          agent_accounts: [[agentRow]],
+        },
+        [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
+      );
+      // The realms named that exist, as `assertSubRealmsExist` reads them.
+      const select = db.select;
+      db.select = () => {
+        const chain = select();
+        const from = chain.from as (t: never) => unknown;
+        chain.from = (t: never) => {
+          from(t);
+          if (getTableName(t) === 'realms') {
+            chain.where = () => chain;
+            chain.then = (ok: (v: unknown) => unknown) =>
+              Promise.resolve(
+                named.filter((id) => exist.includes(id)).map((id) => ({ id })),
+              ).then(ok);
+          }
+          return chain;
+        };
+        return chain;
+      };
+      const service = new ServiceAccountsService(
+        db as never,
+        {} as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+        realmAccess as never,
+      );
+      const update = (body: Record<string, unknown>) => {
+        named = (body.realmIds as string[] | undefined) ?? [];
+        return service.update('sa-uuid-1', body, actor);
+      };
+      return { realmAccess, update };
+    };
+    const REFUSED = /alice's AI agent.*only the realms alice operates/;
+
+    it('refuses one that adds a realm its owner does not operate, and allows one within', async () => {
+      const specific = { realmScope: 'specific', realmIds: [OPERATED] };
+      for (const body of [
+        { realmIds: [VIEWED] },
+        { realmIds: [OPERATED, VIEWED] },
+        { realmScope: 'all', realmIds: [] },
+        { realmScope: 'own-created', realmIds: [] },
+      ]) {
+        await expect(svc('specific', specific).update(body)).rejects.toThrow(
+          REFUSED,
+        );
+      }
+
+      // Within the realms she operates.
+      const within = svc('specific', { realmScope: 'own-created' });
+      await expect(
+        within.update({ realmScope: 'specific', realmIds: [OPERATED] }),
+      ).resolves.toBeDefined();
+      expect(within.realmAccess.managerRealmScope).toHaveBeenCalledWith(
+        expect.objectContaining({ subject: 'alice-sub' }),
+      );
+
+      // Her agent may see every realm once she operates every realm.
+      await expect(
+        svc('all', specific).update({ realmScope: 'all', realmIds: [] }),
+      ).resolves.toBeDefined();
+    });
+
+    it('judges it by what it adds: realms the agent holds, sent back unchanged, are no change', async () => {
+      // The console sends both realm fields with every save. An agent of
+      // every realm whose owner reads as limited (an admin the agency IdP
+      // left a manager's scope row) has its expiry renewed.
+      const all = svc('specific', { realmScope: 'all' });
+      await expect(
+        all.update({
+          description: 'x',
+          realmScope: 'all',
+          realmIds: [],
+          expiresInDays: 30,
+        }),
+      ).resolves.toBeDefined();
+      expect(all.realmAccess.managerRealmScope).not.toHaveBeenCalled();
+
+      // A realm it still holds that its owner no longer operates (a follow
+      // that failed) is not the admin's to untick before saving.
+      const behind = { realmScope: 'specific', realmIds: [VIEWED] };
+      await expect(
+        svc('specific', behind).update({
+          description: 'x',
+          realmScope: 'specific',
+          realmIds: [VIEWED],
+        }),
+      ).resolves.toBeDefined();
+      await expect(
+        svc('specific', behind).update({ realmIds: [VIEWED, OPERATED] }),
+      ).resolves.toBeDefined();
+      await expect(
+        svc('specific', behind).update({ realmIds: [VIEWED, OTHER] }),
+      ).rejects.toThrow(new RegExp(`${REFUSED.source}, and not ${OTHER}`));
+
+      // Fewer realms than every one is no widening.
+      await expect(
+        svc('specific', { realmScope: 'all' }).update({
+          realmScope: 'specific',
+          realmIds: [VIEWED],
+        }),
+      ).resolves.toBeDefined();
+    });
+
+    it('answers a body that is not valid, or names no realm, before refusing it as the agent’s', async () => {
+      // realmIds on an agent of every realm.
+      await expect(
+        svc('specific', { realmScope: 'all' }).update({ realmIds: [OTHER] }),
+      ).rejects.toThrow(/realmIds may only be provided/);
+      // A realm that does not exist, named for a scoped manager's agent.
+      await expect(
+        svc('specific', { realmScope: 'specific', realmIds: [OPERATED] }, [
+          OPERATED,
+        ]).update({ realmIds: [OTHER] }),
+      ).rejects.toThrow(/active sub-realm/);
+    });
+  });
+
+  it('refuses an admin’s enable of a person’s agent while every task is off, and allows it with one on', async () => {
+    const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
+    const enable = (tasksOn: unknown[]) => {
+      const { db, sets } = tableDb(
+        {
+          service_accounts: [[saRow(['realms:read'], { enabled: false })]],
+          agent_accounts: [[agentRow]],
+          agent_tasks: [tasksOn],
+        },
+        [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
+      );
+      const service = new ServiceAccountsService(
+        db as never,
+        { setEnabled: jest.fn() } as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+        noRealms,
+      );
       return {
-        realmAccess,
-        service: new ServiceAccountsService(
-          fakeDb(
-            [
-              [
-                saRow(['realms:read'], {
-                  realmScope: 'specific',
-                }),
-              ],
-              [{ serviceAccountId: 'sa-uuid-1', realmId: OPERATED }],
-              [agentRow],
-              ...selects,
-            ],
-            [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
-          ) as never,
-          {} as never,
-          { revoke: jest.fn() } as never,
-          { get: () => 'https://guardian.example' } as never,
-          realmAccess as never,
-        ),
+        sets,
+        result: service.update('sa-uuid-1', { enabled: true }, actor),
       };
     };
-
-    for (const body of [
-      { realmIds: [VIEWED] },
-      { realmIds: [OPERATED, VIEWED] },
-      { realmScope: 'all' as const, realmIds: [] },
-      { realmScope: 'own-created' as const, realmIds: [] },
-    ]) {
-      await expect(
-        svc('specific', [[{ id: OPERATED }, { id: VIEWED }]]).service.update(
-          'sa-uuid-1',
-          body,
-          actor,
-        ),
-      ).rejects.toThrow(/alice's AI agent.*only the realms alice operates/);
-    }
-
-    // Within the realms she operates.
-    const within = svc('specific', [[{ id: OPERATED }]]);
-    await expect(
-      within.service.update('sa-uuid-1', { realmIds: [OPERATED] }, actor),
-    ).resolves.toBeDefined();
-    expect(within.realmAccess.managerRealmScope).toHaveBeenCalledWith(
-      expect.objectContaining({ subject: 'alice-sub' }),
+    const off = enable([]);
+    await expect(off.result).rejects.toThrow(ConflictException);
+    await expect(off.result).rejects.toThrow(
+      /alice's AI agent.*every task.*off.*turn a task on from the Agent page/i,
     );
+    expect(off.sets).toEqual([]);
 
-    // Her agent may see every realm once she operates every realm.
-    await expect(
-      svc('all', []).service.update(
-        'sa-uuid-1',
-        { realmScope: 'all', realmIds: [] },
-        actor,
-      ),
-    ).resolves.toBeDefined();
+    const on = enable([{ task: 'hunt' }]);
+    await expect(on.result).resolves.toBeDefined();
+    expect(on.sets).toContainEqual({ pausedByTasks: false });
   });
 
   it('lets a person’s agent change its own scopes', async () => {
@@ -500,6 +663,8 @@ describe('ServiceAccountsService & prefix fence', () => {
       enabled: boolean,
       paused: boolean,
       over: Record<string, unknown> = {},
+      /** The agent's change; by default, to `enabled` when it is not so already. */
+      change?: () => Record<string, unknown>,
     ) => {
       const sets: Record<string, unknown>[] = [];
       const db = fakeDb(
@@ -529,6 +694,7 @@ describe('ServiceAccountsService & prefix fence', () => {
         'sa-uuid-1',
         (current, pausedNow) => {
           seen.push(pausedNow);
+          if (change) return change();
           return current.enabled === enabled
             ? { scopes: current.scopes }
             : { enabled };
@@ -552,6 +718,15 @@ describe('ServiceAccountsService & prefix fence', () => {
     // A change that neither enables nor disables leaves the record alone.
     const neither = await agentChange(true, false);
     expect(neither.sets).not.toContainEqual(
+      expect.objectContaining({ pausedByTasks: expect.anything() as unknown }),
+    );
+
+    // Nor does a disable of an account already disabled (an admin's): it
+    // stays the admin's, never guardian's pause.
+    const already = await agentChange(false, false, { enabled: false }, () => ({
+      enabled: false,
+    }));
+    expect(already.sets).not.toContainEqual(
       expect.objectContaining({ pausedByTasks: expect.anything() as unknown }),
     );
   });

@@ -95,13 +95,14 @@ export interface TaskState {
   state: 'never' | 'on-time' | 'overdue';
   /**
    * When it turns overdue, or turned: twice the cadence after the earliest of
-   * each covered realm's last check-in's end (a realm never named counting from
-   * when it was made); null before the first check-in, and while the task is off.
+   * when each covered realm was last checked in (a realm never named counting
+   * from when it was made); null before the first check-in, and while the task
+   * is off.
    */
   dueBy: string | null;
   /**
    * The realm furthest behind (a realm never named in a check-in first, then
-   * the one whose last check-in ended earliest), as `GET /agent/runs/last`
+   * the one checked in longest ago), as `GET /agent/runs/last`
    * names it; null while the task is off or never ran, or the agent covers no
    * realm the caller sees.
    */
@@ -112,13 +113,14 @@ export interface TaskState {
 export interface NextRun {
   task: AgentTask;
   /**
-   * Where it starts: the earliest of each realm's last check-in (where its
-   * span ended), and, for a realm never named in one, one cadence back.
+   * Where it starts: the earliest of where each realm's checked-in spans
+   * ended (the latest of each), and, for a realm never named in one, one
+   * cadence back.
    */
   from: string;
   /** The realm furthest behind; the realm asked for, for a run of one. */
   behind: string;
-  /** That realm's last check-in; null while it was never named in one. */
+  /** That realm's last check-in, the newest run naming it; null while it was never named in one. */
   run: RunView | null;
 }
 
@@ -355,8 +357,10 @@ export class AgentRunsService
 
   /**
    * A task is overdue once twice its cadence has passed since the earliest of
-   * each covered realm's last check-in (where its span ended): a realm left
-   * out of every run shows, however often the others are hunted. A realm
+   * each covered realm's last check-in (when it was made, not where its span
+   * ended: a plan's span ends at the inventory's newest record, however
+   * recently it ran): a realm left out of every run shows, however often the
+   * others are hunted. A realm
    * never named counts from when it was made, so a new one has twice the
    * cadence to be covered. `behind` is the realm furthest behind
    * ({@link furthestBehind}), the one `last` names too.
@@ -390,7 +394,7 @@ export class AgentRunsService
           );
           behind = standing[0].realm.id;
           since = Math.min(
-            ...standing.map((s) => s.last?.to ?? s.realm.createdAt.getTime()),
+            ...standing.map((s) => s.last?.at ?? s.realm.createdAt.getTime()),
           );
         }
         due = since + 2 * cadenceMinutes * MINUTE_MS;
@@ -421,8 +425,9 @@ export class AgentRunsService
   }
 
   /**
-   * Each of these realms' last check-in of an agent's task: where the span
-   * that ended latest of the runs naming it ended (`to`), and that run.
+   * Each of these realms' last check-in of an agent's task: the newest run
+   * naming it (`at`, that run), and where the span that ended latest of the
+   * runs naming it ended (`to`), where the next run starts.
    *
    * Each realm walks its runs newest first (`agent_runs_agent_task_at`) to the
    * first that names it, then reads only the runs checked in since that one's
@@ -439,14 +444,16 @@ export class AgentRunsService
     const { rows } = await this.db.execute<{
       realm: string;
       last_to: number | string;
+      last_at: number | string;
       last_id: string;
     }>(sql`
       SELECT r.id::text AS realm,
         (extract(epoch FROM best.range_to) * 1000)::float8 AS last_to,
-        best.id::text AS last_id
+        (extract(epoch FROM newest.at) * 1000)::float8 AS last_at,
+        newest.id::text AS last_id
       FROM unnest(${sql.param(of.map((r) => r.id))}::uuid[]) AS r(id)
       CROSS JOIN LATERAL (
-        SELECT run.range_to FROM ${agentRuns} run
+        SELECT run.id, run.at, run.range_to FROM ${agentRuns} run
         WHERE run.owner_subject = ${ownerSubject}
           AND run.task = ${task}
           AND run.realm_ids @> ARRAY[r.id]
@@ -454,7 +461,7 @@ export class AgentRunsService
         LIMIT 1
       ) newest
       CROSS JOIN LATERAL (
-        SELECT run.id, run.range_to FROM ${agentRuns} run
+        SELECT run.range_to FROM ${agentRuns} run
         WHERE run.owner_subject = ${ownerSubject}
           AND run.task = ${task}
           AND run.realm_ids @> ARRAY[r.id]
@@ -463,7 +470,10 @@ export class AgentRunsService
         LIMIT 1
       ) best`);
     return new Map(
-      rows.map((r) => [r.realm, { to: Number(r.last_to), id: r.last_id }]),
+      rows.map((r) => [
+        r.realm,
+        { at: Number(r.last_at), to: Number(r.last_to), id: r.last_id },
+      ]),
     );
   }
 
@@ -550,8 +560,12 @@ interface ActiveRealm {
   createdAt: Date;
 }
 
-/** A realm's last check-in: where the span that ended latest ended (ms), and that run. */
+/**
+ * A realm's last check-in: when the newest run naming it was checked in (ms),
+ * and that run; and where the span that ended latest of those runs ended (ms).
+ */
 interface PerRealm {
+  at: number;
   to: number;
   id: string;
 }
@@ -564,8 +578,8 @@ interface Standing {
 
 /**
  * The realms, furthest behind first: every realm never named in a check-in
- * (the one made first, first), then each by where its last check-in ended,
- * earliest first; ties by id. The first is the realm furthest behind, which
+ * (the one made first, first), then each by when it was last checked in,
+ * longest ago first; ties by id. The first is the realm furthest behind, which
  * `GET /agent/runs/last` and the overdue state both name.
  */
 function furthestBehind(
@@ -573,7 +587,7 @@ function furthestBehind(
   latest: ReadonlyMap<string, PerRealm>,
 ): Standing[] {
   const key = (s: Standing): [number, number] =>
-    s.last ? [1, s.last.to] : [0, s.realm.createdAt.getTime()];
+    s.last ? [1, s.last.at] : [0, s.realm.createdAt.getTime()];
   return of
     .map((realm) => ({ realm, last: latest.get(realm.id) ?? null }))
     .sort((a, b) => {
