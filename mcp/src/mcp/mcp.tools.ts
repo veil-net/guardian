@@ -11,12 +11,18 @@ import {
 import {
   GuardianApiClient,
   GuardianApiError,
-  type RequestContext,
 } from '../guardian/guardian-api.client';
 import { registerHuntTools } from './mcp.hunt';
 import { registerPlanTools } from './mcp.plan';
+import {
+  INVENTORY_WINDOW,
+  MUTATING,
+  READ_ONLY,
+  UUID,
+  toRequestContext,
+  type Register,
+} from './mcp.shared';
 
-const UUID = z.string().uuid();
 const SAFE_SEGMENT = z
   .string()
   .min(1)
@@ -35,17 +41,6 @@ const CERT_SERIAL = z
   );
 const METRIC_RANGE = z.enum(['1h', '6h', '24h', '7d']);
 const FLOW_WINDOW = z.enum(['15m', '1h', '24h']);
-const INVENTORY_WINDOW = z.enum(['24h', '7d', '30d', '90d']);
-
-const READ_ONLY: ToolAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-};
-const MUTATING: ToolAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-};
 const DESTRUCTIVE: ToolAnnotations = {
   readOnlyHint: false,
   destructiveHint: true,
@@ -56,13 +51,6 @@ function hasAnyScope(
   ...required: string[]
 ): boolean {
   return required.some((scope) => hasPermission(caller.scopes, scope));
-}
-
-function toRequestContext(caller: AuthenticatedCaller): RequestContext {
-  return {
-    accessToken: caller.accessToken,
-    sourceAddr: caller.sourceAddr,
-  };
 }
 
 function okResult(data: unknown): CallToolResult {
@@ -131,17 +119,7 @@ export function registerGuardianTools(
   const ctx = toRequestContext(caller);
   const registered: string[] = [];
 
-  const register = <T extends Record<string, z.ZodType>>(
-    name: string,
-    scopes: readonly string[],
-    config: {
-      title: string;
-      description: string;
-      inputSchema?: T;
-      annotations: ToolAnnotations;
-    },
-    handler: (args: { [K in keyof T]: z.infer<T[K]> }) => Promise<unknown>,
-  ) => {
+  const register: Register = (name, scopes, config, handler) => {
     if (scopes.length > 0 && !hasAnyScope(caller, ...scopes)) {
       return;
     }
@@ -156,7 +134,7 @@ export function registerGuardianTools(
         annotations: config.annotations,
       },
       async (args) =>
-        runTool(() => handler(args as { [K in keyof T]: z.infer<T[K]> })),
+        runTool(() => handler(args as Parameters<typeof handler>[0])),
     );
   };
 
@@ -1650,7 +1628,7 @@ export function registerGuardianTools(
   }
 
   registerHuntTools(register, api, ctx);
-  registerPlanTools(register, api, ctx);
+  registerPlanTools(register, api, ctx, caller);
 
   return registered;
 }

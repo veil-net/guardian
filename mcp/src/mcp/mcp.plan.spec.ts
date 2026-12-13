@@ -1,45 +1,7 @@
-import type { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import supertest from 'supertest';
-import type { App } from 'supertest/types';
-import {
-  McpAuthService,
-  type AuthenticatedCaller,
-} from '../auth/mcp-auth.service';
-import { GuardianApiClient } from '../guardian/guardian-api.client';
-import { mcpConfig } from '../config/mcp.config';
-import { McpController } from './mcp.controller';
-import { McpServerFactory } from './mcp.factory';
+import { mcpHarness } from '../testing/mcp-harness';
 
 const REALM = '11111111-1111-4111-8111-111111111111';
 const CTX = { accessToken: 'tok', sourceAddr: undefined };
-
-interface Rpc<T> {
-  result: T;
-}
-
-function parse<T>(text: string): Rpc<T> {
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{')) return JSON.parse(trimmed) as Rpc<T>;
-  for (const line of trimmed.split('\n')) {
-    if (line.startsWith('data:')) {
-      return JSON.parse(line.slice(5).trim()) as Rpc<T>;
-    }
-  }
-  throw new Error(`Unexpected MCP response body: ${text}`);
-}
-
-function caller(scopes: string[]): AuthenticatedCaller {
-  return {
-    accessToken: 'tok',
-    subject: 'sub-agent',
-    username: 'service-account-guardian-sa-ai-agent',
-    clientId: 'guardian-sa-ai-agent',
-    serviceAccountId: '00000000-0000-4000-8000-0000000000a1',
-    scopes: new Set(scopes),
-    realmScope: 'all',
-  };
-}
 
 const PLANNER = ['realms:read', 'inventory:read', 'inventory:write'];
 const BASED_ON = '2026-12-08T06:00:00Z';
@@ -49,62 +11,7 @@ const BASED_ON = '2026-12-08T06:00:00Z';
  * front of a stand-in API: which account is offered them, and what each sends.
  */
 describe('MCP: keeping the plan and report current', () => {
-  let app: INestApplication<App>;
-  const auth = { authenticate: jest.fn() };
-  const api = {
-    get: jest.fn(),
-    post: jest.fn(),
-    patch: jest.fn(),
-    put: jest.fn(),
-    delete: jest.fn(),
-    checkReady: jest.fn().mockResolvedValue(true),
-  };
-
-  beforeAll(async () => {
-    const module = await Test.createTestingModule({
-      controllers: [McpController],
-      providers: [
-        McpServerFactory,
-        { provide: McpAuthService, useValue: auth },
-        { provide: GuardianApiClient, useValue: api },
-        {
-          provide: mcpConfig.KEY,
-          useValue: { publicUrl: 'https://guardian.example.gov' },
-        },
-      ],
-    }).compile();
-    app = module.createNestApplication();
-    await app.init();
-  });
-  afterAll(() => app.close());
-  beforeEach(() => jest.resetAllMocks());
-
-  const rpc = async <T>(method: string, params?: object): Promise<T> => {
-    const res = await supertest(app.getHttpServer())
-      .post('/mcp')
-      .set('Accept', 'application/json, text/event-stream')
-      .set('Content-Type', 'application/json')
-      .set('Authorization', 'Bearer tok')
-      .send({ jsonrpc: '2.0', id: 1, method, params })
-      .expect(200);
-    return parse<T>(res.text).result;
-  };
-  const as = (scopes: string[]) =>
-    auth.authenticate.mockResolvedValue(caller(scopes));
-  const tools = async () =>
-    (await rpc<{ tools: { name: string }[] }>('tools/list')).tools.map(
-      (t) => t.name,
-    );
-  const call = async (name: string, args: object) => {
-    const result = await rpc<{
-      isError?: boolean;
-      content: { text: string }[];
-    }>('tools/call', { name, arguments: args });
-    return {
-      isError: result.isError,
-      body: JSON.parse(result.content[0].text) as Record<string, unknown>,
-    };
-  };
+  const { api, rpc, as, tools, call } = mcpHarness();
 
   const STEP = {
     key: 'server|files.office.local:443',
@@ -122,6 +29,14 @@ describe('MCP: keeping the plan and report current', () => {
         'publish_report_narrative',
       ]),
     );
+    // The plan it is checked against is the one under NIST.
+    const listed = await rpc<{
+      tools: { name: string; description: string }[];
+    }>('tools/list');
+    expect(
+      listed.tools.find((t) => t.name === 'publish_migration_plan')
+        ?.description,
+    ).toContain('under NIST');
     as(['realms:read', 'inventory:read']);
     const reader = await tools();
     expect(reader).toContain('get_realm_migration_plan');
@@ -198,6 +113,29 @@ describe('MCP: keeping the plan and report current', () => {
     ]);
   });
 
+  it('asks an account scoped to some realms to name the realm, as it reads only one realm’s report', async () => {
+    as(PLANNER, 'specific');
+    const listed = await rpc<{
+      tools: { name: string; inputSchema: { required?: string[] } }[];
+    }>('tools/list');
+    const tool = listed.tools.find(
+      (t) => t.name === 'publish_report_narrative',
+    );
+    expect(tool?.inputSchema.required).toContain('realmId');
+    const out = await rpc<{ isError?: boolean }>('tools/call', {
+      name: 'publish_report_narrative',
+      arguments: {
+        basedOn: BASED_ON,
+        summary: 's',
+        changes: 'c',
+        risks: 'r',
+        recommendations: 'r',
+      },
+    });
+    expect(out.isError).toBe(true);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
   it('offers update_pqc_plan to an account that can publish, naming each step', async () => {
     as(['realms:read', 'inventory:read']);
     expect(
@@ -226,5 +164,10 @@ describe('MCP: keeping the plan and report current', () => {
       expect(text).toContain(`\`${step}\``);
     }
     expect(text).toContain(REALM);
+    // check_in takes findingsWritten and a span: the prompt names both.
+    expect(text).toContain('`findingsWritten` 0');
+    expect(text).toContain('coverage.lastRecordAt');
+    // Names in the inventory are unmarked: nothing read in this task is a reason to block.
+    expect(text).toMatch(/never call `block_node`/i);
   });
 });

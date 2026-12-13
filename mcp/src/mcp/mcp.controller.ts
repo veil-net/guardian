@@ -16,19 +16,28 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { ConfigType } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { mcpConfig } from '../config/mcp.config';
-import { McpAuthService } from '../auth/mcp-auth.service';
+import {
+  BASIC_CHALLENGE,
+  McpAuthService,
+  PROTECTED_RESOURCE_METADATA,
+} from '../auth/mcp-auth.service';
 import { GuardianApiError } from '../guardian/guardian-api.client';
 import { McpServerFactory } from './mcp.factory';
 
 /**
  * The challenges a 401 carries: Bearer pointing at the protected resource's
  * metadata, which is how Claude and ChatGPT find guardian's sign-in (RFC 9728
- * 5.1), and Basic for a client sending its id and secret directly.
+ * 5.1), and Basic for a client sending its id and secret directly. A bearer
+ * token that was sent and refused is named `invalid_token` (RFC 6750 3.1).
  */
-export function wwwAuthenticate(publicUrl: string): string[] {
+export function wwwAuthenticate(
+  publicUrl: string,
+  refusedBearer = false,
+): string[] {
+  const error = refusedBearer ? ' error="invalid_token",' : '';
   return [
-    `Bearer realm="guardian", resource_metadata="${publicUrl}/.well-known/oauth-protected-resource/mcp"`,
-    'Basic realm="guardian"',
+    `Bearer realm="guardian",${error} resource_metadata="${publicUrl}${PROTECTED_RESOURCE_METADATA}"`,
+    BASIC_CHALLENGE,
   ];
 }
 
@@ -131,7 +140,10 @@ export class McpController {
       if (error instanceof UnauthorizedException) {
         res.setHeader(
           'WWW-Authenticate',
-          wwwAuthenticate(this.config.publicUrl),
+          wwwAuthenticate(
+            this.config.publicUrl,
+            /^bearer\s+\S/i.test(req.headers.authorization?.trim() ?? ''),
+          ),
         );
         res.status(HttpStatus.UNAUTHORIZED).json({
           error: 'unauthorized',
