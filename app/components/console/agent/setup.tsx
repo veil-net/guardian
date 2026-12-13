@@ -113,7 +113,14 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
         </SetupStep>
         <SetupStep n={4} done={checkedIn} title="Run it on a schedule" off={!made}>
           {made && (
-            <Schedule account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasksError} retry={tasks} />
+            <Schedule
+              account={a}
+              tasks={tasks.data ?? []}
+              pending={tasks.isPending}
+              error={tasksError}
+              stale={!!tasks.error}
+              retry={tasks}
+            />
           )}
         </SetupStep>
       </ol>
@@ -676,12 +683,15 @@ function Schedule({
   tasks,
   pending,
   error,
+  stale,
   retry,
 }: {
   account: ApiAgentAccount
   tasks: ApiAgentTask[]
   pending: boolean
   error: Error | null
+  /** A later read failed: the cadences and snippet hold, but each check-in mark goes, as the header's does. */
+  stale: boolean
   retry: Retryable
 }) {
   const [way, setWay] = React.useState<ScheduleId>("cron")
@@ -696,7 +706,7 @@ function Schedule({
     <div className="flex flex-col gap-3">
       <ul aria-label="How often" className="flex flex-col divide-y border">
         {on.map((t) => (
-          <CadenceRow key={t.task} task={t} />
+          <CadenceRow key={t.task} task={t} stale={stale} />
         ))}
       </ul>
       <Segmented
@@ -715,7 +725,7 @@ function Schedule({
   )
 }
 
-function CadenceRow({ task: t }: { task: ApiAgentTask }) {
+function CadenceRow({ task: t, stale }: { task: ApiAgentTask; stale: boolean }) {
   const set = useSetAgentCadence()
   const [error, setError] = React.useState("")
   const id = React.useId()
@@ -740,6 +750,8 @@ function CadenceRow({ task: t }: { task: ApiAgentTask }) {
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           {error ? (
             <span className="text-destructive">{error}</span>
+          ) : stale ? (
+            "Could not be read."
           ) : (
             <>
               <StatusDot tone={state.tone} className="size-2" />
