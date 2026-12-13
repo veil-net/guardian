@@ -545,9 +545,23 @@ describe('AgentAccountService', () => {
     expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:write']));
   });
 
+  it('a turn-off puts back the base read a write that goes stood for', async () => {
+    // Quantum-safety off with the hunt still on: inventory:write goes and the
+    // inventory:read it stood for comes back.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['hunt', 'quantum-safety'],
+    );
+    await service().turnOff(ROOT, 'quantum-safety', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT_SCOPES]),
+    );
+  });
+
   it('switching blocking off puts back no task scope the account does not hold', async () => {
-    // The hunt's account change landed, its row did not: the row says on,
-    // the account holds none of the hunt's scopes.
+    // Defensive: no path leaves a task's row on without its scopes, but
+    // should one drift so, switching blocking off does not widen it.
     linked(ROOT, [...BASE, 'inventory:read', 'node-control:write'], ['hunt'], {
       block: true,
     });

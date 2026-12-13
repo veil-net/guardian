@@ -134,9 +134,9 @@ export function scopesAfter(
 
 /**
  * What a change that only narrows may put on: what the account holds, and
- * the base reads (the read a write that goes stood for). A scope whose task
- * or switch row says on but that the account does not hold (an account
- * change that landed while its row write failed) stays off.
+ * the base reads (the read a write that goes stood for). A scope whose row
+ * says on but that the account does not hold stays off: blocking switched
+ * off whose row write then failed, or any other drift.
  */
 const heldOrBase =
   (current: readonly string[]) => (s: ServiceAccountPermission) =>
