@@ -348,13 +348,14 @@ line names (a person, a certificate) is the link or button in it. A table inside
   credential, and the last hour beside the latest control activity. A node
   with an open or acknowledged finding is in Nodes needing attention once, at
   the worse of its own level and its finding's, and its map tag says the
-  finding ("critical finding"). A user sees the Secure network alone.
+  finding ("critical finding"). An auditor or a user sees the Secure network alone.
   What runs the fleet (conflux, in-band telemetry, the store, health) is on
   Stack & compliance, one link away.
 - The Agent page (`/protect/agent`) is an admin's or manager's own agent:
   Findings (figures, findings per day in the reader's days, open findings by
   category, the list filtered by the API, the realm scope choosing them),
-  Runs and Setup, the scope shown on Findings alone. A finding's sheet decides
+  Runs and Setup, the scope on every tab as the top bar's is (Runs and Setup
+  are the agent's whatever the realm). A finding's sheet decides
   it for an operator of its realm (disabled, with who may, for one who only
   views it); a suggested block, revoke or unblock opens the console's own
   dialog, said as taken where the fleet shows it so. Setup leaves out a switch

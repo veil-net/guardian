@@ -610,7 +610,7 @@ names without case for the hunt's searches. It adds the `agent_plans_window_vali
 check, which holds an agent's plan to `24h`, `7d`, `30d` or `90d`; keeps
 findings' times to the millisecond; requires a name on every finding event; and
 adds `agent_accounts.paused_by_tasks`, set while guardian itself has disabled an
-agent's account because every task is off.
+agent's account because every task is off, or its owner was left nothing.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
