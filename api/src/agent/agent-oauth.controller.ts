@@ -27,6 +27,7 @@ import {
   type LinkPreview,
   type LinkRefusal,
   type LinkView,
+  type Refreshed,
 } from './agent-links.service';
 
 /**
@@ -57,8 +58,9 @@ export class AgentOAuthController {
   approve(
     @Body() body: ApproveDto,
     @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<{ redirectTo: string }> {
-    return this.links.approve(user, body);
+    return this.links.approve(user, body, actor);
   }
 
   @Post('oauth/redeem')
@@ -78,7 +80,7 @@ export class AgentOAuthController {
   refresh(
     @Body() body: RefreshDto,
     @CurrentUser() user: GuardianPrincipal,
-  ): Promise<IssuedRefresh> {
+  ): Promise<Refreshed> {
     return this.links.refresh(user, body);
   }
 

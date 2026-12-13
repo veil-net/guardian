@@ -13,28 +13,40 @@ import {
 import type { ConfigType } from '@nestjs/config';
 import type { Request, Response } from 'express';
 
-import { McpAuthService } from '../auth/mcp-auth.service';
+import {
+  BASIC_CHALLENGE,
+  decodeBasic,
+  McpAuthService,
+  PROTECTED_RESOURCE_METADATA,
+} from '../auth/mcp-auth.service';
 import { mcpConfig } from '../config/mcp.config';
 import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
 
-/** Where an AI client reads how to sign in (RFC 9728 3), for `/mcp` and bare. */
+/**
+ * Where an AI client reads how to sign in (RFC 9728 3): the path-aware address
+ * the 401 names, and the bare one, which a client probes when a 401 names
+ * none. The bare one names `/mcp` as its resource too, not the origin RFC 9728
+ * 3.3 would have it name: guardian protects nothing else, and Claude and
+ * ChatGPT read the path-aware one first.
+ */
 export const PROTECTED_RESOURCE_PATHS = [
   '/.well-known/oauth-protected-resource',
-  '/.well-known/oauth-protected-resource/mcp',
+  PROTECTED_RESOURCE_METADATA,
 ];
 
+/** What the API answers: a redemption's refresh token; a refresh's none, as it is kept. */
 interface Issued {
-  refreshToken: string;
-  linkId: string;
+  refreshToken?: string;
 }
 
 type OAuthError =
   | 'invalid_request'
   | 'invalid_client'
   | 'invalid_grant'
+  | 'unauthorized_client'
   | 'unsupported_grant_type'
   | 'invalid_target'
   | 'temporarily_unavailable';
@@ -49,7 +61,8 @@ type OAuthError =
  * guardian's approval page (`/oauth/authorize`, the console). The access token
  * handed back is the agent's own Keycloak token for those credentials, so
  * `/mcp` checks it like any bearer; the refresh token is guardian's, kept as a
- * hash by the API, rotated at each use and ended when the owner unlinks.
+ * hash by the API and ended when the owner unlinks. It is not rotated (the
+ * client is confidential), so a refresh answers no new one.
  */
 @Controller()
 export class OAuthController {
@@ -98,17 +111,16 @@ export class OAuthController {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
     const form = formOf(req);
-    if (!form) {
-      return refuse(
-        res,
-        'invalid_request',
-        'Send the request as application/x-www-form-urlencoded.',
-      );
+    if ('error' in form) return refuse(res, 'invalid_request', form.error);
+    const header = req.headers.authorization;
+    const client = clientOf(header, form.fields);
+    if ('error' in client) {
+      // RFC 6749 5.2: a client that tried the header is told its scheme.
+      return refuse(res, 'invalid_client', client.error, Boolean(header));
     }
-    const client = clientOf(req.headers.authorization, form);
-    if ('error' in client) return refuse(res, 'invalid_client', client.error);
+    const fields = form.fields;
 
-    const grant = form.grant_type;
+    const grant = fields.grant_type;
     if (grant !== 'authorization_code' && grant !== 'refresh_token') {
       return refuse(
         res,
@@ -120,11 +132,14 @@ export class OAuthController {
       grant === 'authorization_code'
         ? ['code', 'code_verifier', 'redirect_uri']
         : ['refresh_token']
-    ).find((k) => !form[k]);
+    ).find((k) => !fields[k]);
     if (missing) {
       return refuse(res, 'invalid_request', `${missing} is required.`);
     }
 
+    // Each upstream call is given `MCP_REQUEST_TIMEOUT_MS`; a slow one is not
+    // cut shorter to fit Claude's wait, since the API would finish a
+    // redemption it had started either way.
     let token: { accessToken: string; expiresIn: number };
     try {
       token = await this.auth.clientToken(client.id, client.secret, req.ip);
@@ -148,31 +163,23 @@ export class OAuthController {
               '/agent/oauth/redeem',
               { accessToken: token.accessToken, sourceAddr: req.ip },
               {
-                code: form.code,
-                code_verifier: form.code_verifier,
-                redirect_uri: form.redirect_uri,
-                ...(form.resource ? { resource: form.resource } : {}),
+                code: fields.code,
+                code_verifier: fields.code_verifier,
+                redirect_uri: fields.redirect_uri,
+                ...(fields.resource ? { resource: fields.resource } : {}),
               },
             )
           : await this.api.post<Issued>(
               '/agent/oauth/refresh',
               { accessToken: token.accessToken, sourceAddr: req.ip },
               {
-                refresh_token: form.refresh_token,
-                ...(form.resource ? { resource: form.resource } : {}),
+                refresh_token: fields.refresh_token,
+                ...(fields.resource ? { resource: fields.resource } : {}),
               },
             );
     } catch (error) {
       if (error instanceof GuardianApiError && error.status < 500) {
-        const said = errorOf(error.details);
-        if (error.status === 401) {
-          return refuse(res, 'invalid_client', error.message, client.basic);
-        }
-        return refuse(
-          res,
-          said === 'invalid_target' ? 'invalid_target' : 'invalid_grant',
-          error.message,
-        );
+        return this.refused(res, error, client.basic);
       }
       return this.unavailable(res, error);
     }
@@ -181,8 +188,32 @@ export class OAuthController {
       access_token: token.accessToken,
       token_type: 'Bearer',
       expires_in: token.expiresIn,
-      refresh_token: issued.refreshToken,
+      ...(issued.refreshToken ? { refresh_token: issued.refreshToken } : {}),
     });
+  }
+
+  /**
+   * The API's refusal, by its OAuth name. `invalid_grant` makes a client drop
+   * its grant and send its owner to link again, so it is said only when the
+   * API said it; a throttled request is a moment's wait, not a dead link.
+   */
+  private refused(
+    res: Response,
+    error: GuardianApiError,
+    basic: boolean,
+  ): void {
+    const said = errorOf(error.details);
+    if (error.status === 401) {
+      return refuse(res, 'invalid_client', error.message, basic);
+    }
+    if (error.status === 429) return this.unavailable(res, error);
+    if (error.status === 403) {
+      return refuse(res, 'unauthorized_client', error.message);
+    }
+    if (said === 'invalid_grant' || said === 'invalid_target') {
+      return refuse(res, said, error.message);
+    }
+    return refuse(res, 'invalid_request', error.message);
   }
 
   private unavailable(res: Response, error: unknown): void {
@@ -201,16 +232,24 @@ export class OAuthController {
 }
 
 /** The form's fields, each once: a repeated field is refused (RFC 6749 3.2). */
-function formOf(req: Request): Record<string, string> | null {
-  if (!req.is('application/x-www-form-urlencoded')) return null;
+function formOf(
+  req: Request,
+): { fields: Record<string, string> } | { error: string } {
   const body = req.body as Record<string, unknown> | undefined;
-  if (!body || typeof body !== 'object') return null;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(body)) {
-    if (typeof v !== 'string') return null;
-    out[k] = v;
+  if (
+    !req.is('application/x-www-form-urlencoded') ||
+    !body ||
+    typeof body !== 'object'
+  ) {
+    return { error: 'Send the request as application/x-www-form-urlencoded.' };
   }
-  return out;
+  const fields: Record<string, string> = {};
+  for (const [k, v] of Object.entries(body)) {
+    // Express's parser makes a repeated field an array, `a[b]` an object.
+    if (typeof v !== 'string') return { error: 'Send each parameter once.' };
+    fields[k] = v;
+  }
+  return { fields };
 }
 
 /**
@@ -230,14 +269,12 @@ function clientOf(
     if (form.client_secret) {
       return { error: 'Authenticate the client one way, not two.' };
     }
-    const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
-    const sep = decoded.indexOf(':');
-    if (sep <= 0) return { error: 'Basic must carry client_id:client_secret.' };
     let id: string;
     let secret: string;
     try {
-      id = decodeURIComponent(decoded.slice(0, sep).replace(/\+/g, ' '));
-      secret = decodeURIComponent(decoded.slice(sep + 1).replace(/\+/g, ' '));
+      ({ clientId: id, clientSecret: secret } = decodeBasic(basic[1], {
+        formEncoded: true,
+      }));
     } catch {
       return { error: 'Basic must carry client_id:client_secret.' };
     }
@@ -270,7 +307,7 @@ function refuse(
   basic = false,
 ): void {
   if (error === 'invalid_client' && basic) {
-    res.setHeader('WWW-Authenticate', 'Basic realm="guardian"');
+    res.setHeader('WWW-Authenticate', BASIC_CHALLENGE);
   }
   res
     .status(

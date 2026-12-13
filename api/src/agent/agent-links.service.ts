@@ -9,9 +9,20 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { and, desc, eq, gt, isNull, lt } from 'drizzle-orm';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+} from 'drizzle-orm';
 
+import { secretMatches } from '../auth/machine.token';
 import type { GuardianPrincipal, ServiceAccountScope } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { DRIZZLE, type Database } from '../database/database.module';
@@ -19,10 +30,10 @@ import {
   agentAccounts,
   agentLinks,
   agentOauthCodes,
+  serviceAccountEvents,
   serviceAccounts,
   type AgentLinkRow,
 } from '../database/schema';
-import { ServiceAccountsService } from '../service-accounts/service-accounts.service';
 import { AgentAccountService } from './agent-account.service';
 import type {
   ApproveDto,
@@ -30,18 +41,19 @@ import type {
   RedeemDto,
   RefreshDto,
 } from './agent.dto';
+import { LOOPBACK } from './redirects';
+import { everyHour, type Hourly } from '../common/hourly';
+import { serviceAccountOf } from '../auth/principal-kind';
 
 /** An authorization code lives a minute (RFC 6749 4.1.2: "a maximum ... of 10 minutes RECOMMENDED"). */
 export const CODE_MS = 60_000;
-/** A link unused this long is refused: its client signs in again. */
+/** A link unused this long is refused (and pruned): its client signs in again. */
 export const LINK_IDLE_DAYS = 90;
 const DAY_MS = 86_400_000;
-const PRUNE_MS = 60 * 60 * 1000;
 /** RFC 7636 4.1: 43 to 128 unreserved characters. */
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 /** S256 of a verifier: 43 base64url characters. */
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** What the owner is asked to approve. */
 export interface LinkPreview {
@@ -82,6 +94,32 @@ export interface IssuedRefresh {
   linkId: string;
 }
 
+/**
+ * A refresh's answer: the link, still live. The refresh token is not rotated,
+ * so `/oauth/token` sends none back and the client keeps the one it holds
+ * (RFC 6749 6).
+ */
+export interface Refreshed {
+  linkId: string;
+}
+
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+type CodeRow = typeof agentOauthCodes.$inferSelect;
+
+/** The service account a record of a link names. */
+interface Named {
+  id: string;
+  clientId: string;
+  name: string;
+}
+
+/** Guardian itself, ending a link on its own: no person's name, no address of theirs. */
+const guardianActor = (sourceAddr: string | null): Actor => ({
+  subject: 'guardian',
+  username: null,
+  sourceAddr,
+});
+
 const invalidGrant = (why: string) =>
   new BadRequestException({ error: 'invalid_grant', message: why });
 
@@ -102,36 +140,48 @@ const secret = () => randomBytes(32).toString('base64url');
  * is the owner's approval (the agent's owner and no one else), the client's
  * return address (`agent_accounts.redirect_uris`), PKCE, and a refresh token
  * kept as a hash that the owner can end by unlinking.
+ *
+ * The refresh token is not rotated. The client is confidential: a refresh is
+ * made with the agent's own Keycloak token, which only its client secret gets,
+ * so the token alone is worth nothing (OAuth 2.1 asks rotation, or a sender
+ * constraint, of a public client's). Rotating it would end the link whenever
+ * two refreshes cross, and
+ * Claude refreshes often: the agent's access token lives five minutes, all of
+ * them inside Claude's five-minute proactive-refresh window.
+ *
+ * Every approval, refusal and unlink is recorded in the service account's
+ * events as it happens, under the person who made it and from their address;
+ * a link guardian ends itself is recorded under `guardian`.
  */
 @Injectable()
 export class AgentLinksService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(AgentLinksService.name);
-  private timer?: NodeJS.Timeout;
+  private hourly?: Hourly;
 
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly agents: AgentAccountService,
-    private readonly accounts: ServiceAccountsService,
     private readonly config: ConfigService,
   ) {}
 
   onApplicationBootstrap(): void {
-    void this.prune();
-    this.timer = setInterval(() => void this.prune(), PRUNE_MS);
-    this.timer.unref();
+    this.hourly = everyHour(() => this.prune());
   }
 
   onApplicationShutdown(): void {
-    if (this.timer) clearInterval(this.timer);
+    this.hourly?.stop();
   }
 
-  /** The authorization server's identifier: the address people sign in at (RFC 8414, RFC 9207). */
+  /**
+   * The authorization server's identifier: the address people sign in at
+   * (RFC 8414, RFC 9207), as an origin in the form a client normalises it to
+   * (`new URL`: the host lowered, a default port dropped). The MCP server
+   * publishes the same (`mcp.config.ts`).
+   */
   get issuer(): string {
-    return (
-      this.config.get<string>('guardian.apiUrl') ?? 'https://localhost'
-    ).replace(/\/+$/, '');
+    return new URL(this.config.getOrThrow<string>('guardian.apiUrl')).origin;
   }
 
   /** The protected resource: the MCP address, exactly (RFC 9728 `resource`). */
@@ -161,15 +211,24 @@ export class AgentLinksService
     };
   }
 
-  /** The owner's answer: a one-use code, or `access_denied`, sent back to the client. */
+  /**
+   * The owner's answer: a one-use code, or `access_denied`, sent back to the
+   * client, and recorded either way under the owner, from their own address.
+   */
   async approve(
     who: GuardianPrincipal,
     dto: ApproveDto,
+    actor: Actor,
   ): Promise<{ redirectTo: string }> {
     const { agent, account, redirectUri } = await this.check(who, dto);
     const refused = this.refusal(dto);
     if (refused) return { redirectTo: refused.redirectTo };
+    const client = clientOf(redirectUri);
     if (!dto.approve) {
+      await this.record(this.db, account, 'linked', actor, {
+        detail: { client, redirectUri },
+        refused: `${agent.ownerName} refused to link ${client}.`,
+      });
       return {
         redirectTo: this.back(redirectUri, dto.state, {
           error: 'access_denied',
@@ -178,14 +237,19 @@ export class AgentLinksService
       };
     }
     const code = secret();
-    await this.db.insert(agentOauthCodes).values({
-      codeHash: sha256(code),
-      ownerSubject: agent.ownerSubject,
-      serviceAccountId: account.id,
-      redirectUri,
-      codeChallenge: dto.code_challenge!,
-      resource: dto.resource ?? null,
-      expiresAt: new Date(Date.now() + CODE_MS),
+    await this.db.transaction(async (tx) => {
+      await this.record(tx, account, 'linked', actor, {
+        detail: { client, redirectUri },
+      });
+      await tx.insert(agentOauthCodes).values({
+        codeHash: sha256(code),
+        ownerSubject: agent.ownerSubject,
+        serviceAccountId: account.id,
+        redirectUri,
+        codeChallenge: dto.code_challenge!,
+        resource: dto.resource === undefined ? null : this.resource,
+        expiresAt: new Date(Date.now() + CODE_MS),
+      });
     });
     return { redirectTo: this.back(redirectUri, dto.state, { code }) };
   }
@@ -195,6 +259,10 @@ export class AgentLinksService
    * code once, within its minute, with the verifier its challenge was made
    * from and the same return address. A second redemption ends the link the
    * first made (RFC 6749 4.1.2).
+   *
+   * One transaction holds the code's row from the moment it is marked used
+   * until the link it made is written on it, so a second redemption racing the
+   * first waits, then finds the link to end. A refused code stays used.
    */
   async redeem(
     who: GuardianPrincipal,
@@ -204,160 +272,168 @@ export class AgentLinksService
     const serviceAccountId = agentAccountOf(who);
     this.checkResource(dto.resource);
     const hash = sha256(dto.code);
-    const [code] = await this.db
-      .update(agentOauthCodes)
-      .set({ usedAt: new Date() })
-      .where(
-        and(eq(agentOauthCodes.codeHash, hash), isNull(agentOauthCodes.usedAt)),
-      )
-      .returning();
-    if (!code) {
+    type Outcome = { refused: string } | { issued: IssuedRefresh } | null;
+    const outcome = await this.db.transaction(async (tx): Promise<Outcome> => {
+      const [code] = await tx
+        .update(agentOauthCodes)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(agentOauthCodes.codeHash, hash),
+            isNull(agentOauthCodes.usedAt),
+          ),
+        )
+        .returning();
+      if (!code) return null;
+      const refused = await this.refuseCode(code, dto, serviceAccountId);
+      if (refused) return { refused };
+      const refreshToken = secret();
+      const [link] = await tx
+        .insert(agentLinks)
+        .values({
+          ownerSubject: code.ownerSubject,
+          serviceAccountId,
+          redirectUri: code.redirectUri,
+          client: clientOf(code.redirectUri),
+          refreshHash: sha256(refreshToken),
+        })
+        .returning();
+      await tx
+        .update(agentOauthCodes)
+        .set({ linkId: link.id })
+        .where(eq(agentOauthCodes.codeHash, hash));
+      return { issued: { refreshToken, linkId: link.id } };
+    });
+    if (!outcome) {
       const [spent] = await this.db
         .select({ linkId: agentOauthCodes.linkId })
         .from(agentOauthCodes)
         .where(eq(agentOauthCodes.codeHash, hash))
         .limit(1);
       if (spent?.linkId) {
-        await this.end(spent.linkId, 'a code redeemed twice');
+        await this.end(spent.linkId, 'its code was redeemed twice', sourceAddr);
       }
       throw invalidGrant('The code is unknown or was already used.');
     }
-    if (code.expiresAt.getTime() <= Date.now()) {
-      throw invalidGrant('The code has expired: approve the link again.');
-    }
-    if (code.serviceAccountId !== serviceAccountId) {
-      throw invalidGrant('The code was not made for this client.');
-    }
-    if (code.redirectUri !== dto.redirect_uri) {
-      throw invalidGrant(
-        'redirect_uri is not the one the code was approved for.',
-      );
-    }
-    if (dto.resource && code.resource && dto.resource !== code.resource) {
-      throw invalidGrant('resource is not the one the code was approved for.');
-    }
-    if (!VERIFIER.test(dto.code_verifier)) {
-      throw invalidGrant(
-        'code_verifier is not 43 to 128 unreserved characters.',
-      );
-    }
-    const derived = createHash('sha256')
-      .update(dto.code_verifier, 'ascii')
-      .digest('base64url');
-    if (!same(derived, code.codeChallenge)) {
-      throw invalidGrant('code_verifier does not match the code challenge.');
-    }
-    const agent = await this.agents.find(code.ownerSubject);
-    if (agent?.account?.id !== serviceAccountId) {
-      throw invalidGrant('The agent no longer links this account.');
-    }
-    const refreshToken = secret();
-    const client = clientOf(code.redirectUri);
-    const [link] = await this.db
-      .insert(agentLinks)
-      .values({
-        ownerSubject: code.ownerSubject,
-        serviceAccountId,
-        redirectUri: code.redirectUri,
-        client,
-        refreshHash: sha256(refreshToken),
-      })
-      .returning();
-    await this.db
-      .update(agentOauthCodes)
-      .set({ linkId: link.id })
-      .where(eq(agentOauthCodes.codeHash, hash));
-    await this.accounts.note(
-      serviceAccountId,
-      'linked',
-      { subject: agent.ownerSubject, username: agent.ownerName, sourceAddr },
-      { client, linkId: link.id, redirectUri: code.redirectUri },
-    );
-    return { refreshToken, linkId: link.id };
+    if ('refused' in outcome) throw invalidGrant(outcome.refused);
+    return outcome.issued;
   }
 
-  /** A refresh: the link still live and its own, rotated at each use. */
-  async refresh(
-    who: GuardianPrincipal,
-    dto: RefreshDto,
-  ): Promise<IssuedRefresh> {
+  /**
+   * A refresh: the link still live, its own and not idle. The refresh token is
+   * kept as it is (see the class comment), so two refreshes at once both
+   * succeed and a lost answer loses nothing.
+   */
+  async refresh(who: GuardianPrincipal, dto: RefreshDto): Promise<Refreshed> {
     const serviceAccountId = agentAccountOf(who);
     this.checkResource(dto.resource);
-    const refreshToken = secret();
     const [link] = await this.db
       .update(agentLinks)
-      .set({ refreshHash: sha256(refreshToken), usedAt: new Date() })
+      .set({ usedAt: new Date() })
       .where(
         and(
           eq(agentLinks.refreshHash, sha256(dto.refresh_token)),
           eq(agentLinks.serviceAccountId, serviceAccountId),
           isNull(agentLinks.revokedAt),
-          gt(agentLinks.usedAt, new Date(Date.now() - LINK_IDLE_DAYS * DAY_MS)),
+          gt(agentLinks.usedAt, idleSince()),
         ),
       )
       .returning();
     if (!link) {
       throw invalidGrant(
-        'The refresh token is unknown, used, unlinked or idle too long: link the agent again.',
+        'The refresh token is unknown, unlinked or idle too long: link the agent again.',
       );
     }
     const agent = await this.agents.find(link.ownerSubject);
     if (agent?.account?.id !== serviceAccountId) {
-      await this.end(link.id, 'the agent no longer links this account');
+      await this.end(link.id, 'the agent no longer links this account', null);
       throw invalidGrant('The agent no longer links this account.');
     }
-    return { refreshToken, linkId: link.id };
+    return { linkId: link.id };
   }
 
-  /** The clients linked to the person's own agent, newest first. */
+  /**
+   * The clients linked to the person's own agent, newest first: only those a
+   * refresh would still take, so not one of an account the agent no longer
+   * holds (revoked and replaced) nor one idle past the limit.
+   */
   async links(who: GuardianPrincipal): Promise<LinkView[]> {
     const rows = await this.db
-      .select()
+      .select(getTableColumns(agentLinks))
       .from(agentLinks)
+      .innerJoin(
+        agentAccounts,
+        and(
+          eq(agentAccounts.ownerSubject, agentLinks.ownerSubject),
+          eq(agentAccounts.serviceAccountId, agentLinks.serviceAccountId),
+        ),
+      )
       .where(
         and(
           eq(agentLinks.ownerSubject, who.subject),
           isNull(agentLinks.revokedAt),
+          gt(agentLinks.usedAt, idleSince()),
         ),
       )
       .orderBy(desc(agentLinks.createdAt));
     return rows.map(toLinkView);
   }
 
-  /** Ends a link of the person's own agent: its next refresh is refused. */
+  /**
+   * Ends a link of the person's own agent: its next refresh is refused. The
+   * access token the client already holds lasts until it expires, at most the
+   * five minutes Keycloak gives the agent's tokens.
+   */
   async unlink(
     id: string,
     who: GuardianPrincipal,
     actor: Actor,
   ): Promise<void> {
-    const [link] = await this.db
-      .update(agentLinks)
-      .set({ revokedAt: new Date(), revokedBy: who.subject })
-      .where(
-        and(
-          eq(agentLinks.id, id),
-          eq(agentLinks.ownerSubject, who.subject),
-          isNull(agentLinks.revokedAt),
-        ),
-      )
-      .returning();
-    if (!link) throw new NotFoundException('No such link of your agent.');
-    await this.accounts.note(link.serviceAccountId, 'unlinked', actor, {
-      client: link.client,
-      linkId: link.id,
+    await this.db.transaction(async (tx) => {
+      const [link] = await tx
+        .update(agentLinks)
+        .set({ revokedAt: new Date(), revokedBy: who.subject })
+        .where(
+          and(
+            eq(agentLinks.id, id),
+            eq(agentLinks.ownerSubject, who.subject),
+            isNull(agentLinks.revokedAt),
+          ),
+        )
+        .returning();
+      if (!link) throw new NotFoundException('No such link of your agent.');
+      await this.record(
+        tx,
+        await named(tx, link.serviceAccountId),
+        'unlinked',
+        actor,
+        { detail: { client: link.client, linkId: link.id } },
+      );
     });
   }
 
-  /** Deletes codes a day past their minute. */
+  /**
+   * Deletes codes a day past their minute, and links no refresh will take
+   * again: ended, or idle past the limit. Each one's record stays in the
+   * service account's events.
+   */
   async prune(): Promise<number> {
     try {
-      const { rowCount } = await this.db
+      const codes = await this.db
         .delete(agentOauthCodes)
         .where(lt(agentOauthCodes.expiresAt, new Date(Date.now() - DAY_MS)));
-      return rowCount ?? 0;
+      const links = await this.db
+        .delete(agentLinks)
+        .where(
+          or(
+            isNotNull(agentLinks.revokedAt),
+            lt(agentLinks.usedAt, idleSince()),
+          ),
+        );
+      return (codes.rowCount ?? 0) + (links.rowCount ?? 0);
     } catch (error) {
       this.logger.error(
-        `Could not prune the agents' sign-in codes: ${(error as Error).message}`,
+        `Could not prune the agents' sign-in codes and links: ${(error as Error).message}`,
       );
       return 0;
     }
@@ -440,14 +516,23 @@ export class AgentLinksService
         'code_challenge must be the 43-character S256 of a verifier.',
       );
     }
-    if (dto.resource !== undefined && dto.resource !== this.resource) {
+    if (dto.resource !== undefined && !this.targets(dto.resource)) {
       return refuse('invalid_target', `resource must be ${this.resource}.`);
     }
     return null;
   }
 
+  /** Whether a client's `resource` (RFC 8707) names this MCP address, compared as URLs. */
+  private targets(resource: string): boolean {
+    try {
+      return new URL(resource).href === new URL(this.resource).href;
+    } catch {
+      return false;
+    }
+  }
+
   private checkResource(resource?: string) {
-    if (resource !== undefined && resource !== this.resource) {
+    if (resource !== undefined && !this.targets(resource)) {
       throw new BadRequestException({
         error: 'invalid_target',
         message: `resource must be ${this.resource}.`,
@@ -468,22 +553,106 @@ export class AgentLinksService
     return url.toString();
   }
 
-  private async end(linkId: string, why: string) {
-    await this.db
-      .update(agentLinks)
-      .set({ revokedAt: new Date(), revokedBy: `guardian: ${why}` })
-      .where(and(eq(agentLinks.id, linkId), isNull(agentLinks.revokedAt)));
+  /** Why a code just marked used is refused, or null: it links the client. */
+  private async refuseCode(
+    code: CodeRow,
+    dto: RedeemDto,
+    serviceAccountId: string,
+  ): Promise<string | null> {
+    if (code.expiresAt.getTime() <= Date.now()) {
+      return 'The code has expired: approve the link again.';
+    }
+    if (code.serviceAccountId !== serviceAccountId) {
+      return 'The code was not made for this client.';
+    }
+    if (code.redirectUri !== dto.redirect_uri) {
+      return 'redirect_uri is not the one the code was approved for.';
+    }
+    if (!VERIFIER.test(dto.code_verifier)) {
+      return 'code_verifier is not 43 to 128 unreserved characters.';
+    }
+    const derived = createHash('sha256')
+      .update(dto.code_verifier, 'ascii')
+      .digest('base64url');
+    if (!secretMatches(code.codeChallenge, derived)) {
+      return 'code_verifier does not match the code challenge.';
+    }
+    const agent = await this.agents.find(code.ownerSubject);
+    if (agent?.account?.id !== serviceAccountId) {
+      return 'The agent no longer links this account.';
+    }
+    return null;
+  }
+
+  /** Guardian ending a link itself, and the record of it. */
+  private async end(linkId: string, why: string, sourceAddr: string | null) {
+    await this.db.transaction(async (tx) => {
+      const [link] = await tx
+        .update(agentLinks)
+        .set({ revokedAt: new Date(), revokedBy: `guardian: ${why}` })
+        .where(and(eq(agentLinks.id, linkId), isNull(agentLinks.revokedAt)))
+        .returning();
+      if (!link) return;
+      await this.record(
+        tx,
+        await named(tx, link.serviceAccountId),
+        'unlinked',
+        guardianActor(sourceAddr),
+        { detail: { client: link.client, linkId: link.id, reason: why } },
+      );
+    });
+  }
+
+  /**
+   * One line of the service account's events, written settled: a link made,
+   * refused or ended has no outcome still to wait for. In the caller's
+   * transaction, so the change and its record are written together.
+   */
+  private async record(
+    db: Database | Tx,
+    account: Named,
+    action: 'linked' | 'unlinked',
+    actor: Actor,
+    what: { detail: Record<string, unknown>; refused?: string },
+  ): Promise<void> {
+    await db.insert(serviceAccountEvents).values({
+      actorSubject: actor.subject,
+      actorUsername: actor.username,
+      sourceAddr: actor.sourceAddr,
+      serviceAccountId: account.id,
+      clientId: account.clientId,
+      name: account.name,
+      action,
+      outcome: what.refused ? 'failed' : 'done',
+      detail: what.detail,
+      error: what.refused ?? null,
+    });
   }
 }
 
+/** The name and client id a record of a link names its account by. */
+async function named(db: Database | Tx, id: string): Promise<Named> {
+  const [row] = await db
+    .select({
+      id: serviceAccounts.id,
+      clientId: serviceAccounts.clientId,
+      name: serviceAccounts.name,
+    })
+    .from(serviceAccounts)
+    .where(eq(serviceAccounts.id, id))
+    .limit(1);
+  return row;
+}
+
+/** The last use a link may have had and still be refreshed. */
+const idleSince = () => new Date(Date.now() - LINK_IDLE_DAYS * DAY_MS);
+
 /** The caller's service account id, when it is one: the agent itself. */
 function agentAccountOf(who: GuardianPrincipal): string {
-  if (who.kind !== 'service' || !who.serviceAccountId) {
-    throw new ForbiddenException(
-      "A code or refresh token is redeemed by the agent's own account.",
-    );
-  }
-  return who.serviceAccountId;
+  return serviceAccountOf(
+    who,
+    "A code or refresh token is redeemed by the agent's own account.",
+  );
 }
 
 /**
@@ -530,12 +699,6 @@ export function clientOf(redirectUri: string): string {
     return 'A desktop client';
   }
   return hostname;
-}
-
-function same(a: string, b: string): boolean {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
 }
 
 function toLinkView(row: AgentLinkRow): LinkView {

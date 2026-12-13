@@ -1,4 +1,8 @@
-import { UnauthorizedException, type INestApplication } from '@nestjs/common';
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+  type INestApplication,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
@@ -31,7 +35,7 @@ describe('OAuthController', () => {
   const auth = {
     clientToken: jest.fn().mockResolvedValue({
       accessToken: 'kc-token',
-      expiresIn: 270,
+      expiresIn: 300,
     }),
   };
   const api = {
@@ -121,7 +125,7 @@ describe('OAuthController', () => {
       expect(res.body).toEqual({
         access_token: 'kc-token',
         token_type: 'Bearer',
-        expires_in: 270,
+        expires_in: 300,
         refresh_token: 'guardian-refresh',
       });
       expect(res.headers['cache-control']).toBe('no-store');
@@ -143,8 +147,9 @@ describe('OAuthController', () => {
     );
   });
 
-  it('refreshes through the API as the agent', async () => {
-    await token(
+  it('refreshes through the API as the agent, and leaves the client the refresh token it holds', async () => {
+    api.post.mockResolvedValueOnce({ linkId: 'l1' });
+    const res = await token(
       { grant_type: 'refresh_token', refresh_token: 'old' },
       basic(CLIENT_ID, SECRET),
     ).expect(200);
@@ -153,6 +158,13 @@ describe('OAuthController', () => {
       expect.objectContaining({ accessToken: 'kc-token' }),
       { refresh_token: 'old' },
     );
+    // Not rotated: no refresh_token in the answer, so the client keeps its
+    // own (RFC 6749 6), and two refreshes at once both work.
+    expect(res.body).toEqual({
+      access_token: 'kc-token',
+      token_type: 'Bearer',
+      expires_in: 300,
+    });
   });
 
   it('answers invalid_client for wrong credentials, one missing, or both methods at once', async () => {
@@ -166,6 +178,50 @@ describe('OAuthController', () => {
       { ...CODE, client_secret: SECRET },
       basic(CLIENT_ID, SECRET),
     ).expect(401);
+    const other = await token(
+      { ...CODE, client_id: 'guardian-sa-someone-else' },
+      basic(CLIENT_ID, SECRET),
+    ).expect(401);
+    expect(errorOf(other)).toBe('invalid_client');
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('answers a client that tried the Authorization header with a Basic challenge (RFC 6749 5.2)', async () => {
+    for (const header of [
+      'Bearer something',
+      'Basic !!!',
+      basic(CLIENT_ID, SECRET),
+    ]) {
+      const form =
+        header === basic(CLIENT_ID, SECRET)
+          ? { ...CODE, client_secret: SECRET }
+          : CODE;
+      const res = await token(form, header).expect(401);
+      expect(errorOf(res)).toBe('invalid_client');
+      expect(res.headers['www-authenticate']).toBe('Basic realm="guardian"');
+    }
+  });
+
+  it('answers invalid_client with a Basic challenge when the API refuses the agent’s token', async () => {
+    api.post.mockRejectedValueOnce(new GuardianApiError(401, 'revoked'));
+    const res = await token(CODE, basic(CLIENT_ID, SECRET)).expect(401);
+    expect(errorOf(res)).toBe('invalid_client');
+    expect(res.headers['www-authenticate']).toBe('Basic realm="guardian"');
+  });
+
+  it('refuses a parameter sent twice, and says so', async () => {
+    const res = await http()
+      .post('/oauth/token')
+      .set('Authorization', basic(CLIENT_ID, SECRET))
+      .type('form')
+      .send(
+        'grant_type=authorization_code&code=a&code=b&code_verifier=v&redirect_uri=x',
+      )
+      .expect(400);
+    expect(res.body).toEqual({
+      error: 'invalid_request',
+      error_description: 'Send each parameter once.',
+    });
     expect(api.post).not.toHaveBeenCalled();
   });
 
@@ -216,5 +272,47 @@ describe('OAuthController', () => {
     api.post.mockRejectedValueOnce(new GuardianApiError(503, 'down'));
     const res = await token(CODE, basic(CLIENT_ID, SECRET)).expect(503);
     expect(errorOf(res)).toBe('temporarily_unavailable');
+    auth.clientToken.mockRejectedValueOnce(
+      new ServiceUnavailableException('Unable to reach identity provider'),
+    );
+    const kc = await token(CODE, basic(CLIENT_ID, SECRET)).expect(503);
+    expect(errorOf(kc)).toBe('temporarily_unavailable');
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers invalid_grant only when the API said so, so a throttled or malformed refresh does not end the link', async () => {
+    const REFRESH = { grant_type: 'refresh_token', refresh_token: 'old' };
+    for (const [refusal, status, error] of [
+      // The API's own throttle: nothing was wrong with the refresh token.
+      [
+        new GuardianApiError(429, 'Too many requests'),
+        503,
+        'temporarily_unavailable',
+      ],
+      // A ValidationPipe refusal carries no OAuth error.
+      [
+        new GuardianApiError(400, 'refresh_token must be shorter', {
+          message: ['refresh_token must be shorter'],
+          error: 'Bad Request',
+        }),
+        400,
+        'invalid_request',
+      ],
+      [new GuardianApiError(404, 'Not Found'), 400, 'invalid_request'],
+      [
+        new GuardianApiError(403, "redeemed by the agent's own account"),
+        400,
+        'unauthorized_client',
+      ],
+      [
+        new GuardianApiError(400, 'unknown', { error: 'invalid_grant' }),
+        400,
+        'invalid_grant',
+      ],
+    ] as const) {
+      api.post.mockRejectedValueOnce(refusal);
+      const res = await token(REFRESH, basic(CLIENT_ID, SECRET)).expect(status);
+      expect(errorOf(res)).toBe(error);
+    }
   });
 });

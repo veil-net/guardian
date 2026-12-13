@@ -163,25 +163,41 @@ describe('McpAuthService', () => {
     );
   });
 
-  it('gives an AI client the agent’s own Keycloak token, cached, with the seconds it has left', async () => {
-    const { service } = makeService();
+  it('gives an AI client a token of its own from Keycloak each time, with the seconds Keycloak gave it', async () => {
+    const { service, api } = makeService();
+    const issued = (token: string) =>
+      new Response(JSON.stringify({ access_token: token, expires_in: 300 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     const fetchMock = jest
       .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ access_token: 'kc-token-1', expires_in: 300 }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
-      );
+      .mockResolvedValueOnce(issued('kc-basic'))
+      .mockResolvedValueOnce(issued('kc-token-1'))
+      .mockResolvedValueOnce(issued('kc-token-2'));
     global.fetch = fetchMock as typeof fetch;
+    // A Basic caller with the same id and secret fills the cache first.
+    api.get.mockResolvedValue({
+      subject: 'sub',
+      kind: 'service',
+      clientId: 'guardian-sa-agent',
+      serviceAccountId: '00000000-0000-4000-8000-000000000009',
+      scopes: [],
+    });
+    await service.authenticate(
+      `Basic ${Buffer.from('guardian-sa-agent:secret').toString('base64')}`,
+    );
     const first = await service.clientToken('guardian-sa-agent', 'secret');
-    expect(first.accessToken).toBe('kc-token-1');
-    // 300 s less the 30 s kept back, so the client refreshes in time.
-    expect(first.expiresIn).toBeGreaterThan(260);
-    expect(first.expiresIn).toBeLessThanOrEqual(270);
+    // Never the cached token: Keycloak is asked, so a rotated secret is
+    // refused at once and the client is told the token's whole life.
+    expect(first).toEqual({ accessToken: 'kc-token-1', expiresIn: 300 });
     const again = await service.clientToken('guardian-sa-agent', 'secret');
-    expect(again.accessToken).toBe('kc-token-1');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(again.accessToken).toBe('kc-token-2');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    await expect(
+      service.clientToken('guardian-sa-agent', 'rotated-away'),
+    ).rejects.toThrow(UnauthorizedException);
     await expect(service.clientToken('someone-else', 'secret')).rejects.toThrow(
       UnauthorizedException,
     );

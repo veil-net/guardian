@@ -5,7 +5,6 @@ import {
 } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
-import { getTableColumns } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
@@ -13,15 +12,16 @@ import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import type { ServiceAccountView } from '../service-accounts/service-accounts.dto';
-import type { ServiceAccountsService } from '../service-accounts/service-accounts.service';
 import type { Agent, AgentAccountService } from './agent-account.service';
 import {
   AgentLinksService,
   clientOf,
+  LINK_IDLE_DAYS,
   registered,
   type LinkPreview,
   type LinkRefusal,
 } from './agent-links.service';
+import { arrayRow, pgStandIn } from '../testing/pg-stand-in';
 
 const ISSUER = 'https://guardian.example.gov';
 const MCP = `${ISSUER}/mcp`;
@@ -49,11 +49,13 @@ const AGENT: GuardianPrincipal = {
   scopes: ['findings:write'],
   realmScope: 'all',
 };
+/** The owner, at their own browser's address (the console passes it on). */
 const ACTOR: Actor = {
   subject: 'root-sub',
   username: 'root',
-  sourceAddr: null,
+  sourceAddr: '198.51.100.4',
 };
+const DAY_MS = 86_400_000;
 const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -106,14 +108,6 @@ const rootsAgent = (over: Partial<ServiceAccountView> = {}): Agent => ({
     'quantum-safety': { enabled: false, cadenceMinutes: 10080 },
   },
 });
-
-/** A row as `pg` hands it in array mode, in the table's column order. */
-function arrayRow(
-  table: Parameters<typeof getTableColumns>[0],
-  row: Record<string, unknown>,
-): unknown[] {
-  return Object.keys(getTableColumns(table)).map((k) => row[k]);
-}
 
 const codeRow = (over: Record<string, unknown> = {}) =>
   arrayRow(schema.agentOauthCodes, {
@@ -177,54 +171,74 @@ describe('a client’s return address', () => {
 
 /**
  * The approval, the code and the refresh token against Drizzle's own SQL,
- * through a stand-in for `pg`, the agents and the service accounts.
+ * through a stand-in for `pg` and the agents.
  */
 describe('AgentLinksService', () => {
-  let statements: { text: string; values: unknown[] }[];
-  let answers: [RegExp, unknown[][]][];
   let agent: Agent | null;
-  const client = {
-    query: jest.fn(
-      (config: { text: string } | string, values: unknown[] = []) => {
-        const text = typeof config === 'string' ? config : config.text;
-        statements.push({ text, values });
-        const at = answers.findIndex(([re]) => re.test(text));
-        const rows = at >= 0 ? answers.splice(at, 1)[0][1] : [];
-        return Promise.resolve({ rows, rowCount: rows.length });
-      },
-    ),
-  };
+  let apiUrl: string;
+  const pg = pgStandIn();
+  const { client, statements, answers, reset } = pg;
   const agents = { find: jest.fn(() => Promise.resolve(agent)) };
-  const accounts = { note: jest.fn(() => Promise.resolve()) };
   const config = {
-    get: (key: string) =>
-      key === 'guardian.apiUrl' ? `${ISSUER}/` : undefined,
+    getOrThrow: (key: string) => {
+      if (key !== 'guardian.apiUrl') throw new Error(`no ${key}`);
+      return apiUrl;
+    },
   };
   const service = () =>
     new AgentLinksService(
       drizzle({ client, schema } as never) as unknown as Database,
       agents as unknown as AgentAccountService,
-      accounts as unknown as ServiceAccountsService,
       config as unknown as ConfigService,
     );
-  const found = () =>
+  const found = (id = SA) =>
     answers.push([
       /from "service_accounts" inner join "agent_accounts"/,
-      [[SA, 'root-sub']],
+      [[id, 'root-sub']],
+    ]);
+  /** The agent's service account, as a record of a link reads its name. */
+  const named = () =>
+    answers.push([
+      /^select .* from "service_accounts" where/,
+      [[SA, CLIENT_ID, 'agent-root']],
     ]);
   const statement = (re: RegExp) => statements.find((s) => re.test(s.text))!;
+  const texts = () => statements.map((s) => s.text);
+  const events = () =>
+    statements.filter((s) =>
+      /^insert into "service_account_events"/.test(s.text),
+    );
+  /** A date within a second of `ms` ago. */
+  const ago = (ms: number) => (v: unknown) =>
+    v instanceof Date
+      ? Math.abs(v.getTime() - (Date.now() - ms)) < 1_000
+      : typeof v === 'string' &&
+        Math.abs(Date.parse(v) - (Date.now() - ms)) < 1_000;
 
   beforeEach(() => {
-    statements = [];
-    answers = [];
+    reset();
+    apiUrl = ISSUER;
     agent = rootsAgent();
     agents.find.mockClear();
-    accounts.note.mockClear();
   });
 
   it('names itself by the address people sign in at, and the MCP address as its resource', () => {
     expect(service().issuer).toBe(ISSUER);
     expect(service().resource).toBe(MCP);
+  });
+
+  it('names itself in the form a client normalises the address to, so its resource is not refused', async () => {
+    // A host with capitals and a default port, as setup.sh accepts it: a
+    // client builds `resource` through `new URL`, which lowers the one and
+    // drops the other.
+    apiUrl = 'https://Guardian.Example.gov:443';
+    expect(service().issuer).toBe(ISSUER);
+    expect(service().resource).toBe(MCP);
+    for (const resource of [MCP, 'https://GUARDIAN.example.gov:443/mcp']) {
+      found();
+      const preview = await service().preview(ROOT, { ...AUTHORIZE, resource });
+      expect(preview).not.toHaveProperty('error');
+    }
   });
 
   describe('the approval page', () => {
@@ -244,14 +258,14 @@ describe('AgentLinksService', () => {
       });
     });
 
-    it('refuses anyone but the agent’s owner', async () => {
+    it('refuses anyone but the agent’s owner, and records nothing for them', async () => {
       found();
       await expect(service().preview(ALICE, AUTHORIZE)).rejects.toThrow(
         new ForbiddenException("This agent is root's: only they can link it."),
       );
       found();
       await expect(
-        service().approve(ALICE, { ...AUTHORIZE, approve: true }),
+        service().approve(ALICE, { ...AUTHORIZE, approve: true }, ACTOR),
       ).rejects.toThrow(ForbiddenException);
       expect(statements.some((s) => /insert into/.test(s.text))).toBe(false);
     });
@@ -267,10 +281,29 @@ describe('AgentLinksService', () => {
           redirect_uri: 'https://evil.example/cb',
         }),
       ).rejects.toThrow(/not a return address of this agent/);
-      found();
-      agent = rootsAgent({ enabled: false });
+    });
+
+    it('refuses an agent account that is disabled or expired', async () => {
+      for (const over of [{ enabled: false }, { expired: true }]) {
+        found();
+        agent = rootsAgent(over);
+        await expect(service().preview(ROOT, AUTHORIZE)).rejects.toThrow(
+          /disabled or expired/,
+        );
+      }
+    });
+
+    it('refuses the client id of an account its agent no longer links', async () => {
+      // The admin revoked the old account and the owner made a new one: the
+      // old client id is no longer the agent's.
+      found('9c1b2a5e-0000-4000-8000-0000000000bb');
       await expect(service().preview(ROOT, AUTHORIZE)).rejects.toThrow(
-        BadRequestException,
+        /not a linked agent's client id/,
+      );
+      agent = null;
+      found();
+      await expect(service().preview(ROOT, AUTHORIZE)).rejects.toThrow(
+        /not a linked agent's client id/,
       );
     });
 
@@ -280,6 +313,7 @@ describe('AgentLinksService', () => {
         [{ code_challenge: undefined }, 'invalid_request'],
         [{ response_type: 'token' }, 'unsupported_response_type'],
         [{ resource: 'https://other.example/mcp' }, 'invalid_target'],
+        [{ resource: 'not a url' }, 'invalid_target'],
       ] as const) {
         found();
         const refused = (await service().preview(ROOT, {
@@ -297,10 +331,11 @@ describe('AgentLinksService', () => {
 
     it('on approval sends back a code kept only as its hash, for a minute', async () => {
       found();
-      const { redirectTo } = await service().approve(ROOT, {
-        ...AUTHORIZE,
-        approve: true,
-      });
+      const { redirectTo } = await service().approve(
+        ROOT,
+        { ...AUTHORIZE, approve: true },
+        ACTOR,
+      );
       const back = new URL(redirectTo);
       const code = back.searchParams.get('code')!;
       expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -320,27 +355,66 @@ describe('AgentLinksService', () => {
       expect(insert.values).not.toContain(code);
     });
 
-    it('on refusal sends back access_denied and makes no code', async () => {
+    it('records the approval as it is made, under the owner and from the owner’s own address', async () => {
       found();
-      const { redirectTo } = await service().approve(ROOT, {
-        ...AUTHORIZE,
-        approve: false,
-      });
+      await service().approve(ROOT, { ...AUTHORIZE, approve: true }, ACTOR);
+      expect(events()).toHaveLength(1);
+      expect(events()[0].values).toEqual(
+        expect.arrayContaining([
+          'root-sub',
+          'root',
+          '198.51.100.4',
+          SA,
+          CLIENT_ID,
+          'agent-root',
+          'linked',
+          'done',
+          JSON.stringify({ client: 'Claude', redirectUri: CLAUDE }),
+        ]),
+      );
+      // The record and the code are written together, or neither is.
+      expect(texts().filter((t) => !/^select/.test(t))).toEqual([
+        'begin',
+        expect.stringMatching(/^insert into "service_account_events"/),
+        expect.stringMatching(/^insert into "agent_oauth_codes"/),
+        'commit',
+      ]);
+    });
+
+    it('on refusal sends back access_denied, makes no code, and records the refusal', async () => {
+      found();
+      const { redirectTo } = await service().approve(
+        ROOT,
+        { ...AUTHORIZE, approve: false },
+        ACTOR,
+      );
       const back = new URL(redirectTo);
       expect(back.searchParams.get('error')).toBe('access_denied');
       expect(back.searchParams.get('iss')).toBe(ISSUER);
       expect(back.searchParams.has('code')).toBe(false);
-      expect(statements.some((s) => /^insert/.test(s.text))).toBe(false);
+      expect(
+        statements.some((s) => /^insert into "agent_oauth_codes"/.test(s.text)),
+      ).toBe(false);
+      expect(events()).toHaveLength(1);
+      expect(events()[0].values).toEqual(
+        expect.arrayContaining([
+          'root-sub',
+          '198.51.100.4',
+          'linked',
+          'failed',
+          'root refused to link Claude.',
+        ]),
+      );
     });
 
     it('takes a desktop client’s loopback address on the port it chose', async () => {
       found();
       const redirect = 'http://localhost:33418/callback';
-      const { redirectTo } = await service().approve(ROOT, {
-        ...AUTHORIZE,
-        redirect_uri: redirect,
-        approve: true,
-      });
+      const { redirectTo } = await service().approve(
+        ROOT,
+        { ...AUTHORIZE, redirect_uri: redirect, approve: true },
+        ACTOR,
+      );
       expect(redirectTo.startsWith(`${redirect}?code=`)).toBe(true);
     });
   });
@@ -360,7 +434,7 @@ describe('AgentLinksService', () => {
       expect(statements).toEqual([]);
     });
 
-    it('links the client once, keeping only the refresh token’s hash, and records it', async () => {
+    it('links the client once, keeping only the refresh token’s hash', async () => {
       answers.push(
         [/^update "agent_oauth_codes"/, [codeRow()]],
         [/^insert into "agent_links"/, [linkRow()]],
@@ -373,25 +447,57 @@ describe('AgentLinksService', () => {
       const insert = statement(/^insert into "agent_links"/);
       expect(insert.values).toContain(sha256(issued.refreshToken));
       expect(insert.values).not.toContain(issued.refreshToken);
-      expect(accounts.note).toHaveBeenCalledWith(
-        SA,
-        'linked',
-        { subject: 'root-sub', username: 'root', sourceAddr: '203.0.113.7' },
-        expect.objectContaining({ client: 'Claude', linkId: LINK }),
-      );
+      // The owner's approval is the record; the AI client's own address is
+      // never written under the owner's name.
+      expect(events()).toEqual([]);
     });
 
-    it('ends the link a code made when the code comes back a second time', async () => {
-      answers.push([/^select .* from "agent_oauth_codes"/, [[LINK]]]);
-      await expect(service().redeem(AGENT, REDEEM, null)).rejects.toThrow(
-        /already used/,
+    it('holds the code from the moment it is used until its link is written on it, so a replay racing it finds the link', async () => {
+      answers.push(
+        [/^update "agent_oauth_codes"/, [codeRow()]],
+        [/^insert into "agent_links"/, [linkRow()]],
       );
+      await service().redeem(AGENT, REDEEM, null);
+      const order = texts().filter((t) => !/^select/.test(t));
+      expect(order).toEqual([
+        'begin',
+        expect.stringMatching(/^update "agent_oauth_codes" set "used_at"/),
+        expect.stringMatching(/^insert into "agent_links"/),
+        expect.stringMatching(/^update "agent_oauth_codes" set "link_id"/),
+        'commit',
+      ]);
+    });
+
+    it('ends the link a code made when the code comes back a second time, and records that guardian ended it', async () => {
+      answers.push(
+        [/^select .* from "agent_oauth_codes"/, [[LINK]]],
+        [/^update "agent_links"/, [linkRow()]],
+      );
+      named();
+      await expect(
+        service().redeem(AGENT, REDEEM, '203.0.113.9'),
+      ).rejects.toThrow(/already used/);
       const end = statement(/^update "agent_links"/);
       expect(end.values).toContain(LINK);
       expect(end.text).toMatch(/"revoked_at" = \$1/);
+      expect(events()).toHaveLength(1);
+      expect(events()[0].values).toEqual(
+        expect.arrayContaining([
+          'guardian',
+          '203.0.113.9',
+          SA,
+          'unlinked',
+          'done',
+          JSON.stringify({
+            client: 'Claude',
+            linkId: LINK,
+            reason: 'its code was redeemed twice',
+          }),
+        ]),
+      );
     });
 
-    it('refuses an expired code, another account’s, another address or a wrong verifier', async () => {
+    it('refuses an expired code, another account’s, another address or a wrong verifier, and keeps it used', async () => {
       for (const [row, dto, why] of [
         [{ expiresAt: new Date(Date.now() - 1) }, {}, /expired/],
         [
@@ -403,10 +509,14 @@ describe('AgentLinksService', () => {
         [{}, { code_verifier: 'short' }, /43 to 128/],
         [{}, { code_verifier: VERIFIER.replace('d', 'e') }, /does not match/],
       ] as const) {
+        statements.length = 0;
         answers.push([/^update "agent_oauth_codes"/, [codeRow(row)]]);
         await expect(
           service().redeem(AGENT, { ...REDEEM, ...dto }, null),
         ).rejects.toThrow(why);
+        // The refusal does not undo the use: the code is spent either way.
+        expect(texts()).toContain('commit');
+        expect(texts()).not.toContain('rollback');
       }
       await expect(
         service().redeem(
@@ -430,25 +540,38 @@ describe('AgentLinksService', () => {
   });
 
   describe('a refresh', () => {
-    it('rotates the token of a live link of this account', async () => {
-      answers.push([/^update "agent_links"/, [linkRow()]]);
-      const issued = await service().refresh(AGENT, {
-        refresh_token: 'old-token',
-        resource: MCP,
-      });
-      const rotate = statement(/^update "agent_links"/);
-      expect(rotate.values).toEqual(
-        expect.arrayContaining([
-          sha256(issued.refreshToken),
-          sha256('old-token'),
-          SA,
-        ]),
+    it('keeps the link’s refresh token, so two refreshes at once both succeed', async () => {
+      answers.push(
+        [/^update "agent_links"/, [linkRow()]],
+        [/^update "agent_links"/, [linkRow()]],
       );
-      expect(rotate.text).toMatch(/"revoked_at" is null/);
-      expect(rotate.text).toMatch(/"used_at" > \$\d+/);
+      const [one, two] = await Promise.all([
+        service().refresh(AGENT, { refresh_token: 'old-token', resource: MCP }),
+        service().refresh(AGENT, { refresh_token: 'old-token', resource: MCP }),
+      ]);
+      expect(one).toEqual({ linkId: LINK });
+      expect(two).toEqual({ linkId: LINK });
+      const touch = statement(/^update "agent_links"/);
+      expect(touch.text).not.toMatch(/"refresh_hash" = \$1/);
+      expect(touch.text).toMatch(
+        /^update "agent_links" set "used_at" = \$1 where/,
+      );
+      expect(touch.values).toEqual(
+        expect.arrayContaining([sha256('old-token'), SA]),
+      );
+      expect(touch.text).toMatch(/"revoked_at" is null/);
     });
 
-    it('answers invalid_grant for one unknown, used, unlinked or idle', async () => {
+    it('refuses a link idle for 90 days', async () => {
+      await expect(
+        service().refresh(AGENT, { refresh_token: 'old-token' }),
+      ).rejects.toThrow(BadRequestException);
+      const touch = statement(/^update "agent_links"/);
+      expect(touch.text).toMatch(/"used_at" > \$\d+/);
+      expect(touch.values.some(ago(LINK_IDLE_DAYS * DAY_MS))).toBe(true);
+    });
+
+    it('answers invalid_grant for one unknown, unlinked or idle', async () => {
       await expect(
         service().refresh(AGENT, { refresh_token: 'nope' }),
       ).rejects.toMatchObject({
@@ -460,21 +583,86 @@ describe('AgentLinksService', () => {
         service().refresh(ROOT, { refresh_token: 'nope' }),
       ).rejects.toThrow(ForbiddenException);
     });
+
+    it('ends the link, and records it, once its agent links another account', async () => {
+      agent = rootsAgent({ id: '9c1b2a5e-0000-4000-8000-0000000000cc' });
+      answers.push(
+        [/^update "agent_links"/, [linkRow()]],
+        [/^update "agent_links"/, [linkRow()]],
+      );
+      named();
+      await expect(
+        service().refresh(AGENT, { refresh_token: 'old-token' }),
+      ).rejects.toThrow(/no longer links/);
+      const end = statements.filter((s) =>
+        /^update "agent_links"/.test(s.text),
+      )[1];
+      expect(end.text).toMatch(/"revoked_at" = \$1, "revoked_by" = \$2/);
+      expect(end.values).toContain(LINK);
+      expect(events()[0].values).toEqual(
+        expect.arrayContaining(['guardian', 'unlinked']),
+      );
+    });
   });
 
-  it('lets the owner unlink a client of their own agent, and records it', async () => {
+  it('lists only the live links of the account the person’s agent holds now', async () => {
+    answers.push([/^select .* from "agent_links"/, [linkRow()]]);
+    const views = await service().links(ROOT);
+    expect(views).toEqual([
+      expect.objectContaining({ id: LINK, client: 'Claude' }),
+    ]);
+    const list = statement(/^select .* from "agent_links"/);
+    // Joined on the agent's current account: a revoked and replaced
+    // account's links are not shown as linked.
+    expect(list.text).toMatch(
+      /inner join "agent_accounts" on \("agent_accounts"\."owner_subject" = "agent_links"\."owner_subject" and "agent_accounts"\."service_account_id" = "agent_links"\."service_account_id"\)/,
+    );
+    expect(list.text).toMatch(/"agent_links"\."revoked_at" is null/);
+    expect(list.text).toMatch(/"agent_links"\."used_at" > \$\d+/);
+    expect(list.values).toContain('root-sub');
+    expect(list.values.some(ago(LINK_IDLE_DAYS * DAY_MS))).toBe(true);
+  });
+
+  it('prunes codes a day past their minute, and links ended or idle past the limit', async () => {
+    answers.push(
+      [/^delete from "agent_oauth_codes"/, [[1], [2]]],
+      [/^delete from "agent_links"/, [[1]]],
+    );
+    expect(await service().prune()).toBe(3);
+    const codes = statement(/^delete from "agent_oauth_codes"/);
+    expect(codes.text).toMatch(/"expires_at" < \$1/);
+    expect(codes.values.some(ago(DAY_MS))).toBe(true);
+    const links = statement(/^delete from "agent_links"/);
+    expect(links.text).toMatch(
+      /"revoked_at" is not null or "agent_links"\."used_at" < \$1/,
+    );
+    expect(links.values.some(ago(LINK_IDLE_DAYS * DAY_MS))).toBe(true);
+    pg.failing = /^delete/;
+    expect(await service().prune()).toBe(0);
+  });
+
+  it('lets the owner unlink a client of their own agent, and records it under them', async () => {
     await expect(service().unlink(LINK, ALICE, ACTOR)).rejects.toThrow(
       NotFoundException,
     );
+    expect(events()).toEqual([]);
+    statements.length = 0;
     answers.push([/^update "agent_links"/, [linkRow()]]);
+    named();
     await service().unlink(LINK, ROOT, ACTOR);
-    const update = statements.filter((s) =>
-      /^update "agent_links"/.test(s.text),
-    )[1];
+    const update = statement(/^update "agent_links"/);
     expect(update.values).toEqual(expect.arrayContaining([LINK, 'root-sub']));
-    expect(accounts.note).toHaveBeenCalledWith(SA, 'unlinked', ACTOR, {
-      client: 'Claude',
-      linkId: LINK,
-    });
+    expect(events()[0].values).toEqual(
+      expect.arrayContaining([
+        'root-sub',
+        '198.51.100.4',
+        SA,
+        'unlinked',
+        'done',
+        JSON.stringify({ client: 'Claude', linkId: LINK }),
+      ]),
+    );
+    expect(texts()[0]).toBe('begin');
+    expect(texts().at(-1)).toBe('commit');
   });
 });

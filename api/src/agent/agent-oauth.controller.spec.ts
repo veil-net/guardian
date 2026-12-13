@@ -1,7 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
@@ -10,6 +9,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { requestPipe } from '../common/dto';
 import { AgentLinksService } from './agent-links.service';
 import { AgentOAuthController } from './agent-oauth.controller';
+import { principalFromHeaders } from '../testing/principal-header';
 
 const LINK = '7e1b2a5e-0000-4000-8000-000000000001';
 
@@ -23,7 +23,7 @@ describe('AgentOAuthController', () => {
     preview: jest.fn().mockResolvedValue({ client: 'Claude' }),
     approve: jest.fn().mockResolvedValue({ redirectTo: 'https://claude.ai' }),
     redeem: jest.fn().mockResolvedValue({ refreshToken: 'r', linkId: LINK }),
-    refresh: jest.fn().mockResolvedValue({ refreshToken: 'r', linkId: LINK }),
+    refresh: jest.fn().mockResolvedValue({ linkId: LINK }),
     links: jest.fn().mockResolvedValue([]),
     unlink: jest.fn().mockResolvedValue(undefined),
   };
@@ -37,26 +37,11 @@ describe('AgentOAuthController', () => {
       ],
     }).compile();
     app = module.createNestApplication();
-    app.use((req: Request, _res: Response, next: NextFunction) => {
-      const roles = String(req.headers['x-roles'] ?? '')
-        .split(',')
-        .filter(Boolean);
-      const scopes = req.headers['x-scopes'];
-      Object.assign(req, {
-        user:
-          scopes === undefined
-            ? { subject: 'someone', roles }
-            : {
-                subject: 'service-account-guardian-sa-agent',
-                roles: ['guardian-service-account'],
-                kind: 'service',
-                serviceAccountId: '9c1b2a5e-0000-4000-8000-0000000000aa',
-                scopes: String(scopes).split(',').filter(Boolean),
-                realmScope: 'all',
-              },
-      });
-      next();
-    });
+    // As main.ts: the one hop in front (caddy) names the caller's address.
+    (
+      app.getHttpAdapter().getInstance() as { set(k: string, v: number): void }
+    ).set('trust proxy', 1);
+    app.use(principalFromHeaders);
     app.useGlobalPipes(requestPipe());
     await app.init();
   });
@@ -83,6 +68,7 @@ describe('AgentOAuthController', () => {
       await http()
         .post('/agent/oauth/approve')
         .set('x-roles', role)
+        .set('x-forwarded-for', '198.51.100.4')
         .send({ ...AUTHORIZE, approve: true })
         .expect(200);
     }
@@ -104,6 +90,15 @@ describe('AgentOAuthController', () => {
       .send({ ...AUTHORIZE, approve: true, prompt: 'consent' })
       .expect(400);
     expect(links.approve).toHaveBeenCalledTimes(2);
+    // The approval is recorded under the person, from their own address.
+    expect(links.approve).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: 'someone' }),
+      expect.objectContaining({ approve: true }),
+      expect.objectContaining({
+        subject: 'someone',
+        sourceAddr: '198.51.100.4',
+      }),
+    );
   });
 
   it('lets any account reach redeem and refresh, which the service keeps to the agent', async () => {
