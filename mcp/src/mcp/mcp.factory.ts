@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AuthenticatedCaller } from '../auth/mcp-auth.service';
 import { GuardianApiClient } from '../guardian/guardian-api.client';
+import { registerHuntResourcesAndPrompts } from './mcp.hunt';
 import { registerGuardianResourcesAndPrompts } from './mcp.resources';
 import { registerGuardianTools } from './mcp.tools';
 
@@ -31,6 +32,7 @@ export class McpServerFactory {
 
     const tools = registerGuardianTools(server, this.api, caller);
     registerGuardianResourcesAndPrompts(server, caller);
+    registerHuntResourcesAndPrompts(server, this.api, caller);
     return { server, tools };
   }
 }

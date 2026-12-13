@@ -105,44 +105,6 @@ export function registerGuardianResourcesAndPrompts(
   );
 
   if (
-    hasPermission(caller.scopes, 'telemetry:read') ||
-    hasPermission(caller.scopes, 'inventory:read')
-  ) {
-    server.registerPrompt(
-      'investigate_realm_flows',
-      {
-        title: 'Investigate Realm Flows & Cryptographic Posture',
-        description:
-          'Structured cybersecurity triage workflow for reviewing observed flows, PQC readiness, and active blocks in a realm.',
-        argsSchema: {
-          realmId: z.string().uuid().describe('Target realm UUID'),
-          window: z
-            .enum(['15m', '1h', '24h'])
-            .optional()
-            .describe('Flow lookback window: 15m, 1h, or 24h'),
-        },
-      },
-      ({ realmId, window }) => ({
-        messages: [
-          {
-            role: 'user',
-            content: {
-              type: 'text',
-              text: [
-                `Investigate network flows and cryptographic posture for Guardian realm ${realmId}${window ? ` over flow window ${window}` : ''}.`,
-                '1. Call `get_realm` and `list_nodes` (if permitted) to establish realm context.',
-                '2. Call `get_realm_flows` (window: 15m, 1h, or 24h) and `list_blocks` to inspect active traffic patterns, unexpected destinations, and existing containment.',
-                '3. If `inventory:read` is available, call `get_realm_inventory` and `get_realm_migration_plan` (window: 24h, 7d, 30d, or 90d) to identify classical/non-PQC or vulnerable services.',
-                '4. Summarize anomalies, risk findings, and concrete remediation steps (such as `block_node` or `set_node_taints` if `node-control:write` is held). Never apply destructive containment without explicit operator confirmation.',
-              ].join('\n'),
-            },
-          },
-        ],
-      }),
-    );
-  }
-
-  if (
     caller.realmScope !== 'specific' &&
     hasPermission(caller.scopes, 'realms:write') &&
     hasPermission(caller.scopes, 'realm-members:write')

@@ -138,7 +138,9 @@ describe('McpController (Streamable HTTP)', () => {
     const promptNames = parseSseOrJson<{ prompts: Array<{ name: string }> }>(
       promptRes.text,
     ).result.prompts.map((p) => p.name);
-    expect(promptNames).toContain('investigate_realm_flows');
+    // The hunt replaced the flow triage prompt; it needs the flow store and findings.
+    expect(promptNames).not.toContain('investigate_realm_flows');
+    expect(promptNames).not.toContain('hunt_intrusions');
     expect(promptNames).not.toContain('provision_scoped_realm');
   });
 

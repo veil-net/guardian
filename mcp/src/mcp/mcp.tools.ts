@@ -13,6 +13,7 @@ import {
   GuardianApiError,
   type RequestContext,
 } from '../guardian/guardian-api.client';
+import { registerHuntTools } from './mcp.hunt';
 
 const UUID = z.string().uuid();
 const SAFE_SEGMENT = z
@@ -1639,6 +1640,8 @@ export function registerGuardianTools(
         api.delete(`/pki/endpoints/${encodeURIComponent(endpointId)}`, ctx),
     );
   }
+
+  registerHuntTools(register, api, ctx);
 
   return registered;
 }

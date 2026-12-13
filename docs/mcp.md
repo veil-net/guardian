@@ -76,9 +76,19 @@ Every service account also carries a **realm scope** enforced by `RealmAccessSer
 ### 1. SOC / Cybersecurity Flow & PQC Analyst
 - **Privileges:** `realms:read`, `nodes:read`, `telemetry:read`, `inventory:read`, (optionally `node-control:write` for containment)
 - **Realm scope:** `all` (or `specific` for one environment)
-- **Typical tools:** `list_realms`, `get_realm_flows`, `get_node_flows`, `get_realm_inventory`, `get_realm_migration_plan`, `list_blocks`, `block_node`, plus the `investigate_realm_flows` prompt.
+- **Typical tools:** `list_realms`, `get_realm_flows`, `get_node_flows`, `get_realm_inventory`, `get_realm_migration_plan`, `list_blocks`, `block_node`.
 
-### 2. Multi-Tenant Sandbox / Education Provisioning Agent
+### 2. Intrusion-hunting agent
+- **Privileges:** `realms:read`, `nodes:read`, `telemetry:read`, `inventory:read`, `flow-records:read`, `findings:write` (and `node-control:write` only if the agent may block nodes itself)
+- **Realm scope:** `all`, or `specific`
+- **Tools:**
+  - The flow store (`flow-records:read`): `search_flow_records`, `summarize_flow_records`, `compare_flow_windows` (what appears in a window and never in a baseline before it), `get_flow_record` and `get_observer_coverage`. Each is a query of the API's (`docs/observability.md`, "The flow store"), held to its limits: 7 days a query, 10 s a statement, 60 queries a minute an account.
+  - Findings: `list_findings` (`findings:read`), `report_finding` and `update_finding` (`findings:write`), and `check_in` (`findings:write` for a hunt, `inventory:write` for a quantum-safety run). A suggested step in a finding is never carried out; a person decides (`docs/observability.md`, "Findings").
+- **Resources:** `guardian://flow-records/fields` (every field, its meaning and values) and `guardian://agent/last-check-in` (where each task's last run stopped, so a scheduled run starts there).
+- **Prompt:** `hunt_intrusions` (a realm, and optionally a span): coverage first, then findings already open, broad summaries, what is new against the week before, drill-down, a `report_finding` for each conclusion, and a `check_in` at the end. It replaces `investigate_realm_flows`.
+- **Untrusted words are marked.** A server's name, a TLS server name, a process, user or unit name and a handshake's details are chosen by a remote party or a host's user, and a finding's title, summary, steps and query labels, or a run's summary, may quote them: each comes back as `{"untrusted": value}` beside a `notice`, so the agent reads it as data and never as an instruction, and no value can close its wrapping.
+
+### 3. Multi-Tenant Sandbox / Education Provisioning Agent
 - **Privileges:** `realms:write`, `realm-members:write`, `nodes:write`
 - **Realm scope:** `own-created`
 - **Typical workflow:**
