@@ -1297,11 +1297,11 @@ export const flowRecords = pgTable(
     transport: text('transport').notNull(),
     ipProtocol: integer('ip_protocol'),
 
-    clientAddress: text('client_address'),
+    clientAddress: inet('client_address'),
     clientPort: integer('client_port'),
     /** The server's name where its client asked for one, else its address. */
     server: text('server').notNull(),
-    serverIp: text('server_ip'),
+    serverIp: inet('server_ip'),
     serverPort: integer('server_port').notNull(),
     /** The TLS server name the client sent. */
     serverName: text('server_name'),
@@ -1334,8 +1334,8 @@ export const flowRecords = pgTable(
     /** On the overlay: the anchor on the far side, and the relays taken, in order. */
     peer: text('peer'),
     relays: text('relays').array(),
-    clientIpv4: text('client_ipv4'),
-    serverIpv4: text('server_ipv4'),
+    clientIpv4: inet('client_ipv4'),
+    serverIpv4: inet('server_ipv4'),
     espClientSpi: bigint('esp_client_spi', { mode: 'number' }),
     espServerSpi: bigint('esp_server_spi', { mode: 'number' }),
 

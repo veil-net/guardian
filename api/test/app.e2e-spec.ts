@@ -1047,6 +1047,111 @@ describe('Guardian (e2e)', () => {
       ).toEqual([['0']]);
     });
 
+    it('answers an auditor’s queries of the store, and a user none', async () => {
+      const page = body<{
+        records: { id: string; process: string; clientAddress: string }[];
+        next: string | null;
+        untrusted: string[];
+      }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/search`)
+          .send({
+            user: ['store-check'],
+            clientAddress: '192.0.2.0/24',
+            fields: ['process', 'clientAddress'],
+            sort: 'end',
+            limit: 1,
+          })
+          .expect(200),
+      );
+      expect(page.records).toEqual([
+        expect.objectContaining({
+          process: 'curl',
+          clientAddress: '192.0.2.10',
+        }),
+      ]);
+      expect(page.untrusted).toContain('process');
+      // The second record, on the next page, and no third.
+      const rest = body<{ records: { id: string }[]; next: string | null }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/search`)
+          .send({ user: ['store-check'], limit: 1, cursor: page.next })
+          .expect(200),
+      );
+      expect(rest.records).toHaveLength(1);
+      expect(rest.records[0].id).not.toBe(page.records[0].id);
+      expect(rest.next).toBeNull();
+
+      const summary = body<{
+        groups: {
+          key: { process: string };
+          flows: number;
+          records: number;
+        }[];
+      }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/summarize`)
+          .send({
+            user: ['store-check'],
+            groupBy: ['process', 'time'],
+            bucket: '1h',
+          })
+          .expect(200),
+      );
+      expect(summary.groups).toHaveLength(1);
+      expect(summary.groups[0]).toMatchObject({
+        key: { process: 'curl' },
+        flows: 2,
+        records: 2,
+      });
+
+      // Nothing was there the day before, so every group is new.
+      const now = Date.now();
+      const compared = body<{ groups: { key: { serverName: string } }[] }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/compare`)
+          .send({
+            user: ['store-check'],
+            baselineFrom: new Date(now - 2 * 86_400_000).toISOString(),
+            baselineTo: new Date(now - 86_400_000).toISOString(),
+            groupBy: ['process', 'serverName'],
+          })
+          .expect(200),
+      );
+      expect(compared.groups.map((g) => g.key.serverName)).toEqual([
+        'api.example.com',
+      ]);
+
+      const one = body<{
+        id: string;
+        relays: string[] | null;
+        nodeName: string;
+      }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/flow-records/${rest.records[0].id}`)
+          .expect(200),
+      );
+      expect(one.nodeName).toBe('observer');
+
+      const coverage = body<{ nodes: { nodeId: string; state: string }[] }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/flow-records/coverage`)
+          .expect(200),
+      );
+      expect(coverage.nodes.find((n) => n.nodeId === nodeId)?.state).toBe(
+        'observing',
+      );
+
+      await as('user')
+        .post(`/realms/${realmId}/flow-records/search`)
+        .send({})
+        .expect(403);
+      await as('auditor')
+        .post(`/realms/${realmId}/flow-records/search`)
+        .send({ from: new Date(now - 8 * 86_400_000).toISOString() })
+        .expect(400);
+    });
+
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
       const view = body<{
         coverage: { reporting: number; lastRecordAt: string | null };

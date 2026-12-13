@@ -184,6 +184,27 @@ describe('observedFlows', () => {
     expect(direct.record.relays).toEqual([]);
   });
 
+  it('keeps an address only as an address, without its zone', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'client.address': 'fe80::1%eth0',
+          [`${P}server.ip`]: 'not an address',
+          [`${P}client.ipv4`]: '10.0.0.4',
+          [`${P}server.ipv4`]: '10.0.0.300',
+        }),
+      ]),
+    ).flows;
+
+    // Postgres's inet takes no zone, and refuses what is not an address.
+    expect(flow.record).toMatchObject({
+      clientAddress: 'fe80::1',
+      serverIp: null,
+      clientIpv4: '10.0.0.4',
+      serverIpv4: null,
+    });
+  });
+
   it('bounds what a client can put in the record’s own fields', () => {
     const [flow] = observedFlows(
       exportLogs(NODE, [

@@ -1,5 +1,5 @@
 {
-  "id": "83199752-0aa9-42ba-b2ff-859d20585925",
+  "id": "81a50384-068c-42ba-ae28-7c0817797ac7",
   "prevId": "862c359b-4dbf-4148-a7cb-50fcb29b7418",
   "version": "7",
   "dialect": "postgresql",
@@ -2232,7 +2232,7 @@
         },
         "client_address": {
           "name": "client_address",
-          "type": "text",
+          "type": "inet",
           "primaryKey": false,
           "notNull": false
         },
@@ -2250,7 +2250,7 @@
         },
         "server_ip": {
           "name": "server_ip",
-          "type": "text",
+          "type": "inet",
           "primaryKey": false,
           "notNull": false
         },
@@ -2391,13 +2391,13 @@
         },
         "client_ipv4": {
           "name": "client_ipv4",
-          "type": "text",
+          "type": "inet",
           "primaryKey": false,
           "notNull": false
         },
         "server_ipv4": {
           "name": "server_ipv4",
-          "type": "text",
+          "type": "inet",
           "primaryKey": false,
           "notNull": false
         },

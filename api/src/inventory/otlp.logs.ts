@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { isIP } from 'node:net';
 
 /**
  * anchor's `anchor.observed_flow` records, out of an OTLP/HTTP JSON
@@ -285,10 +286,10 @@ function recordDetail(
   return {
     networkType: text('network.type'),
     ipProtocol: ranged(`${P}ip_protocol`, 255),
-    clientAddress: text('client.address'),
+    clientAddress: address(text('client.address')),
     clientPort: ranged('client.port', 65_535),
     interfaceIndex: ranged(`${P}interface`, 2 ** 32 - 1),
-    serverIp: text(`${P}server.ip`),
+    serverIp: address(text(`${P}server.ip`)),
     serverName: text('tls.client.server_name', MAX_NAME),
     appProtocol: text('network.protocol.name'),
     payload: text(`${P}payload`),
@@ -303,8 +304,8 @@ function recordDetail(
           .slice(0, MAX_LIST)
           .map((v) => clean(v, MAX_SHAPE))
       : null,
-    clientIpv4: text(`${P}client.ipv4`),
-    serverIpv4: text(`${P}server.ipv4`),
+    clientIpv4: address(text(`${P}client.ipv4`)),
+    serverIpv4: address(text(`${P}server.ipv4`)),
     espClientSpi: ranged(`${P}esp.client_spi`, 2 ** 32 - 1),
     espServerSpi: ranged(`${P}esp.server_spi`, 2 ** 32 - 1),
   };
@@ -390,6 +391,15 @@ function integer(v: Value | undefined): number | null {
   }
   if (typeof v === 'number' && Number.isSafeInteger(v)) return v;
   return null;
+}
+
+/**
+ * An IP address as Postgres's inet takes one: without an IPv6 zone (Go's
+ * `netip.Addr` writes `fe80::1%eth0`), and null for anything that is not one.
+ */
+function address(v: string | null): string | null {
+  const bare = v?.split('%')[0] ?? '';
+  return isIP(bare) ? bare : null;
 }
 
 /** A counter: never negative, absent as zero. */

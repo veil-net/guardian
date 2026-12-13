@@ -131,6 +131,13 @@ The same batches are also kept record by record in `flow_records`, before the in
 - **Once per record:** a record is keyed by node, flow id and interval end. The store is written first and skips a record it already holds, so a batch the Collector sends again after a `503` is stored once here and counted once in the inventory.
 - **Dropped:** records from unknown or revoked nodes, as the inventory drops them, and records already older than the retention. Circuit records are not stored.
 - **Retention:** `GUARDIAN_RECORD_RETENTION_DAYS` in `secrets/.env`, 14 days by default and at most 90, counted from each record's end; a value outside that range stops the API at boot. Records past it are deleted hourly from boot, 5,000 rows a statement until none are left. Settings › Telemetry shows the value in force.
+- **Queries** (`flow-records:read`: `guardian-auditor`, `guardian-manager` in permitted realms, `guardian-admin`, and service accounts granted it; never `guardian-user`), one realm each, by its own nodes' records:
+  - `POST /realms/:realmId/flow-records/search`: matching records, newest first or largest first, the fields asked for, at most 500 a page with a cursor.
+  - `POST …/summarize`: grouped by up to three of node, process, unit, user, client or server address, server name, port, protocol, application, peer or a time bucket; each group's distinct flows, records, bytes each way, distinct servers, first and last seen.
+  - `POST …/compare`: the groups of a window that never appear in a baseline window, such as a process reaching a server for the first time.
+  - `GET …/:id`: one record whole. `GET …/coverage`: each active node observing, silent for the last hour, or not commissioned to send flows.
+  - Filters: window (`from`, `to`, the last hour by default), nodes, source, role, process, unit, user, transport, protocol, application, key exchange, peer, end reason, client or server address or network (CIDR), server name exactly or `*.` and every name under it, ports, minimum bytes, joined midway.
+  - Limits: a window spans at most 7 days, a statement runs at most 10 s, read only, and an account makes at most 60 queries a minute across these routes; a refusal says which limit and how to narrow the query. Answers name the fields whose words a remote party or a host's user chose (`untrusted`).
 
 ### Risk classification
 
