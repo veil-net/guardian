@@ -116,7 +116,13 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // handed over by the collector and read by auditors. A view, like
     // ObservabilityModule, with a table of its own; nothing depends on it.
     InventoryModule,
+
+    // What each person's AI agent found and reported, and the people who
+    // decide on it: a record over the flow store. Nothing depends on it.
     FindingsModule,
+    // Each person's AI agent: its account, its runs and its OAuth links.
+    // Global, because people's accounts and realm members depend on it: an
+    // agent follows its owner down when their role or realms change.
     AgentModule,
 
     // The certificates this guardian issues and the TLS endpoints it probes,

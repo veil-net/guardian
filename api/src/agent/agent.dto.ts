@@ -1,6 +1,7 @@
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -15,9 +16,9 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
 
 import { SLUG_ID, trim, trimLower } from '../common/dto';
+import { RangeQueryDto } from '../common/paging';
 import type { AgentTask } from '../database/schema';
 
 export const TASKS = [
@@ -65,24 +66,10 @@ export class CheckInDto {
   summary!: string;
 }
 
-/** `GET /agent/runs`: a task's runs, newest first. */
-export class RunsQueryDto {
+/** `GET /agent/runs`: a task's runs, newest first, a page at a time over any period, as every log. */
+export class RunsQueryDto extends RangeQueryDto {
   @IsIn(TASKS)
   task!: AgentTask;
-
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? Number(value) : value,
-  )
-  @IsInt()
-  @Min(1)
-  @Max(200)
-  limit?: number;
-
-  @IsOptional()
-  @IsString()
-  @Matches(/^[A-Za-z0-9_-]{1,200}$/)
-  cursor?: string;
 
   /** Whose agent: the caller's own when absent; another person's needs service-accounts:read. */
   @IsOptional()
@@ -92,10 +79,15 @@ export class RunsQueryDto {
   owner?: string;
 }
 
-/** `GET /agent/runs/last`. */
+/** `GET /agent/runs/last`: where the next run starts, of every realm the caller sees or of one. */
 export class LastRunQueryDto {
   @IsIn(TASKS)
   task!: AgentTask;
+
+  /** A run of this realm alone: the last that covered it. */
+  @IsOptional()
+  @IsUUID()
+  realm?: string;
 
   /** Whose agent: the caller's own when absent; another person's needs service-accounts:read. */
   @IsOptional()
@@ -140,9 +132,12 @@ export class TurnOnDto {
   @IsIn(['all', 'specific'])
   realmScope?: 'all' | 'specific';
 
+  /** With `realmScope: 'specific'` only. */
   @IsOptional()
   @IsArray()
+  @ArrayMinSize(1)
   @ArrayMaxSize(500)
+  @ArrayUnique()
   @IsUUID('4', { each: true })
   realmIds?: string[];
 

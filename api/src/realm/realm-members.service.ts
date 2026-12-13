@@ -8,6 +8,10 @@ import {
 import { and, asc, eq, isNull } from 'drizzle-orm';
 
 import { AccountsService } from '../accounts/accounts.service';
+import {
+  AgentAccountService,
+  GUARDIAN_ACTOR,
+} from '../agent/agent-account.service';
 import { GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { Turns } from '../common/turns';
@@ -45,6 +49,8 @@ export class RealmMembersService {
   constructor(
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly accounts: AccountsService,
+    /** Each person's AI agent, which follows them down. Always given by Nest; optional for specs that build this by hand. */
+    private readonly agents?: AgentAccountService,
   ) {}
 
   async list(realmId: string): Promise<RealmMemberView[]> {
@@ -107,10 +113,16 @@ export class RealmMembersService {
     });
   }
 
+  /**
+   * Changes a member's access; their AI agent keeps only the realms they still
+   * operate. `actor` is who asked, recorded on the agent's change: absent, the
+   * change is recorded as guardian's own.
+   */
   async updateAccess(
     realmId: string,
     subject: string,
     access: RealmMemberAccess,
+    actor: Actor = GUARDIAN_ACTOR,
   ): Promise<RealmMemberView> {
     return this.changes.run(async () => {
       await this.requireSubRealm(realmId, true);
@@ -130,6 +142,7 @@ export class RealmMembersService {
       if (!updated) {
         throw new NotFoundException('Realm member not found.');
       }
+      await this.agents?.followOwner({ subject }, actor);
       return toRealmMemberView(updated);
     });
   }
@@ -164,6 +177,8 @@ export class RealmMembersService {
     if (!updated) {
       throw new NotFoundException('Realm member not found.');
     }
+    // Their agent keeps only the realms they still operate.
+    await this.agents?.followOwner({ subject }, actor);
   }
 
   /**

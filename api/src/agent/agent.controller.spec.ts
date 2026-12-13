@@ -1,7 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import type { NextFunction, Request, Response } from 'express';
 import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
@@ -11,6 +10,7 @@ import { requestPipe } from '../common/dto';
 import { AgentController } from './agent.controller';
 import { AgentAccountService } from './agent-account.service';
 import { AgentRunsService } from './agent-runs.service';
+import { principalFromHeaders } from '../testing/principal-header';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
 
@@ -23,7 +23,7 @@ describe('AgentController', () => {
   let app: INestApplication<App>;
   const runs = {
     checkIn: jest.fn().mockResolvedValue({ id: 'r1' }),
-    runs: jest.fn().mockResolvedValue({ runs: [], next: null }),
+    runs: jest.fn().mockResolvedValue({ items: [], next: null }),
     last: jest.fn().mockResolvedValue(null),
     state: jest.fn().mockResolvedValue([]),
     everyone: jest.fn().mockResolvedValue([]),
@@ -49,25 +49,7 @@ describe('AgentController', () => {
       ],
     }).compile();
     app = module.createNestApplication();
-    app.use((req: Request, _res: Response, next: NextFunction) => {
-      const roles = String(req.headers['x-roles'] ?? '')
-        .split(',')
-        .filter(Boolean);
-      const scopes = req.headers['x-scopes'];
-      Object.assign(req, {
-        user:
-          scopes === undefined
-            ? { subject: 'someone', roles }
-            : {
-                subject: 'service-account-guardian-sa-ai-agent',
-                roles: ['guardian-service-account'],
-                kind: 'service',
-                scopes: String(scopes).split(','),
-                realmScope: 'all',
-              },
-      });
-      next();
-    });
+    app.use(principalFromHeaders);
     app.useGlobalPipes(requestPipe());
     await app.init();
   });
@@ -146,6 +128,7 @@ describe('AgentController', () => {
       expect.anything(),
       'hunt',
       'alice-sub',
+      undefined,
     );
     for (const role of [GuardianRole.Auditor, GuardianRole.Admin]) {
       await http().get('/agents').set('x-roles', role).expect(200);
@@ -168,6 +151,7 @@ describe('AgentController', () => {
       expect.objectContaining({ subject: 'someone' }),
       'hunt',
       15,
+      expect.objectContaining({ subject: 'someone' }),
     );
     await http()
       .put('/agent/tasks/hunt')
@@ -208,9 +192,11 @@ describe('AgentController', () => {
       expect.objectContaining({ name: 'agent-root', realmScope: 'all' }),
       expect.objectContaining({ subject: 'someone' }),
     );
-    expect(account.setRedirects).toHaveBeenCalledWith(expect.anything(), [
-      'http://localhost:33418/callback',
-    ]);
+    expect(account.setRedirects).toHaveBeenCalledWith(
+      expect.anything(),
+      ['http://localhost:33418/callback'],
+      expect.objectContaining({ subject: 'someone' }),
+    );
     await http()
       .post('/agent/tasks/hunt/on')
       .set('x-roles', GuardianRole.Admin)
@@ -235,12 +221,20 @@ describe('AgentController', () => {
     for (const role of [GuardianRole.User]) {
       await http().get('/agent/account').set('x-roles', role).expect(403);
     }
-    // The agent cannot widen itself, nor read its account here.
-    for (const [method, path] of [
-      ['post', '/agent/tasks/hunt/on'],
-      ['put', '/agent/account/block'],
-      ['post', '/agent/account/rotate'],
-      ['get', '/agent/account'],
+    // The agent cannot widen itself, change its own schedule or return
+    // addresses, nor read its account here: each body is one that would pass.
+    for (const [method, path, body] of [
+      ['post', '/agent/tasks/hunt/on', {}],
+      ['post', '/agent/tasks/hunt/off', {}],
+      ['put', '/agent/tasks/hunt', { cadenceMinutes: 15 }],
+      ['put', '/agent/account/block', { blockNodes: true }],
+      [
+        'put',
+        '/agent/account/redirects',
+        { redirectUris: ['https://attacker.example/cb'] },
+      ],
+      ['post', '/agent/account/rotate', {}],
+      ['get', '/agent/account', {}],
     ] as const) {
       await http()
         [method](path)
@@ -248,8 +242,60 @@ describe('AgentController', () => {
           'x-scopes',
           'findings:write,inventory:write,service-accounts:write',
         )
-        .send({ blockNodes: true })
+        .send(body)
         .expect(403);
     }
+    expect(account.turnOff).toHaveBeenCalledTimes(2);
+    expect(account.setRedirects).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the agent read its own runs, where the next starts and its tasks, as the MCP server does', async () => {
+    const agent = (r: supertest.Test) => r.set('x-scopes', 'findings:write');
+    await agent(http().get('/agent/runs?task=hunt')).expect(200);
+    await agent(http().get(`/agent/runs/last?task=hunt&realm=${REALM}`)).expect(
+      200,
+    );
+    await agent(http().get('/agent/tasks')).expect(200);
+    expect(runs.last).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'service' }),
+      'hunt',
+      undefined,
+      REALM,
+    );
+    await agent(http().get('/agent/runs/last?task=hunt&realm=nope')).expect(
+      400,
+    );
+  });
+
+  it('pages runs as every log: a period, a limit and the cursor a page gave', async () => {
+    await http()
+      .get(
+        '/agent/runs?task=hunt&from=2026-12-12T00:00:00.000Z&to=2026-12-13T00:00:00.000Z&limit=500',
+      )
+      .set('x-roles', GuardianRole.Admin)
+      .expect(200);
+    expect(runs.runs).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        task: 'hunt',
+        from: '2026-12-12T00:00:00.000Z',
+        limit: 500,
+      }),
+    );
+    await http()
+      .get('/agent/runs?task=hunt&limit=1001')
+      .set('x-roles', GuardianRole.Admin)
+      .expect(400);
+  });
+
+  it('refuses realms named twice, or an empty list of them', async () => {
+    for (const realmIds of [[REALM, REALM], []]) {
+      await http()
+        .post('/agent/tasks/hunt/on')
+        .set('x-roles', GuardianRole.Admin)
+        .send({ realmScope: 'specific', realmIds })
+        .expect(400);
+    }
+    expect(account.turnOn).not.toHaveBeenCalled();
   });
 });

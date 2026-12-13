@@ -87,9 +87,10 @@ export class RealmMembersController {
     @Param('subject', anyUuid) subject: string,
     @Body() body: UpdateRealmMemberDto,
     @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<RealmMemberView> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    return this.members.updateAccess(realmId, subject, body.access);
+    return this.members.updateAccess(realmId, subject, body.access, actor);
   }
 
   @Delete(':subject')

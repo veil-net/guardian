@@ -85,7 +85,7 @@ export class AgentController {
     @Query() query: LastRunQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<RunView | null> {
-    return this.runs.last(user, query.task, query.owner);
+    return this.runs.last(user, query.task, query.owner, query.realm);
   }
 
   @Get('agent/tasks')
@@ -145,8 +145,9 @@ export class AgentController {
     @Param('task', TASK_PIPE()) task: AgentTask,
     @Body() body: CadenceDto,
     @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<{ task: AgentTask; cadenceMinutes: number }> {
-    return this.account.setCadence(user, task, body.cadenceMinutes);
+    return this.account.setCadence(user, task, body.cadenceMinutes, actor);
   }
 
   @Put('agent/account/block')
@@ -166,8 +167,9 @@ export class AgentController {
   redirects(
     @Body() body: RedirectsDto,
     @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
   ): Promise<string[]> {
-    return this.account.setRedirects(user, body.redirectUris);
+    return this.account.setRedirects(user, body.redirectUris, actor);
   }
 
   @Post('agent/account/rotate')

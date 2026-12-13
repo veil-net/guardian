@@ -256,6 +256,218 @@ describe('ServiceAccountsService & prefix fence', () => {
     );
   });
 
+  /** A row as the table holds it, scopes and all. */
+  const saRow = (scopes: string[], over: Record<string, unknown> = {}) => {
+    const now = new Date('2026-12-08T06:00:00Z');
+    return {
+      id: 'sa-uuid-1',
+      name: 'agent-root',
+      description: '',
+      clientId: 'guardian-sa-12345678',
+      keycloakClientUuid: 'kc-client-1',
+      subject: 'kc-sa-sub-1',
+      scopes,
+      realmScope: 'all',
+      enabled: true,
+      expiresAt: new Date(now.getTime() + 86_400_000),
+      lastUsedAt: null,
+      createdBySubject: actor.subject,
+      createdByUsername: actor.username,
+      createdAt: now,
+      updatedAt: now,
+      revokedBySubject: null,
+      revokedByUsername: null,
+      revokedAt: null,
+      ...over,
+    };
+  };
+
+  it('computes a change from the account as it stands in its own turn, so a change made meanwhile is not lost', async () => {
+    // The admin's change commits first; the agent's is worked out from what it left.
+    const db = fakeDb(
+      [
+        [saRow(['realms:read', 'pki-certificates:write'])],
+        [],
+        [], // no person's agent: an ordinary account
+        [saRow(['realms:read'])],
+        [],
+      ],
+      [
+        [{ id: 'evt-1' }],
+        [saRow(['realms:read'])],
+        [],
+        [{ id: 'evt-2' }],
+        [saRow(['realms:read', 'findings:write'])],
+        [],
+      ],
+    );
+    const svc = new ServiceAccountsService(
+      db as never,
+      {} as never,
+      { revoke: jest.fn() } as never,
+      { get: () => 'https://guardian.example' } as never,
+    );
+    const seen: string[][] = [];
+    const [, agent] = await Promise.all([
+      svc.update('sa-uuid-1', { scopes: ['realms:read'] }, actor),
+      svc.update(
+        'sa-uuid-1',
+        (current) => {
+          seen.push([...current.scopes]);
+          return { scopes: [...current.scopes, 'findings:write'] };
+        },
+        actor,
+        'agent',
+      ),
+    ]);
+    expect(seen).toEqual([['realms:read']]);
+    expect(agent.scopes).toEqual(['realms:read', 'findings:write']);
+  });
+
+  it('refuses an admin’s change of a person’s agent’s scopes, and lets them disable it', async () => {
+    const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
+    const svc = (
+      selects: unknown[][],
+      sets: Record<string, unknown>[] = [],
+    ) => {
+      const db = fakeDb(selects, [
+        [{ id: 'evt-1' }],
+        [saRow(['realms:read', 'findings:write'], { enabled: false })],
+        [],
+      ]);
+      const update = db.update;
+      db.update = () => {
+        const chain = update() as {
+          set: (v: Record<string, unknown>) => unknown;
+        };
+        const set = chain.set;
+        chain.set = (v) => {
+          sets.push(v);
+          return set(v);
+        };
+        return chain;
+      };
+      return new ServiceAccountsService(
+        db as never,
+        { setEnabled: jest.fn() } as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+      );
+    };
+    await expect(
+      svc([[saRow(['realms:read', 'findings:write'])], [], [agentRow]]).update(
+        'sa-uuid-1',
+        { scopes: ['realms:read'] },
+        actor,
+      ),
+    ).rejects.toThrow(/alice's AI agent.*Disable or revoke/);
+
+    // The same scopes, sent back with a description, are no change of them.
+    await expect(
+      svc([[saRow(['realms:read', 'findings:write'])], []]).update(
+        'sa-uuid-1',
+        { scopes: ['findings:write', 'realms:read'], description: 'x' },
+        actor,
+      ),
+    ).resolves.toBeDefined();
+
+    // Disabling is the admin's stop: the agent's next task turned on keeps it.
+    const sets: Record<string, unknown>[] = [];
+    await svc(
+      [[saRow(['realms:read', 'findings:write'])], [], [agentRow]],
+      sets,
+    ).update('sa-uuid-1', { enabled: false }, actor);
+    expect(sets).toContainEqual(
+      expect.objectContaining({ pausedByTasks: false }),
+    );
+  });
+
+  it('lets a person’s agent change its own scopes', async () => {
+    const db = fakeDb(
+      [[saRow(['realms:read'])], []],
+      [[{ id: 'evt-1' }], [saRow(['realms:read', 'findings:write'])], []],
+    );
+    const svc = new ServiceAccountsService(
+      db as never,
+      {} as never,
+      { revoke: jest.fn() } as never,
+      { get: () => 'https://guardian.example' } as never,
+    );
+    await expect(
+      svc.update(
+        'sa-uuid-1',
+        (current) => ({ scopes: [...current.scopes, 'findings:write'] }),
+        actor,
+        'agent',
+      ),
+    ).resolves.toMatchObject({ scopes: ['realms:read', 'findings:write'] });
+  });
+
+  it('records a change made around an account in one settled row', async () => {
+    const inserted: Record<string, unknown>[] = [];
+    let updates = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({ limit: () => Promise.resolve([saRow([])]) }),
+        }),
+      }),
+      insert: () => ({
+        values: (v: Record<string, unknown>) => {
+          inserted.push(v);
+          return Promise.resolve();
+        },
+      }),
+      update: () => {
+        updates++;
+        return {};
+      },
+    };
+    const svc = new ServiceAccountsService(
+      db as never,
+      {} as never,
+      { revoke: jest.fn() } as never,
+      { get: () => 'https://guardian.example' } as never,
+    );
+    await svc.note('sa-uuid-1', 'unlinked', actor, { client: 'ChatGPT' });
+    expect(inserted).toEqual([
+      expect.objectContaining({
+        serviceAccountId: 'sa-uuid-1',
+        action: 'unlinked',
+        outcome: 'done',
+        detail: { client: 'ChatGPT' },
+      }),
+    ]);
+    expect(updates).toBe(0);
+  });
+
+  it('reads several accounts, with their realms, in two queries', async () => {
+    let selects = 0;
+    const db = fakeDb([
+      [saRow(['realms:read']), saRow(['findings:write'], { id: 'sa-uuid-2' })],
+      [{ serviceAccountId: 'sa-uuid-2', realmId: 'realm-1' }],
+    ]);
+    const select = db.select;
+    db.select = () => {
+      selects++;
+      return select();
+    };
+    const svc = new ServiceAccountsService(
+      db as never,
+      {} as never,
+      { revoke: jest.fn() } as never,
+      { get: () => 'https://guardian.example' } as never,
+    );
+    const found = await svc.findMany(['sa-uuid-1', 'sa-uuid-2']);
+    expect(found.map((a) => [a.id, a.realmIds])).toEqual([
+      ['sa-uuid-1', []],
+      ['sa-uuid-2', ['realm-1']],
+    ]);
+    expect(selects).toBe(2);
+    await expect(svc.findMany([])).resolves.toEqual([]);
+    expect(selects).toBe(2);
+  });
+
   it('throws 404 when getting a missing service account', async () => {
     const svc = new ServiceAccountsService(
       fakeDb([[]]) as never,

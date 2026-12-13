@@ -1,10 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 import { eq, type SQL } from 'drizzle-orm';
 
 import {
@@ -14,7 +17,11 @@ import {
   type ServiceAccountPermission,
 } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
-import type { GuardianPrincipal } from '../auth/roles';
+import {
+  GuardianRole,
+  type GuardianPrincipal,
+  type PrincipalRole,
+} from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { SLUG_ID } from '../common/dto';
 import { KeyedTurns } from '../common/turns';
@@ -28,9 +35,11 @@ import {
 import type {
   RotatedServiceAccountView,
   ServiceAccountView,
+  UpdateServiceAccountDto,
 } from '../service-accounts/service-accounts.dto';
 import { ServiceAccountsService } from '../service-accounts/service-accounts.service';
 import { TASKS, type TurnOnDto } from './agent.dto';
+import { checkRedirect } from './redirects';
 
 /** What an agent reads whatever it does: the realms, their nodes, their telemetry and inventory. */
 export const BASE_SCOPES: readonly ServiceAccountPermission[] = [
@@ -58,8 +67,29 @@ export const DEFAULT_CADENCE: Record<AgentTask, number> = {
   'quantum-safety': 7 * 24 * 60,
 };
 
+/**
+ * Who a change guardian makes of its own accord is recorded under: an agent
+ * following its owner on the hourly check, or when no person's request
+ * carries an actor.
+ */
+export const GUARDIAN_ACTOR: Actor = {
+  subject: 'guardian',
+  username: 'guardian',
+  sourceAddr: null,
+};
+
 /** The account's lifetime when made: a service account's longest. */
 const EXPIRES_IN_DAYS = 365;
+/** Within this of its end, turning a task on renews the account. */
+const RENEW_WITHIN_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Expired, or ending within 30 days: the owner's next task on renews it. */
+function renewable(account: { expired: boolean; expiresAt: string }): boolean {
+  return (
+    account.expired ||
+    Date.parse(account.expiresAt) - Date.now() <= RENEW_WITHIN_MS
+  );
+}
 
 interface Wants {
   tasks: readonly AgentTask[];
@@ -76,7 +106,9 @@ function needs(w: Wants): Set<ServiceAccountPermission> {
 /**
  * The account's scopes once its tasks change from `before` to `after`: what
  * `before` needed comes off, what `after` needs goes on, and anything an admin
- * gave it by hand stays. A write stands for its read, so the read is dropped.
+ * gave it by hand stays. A write a task needs stands for its read, so that
+ * read is not stored beside it; a read an admin gave by hand is, so it stays
+ * when the write goes.
  */
 export function scopesAfter(
   current: readonly string[],
@@ -84,14 +116,16 @@ export function scopesAfter(
   after: Wants,
 ): ServiceAccountPermission[] {
   const had = needs(before) as Set<string>;
-  const held = new Set(current.filter((s) => !had.has(s)));
-  for (const s of needs(after)) held.add(s);
+  const byHand = new Set(current.filter((s) => !had.has(s)));
+  const held = new Set([...byHand, ...needs(after)]);
   return SERVICE_ACCOUNT_PERMISSIONS.filter(
     (p) =>
       held.has(p) &&
-      !(
-        p.endsWith(':read') && held.has(`${p.slice(0, -':read'.length)}:write`)
-      ),
+      (byHand.has(p) ||
+        !(
+          p.endsWith(':read') &&
+          held.has(`${p.slice(0, -':read'.length)}:write`)
+        )),
   );
 }
 
@@ -107,8 +141,22 @@ export interface Agent {
   /** Null once its service account was revoked: a new task turned on makes another. */
   account: ServiceAccountView | null;
   blockNodes: boolean;
+  /** Guardian disabled its account because every task went off: the next task turned on enables it. */
+  pausedByTasks?: boolean;
   redirectUris: string[];
   tasks: Record<AgentTask, TaskSetting>;
+}
+
+/** Who the agent's owner now is: their roles, when those changed, and their subject. */
+export interface Owner {
+  subject: string;
+  username?: string;
+  /**
+   * What they now hold. Absent when only their realms changed: their tasks
+   * and blocking stay, and their realms are narrowed. Empty for a person
+   * disabled or deleted.
+   */
+  roles?: readonly PrincipalRole[];
 }
 
 export interface AgentAccountView {
@@ -125,13 +173,18 @@ export interface AgentAccountChange extends AgentAccountView {
   clientSecret?: string;
 }
 
-const NO_TASKS = (): Record<AgentTask, TaskSetting> => ({
-  hunt: { enabled: false, cadenceMinutes: DEFAULT_CADENCE.hunt },
-  'quantum-safety': {
-    enabled: false,
-    cadenceMinutes: DEFAULT_CADENCE['quantum-safety'],
-  },
-});
+const NO_TASKS = (): Record<AgentTask, TaskSetting> =>
+  Object.fromEntries(
+    TASKS.map((t) => [
+      t,
+      { enabled: false, cadenceMinutes: DEFAULT_CADENCE[t] },
+    ]),
+  ) as Record<AgentTask, TaskSetting>;
+
+const NOTHING: Wants = { tasks: [], block: false };
+
+/** What an agent's realms come to: unchanged, these, or none left. */
+type Narrowed = null | 'none' | { realmScope: 'specific'; realmIds: string[] };
 
 /**
  * Each person's AI agent: one service account per person (an admin or a
@@ -142,11 +195,22 @@ const NO_TASKS = (): Record<AgentTask, TaskSetting> => ({
  *
  * **Never more than its owner.** Each scope it would hold is one its owner's
  * role holds, and a manager limited to some realms gives it only the realms
- * they operate. Every change is a change of that service account
- * (`ServiceAccountsService`), recorded as any is.
+ * they operate. That holds after a change of the owner too: `AccountsService`
+ * and `RealmMembersService` call {@link followOwner} when a person's role,
+ * realms or account change, and the agent comes down to what they now hold
+ * in the same change, or is disabled when nothing is left.
+ *
+ * **Off is off.** With every task off the account is disabled, so its tokens
+ * stop; turning one on again enables it. A revoked account is gone: the next
+ * task turned on makes a new one, from nothing.
+ *
+ * Every change is a change of that service account (`ServiceAccountsService`),
+ * worked out from the account as it stands in that service's own turn and
+ * recorded as any is.
  */
 @Injectable()
 export class AgentAccountService {
+  private readonly logger = new Logger(AgentAccountService.name);
   private readonly turns = new KeyedTurns();
 
   constructor(
@@ -165,22 +229,46 @@ export class AgentAccountService {
     return this.load(eq(agentAccounts.serviceAccountId, serviceAccountId));
   }
 
-  /** Every person's agent. */
+  /** Whose agents there are: each owner's subject. */
+  async owners(): Promise<string[]> {
+    const rows = await this.db
+      .select({ ownerSubject: agentAccounts.ownerSubject })
+      .from(agentAccounts);
+    return rows.map((r) => r.ownerSubject);
+  }
+
+  /** Every person's agent: their rows, their tasks and their accounts, a query each. */
   async all(): Promise<Agent[]> {
     const rows = await this.db.select().from(agentAccounts);
-    const out: Agent[] = [];
-    for (const r of rows) {
-      const agent = await this.find(r.ownerSubject);
-      if (agent) out.push(agent);
-    }
-    return out;
+    if (rows.length === 0) return [];
+    const [tasks, found] = await Promise.all([
+      this.db.select().from(agentTasks),
+      this.accounts.findMany(rows.map((r) => r.serviceAccountId)),
+    ]);
+    const byId = new Map(found.map((a) => [a.id, a]));
+    return rows.flatMap((row) => {
+      const account = byId.get(row.serviceAccountId);
+      return account
+        ? [
+            toAgent(
+              row,
+              tasks.filter((t) => t.ownerSubject === row.ownerSubject),
+              account,
+            ),
+          ]
+        : [];
+    });
   }
 
   async view(who: GuardianPrincipal): Promise<AgentAccountView> {
     return toView(await this.find(who.subject));
   }
 
-  /** Turns a task on: makes the person's account the first time, widens it after. */
+  /**
+   * Turns a task on: makes the person's account the first time (or once the
+   * last was revoked, from nothing), widens it after, and enables it again
+   * when every task was off.
+   */
   turnOn(
     who: GuardianPrincipal,
     task: AgentTask,
@@ -188,55 +276,80 @@ export class AgentAccountService {
     actor: Actor,
   ): Promise<AgentAccountChange> {
     return this.turns.run(who.subject, async () => {
-      const now = await this.find(who.subject);
-      const before = wants(now);
-      const after: Wants = {
-        tasks: [...new Set([...before.tasks, task])],
-        block: dto.blockNodes ?? now?.blockNodes ?? false,
-      };
-      capped(who, after);
-      let clientSecret: string | undefined;
-      let account: ServiceAccountView;
-      if (!now?.account) {
-        const realms = await this.realms(who, dto);
-        const made = await this.accounts.create(
-          {
-            name: dto.name ?? defaultName(who),
-            description: `${who.username ?? who.subject}'s AI agent, linked to guardian over MCP: its tasks set what it holds.`,
-            scopes: scopesAfter([], { tasks: [], block: false }, after),
-            realmScope: realms.realmScope,
-            realmIds: realms.realmIds,
-            expiresInDays: EXPIRES_IN_DAYS,
-          },
-          actor,
-        );
-        account = made.serviceAccount;
-        clientSecret = made.clientSecret;
-      } else {
-        const realms = dto.realmScope ? await this.realms(who, dto) : null;
-        account = await this.accounts.update(
-          now.account.id,
-          {
-            scopes: scopesAfter(now.account.scopes, before, after),
-            ...(realms ?? {}),
-          },
-          actor,
+      if (dto.realmIds !== undefined && dto.realmScope !== 'specific') {
+        throw new BadRequestException(
+          'realmIds may be given only with realmScope "specific".',
         );
       }
-      await this.link(who, account.id, after.block);
-      await this.setTask(who.subject, task, { enabled: true });
-      const tasks = { ...toView(now).tasks, [task]: true };
+      const now = await this.find(who.subject);
+      const live = now?.account ?? null;
+      // A revoked account's tasks and switch went with it.
+      const before = live ? wants(now) : NOTHING;
+      const after: Wants = {
+        tasks: [...new Set([...before.tasks, task])],
+        block: dto.blockNodes ?? before.block,
+      };
+      capped(who, after);
+      if (live && dto.name !== undefined) {
+        throw new BadRequestException(
+          'name is given only when the account is made: rename it on Service accounts.',
+        );
+      }
+      let clientSecret: string | undefined;
+      let account: ServiceAccountView;
+      if (!live) {
+        const made = await this.make(who, dto, after, actor);
+        account = made.serviceAccount;
+        clientSecret = made.clientSecret;
+        try {
+          await this.save(who, account.id, after);
+        } catch (error) {
+          // Nobody holds its secret and nothing names it the person's agent.
+          await this.accounts
+            .revoke(account.id, actor)
+            .catch((e: unknown) =>
+              this.logger.error(
+                `Could not take back ${account.name}, made for ${who.username ?? who.subject} and never linked: ${String(e)}`,
+              ),
+            );
+          throw error;
+        }
+      } else {
+        // Re-checked each time: what the owner operates may have changed. With
+        // none of its realms left, it takes those they operate now.
+        const still = dto.realmScope ? null : await this.realmsStill(who, live);
+        const realms =
+          dto.realmScope || still === 'none'
+            ? await this.realms(who, dto)
+            : still;
+        account = await this.accounts.update(
+          live.id,
+          (current) => ({
+            scopes: scopesAfter(current.scopes, before, after),
+            ...(realms ?? {}),
+            // Guardian paused it when every task went off: on again with
+            // this one. An account an admin disabled stays as it is.
+            ...(now?.pausedByTasks && !current.enabled
+              ? { enabled: true }
+              : {}),
+            ...(renewable(current) ? { expiresInDays: EXPIRES_IN_DAYS } : {}),
+          }),
+          actor,
+          'agent',
+        );
+        await this.save(who, account.id, after);
+      }
       return {
         ...toView(now),
         account,
-        tasks,
+        tasks: tasksOn(after),
         blockNodes: after.block,
         ...(clientSecret ? { clientSecret } : {}),
       };
     });
   }
 
-  /** Turns a task off, taking away what only it needed. */
+  /** Turns a task off, taking away what only it needed; with none left on, disables the account. */
   turnOff(
     who: GuardianPrincipal,
     task: AgentTask,
@@ -250,19 +363,34 @@ export class AgentAccountService {
         tasks: before.tasks.filter((t) => t !== task),
         block: now.blockNodes,
       };
+      let paused = false;
       const account = now.account
         ? await this.accounts.update(
             now.account.id,
-            { scopes: scopesAfter(now.account.scopes, before, after) },
+            (current) => {
+              const change: UpdateServiceAccountDto = {
+                scopes: scopesAfter(current.scopes, before, after),
+              };
+              // Off is off: guardian pauses it, and says so, so the next task
+              // turned on enables it again. One an admin disabled stays theirs.
+              if (after.tasks.length === 0 && current.enabled) {
+                change.enabled = false;
+                paused = true;
+              }
+              return change;
+            },
             actor,
+            'agent',
           )
         : null;
-      await this.setTask(who.subject, task, { enabled: false });
+      await this.db.transaction(async (tx) => {
+        await this.setTask(tx, who.subject, task, { enabled: false });
+        if (paused) await this.pause(tx, who.subject);
+      });
       return {
         ...toView(now),
         account,
         tasks: { ...toView(now).tasks, [task]: false },
-        blockNodes: now.blockNodes,
       };
     });
   }
@@ -278,13 +406,15 @@ export class AgentAccountService {
       const live = linked(now);
       const before = wants(now);
       const after = { ...before, block: blockNodes };
-      capped(who, after);
+      // Taking blocking away is never refused, whatever the owner now holds.
+      if (blockNodes) capped(who, after);
       const account = await this.accounts.update(
         live.id,
-        { scopes: scopesAfter(live.scopes, before, after) },
+        (current) => ({ scopes: scopesAfter(current.scopes, before, after) }),
         actor,
+        'agent',
       );
-      await this.link(who, live.id, blockNodes);
+      await this.link(this.db, who, live.id, blockNodes);
       return { ...toView(now), account, blockNodes };
     });
   }
@@ -299,29 +429,218 @@ export class AgentAccountService {
     );
   }
 
-  /** How often the person's agent is expected to run a task. */
+  /** How often the person's agent is expected to run a task; recorded in its account's events. */
   async setCadence(
     who: GuardianPrincipal,
     task: AgentTask,
     cadenceMinutes: number,
+    actor: Actor,
   ): Promise<{ task: AgentTask; cadenceMinutes: number }> {
-    if (!(await this.find(who.subject))) throw noAgent();
-    await this.setTask(who.subject, task, { cadenceMinutes });
+    const now = await this.find(who.subject);
+    if (!now) throw noAgent();
+    await this.setTask(this.db, who.subject, task, { cadenceMinutes });
+    if (now.account) {
+      await this.accounts.note(now.account.id, 'updated', actor, {
+        task,
+        cadenceMinutes,
+      });
+    }
     return { task, cadenceMinutes };
   }
 
-  /** Where AI clients may send the person back after they approve a link. */
+  /**
+   * Where AI clients may send the person back after they approve a link;
+   * recorded in its account's events, since a code is sent only there.
+   */
   async setRedirects(
     who: GuardianPrincipal,
     redirectUris: string[],
+    actor: Actor,
   ): Promise<string[]> {
     const uris = [...new Set(redirectUris.map(checkRedirect))];
-    if (!(await this.find(who.subject))) throw noAgent();
+    const now = await this.find(who.subject);
+    if (!now) throw noAgent();
     await this.db
       .update(agentAccounts)
       .set({ redirectUris: uris, updatedAt: new Date() })
       .where(eq(agentAccounts.ownerSubject, who.subject));
+    if (now.account) {
+      await this.accounts.note(now.account.id, 'updated', actor, {
+        redirectUris: uris,
+      });
+    }
     return uris;
+  }
+
+  /**
+   * Brings a person's agent down to what they now hold, after their role,
+   * realms or account changed (`AccountsService`, `RealmMembersService`): a
+   * task their role no longer allows goes off, and blocking when they may not
+   * block; its realms narrow to those they still operate; with no task or no
+   * realm left it is disabled, every task off. It never widens anything.
+   */
+  followOwner(owner: Owner, actor: Actor): Promise<void> {
+    return this.turns.run(owner.subject, async () => {
+      const now = await this.find(owner.subject);
+      const live = now?.account;
+      if (!now || !live) return;
+      const before = wants(now);
+      let after = before;
+      if (owner.roles) {
+        const held = resolveHumanPermissions(owner.roles);
+        const holds = (w: Wants) =>
+          [...needs(w)].every((s) => hasPermission(held, s));
+        after = {
+          tasks: before.tasks.filter((t) =>
+            holds({ tasks: [t], block: false }),
+          ),
+          block: before.block && holds({ tasks: [], block: true }),
+        };
+      }
+      const realms = await this.realmsStill(
+        {
+          subject: owner.subject,
+          roles: [...(owner.roles ?? [GuardianRole.Manager])],
+        },
+        live,
+      );
+      const none = realms === 'none' || after.tasks.length === 0;
+      if (none) after = { ...after, tasks: [] };
+      const off = before.tasks.filter((t) => !after.tasks.includes(t));
+      const narrower =
+        off.length > 0 ||
+        after.block !== before.block ||
+        realms !== null ||
+        (none && live.enabled);
+      if (!narrower) return;
+      let paused = false;
+      await this.accounts.update(
+        live.id,
+        (current) => {
+          const change: UpdateServiceAccountDto = {
+            scopes: scopesAfter(current.scopes, before, after),
+          };
+          if (realms && realms !== 'none') Object.assign(change, realms);
+          if (none && current.enabled) {
+            change.enabled = false;
+            paused = true;
+          }
+          return change;
+        },
+        actor,
+        'agent',
+      );
+      await this.db.transaction(async (tx) => {
+        for (const task of off) {
+          await this.setTask(tx, owner.subject, task, { enabled: false });
+        }
+        if (paused) await this.pause(tx, owner.subject);
+        if (after.block !== before.block) {
+          await tx
+            .update(agentAccounts)
+            .set({ blockNodes: after.block, updatedAt: new Date() })
+            .where(eq(agentAccounts.ownerSubject, owner.subject));
+        }
+      });
+      this.logger.log(
+        `${owner.username ?? owner.subject}'s agent followed them down: ${none ? 'disabled' : 'narrowed'} by ${actor.username ?? actor.subject}`,
+      );
+    });
+  }
+
+  /**
+   * Makes the person's account. Its default name, `agent-<username>`, may be
+   * another's already (two usernames can come out the same): then once more
+   * with a short suffix.
+   */
+  private async make(
+    who: GuardianPrincipal,
+    dto: TurnOnDto,
+    after: Wants,
+    actor: Actor,
+  ) {
+    const realms = await this.realms(who, dto);
+    const create = (name: string) =>
+      this.accounts.create(
+        {
+          name,
+          description: `${who.username ?? who.subject}'s AI agent, linked to guardian over MCP: its tasks set what it holds.`,
+          scopes: scopesAfter([], NOTHING, after),
+          realmScope: realms.realmScope,
+          realmIds: realms.realmIds,
+          expiresInDays: EXPIRES_IN_DAYS,
+        },
+        actor,
+      );
+    if (dto.name) return create(dto.name);
+    const name = defaultName(who);
+    try {
+      return await create(name);
+    } catch (error) {
+      if (!(error instanceof ConflictException)) throw error;
+      const base = name.slice(0, 58).replace(/[._-]+$/, '');
+      return create(`${base}-${randomBytes(2).toString('hex')}`);
+    }
+  }
+
+  /** Records that guardian, not an admin, disabled the account: every task went off. */
+  private async pause(db: Pick<Database, 'update'>, ownerSubject: string) {
+    await db
+      .update(agentAccounts)
+      .set({ pausedByTasks: true, updatedAt: new Date() })
+      .where(eq(agentAccounts.ownerSubject, ownerSubject));
+  }
+
+  /** Links the account to its owner and sets its tasks to `after`, together: a task is on, so it is not paused. */
+  private async save(
+    who: GuardianPrincipal,
+    serviceAccountId: string,
+    after: Wants,
+  ) {
+    await this.db.transaction(async (tx) => {
+      await this.link(tx, who, serviceAccountId, after.block, false);
+      for (const task of TASKS) {
+        await this.setTask(tx, who.subject, task, {
+          enabled: after.tasks.includes(task),
+        });
+      }
+    });
+  }
+
+  /**
+   * The realms an agent keeps when its owner may give it only some: those of
+   * its realms the owner still operates (every one they operate, for an agent
+   * of every realm). Null when nothing changes, `none` when nothing is left.
+   */
+  private async realmsStill(
+    owner: GuardianPrincipal,
+    account: ServiceAccountView,
+  ): Promise<Narrowed> {
+    const operated = await this.operatedOnly(owner);
+    if (operated === null) return null;
+    const kept =
+      account.realmScope === 'specific'
+        ? account.realmIds.filter((id) => operated.includes(id))
+        : operated;
+    if (kept.length === 0) return 'none';
+    if (
+      account.realmScope === 'specific' &&
+      kept.length === account.realmIds.length
+    ) {
+      return null;
+    }
+    return { realmScope: 'specific', realmIds: kept };
+  }
+
+  /** The realms a manager of some realms operates; null for an admin or a manager of every realm. */
+  private async operatedOnly(
+    owner: GuardianPrincipal,
+  ): Promise<string[] | null> {
+    if ((await this.realmAccess.managerRealmScope(owner)) === 'all')
+      return null;
+    return (await this.realmAccess.membershipsForSubject(owner.subject))
+      .filter((m) => m.access === 'operator')
+      .map((m) => m.realmId);
   }
 
   /**
@@ -333,10 +652,8 @@ export class AgentAccountService {
     who: GuardianPrincipal,
     dto: TurnOnDto,
   ): Promise<{ realmScope: 'all' | 'specific'; realmIds: string[] }> {
-    const unlimited =
-      this.realmAccess.isAdmin(who) ||
-      (await this.realmAccess.managerRealmScope(who)) === 'all';
-    if (unlimited) {
+    const operated = await this.operatedOnly(who);
+    if (operated === null) {
       const realmScope = dto.realmScope ?? 'all';
       return {
         realmScope,
@@ -348,9 +665,6 @@ export class AgentAccountService {
         'Your agent can see only the realms you operate, not every realm.',
       );
     }
-    const operated = (await this.realmAccess.membershipsForSubject(who.subject))
-      .filter((m) => m.access === 'operator')
-      .map((m) => m.realmId);
     const realmIds = dto.realmIds ?? operated;
     const outside = realmIds.find((id) => !operated.includes(id));
     if (outside) {
@@ -373,54 +687,58 @@ export class AgentAccountService {
       .where(where)
       .limit(1);
     if (!row) return null;
-    const rows = await this.db
+    const tasks = await this.db
       .select()
       .from(agentTasks)
       .where(eq(agentTasks.ownerSubject, row.ownerSubject));
-    const tasks = NO_TASKS();
-    for (const r of rows) {
-      tasks[r.task] = { enabled: r.enabled, cadenceMinutes: r.cadenceMinutes };
-    }
-    const found = await this.accounts.findOne(row.serviceAccountId);
-    return {
-      ownerSubject: row.ownerSubject,
-      ownerName: row.ownerName,
-      account: found.revoked ? null : found,
-      blockNodes: row.blockNodes,
-      redirectUris: row.redirectUris,
+    return toAgent(
+      row,
       tasks,
-    };
+      await this.accounts.findOne(row.serviceAccountId),
+    );
   }
 
   private async link(
+    db: Pick<Database, 'insert'>,
     who: GuardianPrincipal,
     serviceAccountId: string,
     blockNodes: boolean,
+    /** Whether guardian paused it; left as it is when not given. */
+    pausedByTasks?: boolean,
   ) {
     const now = new Date();
     const ownerName = who.username ?? who.subject;
-    await this.db
+    const paused = pausedByTasks === undefined ? {} : { pausedByTasks };
+    await db
       .insert(agentAccounts)
       .values({
         ownerSubject: who.subject,
         ownerName,
         serviceAccountId,
         blockNodes,
+        ...paused,
         updatedAt: now,
       })
       .onConflictDoUpdate({
         target: agentAccounts.ownerSubject,
-        set: { ownerName, serviceAccountId, blockNodes, updatedAt: now },
+        set: {
+          ownerName,
+          serviceAccountId,
+          blockNodes,
+          ...paused,
+          updatedAt: now,
+        },
       });
   }
 
   private async setTask(
+    db: Pick<Database, 'insert'>,
     ownerSubject: string,
     task: AgentTask,
     change: Partial<TaskSetting>,
   ) {
     const now = new Date();
-    await this.db
+    await db
       .insert(agentTasks)
       .values({
         ownerSubject,
@@ -455,13 +773,37 @@ function wants(agent: Agent | null): Wants {
   };
 }
 
+function tasksOn(w: Wants): Record<AgentTask, boolean> {
+  return Object.fromEntries(
+    TASKS.map((t) => [t, w.tasks.includes(t)]),
+  ) as Record<AgentTask, boolean>;
+}
+
+function toAgent(
+  row: typeof agentAccounts.$inferSelect,
+  taskRows: (typeof agentTasks.$inferSelect)[],
+  account: ServiceAccountView,
+): Agent {
+  const tasks = NO_TASKS();
+  for (const r of taskRows) {
+    tasks[r.task] = { enabled: r.enabled, cadenceMinutes: r.cadenceMinutes };
+  }
+  return {
+    ownerSubject: row.ownerSubject,
+    ownerName: row.ownerName,
+    account: account.revoked ? null : account,
+    blockNodes: row.blockNodes,
+    pausedByTasks: row.pausedByTasks ?? false,
+    redirectUris: row.redirectUris,
+    tasks,
+  };
+}
+
+/** A revoked agent shows every task off and blocking off: the next starts from nothing. */
 function toView(agent: Agent | null): AgentAccountView {
   return {
     account: agent?.account ?? null,
-    tasks: {
-      hunt: agent?.tasks.hunt.enabled ?? false,
-      'quantum-safety': agent?.tasks['quantum-safety'].enabled ?? false,
-    },
+    tasks: tasksOn(agent?.account ? wants(agent) : NOTHING),
     blockNodes: agent?.account ? agent.blockNodes : false,
     redirectUris: agent?.redirectUris ?? [...DEFAULT_AGENT_REDIRECTS],
   };
@@ -474,36 +816,6 @@ function linked(agent: Agent | null): ServiceAccountView {
 
 const noAgent = () =>
   new NotFoundException('You have no agent linked yet: turn on a task first.');
-
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-/**
- * A place an AI client may send its owner back to: an https address, or http
- * on this machine's loopback (a desktop client's), whole, with no fragment and
- * no user name or password in it (RFC 6749 3.1.2, OAuth 2.1 2.3.1).
- */
-export function checkRedirect(uri: string): string {
-  let url: URL;
-  try {
-    url = new URL(uri);
-  } catch {
-    throw new BadRequestException(`${uri} is not an address.`);
-  }
-  const secure =
-    url.protocol === 'https:' ||
-    (url.protocol === 'http:' && LOOPBACK.has(url.hostname));
-  if (!secure) {
-    throw new BadRequestException(
-      `${uri} must use https, or http only to localhost.`,
-    );
-  }
-  if (url.hash || uri.includes('#') || url.username || url.password) {
-    throw new BadRequestException(
-      `${uri} must carry no fragment and no user name or password.`,
-    );
-  }
-  return uri;
-}
 
 /** `agent-<username>`, as a service account's name may be. */
 function defaultName(who: GuardianPrincipal): string {

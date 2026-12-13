@@ -10,6 +10,7 @@ import { GuardianRole } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Database } from '../database/database.module';
 import type { Actor } from '../common/actor';
+import type { AgentAccountService } from '../agent/agent-account.service';
 import { AccountsService } from './accounts.service';
 import type {
   KeycloakAdmin,
@@ -357,6 +358,11 @@ function setup(
     }),
   } as unknown as Database;
   const revocations = new TokenRevocations(db);
+  /** The person's AI agent, which follows them down (`AgentAccountService`). */
+  const agents = {
+    followOwner: jest.fn(() => Promise.resolve()),
+    owners: jest.fn(() => Promise.resolve([] as string[])),
+  };
   const service = new AccountsService(
     keycloak as unknown as KeycloakAdmin,
     revocations,
@@ -371,6 +377,7 @@ function setup(
         }),
     } as unknown as KeycloakEventsService,
     new ConfigService({ accounts: { mode } }),
+    agents as unknown as AgentAccountService,
   );
 
   const adminId = keycloak.add('first-admin', { realm: [GuardianRole.Admin] });
@@ -381,6 +388,7 @@ function setup(
   };
 
   return {
+    agents,
     keycloak,
     recorded,
     askedBefore,
@@ -400,6 +408,101 @@ function setup(
 const POLICY = /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)(?=.*[!@#$%^&*\-_=+]).{15,}$/;
 
 describe('AccountsService', () => {
+  describe('a person’s AI agent', () => {
+    it('comes down to the role they are given, in the same change', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      const id = keycloak.add('boss', { realm: [GuardianRole.Admin] });
+      await service.update(id, { role: GuardianRole.Manager }, actor);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        { subject: id, username: 'boss', roles: [GuardianRole.Manager] },
+        actor,
+      );
+    });
+
+    it('is left nothing when they lose every role, are disabled or are deleted', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      const a = keycloak.add('a', { realm: [GuardianRole.Manager] });
+      await service.update(a, { role: null }, actor);
+      const b = keycloak.add('b', { realm: [GuardianRole.Manager] });
+      await service.update(b, { enabled: false }, actor);
+      const c = keycloak.add('c', { realm: [GuardianRole.Manager] });
+      await service.remove(c, actor);
+      expect(agents.followOwner.mock.calls).toEqual([
+        [{ subject: a, username: 'a', roles: [] }, actor],
+        [{ subject: b, username: 'b', roles: [] }, actor],
+        [{ subject: c, username: 'c', roles: [] }, actor],
+      ]);
+    });
+
+    it('follows a manager limited to some realms', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      const id = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      await service.update(id, { realmScope: 'specific' }, actor);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        { subject: id, username: 'mgr', roles: [GuardianRole.Manager] },
+        actor,
+      );
+    });
+
+    it('follows each owner every hour as Keycloak holds them now, a role the IdP changed included', async () => {
+      const { agents, keycloak, service } = setup();
+      // Demoted by the agency IdP at sign-in: nothing passed through guardian.
+      const demoted = keycloak.add('demoted', {
+        realm: [GuardianRole.Manager],
+      });
+      const off = keycloak.add('off', {
+        realm: [GuardianRole.Admin],
+        enabled: false,
+      });
+      const gone = randomUUID();
+      agents.owners.mockResolvedValueOnce([demoted, off, gone]);
+      await expect(service.followAgents()).resolves.toBe(3);
+      const guardian = {
+        subject: 'guardian',
+        username: 'guardian',
+        sourceAddr: null,
+      };
+      expect(agents.followOwner.mock.calls).toEqual([
+        [
+          {
+            subject: demoted,
+            username: 'demoted',
+            roles: [GuardianRole.Manager],
+          },
+          guardian,
+        ],
+        [{ subject: off, username: 'off', roles: [] }, guardian],
+        [{ subject: gone, roles: [] }, guardian],
+      ]);
+    });
+
+    it('narrows no one on a guess when Keycloak cannot be asked, and goes on to the next', async () => {
+      const { agents, keycloak, service } = setup();
+      const a = keycloak.add('a', { realm: [GuardianRole.Manager] });
+      const b = keycloak.add('b', { realm: [GuardianRole.Manager] });
+      const getUser = keycloak.getUser;
+      keycloak.getUser = (id: string) =>
+        id === a ? Promise.reject(new Error('Keycloak is down')) : getUser(id);
+      agents.owners.mockResolvedValueOnce([a, b]);
+      await expect(service.followAgents()).resolves.toBe(1);
+      expect(agents.followOwner).toHaveBeenCalledTimes(1);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        expect.objectContaining({ subject: b }),
+        expect.anything(),
+      );
+    });
+
+    it('says so when it could not follow, after the person’s change was made', async () => {
+      const { agents, keycloak, service, actor } = setup();
+      const id = keycloak.add('mgr', { realm: [GuardianRole.Manager] });
+      agents.followOwner.mockRejectedValueOnce(new Error('Keycloak is down'));
+      await expect(
+        service.update(id, { role: GuardianRole.User }, actor),
+      ).rejects.toThrow(/AI agent could not follow.*Service accounts/);
+      expect([...keycloak.users.get(id)!.realm]).toEqual([GuardianRole.User]);
+    });
+  });
+
   describe('creating', () => {
     it('makes an account that must set up a code and a password, with one role', async () => {
       const { keycloak, recorded, service, actor } = setup();

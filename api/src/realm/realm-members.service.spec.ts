@@ -177,6 +177,68 @@ describe('RealmMembersService', () => {
     expect(accounts.remove).not.toHaveBeenCalled();
   });
 
+  describe('a member’s AI agent', () => {
+    const agents = () => ({ followOwner: jest.fn(() => Promise.resolve()) });
+
+    it('loses the realm when its owner is removed from it', async () => {
+      const db = fakeDb(
+        [[{ id: 'sub-1', depth: 1, status: 'active' }]],
+        [[{ id: 'mem-1' }]],
+      );
+      const agent = agents();
+      const svc = new RealmMembersService(
+        db as never,
+        {} as never,
+        agent as never,
+      );
+      await svc.remove('sub-1', 'u-1', actor);
+      expect(agent.followOwner).toHaveBeenCalledWith({ subject: 'u-1' }, actor);
+    });
+
+    it('loses the realm when its owner only views it now', async () => {
+      const db = fakeDb(
+        [[{ id: 'sub-1', depth: 1, status: 'active' }]],
+        [
+          [
+            {
+              id: 'mem-1',
+              realmId: 'sub-1',
+              subject: 'u-1',
+              username: 'mo',
+              access: 'viewer',
+              addedBySubject: 'admin-sub',
+              addedByUsername: 'sec-admin',
+              addedAt: new Date(),
+              removedAt: null,
+            },
+          ],
+        ],
+      );
+      const agent = agents();
+      const svc = new RealmMembersService(
+        db as never,
+        {} as never,
+        agent as never,
+      );
+      await svc.updateAccess('sub-1', 'u-1', 'viewer', actor);
+      expect(agent.followOwner).toHaveBeenCalledWith({ subject: 'u-1' }, actor);
+    });
+
+    it('is not asked when nothing was removed', async () => {
+      const db = fakeDb([[{ id: 'sub-1', depth: 1, status: 'active' }]], [[]]);
+      const agent = agents();
+      const svc = new RealmMembersService(
+        db as never,
+        {} as never,
+        agent as never,
+      );
+      await expect(svc.remove('sub-1', 'u-missing', actor)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(agent.followOwner).not.toHaveBeenCalled();
+    });
+  });
+
   it('throws 404 when removing a non-existent membership', async () => {
     const db = fakeDb([[{ id: 'sub-1', depth: 1, status: 'active' }]], [[]]);
     const accounts = {};

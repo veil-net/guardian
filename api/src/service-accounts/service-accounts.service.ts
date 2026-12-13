@@ -27,6 +27,7 @@ import {
 import { Turns } from '../common/turns';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  agentAccounts,
   realms,
   serviceAccountEvents,
   serviceAccountRealms,
@@ -103,6 +104,20 @@ export class ServiceAccountsService {
     const row = await this.requireRow(id);
     const realmMap = await this.loadRealmIds([row.id]);
     return toServiceAccountView(row, realmMap.get(row.id) ?? []);
+  }
+
+  /** The accounts named that exist, with their realms: two queries, however many. */
+  async findMany(ids: readonly string[]): Promise<ServiceAccountView[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(serviceAccounts)
+      .where(inArray(serviceAccounts.id, [...ids]));
+    const realmMap = await this.loadRealmIds(rows.map((r) => r.id));
+    const now = Date.now();
+    return rows.map((row) =>
+      toServiceAccountView(row, realmMap.get(row.id) ?? [], now),
+    );
   }
 
   private readEvents(
@@ -274,21 +289,21 @@ export class ServiceAccountsService {
     });
   }
 
+  /**
+   * Changes an account. The change may be worked out from the account as it
+   * stands in this change's own turn, so one made meanwhile (an admin's, here,
+   * and a person's agent's, `AgentAccountService`) is never written over.
+   */
   async update(
     id: string,
-    body: UpdateServiceAccountDto,
+    change:
+      | UpdateServiceAccountDto
+      | ((current: ServiceAccountView) => UpdateServiceAccountDto),
     actor: Actor,
+    /** `agent`: a person's agent's own change (`AgentAccountService`), which alone sets its scopes. */
+    from: 'admin' | 'agent' = 'admin',
   ): Promise<ServiceAccountView> {
-    if (
-      body.description === undefined &&
-      body.scopes === undefined &&
-      body.realmScope === undefined &&
-      body.realmIds === undefined &&
-      body.enabled === undefined &&
-      body.expiresInDays === undefined
-    ) {
-      throw new BadRequestException('Specify at least one field to update.');
-    }
+    if (typeof change !== 'function') assertSomeChange(change);
 
     return this.changes.run(async () => {
       const existing = await this.requireRow(id);
@@ -298,9 +313,16 @@ export class ServiceAccountsService {
         );
       }
 
-      const nextRealmScope = body.realmScope ?? existing.realmScope;
       const currentRealms =
         (await this.loadRealmIds([existing.id])).get(existing.id) ?? [];
+      const body =
+        typeof change === 'function'
+          ? change(toServiceAccountView(existing, currentRealms))
+          : change;
+      if (typeof change === 'function') assertSomeChange(body);
+      const agent =
+        from === 'admin' ? await this.agentOf(existing, body) : null;
+      const nextRealmScope = body.realmScope ?? existing.realmScope;
       const nextRealmIds =
         body.realmIds !== undefined
           ? body.realmIds
@@ -377,6 +399,14 @@ export class ServiceAccountsService {
             .where(eq(serviceAccounts.id, existing.id))
             .returning();
 
+          if (agent && body.enabled !== undefined) {
+            // An admin's enable or disable is theirs: the agent's next task
+            // turned on does not undo it (`AgentAccountService.turnOn`).
+            await tx
+              .update(agentAccounts)
+              .set({ pausedByTasks: false })
+              .where(eq(agentAccounts.serviceAccountId, existing.id));
+          }
           if (body.realmScope !== undefined || body.realmIds !== undefined) {
             await tx
               .delete(serviceAccountRealms)
@@ -419,6 +449,33 @@ export class ServiceAccountsService {
         throw error;
       }
     });
+  }
+
+  /**
+   * Whose agent an account an admin is changing is, when that matters: a
+   * change of its scopes is refused, since they follow the tasks its owner
+   * turns on and off; disabling or revoking it is the admin's to do.
+   */
+  private async agentOf(
+    existing: ServiceAccountRow,
+    body: UpdateServiceAccountDto,
+  ): Promise<{ ownerName: string } | null> {
+    const scopes =
+      body.scopes !== undefined &&
+      (body.scopes.length !== existing.scopes.length ||
+        body.scopes.some((s) => !existing.scopes.includes(s)));
+    if (!scopes && body.enabled === undefined) return null;
+    const [agent] = await this.db
+      .select({ ownerName: agentAccounts.ownerName })
+      .from(agentAccounts)
+      .where(eq(agentAccounts.serviceAccountId, existing.id))
+      .limit(1);
+    if (agent && scopes) {
+      throw new ConflictException(
+        `${existing.name} is ${agent.ownerName}'s AI agent: its scopes follow the tasks its owner turns on and off on Protect's Agent page. Disable or revoke it here instead.`,
+      );
+    }
+    return agent ?? null;
   }
 
   async rotate(id: string, actor: Actor): Promise<RotatedServiceAccountView> {
@@ -619,24 +676,38 @@ export class ServiceAccountsService {
   }
 
   /**
-   * Records a change made around the account rather than to it, settled at
-   * once: an AI client linked to a person's agent over OAuth, or unlinked.
+   * Records a change made around the account rather than to it, once it is
+   * made: an AI client linked to a person's agent over OAuth, or unlinked, or
+   * the agent's own settings (`updated`: where its clients may return, how
+   * often it runs). One row, settled `done`: there is nothing left to do.
    */
   async note(
     serviceAccountId: string,
-    action: Extract<ServiceAccountEventAction, 'linked' | 'unlinked'>,
+    action: Extract<
+      ServiceAccountEventAction,
+      'linked' | 'unlinked' | 'updated'
+    >,
     actor: Actor,
     detail: Record<string, unknown>,
   ): Promise<void> {
     const existing = await this.requireRow(serviceAccountId);
-    const evtId = await this.recordPending(actor, {
-      serviceAccountId,
-      clientId: existing.clientId,
-      name: existing.name,
-      action,
-      detail,
-    });
-    await this.settleEvent(evtId, serviceAccountId);
+    try {
+      await this.db.insert(serviceAccountEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        sourceAddr: actor.sourceAddr,
+        serviceAccountId,
+        clientId: existing.clientId,
+        name: existing.name,
+        action,
+        outcome: 'done',
+        detail,
+      });
+    } catch {
+      throw new ServiceUnavailableException(
+        'The change was made, but it could not be recorded.',
+      );
+    }
   }
 
   /**
@@ -663,5 +734,18 @@ export class ServiceAccountsService {
           `Failed to record failed service account event ${eventId}: ${String(e)}`,
         ),
     );
+  }
+}
+
+function assertSomeChange(body: UpdateServiceAccountDto): void {
+  if (
+    body.description === undefined &&
+    body.scopes === undefined &&
+    body.realmScope === undefined &&
+    body.realmIds === undefined &&
+    body.enabled === undefined &&
+    body.expiresInDays === undefined
+  ) {
+    throw new BadRequestException('Specify at least one field to update.');
   }
 }
