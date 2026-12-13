@@ -160,7 +160,7 @@ function TileHead({ t }: { t: Tile }) {
       )}
       {t.info && (
         // Over a phone's tile-wide link, a 24 px mark: a smaller one beside a target is too small to tap.
-        <InfoTip label={t.info.label} className={cn("relative z-20", a && "href" in a && !a.download && "max-md:size-6")}>
+        <InfoTip label={t.info.label} className={cn("relative z-20", leads(t) && "max-md:size-6")}>
           {t.info.text}
         </InfoTip>
       )}

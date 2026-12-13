@@ -605,6 +605,12 @@ describe('FlowQueryService', () => {
       const [{ text }] = selects();
       expect(text).toContain('"nodes"."realm_id" = $');
       expect(text).toContain('"nodes"."status" = $');
+      // Each count is the node's: its subqueries name the outer row's id in
+      // full, since a bare "id" there is the flow record's own (a bigint).
+      expect(
+        text.match(/"flow_records"\."node_id" = "nodes"\."id"/g),
+      ).toHaveLength(2);
+      expect(text).not.toMatch(/"node_id" = "id"/);
       // No metrics store: what the capture lost is not known.
       expect(coverage.nodes.map((n) => n.captureLostLastHour)).toEqual([
         null,

@@ -751,9 +751,26 @@ describe('AgentAccountService', () => {
       accounts.update.mock.invocationCallOrder[0],
     );
     expect(out.clientSecret).toBe('a-new-secret');
+
+    // Renewed and rotated, then the tasks could not be saved: the answer says
+    // a new secret was made, and where to get one, never a bare error.
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expired: true,
+    });
+    accounts.rotate.mockResolvedValueOnce({
+      id: SA,
+      clientId: 'guardian-sa-0123456789ab',
+      clientSecret: 'another-secret',
+    });
+    pg.failing = /^insert into "agent_accounts"/;
+    await expect(
+      service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT)),
+    ).rejects.toThrow(
+      "Your agent's account was renewed with a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+    );
   });
 
-  it('renews an end guardian gave, and records the new one; never one an admin set', async () => {
+  it('renews an end guardian gave, leaving its record to the service accounts’ turn; never one an admin set', async () => {
     const DAY = 24 * 60 * 60 * 1000;
     const soon = new Date(Date.now() + 10 * DAY).toISOString();
     linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {

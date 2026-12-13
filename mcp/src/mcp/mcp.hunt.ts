@@ -233,8 +233,11 @@ const INVENTORY_UNTRUSTED = [
 ];
 /** An agent's report sections, which may quote those words; when and from what it wrote them is guardian's. */
 const NARRATIVE_UNTRUSTED = ['summary', 'changes', 'risks', 'recommendations'];
-/** Guardian's own catalogue: a control's evidence names guardian's records, not a remote party's words. */
-const INVENTORY_OWN = ['compliance'];
+/**
+ * Guardian's own words: a control's evidence names guardian's records, and what a report left out names
+ * guardian's nodes and realms, each with guardian's own reason.
+ */
+const INVENTORY_OWN = ['compliance', 'exclusions'];
 
 function markInventoryValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(markInventoryValue);

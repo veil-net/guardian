@@ -11,6 +11,7 @@ import {
   asc,
   desc,
   eq,
+  getTableName,
   gte,
   inArray,
   lt,
@@ -402,6 +403,12 @@ export class FlowQueryService {
   async coverage(realmId: string, who: GuardianPrincipal): Promise<Coverage> {
     const C = flowRecords;
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    // Named in full: a select of one table writes its columns bare, and a bare
+    // "id" inside the subquery would be the flow record's own, not the node's.
+    const full = (table: typeof C | typeof nodes, column: { name: string }) =>
+      sql`${sql.identifier(getTableName(table))}.${sql.identifier(column.name)}`;
+    const ofNode = sql`${full(C, C.nodeId)} = ${full(nodes, nodes.id)}`;
+    const end = full(C, C.endTime);
     const rows = await this.run(who, (tx) =>
       tx
         .select({
@@ -413,8 +420,8 @@ export class FlowQueryService {
           // By the node's own index, newest first: a lookup, not a scan.
           last: sql<
             Date | string | null
-          >`(SELECT max(${C.endTime}) FROM ${C} WHERE ${C.nodeId} = ${nodes.id})`,
-          hour: sql<number>`(SELECT count(*) FROM ${C} WHERE ${C.nodeId} = ${nodes.id} AND ${C.endTime} >= ${hourAgo})`.mapWith(
+          >`(SELECT max(${end}) FROM ${C} WHERE ${ofNode})`,
+          hour: sql<number>`(SELECT count(*) FROM ${C} WHERE ${ofNode} AND ${end} >= ${hourAgo})`.mapWith(
             Number,
           ),
         })

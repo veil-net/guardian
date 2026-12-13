@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { eq, type SQL } from 'drizzle-orm';
@@ -405,7 +406,19 @@ export class AgentAccountService {
         );
         // A renewal's end was kept with the account's, in its turn
         // (`ServiceAccountsService.update`).
-        await this.save(who, account.id, after);
+        try {
+          await this.save(who, account.id, after);
+        } catch (error) {
+          if (!clientSecret) throw error;
+          // Live again with a secret nobody was shown: say so, rather than
+          // an error that leaves the owner's clients failing with no reason.
+          this.logger.error(
+            `Renewed ${account.name} with a new secret for ${who.username ?? who.subject}, then could not save its tasks: ${String(error)}`,
+          );
+          throw new ServiceUnavailableException(
+            "Your agent's account was renewed with a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+          );
+        }
         expiryByAdmin = !renewed && !endIsGuardians(given, account);
       }
       return {
