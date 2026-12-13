@@ -851,12 +851,63 @@ export interface ApiReadinessReport {
   changes: Record<keyof ApiInventory["changes"], (ApiInventoryChange & { realm: string })[]>
   trend: ApiInventory["trend"]
   compliance: { framework: string; frameworkName: string; control: string; title: string; evidence: string[] }[]
+  /** The AI agent's sections, beside the computed figures; null when no agent wrote any. */
+  narrative: Omit<ApiNarrative, "realmId"> | null
   appendix: {
     nodes: (ApiInventoryMachine & { realm: string })[]
     endpoints: ApiReportEndpoint[]
     certificates: ApiReportCertificate[]
     files: { cbom: string; csv: string[] }
   }
+}
+
+/** What an AI agent adds to one computed step of a plan, which it names by its key. */
+export interface ApiAgentPlanStep {
+  key: string
+  /** Where the agent puts it, from 1. */
+  order: number
+  reason: string
+  owner: string | null
+  /** A day, `YYYY-MM-DD`. */
+  targetDate: string | null
+  guidance: string
+  /** https addresses. */
+  sources: string[]
+  /** Steps to make together share a group's name. */
+  group: string | null
+  /** Why it cannot be made yet. */
+  blocked: string | null
+}
+
+/** `GET /realms/:id/inventory/plan/agent`'s `plan`: an AI agent's newest analysis of the realm's plan. */
+export interface ApiAgentPlan {
+  id: string
+  realmId: string
+  writtenAt: string
+  /** The inventory moment it was based on. */
+  basedOn: string
+  window: InventoryWindow
+  summary: string
+  /** In the agent's order. */
+  steps: ApiAgentPlanStep[]
+  writtenBy: string
+  /** Services that appeared, became safe, regressed or stopped being seen since `basedOn`. */
+  changedSince: number
+}
+
+/** `GET …/inventory/report/narrative`'s `narrative`: an AI agent's newest sections for a readiness report. */
+export interface ApiNarrative {
+  id: string
+  /** Null: every realm's report. */
+  realmId: string | null
+  writtenAt: string
+  basedOn: string
+  summary: string
+  changes: string
+  risks: string
+  recommendations: string
+  writtenBy: string
+  changedSince: number
 }
 
 /** A machine that observed a pair, in the pair's sheet. */

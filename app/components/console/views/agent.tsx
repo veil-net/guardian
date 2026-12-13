@@ -52,6 +52,8 @@ function Agent() {
   const hunt = tasks.data?.find((t) => t.task === "hunt")
   // Until the agent has checked in, the page opens on Setup.
   const tab: AgentTab | null = params.tab || (tasks.isPending ? null : hasCheckedIn(tasks.data) ? "findings" : "setup")
+  // Discover's setup card asks for the plan's task; only an admin's agent does it.
+  const first = g.isAdmin && params.task ? params.task : "hunt"
   const sums = summary.read.data
   const open = sums ? SEVERITIES.reduce((n, s) => n + sums.open[s], 0) : undefined
 
@@ -87,14 +89,14 @@ function Agent() {
         {/* Setup's first step has the same button: one is enough. */}
         {account.data && !account.data.account
           ? tab !== "setup" && (
-              <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: "hunt" })}>Turn on the agent</Button>
+              <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: first })}>Turn on the agent</Button>
             )
           : account.data?.tasks.hunt && <CopyPrompt />}
       </PageHeader>
       {tab === null ? (
         <Loading label="Loading your agent…" lines={4} />
       ) : tab === "setup" ? (
-        <AgentSetup />
+        <AgentSetup task={first} />
       ) : tab === "runs" ? (
         <RunsTab />
       ) : (

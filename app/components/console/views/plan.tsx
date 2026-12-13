@@ -14,6 +14,13 @@ import { ChangeRow, changesOf, shortDay } from "@/components/console/discover/ov
 import { PHASES } from "@/components/console/discover/plan"
 import { ChangeTitle } from "@/components/console/discover/change-title"
 import {
+  AgentPlanBanner,
+  AgentPlanSummaries,
+  AgentSetupCard,
+  AgentStepNotes,
+  targetWords,
+} from "@/components/console/discover/agent-analysis"
+import {
   ExportMenu,
   NeedsAuditor,
   PolicyChoice,
@@ -45,8 +52,15 @@ import {
 import { collapse } from "@/components/console/motion"
 import { linkText, Loading, Meter, Page, PageHeader, PanelHeader, Segmented, softBadge, StatusDot } from "@/components/console/primitives"
 import { useConsole } from "@/hooks/use-console"
-import { useScopedInventory, useScopedPlan, type ScopedInventory, type ScopedPlan, type ScopedStep } from "@/hooks/use-inventory"
-import type { InventoryBlocker, InventoryPolicy, PlanPhase } from "@/lib/guardian/api-types"
+import {
+  useScopedAgentPlans,
+  useScopedInventory,
+  useScopedPlan,
+  type ScopedInventory,
+  type ScopedPlan,
+  type ScopedStep,
+} from "@/hooks/use-inventory"
+import type { ApiAgentPlan, ApiAgentPlanStep, InventoryBlocker, InventoryPolicy, PlanPhase } from "@/lib/guardian/api-types"
 import { pct, plural } from "@/lib/guardian/format"
 import { EmptyState, ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
@@ -57,7 +71,9 @@ import { NoMatch } from "@/components/console/data-toolbar"
  * decrypt later threatens, each by the at-risk flows its change fixes, as the
  * API works it out from the inventory. The side that must change for each,
  * how much it fixes, the running total, and what a stricter policy would add.
- * Auditors and up.
+ * Where an AI agent has written its analysis of a realm's plan, the steps it
+ * named come first in its order, with its owners, dates and guidance, and the
+ * computed plan is one click away. Auditors and up.
  */
 export function PlanView() {
   return (
@@ -109,6 +125,10 @@ function Plan() {
   // The inventory for its figures, trend and changes; the plan for its steps and the other policy.
   const inv = useScopedInventory(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
   const planned = useScopedPlan(realms, filters, { enabled: g.can.realmAudit, poll: g.live })
+  // The agent's analyses, where it wrote one; the computed plan stands without them.
+  const agent = useScopedAgentPlans(realms, { enabled: g.can.realmAudit, poll: g.live })
+  const [showing, setShowing] = React.useState<"agent" | "computed">("agent")
+  const name = useRealmName()
 
   const header = (
     <PageHeader
@@ -224,8 +244,12 @@ function Plan() {
         action: toggle("client"),
       },
     ]
+    const analysed = agent.plans.length > 0
+    const agentShown = analysed && showing === "agent"
     return (
       <>
+        {analysed && <AgentPlanBanner plans={agent.plans} showing={showing} onShow={setShowing} />}
+        {agentShown && <AgentPlanSummaries plans={agent.plans} realmName={realms.length > 1 ? name : undefined} />}
         <TileStrip label="Plan summary" tiles={tiles} />
         <div className="flex flex-wrap items-start gap-4">
           <Steps
@@ -235,6 +259,7 @@ function Plan() {
             scope={params}
             who={params.who}
             onWho={(who) => set({ who })}
+            agent={agentShown ? agent.plans : undefined}
             className="min-w-0 grow-999 basis-150"
           />
           <div className="flex min-w-0 grow basis-80 flex-col gap-4">
@@ -254,6 +279,12 @@ function Plan() {
             </Card>
           </div>
         </div>
+        {g.isAdmin && !analysed && !agent.pending && !agent.error && (
+          <AgentSetupCard
+            title="Keep this plan current with an AI agent"
+            text="It adds an order, owners, dates and vendor guidance to each step, every week."
+          />
+        )}
       </>
     )
   })()
@@ -281,6 +312,7 @@ function Steps({
   scope,
   who,
   onWho,
+  agent,
   className,
 }: {
   plan: ScopedPlan
@@ -289,6 +321,8 @@ function Steps({
   scope: PlanParams
   who: Who
   onWho: (who: Who) => void
+  /** The agent's analyses, when its order is shown. */
+  agent?: ApiAgentPlan[]
   className?: string
 }) {
   const minor = (c: ScopedStep) => c.phase === "later" && c.flows / plan.flows < MINOR
@@ -326,6 +360,8 @@ function Steps({
           <p className="px-4 py-6 text-center text-sm text-muted-foreground">
             {plan.steps.length ? "No change on this side." : "No changes required: no pair is at critical or high risk."}
           </p>
+        ) : agent ? (
+          <AgentSteps plans={agent} shown={shown} step={step} flows={flows} scope={scope} />
         ) : (
           <>
             <div aria-hidden className={cn("border-b px-4 py-2.5 text-xs font-medium text-muted-foreground max-md:hidden", cols)}>
@@ -383,6 +419,148 @@ function Steps({
         )}
       </Card>
     </section>
+  )
+}
+
+/** Columns from `md` up, in the agent's order: the order, the change, its phase, its share, who and by when. */
+const agentCols = "md:grid md:grid-cols-[1.5rem_minmax(0,1fr)_7rem_3rem_7.5rem] md:items-start md:gap-4"
+
+/**
+ * The steps in the agent's order, each with what it said of it; then the
+ * computed steps it named none of (the inventory moved on, or it left them),
+ * in the plan's order.
+ */
+function AgentSteps({
+  plans,
+  shown,
+  step,
+  flows,
+  scope,
+}: {
+  plans: ApiAgentPlan[]
+  shown: ScopedStep[]
+  step: Map<string, number>
+  flows: number
+  scope: PlanParams
+}) {
+  const byKey = new Map(shown.map((c) => [c.key, c]))
+  const ordered = plans.flatMap((p) =>
+    [...p.steps]
+      .sort((a, b) => a.order - b.order)
+      .flatMap((s) => {
+        const c = byKey.get(`${p.realmId}|${s.key}`)
+        return c ? [{ c, s }] : []
+      })
+  )
+  const named = new Set(ordered.map((o) => o.c.key))
+  const rest = shown.filter((c) => !named.has(c.key))
+  return (
+    <>
+      <div aria-hidden className={cn("border-b px-4 py-2.5 text-xs font-medium text-muted-foreground max-md:hidden", agentCols)}>
+        <span>#</span>
+        <span>Change</span>
+        <span>Phase</span>
+        <span>Flows</span>
+        <span>Owner · Target</span>
+      </div>
+      {ordered.length > 0 && (
+        <ol aria-label="In the agent's order" className="divide-y border-b">
+          {ordered.map(({ c, s }, i) => (
+            <li key={c.key}>
+              <AgentStep c={c} s={s} n={i + 1} computed={step.get(c.key)!} flows={flows} scope={scope} />
+            </li>
+          ))}
+        </ol>
+      )}
+      {rest.length > 0 && (
+        <div>
+          <h3 id="plan-unordered" className="flex min-h-9 flex-wrap items-center gap-x-2 border-b bg-muted px-4 py-1.5 text-xs font-semibold">
+            Not in the agent&apos;s analysis
+            <span className="font-normal text-foreground/60 tabular-nums">{plural(rest.length, "change")}, in the computed order</span>
+          </h3>
+          <ol aria-labelledby="plan-unordered" className="divide-y">
+            {rest.map((c) => (
+              <li key={c.key}>
+                <AgentStep c={c} s={null} n={null} computed={step.get(c.key)!} flows={flows} scope={scope} />
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </>
+  )
+}
+
+function AgentStep({
+  c,
+  s,
+  n,
+  computed,
+  flows,
+  scope,
+}: {
+  c: ScopedStep
+  s: ApiAgentPlanStep | null
+  n: number | null
+  computed: number
+  flows: number
+  scope: PlanParams
+}) {
+  const name = useRealmName()
+  const phase = PHASES.find((p) => p.key === c.phase)!
+  const pairs = inventoryHref({ realm: c.realmId, window: scope.window, policy: scope.policy, q: c.subject })
+  const target = s && targetWords(s.targetDate)
+  return (
+    // A finding's "Open plan step N" names the computed step, and lands here.
+    <div id={`step-${computed}`} className={cn("flex scroll-mt-[calc(4.5rem+var(--page-header,0px))] flex-col gap-2 px-4 py-2.5 text-sm", agentCols)}>
+      <span aria-hidden className="flex size-6 items-center justify-center border font-mono text-xs max-md:hidden">
+        {n ?? "–"}
+      </span>
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="leading-6 font-medium">
+          {n !== null && <span className="text-muted-foreground md:hidden">{n}. </span>}
+          <ChangeTitle c={c} />
+          {s?.group && (
+            <Badge variant="outline" className="ml-2 align-middle font-normal">
+              {s.group}
+            </Badge>
+          )}
+        </span>
+        <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+          <span>
+            {detail(c)}
+            {scope.realm !== c.realmId && ` · ${name(c.realmId)}`}
+          </span>
+          <span aria-hidden>·</span>
+          <Link href={pairs} className={cn(linkText, "text-xs")}>
+            {plural(c.pairs.length, "pair")}
+            <span className="sr-only"> of step {computed}</span>
+          </Link>
+        </span>
+        {s && <AgentStepNotes s={s} />}
+      </div>
+      <div className="flex items-start gap-1.5 text-xs md:leading-6">
+        <StatusDot tone={phase.tone} className="mt-1 size-2 shrink-0 md:mt-2" />
+        {phase.name}
+      </div>
+      <div className="font-mono text-xs md:leading-6">
+        <span className="font-sans text-muted-foreground md:hidden">Share of at-risk flows: </span>
+        {share(c.flows, flows)}
+      </div>
+      <div className="flex flex-col text-xs md:leading-6">
+        {s ? (
+          <>
+            <span>
+              <span className="text-muted-foreground md:hidden">Owner: </span>
+              {s.owner ?? "No owner named"}
+            </span>
+            {target && <span className="text-muted-foreground">by {target}</span>}
+          </>
+        ) : (
+          <span className="text-muted-foreground max-md:hidden">—</span>
+        )}
+      </div>
+    </div>
   )
 }
 

@@ -53,7 +53,7 @@ export const useMcpUrl = () => {
  * an AI client, give it the prompt, and run it on a schedule. Each step is
  * ticked once it is done, and each is where its values are changed.
  */
-export function AgentSetup() {
+export function AgentSetup({ task = "hunt" }: { task?: AgentTask }) {
   const g = useConsole()
   const account = useAgentAccount(g.isManager)
   const tasks = useAgentTasks(g.isManager)
@@ -79,7 +79,7 @@ export function AgentSetup() {
     <Card className="gap-0 py-0">
       <ol aria-label="Setup">
         <SetupStep n={1} done={made} title="Turn on what the agent does">
-          <TurnOn account={a} />
+          <TurnOn account={a} task={task} />
         </SetupStep>
         <SetupStep n={2} done={linked || checkedIn} title="Connect your AI" off={!made}>
           {made && <Connect account={a} />}
@@ -134,7 +134,7 @@ function SetupStep({
 }
 
 /** Step 1: the account, each task on or off, whether it may block nodes, and its secret. */
-function TurnOn({ account: a }: { account: ApiAgentAccount }) {
+function TurnOn({ account: a, task }: { account: ApiAgentAccount; task: AgentTask }) {
   const g = useConsole()
   const sa = a.account
   if (!sa)
@@ -145,7 +145,7 @@ function TurnOn({ account: a }: { account: ApiAgentAccount }) {
           links once.
         </p>
         <div>
-          <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: "hunt" })}>Turn on the agent</Button>
+          <Button onClick={() => g.openModal({ kind: "agent-turn-on", task })}>Turn on the agent</Button>
         </div>
       </div>
     )

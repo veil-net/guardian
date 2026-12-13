@@ -79,6 +79,7 @@ import {
   type Attachment,
 } from "@/lib/server/fixture-inventory"
 import { fixtureReport } from "@/lib/server/fixture-report"
+import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-agent"
 import { AgentRefusal, createFixtureAgent, createFixtureAgents } from "@/lib/server/fixture-agent"
 import { createFixtureFindings, FindingRefusal } from "@/lib/server/fixture-findings"
 import { AuditFile, AuditRefusal, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
@@ -260,6 +261,8 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["GET", pathOf("realms/:id/control-events(\\.csv)?"), ["auditor", "manager"]],
   ["GET", pathOf("control-events(\\.csv)?"), ["auditor"]],
   ["GET", pathOf("(realms/:id/)?inventory(/.+)?"), ["auditor", "manager"]],
+  // inventory:write: an admin holds it, and an agent's account publishes with it; a person is refused below.
+  ["PUT", pathOf("(realms/:id/)?inventory/(plan/agent|report/narrative)"), ["admin"]],
 
   ["GET", pathOf("accounts/owners"), ["manager"]],
   ["GET", pathOf("accounts"), ["auditor", "manager"]],
@@ -336,6 +339,21 @@ function renewalOut(r: { at: string; nodeId: string; outcome: string; reason: st
     sourceAddr: r.source,
     presentedAnchorId: r.anchor,
   }
+}
+
+/** What the agent's plan names its steps over: the plan Discover shows, as the API checks the keys against it. */
+const PLAN_QUERY = { window: "7d", source: "all", policy: "nist" } as const
+/** The month the API counts changes over since an agent wrote. */
+const CHANGES_QUERY = { window: "30d", source: "interfaces", policy: "nist" } as const
+/** The API's refusal of a person who publishes an agent's analysis. */
+const AGENT_PUBLISHES = "An AI agent's account publishes its analysis; the computed plan and report are everyone's."
+
+/** The agent's sections as a report carries them: the report names its realm. */
+function withoutRealmId<T extends { realmId: string | null }>(record: T | null): Omit<T, "realmId"> | null {
+  if (!record) return null
+  const out: Partial<T> = { ...record }
+  delete out.realmId
+  return out as Omit<T, "realmId">
 }
 
 /** A fixture record as the API answers it: the realm it is filed under is the route's, not a field. */
@@ -459,6 +477,9 @@ function createFixtureBackend(): FixtureBackend {
   // The certificate service: its authorities, what they issued, the endpoints probed.
   const pki = createFixturePki()
 
+  /** Every active realm's inventory over the month, for what changed since the agent wrote. */
+  const activeInventories = () => realms.filter((r) => r.status === "active").map((r) => fixtureInventory(nodes, r.id, CHANGES_QUERY))
+
   /** A readiness report, one realm's or every active realm's: each read a new one, as each read of the API's is a record. */
   const report = (realmId: string | null, query: URLSearchParams, caller: FixtureCaller) => {
     const active = realms.filter((r) => r.status === "active")
@@ -473,6 +494,7 @@ function createFixtureBackend(): FixtureBackend {
       endpoints: caller.role === "scoped-manager" ? [] : (list("endpoints") as ApiEndpoint[]),
       certificates: caller.role === "scoped-manager" ? [] : (list("certificates") as ApiCertificate[]),
       deployment: DEPLOYMENT.name,
+      narrative: withoutRealmId(fixtureNarrative(realmId, inScope.map((r) => fixtureInventory(nodes, r.id, CHANGES_QUERY)))),
       preparedBy:
         caller.role === "scoped-manager"
           ? { username: SCOPED_MANAGER_SESSION.username, role: "guardian-manager" }
@@ -942,6 +964,12 @@ function createFixtureBackend(): FixtureBackend {
       return new Download(fixtureAllRealmsCbom(nodes, realms.filter((r) => r.status === "active"), inventoryQuery(query)))
     }
 
+    // /inventory/report/narrative: the AI agent's newest sections for every realm's report; publishing is an agent's.
+    if (a === "inventory" && id === "report" && b === "narrative" && !nodeId) {
+      if (method === "PUT") throw new Refusal(403, AGENT_PUBLISHES)
+      if (method === "GET") return { narrative: fixtureNarrative(null, activeInventories()) }
+    }
+
     // /inventory/report: every active realm's readiness report in one, auditor and up.
     if (a === "inventory" && id === "report" && !b && method === "GET") return report(null, query, caller)
 
@@ -1312,6 +1340,11 @@ function createFixtureBackend(): FixtureBackend {
       return fixtureSeries(here, query.get("range") ?? "1h", DEPLOYMENT.metricsStore)
     }
 
+    if (id && b === "inventory" && method === "PUT" && ((nodeId === "plan" && c === "agent") || (nodeId === "report" && c === "narrative"))) {
+      realmOf(id)
+      throw new Refusal(403, AGENT_PUBLISHES)
+    }
+
     // /realms/:id/inventory[/services/:serviceId | /machines | /plan | /cbom | /csv]: auditor and up.
     if (id && b === "inventory" && method === "GET") {
       const realm = realmOf(id)
@@ -1324,6 +1357,10 @@ function createFixtureBackend(): FixtureBackend {
       }
       if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window)
       if (nodeId === "plan" && !c) return fixtureInventoryPlan(nodes, id, q)
+      // The AI agent's newest analysis of the plan, and its sections for the report: null where it wrote none.
+      if (nodeId === "plan" && c === "agent")
+        return { plan: fixtureAgentPlan(id, fixtureInventoryPlan(nodes, id, PLAN_QUERY).steps, fixtureInventory(nodes, id, CHANGES_QUERY)) }
+      if (nodeId === "report" && c === "narrative") return { narrative: fixtureNarrative(id, [fixtureInventory(nodes, id, CHANGES_QUERY)]) }
       if (nodeId === "cbom" && !c) return new Download(fixtureInventoryCbom(nodes, realm, q))
       if (nodeId === "csv" && !c) return new Download(fixtureInventoryCsv(nodes, realm, q))
       if (nodeId === "report" && !c) return report(id, query, caller)

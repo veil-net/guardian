@@ -1,6 +1,6 @@
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { CATEGORIES, SEVERITIES } from "@/components/console/agent/vocabulary"
-import type { FindingCategory, FindingSeverity, FindingStatus } from "@/lib/guardian/api-types"
+import type { AgentTask, FindingCategory, FindingSeverity, FindingStatus } from "@/lib/guardian/api-types"
 
 /** The tabs of the Agent page. */
 export type AgentTab = "findings" | "runs" | "setup"
@@ -24,7 +24,8 @@ export const statusesOf = (f: StatusFilter): FindingStatus[] | undefined =>
 /**
  * The page's choices, in the address so a link opens them: the tab (none
  * until the person picks one, which opens Setup until a check-in), the
- * filters, the realm (the scope's) and the finding whose sheet is open.
+ * filters, the realm (the scope's), the finding whose sheet is open, and the
+ * task Setup turns on first (Discover's setup card asks for the plan's).
  */
 export interface AgentParams {
   tab: AgentTab | ""
@@ -33,9 +34,11 @@ export interface AgentParams {
   category: FindingCategory | ""
   realm: string
   finding: string
+  task: AgentTask | ""
 }
 
 const TABS: AgentTab[] = ["findings", "runs", "setup"]
+const TASKS: AgentTask[] = ["hunt", "quantum-safety"]
 
 export const parseAgent = (sp: URLSearchParams, realm: string): AgentParams => ({
   tab: TABS.find((t) => t === sp.get("tab")) ?? "",
@@ -44,6 +47,7 @@ export const parseAgent = (sp: URLSearchParams, realm: string): AgentParams => (
   category: CATEGORIES.find((c) => c === sp.get("category")) ?? "",
   realm: realm === ALL_REALMS ? "" : realm,
   finding: sp.get("finding") ?? "",
+  task: TASKS.find((t) => t === sp.get("task")) ?? "",
 })
 
 export const agentHref = (p: Partial<AgentParams>) => {
@@ -54,6 +58,7 @@ export const agentHref = (p: Partial<AgentParams>) => {
   if (p.category) q.set("category", p.category)
   if (p.realm) q.set("realm", p.realm)
   if (p.finding) q.set("finding", p.finding)
+  if (p.task) q.set("task", p.task)
   const s = q.toString()
   return `/protect/agent${s ? `?${s}` : ""}`
 }

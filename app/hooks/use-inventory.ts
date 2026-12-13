@@ -4,12 +4,14 @@ import * as React from "react"
 import { keepPreviousData, queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
+  ApiAgentPlan,
   ApiInventory,
   ApiInventoryChange,
   ApiInventoryMachine,
   ApiInventoryPlan,
   ApiInventoryService,
   ApiInventoryServiceDetail,
+  ApiNarrative,
   ApiPlanPair,
   ApiPlanStep,
   ApiReadinessReport,
@@ -32,10 +34,14 @@ import { ALL_REALMS } from "@/stores/scope"
  *     ["realms", realmId, "inventory", "services", serviceId, { window, policy }]   one pair, with its evidence
  *     ["realms", realmId, "inventory", "machines", { window }]                      who observes
  *     ["realms", realmId, "inventory", "plan", { window, source, policy }]          the migration plan
+ *     ["realms", realmId, "inventory", "plan", "agent"]                             an AI agent's analysis of it
  *     ["realms", realmId, "inventory", "report", { window, source, policy }]        a readiness report, read once
  *     ["inventory", "report", { window, source, policy }]                           every realm's, read once
+ *     ["realms", realmId, "inventory", "report", "narrative"]                       an AI agent's sections for it
+ *     ["inventory", "report", "narrative"]                                          and for every realm's
  *
- * A record, not something the console writes: nothing here is a mutation.
+ * A record, not something the console writes: nothing here is a mutation. An
+ * AI agent's plan and report sections are written by its account alone.
  */
 interface InventoryFilters {
   window: InventoryWindow
@@ -55,6 +61,9 @@ const inventoryKeys = {
   readiness: (realmId: string, { window, source, policy }: InventoryFilters) =>
     [...inventoryKeys.inventory(realmId), "report", { window, source, policy }] as const,
   allReadiness: ({ window, source, policy }: InventoryFilters) => ["inventory", "report", { window, source, policy }] as const,
+  agentPlan: (realmId: string) => [...inventoryKeys.inventory(realmId), "plan", "agent"] as const,
+  narrative: (realmId: string) => [...inventoryKeys.inventory(realmId), "report", "narrative"] as const,
+  allNarrative: ["inventory", "report", "narrative"] as const,
 }
 
 /**
@@ -140,6 +149,57 @@ const planQuery = (realmId: string, filters: InventoryFilters, poll: boolean) =>
     placeholderData: sameRealm(realmId),
     retry: retryUnlessAnswered,
   })
+
+/**
+ * `GET /realms/:id/inventory/plan/agent`: the newest analysis an AI agent
+ * wrote of the realm's plan, or null. Polled as the plan is.
+ */
+const agentPlanQuery = (realmId: string, poll: boolean) =>
+  queryOptions({
+    queryKey: inventoryKeys.agentPlan(realmId),
+    queryFn: async () => (await read<{ plan: ApiAgentPlan | null }>(await fetch(`${inventoryPath(realmId)}/plan/agent`))).plan,
+    refetchInterval: poll ? 60_000 : false,
+    retry: retryUnlessAnswered,
+  })
+
+/**
+ * The AI agent's analyses of the plans in scope: one read per realm, the
+ * realms it wrote one for in `plans`. A realm that could not be read is the
+ * error; the computed plan stands without it.
+ */
+function useScopedAgentPlans(realmIds: string[], { enabled, poll }: { enabled: boolean; poll: boolean }) {
+  return useQueries({
+    queries: enabled ? realmIds.map((id) => agentPlanQuery(id, poll)) : [],
+    combine: combineAgentPlans,
+  })
+}
+
+function combineAgentPlans(results: UseQueryResult<ApiAgentPlan | null>[]) {
+  return {
+    plans: results.flatMap((r) => (r.data ? [r.data] : [])),
+    pending: results.some((r) => r.isPending),
+    error: results.find((r) => r.error)?.error ?? null,
+  }
+}
+
+/**
+ * `GET /realms/:id/inventory/report/narrative`, or `GET
+ * /inventory/report/narrative` for every realm's (`ALL_REALMS`): the newest
+ * sections an AI agent wrote for the readiness report, or null.
+ */
+function useNarrative(realm: string, { enabled }: { enabled: boolean }) {
+  return useQuery({
+    queryKey: realm === ALL_REALMS ? inventoryKeys.allNarrative : inventoryKeys.narrative(realm),
+    queryFn: async () =>
+      (
+        await read<{ narrative: ApiNarrative | null }>(
+          await fetch(`${realm === ALL_REALMS ? "/api/guardian/inventory" : inventoryPath(realm)}/report/narrative`)
+        )
+      ).narrative,
+    retry: retryUnlessAnswered,
+    enabled,
+  })
+}
 
 /**
  * Every realm's inventory over the same filters: one read per realm, each the
@@ -455,11 +515,13 @@ export {
   inventoryKeys,
   rankedServices,
   useInventoryService,
+  useNarrative,
   useReadinessReport,
   useRealmInventories,
   useRealmInventoryMachines,
   useRefreshInventories,
   useRefreshInventoryMachines,
+  useScopedAgentPlans,
   useScopedInventory,
   useScopedPlan,
   type InventoryFilters,
