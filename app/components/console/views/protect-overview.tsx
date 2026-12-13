@@ -6,7 +6,7 @@ import { LayersIcon, PlusIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { AgentOverview, OverviewSection, useFindingAttention, useFindingMarks } from "@/components/console/agent/overview-section"
+import { AgentOverview, OverviewSection, useNodeFindings } from "@/components/console/agent/overview-section"
 import { TileStrip, type Tile } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
 import { linkText, Page, PageHeader } from "@/components/console/primitives"
@@ -26,11 +26,15 @@ import { useRealmHours } from "@/hooks/use-telemetry"
 import { plural } from "@/lib/guardian/format"
 
 /**
- * Protect's overview: the overlay at a glance as figure tiles, the nodes that
- * need someone beside this guardian's realm credential, the realms and their
- * nodes on a map with how they are reached, then the last hour and the latest
- * control activity. What runs the fleet is on Stack & compliance. Every figure
- * is a read the console already makes.
+ * Protect's overview. For an admin or a manager it opens with the Agent
+ * section (what their AI agent found: its figures, findings per day, the
+ * steps it suggests and the latest findings, or the way to link one), then
+ * the secure network; a user sees the secure network alone, as before. The
+ * secure network is the realms and their nodes on a map with how they are
+ * reached (a node with an open finding marked on it), the overlay at a glance
+ * as figure tiles, the nodes that need someone beside this guardian's realm
+ * credential, then the last hour and the latest control activity. What runs
+ * the fleet is on Stack & compliance.
  */
 export function ProtectOverviewView() {
   const g = useConsole()
@@ -155,8 +159,8 @@ function ProtectOverview() {
 
   // The agent's findings are an admin's and a manager's: a user sees the secure network alone, as before.
   const agent = g.isManager
-  const findingNodes = useFindingAttention(agent)
-  const marks = useFindingMarks(agent)
+  // The page's one read of the open findings, polled here: the map's marks and Nodes needing attention.
+  const marks = useNodeFindings(agent, g.live)
 
   const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
   const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
@@ -195,12 +199,12 @@ function ProtectOverview() {
       )}
 
       <Network agent={agent}>
-        <NetworkMap marks={agent ? marks : undefined} />
+        <NetworkMap marks={marks} />
 
         <TileStrip label="Fleet at a glance" tiles={tiles} />
 
         <div className="flex flex-wrap items-start gap-4">
-          <NodesNeedingAttention className="min-w-0 grow-999 basis-140" findings={findingNodes} />
+          <NodesNeedingAttention className="min-w-0 grow-999 basis-140" findings={marks} />
           {!g.scopedManager && !g.isUserOnly && <CredentialCard className="min-w-0 grow basis-80" />}
         </div>
 

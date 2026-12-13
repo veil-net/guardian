@@ -2,13 +2,13 @@
 
 import type * as React from "react"
 
-import { Badge } from "@/components/ui/badge"
 import { ChangeTitle } from "@/components/console/discover/change-title"
 import { stepsFirst, stepWords } from "@/components/console/discover/report/steps"
 import { appProtocolLabel, keyExchangeLabel, protocolFamily } from "@/components/console/inventory/vocabulary"
+import { LevelBadge } from "@/components/console/level-badge"
 import type { ApiReadinessReport, ApiReportFinding, ApiReportStep, ReportDue, ReportSeverity } from "@/lib/guardian/api-types"
 import { fdate } from "@/lib/guardian/format"
-import { riskTone, toneBadge, type Tone } from "@/lib/guardian/tone"
+import { riskTone, type Tone } from "@/lib/guardian/tone"
 import { cn } from "cn"
 
 /**
@@ -36,11 +36,7 @@ export const SEVERITY_TONE: Record<ReportSeverity, Tone> = {
 
 /** A finding's level as its soft badge. */
 export function SeverityBadge({ severity }: { severity: ReportSeverity }) {
-  return (
-    <Badge variant="outline" className={toneBadge[SEVERITY_TONE[severity]]}>
-      {SEVERITY_WORD[severity]}
-    </Badge>
-  )
+  return <LevelBadge tone={SEVERITY_TONE[severity]}>{SEVERITY_WORD[severity]}</LevelBadge>
 }
 
 /** When it is due: "Now", "By 31 Dec 2030", or a dash. */

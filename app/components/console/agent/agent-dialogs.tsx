@@ -19,12 +19,16 @@ import { ChoiceList } from "@/components/console/choice-list"
 import { ConsequenceList } from "@/components/console/consequence-list"
 import { ProblemText, type FieldProblem } from "@/components/console/form-field"
 import { InfoTip } from "@/components/console/info-tip"
+import { useMcpUrl } from "@/components/console/service-account-dialogs"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
+import { agentAccountName } from "@/components/console/agent/account-name"
+import { ADMIN_ONLY, BLOCK_TITLE, blockLine, TASK_LINE } from "@/components/console/agent/vocabulary"
 import { useAgentAccount, useRotateAgentSecret, useTurnOnTask, useUnlinkClient } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { TASK_WORD } from "@/lib/guardian/agent-clients"
+import { AGENT_TASKS, agentNeeds, mayDo, mayNotDo } from "@/lib/guardian/agent-link"
 import type { AgentTask } from "@/lib/guardian/api-types"
 import { listWords } from "@/lib/guardian/format"
 
@@ -36,21 +40,6 @@ const STEPS: Step[] = [
   { id: "realms", label: "Realms" },
   { id: "review", label: "Review" },
 ]
-
-const TASK_DETAIL: Record<AgentTask, string> = {
-  hunt: "Reads flow records and writes findings to Protect.",
-  "quantum-safety": "Reads the inventory and writes its analysis to Discover's plan and report.",
-}
-
-/** What each task lets it read and write, for the review. */
-const TASK_READS: Record<AgentTask, string[]> = {
-  hunt: ["realms", "nodes", "telemetry", "flow records", "findings"],
-  "quantum-safety": ["realms", "inventory", "the migration plan", "reports"],
-}
-const TASK_WRITES: Record<AgentTask, string[]> = {
-  hunt: ["findings", "check-ins"],
-  "quantum-safety": ["the plan's and report's narrative", "check-ins"],
-}
 
 /**
  * Turning the person's agent on the first time: what it does, which realms it
@@ -89,6 +78,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [pending, setPending] = React.useState(false)
 
+  const mcpUrl = useMcpUrl()
   const subRealms: SubRealmOption[] = React.useMemo(
     () =>
       g.realms
@@ -98,8 +88,13 @@ function TurnOnForm({ first }: { first: AgentTask }) {
   )
   // A manager scoped to some realms has the ones they operate, and no choice.
   const operated = g.memberships.filter((m) => m.access === "operator")
-  const chosen = (Object.keys(tasks) as AgentTask[]).filter((t) => tasks[t])
-  const name = `agent-${g.session.username}`
+  // Only what the role may turn on counts, whatever was ticked or asked for: a role can change while this is open.
+  const chosen = AGENT_TASKS.filter((t) => tasks[t] && (t === "hunt" || g.isAdmin))
+  const blocks = block && g.isAdmin
+  const name = agentAccountName(g.session.username)
+  // What the account will hold, said from the scopes the API gives the chosen tasks, as the approval page says it.
+  const scopes = agentNeeds(chosen, blocks)
+  const holds = mayDo(scopes)
   const realmWords = g.scopedManager
     ? listWords(operated.map((m) => m.realmName))
     : scope === "all"
@@ -108,23 +103,36 @@ function TurnOnForm({ first }: { first: AgentTask }) {
 
   const doesProblem = (): string | null => (chosen.length ? null : "Choose at least one thing for it to do.")
   const realmsProblem = (): FieldProblem | null =>
-    !g.scopedManager && scope === "specific" && realmIds.length === 0
-      ? { field: "agent-realms", message: "Choose at least one realm." }
-      : null
+    g.scopedManager && operated.length === 0
+      ? {
+          field: "agent-realms",
+          message: "You operate no realm, so it would see none. An admin can make you an operator of one.",
+        }
+      : !g.scopedManager && scope === "specific" && realmIds.length === 0
+        ? { field: "agent-realms", message: "Choose at least one realm." }
+        : null
 
   async function submit() {
     const asked = g.state.modal
     setError("")
     setPending(true)
     try {
-      // The first task makes the account and answers its secret; any other widens it.
+      // The first task makes the account and answers its secret; any other widens it. A role that may not
+      // block sends false: an old account's switch, left on, is not carried into a role that may not hold it.
       const [head, ...rest] = chosen
       const made = await turnOn.mutateAsync({
         task: head,
         ...(g.scopedManager ? {} : { realmScope: scope, ...(scope === "specific" ? { realmIds } : {}) }),
-        ...(g.isAdmin ? { blockNodes: block } : {}),
+        blockNodes: blocks,
       })
-      for (const task of rest) await turnOn.mutateAsync({ task })
+      // The secret is answered once: a later task that fails must not lose it. It is said, and Setup's switch turns it on.
+      const failed: string[] = []
+      for (const task of rest)
+        try {
+          await turnOn.mutateAsync({ task })
+        } catch (err) {
+          failed.push(`${TASK_WORD[task]} did not turn on: ${err instanceof Error ? err.message : String(err)}`)
+        }
       const sa = made.account
       if (sa && made.clientSecret) {
         if (
@@ -134,10 +142,14 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             clientId: sa.clientId,
             clientSecret: made.clientSecret,
             rotated: false,
+            mcpUrl,
             next: NEXT,
           })
         )
           g.flash(`${sa.name} made. Rotate its secret on Setup to see a new one.`)
+        for (const f of failed) g.flash(`${f} Turn it on from Setup.`)
+      } else if (failed.length) {
+        setError(failed.join(" "))
       } else {
         g.closeModalIf(asked)
         g.flash(`${listWords(chosen.map((t) => TASK_WORD[t]))} turned on.`)
@@ -170,29 +182,25 @@ function TurnOnForm({ first }: { first: AgentTask }) {
           <TaskBox
             id="agent-does-hunt"
             title={TASK_WORD.hunt}
-            detail={TASK_DETAIL.hunt}
+            detail={TASK_LINE.hunt}
             checked={tasks.hunt}
             onChange={(v) => setTasks((t) => ({ ...t, hunt: v }))}
           />
           <TaskBox
             id="agent-does-quantum"
             title={TASK_WORD["quantum-safety"]}
-            detail={TASK_DETAIL["quantum-safety"]}
+            detail={TASK_LINE["quantum-safety"]}
             checked={tasks["quantum-safety"]}
             onChange={(v) => setTasks((t) => ({ ...t, "quantum-safety": v }))}
-            blocked={g.isAdmin ? undefined : "Publishing Discover's plan and report is an admin's."}
+            blocked={g.isAdmin ? undefined : ADMIN_ONLY["quantum-safety"]}
           />
           <TaskBox
             id="agent-does-block"
-            title="Let it block nodes itself"
-            detail={
-              block
-                ? "On: it may block a node it finds attacking, and says so in the finding."
-                : "Off: it only suggests a block, and a person presses the button."
-            }
+            title={BLOCK_TITLE}
+            detail={blockLine(block)}
             checked={block}
             onChange={setBlock}
-            blocked={g.isAdmin ? undefined : "Blocking nodes is an admin's."}
+            blocked={g.isAdmin ? undefined : ADMIN_ONLY.block}
           />
         </fieldset>
       )}
@@ -204,6 +212,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             <p className="text-muted-foreground">
               The realms you operate: {realmWords || "none"}. It sees no more than you do.
             </p>
+            {problem?.field === "agent-realms" && <ProblemText>{problem.message}</ProblemText>}
           </div>
         ) : (
           <div className="flex flex-col gap-4">
@@ -216,7 +225,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
                 {
                   value: "all",
                   title: "All realms",
-                  detail: `${listWords(g.realms.map((r) => r.name))}, and realms made later.`,
+                  detail: `${listWords(g.realms.filter((r) => r.status !== "archived").map((r) => r.name))}, and realms made later.`,
                 },
                 { value: "specific", title: "Chosen realms", detail: "Only the sub-realms you pick." },
               ]}
@@ -227,7 +236,10 @@ function TurnOnForm({ first }: { first: AgentTask }) {
                   id="agent-realms"
                   options={subRealms}
                   selectedIds={realmIds}
-                  onChange={setRealmIds}
+                  onChange={(ids) => {
+                    setRealmIds(ids)
+                    setProblem(null)
+                  }}
                 />
                 {problem?.field === "agent-realms" && <ProblemText>{problem.message}</ProblemText>}
               </div>
@@ -243,13 +255,9 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             ["Account", `${name}, new`, 0],
             ["Does", listWords(chosen.map((t) => TASK_WORD[t])), 0],
             ["Realms", realmWords, 1],
-            ["It may read", listWords([...new Set(chosen.flatMap((t) => TASK_READS[t]))]), 0],
-            ["It may write", listWords([...new Set(chosen.flatMap((t) => TASK_WRITES[t]))]), 0],
-            [
-              "It may not",
-              block ? "change realms, nodes or people" : "block nodes, or change realms, nodes or people",
-              0,
-            ],
+            ["It may read", listWords(holds.read), 0],
+            ["It may write", listWords(holds.write), 0],
+            ["It may not", listWords(mayNotDo(scopes)), 0],
           ]}
         >
           <p className="bg-muted px-3 py-2.5 text-xs/relaxed text-foreground/60">
@@ -316,6 +324,7 @@ function RotateForm() {
   const g = useConsole()
   const account = useAgentAccount(true)
   const rotate = useRotateAgentSecret()
+  const mcpUrl = useMcpUrl()
   const [error, setError] = React.useState("")
   const sa = account.data?.account
 
@@ -331,6 +340,7 @@ function RotateForm() {
           clientId: rotated.clientId,
           clientSecret: rotated.clientSecret,
           rotated: true,
+          mcpUrl,
           next: "Give it to every AI client set up with the old one, on the Setup tab's step 2.",
         })
       )
@@ -376,7 +386,11 @@ function RotateForm() {
   )
 }
 
-/** An AI client linked by OAuth, unlinked: its tokens stop working, and linking it again asks the person again. */
+/**
+ * An AI client linked by OAuth, unlinked: its next refresh is refused, an
+ * access token it already holds works until it expires, and linking it again
+ * asks the person again. Rotating the secret cuts every client off at once.
+ */
 export function UnlinkClientDialog() {
   const g = useConsole()
   const modal = g.state.modal
@@ -423,7 +437,12 @@ function UnlinkForm({ linkId, client }: { linkId: string; client: string }) {
           {
             key: "now",
             when: "Now",
-            what: `${client}'s tokens stop working; a run in progress fails at its next call.`,
+            what: `${client} can no longer refresh its access. The access token it already holds works until it expires.`,
+          },
+          {
+            key: "cut",
+            when: "At once",
+            what: "To cut it off now, rotate the agent's secret: every client set up with it stops.",
           },
           { key: "again", when: "Again", what: "Linking it again asks you to approve it again." },
         ]}

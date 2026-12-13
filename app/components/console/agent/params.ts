@@ -1,5 +1,7 @@
 import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
 import { CATEGORIES, SEVERITIES } from "@/components/console/agent/vocabulary"
+import { ACTIVE } from "@/hooks/use-findings"
+import { AGENT_TASKS } from "@/lib/guardian/agent-link"
 import type { AgentTask, FindingCategory, FindingSeverity, FindingStatus } from "@/lib/guardian/api-types"
 
 /** The tabs of the Agent page. */
@@ -19,7 +21,7 @@ export const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
 
 /** What the status filter asks the API for. */
 export const statusesOf = (f: StatusFilter): FindingStatus[] | undefined =>
-  f === "all" ? undefined : f === "active" ? ["open", "acknowledged"] : [f]
+  f === "all" ? undefined : f === "active" ? ACTIVE : [f]
 
 /**
  * The page's choices, in the address so a link opens them: the tab (none
@@ -38,7 +40,6 @@ export interface AgentParams {
 }
 
 const TABS: AgentTab[] = ["findings", "runs", "setup"]
-const TASKS: AgentTask[] = ["hunt", "quantum-safety"]
 
 export const parseAgent = (sp: URLSearchParams, realm: string): AgentParams => ({
   tab: TABS.find((t) => t === sp.get("tab")) ?? "",
@@ -47,7 +48,7 @@ export const parseAgent = (sp: URLSearchParams, realm: string): AgentParams => (
   category: CATEGORIES.find((c) => c === sp.get("category")) ?? "",
   realm: realm === ALL_REALMS ? "" : realm,
   finding: sp.get("finding") ?? "",
-  task: TASKS.find((t) => t === sp.get("task")) ?? "",
+  task: AGENT_TASKS.find((t) => t === sp.get("task")) ?? "",
 })
 
 export const agentHref = (p: Partial<AgentParams>) => {
@@ -61,4 +62,13 @@ export const agentHref = (p: Partial<AgentParams>) => {
   if (p.task) q.set("task", p.task)
   const s = q.toString()
   return `/protect/agent${s ? `?${s}` : ""}`
+}
+
+/** A finding as the address names it: `realmId:id`. */
+export const findingRef = (realmId: string, id: string) => `${realmId}:${id}`
+
+/** The finding an address names, or null where it names none (no realm before the colon, or no id after it). */
+export const parseRef = (ref: string) => {
+  const at = ref.indexOf(":")
+  return at > 0 && at < ref.length - 1 ? { realmId: ref.slice(0, at), id: ref.slice(at + 1) } : null
 }

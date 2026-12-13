@@ -5,6 +5,7 @@ import { cn } from "cn"
 
 import { Card } from "@/components/ui/card"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { spanWords } from "@/components/console/agent/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, TableRefresh } from "@/components/console/data-toolbar"
 import {
@@ -22,19 +23,25 @@ import { useAgentRuns, useRefreshRuns } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { TASK_WORD } from "@/lib/guardian/agent-clients"
 import type { ApiAgentRun } from "@/lib/guardian/api-types"
-import { ftime, listWords, ms } from "@/lib/guardian/format"
+import { ftime, listWords, ms, plural } from "@/lib/guardian/format"
 import { mergedRecord } from "@/lib/query"
 
 /** A run, or the gap before one where a check-in was missed. */
-type Line = { kind: "run"; run: ApiAgentRun } | { kind: "gap"; key: string; from: string; to: string }
+type Line = { kind: "run"; run: ApiAgentRun } | { kind: "gap"; key: string; from: string | null; to: string }
 
-const hm = (iso: string) => ftime(iso).slice(-5)
-
-/** The hours between, said: "3 hours", "45 minutes". */
+/** The time between, said: "45 minutes", "3 hours", "4 days". */
 function span(from: string, to: string) {
   const m = Math.round((ms(to) - ms(from)) / 60_000)
-  return m < 120 ? `${m} minutes` : `${Math.round(m / 60)} hours`
+  if (m < 120) return plural(m, "minute")
+  const h = Math.round(m / 60)
+  return h < 48 ? plural(h, "hour") : plural(Math.round(h / 24), "day")
 }
+
+/** A missed check-in, said: how long, from when to when; or, its last run not loaded, only that it was missed. */
+const gapWords = (l: Extract<Line, { kind: "gap" }>) =>
+  l.from
+    ? `No check-in for ${span(l.from, l.to)}, ${spanWords(l.from, l.to)}.`
+    : "A check-in was missed before this run."
 
 /**
  * The person's own runs, both tasks', newest first: when each checked in,
@@ -43,8 +50,8 @@ function span(from: string, to: string) {
  */
 export function RunsTab() {
   const g = useConsole()
-  const hunt = useAgentRuns("hunt", true)
-  const quantum = useAgentRuns("quantum-safety", true)
+  const hunt = useAgentRuns("hunt")
+  const quantum = useAgentRuns("quantum-safety")
   const refresh = useRefreshRuns()
   const reads = [hunt, quantum]
   const record = mergedRecord(reads)
@@ -57,9 +64,11 @@ export function RunsTab() {
     const out: Line[] = []
     runs.forEach((run) => {
       out.push({ kind: "run", run })
+      // The run before is looked for in all of its task's loaded runs: the other task's log may stop sooner.
       if (run.gapBefore) {
-        const before = runs.find((r) => r.task === run.task && r.at < run.at)
-        if (before) out.push({ kind: "gap", key: `gap-${run.id}`, from: before.at, to: run.at })
+        const own = (run.task === "hunt" ? hunt : quantum).data ?? []
+        const before = own.find((r) => r.at < run.at)
+        out.push({ kind: "gap", key: `gap-${run.id}`, from: before?.at ?? null, to: run.at })
       }
     })
     return out
@@ -69,9 +78,7 @@ export function RunsTab() {
   const { pageRows, pager } = usePager(lines, 20)
   const realmNames = (ids: string[]) => listWords(ids.map((id) => g.realmById(id)?.name ?? id))
   const covered = (r: ApiAgentRun) =>
-    r.task === "hunt"
-      ? `${hm(r.from)} to ${hm(r.to)}`
-      : `Inventory, ${r.realms.length ? realmNames(r.realms) : "all realms"}`
+    r.task === "hunt" ? spanWords(r.from, r.to) : `Inventory, ${r.realms.length ? realmNames(r.realms) : "all realms"}`
 
   return (
     <section aria-label="Runs" className="flex min-h-0 flex-1 flex-col">
@@ -92,7 +99,7 @@ export function RunsTab() {
             {pageRows.map((l) =>
               l.kind === "gap" ? (
                 <li key={l.key} className="bg-destructive/4 px-4 py-2.5 text-xs">
-                  No check-in for {span(l.from, l.to)}, {hm(l.from)} to {hm(l.to)}.
+                  {gapWords(l)}
                 </li>
               ) : (
                 <li key={l.run.id} className="flex flex-col gap-0.5 px-4 py-2.5">
@@ -126,7 +133,7 @@ export function RunsTab() {
                   <TableRow key={l.key} className="bg-destructive/4 hover:bg-destructive/6">
                     <TableCell className={cn(tableCell, "font-mono text-foreground/60")}>—</TableCell>
                     <TableCell className={tableCell} colSpan={5}>
-                      No check-in for {span(l.from, l.to)}, {hm(l.from)} to {hm(l.to)}.
+                      {gapWords(l)}
                     </TableCell>
                   </TableRow>
                 ) : (

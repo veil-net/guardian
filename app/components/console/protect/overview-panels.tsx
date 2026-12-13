@@ -16,8 +16,19 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { ChartContainer } from "@/components/ui/chart"
-import { SEVERITY_TONE, SEVERITY_WORD, type FindingMark } from "@/components/console/agent/vocabulary"
-import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
+import {
+  FINDING_LEVEL,
+  findingLine,
+  SEVERITY_TONE,
+  SEVERITY_WORD,
+  type FindingMark,
+} from "@/components/console/agent/vocabulary"
+import {
+  ATTENTION_LEVELS,
+  AttentionList,
+  type AttentionItem,
+  type AttentionLevel,
+} from "@/components/console/attention-list"
 import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { FactList, linkText, Loading, Meter, PanelHeader, StatusDot, ToneMark } from "@/components/console/primitives"
@@ -36,11 +47,11 @@ import {
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
-import { useConsole, type RealmView } from "@/hooks/use-console"
+import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
 import { ago, fday, ftime, plural, tierLabel } from "@/lib/guardian/format"
-import { meterTone, timeLeftTone, timeLeftWord, toneBadge, toneText, type Tone } from "@/lib/guardian/tone"
+import { meterTone, timeLeftTone, timeLeftWord, toneBadge, type Tone } from "@/lib/guardian/tone"
 import { ReadError } from "@/components/console/states"
 import { NoMatch } from "@/components/console/data-toolbar"
 
@@ -82,10 +93,12 @@ function MapNode({ x, mark, onFocusNode }: { x: Reading; mark?: FindingMark; onF
         <span className="min-w-0 truncate">
           <span className="sr-only">Open </span>
           <span className="font-mono">{n.name}</span>
+          {/* A level is its mark beside words in the page's colour, never red text. */}
           {mark && (
-            <span className={cn("text-xs font-medium", toneText[SEVERITY_TONE[mark.severity]])}>
+            <span className="text-xs">
               {" "}
-              · {SEVERITY_WORD[mark.severity]} finding
+              · <ToneMark tone={SEVERITY_TONE[mark.severity]} className="mr-1" />
+              {SEVERITY_WORD[mark.severity]} finding
             </span>
           )}
           {meta && <span className="text-xs text-muted-foreground"> · {meta}</span>}
@@ -228,8 +241,8 @@ function Reached({ readings }: { readings: Reading[] }) {
  * is the way in by keyboard: behind List view, over the picture's side (there
  * while the scene loads too), and the map itself without WebGL. The card
  * carries what the scene drew and where its camera is as `data-*`. A node with
- * an open finding (`marks`, for a role that reads findings) says so in its
- * list row and its panel; its block in the picture is drawn as before.
+ * an open finding (`marks`, for a role that reads findings) says so in its tag
+ * over its block in the picture, its list row and its panel.
  */
 export function NetworkMap({ className, marks }: { className?: string; marks?: ReadonlyMap<string, FindingMark> }) {
   const g = useConsole()
@@ -297,12 +310,26 @@ export function NetworkMap({ className, marks }: { className?: string; marks?: R
  * The nodes that need someone, worst first, grouped by severity: an expired
  * credential or a block is Critical, a credential within 7 days High, a node
  * not reporting or not exporting Low; a node with an open finding at the
- * finding's level (`findings`, for a role that reads them). Each with its
- * credential's meter and the button that opens it.
+ * finding's level (`findings`, its worst one, for a role that reads them).
+ * Each node once, at the worse of the two where it has both, its line saying
+ * both; with its credential's meter and the button that opens what is worse.
  */
-export function NodesNeedingAttention({ className, findings = [] }: { className?: string; findings?: AttentionItem[] }) {
+export function NodesNeedingAttention({
+  className,
+  findings,
+}: {
+  className?: string
+  findings?: ReadonlyMap<string, FindingMark>
+}) {
   const g = useConsole()
   const LEVEL: Record<Tone, AttentionLevel> = { bad: "critical", warn: "high", default: "medium", muted: "low", ok: "low" }
+  const worse = (a: AttentionLevel, b: AttentionLevel) => ATTENTION_LEVELS.indexOf(a) < ATTENTION_LEVELS.indexOf(b)
+  const title = (n: NodeView) => (
+    <>
+      <span className="font-mono font-medium">{n.name}</span> <span className="text-muted-foreground">· {n.realmName}</span>
+    </>
+  )
+  const cared = new Set<string>()
   const items: AttentionItem[] = g.active
     .map(g.nodeView)
     .map((n) => ({ n, t: g.telemetryOf(n) }))
@@ -311,23 +338,41 @@ export function NodesNeedingAttention({ className, findings = [] }: { className?
       return care ? [{ ...r, care }] : []
     })
     .sort((a, b) => a.care.rank - b.care.rank || a.n.days - b.n.days)
-    .map(({ n, care }): AttentionItem => ({
-      key: n.id,
-      level: LEVEL[care.tone],
-      area: "Protect",
-      title: (
-        <>
-          <span className="font-mono font-medium">{n.name}</span> <span className="text-muted-foreground">· {n.realmName}</span>
-        </>
-      ),
-      sub: care.why,
-      action: "Open node",
-      name: n.name,
-      onOpen: () => g.openNode(n.id),
-      aside: <CredentialMeter n={n} />,
-    }))
-    // A node with an open finding joins at the finding's level, the finding its line.
-    .concat(findings)
+    .map(({ n, care }): AttentionItem => {
+      cared.add(n.id)
+      const m = findings?.get(n.id)
+      const finding = m && worse(FINDING_LEVEL[m.severity], LEVEL[care.tone])
+      return {
+        key: n.id,
+        level: finding ? FINDING_LEVEL[m.severity] : LEVEL[care.tone],
+        area: "Protect",
+        title: title(n),
+        sub: m ? `${care.why} · ${findingLine(m)}` : care.why,
+        name: n.name,
+        ...(finding ? { action: "Open finding", href: m.href } : { action: "Open node", onOpen: () => g.openNode(n.id) }),
+        aside: <CredentialMeter n={n} />,
+      }
+    })
+    // A node with an open finding and nothing else joins at the finding's level, the finding its line.
+    .concat(
+      g.active
+        .filter((x) => !cared.has(x.id) && findings?.has(x.id))
+        .map(g.nodeView)
+        .map((n): AttentionItem => {
+          const m = findings!.get(n.id)!
+          return {
+            key: `finding-${n.id}`,
+            level: FINDING_LEVEL[m.severity],
+            area: "Agent",
+            title: title(n),
+            sub: findingLine(m),
+            action: "Open finding",
+            name: n.name,
+            href: m.href,
+            aside: <CredentialMeter n={n} />,
+          }
+        })
+    )
   return (
     <AttentionList
       className={className}

@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import { CheckIcon } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -9,13 +10,23 @@ import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
-import { checkInState } from "@/components/console/agent/vocabulary"
+import {
+  ADMIN_ONLY,
+  BLOCK_TITLE,
+  blockLine,
+  checkInState,
+  hasCheckedIn,
+  TASK_LINE,
+} from "@/components/console/agent/vocabulary"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
 import { InfoTip } from "@/components/console/info-tip"
-import { InlineEdit } from "@/components/console/inline-edit"
-import { Blocked, Loading, Segmented, StatusDot } from "@/components/console/primitives"
+import { EditButton, EditForm, InlineEdit, useEditing } from "@/components/console/inline-edit"
+import { swap } from "@/components/console/motion"
+import { Loading, Segmented, StatusDot } from "@/components/console/primitives"
+import { serviceAccountStatus, useMcpUrl } from "@/components/console/service-account-dialogs"
 import { ReadError, type Retryable } from "@/components/console/states"
+import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
 import {
   useAgentAccount,
   useAgentLinks,
@@ -37,23 +48,27 @@ import {
   type ClientId,
   type ScheduleId,
 } from "@/lib/guardian/agent-clients"
-import type { AgentTask, ApiAgentAccount, ApiAgentTask } from "@/lib/guardian/api-types"
-import { ago, ftime, listWords } from "@/lib/guardian/format"
+import { AGENT_TASKS } from "@/lib/guardian/agent-link"
+import type {
+  AgentTask,
+  ApiAgentAccount,
+  ApiAgentLink,
+  ApiAgentTask,
+  ApiServiceAccount,
+} from "@/lib/guardian/api-types"
+import { ago, daysLeft, fdate, fday, ftime, listWords } from "@/lib/guardian/format"
 
-const TASKS: AgentTask[] = ["hunt", "quantum-safety"]
-
-/** The MCP endpoint every client is given: the API's, at `/mcp`. */
-export const useMcpUrl = () => {
-  const g = useConsole()
-  return `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
-}
+/** Whether this person's role lets their agent do a task, or block nodes: hunting is every manager's, the rest an admin's. */
+const mayDo = (isAdmin: boolean, what: AgentTask | "block") => what === "hunt" || isAdmin
 
 /**
  * Setup, in the order a person does it: turn on what the agent does, connect
  * an AI client, give it the prompt, and run it on a schedule. Each step is
- * ticked once it is done, and each is where its values are changed.
+ * ticked once it is done, and each is where its values are changed. `task`
+ * is the one a link asked for (Discover's card asks for the plan's): turned
+ * on first, or, once there is an account, offered first.
  */
-export function AgentSetup({ task = "hunt" }: { task?: AgentTask }) {
+export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask; asked?: boolean }) {
   const g = useConsole()
   const account = useAgentAccount(g.isManager)
   const tasks = useAgentTasks(g.isManager)
@@ -72,23 +87,34 @@ export function AgentSetup({ task = "hunt" }: { task?: AgentTask }) {
     )
 
   const a = account.data
-  const made = !!a.account
+  const sa = a.account
+  // Made, working, and doing something: a disabled or expired account, or one with every task off, is not done.
+  const made = !!sa
+  const working = !!sa && serviceAccountStatus(sa).active && AGENT_TASKS.some((t) => a.tasks[t])
   const linked = (links.data?.length ?? 0) > 0
-  const checkedIn = (tasks.data ?? []).some((t) => t.lastCheckIn)
+  const checkedIn = hasCheckedIn(tasks.data)
   return (
     <Card className="gap-0 py-0">
       <ol aria-label="Setup">
-        <SetupStep n={1} done={made} title="Turn on what the agent does">
-          <TurnOn account={a} task={task} />
+        <SetupStep n={1} done={working} title="Turn on what the agent does">
+          <TurnOn account={a} task={task} asked={asked} />
         </SetupStep>
         <SetupStep n={2} done={linked || checkedIn} title="Connect your AI" off={!made}>
-          {made && <Connect account={a} />}
+          {sa && <Connect account={a} sa={sa} links={links} />}
         </SetupStep>
         <SetupStep n={3} done={checkedIn} title="Give it the prompt" off={!made}>
           {made && <Prompt account={a} />}
         </SetupStep>
         <SetupStep n={4} done={checkedIn} title="Run it on a schedule" off={!made}>
-          {made && <Schedule tasks={tasks.data ?? []} pending={tasks.isPending} error={tasks.error} retry={tasks} />}
+          {made && (
+            <Schedule
+              account={a}
+              tasks={tasks.data ?? []}
+              pending={tasks.isPending}
+              error={tasks.error}
+              retry={tasks}
+            />
+          )}
         </SetupStep>
       </ol>
     </Card>
@@ -120,7 +146,8 @@ function SetupStep({
           done ? "bg-primary text-primary-foreground" : "bg-muted"
         )}
       >
-        {done ? <CheckIcon aria-hidden className="size-3.5" /> : n}
+        {/* The heading says the step's number: the badge's is for the eye. */}
+        {done ? <CheckIcon aria-hidden className="size-3.5" /> : <span aria-hidden>{n}</span>}
         {done && <span className="sr-only">Done: </span>}
       </span>
       <div className="flex min-w-0 flex-col gap-3">
@@ -133,8 +160,12 @@ function SetupStep({
   )
 }
 
-/** Step 1: the account, each task on or off, whether it may block nodes, and its secret. */
-function TurnOn({ account: a, task }: { account: ApiAgentAccount; task: AgentTask }) {
+/**
+ * Step 1: the account and how it stands, each task on or off, whether it may
+ * block nodes, and its secret. A task a link asked for that is still off is
+ * offered first.
+ */
+function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: AgentTask; asked: boolean }) {
   const g = useConsole()
   const sa = a.account
   if (!sa)
@@ -149,14 +180,28 @@ function TurnOn({ account: a, task }: { account: ApiAgentAccount; task: AgentTas
         </div>
       </div>
     )
+  const state = serviceAccountStatus(sa)
+  // A task already on that this role may turn on: turning it on again is how the API re-scopes and renews the account.
+  const again = AGENT_TASKS.find((t) => a.tasks[t] && mayDo(g.isAdmin, t))
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-xs text-muted-foreground">
-        <span className="font-mono text-foreground">{sa.name}</span> ·{" "}
-        {sa.realmScope === "all" ? "all realms" : listWords(sa.realmIds.map((id) => g.realmById(id)?.name ?? id))}
-      </p>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+        <span className="font-mono text-foreground">{sa.name}</span>
+        {" · "}
+        <AgentRealms sa={sa} task={again} />
+        {" · "}
+        <span className="inline-flex items-center gap-1.5 text-foreground">
+          <StatusDot tone={state.tone} className="size-2" />
+          {state.label}
+        </span>
+        <AccountExpiry sa={sa} />
+      </div>
+      {(!state.active || endsSoon(sa)) && (
+        <AccountNotice sa={sa} label={state.label} on={AGENT_TASKS.some((t) => a.tasks[t])} task={again} />
+      )}
+      {asked && !a.tasks[task] && mayDo(g.isAdmin, task) && <AddTask task={task} />}
       <ul aria-label="What it does" className="flex flex-col divide-y border">
-        {TASKS.map((t) => (
+        {AGENT_TASKS.map((t) => (
           <TaskSwitch key={t} task={t} on={a.tasks[t]} />
         ))}
         <BlockSwitch on={a.blockNodes} />
@@ -170,92 +215,308 @@ function TurnOn({ account: a, task }: { account: ApiAgentAccount; task: AgentTas
   )
 }
 
-const TASK_LINE: Record<AgentTask, string> = {
-  hunt: "Reads flow records and writes findings here.",
-  "quantum-safety": "Reads the inventory and writes its analysis to Discover's plan and report.",
+/** How near its end turning a task on renews the account, as the API's `RENEW_WITHIN_MS` is. */
+const RENEW_WITHIN_DAYS = 30
+
+/** An active account within a month of its end: turning a task on renews it now. */
+const endsSoon = (sa: ApiServiceAccount) => !sa.expired && !!sa.expiresAt && daysLeft(sa.expiresAt) <= RENEW_WITHIN_DAYS
+
+/**
+ * Why no AI client can reach guardian as the agent, or soon will not, and how
+ * that ends. An account expired or within a month of its end is renewed for a
+ * year by turning a task on, the one it already does when it does one; one
+ * paused because every task went off is enabled by turning one on; one an
+ * admin disabled stays so until an admin enables it on Service accounts.
+ */
+function AccountNotice({
+  sa,
+  label,
+  on,
+  task,
+}: {
+  sa: ApiServiceAccount
+  label: string
+  on: boolean
+  task: AgentTask | undefined
+}) {
+  const g = useConsole()
+  const turnOn = useTurnOnTask()
+  const [error, setError] = React.useState("")
+  async function renew(t: AgentTask) {
+    setError("")
+    try {
+      await turnOn.mutateAsync({ task: t })
+      g.flash("Your agent's account is renewed for a year.")
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+  const renewal = task ? "Renew it for another year." : "Turn a task on to renew it for a year."
+  const words =
+    label === "Disabled"
+      ? on
+        ? `Its account is disabled: no AI client can reach guardian as it. ${g.isAdmin ? "An admin disabled it: enable it again on Service accounts." : "An admin disabled it: ask one to enable it again on Service accounts."}`
+        : "Its account is paused while every task is off: turn one on to enable it again."
+      : label === "Expired"
+        ? `Its account has expired: no AI client can reach guardian as it. ${renewal}`
+        : `Its account expires on ${sa.expiresAt ? fdate(sa.expiresAt) : "soon"}, and its AI clients stop with it. ${renewal}`
+  const renews = label !== "Disabled"
+  return (
+    <div
+      role="status"
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-xs",
+        label === "Active" ? "bg-muted/50" : "bg-destructive/8"
+      )}
+    >
+      <span className="min-w-0 flex-1">
+        {words}
+        {error && <span className="block text-destructive">{error}</span>}
+      </span>
+      {renews && task && (
+        <Button size="sm" variant="outline" onClick={() => void renew(task)} disabled={turnOn.isPending}>
+          {turnOn.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+          {turnOn.isPending ? "Renewing…" : "Renew"}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The agent's realms at rest, and the pencil that changes them. The API
+ * re-scopes the account when a task is turned on with realms, so the save
+ * turns on again one it already does; with none on, the pencil says so.
+ */
+function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | undefined }) {
+  const g = useConsole()
+  const { editing, pencil, open, close } = useEditing()
+  const words = sa.realmScope === "all" ? "all realms" : listWords(sa.realmIds.map((id) => g.realmById(id)?.name ?? id))
+  return (
+    <AnimatePresence mode="wait" initial={false}>
+      {editing && task ? (
+        <RealmsForm key="edit" sa={sa} task={task} onDone={close} />
+      ) : (
+        <motion.span key="view" {...swap} className="inline-flex items-center gap-0.5">
+          {words}
+          <EditButton
+            ref={pencil}
+            label="the agent's realms"
+            onClick={open}
+            disabled={task ? undefined : "Turn a task on first: its realms change with it."}
+          />
+        </motion.span>
+      )}
+    </AnimatePresence>
+  )
+}
+
+function RealmsForm({ sa, task, onDone }: { sa: ApiServiceAccount; task: AgentTask; onDone: () => void }) {
+  const g = useConsole()
+  const turnOn = useTurnOnTask()
+  // A manager of some realms gives it some of those they operate; anyone else every realm or chosen sub-realms.
+  const scoped = g.scopedManager
+  const [scope, setScope] = React.useState<"all" | "specific">(!scoped && sa.realmScope === "all" ? "all" : "specific")
+  const [ids, setIds] = React.useState<string[]>(sa.realmScope === "specific" ? sa.realmIds : [])
+  const [error, setError] = React.useState("")
+  const options: SubRealmOption[] = scoped
+    ? g.memberships
+        .filter((m) => m.access === "operator")
+        .map((m) => ({ id: m.realmId, name: m.realmName, cidr: g.realmById(m.realmId)?.cidr ?? "" }))
+    : g.realms
+        .filter((r) => r.depth > 0 && r.status !== "archived")
+        .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr }))
+
+  async function save() {
+    if (scope === "specific" && ids.length === 0) return setError("Choose at least one realm.")
+    setError("")
+    try {
+      await turnOn.mutateAsync({ task, realmScope: scope, ...(scope === "specific" ? { realmIds: ids } : {}) })
+      g.flash(
+        scope === "all"
+          ? "Your agent now sees every realm."
+          : `Your agent now sees ${listWords(ids.map((id) => options.find((o) => o.id === id)?.name ?? id))}.`
+      )
+      onDone()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <EditForm
+      label="the agent's realms"
+      onSubmit={() => void save()}
+      onCancel={onDone}
+      pending={turnOn.isPending}
+      error={error}
+      className="w-full basis-full py-1"
+    >
+      {!scoped && (
+        <Segmented
+          label="Realms it may see"
+          value={scope}
+          onValueChange={(v) => {
+            setScope(v)
+            setError("")
+          }}
+          items={[
+            { value: "all", label: "All realms" },
+            { value: "specific", label: "Chosen realms" },
+          ]}
+        />
+      )}
+      {scope === "specific" && (
+        <SubRealmMultiSelect
+          options={options}
+          selectedIds={ids}
+          onChange={(next) => {
+            setIds(next)
+            setError("")
+          }}
+        />
+      )}
+    </EditForm>
+  )
+}
+
+/** When the agent's account stops working: an account lasts a year from when it was made, or last renewed. */
+function AccountExpiry({ sa }: { sa: ApiServiceAccount }) {
+  if (!sa.expiresAt) return null
+  return (
+    <span>
+      · {sa.expired ? "expired" : "expires"} <span className="font-mono tabular-nums">{fday(sa.expiresAt)}</span>
+    </span>
+  )
+}
+
+/** The task a link asked for, offered first: "Add plan and report to your agent". */
+function AddTask({ task }: { task: AgentTask }) {
+  const turnOn = useTurnOnTask()
+  const g = useConsole()
+  const [error, setError] = React.useState("")
+  async function add() {
+    setError("")
+    try {
+      await turnOn.mutateAsync({ task })
+      g.flash(`${TASK_WORD[task]} turned on.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border bg-muted/50 px-3 py-2.5">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-sm font-medium">Add {TASK_WORD[task].toLowerCase()} to your agent</span>
+        <span className="text-xs text-foreground/60">
+          {error ? <span className="text-destructive">{error}</span> : TASK_LINE[task]}
+        </span>
+      </span>
+      <Button onClick={() => void add()} disabled={turnOn.isPending} className="max-sm:w-full">
+        {turnOn.isPending && <Spinner data-icon="inline-start" aria-hidden />}
+        {turnOn.isPending ? "Adding…" : `Add ${TASK_WORD[task].toLowerCase()}`}
+      </Button>
+    </div>
+  )
+}
+
+/**
+ * One of step 1's switches: its title, its line (or the API's refusal), and
+ * the switch. Left out for a role that may not turn it on while it is off; a
+ * switch that is on can always be turned off, whatever the role is now.
+ */
+function SwitchRow({
+  title,
+  line,
+  on,
+  may,
+  pending,
+  change,
+}: {
+  title: string
+  line: string
+  on: boolean
+  may: boolean
+  pending: boolean
+  change: (next: boolean) => Promise<unknown>
+}) {
+  const [error, setError] = React.useState("")
+  const id = React.useId()
+  if (!may && !on) return null
+
+  async function flip(next: boolean) {
+    setError("")
+    try {
+      await change(next)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <li className="flex items-center gap-3 px-3 py-2.5 max-md:min-h-14">
+      <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5">
+        <span className="text-sm font-medium">{title}</span>
+        <span className="text-xs text-muted-foreground">
+          {error ? <span className="text-destructive">{error}</span> : line}
+        </span>
+      </label>
+      {pending && <Spinner aria-label="Saving" />}
+      <Switch id={id} checked={on} disabled={pending || (!may && !on)} onCheckedChange={(v) => void flip(v)} />
+    </li>
+  )
 }
 
 function TaskSwitch({ task, on }: { task: AgentTask; on: boolean }) {
   const g = useConsole()
   const turnOn = useTurnOnTask()
   const turnOff = useTurnOffTask()
-  const [error, setError] = React.useState("")
-  const id = React.useId()
-  const may = task === "hunt" || g.isAdmin
-  const pending = turnOn.isPending || turnOff.isPending
-
-  async function change(next: boolean) {
-    setError("")
-    try {
-      if (next) await turnOn.mutateAsync({ task })
-      else await turnOff.mutateAsync(task)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const sw = <Switch id={id} checked={on} disabled={!may || pending} onCheckedChange={(v) => void change(v)} />
+  const may = mayDo(g.isAdmin, task)
   return (
-    <li className="flex items-center gap-3 px-3 py-2.5 max-md:min-h-14">
-      <label htmlFor={id} className={cn("flex min-w-0 flex-1 flex-col gap-0.5", may && "cursor-pointer")}>
-        <span className="text-sm font-medium">{TASK_WORD[task]}</span>
-        <span className="text-xs text-muted-foreground">
-          {error ? <span className="text-destructive">{error}</span> : TASK_LINE[task]}
-        </span>
-      </label>
-      {pending && <Spinner aria-label="Saving" />}
-      {may ? sw : <Blocked reason="Publishing Discover's plan and report is an admin's.">{sw}</Blocked>}
-    </li>
+    <SwitchRow
+      title={TASK_WORD[task]}
+      // Still on for a role that no longer may: say why it can only go off.
+      line={may || !on ? TASK_LINE[task] : `${TASK_LINE[task]} ${ADMIN_ONLY[task as "quantum-safety"]}`}
+      on={on}
+      may={may}
+      pending={turnOn.isPending || turnOff.isPending}
+      change={(next) => (next ? turnOn.mutateAsync({ task }) : turnOff.mutateAsync(task))}
+    />
   )
 }
 
 function BlockSwitch({ on }: { on: boolean }) {
   const g = useConsole()
   const set = useSetBlockNodes()
-  const [error, setError] = React.useState("")
-  const id = React.useId()
-
-  async function change(next: boolean) {
-    setError("")
-    try {
-      await set.mutateAsync(next)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  const sw = (
-    <Switch id={id} checked={on} disabled={!g.isAdmin || set.isPending} onCheckedChange={(v) => void change(v)} />
-  )
+  const may = mayDo(g.isAdmin, "block")
   return (
-    <li className="flex items-center gap-3 px-3 py-2.5 max-md:min-h-14">
-      <label htmlFor={id} className={cn("flex min-w-0 flex-1 flex-col gap-0.5", g.isAdmin && "cursor-pointer")}>
-        <span className="text-sm font-medium">Let it block nodes itself</span>
-        <span className="text-xs text-muted-foreground">
-          {error ? (
-            <span className="text-destructive">{error}</span>
-          ) : on ? (
-            "On: it may block a node it finds attacking, and says so in the finding."
-          ) : (
-            "Off: it only suggests a block, and a person presses the button."
-          )}
-        </span>
-      </label>
-      {set.isPending && <Spinner aria-label="Saving" />}
-      {g.isAdmin ? sw : <Blocked reason="Blocking nodes is an admin's.">{sw}</Blocked>}
-    </li>
+    <SwitchRow
+      title={BLOCK_TITLE}
+      line={may || !on ? blockLine(on) : `${blockLine(on)} ${ADMIN_ONLY.block}`}
+      on={on}
+      may={may}
+      pending={set.isPending}
+      change={(next) => set.mutateAsync(next)}
+    />
   )
 }
 
 /** Step 2: what to paste into each client, the clients linked by OAuth, and where they may return. */
-function Connect({ account: a }: { account: ApiAgentAccount }) {
+function Connect({
+  account: a,
+  sa,
+  links,
+}: {
+  account: ApiAgentAccount
+  sa: ApiServiceAccount
+  links: ReturnType<typeof useAgentLinks>
+}) {
   const g = useConsole()
   const mcpUrl = useMcpUrl()
-  const links = useAgentLinks(true)
   const redirects = useSetAgentRedirects()
   const [client, setClient] = React.useState<ClientId>("claude-code")
   const c = CLIENTS.find((x) => x.id === client) ?? CLIENTS[0]
-  const text = c.text({ mcpUrl, clientId: a.account?.clientId ?? "" })
+  const text = c.text({ mcpUrl, clientId: sa.clientId })
 
   return (
     <div className="flex flex-col gap-3">
@@ -274,8 +535,8 @@ function Connect({ account: a }: { account: ApiAgentAccount }) {
       <p className="text-xs text-muted-foreground">
         The client secret is shown once, when the account is made or its secret rotated.{" "}
         <span className="inline-flex items-center gap-1">
-          Client ID <span className="font-mono text-foreground">{a.account?.clientId}</span>
-          <CopyButton value={a.account?.clientId ?? ""} label="Copy the client ID" />
+          Client ID <span className="font-mono text-foreground">{sa.clientId}</span>
+          <CopyButton value={sa.clientId} label="Copy the client ID" />
         </span>
       </p>
 
@@ -283,39 +544,11 @@ function Connect({ account: a }: { account: ApiAgentAccount }) {
         <h3 className="flex items-center gap-1.5 text-xs font-semibold">
           Linked clients
           <InfoTip label="About linked clients">
-            Clients that sign in by OAuth, each approved by you once. Unlinking one stops its tokens.
+            Clients that sign in by OAuth, each approved by you once. Unlinking one refuses its next refresh; a token it
+            already holds works until it expires. To cut every client off at once, rotate the secret.
           </InfoTip>
         </h3>
-        {links.isPending ? (
-          <Loading label="Loading linked clients…" lines={1} />
-        ) : links.error ? (
-          <ReadError title="Linked clients could not be loaded" error={links.error} retry={links} />
-        ) : !links.data?.length ? (
-          <p className="text-xs text-muted-foreground">
-            None yet. A client that signs in by OAuth shows here once you approve it.
-          </p>
-        ) : (
-          <ul aria-label="Linked clients" className="divide-y border">
-            {links.data.map((l) => (
-              <li key={l.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
-                <span className="min-w-0 flex-1 text-sm">
-                  <span className="font-medium">{l.client}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {" "}
-                    · approved by {g.session.username} {ftime(l.createdAt)} · last used {ago(l.usedAt)}
-                  </span>
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => g.openModal({ kind: "agent-unlink", linkId: l.id, client: l.client })}
-                >
-                  Unlink
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
+        <LinkedClients links={links} owner={g.session.username} />
         <div className="flex flex-col gap-1 text-xs">
           <span className="flex items-center gap-1.5 text-muted-foreground">
             Allowed redirect addresses
@@ -354,9 +587,43 @@ function Connect({ account: a }: { account: ApiAgentAccount }) {
   )
 }
 
+function LinkedClients({ links, owner }: { links: ReturnType<typeof useAgentLinks>; owner: string }) {
+  const g = useConsole()
+  if (links.isPending) return <Loading label="Loading linked clients…" lines={1} />
+  if (links.error) return <ReadError title="Linked clients could not be loaded" error={links.error} retry={links} />
+  if (!links.data?.length)
+    return (
+      <p className="text-xs text-muted-foreground">
+        None yet. A client that signs in by OAuth shows here once you approve it.
+      </p>
+    )
+  return (
+    <ul aria-label="Linked clients" className="divide-y border">
+      {links.data.map((l: ApiAgentLink) => (
+        <li key={l.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+          <span className="min-w-0 flex-1 text-sm">
+            <span className="font-medium">{l.client}</span>
+            <span className="text-xs text-muted-foreground">
+              {" "}
+              · approved by {owner} {ftime(l.createdAt)} · last used {ago(l.usedAt)}
+            </span>
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => g.openModal({ kind: "agent-unlink", linkId: l.id, client: l.client })}
+          >
+            Unlink
+          </Button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** Step 3: the prompt for each task that is on, to copy. */
 function Prompt({ account: a }: { account: ApiAgentAccount }) {
-  const on = TASKS.filter((t) => a.tasks[t])
+  const on = AGENT_TASKS.filter((t) => a.tasks[t])
   if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to see its prompt.</p>
   return (
     <div className="flex flex-col gap-3">
@@ -373,13 +640,15 @@ function Prompt({ account: a }: { account: ApiAgentAccount }) {
   )
 }
 
-/** Step 4: how often each task is expected (overdue is judged against it), and a way to run it that often. */
+/** Step 4: how often each task that is on is expected (overdue is judged against it), and a way to run it that often. */
 function Schedule({
+  account: a,
   tasks,
   pending,
   error,
   retry,
 }: {
+  account: ApiAgentAccount
   tasks: ApiAgentTask[]
   pending: boolean
   error: Error | null
@@ -388,7 +657,8 @@ function Schedule({
   const [way, setWay] = React.useState<ScheduleId>("cron")
   if (pending) return <Loading label="Loading the schedule…" lines={2} />
   if (error) return <ReadError title="The schedule could not be loaded" error={error} retry={retry} />
-  const on = tasks.filter((t) => t.enabled)
+  // Which tasks are on is the account's to say, as step 3 reads it; each one's schedule is its task's.
+  const on = tasks.filter((t) => a.tasks[t.task])
   if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to schedule it.</p>
   const w = SCHEDULES.find((x) => x.id === way) ?? SCHEDULES[0]
   const text = w.text(on.map((t) => ({ task: t.task, minutes: t.cadenceMinutes })))

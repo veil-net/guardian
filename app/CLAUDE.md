@@ -47,8 +47,9 @@ ESLint enforces the mechanical parts: `fetch` outside `hooks/` (and
 `use-realm-members.ts`, `use-nodes.ts`, `use-renewals.ts`, `use-telemetry.ts`,
 `use-node-metrics.ts`, `use-inventory.ts`, `use-conflux.ts`, `use-control.ts`,
 `use-certificates.ts`, `use-accounts.ts`, `use-service-accounts.ts`,
-`use-audit.ts`, `use-me.ts`. Each file owns its resource end to end:
-its key factory, its `queryOptions`, its reads and its writes, exported from one
+`use-audit.ts`, `use-me.ts`, `use-agent.ts` (a person's own AI agent: its
+account, tasks, links and runs), `use-findings.ts` (what agents found, and what
+people decide). Each file owns its resource end to end: its key factory, its `queryOptions`, its reads and its writes, exported from one
 block at the bottom. Components import the hook — `useRealms()`,
 `useCommissionNode()` — and never assemble a query themselves.
 `hooks/use-console.ts` composes them for the pages and only reads (and holds
@@ -107,8 +108,11 @@ telemetryKeys.telemetry(realmId)     ["realms", realmId, "telemetry"]
 telemetryKeys.series(realmId, range) ["realms", realmId, "telemetry", "series", { range }]
 telemetryKeys.flows(realmId, w, top) ["realms", realmId, "telemetry", "flows", { window, top }]
 inventoryKeys.plan(realmId, filters) ["realms", realmId, "inventory", "plan", { window, source, policy }]
-inventoryKeys.readiness(id, filters) ["realms", realmId, "inventory", "report", { window, source, policy }]
-inventoryKeys.allReadiness(filters)  ["inventory", "report", { window, source, policy }]
+inventoryKeys.readiness(id, filters) ["realms", realmId, "inventory", "report", { window, source, policy, narrative }]
+inventoryKeys.allReadiness(filters)  ["inventory", "report", { window, source, policy, narrative }]
+inventoryKeys.agentPlan(id)          ["realms", realmId, "inventory", "plan", "agent"]
+inventoryKeys.narrative(id)          ["realms", realmId, "inventory", "report", "narrative"]
+inventoryKeys.allNarrative           ["inventory", "report", "narrative"]
 controlKeys.all                      ["control-events"]
 controlKeys.latest()                 ["control-events", { limit }]
 controlKeys.blocks(realmId)          ["realms", realmId, "blocks"]
@@ -135,6 +139,16 @@ auditKeys.audits                     ["audit", "audits"]
 auditKeys.auditOf(id)                ["audit", "audits", auditId]
 auditKeys.auditEvidence(id)          ["audit", "audits", auditId, "evidence"]
 meKeys.me                            ["auth", "me"]
+agentKeys.account                    ["agent", "account"]
+agentKeys.links                      ["agent", "account", "links"]
+agentKeys.tasks                      ["agent", "tasks"]
+agentKeys.runs(task)                 ["agent", "runs", { task }]
+findingKeys.list(filters)            ["findings", "list", { realm, status, severity, category }]
+findingKeys.latest(limit)            ["findings", "latest", { limit }]
+findingKeys.summary(key)             ["findings", "summary", { realm, days, tz, day }]
+findingKeys.finding(realmId, id)     ["realms", realmId, "findings", findingId]
+findingKeys.coverage(realmId)        ["realms", realmId, "flow-records", "coverage"]
+findingKeys.rerun(realmId, query)    ["realms", realmId, "flow-records", query]
 ```
 
 - A child factory imports its parent's (`nodeKeys` builds on `realmKeys`); a
@@ -155,6 +169,7 @@ each document also has its own key. Hooks that compose several collections
 flatten the maps for the page. A read across every realm is one query per
 realm under that realm's own key, combined in the browser: `useRealmTelemetry`,
 `useRealmHours` (each realm's hour summed slot by slot), `useRealmInventoryMachines`,
+`useFlowCoverage` (which of each realm's nodes the flow store observes),
 `useAllRealmFlows` (Protect's network view: every realm's last hour of flows
 at its top 100, from the one `flowsQuery` the Telemetry page's `useRealmFlows`
 reads too, so the two share entries; never polled),
@@ -162,7 +177,8 @@ and `useRealmInventories`, whose entries are a
 one-realm read's own, so the Overview's sums and Discover's pages share one
 cache. `useScopedInventory` sums them into the one shape every Discover page
 draws, one realm or all, and `useScopedPlan` puts each realm's migration plan
-in the plan's order. Where the API answers across realms itself, the read is
+in the plan's order, and `useScopedAgentPlans` reads each realm's AI agent plan, never polled:
+it changes only when the agent publishes one. Where the API answers across realms itself, the read is
 one: `useLatestControlEvents` is `GET /control-events?limit=5`, every realm's
 latest under `controlKeys.latest()`.
 

@@ -19,6 +19,7 @@ import { toast } from "@/components/ui/toast"
 import { accountKeys } from "@/hooks/use-accounts"
 import { pkiKeys } from "@/hooks/use-certificates"
 import { serviceAccountKeys } from "@/hooks/use-service-accounts"
+import { useAgentSummary } from "@/hooks/use-findings"
 import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
@@ -497,6 +498,8 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
+  // The nav's badge: an admin's or manager's open findings in every realm, the same entry the Agent page reads.
+  useAgentSummary("", op.role === "admin" || op.role === "manager", live)
 }
 
 /**

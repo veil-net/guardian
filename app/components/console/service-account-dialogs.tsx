@@ -389,9 +389,20 @@ export function ServiceAccountSecretDialog() {
   )
 }
 
+/**
+ * guardian's MCP endpoint: the API's, at `/mcp`. The service-account routes
+ * answer it too (`mcpUrl`), and a dialog given one shows that; a role that
+ * reads no service account (the agent's owner) has this alone.
+ */
+export const useMcpUrl = () => {
+  const g = useConsole()
+  return `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
+}
+
 function ServiceAccountSecretContent({ shown }: { shown: SecretOverlay }) {
   const g = useConsole()
-  const mcpUrl = shown.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
+  const derived = useMcpUrl()
+  const mcpUrl = shown.mcpUrl ?? derived
   const [copiedSnippet, setCopiedSnippet] = React.useState(false)
   const basic = toBase64Utf8(`${shown.clientId}:${shown.clientSecret}`)
   const snippet = JSON.stringify(

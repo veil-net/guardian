@@ -7,8 +7,14 @@ import { cn } from "cn"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { findingRef } from "@/components/console/agent/finding-sheet"
-import { STATUS_FILTERS, statusesOf, type AgentParams, type StatusFilter } from "@/components/console/agent/params"
+import { FindingsPerDay, newTile, openTile, summaryState, type SummaryRead } from "@/components/console/agent/figures"
+import {
+  findingRef,
+  STATUS_FILTERS,
+  statusesOf,
+  type AgentParams,
+  type StatusFilter,
+} from "@/components/console/agent/params"
 import {
   CATEGORIES,
   CATEGORY_WORD,
@@ -17,10 +23,11 @@ import {
   SEVERITY_TONE,
   SEVERITY_WORD,
   SeverityBadge,
+  severityTotal,
+  spanWords,
   STATUS_TONE,
   STATUS_WORD,
 } from "@/components/console/agent/vocabulary"
-import { HourBars } from "@/components/console/compact-strip"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
 import { FiltersButton, FilterSheet, type Facet } from "@/components/console/facets"
@@ -42,13 +49,13 @@ import {
 } from "@/components/console/primitives"
 import { Sparkline } from "@/components/console/protect/overview-panels"
 import { StateMark } from "@/components/console/protect/vocabulary"
-import { EmptyState, ReadError } from "@/components/console/states"
+import { EmptyState, ReadError, type Retryable } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
 import {
+  SUMMARY_DAYS,
+  useAgentSummary,
   useFindings,
-  useFindingSummary,
   useRefreshFindings,
-  windowStart,
   type FindingFilters,
 } from "@/hooks/use-findings"
 import type {
@@ -58,18 +65,18 @@ import type {
   FindingCategory,
   FindingSeverity,
 } from "@/lib/guardian/api-types"
-import { fday, ftime, getNow, plural } from "@/lib/guardian/format"
-
-/** The days the chart and the tiles read: the last 30, the reader's midnight to midnight. */
-export const SUMMARY_DAYS = 30
+import { ftime, plural, uptime } from "@/lib/guardian/format"
 
 type SetParams = (change: Partial<AgentParams>) => void
 
-/** The summary the page and the nav's badge read alike, so the two share an entry. */
-export function useAgentSummary(realm: string, enabled: boolean, poll = false) {
-  const from = React.useMemo(() => windowStart(SUMMARY_DAYS, new Date(getNow())), [])
-  const s = { realm: realm || undefined, from, days: SUMMARY_DAYS }
-  return { key: s, read: useFindingSummary(s, enabled, poll) }
+/** The page's summary read, which the tab draws its figures and charts from. */
+type Summary = ReturnType<typeof useAgentSummary>
+
+/** The tasks read, for the last run's tile: the hunt's, its state while it loads or if it failed. */
+export interface HuntRead {
+  hunt: ApiAgentTask | undefined
+  isPending: boolean
+  error: Error | null
 }
 
 /**
@@ -80,90 +87,53 @@ export function useAgentSummary(realm: string, enabled: boolean, poll = false) {
 export function FindingsTab({
   params,
   set,
-  hunt,
+  summary,
+  tasks,
 }: {
   params: AgentParams
   set: SetParams
-  hunt: ApiAgentTask | undefined
+  summary: Summary
+  tasks: HuntRead
 }) {
   const g = useConsole()
+  const status = statusesOf(params.status)
   const filters: FindingFilters = {
-    realm: params.realm || undefined,
-    status: statusesOf(params.status),
-    severity: params.severity ? [params.severity] : undefined,
-    category: params.category ? [params.category] : undefined,
+    ...(params.realm ? { realm: params.realm } : {}),
+    ...(status ? { status } : {}),
+    ...(params.severity ? { severity: [params.severity] } : {}),
+    ...(params.category ? { category: [params.category] } : {}),
   }
-  const summary = useAgentSummary(params.realm, true, g.live)
   const list = useFindings(filters, true, g.live)
   const refresh = useRefreshFindings(filters, summary.key)
 
   return (
     <>
-      <Figures summary={summary.read.data} pending={summary.read.isPending} error={summary.read.error} hunt={hunt} />
+      <Figures summary={summary.read} tasks={tasks} />
       <Charts
-        summary={summary.read.data}
-        pending={summary.read.isPending}
-        onCategory={(category) => set({ category })}
+        summary={summary.read}
+        retry={summary.read}
+        // The bars count open and acknowledged findings of any severity: the list shows those.
+        onCategory={(category) => set({ category, status: "active", severity: "" })}
       />
-      <FindingsTable params={params} set={set} list={list} refresh={refresh} />
+      <FindingsTable params={params} set={set} list={list} refresh={refresh} summary={summary.read.data} />
     </>
   )
 }
 
-const total = (c: Record<FindingSeverity, number>) => SEVERITIES.reduce((n, s) => n + c[s], 0)
-
-function Figures({
-  summary: s,
-  pending,
-  error,
-  hunt,
-}: {
-  summary: ApiFindingSummary | undefined
-  pending: boolean
-  error: Error | null
-  hunt: ApiAgentTask | undefined
-}) {
-  const state: Tile["state"] = pending ? "loading" : error || !s ? { error: "Could not be read." } : "ready"
-  const open = s ? total(s.open) : 0
+function Figures({ summary, tasks }: { summary: SummaryRead; tasks: HuntRead }) {
+  const s = summary.data
   const lastWeek = s ? s.perDay.slice(-7) : []
-  const run = hunt?.lastCheckIn
+  const run = tasks.hunt?.lastCheckIn
   const tiles: Tile[] = [
-    {
-      key: "open",
-      area: "Findings",
-      label: "Open",
-      figure: open,
-      state,
-      bar:
-        s && open
-          ? {
-              label: SEVERITIES.map((k) => `${s.open[k]} ${SEVERITY_WORD[k].toLowerCase()}`).join(", "),
-              parts: SEVERITIES.map((k) => ({ key: k, value: s.open[k], tone: SEVERITY_TONE[k] })),
-            }
-          : undefined,
-      counts: s
-        ? SEVERITIES.filter((k) => s.open[k]).map((k) => ({
-            key: k,
-            tone: SEVERITY_TONE[k],
-            n: s.open[k],
-            word: SEVERITY_WORD[k].toLowerCase(),
-          }))
-        : undefined,
-    },
-    {
-      key: "new",
-      area: "Findings",
-      label: "New this week",
-      figure: s?.newLastWeek ?? 0,
-      state,
-      picture: (
-        <Sparkline
-          points={lastWeek.map((d, i) => [i, total(d)])}
-          label={`Findings each day over the last 7 days: ${lastWeek.map(total).join(", ")}`}
-        />
-      ),
-      counts: s ? [{ key: "benign", n: s.closedByAgentLastWeek, word: "closed by the agent as benign" }] : undefined,
-    },
+    openTile(summary),
+    newTile(
+      summary,
+      "New this week",
+      <Sparkline
+        points={lastWeek.map((d, i) => [i, severityTotal(d)])}
+        label={`Findings each day over the last 7 days: ${lastWeek.map(severityTotal).join(", ")}`}
+      />
+    ),
     {
       key: "ack",
       area: "People",
@@ -172,16 +142,16 @@ function Figures({
         label: "About time to acknowledge",
         text: "From the agent reporting a finding to a person acknowledging it: the median over the last 30 days.",
       },
-      figure: s?.acknowledgeMedianMinutes != null ? `${Math.round(s.acknowledgeMedianMinutes)} min` : "—",
+      figure: s?.acknowledgeMedianMinutes != null ? uptime(Math.round(s.acknowledgeMedianMinutes) * 60) : "—",
       context: s?.acknowledgeMedianMinutes != null ? "median over 30 days" : "none acknowledged in 30 days",
-      state,
+      state: summaryState(summary),
     },
     {
       key: "run",
       area: "Last run",
       label: "Records examined",
       figure: run ? run.recordsExamined.toLocaleString("en") : "—",
-      context: run ? `${ftime(run.from).slice(-5)} to ${ftime(run.to).slice(-5)}` : "no hunt yet",
+      context: run ? spanWords(run.from, run.to) : "no hunt yet",
       counts: run
         ? [
             {
@@ -191,68 +161,46 @@ function Figures({
             },
           ]
         : undefined,
-      state: "ready",
+      state: tasks.isPending ? "loading" : tasks.error ? { error: "Could not be read." } : "ready",
     },
   ]
   return <TileStrip tiles={tiles} label="The agent's figures" />
 }
 
-const SEVERITY_LEGEND = [
-  { key: "critical", label: "Critical", tone: SEVERITY_TONE.critical },
-  { key: "high", label: "High", tone: SEVERITY_TONE.high },
-  { key: "medium", label: "Medium", tone: SEVERITY_TONE.medium },
-  { key: "low", label: "Low and info", tone: SEVERITY_TONE.low },
-]
-
 function Charts({
-  summary: s,
-  pending,
+  summary,
+  retry,
   onCategory,
 }: {
-  summary: ApiFindingSummary | undefined
-  pending: boolean
+  summary: SummaryRead
+  retry: Retryable
   onCategory: (c: FindingCategory) => void
 }) {
-  const days = s?.perDay ?? []
-  const dayOf = (i: number) => (s ? new Date(new Date(s.from).getTime() + i * 864e5 + 12 * 36e5).toISOString() : "")
+  const s = summary.data
   const byCategory = s
     ? (Object.entries(s.openByCategory) as [FindingCategory, number][])
         .filter(([, n]) => n > 0)
         .sort((a, b) => b[1] - a[1])
     : []
   const most = Math.max(1, ...byCategory.map(([, n]) => n))
-  const sum = days.reduce((n, d) => n + total(d), 0)
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <Card className="gap-0 py-0">
         <div className="flex flex-col gap-2 px-4 py-3.5">
-          {pending || !s ? (
-            <Loading label="Loading findings per day…" lines={3} />
-          ) : (
-            <HourBars
-              title={`Findings per day · last ${SUMMARY_DAYS} days, by severity`}
-              label={`${plural(sum, "finding")} reported over the last ${SUMMARY_DAYS} days`}
-              legend={SEVERITY_LEGEND}
-              barsClassName="h-24"
-              slots={days.map((d, i) => ({
-                key: String(i),
-                parts: [
-                  { key: "low", value: d.low + d.info, tone: SEVERITY_TONE.low },
-                  { key: "medium", value: d.medium, tone: SEVERITY_TONE.medium },
-                  { key: "high", value: d.high, tone: SEVERITY_TONE.high },
-                  { key: "critical", value: d.critical, tone: SEVERITY_TONE.critical },
-                ],
-              }))}
-              ticks={[fday(dayOf(0)), fday(dayOf(days.length - 1))]}
-            />
-          )}
+          <FindingsPerDay
+            summary={summary}
+            retry={retry}
+            title={`Findings per day · last ${SUMMARY_DAYS} days, by severity`}
+          />
         </div>
       </Card>
       <Card className="gap-0 py-0">
         <PanelHeader title="Open findings by category" />
         <div className="px-4 py-3.5">
-          {pending || !s ? (
+          {summary.isPending ? (
             <Loading label="Loading categories…" lines={3} />
+          ) : !s ? (
+            <ReadError title="Categories could not be loaded" error={summary.error} retry={retry} className="p-0" />
           ) : byCategory.length === 0 ? (
             <p className="text-sm text-muted-foreground">None open.</p>
           ) : (
@@ -288,11 +236,13 @@ function FindingsTable({
   set,
   list,
   refresh,
+  summary,
 }: {
   params: AgentParams
   set: SetParams
   list: ReturnType<typeof useFindings>
   refresh: ReturnType<typeof useRefreshFindings>
+  summary: ApiFindingSummary | undefined
 }) {
   const g = useConsole()
   const [query, setQuery] = React.useState("")
@@ -316,12 +266,24 @@ function FindingsTable({
   }
   const open = (f: ApiFinding) => set({ finding: findingRef(f.realmId, f.id) })
   const realmName = (id: string) => g.realmById(id)?.name ?? id
+  // The summary counts the open and acknowledged findings in the same realms by severity and by category: exact
+  // for one facet while the status is its default and the other facet unset. Elsewhere no count is known.
+  const bySeverity = (s: FindingSeverity) =>
+    summary && params.status === "active" && !params.category ? summary.open[s] : null
+  const byCategory = (c: FindingCategory) =>
+    summary && params.status === "active" && !params.severity ? (summary.openByCategory[c] ?? 0) : null
+  const counted = (words: string, n: number | null) => (n === null ? words : `${words} · ${n}`)
 
   const facets: Facet[] = [
     {
       id: "status",
       title: "Status",
-      options: STATUS_FILTERS.map((s) => ({ value: s.value, words: s.label, count: null })),
+      options: STATUS_FILTERS.map((s) => ({
+        value: s.value,
+        words: s.label,
+        count:
+          s.value === "active" && summary && !params.severity && !params.category ? severityTotal(summary.open) : null,
+      })),
       chosen: [params.status],
       toggle: (v, on) => set({ status: on ? (v as StatusFilter) : "active" }),
     },
@@ -332,7 +294,7 @@ function FindingsTable({
         value: s,
         words: SEVERITY_WORD[s],
         mark: <StatusDot tone={SEVERITY_TONE[s]} className="size-2" />,
-        count: null,
+        count: bySeverity(s),
       })),
       chosen: params.severity ? [params.severity] : [],
       toggle: (v, on) => set({ severity: on ? (v as FindingSeverity) : "" }),
@@ -340,7 +302,7 @@ function FindingsTable({
     {
       id: "category",
       title: "Category",
-      options: CATEGORIES.map((c) => ({ value: c, words: CATEGORY_WORD[c], count: null })),
+      options: CATEGORIES.map((c) => ({ value: c, words: CATEGORY_WORD[c], count: byCategory(c) })),
       chosen: params.category ? [params.category] : [],
       toggle: (v, on) => set({ category: on ? (v as FindingCategory) : "" }),
     },
@@ -380,7 +342,7 @@ function FindingsTable({
             <NativeSelectOption value="">Any severity</NativeSelectOption>
             {SEVERITIES.map((s) => (
               <NativeSelectOption key={s} value={s}>
-                {SEVERITY_WORD[s]}
+                {counted(SEVERITY_WORD[s], bySeverity(s))}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -394,7 +356,7 @@ function FindingsTable({
             <NativeSelectOption value="">Any category</NativeSelectOption>
             {CATEGORIES.map((c) => (
               <NativeSelectOption key={c} value={c}>
-                {CATEGORY_WORD[c]}
+                {counted(CATEGORY_WORD[c], byCategory(c))}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -461,7 +423,8 @@ function FindingsTable({
                           {f.title}
                         </RowOpenButton>
                         <span className="text-foreground/60">
-                          {realmName(f.realmId)} · {plural(f.evidenceCount, "record")}
+                          {realmName(f.realmId)} · {plural(f.evidenceCount, "record")} · first seen{" "}
+                          <span className="font-mono tabular-nums">{ftime(f.firstSeen)}</span>
                         </span>
                       </span>
                     </TableCell>

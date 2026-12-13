@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { CheckIcon } from "lucide-react"
 import { cn } from "cn"
 
@@ -8,11 +9,15 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { agentHref, findingRef, parseRef } from "@/components/console/agent/params"
 import {
   ACTION_WORD,
   CATEGORY_WORD,
   CONFIDENCE_WORD,
+  DECIDER,
   eventWords,
+  isSettled,
+  nodeStep,
   SEVERITY_TONE,
   SeverityBadge,
   STATUS_TONE,
@@ -20,7 +25,15 @@ import {
 } from "@/components/console/agent/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { FindingCallout } from "@/components/console/finding-callout"
-import { Blocked, Loading, SheetSection, tableCell, tableHead, tableHeadRow } from "@/components/console/primitives"
+import {
+  Blocked,
+  linkText,
+  Loading,
+  SheetSection,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
 import { StateMark } from "@/components/console/protect/vocabulary"
 import { ReadError } from "@/components/console/states"
 import { useConsole } from "@/hooks/use-console"
@@ -33,17 +46,11 @@ import type {
   ApiFlowRecord,
   ApiFlowSummary,
   ApiSavedQuery,
+  ApiSuggestedAction,
   FindingStatus,
 } from "@/lib/guardian/api-types"
 import { ftime, p2, plural } from "@/lib/guardian/format"
-
-/** A finding as the address names it: `realmId:id`. */
-export const findingRef = (realmId: string, id: string) => `${realmId}:${id}`
-
-const parseRef = (ref: string) => {
-  const at = ref.indexOf(":")
-  return at > 0 ? { realmId: ref.slice(0, at), id: ref.slice(at + 1) } : null
-}
+import { bytes } from "@/lib/guardian/metric-format"
 
 /**
  * One finding: its level, category, confidence and status, where and when;
@@ -75,10 +82,13 @@ export function FindingSheet({ open, onClose }: { open: string | null; onClose: 
               <SheetHeader className="border-b pr-12">
                 <SheetTitle className="text-lg font-semibold">Finding</SheetTitle>
                 <SheetDescription>
-                  {detail.error ? "The finding could not be loaded." : "Loading the finding…"}
+                  {detail.error || !ref ? "The finding could not be loaded." : "Loading the finding…"}
                 </SheetDescription>
               </SheetHeader>
-              {detail.error ? (
+              {/* A hand-edited or cut-short link names no finding: nothing is asked, so nothing would ever load. */}
+              {shown && !ref ? (
+                <ReadError title="The finding could not be loaded" error="This link does not name a finding." />
+              ) : detail.error ? (
                 <ReadError title="The finding could not be loaded" error={detail.error} retry={detail} />
               ) : (
                 <Loading label="Loading the finding…" shape="facts" lines={6} className="p-4" />
@@ -103,6 +113,10 @@ function FindingBody({ finding: f }: { finding: ApiFindingDetail }) {
   const realm = g.realmById(f.realmId)
   const nodes = f.nodeIds.map((n) => g.nodeById(n)?.name ?? n)
   const { verdict, rest } = verdictOf(f.summary)
+  // Newest first, whatever order it came in.
+  const timeline = React.useMemo(() => [...f.timeline].sort((a, b) => b.at.localeCompare(a.at)), [f.timeline])
+  // The API answers the latest 500 entries and counts them all.
+  const timelineTotal = Math.max(f.timelineTotal ?? 0, f.timeline.length)
 
   return (
     <>
@@ -124,6 +138,17 @@ function FindingBody({ finding: f }: { finding: ApiFindingDetail }) {
           <span className="font-mono">{nodes.join(", ") || "No node named"}</span>
           {realm ? ` in ${g.realmLabel(realm)}` : ""} · first seen {ftime(f.firstSeen)} · last {ftime(f.lastSeen)} ·
           reported by <span className="font-mono">{f.reportedBy}</span>
+          {f.previousId && (
+            <>
+              {" · "}
+              <Link
+                href={agentHref({ tab: "findings", status: "all", finding: findingRef(f.realmId, f.previousId) })}
+                className={cn(linkText, "text-xs")}
+              >
+                Follows a resolved finding
+              </Link>
+            </>
+          )}
         </SheetDescription>
       </SheetHeader>
 
@@ -153,20 +178,34 @@ function FindingBody({ finding: f }: { finding: ApiFindingDetail }) {
           </SheetSection>
         )}
 
-        <SheetSection id={`${id}-timeline`} title="Timeline" meta={plural(f.timeline.length, "change")}>
+        <SheetSection id={`${id}-timeline`} title="Timeline" meta={plural(timelineTotal, "change")}>
           <ol aria-label="Timeline" className="flex flex-col gap-2 text-sm">
-            {f.timeline.map((e, i) => (
+            {timeline.map((e, i) => (
               <li
                 key={`${e.at}-${i}`}
                 className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 max-sm:grid-cols-[5.5rem_minmax(0,1fr)]"
               >
                 <span className="font-mono text-xs/5 text-muted-foreground tabular-nums">{ftime(e.at)}</span>
                 <span className="min-w-0">
-                  <span className="font-medium">{e.actor === "agent" ? "Agent" : e.actorName}</span> {eventWords(e)}
+                  {/* Each person has an agent of their own: which one wrote it is said. */}
+                  {e.actor === "agent" ? (
+                    <span className="font-medium">
+                      Agent <span className="font-mono">{e.actorName}</span>
+                    </span>
+                  ) : (
+                    <span className="font-medium">{e.actorName}</span>
+                  )}{" "}
+                  {eventWords(e)}
                 </span>
               </li>
             ))}
           </ol>
+          {timelineTotal > timeline.length && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              The latest {timeline.length.toLocaleString("en")} of {timelineTotal.toLocaleString("en")} changes are
+              shown; earlier ones are not.
+            </p>
+          )}
         </SheetSection>
       </div>
 
@@ -181,6 +220,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
   const done = useFindingActionDone()
   const [error, setError] = React.useState("")
   const [marking, setMarking] = React.useState<number | null>(null)
+  const decides = g.canOperateRealm(f.realmId)
 
   async function markDone(index: number) {
     setError("")
@@ -205,15 +245,28 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
     >
       <ul aria-label="Suggested actions" className="divide-y border">
         {f.actions.map((a, i) => {
-          const node = a.nodeId ? g.nodeById(a.nodeId) : undefined
-          const nodeName = node?.name ?? a.nodeId ?? ""
-          const act = a.kind === "block_node" || a.kind === "unblock_node" || a.kind === "revoke_node" ? a.kind : null
+          const step = nodeStep(g, a, f.realmId)
+          const named = a.kind === "block_node" || a.kind === "unblock_node" || a.kind === "revoke_node"
+          const nodeName = step?.node.name ?? a.nodeId ?? ""
+          const mark = (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!decides || marking !== null}
+              focusableWhenDisabled
+              className="data-disabled:opacity-50"
+              onClick={() => void markDone(i)}
+            >
+              {marking === i && <Spinner data-icon="inline-start" aria-hidden />}
+              {marking === i ? "Marking…" : "Mark done"}
+            </Button>
+          )
           return (
             <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-sm font-medium">
                   {ACTION_WORD[a.kind]}
-                  {act && nodeName ? <span className="font-mono"> {nodeName}</span> : null}
+                  {named && nodeName ? <span className="font-mono"> {nodeName}</span> : null}
                 </span>
                 <span className="text-xs text-foreground/60">{a.reason}</span>
                 {a.done && (
@@ -223,13 +276,8 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
                   </span>
                 )}
               </span>
-              {!a.done && act && node && <ActButton kind={act} nodeId={node.id} realmId={f.realmId} />}
-              {!a.done && g.isManager && (
-                <Button variant="ghost" size="sm" disabled={marking !== null} onClick={() => void markDone(i)}>
-                  {marking === i && <Spinner data-icon="inline-start" aria-hidden />}
-                  {marking === i ? "Marking…" : "Mark done"}
-                </Button>
-              )}
+              {!a.done && step && <ActButton step={step} />}
+              {!a.done && g.isManager && (decides ? mark : <Blocked reason={DECIDER}>{mark}</Blocked>)}
             </li>
           )
         })}
@@ -243,63 +291,30 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
   )
 }
 
-/** Block, unblock or revoke: the console's own dialogs, where the role may; disabled with who may, where not. */
-function ActButton({
-  kind,
-  nodeId,
-  realmId,
-}: {
-  kind: "block_node" | "unblock_node" | "revoke_node"
-  nodeId: string
-  realmId: string
-}) {
-  const g = useConsole()
-  const may = kind === "revoke_node" ? g.canOperateRealm(realmId) : g.isAdmin
-  const open = () =>
-    g.openModal(
-      kind === "revoke_node"
-        ? { kind: "revoke", nodeId }
-        : { kind: kind === "block_node" ? "block" : "unblock", nodeId }
-    )
+/**
+ * Block, unblock or revoke: the console's own dialog, where the person may
+ * take it now; disabled with why, where not; where the fleet already shows it
+ * done (the node blocked already), that, with no button.
+ */
+function ActButton({ step }: { step: NonNullable<ReturnType<typeof nodeStep>> }) {
+  if (step.taken) return <span className="text-xs text-muted-foreground">{step.taken}</span>
   const button = (
     <Button
       variant="outline"
       size="sm"
-      disabled={!may}
+      disabled={!!step.reason}
       focusableWhenDisabled
       className="data-disabled:opacity-50"
-      onClick={open}
+      onClick={step.open}
     >
-      {ACTION_WORD[kind]}
+      {ACTION_WORD[step.kind as ApiSuggestedAction["kind"]]}
     </Button>
   )
-  if (may) return button
-  return (
-    <Blocked
-      reason={
-        kind === "revoke_node" ? "Revoking a node is for an operator of its realm." : "Blocking a node is an admin's."
-      }
-    >
-      {button}
-    </Blocked>
-  )
+  return step.reason ? <Blocked reason={step.reason}>{button}</Blocked> : button
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : 0)
 const text = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "—")
-
-/** A byte count in the console's short form: 312 B, 1.2 kB, 2.4 GB. */
-function bytes(n: number) {
-  if (n < 1000) return `${n} B`
-  const units = ["kB", "MB", "GB", "TB"]
-  let v = n
-  let u = -1
-  while (v >= 1000 && u < units.length - 1) {
-    v /= 1000
-    u++
-  }
-  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[u]}`
-}
 
 /** A record's time to the second: scans and beacons are told apart by it. */
 const withSeconds = (iso: string) => `${ftime(iso)}:${p2(new Date(iso).getUTCSeconds())}`
@@ -314,6 +329,8 @@ function Evidence({ id, finding: f }: { id: string; finding: ApiFindingDetail })
     [f.evidence]
   )
   const { pageRows, pager } = usePager(rows, 10, f.id)
+  // The timeline still counts what the agent cited once the copies have passed their 90 days.
+  const cited = f.timeline.some((e) => typeof e.details.records === "number" && e.details.records > 0)
   return (
     <SheetSection
       id={id}
@@ -321,13 +338,15 @@ function Evidence({ id, finding: f }: { id: string; finding: ApiFindingDetail })
       meta={plural(f.evidenceCount, "flow record")}
       info={{
         label: "About the evidence",
-        text: "The records the agent cited, kept with the finding for 90 days after the flow records themselves are gone.",
+        text: "The records the agent cited, copied when it cited them and kept with the finding for 90 days from then, however long the flow store keeps its own.",
       }}
     >
       {f.evidence === null ? (
         <p className="text-sm text-muted-foreground">Flow records are not part of your role.</p>
       ) : rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No records cited.</p>
+        <p className="text-sm text-muted-foreground">
+          {cited ? "The records it cited have passed their 90 days." : "No records cited."}
+        </p>
       ) : (
         <div className="border">
           <Table className="text-xs">
@@ -381,7 +400,7 @@ function SavedQuery({ realmId, query }: { realmId: string; query: ApiSavedQuery 
 }
 
 function Rerun({ realmId, query }: { realmId: string; query: ApiSavedQuery }) {
-  const run = useRerunQuery(realmId, query, true)
+  const run = useRerunQuery(realmId, query)
   if (run.isPending) return <Loading label="Running the query…" lines={2} />
   if (run.error) return <ReadError title="The query could not be run" error={run.error} retry={run} />
   const data = run.data
@@ -395,7 +414,7 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
     <div className="flex flex-col gap-1.5">
       <p className="text-xs text-muted-foreground tabular-nums">
         {plural(page.records.length, "record")} now{page.next ? ", and more" : ""}
-        {shown.length < page.records.length ? `; the newest ${shown.length}` : ""}
+        {shown.length < page.records.length ? `; the first ${shown.length}` : ""}
       </p>
       {shown.length > 0 && (
         <ul aria-label="Records now" className="divide-y border font-mono text-xs">
@@ -444,6 +463,8 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
   const [error, setError] = React.useState("")
   const [asking, setAsking] = React.useState<FindingStatus | null>(null)
   if (!g.isManager) return null
+  // A manager who only views the finding's realm reads it, and sees who may decide.
+  const decides = g.canOperateRealm(f.realmId)
 
   async function decide(status: FindingStatus) {
     setError("")
@@ -458,13 +479,29 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
     }
   }
 
-  const settled = f.status === "not-a-threat" || f.status === "resolved"
-  const button = (status: FindingStatus, label: string, pending: string, variant: "default" | "outline") => (
-    <Button key={status} variant={variant} disabled={asking !== null} onClick={() => void decide(status)}>
-      {asking === status && <Spinner data-icon="inline-start" aria-hidden />}
-      {asking === status ? pending : label}
-    </Button>
-  )
+  const settled = isSettled(f.status)
+  const button = (status: FindingStatus, label: string, pending: string, variant: "default" | "outline") => {
+    const b = (
+      <Button
+        key={status}
+        variant={variant}
+        disabled={!decides || asking !== null}
+        focusableWhenDisabled
+        className="data-disabled:opacity-50"
+        onClick={() => void decide(status)}
+      >
+        {asking === status && <Spinner data-icon="inline-start" aria-hidden />}
+        {asking === status ? pending : label}
+      </Button>
+    )
+    return decides ? (
+      b
+    ) : (
+      <Blocked key={status} reason={DECIDER}>
+        {b}
+      </Blocked>
+    )
+  }
 
   return (
     <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">

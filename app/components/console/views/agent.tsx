@@ -5,11 +5,11 @@ import { CopyIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { FindingSheet } from "@/components/console/agent/finding-sheet"
-import { FindingsTab, useAgentSummary } from "@/components/console/agent/findings-tab"
+import { FindingsTab } from "@/components/console/agent/findings-tab"
 import { agentHref, parseAgent, type AgentParams, type AgentTab } from "@/components/console/agent/params"
 import { RunsTab } from "@/components/console/agent/runs-tab"
 import { AgentSetup } from "@/components/console/agent/setup"
-import { agentCheckIn, cadenceWords, hasCheckedIn, SEVERITIES } from "@/components/console/agent/vocabulary"
+import { agentCheckIn, cadenceWords, hasCheckedIn, severityTotal } from "@/components/console/agent/vocabulary"
 import { RequireCredential } from "@/components/console/first-run"
 import { Loading, Page, PageHeader, toPageTop, UnderlineTabs } from "@/components/console/primitives"
 import { StateMark } from "@/components/console/protect/vocabulary"
@@ -17,7 +17,7 @@ import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { RoleRequired } from "@/components/console/states"
 import { useAgentAccount, useAgentTasks } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
-import { useFlowCoverage } from "@/hooks/use-findings"
+import { useAgentSummary, useFlowCoverage } from "@/hooks/use-findings"
 import { PROMPTS } from "@/lib/guardian/agent-clients"
 import { listWords } from "@/lib/guardian/format"
 
@@ -47,7 +47,8 @@ function Agent() {
   const [params, set] = useScopedParams(parseAgent, agentHref)
   const account = useAgentAccount(true)
   const tasks = useAgentTasks(true, g.live)
-  const summary = useAgentSummary(params.realm, true)
+  // Every realm's is polled for the nav's badge already; one realm's, here.
+  const summary = useAgentSummary(params.realm, true, g.live && !!params.realm)
   const checkIn = agentCheckIn(tasks.data)
   const hunt = tasks.data?.find((t) => t.task === "hunt")
   // Until the agent has checked in, the page opens on Setup.
@@ -55,7 +56,7 @@ function Agent() {
   // Discover's setup card asks for the plan's task; only an admin's agent does it.
   const first = g.isAdmin && params.task ? params.task : "hunt"
   const sums = summary.read.data
-  const open = sums ? SEVERITIES.reduce((n, s) => n + sums.open[s], 0) : undefined
+  const open = sums ? severityTotal(sums.open) : undefined
 
   const tabs = (
     <UnderlineTabs
@@ -83,7 +84,8 @@ function Agent() {
           text: "An AI client of your choosing reads guardian's flow records over MCP, as an account of yours, and writes findings here. It suggests; a person decides, and nothing it suggests runs by itself.",
         }}
         status={checkIn && <StateMark state={checkIn} />}
-        scope={<RealmScope place="page" />}
+        // Runs and Setup are the agent's, whatever the realm: the scope chooses only the findings.
+        scope={tab === "findings" && <RealmScope place="page" />}
         below={tabs}
       >
         {/* Setup's first step has the same button: one is enough. */}
@@ -96,13 +98,18 @@ function Agent() {
       {tab === null ? (
         <Loading label="Loading your agent…" lines={4} />
       ) : tab === "setup" ? (
-        <AgentSetup task={first} />
+        <AgentSetup task={first} asked={!!params.task} />
       ) : tab === "runs" ? (
         <RunsTab />
       ) : (
         <>
           <Meta params={params} />
-          <FindingsTab params={params} set={set} hunt={hunt} />
+          <FindingsTab
+            params={params}
+            set={set}
+            summary={summary}
+            tasks={{ hunt, isPending: tasks.isPending, error: tasks.error }}
+          />
         </>
       )}
       <FindingSheet open={params.finding || null} onClose={() => set({ finding: "" })} />
@@ -135,7 +142,7 @@ function Meta({ params }: { params: AgentParams }) {
   const account = useAgentAccount(true)
   const tasks = useAgentTasks(true)
   const realmIds = params.realm ? [params.realm] : g.realms.map((r) => r.id)
-  const coverage = useFlowCoverage(realmIds, true)
+  const coverage = useFlowCoverage(realmIds)
   const sa = account.data?.account
   const doing = (tasks.data ?? [])
     .filter((t) => t.enabled)

@@ -240,6 +240,19 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
+test("a node with an open finding says it in the inspector, its level and its title", async ({ page }) => {
+  test.skip(isMobile(page), "a phone taps: its own test")
+  await overview(page)
+  const card = map(page)
+  await picture(page).scrollIntoViewIfNeeded()
+  const b = (await card.locator('[data-node="n-ws-ops-02"]').boundingBox())!
+  await page.mouse.click(b.x, b.y + 8)
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-02")
+  await expect(card.getByRole("region", { name: "ws-ops-02" })).toContainText(
+    /Finding\s*Critical · Port scan of the office subnet from ws-ops-02/
+  )
+})
+
 test("a click on a block selects its node, and the inspector says its path and peers and opens it", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
   await overview(page)
@@ -918,7 +931,9 @@ test("the map says what it shows: a card by each realm, a tag over each node tha
   await expect(field).toContainText("1 revoked")
   await expect(card.locator('[data-tag="n-rugged-04"]')).toHaveText(/^expired/)
   await expect(card.locator('[data-tag="n-rugged-03"]')).toHaveText(/^\d+ d left$/)
-  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveCount(0)
+  // A node with an open finding needs someone too: its tag says the finding (the fixtures' admin reads them).
+  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveText("high finding")
+  await expect(card.locator('[data-tag="n-ws-ops-01"]')).toHaveCount(0)
 
   if (!isMobile(page)) {
     // No label's box over another's.
