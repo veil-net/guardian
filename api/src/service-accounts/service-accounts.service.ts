@@ -552,7 +552,7 @@ export class ServiceAccountsService {
         .limit(1);
       if (!on) {
         throw new ConflictException(
-          `${existing.name} is ${agent.ownerName}'s AI agent, and every task of it is off, so it would serve none: turn a task on from the Agent page first.`,
+          `${existing.name} is ${agent.ownerName}'s AI agent, and every task of it is off, so it would serve none: ask ${agent.ownerName} to turn a task on from their Agent page first.`,
         );
       }
     }

@@ -4,7 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
-import { getTableName } from 'drizzle-orm';
+import { getTableName, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { Actor } from '../common/actor';
 import {
@@ -60,7 +61,8 @@ function fakeDb(selectResults: unknown[][], writeResults: unknown[][] = []) {
 /**
  * A database whose selects are answered by the table they read, each in turn,
  * so a test does not hang on the order the service reads them in; writes as
- * {@link fakeDb}'s, recording each `set`.
+ * {@link fakeDb}'s, recording each `set`, and each select's `where` by its
+ * table, as Postgres would be sent it.
  */
 function tableDb(
   selects: Record<string, unknown[][]>,
@@ -68,17 +70,19 @@ function tableDb(
 ) {
   const db = fakeDb([], writeResults);
   const sets: Record<string, unknown>[] = [];
-  const read: string[] = [];
+  const wheres: { table: string; sql: string; params: unknown[] }[] = [];
   db.select = () => {
     let table = '';
     const next = () => Promise.resolve(selects[table]?.shift() ?? []);
     const obj: Record<string, unknown> = {
       from: (t: Parameters<typeof getTableName>[0]) => {
         table = getTableName(t);
-        read.push(table);
         return obj;
       },
-      where: () => obj,
+      where: (where: SQL) => {
+        wheres.push({ table, ...new PgDialect().sqlToQuery(where) });
+        return obj;
+      },
       orderBy: () => obj,
       limit: () => next(),
       then: (
@@ -98,7 +102,7 @@ function tableDb(
     };
     return chain;
   };
-  return { db, sets, read };
+  return { db, sets, wheres };
 }
 
 /** Realm access for a test that changes no agent's realms. */
@@ -580,9 +584,12 @@ describe('ServiceAccountsService & prefix fence', () => {
     });
 
     it('answers a body that is not valid, or names no realm, before refusing it as the agent’s', async () => {
-      // realmIds on an agent of every realm.
+      // realmIds with every realm, which alone would be refused as the agent's.
       await expect(
-        svc('specific', { realmScope: 'all' }).update({ realmIds: [OTHER] }),
+        svc('specific', {
+          realmScope: 'specific',
+          realmIds: [OPERATED],
+        }).update({ realmScope: 'all', realmIds: [OTHER] }),
       ).rejects.toThrow(/realmIds may only be provided/);
       // A realm that does not exist, named for a scoped manager's agent.
       await expect(
@@ -596,7 +603,7 @@ describe('ServiceAccountsService & prefix fence', () => {
   it('refuses an admin’s enable of a person’s agent while every task is off, and allows it with one on', async () => {
     const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
     const enable = (tasksOn: unknown[]) => {
-      const { db, sets } = tableDb(
+      const { db, sets, wheres } = tableDb(
         {
           service_accounts: [[saRow(['realms:read'], { enabled: false })]],
           agent_accounts: [[agentRow]],
@@ -613,15 +620,30 @@ describe('ServiceAccountsService & prefix fence', () => {
       );
       return {
         sets,
+        wheres,
         result: service.update('sa-uuid-1', { enabled: true }, actor),
       };
     };
     const off = enable([]);
     await expect(off.result).rejects.toThrow(ConflictException);
+    // Whose step it is: the admin cannot turn alice's tasks on.
     await expect(off.result).rejects.toThrow(
-      /alice's AI agent.*every task.*off.*turn a task on from the Agent page/i,
+      "alice's AI agent, and every task of it is off, so it would serve none: ask alice to turn a task on from their Agent page first.",
     );
     expect(off.sets).toEqual([]);
+    // Her tasks that are on: one turned off keeps its row.
+    const tasks = off.wheres.filter((w) => w.table === 'agent_tasks');
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].sql).toMatch(/"agent_tasks"\."owner_subject" = \$(\d)/);
+    expect(tasks[0].sql).toMatch(/"agent_tasks"\."enabled" = \$(\d)/);
+    const at = (column: string) =>
+      Number(
+        new RegExp(`"agent_tasks"\\."${column}" = \\$(\\d)`).exec(
+          tasks[0].sql,
+        )![1],
+      ) - 1;
+    expect(tasks[0].params[at('owner_subject')]).toBe('alice-sub');
+    expect(tasks[0].params[at('enabled')]).toBe(true);
 
     const on = enable([{ task: 'hunt' }]);
     await expect(on.result).resolves.toBeDefined();

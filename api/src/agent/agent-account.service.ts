@@ -101,21 +101,22 @@ function needs(w: Wants): Set<ServiceAccountPermission> {
 
 /**
  * The account's scopes once its tasks change from `before` to `after`: what
- * `before` needed comes off, what `after` needs goes on, and a scope the
- * account holds that `before` does not explain stays (an admin cannot give an
- * agent's account scopes, so that is only drift: a change of the account whose
- * tasks were not saved after it). A write a task needs stands for its read, so
- * that read is not stored beside it; such a read is, so it stays when the
- * write goes.
+ * `before` needed comes off, what `after` needs goes on (only what `within`
+ * lets on, when given), and a scope the account holds that `before` does not
+ * explain stays (an admin cannot give an agent's account scopes, so that is
+ * only drift: a change of the account whose tasks were not saved after it). A
+ * write a task needs stands for its read, so that read is not stored beside
+ * it; such a read is, so it stays when the write goes.
  */
 export function scopesAfter(
   current: readonly string[],
   before: Wants,
   after: Wants,
+  within: (scope: ServiceAccountPermission) => boolean = () => true,
 ): ServiceAccountPermission[] {
   const had = needs(before) as Set<string>;
   const byHand = new Set(current.filter((s) => !had.has(s)));
-  const held = new Set([...byHand, ...needs(after)]);
+  const held = new Set([...byHand, ...[...needs(after)].filter(within)]);
   return SERVICE_ACCOUNT_PERMISSIONS.filter(
     (p) =>
       held.has(p) &&
@@ -190,6 +191,8 @@ const NO_TASKS = (): Record<AgentTask, TaskSetting> =>
   ) as Record<AgentTask, TaskSetting>;
 
 const NOTHING: Wants = { tasks: [], block: false };
+/** Every task and blocking: what explains every task's scope. */
+const EVERY_TASK: Wants = { tasks: TASKS, block: true };
 
 /** What an agent's realms come to: unchanged, these, or none left. */
 type Narrowed = null | 'none' | { realmScope: 'specific'; realmIds: string[] };
@@ -372,6 +375,10 @@ export class AgentAccountService {
         tasks: before.tasks.filter((t) => t !== task),
         block: now.blockNodes,
       };
+      // The task goes off first, so an admin's enable in between reads it
+      // off (`ServiceAccountsService`); a change of the account that fails
+      // after it is narrowed by the hourly follow.
+      await this.setTask(this.db, who.subject, task, { enabled: false });
       let paused = false;
       const account = now.account
         ? await this.accounts.update(
@@ -393,7 +400,6 @@ export class AgentAccountService {
             'agent',
           )
         : null;
-      await this.setTask(this.db, who.subject, task, { enabled: false });
       const view = toView(now);
       return {
         ...view,
@@ -485,10 +491,11 @@ export class AgentAccountService {
    * Brings a person's agent down to what they now hold, after their role,
    * realms or account changed (`AccountsService`, which `RealmMembersService`
    * asks), and every hour: a task their role no longer allows goes off, and
-   * blocking when they may not block; a scope their role lacks goes; its
-   * realms narrow to those they still operate. With no realm left, nothing
-   * their role lets it read, or no task on, it is disabled, every task off,
-   * holding what an agent with no task holds. It never widens anything, and
+   * blocking when they may not block; a scope their role lacks goes, and one
+   * only a task now off needs; its realms narrow to those they still operate.
+   * With no realm left, nothing their role lets it read, or no task on, it is
+   * disabled, every task off, holding what an agent with no task holds. It
+   * never widens anything, a scope its tasks need that it lacks included, and
    * an agent already brought down is left alone.
    */
   followOwner(owner: Owner, actor: Actor): Promise<void> {
@@ -516,27 +523,46 @@ export class AgentAccountService {
       const none =
         realms === 'none' || !holds(NOTHING) || after.tasks.length === 0;
       if (none) after = { ...after, tasks: [] };
-      // Never more than its owner, a scope its tasks do not explain included;
-      // with every task off, only what an agent with none holds. An owner left
-      // none of the base reads leaves them on the disabled account, since a
-      // service account holds at least one scope: nothing enables it again
-      // but a task its owner may turn on.
+      // Never more than its owner, a scope its tasks do not explain included,
+      // nor a task's or blocking's scope its tasks now on do not need (one
+      // whose task went off while the account change after it failed); with
+      // every task off, only what an agent with none holds. Never wider than
+      // it is: a task's or blocking's scope it does not hold stays off (one
+      // whose account change landed and task write did not), the base reads
+      // aside. An owner left none of the base reads leaves them on the
+      // disabled account, since a service account holds at least one scope:
+      // nothing enables it again but a task its owner may turn on.
       const scopesFor = (current: ServiceAccountView['scopes']) => {
-        const kept = (
-          none
-            ? scopesAfter([], NOTHING, after)
-            : scopesAfter(current.filter(allowed), before, after)
-        ).filter(allowed);
+        const within = (s: ServiceAccountPermission) =>
+          allowed(s) && (BASE_SCOPES.includes(s) || current.includes(s));
+        const kept = none
+          ? scopesAfter([], NOTHING, after, within)
+          : scopesAfter(current.filter(allowed), EVERY_TASK, after, within);
         return kept.length > 0 ? kept : [...BASE_SCOPES];
       };
       const off = before.tasks.filter((t) => !after.tasks.includes(t));
+      const next = scopesFor(live.scopes);
       const narrower =
         off.length > 0 ||
         after.block !== before.block ||
         (realms !== null && realms !== 'none') ||
-        !sameSet(scopesFor(live.scopes), live.scopes) ||
+        live.scopes.some((s) => !next.includes(s)) ||
         (none && live.enabled);
       if (!narrower) return;
+      // The tasks go off first, so an admin's enable in between reads them
+      // off (`ServiceAccountsService`); a change of the account that fails
+      // after them is narrowed on the next follow.
+      await this.db.transaction(async (tx) => {
+        for (const task of off) {
+          await this.setTask(tx, owner.subject, task, { enabled: false });
+        }
+        if (after.block !== before.block) {
+          await tx
+            .update(agentAccounts)
+            .set({ blockNodes: after.block, updatedAt: new Date() })
+            .where(eq(agentAccounts.ownerSubject, owner.subject));
+        }
+      });
       await this.accounts.update(
         live.id,
         (current) => {
@@ -551,17 +577,6 @@ export class AgentAccountService {
         actor,
         'agent',
       );
-      await this.db.transaction(async (tx) => {
-        for (const task of off) {
-          await this.setTask(tx, owner.subject, task, { enabled: false });
-        }
-        if (after.block !== before.block) {
-          await tx
-            .update(agentAccounts)
-            .set({ blockNodes: after.block, updatedAt: new Date() })
-            .where(eq(agentAccounts.ownerSubject, owner.subject));
-        }
-      });
       this.logger.log(
         `${owner.username ?? owner.subject}'s agent followed them down: ${none ? 'disabled' : 'narrowed'} by ${actor.username ?? actor.subject}`,
       );
@@ -764,11 +779,6 @@ export class AgentAccountService {
         set: { ...change, updatedAt: now },
       });
   }
-}
-
-function sameSet(a: readonly string[], b: readonly string[]): boolean {
-  const of = new Set(b);
-  return a.length === of.size && a.every((s) => of.has(s));
 }
 
 /** Refuses an agent holding anything its owner's role does not. */

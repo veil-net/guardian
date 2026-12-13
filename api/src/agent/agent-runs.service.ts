@@ -273,11 +273,12 @@ export class AgentRunsService
 
   /**
    * Where the next run of an agent's task starts, over the realms it covers
-   * that the caller sees, or over `realm` alone: the earliest of each realm's
-   * last check-in (where its span ended), and, for a realm never named in a
-   * check-in, one cadence back. No realm's span since its last check-in is
-   * skipped; an overlap is fine. Null while there is no agent, or it covers no
-   * realm the caller sees.
+   * that the caller sees, or over `realm` alone: the earliest of where each
+   * realm's latest checked-in span ended, and, for a realm never named in a
+   * check-in, one cadence back. Beside it, `run` is the newest check-in that
+   * named the realm furthest behind, whose span may end before `from`. No
+   * realm's span since its latest checked-in one is skipped; an overlap is
+   * fine. Null while there is no agent, or it covers no realm the caller sees.
    */
   async last(
     who: GuardianPrincipal,

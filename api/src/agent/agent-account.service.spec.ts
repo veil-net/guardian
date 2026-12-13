@@ -485,6 +485,24 @@ describe('AgentAccountService', () => {
     );
   });
 
+  it('writes the task off before the account change, so an admin’s enable reads it off', async () => {
+    const seen: unknown[][] = [];
+    const update = accounts.update.getMockImplementation()!;
+    accounts.update.mockImplementationOnce((id, change) => {
+      seen.push(...taskWrites());
+      return update(id, change);
+    });
+    linked(
+      ROOT,
+      [...BASE, 'inventory:read', 'flow-records:read', 'findings:write'],
+      ['hunt'],
+    );
+    const view = await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(seen).toEqual([['hunt', false]]);
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(view.pausedByTasks).toBe(true);
+  });
+
   it('adds node-control:write only with the switch on, and takes it away again', async () => {
     const hunting = [
       ...BASE,
@@ -1198,6 +1216,84 @@ describe('AgentAccountService.followOwner', () => {
     expect(roles).toHaveBeenCalledTimes(1);
     // Followed with what it answered: a manager holds no plan.
     expect(taskWrites()).toEqual([['quantum-safety', false]]);
+
+    // In its own turn: while Keycloak is still answering, another follow of
+    // the same person waits, and reads their agent only after this one ends.
+    statements.length = 0;
+    const reads = () =>
+      statements.filter((s) => /from "agent_accounts"/.test(s.text)).length;
+    let answer!: (r: GuardianRole[]) => void;
+    const slow = jest.fn(
+      () => new Promise<GuardianRole[]>((done) => (answer = done)),
+    );
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    const svc = service();
+    const first = svc.followOwner(
+      { subject: ALICE.subject, roles: slow },
+      ADMIN_ACTOR,
+    );
+    const second = svc.followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    await new Promise((r) => setImmediate(r));
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(reads()).toBe(1);
+    answer([GuardianRole.Manager]);
+    await Promise.all([first, second]);
+    expect(reads()).toBe(2);
+  });
+
+  it('never widens: a task’s or blocking’s scope the agent does not hold stays off', async () => {
+    // The hunt's scopes went with a turn-off whose task write was lost.
+    agent(['hunt'], [...BASE, 'inventory:read']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    // Blocking went off, and the switch's write was lost.
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], { block: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+    expect(taskWrites()).toEqual([]);
+    expect(blockWrites()).toEqual([]);
+  });
+
+  it('takes back a task’s scope its task row says is off, and keeps one no task explains', async () => {
+    // The hunt was turned off and its row written, and the account change
+    // after it failed: the hourly follow narrows it.
+    agent(
+      ['quantum-safety'],
+      [...BASE, 'inventory:write', ...HUNT, 'pki-certificates:read'],
+    );
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:write', 'pki-certificates:read']),
+    );
+    expect(applied[0].enabled).toBeUndefined();
+  });
+
+  it('writes the tasks it turns off before the account change, so an admin’s enable reads them off', async () => {
+    const seen: unknown[][] = [];
+    const update = accounts.update.getMockImplementation()!;
+    accounts.update.mockImplementationOnce((id, change) => {
+      seen.push(...taskWrites());
+      return update(id, change);
+    });
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(seen).toEqual([['hunt', false]]);
   });
 
   it('reads an admin’s realms as an admin’s, whatever a manager’s scope row left behind', async () => {
