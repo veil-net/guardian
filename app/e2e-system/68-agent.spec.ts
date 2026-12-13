@@ -94,10 +94,15 @@ async function resource(request: APIRequestContext, uri: string): Promise<string
   return result.contents[0].text
 }
 
+/** The first reading this run took: a later one's growth from it is what a record costs. */
+let firstReading: { rows: number; bytes: number } | undefined
+
 /**
  * What the flow store holds, and at what rate it grows: records and bytes a
  * node a day, over every node's own span (a node commissioned late counts only
- * from its first record). The figure docs/observability.md's estimate is taken from.
+ * from its first record). A total over few records carries the empty table's
+ * own index pages too, so a later reading also says what each record added
+ * since the first. The figures docs/observability.md's estimate is taken from.
  */
 function measure(when: string): string {
   const out = docker([
@@ -122,10 +127,17 @@ function measure(when: string): string {
   expect(rows, "the flow store holds the fleet's records").toBeGreaterThan(0)
   const perRow = Math.round(bytes / rows)
   const perNodeDay = Math.round((rows / nodeSeconds) * 86_400)
+  const added =
+    firstReading && rows > firstReading.rows
+      ? Math.round((bytes - firstReading.bytes) / (rows - firstReading.rows))
+      : null
+  firstReading ??= { rows, bytes }
   const line =
     `flow store ${when}: ${rows} records from ${nodes} nodes, ${bytes} bytes on disk ` +
-    `(${perRow} bytes a record with its indexes); ${perNodeDay} records and ` +
-    `${Math.round((perNodeDay * perRow) / 1048576)} MB a node a day at this rate`
+    `(${perRow} bytes a record with its indexes, the empty table's own pages included` +
+    (added === null ? "" : `; ${added} bytes each record added since the first reading`) +
+    `); ${perNodeDay} records and ${Math.round((perNodeDay * (added ?? perRow)) / 1048576)} MiB a node a day ` +
+    `at this rate, over ${Math.round(nodeSeconds / Math.max(nodes, 1))} s of each node's records`
   // In the run's log and its report.
   console.log(line)
   test.info().annotations.push({ type: "flow-store", description: line })

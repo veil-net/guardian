@@ -416,7 +416,7 @@ export class AgentAccountService {
             `Renewed ${account.name} with a new secret for ${who.username ?? who.subject}, then could not save its tasks: ${String(error)}`,
           );
           throw new ServiceUnavailableException(
-            "Your agent's account was renewed with a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+            `Your agent's account was ${renewed ? 'renewed with' : 'given'} a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.`,
           );
         }
         expiryByAdmin = !renewed && !endIsGuardians(given, account);
