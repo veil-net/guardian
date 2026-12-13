@@ -26,8 +26,9 @@ import { node, person } from "./support/state"
  * and a code redeemed with PKCE for a bearer that reaches MCP as the agent.
  *
  * Before the staged traffic, and after the run, what the flow store holds and
- * how fast it grows: the figure docs/observability.md's estimate of its size is
- * taken from (the first, the fleet's own traffic).
+ * how fast it grows: the figures docs/observability.md's estimate of its size is
+ * taken from (the rate from both readings, a record's own size from the growth
+ * between them).
  */
 
 // Each test builds on the one before: after a failure, the rest are skipped.
