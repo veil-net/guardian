@@ -46,7 +46,12 @@ interface PendingLogin {
   verifier: string
   nonce: string
   expiresAt: number
+  /** Where to land after sign-in when not the dashboard: only an AI client's approval page (`returnPath`). */
+  returnTo?: string
 }
+
+/** Where a sign-in may come back to besides the dashboard: the tree's one check (`agent-link.ts`). */
+export { returnPath } from "@/lib/guardian/agent-link"
 
 /**
  * The most sign-ins this server holds open at once. Starting one needs no

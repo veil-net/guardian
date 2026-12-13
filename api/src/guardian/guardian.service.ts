@@ -65,6 +65,8 @@ export interface GuardianStatus {
   nodeCredentialDays: number;
   delegationDays: number;
   renewalLeadDays: number;
+  /** How many days the flow store keeps a record (`GUARDIAN_RECORD_RETENTION_DAYS`). */
+  recordRetentionDays: number;
   /**
    * The mounted credential this boot refused, and why: one that does not
    * parse or verify, or another realm's. A refused first credential leaves
@@ -548,6 +550,9 @@ export class GuardianService
       renewalLeadDays: this.config.getOrThrow<
         GuardianConfig['renewalLeadDays']
       >('guardian.renewalLeadDays'),
+      recordRetentionDays: this.config.getOrThrow<
+        GuardianConfig['recordRetentionDays']
+      >('guardian.recordRetentionDays'),
       credentialRefused: this.refused,
       credentialUnchecked: this.unchecked,
     };

@@ -17,10 +17,12 @@
 #    that is not an overlay flow or a circuit is dropped by the connector's
 #    conditions.
 #  - To the API, whole (`logs/inventory`): every observed flow, from either
-#    source, with its handshake's facts, which the API folds into the
-#    post-quantum inventory in Postgres (api/src/inventory/). Nothing else
-#    reaches it: `filter/inventory` drops every record that is not an observed
-#    flow -- circuits, and any daemon log line -- first.
+#    source, with its handshake's facts. The API keeps each record as it came
+#    in the flow store (`flow_records`, api/src/flow-records/), which an AI
+#    agent queries, and folds it into the post-quantum inventory
+#    (api/src/inventory/), both in Postgres. Nothing else reaches it:
+#    `filter/inventory` drops every record that is not an observed flow --
+#    circuits, and any daemon log line -- first.
 
 extensions:
   # **Per node, which is what makes revocation possible.**
@@ -218,42 +220,114 @@ processors:
   # so batching there only delays a reading by the batch's timeout; and a node's
   # export is already one request per interval, so there is nothing to gather.
 
-  # The inventory's records and nothing else: an observed flow is a record
-  # carrying anchor's flow id. A circuit, or a daemon log line, is dropped here.
+  # The API's records and nothing else: an observed flow is a record carrying
+  # anchor's flow id. A circuit, or a daemon log line, is dropped here.
   filter/inventory:
     error_mode: ignore
     logs:
       log_record:
         - 'attributes["anchor.observed_flow.id"] == nil'
 
-  # The one list the inventory never reads, and the longest a record carries:
-  # every cipher suite the client offered. What the server chose is kept.
-  attributes/inventory:
-    actions:
-      - key: tls.client.supported_ciphers
-        action: delete
+  # **Every list a client offers, cut to its first 64.** anchor writes each
+  # list a ClientHello or a KEXINIT carries as it came, unbounded but by the
+  # 16 KiB it reads of a handshake: suites, groups, key shares, signature
+  # schemes, ALPN protocols, SSH key exchanges. A browser offers about twenty
+  # suites and an older OpenSSL or Java client up to about sixty, but one
+  # ClientHello can carry eight thousand groups, 400 KB of OTLP JSON, and a
+  # few such flows would pass the API's body limit and have the whole batch,
+  # every node's records for five seconds, refused. So each is cut here to the
+  # most the API keeps of any (MAX_OFFERED, api/src/inventory/otlp.logs.ts).
+  #
+  # Four lists are anchor's names for code points, 45 characters at most. ALPN
+  # protocols and SSH methods are the client's own strings, which
+  # `truncate_all` does not reach inside a list, so a list of them that is
+  # still past 1 KB once cut (as JSON, `String`) is trimmed further, to its
+  # first 16, then 4, then 1, while it is past it, and then its one entry is
+  # cut, on a UTF-8 boundary: to 1,020 bytes, which fits plain text, and if
+  # that is still past 1 KB, to 170, which fits even at six bytes of JSON a
+  # byte (`\u0001`, `\u003c`, `\ufffd`). A list of strings, as anchor
+  # writes, is never dropped; the `delete_key` after is a backstop only
+  # something else reaches (a value that is not a list of strings, from a
+  # forged sender), and keeps such a list from passing unbounded. A browser's ALPN is 17
+  # bytes and OpenSSH's kex list about 400; a GSS-API client (RFC 4462) that
+  # lists a method per mechanism can come near 1 KB, and keeps its first 16
+  # past it.
+  #
+  # **A cut list says how long it was.** Before any cut, each list the
+  # statements below will change gets its length in `guardian.offered.<the
+  # list's key>`, an integer, so the flow store can say "offered 4,000, kept
+  # 64"; a list kept whole gets none, and a list whose one entry was cut gets
+  # its count too, so the entry is known not to be whole. anchor writes
+  # nothing under `guardian.`, and whatever a sender put there is deleted
+  # first, by this processor's first statement: only this pipeline counts.
+  #
+  # api/src/inventory/otlp.budget.spec.ts reads every number here, builds the
+  # worst record anchor can write and holds a full batch of it to the API's
+  # limit. `silent`: a record without a list is not an error worth a line.
+  transform/records:
+    error_mode: silent
+    log_statements:
+      - context: log
+        statements:
+          - delete_matching_keys(attributes, "^guardian\\.offered\\.")
+          - set(attributes["guardian.offered.tls.client.supported_ciphers"], Len(attributes["tls.client.supported_ciphers"])) where Len(attributes["tls.client.supported_ciphers"]) > 64
+          - set(attributes["guardian.offered.anchor.observed_flow.tls.supported_groups"], Len(attributes["anchor.observed_flow.tls.supported_groups"])) where Len(attributes["anchor.observed_flow.tls.supported_groups"]) > 64
+          - set(attributes["guardian.offered.anchor.observed_flow.tls.key_share_groups"], Len(attributes["anchor.observed_flow.tls.key_share_groups"])) where Len(attributes["anchor.observed_flow.tls.key_share_groups"]) > 64
+          - set(attributes["guardian.offered.anchor.observed_flow.tls.signature_schemes"], Len(attributes["anchor.observed_flow.tls.signature_schemes"])) where Len(attributes["anchor.observed_flow.tls.signature_schemes"]) > 64
+          - set(attributes["guardian.offered.anchor.observed_flow.tls.alpn"], Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 64 or Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - set(attributes["guardian.offered.anchor.observed_flow.ssh.client_kex"], Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 64 or Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - delete_index(attributes["tls.client.supported_ciphers"], 64, Len(attributes["tls.client.supported_ciphers"])) where Len(attributes["tls.client.supported_ciphers"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.supported_groups"], 64, Len(attributes["anchor.observed_flow.tls.supported_groups"])) where Len(attributes["anchor.observed_flow.tls.supported_groups"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.key_share_groups"], 64, Len(attributes["anchor.observed_flow.tls.key_share_groups"])) where Len(attributes["anchor.observed_flow.tls.key_share_groups"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.signature_schemes"], 64, Len(attributes["anchor.observed_flow.tls.signature_schemes"])) where Len(attributes["anchor.observed_flow.tls.signature_schemes"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.alpn"], 64, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 64
+          - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 64, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 64
+          - delete_index(attributes["anchor.observed_flow.tls.alpn"], 16, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 16 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - delete_index(attributes["anchor.observed_flow.tls.alpn"], 4, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 4 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - delete_index(attributes["anchor.observed_flow.tls.alpn"], 1, Len(attributes["anchor.observed_flow.tls.alpn"])) where Len(attributes["anchor.observed_flow.tls.alpn"]) > 1 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - set(attributes["anchor.observed_flow.tls.alpn"][0], Substring(attributes["anchor.observed_flow.tls.alpn"][0], 0, 1020, true)) where Len(attributes["anchor.observed_flow.tls.alpn"]) == 1 and Len(attributes["anchor.observed_flow.tls.alpn"][0]) > 1020 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - set(attributes["anchor.observed_flow.tls.alpn"][0], Substring(attributes["anchor.observed_flow.tls.alpn"][0], 0, 170, true)) where Len(attributes["anchor.observed_flow.tls.alpn"]) == 1 and Len(attributes["anchor.observed_flow.tls.alpn"][0]) > 170 and Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - delete_key(attributes, "anchor.observed_flow.tls.alpn") where Len(String(attributes["anchor.observed_flow.tls.alpn"])) > 1024
+          - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 16, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 16 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 4, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 4 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - delete_index(attributes["anchor.observed_flow.ssh.client_kex"], 1, Len(attributes["anchor.observed_flow.ssh.client_kex"])) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) > 1 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - set(attributes["anchor.observed_flow.ssh.client_kex"][0], Substring(attributes["anchor.observed_flow.ssh.client_kex"][0], 0, 1020, true)) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) == 1 and Len(attributes["anchor.observed_flow.ssh.client_kex"][0]) > 1020 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - set(attributes["anchor.observed_flow.ssh.client_kex"][0], Substring(attributes["anchor.observed_flow.ssh.client_kex"][0], 0, 170, true)) where Len(attributes["anchor.observed_flow.ssh.client_kex"]) == 1 and Len(attributes["anchor.observed_flow.ssh.client_kex"][0]) > 170 and Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
+          - delete_key(attributes, "anchor.observed_flow.ssh.client_kex") where Len(String(attributes["anchor.observed_flow.ssh.client_kex"])) > 1024
 
-  # No string longer than the API keeps (1024 bytes; less in a row's shape).
-  # Some are chosen by whoever talks to an observed host -- anchor copies a TLS
-  # server name, up to about 16 KB, from the client's ClientHello -- and a
-  # batch of 512 such records would otherwise pass the API's 4 MiB body limit
-  # and be refused whole.
+  # No string longer than the API keeps (1024 bytes; less in a row's shape),
+  # and none with a control character, which the API drops anyway. Some are
+  # chosen by whoever talks to an observed host -- anchor copies a TLS server
+  # name, an SSH peer's software line and the SSH methods agreed, each up to
+  # about 16 KB, unchecked -- and a control character is six bytes of JSON
+  # (`\u0001`) where any other is one or two: stripped first, a cut string is
+  # 2 KB of JSON at most. Strings inside a list are neither stripped nor cut
+  # (both read a map's own strings only): `transform/records` bounds those.
   transform/inventory:
     error_mode: ignore
     log_statements:
       - context: log
         statements:
+          - replace_all_patterns(attributes, "value", "[[:cntrl:]]", "")
           - truncate_all(attributes, 1024)
 
-  # The inventory's batches *are* gathered: every node's records for five
-  # seconds, up to 512, become one request to the API and one statement in
-  # Postgres. Bounded at 512, so a batch stays well inside the 4 MiB the API's
-  # route reads -- a record with every handshake fact is a few kilobytes of
-  # OTLP JSON once transform/inventory has cut its strings.
+  # The API's batches *are* gathered: every node's records for five seconds,
+  # up to 256, become one request to the API and one statement for each of
+  # its two stores in Postgres. A refused request loses all of them, so a full
+  # batch of the worst records must fit the 24 MiB the API's route reads
+  # (OTLP_BODY_LIMIT, api/src/inventory/otlp.body.ts). An ordinary record is
+  # about 4 KB of OTLP JSON. The worst anchor can write, past the cuts above,
+  # is a TLS flow's on the overlay, about 33 KB: every string someone else
+  # chose at 1 KB of `"` (server name twice, process, unit, user), the
+  # server's group and each list at anchor's longest names, 64 to a list, an
+  # ALPN list at its 1 KB guard, all backspaces, a count for each list cut,
+  # and the overlay's peer, five relays and IPv4 ends, with every number at
+  # int64's width and a body naming both IPv6 ends at their widest. 256 of
+  # them are 8.0 MiB, a third of the limit (otlp.budget.spec.ts).
   batch/inventory:
     timeout: 5s
-    send_batch_size: 512
-    send_batch_max_size: 512
+    send_batch_size: 256
+    send_batch_max_size: 256
 
   # The connector stamps its own instance id on what it produces; with every
   # resource attribute a label, that would be a label whose value changes each
@@ -294,11 +368,11 @@ exporters:
     resource_constant_labels:
       included: ["*"]
 
-  # Observed flows to the API, which keeps the inventory. OTLP over HTTP, as
-  # JSON, on the compose network: `/otlp/v1/logs` (the exporter appends
-  # `/v1/logs`), a route caddy does not forward and the console's
-  # backend-for-frontend does not allow, so nothing outside the stack reaches
-  # it. The bearer is `secrets/inventory_token`, which compose mounts here and
+  # Observed flows to the API, which keeps the flow store and the inventory.
+  # OTLP over HTTP, as JSON, on the compose network: `/otlp/v1/logs` (the
+  # exporter appends `/v1/logs`), a route caddy does not forward and the
+  # console's backend-for-frontend does not allow, so nothing outside the stack
+  # reaches it. The bearer is `secrets/inventory_token`, which compose mounts here and
   # into the API and nowhere else, read at start by the `file` provider.
   #
   # Uncompressed: a hop between two containers on one host, where gzip would
@@ -341,7 +415,7 @@ service:
       exporters: [prometheus]
     logs/inventory:
       receivers: [otlp]
-      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub, filter/inventory, attributes/inventory, transform/inventory, batch/inventory]
+      processors: [memory_limiter, resource/identity, transform/identity, resource/identity-scrub, filter/inventory, transform/records, transform/inventory, batch/inventory]
       exporters: [otlp_http/inventory]
   telemetry:
     logs:

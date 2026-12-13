@@ -103,8 +103,140 @@ describe('observedFlows', () => {
           'tls.alpn': ['h2', 'http/1.1'],
           'tls.ech': false,
         },
+        record: {
+          networkType: 'ipv4',
+          ipProtocol: 6,
+          clientAddress: '192.0.2.10',
+          clientPort: 50_123,
+          interfaceIndex: 2,
+          serverIp: '203.0.113.5',
+          serverName: 'api.example.com',
+          appProtocol: null,
+          payload: null,
+          joined: false,
+          incomplete: false,
+          pid: 4242,
+          userId: '1000',
+          userName: 'alice',
+          relays: null,
+          clientIpv4: null,
+          serverIpv4: null,
+          espClientSpi: null,
+          espServerSpi: null,
+          // The flow store's alone: the inventory's evidence leaves it out.
+          offeredCiphers: [
+            'TLS_AES_128_GCM_SHA256',
+            'TLS_AES_256_GCM_SHA384',
+            'TLS_CHACHA20_POLY1305_SHA256',
+          ],
+          // No list was cut, so no count.
+          offered: {},
+        },
       },
     ]);
+  });
+
+  it('reads what an overlay, ESP or unrecognised flow’s record adds', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          [`${P}source`]: 'overlay',
+          [`${P}interface`]: 0,
+          'anchor.peer': 'anchorpeer1',
+          [`${P}relays`]: ['relayone', 'relaytwo'],
+          [`${P}client.ipv4`]: '10.0.0.4',
+          [`${P}server.ipv4`]: '10.0.0.9',
+          [`${P}esp.client_spi`]: 4_000_000_000,
+          [`${P}esp.server_spi`]: 17,
+          [`${P}payload`]: 'random',
+          [`${P}joined`]: true,
+          [`${P}incomplete`]: true,
+          'network.protocol.name': 'http',
+          'network.type': 'ipv6',
+          'tls.client.server_name': undefined,
+          'process.pid': undefined,
+          'user.id': undefined,
+          'user.name': undefined,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record).toEqual({
+      networkType: 'ipv6',
+      ipProtocol: 6,
+      clientAddress: '192.0.2.10',
+      clientPort: 50_123,
+      interfaceIndex: 0,
+      serverIp: '203.0.113.5',
+      serverName: null,
+      appProtocol: 'http',
+      payload: 'random',
+      joined: true,
+      incomplete: true,
+      pid: null,
+      userId: null,
+      userName: null,
+      relays: ['relayone', 'relaytwo'],
+      clientIpv4: '10.0.0.4',
+      serverIpv4: '10.0.0.9',
+      espClientSpi: 4_000_000_000,
+      espServerSpi: 17,
+      offeredCiphers: [
+        'TLS_AES_128_GCM_SHA256',
+        'TLS_AES_256_GCM_SHA384',
+        'TLS_CHACHA20_POLY1305_SHA256',
+      ],
+      offered: {},
+    });
+
+    // A direct path names no relays, which is not the same as none recorded.
+    const [direct] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({ [`${P}source`]: 'overlay', [`${P}relays`]: [] }),
+      ]),
+    ).flows;
+    expect(direct.record.relays).toEqual([]);
+  });
+
+  it('keeps an address only as an address, without its zone', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'client.address': 'fe80::1%eth0',
+          [`${P}server.ip`]: 'not an address',
+          [`${P}client.ipv4`]: '10.0.0.4',
+          [`${P}server.ipv4`]: '10.0.0.300',
+        }),
+      ]),
+    ).flows;
+
+    // Postgres's inet takes no zone, and refuses what is not an address.
+    expect(flow.record).toMatchObject({
+      clientAddress: 'fe80::1',
+      serverIp: null,
+      clientIpv4: '10.0.0.4',
+      serverIpv4: null,
+    });
+  });
+
+  it('bounds what a client can put in the record’s own fields', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'tls.client.server_name': `a\u0000${'b'.repeat(2_000)}`,
+          'user.name': 'x'.repeat(1_000),
+          [`${P}relays`]: Array.from({ length: 500 }, (_, i) => `r${i}`),
+          'client.port': 99_999,
+          'process.pid': -1,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record.serverName).toBe(`a${'b'.repeat(254)}`);
+    expect(flow.record.userName).toHaveLength(255);
+    expect(flow.record.relays).toHaveLength(128);
+    expect(flow.record.clientPort).toBeNull();
+    expect(flow.record.pid).toBeNull();
   });
 
   it('reads an overlay flow’s peer, an SSH handshake, and a flow id past 2^53', () => {
@@ -233,6 +365,9 @@ describe('observedFlows', () => {
           [`${P}tls.supported_groups`]: Array.from({ length: 500 }, (_, i) =>
             String(i),
           ),
+          [`${P}ssh.client_kex`]: Array.from({ length: 500 }, (_, i) =>
+            String(i),
+          ),
           [`${P}to_server.bytes`]: -5,
         }),
       ]),
@@ -240,8 +375,68 @@ describe('observedFlows', () => {
 
     // A DNS name is at most 253 bytes; a row's shape columns are kept short.
     expect(flow.server).toHaveLength(255);
-    expect(flow.evidence['tls.supported_groups']).toHaveLength(128);
+    // A list a client offered keeps its first 64, as the collector cuts it.
+    expect(flow.evidence['tls.supported_groups']).toEqual(
+      Array.from({ length: 64 }, (_, i) => String(i)),
+    );
+    expect(flow.evidence['ssh.client_kex']).toHaveLength(64);
     expect(flow.bytesToServer).toBe(0);
+  });
+
+  it('reads how many entries a client offered of each list the collector cut, for the flow store alone', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'guardian.offered.tls.client.supported_ciphers': 4_000,
+          [`guardian.offered.${P}tls.supported_groups`]: 8_163,
+          [`guardian.offered.${P}tls.key_share_groups`]: 0,
+          [`guardian.offered.${P}tls.signature_schemes`]: -1,
+          [`guardian.offered.${P}tls.alpn`]: '3000',
+          [`guardian.offered.${P}ssh.client_kex`]: 2n ** 60n,
+          // Not a list the collector cuts: not read.
+          [`guardian.offered.${P}relays`]: 9,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record.offered).toEqual({
+      'tls.client.supported_ciphers.offered': 4_000,
+      'tls.supported_groups.offered': 8_163,
+      'tls.key_share_groups.offered': 0,
+    });
+    // The inventory folds what it always did: no count among its evidence.
+    expect(
+      Object.keys(flow.evidence).filter((k) => k.endsWith('.offered')),
+    ).toEqual([]);
+
+    const [whole] = observedFlows(exportLogs(NODE, [observedFlow()])).flows;
+    expect(whole.record.offered).toEqual({});
+  });
+
+  it('keeps the first 64 cipher suites a client offered, for the flow store alone', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'tls.client.supported_ciphers': Array.from(
+            { length: 500 },
+            (_, i) => `0x${i.toString(16)}${'x'.repeat(300)}`,
+          ),
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record.offeredCiphers).toHaveLength(64);
+    expect(flow.record.offeredCiphers![0]).toBe(`0x0${'x'.repeat(125)}`);
+    expect(Object.keys(flow.evidence)).not.toContain(
+      'tls.client.supported_ciphers',
+    );
+
+    const [none] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({ 'tls.client.supported_ciphers': undefined }),
+      ]),
+    ).flows;
+    expect(none.record.offeredCiphers).toBeNull();
   });
 
   it('keeps nothing a client could pick that the database would refuse', () => {

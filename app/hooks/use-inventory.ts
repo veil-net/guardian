@@ -4,12 +4,14 @@ import * as React from "react"
 import { keepPreviousData, queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import type {
+  ApiAgentPlan,
   ApiInventory,
   ApiInventoryChange,
   ApiInventoryMachine,
   ApiInventoryPlan,
   ApiInventoryService,
   ApiInventoryServiceDetail,
+  ApiNarrative,
   ApiPlanPair,
   ApiPlanStep,
   ApiReadinessReport,
@@ -32,15 +34,24 @@ import { ALL_REALMS } from "@/stores/scope"
  *     ["realms", realmId, "inventory", "services", serviceId, { window, policy }]   one pair, with its evidence
  *     ["realms", realmId, "inventory", "machines", { window }]                      who observes
  *     ["realms", realmId, "inventory", "plan", { window, source, policy }]          the migration plan
- *     ["realms", realmId, "inventory", "report", { window, source, policy }]        a readiness report, read once
- *     ["inventory", "report", { window, source, policy }]                           every realm's, read once
+ *     ["realms", realmId, "inventory", "plan", "agent"]                             an AI agent's analysis of it
+ *     ["realms", realmId, "inventory", "report", { window, source, policy, narrative }]  a readiness report, read once
+ *     ["inventory", "report", { window, source, policy, narrative }]                     every realm's, read once
+ *     ["realms", realmId, "inventory", "report", "narrative"]                       an AI agent's sections for it
+ *     ["inventory", "report", "narrative"]                                          and for every realm's
  *
- * A record, not something the console writes: nothing here is a mutation.
+ * A record, not something the console writes: nothing here is a mutation. An
+ * AI agent's plan and report sections are written by its account alone.
  */
 interface InventoryFilters {
   window: InventoryWindow
   source: InventorySource
   policy: InventoryPolicy
+}
+
+/** A readiness report's filters: the inventory's, and whether it carries the AI agent's sections (`none`: the computed report alone). */
+interface ReportFilters extends InventoryFilters {
+  narrative?: "agent" | "none"
 }
 
 const inventoryKeys = {
@@ -52,9 +63,13 @@ const inventoryKeys = {
   machines: (realmId: string, window: InventoryWindow) => [...inventoryKeys.inventory(realmId), "machines", { window }] as const,
   plan: (realmId: string, { window, source, policy }: InventoryFilters) =>
     [...inventoryKeys.inventory(realmId), "plan", { window, source, policy }] as const,
-  readiness: (realmId: string, { window, source, policy }: InventoryFilters) =>
-    [...inventoryKeys.inventory(realmId), "report", { window, source, policy }] as const,
-  allReadiness: ({ window, source, policy }: InventoryFilters) => ["inventory", "report", { window, source, policy }] as const,
+  readiness: (realmId: string, { window, source, policy, narrative = "agent" }: ReportFilters) =>
+    [...inventoryKeys.inventory(realmId), "report", { window, source, policy, narrative }] as const,
+  allReadiness: ({ window, source, policy, narrative = "agent" }: ReportFilters) =>
+    ["inventory", "report", { window, source, policy, narrative }] as const,
+  agentPlan: (realmId: string) => [...inventoryKeys.inventory(realmId), "plan", "agent"] as const,
+  narrative: (realmId: string) => [...inventoryKeys.inventory(realmId), "report", "narrative"] as const,
+  allNarrative: ["inventory", "report", "narrative"] as const,
 }
 
 /**
@@ -140,6 +155,61 @@ const planQuery = (realmId: string, filters: InventoryFilters, poll: boolean) =>
     placeholderData: sameRealm(realmId),
     retry: retryUnlessAnswered,
   })
+
+/**
+ * `GET /realms/:id/inventory/plan/agent`: the newest analysis an AI agent
+ * wrote of the realm's plan, or null. Never polled: the agent writes one a
+ * week, and each read counts what changed since on the API; a visit to the
+ * page reads it again.
+ */
+const agentPlanQuery = (realmId: string) =>
+  queryOptions({
+    queryKey: inventoryKeys.agentPlan(realmId),
+    queryFn: async () => (await read<{ plan: ApiAgentPlan | null }>(await fetch(`${inventoryPath(realmId)}/plan/agent`))).plan,
+    retry: retryUnlessAnswered,
+  })
+
+/**
+ * The AI agent's analyses of the plans in scope: one read per realm, the
+ * realms it wrote one for in `plans`. A realm that could not be read is the
+ * error, from its first failed attempt: the computed plan stands without it,
+ * so it does not wait on the retries.
+ */
+function useScopedAgentPlans(realmIds: string[], { enabled }: { enabled: boolean }) {
+  return useQueries({
+    queries: enabled ? realmIds.map((id) => agentPlanQuery(id)) : [],
+    combine: combineAgentPlans,
+  })
+}
+
+function combineAgentPlans(results: UseQueryResult<ApiAgentPlan | null>[]) {
+  return {
+    plans: results.flatMap((r) => (r.data ? [r.data] : [])),
+    pending: results.some((r) => r.isPending && r.failureCount === 0),
+    error: results.map((r) => r.error ?? (r.failureCount > 0 ? r.failureReason : null)).find(Boolean) ?? null,
+  }
+}
+
+/**
+ * `GET /realms/:id/inventory/report/narrative`, or `GET
+ * /inventory/report/narrative` for every realm's (`ALL_REALMS`): the newest
+ * sections an AI agent wrote for the readiness report, or null.
+ */
+const narrativeQuery = (realm: string) =>
+  queryOptions({
+    queryKey: realm === ALL_REALMS ? inventoryKeys.allNarrative : inventoryKeys.narrative(realm),
+    queryFn: async () =>
+      (
+        await read<{ narrative: ApiNarrative | null }>(
+          await fetch(`${realm === ALL_REALMS ? "/api/guardian/inventory" : inventoryPath(realm)}/report/narrative`)
+        )
+      ).narrative,
+    retry: retryUnlessAnswered,
+  })
+
+function useNarrative(realm: string, { enabled }: { enabled: boolean }) {
+  return useQuery({ ...narrativeQuery(realm), enabled })
+}
 
 /**
  * Every realm's inventory over the same filters: one read per realm, each the
@@ -369,25 +439,31 @@ function useScopedPlan(
 
 /**
  * A readiness report, one realm's or every realm's (`ALL_REALMS`):
- * `GET /realms/:id/inventory/report` or `GET /inventory/report`. The API
- * records each read under the id it answers, so it is a read-once document:
- * never refetched, never retried, and let go with the page (`gcTime: 0`), so
- * the next visit is a new report under a new id.
+ * `GET /realms/:id/inventory/report` or `GET /inventory/report`, with
+ * `narrative=none` for the computed report alone, without the AI agent's
+ * sections. The API records each read under the id it answers, so it is a
+ * read-once document: never refetched, never retried, and let go with the
+ * page (`gcTime: 0`), so the next visit is a new report under a new id.
  */
-const readinessQuery = (realm: string, filters: InventoryFilters) =>
+const readinessQuery = (realm: string, filters: ReportFilters) =>
   queryOptions({
     queryKey: realm === ALL_REALMS ? inventoryKeys.allReadiness(filters) : inventoryKeys.readiness(realm, filters),
     queryFn: async () =>
       read<ApiReadinessReport>(
         await fetch(
-          `${realm === ALL_REALMS ? "/api/guardian/inventory" : inventoryPath(realm)}/report?${search({ window: filters.window, source: filters.source, policy: filters.policy })}`
+          `${realm === ALL_REALMS ? "/api/guardian/inventory" : inventoryPath(realm)}/report?${search({
+            window: filters.window,
+            source: filters.source,
+            policy: filters.policy,
+            ...(filters.narrative === "none" ? { narrative: "none" } : {}),
+          })}`
         )
       ),
     ...readOnce,
   })
 
 /** The readiness report the document page shows. */
-function useReadinessReport(realm: string, filters: InventoryFilters, { enabled }: { enabled: boolean }) {
+function useReadinessReport(realm: string, filters: ReportFilters, { enabled }: { enabled: boolean }) {
   return useQuery({ ...readinessQuery(realm, filters), enabled })
 }
 
@@ -455,15 +531,18 @@ export {
   inventoryKeys,
   rankedServices,
   useInventoryService,
+  useNarrative,
   useReadinessReport,
   useRealmInventories,
   useRealmInventoryMachines,
   useRefreshInventories,
   useRefreshInventoryMachines,
+  useScopedAgentPlans,
   useScopedInventory,
   useScopedPlan,
   type InventoryFilters,
   type InventoryReport,
+  type ReportFilters,
   type ScopedChange,
   type ScopedInventory,
   type ScopedPlan,

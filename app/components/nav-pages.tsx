@@ -13,6 +13,7 @@ import {
 
 import type { Tone } from "@/lib/guardian/tone"
 import { useConsole } from "@/hooks/use-console"
+import { useAgentSummary } from "@/hooks/use-findings"
 
 export interface NavItem {
   title: string
@@ -68,6 +69,10 @@ export function useNavPages(): {
   name: (pathname: string) => Located
 } {
   const g = useConsole()
+  // Open critical and high findings in every realm the person sees: the entry the Agent page reads while it shows every
+  // realm, polled from `useFleetPolling`.
+  const findings = useAgentSummary("", g.isManager).read.data
+  const urgent = findings ? findings.open.critical + findings.open.high : 0
   const overview: NavProduct = {
     id: "overview",
     title: "Overview",
@@ -111,6 +116,15 @@ export function useNavPages(): {
         href: "/protect/renewals",
         badge: g.can.realmAudit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
+      ...(g.isManager
+        ? [
+            {
+              title: "Agent",
+              href: "/protect/agent",
+              badge: urgent ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" } : undefined,
+            },
+          ]
+        : []),
     ],
   }
   const manage: NavProduct = {

@@ -9,6 +9,7 @@ import {
 } from '../config/deadlines';
 import { PROFILE_NAME, type Profile } from '../config/profiles';
 import type { CertificateView, EndpointView } from '../pki/pki.dto';
+import type { NarrativeView } from './agent-plan.service';
 import type {
   Change,
   InventoryQuery,
@@ -55,8 +56,9 @@ import {
  *
  * Pure, over what the routes already read: each realm's scope, composed by
  * `inventoryView`, `serviceRows`, `planView`, `machinesView` and
- * `serviceDetail`, and guardian's probed endpoints and issued certificates.
- * No risk, plan or figure is worked out here a second time. The pair list
+ * `serviceDetail`, guardian's probed endpoints and issued certificates, and
+ * the AI agent's written sections when it carries them (`narrative`), shown
+ * beside the figures as the agent's. No risk, plan or figure is worked out here a second time. The pair list
  * itself is the CBOM and the CSV, which the appendix names.
  */
 
@@ -106,7 +108,12 @@ export interface ReportInput {
   others: string[];
   endpoints: EndpointView[];
   certificates: CertificateView[];
+  /** The AI agent's written sections it carries, when an agent wrote them (`agent-plan.service.ts`). */
+  narrative?: ReportNarrative | null;
 }
+
+/** An AI agent's written sections, shown beside the computed figures and labelled as its own. */
+export type ReportNarrative = Omit<NarrativeView, 'realmId'>;
 
 /** Where a finding or a step is due: now, a deadline, or nothing to fix. */
 export type Due = 'now' | Deadline | null;
@@ -256,6 +263,8 @@ export interface ReadinessReport {
     title: string;
     evidence: EvidenceId[];
   }[];
+  /** The AI agent's sections, beside the computed figures; null when no agent wrote any. */
+  narrative: ReportNarrative | null;
   appendix: {
     nodes: (MachineView & { realm: string })[];
     endpoints: ReportEndpoint[];
@@ -575,6 +584,7 @@ export function readinessReport(input: ReportInput): ReadinessReport {
       exclusions: exclusions(input, rated, endpoints, summary),
     },
     summary,
+    narrative: input.narrative ?? null,
     posture: {
       level: worst ?? 'clear',
       open,

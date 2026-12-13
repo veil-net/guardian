@@ -9,6 +9,7 @@ describe('GuardianApiClient', () => {
 
   const client = new GuardianApiClient({
     apiInternalUrl: 'http://api:3001',
+    publicUrl: 'https://guardian.example.gov',
     keycloakTokenUrl:
       'https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token',
     requestTimeoutMs: 5_000,

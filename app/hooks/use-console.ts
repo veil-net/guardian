@@ -19,6 +19,7 @@ import { toast } from "@/components/ui/toast"
 import { accountKeys } from "@/hooks/use-accounts"
 import { pkiKeys } from "@/hooks/use-certificates"
 import { serviceAccountKeys } from "@/hooks/use-service-accounts"
+import { useAgentSummary } from "@/hooks/use-findings"
 import { controlKeys, useRealmBlocks } from "@/hooks/use-control"
 import { useGuardian } from "@/hooks/use-guardian"
 import { useHealth } from "@/hooks/use-health"
@@ -90,7 +91,7 @@ export interface RealmView extends OverlayRealm {
  * nothing adopted, no window known. The console's first read waits for the
  * answer, so nothing is measured against these.
  */
-const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, credentialRefused: null, credentialUnchecked: null }
+const UNREAD: ApiGuardian = { adopted: false, nodeCredentialDays: 0, delegationDays: 0, renewalLeadDays: 0, recordRetentionDays: 0, credentialRefused: null, credentialUnchecked: null }
 
 /**
  * How the guardian realm credential's last renewal stands: its mark, its word,
@@ -497,6 +498,8 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
+  // The nav's badge: an admin's or manager's open findings in every realm, the same entry the Agent page reads.
+  useAgentSummary("", op.role === "admin" || op.role === "manager", live)
 }
 
 /**

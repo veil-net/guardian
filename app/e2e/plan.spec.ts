@@ -83,6 +83,8 @@ test("the steps narrow to one side, from the filter or its tile, and the address
 
 test("a protocol that cannot be upgraded is a step of its own: replace it with VeilNet", async ({ page }) => {
   await page.goto("/discover/plan?realm=field")
+  // field's AI agent wrote its analysis (discover-agent.spec.ts): this is the computed plan's.
+  await page.getByRole("button", { name: "Show the computed plan" }).click()
   const filter = steps(page).getByRole("tablist", { name: "Remediation" })
   await filter.getByRole("tab", { name: "Replace 1" }).click()
   await expect(page).toHaveURL(/who=replace/)
@@ -136,6 +138,8 @@ test("every realm's plan, and the realm each change is in", async ({ page }) => 
   await openPage(page, "Discover", "Migration plan")
   await expect(page).toHaveURL(/\/discover\/plan$/)
   await expectRealm(page, "all")
+  // field's AI agent wrote its analysis (discover-agent.spec.ts): the computed plan is a click away.
+  await page.getByRole("button", { name: "Show the computed plan" }).click()
   await page.getByRole("button", { name: "Show all" }).click()
   // mail.example.gov:443 must change in office and in field: one change each, each naming its realm.
   await expect(step(page, /Upgrade mail\.example\.gov:443 to TLS 1\.3 with hybrid key exchange/)).toHaveCount(2)

@@ -1,4 +1,8 @@
-import { type INestApplication, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  type INestApplication,
+  NotFoundException,
+} from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
@@ -14,6 +18,7 @@ import {
   AllRealmsInventoryController,
   InventoryController,
 } from './inventory.controller';
+import { AgentPlanService } from './agent-plan.service';
 import { InventoryService } from './inventory.service';
 import { ReportService } from './report.service';
 
@@ -43,6 +48,20 @@ describe('InventoryController', () => {
   const reports = {
     report: jest.fn().mockResolvedValue({ id: 'r-1' }),
   };
+  const agentPlans = {
+    plan: jest.fn().mockResolvedValue(null),
+    publishPlan: jest.fn().mockResolvedValue({ id: 'p-1' }),
+    narrative: jest.fn().mockResolvedValue(null),
+    publishNarrative: jest.fn().mockResolvedValue({ id: 'n-1' }),
+  };
+  const realmAccess = {
+    assertGlobalAccess: jest.fn(),
+    assertAllRealms: jest.fn(),
+    assertRealmAccess: jest.fn(),
+    allowedRealmIds: jest.fn().mockResolvedValue(null),
+    isServiceAccount: jest.fn().mockReturnValue(false),
+    isScopedManager: jest.fn().mockResolvedValue(false),
+  };
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -50,17 +69,8 @@ describe('InventoryController', () => {
       providers: [
         { provide: InventoryService, useValue: inventory },
         { provide: ReportService, useValue: reports },
-        {
-          provide: RealmAccessService,
-          useValue: {
-            assertGlobalAccess: jest.fn(),
-            assertAllRealms: jest.fn(),
-            assertRealmAccess: jest.fn(),
-            allowedRealmIds: jest.fn().mockResolvedValue(null),
-            isServiceAccount: jest.fn().mockReturnValue(false),
-            isScopedManager: jest.fn().mockResolvedValue(false),
-          },
-        },
+        { provide: AgentPlanService, useValue: agentPlans },
+        { provide: RealmAccessService, useValue: realmAccess },
         { provide: APP_GUARD, useClass: RolesGuard },
       ],
     }).compile();
@@ -98,22 +108,30 @@ describe('InventoryController', () => {
       '/cbom',
       '/csv',
       '/report',
+      '/plan/agent',
+      '/report/narrative',
     ]) {
       const res = await supertest(app.getHttpServer())
         .get(base + path)
         .set('x-roles', GuardianRole.User);
       expect(res.status).toBe(403);
     }
-    for (const path of ['/inventory/report', '/inventory/cbom']) {
+    for (const path of [
+      '/inventory/report',
+      '/inventory/cbom',
+      '/inventory/report/narrative',
+    ]) {
       await supertest(app.getHttpServer())
         .get(path)
         .set('x-roles', GuardianRole.User)
         .expect(403);
     }
     expect(
-      [...Object.values(inventory), reports.report].some(
-        (f) => f.mock.calls.length,
-      ),
+      [
+        ...Object.values(inventory),
+        reports.report,
+        ...Object.values(agentPlans),
+      ].some((f) => f.mock.calls.length),
     ).toBe(false);
 
     const perms = (method: keyof InventoryController) =>
@@ -130,8 +148,13 @@ describe('InventoryController', () => {
       'cbom',
       'csv',
       'report',
+      'agentPlan',
+      'narrative',
     ] as const) {
       expect(perms(method)).toEqual(['inventory:read']);
+    }
+    for (const method of ['publishAgentPlan', 'publishNarrative'] as const) {
+      expect(perms(method)).toEqual(['inventory:write']);
     }
     expect(
       Reflect.getMetadata(
@@ -156,7 +179,7 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
-      { includeGlobal: true },
+      { includeGlobal: true, narrative: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);
@@ -171,7 +194,33 @@ describe('InventoryController', () => {
       { window: '7d', source: 'interfaces', policy: 'cnsa' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
+      { narrative: true },
     );
+  });
+
+  it('reads either report without the AI agent’s sections with narrative=none, and refuses another value', async () => {
+    await auditor(`${base}/report?window=24h&narrative=none`).expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      REALM,
+      { window: '24h', source: 'interfaces', policy: 'nist' },
+      expect.objectContaining({ subject: 'someone' }),
+      GuardianRole.Auditor,
+      { includeGlobal: true, narrative: false },
+    );
+    await auditor('/inventory/report?narrative=none').expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      null,
+      { window: '7d', source: 'interfaces', policy: 'nist' },
+      expect.objectContaining({ subject: 'someone' }),
+      GuardianRole.Auditor,
+      { narrative: false },
+    );
+
+    await auditor(`${base}/report?narrative=all`).expect(400);
+    await auditor('/inventory/report?narrative=').expect(400);
+    // The other inventory routes take no such choice.
+    await auditor(`${base}?narrative=none`).expect(400);
+    expect(reports.report).toHaveBeenCalledTimes(2);
   });
 
   it('defaults to a week of the host’s interfaces under NIST', async () => {
@@ -251,5 +300,131 @@ describe('InventoryController', () => {
       /^attachment; filename="pqc-office-\d{4}-\d{2}-\d{2}-inventory\.csv"$/,
     );
     expect(res.text).toBe('System,Service\r\n');
+  });
+
+  const plan = {
+    basedOn: '2026-12-08T06:00:00Z',
+    summary: 'Fix the file share first.',
+    steps: [
+      {
+        key: 'server|files:443',
+        order: 1,
+        reason: 'Exposed now.',
+        guidance: 'Release 4.2 adds X25519MLKEM768.',
+        sources: ['https://vendor.example/4.2'],
+      },
+    ],
+  };
+  const put = (url: string, body: object, roles: string) =>
+    supertest(app.getHttpServer()).put(url).set('x-roles', roles).send(body);
+
+  it('reads the agent’s plan and report sections where the inventory is read, null with none', async () => {
+    const res = await auditor(`${base}/plan/agent`).expect(200);
+    expect(res.body).toEqual({ plan: null });
+    expect(agentPlans.plan).toHaveBeenCalledWith(REALM);
+    expect(
+      (await auditor(`${base}/report/narrative`).expect(200)).body,
+    ).toEqual({ narrative: null });
+    expect(
+      (await auditor('/inventory/report/narrative').expect(200)).body,
+    ).toEqual({ narrative: null });
+    expect(agentPlans.narrative.mock.calls).toEqual([[REALM], [null]]);
+  });
+
+  it('publishes only with inventory:write, which an auditor and a manager lack', async () => {
+    for (const roles of [GuardianRole.Auditor, GuardianRole.Manager]) {
+      await put(`${base}/plan/agent`, plan, roles).expect(403);
+      await put('/inventory/report/narrative', plan, roles).expect(403);
+    }
+    expect(agentPlans.publishPlan).not.toHaveBeenCalled();
+    await put(`${base}/plan/agent`, plan, GuardianRole.Admin).expect(200);
+    expect(agentPlans.publishPlan).toHaveBeenCalledWith(
+      REALM,
+      expect.objectContaining({ username: 'r.okafor' }),
+      expect.objectContaining({ summary: 'Fix the file share first.' }),
+    );
+  });
+
+  const narrative = {
+    basedOn: plan.basedOn,
+    summary: 'Readiness rose.',
+    changes: 'Hybrid groups on the gateways.',
+    risks: 'The file share.',
+    recommendations: 'Upgrade it.',
+  };
+
+  it('publishes for a realm only where the account operates it, and every realm’s only with every realm', async () => {
+    await put(`${base}/plan/agent`, plan, GuardianRole.Admin).expect(200);
+    await put(`${base}/report/narrative`, narrative, GuardianRole.Admin).expect(
+      200,
+    );
+    expect(realmAccess.assertRealmAccess.mock.calls).toEqual([
+      [REALM, expect.objectContaining({ subject: 'someone' }), 'operator'],
+      [REALM, expect.objectContaining({ subject: 'someone' }), 'operator'],
+    ]);
+    expect(agentPlans.publishNarrative).toHaveBeenCalledWith(
+      REALM,
+      expect.objectContaining({ subject: 'someone' }),
+      expect.objectContaining({ summary: 'Readiness rose.' }),
+    );
+
+    await put(
+      '/inventory/report/narrative',
+      narrative,
+      GuardianRole.Admin,
+    ).expect(200);
+    expect(realmAccess.assertAllRealms).toHaveBeenCalledTimes(1);
+    expect(agentPlans.publishNarrative).toHaveBeenLastCalledWith(
+      null,
+      expect.objectContaining({ subject: 'someone' }),
+      expect.objectContaining({ summary: 'Readiness rose.' }),
+    );
+  });
+
+  it('publishes nothing the realm check or the every-realm check refuses', async () => {
+    realmAccess.assertRealmAccess.mockRejectedValueOnce(
+      new NotFoundException('Realm not found.'),
+    );
+    await put(`${base}/plan/agent`, plan, GuardianRole.Admin).expect(404);
+    realmAccess.assertRealmAccess.mockRejectedValueOnce(
+      new ForbiddenException('Operator access on this sub-realm is required.'),
+    );
+    await put(`${base}/report/narrative`, narrative, GuardianRole.Admin).expect(
+      403,
+    );
+    // A service account scoped to chosen realms writes no every-realm sections.
+    realmAccess.assertAllRealms.mockRejectedValueOnce(
+      new ForbiddenException(
+        'Cross-realm inventory requires access to all realms.',
+      ),
+    );
+    await put(
+      '/inventory/report/narrative',
+      narrative,
+      GuardianRole.Admin,
+    ).expect(403);
+    expect(agentPlans.publishPlan).not.toHaveBeenCalled();
+    expect(agentPlans.publishNarrative).not.toHaveBeenCalled();
+  });
+
+  it('refuses a plan with no steps, a step with no key, a source that is not https, or a day that is not one', async () => {
+    const step = plan.steps[0];
+    for (const body of [
+      { ...plan, steps: [] },
+      { ...plan, steps: [{ ...step, key: undefined }] },
+      { ...plan, steps: [{ ...step, sources: ['http://vendor.example'] }] },
+      { ...plan, steps: [{ ...step, targetDate: '28 Feb 2027' }] },
+      { ...plan, steps: [{ ...step, order: 0 }] },
+      { ...plan, basedOn: 'last week' },
+    ]) {
+      await put(`${base}/plan/agent`, body, GuardianRole.Admin).expect(400);
+    }
+    await put(
+      `${base}/report/narrative`,
+      { basedOn: plan.basedOn, summary: 'Only a summary.' },
+      GuardianRole.Admin,
+    ).expect(400);
+    expect(agentPlans.publishPlan).not.toHaveBeenCalled();
+    expect(agentPlans.publishNarrative).not.toHaveBeenCalled();
   });
 });

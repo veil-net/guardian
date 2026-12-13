@@ -1,6 +1,6 @@
 "use client"
 
-import { queryOptions, useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query"
+import { queryOptions, useInfiniteQuery, useMutation, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import { useRefresh } from "@/hooks/use-refresh"
 import type {
@@ -26,6 +26,20 @@ const serviceAccountKeys = {
 }
 
 const enc = encodeURIComponent
+
+/** A service account the API answered, into the list where it is loaded: replaced by id, or new at its head. */
+function putServiceAccount(client: QueryClient, account: ApiServiceAccount) {
+  client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
+    list
+      ? {
+          ...list,
+          serviceAccounts: list.serviceAccounts.some((s) => s.id === account.id)
+            ? list.serviceAccounts.map((s) => (s.id === account.id ? account : s))
+            : [account, ...list.serviceAccounts],
+        }
+      : list
+  )
+}
 
 const serviceAccountsQuery = () =>
   queryOptions({
@@ -60,16 +74,7 @@ function useCreateServiceAccount() {
       read<ApiCreatedServiceAccount>(await fetch("/api/guardian/service-accounts", { method: "POST", ...jsonBody(body) })),
     // Secret is shown once and never cached beyond the active dialog.
     gcTime: 0,
-    onSuccess: ({ serviceAccount }, _vars, _result, { client }) => {
-      client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
-        list
-          ? {
-              ...list,
-              serviceAccounts: [serviceAccount, ...list.serviceAccounts.filter((s) => s.id !== serviceAccount.id)],
-            }
-          : list
-      )
-    },
+    onSuccess: ({ serviceAccount }, _vars, _result, { client }) => putServiceAccount(client, serviceAccount),
     onSettled: (_res, _err, _vars, _result, { client }) =>
       client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
   })
@@ -79,16 +84,7 @@ function useUpdateServiceAccount() {
   return useMutation({
     mutationFn: async ({ id, ...body }: { id: string } & UpdateServiceAccountBody) =>
       read<ApiServiceAccount>(await fetch(`/api/guardian/service-accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(body) })),
-    onSuccess: (updated, _vars, _result, { client }) => {
-      client.setQueryData<ApiServiceAccountsList>(serviceAccountKeys.all, (list) =>
-        list
-          ? {
-              ...list,
-              serviceAccounts: list.serviceAccounts.map((s) => (s.id === updated.id ? updated : s)),
-            }
-          : list
-      )
-    },
+    onSuccess: (updated, _vars, _result, { client }) => putServiceAccount(client, updated),
     onSettled: (_res, _err, _vars, _result, { client }) =>
       client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
   })
@@ -134,6 +130,7 @@ function useDeleteServiceAccount() {
 }
 
 export {
+  putServiceAccount,
   serviceAccountEventsCsvHref,
   serviceAccountKeys,
   serviceAccountsQuery,

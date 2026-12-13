@@ -18,7 +18,7 @@ import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useServiceAccounts, useUpdateServiceAccount } from "@/hooks/use-service-accounts"
-import { parseExpiryDays, serviceAccountStatus } from "@/components/console/service-account-dialogs"
+import { parseExpiryDays, serviceAccountStatus, useMcpUrl } from "@/components/console/service-account-dialogs"
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import { ago, fdate } from "@/lib/guardian/format"
 import {
@@ -40,6 +40,7 @@ export function ServiceAccountSheet() {
   const list = useServiceAccounts(g.can.audit && shownId !== null)
   const sa = shownId ? (list.data?.serviceAccounts.find((s) => s.id === shownId) ?? null) : null
   const phone = useIsMobile()
+  const derivedMcpUrl = useMcpUrl()
 
   return (
     <Sheet
@@ -57,7 +58,7 @@ export function ServiceAccountSheet() {
             key={`${sa.id}:${sa.updatedAt}`}
             sa={sa}
             catalogue={list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE}
-            mcpUrl={list.data?.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`}
+            mcpUrl={list.data?.mcpUrl ?? derivedMcpUrl}
             tokenUrl={list.data?.tokenUrl ?? `${g.deployment.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`}
           />
         )}

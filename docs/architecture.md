@@ -39,7 +39,10 @@ only the API's HTTP surface and Keycloak's token endpoint.
 
 **Caddy on port 443 is the only published port.** All external traffic routes by
 path: the console at `/`, Keycloak at `/auth`, the MCP server at `/mcp`
-([mcp.md](mcp.md)), node credential renewal (`POST /nodes/<id>/credential`),
+([mcp.md](mcp.md)) and at the OAuth routes an AI client links a person's agent
+through (`/.well-known/oauth-protected-resource[/*]`,
+`/.well-known/oauth-authorization-server` and `/oauth/token`; the approval page,
+`/oauth/authorize`, is the console's), node credential renewal (`POST /nodes/<id>/credential`),
 public CA distribution endpoints (`/ca/<authority>/*`), and OTLP/gRPC telemetry.
 The renewal endpoint must remain reachable because nodes with expired
 credentials cannot join the overlay to renew over it. Security trade-offs are

@@ -112,6 +112,14 @@ export interface GuardianConfig {
   renewalLeadDays: number;
 
   /**
+   * How long the flow store keeps a record, in days from the interval's end:
+   * `GUARDIAN_RECORD_RETENTION_DAYS`, 14 by default and at most 90, the
+   * inventory's own window. Every record of every flow is a row, so this is
+   * what sizes the database (docs/observability.md, "The flow store").
+   */
+  recordRetentionDays: number;
+
+  /**
    * How often the admin nodes ask every node for its telemetry, in seconds. 30
    * by default: the console polls every 15, and a round that asked more often
    * than an operator looks would be orders nobody reads. The system suite runs
@@ -312,6 +320,12 @@ export function loadGuardianConfig(
     );
   }
 
+  const recordRetentionDays = boundedInt(
+    'GUARDIAN_RECORD_RETENTION_DAYS',
+    env,
+    { fallback: 14, min: 1, max: 90, unit: 'days' },
+  );
+
   const profile = (env.GUARDIAN_PROFILE?.trim() || 'us-dod') as Profile;
   if (!PROFILES.includes(profile)) {
     throw new Error(
@@ -350,6 +364,7 @@ export function loadGuardianConfig(
     nodeCredentialDays,
     delegationDays,
     renewalLeadDays,
+    recordRetentionDays,
     inBandIntervalSeconds: boundedInt('GUARDIAN_INBAND_INTERVAL_SECONDS', env, {
       fallback: 30,
       min: 5,

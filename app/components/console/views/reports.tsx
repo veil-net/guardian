@@ -8,6 +8,7 @@ import { cn } from "cn"
 import { buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Switch } from "@/components/ui/switch"
 import {
   NeedsAuditor,
   PolicyChoice,
@@ -15,6 +16,8 @@ import {
   useScopeWords,
   WindowChoice,
 } from "@/components/console/discover/scope"
+import { AgentSetupCard } from "@/components/console/agent/setup-card"
+import { NarrativeSections } from "@/components/console/discover/agent-analysis"
 import { ExportMatrix, type ExportRow } from "@/components/console/export-matrix"
 import { TileCounts } from "@/components/console/figure-tiles"
 import { RequireCredential } from "@/components/console/first-run"
@@ -34,7 +37,13 @@ import {
 import { linkText, Loading, Meter, Page, PageHeader, PanelHeader, StatusDot } from "@/components/console/primitives"
 import { certificatesCsvHref, useAuthorities, useCertificates } from "@/hooks/use-certificates"
 import { useConsole } from "@/hooks/use-console"
-import { allRealmsCbomHref, inventoryExportHref, useRealmInventories, type InventoryFilters } from "@/hooks/use-inventory"
+import {
+  allRealmsCbomHref,
+  inventoryExportHref,
+  useNarrative,
+  useRealmInventories,
+  type InventoryFilters,
+} from "@/hooks/use-inventory"
 import type { ApiCertificate } from "@/lib/guardian/api-types"
 import { certificatesCsvName, inventoryExportName } from "@/lib/guardian/exports"
 import { ago, fdate, getNow, pct, plural } from "@/lib/guardian/format"
@@ -91,6 +100,9 @@ function Reports() {
  * console's scope, as the top bar chooses it), the policy, the window and the
  * network, each in the address, over which the exports below read too. Open
  * report goes to the document, which reads it once; the API records each.
+ * Beside the choices, the AI agent's newest sections for the report's realm,
+ * or, for an admin, the way to have one written. Where the inventory has
+ * changed since the agent wrote, the report without them is a switch away.
  */
 function ReadinessCard({
   scope,
@@ -105,6 +117,16 @@ function ReadinessCard({
   const id = React.useId()
   const choice = "flex min-w-0 flex-col gap-1.5"
   const label = "text-xs font-medium text-muted-foreground"
+  // A manager reads one realm's report at a time: the first, where the scope is every realm.
+  const of = !g.can.discoverGlobal && scope.realm === ALL_REALMS && g.realms[0] ? g.realms[0].id : scope.realm
+  const reportScope = of === scope.realm ? scope : { ...scope, realm: of }
+  const narrative = useNarrative(of, { enabled: g.can.discoverGlobal || g.realms.length > 0 })
+  // An analysis written before the inventory changed: the computed report alone is one switch away.
+  const stale = !!narrative.data && narrative.data.changedSince > 0
+  const [withAnalysis, setWithAnalysis] = React.useState(true)
+  const computedOnly = stale && !withAnalysis
+  const open = discoverHref("/discover/reports/readiness", reportScope)
+  const reportHref = computedOnly ? `${open}${open.includes("?") ? "&" : "?"}narrative=none` : open
   return (
     <section aria-labelledby={`${id}-title`}>
       <Card className="gap-0 py-0">
@@ -149,21 +171,41 @@ function ReadinessCard({
             <SourceChoice value={scope.source} onChange={(source) => set({ source })} wide />
           </div>
         </div>
+        {narrative.data ? (
+          <section aria-label="The AI agent's analysis" className="flex flex-col gap-3 border-t px-4 py-3">
+            {stale && (
+              <div className="flex items-center gap-2">
+                <Switch id={`${id}-analysis`} checked={withAnalysis} onCheckedChange={setWithAnalysis} />
+                <label htmlFor={`${id}-analysis`} className="text-sm">
+                  Include the AI agent&apos;s analysis
+                </label>
+              </div>
+            )}
+            {computedOnly ? (
+              <p className="text-sm text-muted-foreground">The report opens with the computed figures alone.</p>
+            ) : (
+              <NarrativeSections narrative={narrative.data} />
+            )}
+          </section>
+        ) : (
+          g.isAdmin &&
+          narrative.data === null && (
+            <AgentSetupCard
+              title="Add a written analysis"
+              text="An AI agent can write the summary, what changed, top risks and recommendations beside these figures."
+              inset
+            />
+          )
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted px-4 py-3">
           <span className="text-sm text-foreground/60">
-            {words(!g.can.discoverGlobal && scope.realm === ALL_REALMS && g.realms[0] ? { ...scope, realm: g.realms[0].id } : scope)} · to {fdate(new Date(getNow()).toISOString())}
+            {words(reportScope)} · to {fdate(new Date(getNow()).toISOString())}
             {scope.source === "all" ? " · all traffic" : ""}
           </span>
           <div className="flex flex-wrap items-center gap-3 max-sm:w-full">
             <span className="text-xs text-foreground/60">Opening one is recorded under your name.</span>
             {g.can.discoverGlobal || g.realms.length > 0 ? (
-              <Link
-                href={discoverHref(
-                  "/discover/reports/readiness",
-                  !g.can.discoverGlobal && scope.realm === ALL_REALMS && g.realms[0] ? { ...scope, realm: g.realms[0].id } : scope
-                )}
-                className={cn(buttonVariants(), "max-sm:w-full")}
-              >
+              <Link href={reportHref} className={cn(buttonVariants(), "max-sm:w-full")}>
                 <FileTextIcon data-icon="inline-start" />
                 Open report
               </Link>

@@ -8,6 +8,8 @@ import * as schema from '../database/schema';
 import type { RealmService } from '../realm/realm.service';
 import { exportLogs, observedFlow } from '../testing/otlp';
 import { InventoryService } from './inventory.service';
+import { QUIET_MS } from './inventory.view';
+import { observedFlows as parsed } from './otlp.logs';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
 const A = '6f1c2a5e-0000-4000-8000-000000000001';
@@ -17,8 +19,9 @@ const Q = { window: '7d', source: 'interfaces', policy: 'nist' } as const;
 
 /**
  * The service against Drizzle's own SQL, through a stand-in for `pg` that
- * records each statement and answers the node lookup: what is checked is the
- * statement Postgres would be sent, one per batch.
+ * records each statement: what is checked is the statement Postgres would be
+ * sent, one per batch. A batch comes with its active nodes (`known`), as the
+ * controller reads them.
  */
 describe('InventoryService', () => {
   let statements: { text: string; values: unknown[] }[];
@@ -51,12 +54,11 @@ describe('InventoryService', () => {
       if (refuses(config.text, values)) {
         return Promise.reject(refusal());
       }
-      if (config.text.startsWith('select "id" from "nodes"')) {
-        const rows = active.filter((id) => values.includes(id));
-        return Promise.resolve({ rows: rows.map((id) => [id]) });
-      }
       if (config.text.startsWith('delete from "inventory_flows"')) {
         return Promise.resolve({ rows: [], rowCount: deleted });
+      }
+      if (config.text.startsWith('select count(*)')) {
+        return Promise.resolve({ rows: [['3']] });
       }
       return Promise.resolve({ rows: [] });
     }),
@@ -81,6 +83,9 @@ describe('InventoryService', () => {
       s.text.startsWith('insert into "inventory_flows"'),
     );
 
+  /** The batch's active nodes, as `OtlpController` hands them in. */
+  const known = () => new Set(active);
+
   beforeEach(() => {
     statements = [];
     active = [A];
@@ -95,11 +100,14 @@ describe('InventoryService', () => {
   describe('ingest', () => {
     it('writes a batch in one upsert that adds to what each row holds', async () => {
       const result = await service().ingest(
-        exportLogs({ id: A }, [
-          observedFlow({ [`${P}id`]: 1 }),
-          observedFlow({ [`${P}id`]: 2 }),
-          observedFlow({ [`${P}id`]: 3, 'process.executable.name': 'wget' }),
-        ]),
+        parsed(
+          exportLogs({ id: A }, [
+            observedFlow({ [`${P}id`]: 1 }),
+            observedFlow({ [`${P}id`]: 2 }),
+            observedFlow({ [`${P}id`]: 3, 'process.executable.name': 'wget' }),
+          ]),
+        ),
+        known(),
       );
 
       expect(result).toEqual({ accepted: 3, dropped: 0, rows: 2 });
@@ -125,29 +133,33 @@ describe('InventoryService', () => {
       }
     });
 
-    it('drops what a node it does not know, or has revoked, sent', async () => {
-      const result = await service().ingest({
-        resourceLogs: [
-          ...(exportLogs({ id: A }, [observedFlow()]).resourceLogs as []),
-          ...(exportLogs({ id: REVOKED }, [observedFlow()]).resourceLogs as []),
-          ...(exportLogs({ id: 'not-a-uuid' }, [observedFlow()])
-            .resourceLogs as []),
-        ],
-      });
+    it('drops what a node outside the batch’s active nodes sent, and asks the database nothing of nodes', async () => {
+      const result = await service().ingest(
+        parsed({
+          resourceLogs: [
+            ...(exportLogs({ id: A }, [observedFlow()]).resourceLogs as []),
+            ...(exportLogs({ id: REVOKED }, [observedFlow()])
+              .resourceLogs as []),
+            ...(exportLogs({ id: 'not-a-uuid' }, [observedFlow()])
+              .resourceLogs as []),
+          ],
+        }),
+        known(),
+      );
 
       expect(result).toEqual({ accepted: 1, dropped: 2, rows: 1 });
-      // Asked about the two that could be nodes, and only those.
-      const lookup = statements.find((s) =>
-        s.text.startsWith('select "id" from "nodes"'),
-      )!;
-      expect(lookup.values).toEqual(expect.arrayContaining([A, REVOKED]));
-      expect(lookup.values).not.toContain('not-a-uuid');
+      // The set the controller read is the one lookup (FlowRecordsService).
+      expect(statements.some((s) => s.text.includes('from "nodes"'))).toBe(
+        false,
+      );
       expect(inserts()[0].values).toContain(A);
       expect(inserts()[0].values).not.toContain(REVOKED);
     });
 
     it('writes nothing, and asks nothing, for a batch with nothing in it', async () => {
-      expect(await service().ingest({ resourceLogs: [] })).toEqual({
+      expect(
+        await service().ingest(parsed({ resourceLogs: [] }), known()),
+      ).toEqual({
         accepted: 0,
         dropped: 0,
         rows: 0,
@@ -155,7 +167,10 @@ describe('InventoryService', () => {
       expect(statements).toEqual([]);
 
       active = [];
-      await service().ingest(exportLogs({ id: A }, [observedFlow()]));
+      await service().ingest(
+        parsed(exportLogs({ id: A }, [observedFlow()])),
+        known(),
+      );
       expect(inserts()).toEqual([]);
     });
 
@@ -166,11 +181,14 @@ describe('InventoryService', () => {
         text.startsWith('insert into "inventory_flows"') &&
         values.includes('refused.example');
       const result = await service().ingest(
-        exportLogs({ id: A }, [
-          observedFlow({ 'server.address': 'a.example' }),
-          observedFlow({ 'server.address': 'refused.example' }),
-          observedFlow({ 'server.address': 'c.example' }),
-        ]),
+        parsed(
+          exportLogs({ id: A }, [
+            observedFlow({ 'server.address': 'a.example' }),
+            observedFlow({ 'server.address': 'refused.example' }),
+            observedFlow({ 'server.address': 'c.example' }),
+          ]),
+        ),
+        known(),
       );
 
       expect(result).toEqual({ accepted: 3, dropped: 1, rows: 2 });
@@ -183,17 +201,23 @@ describe('InventoryService', () => {
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
 
       await expect(
-        service().ingest(exportLogs({ id: A }, [observedFlow()])),
+        service().ingest(
+          parsed(exportLogs({ id: A }, [observedFlow()])),
+          known(),
+        ),
       ).resolves.toEqual({ accepted: 1, dropped: 1, rows: 0 });
       // Refused once, and not asked again on its own.
       expect(inserts()).toHaveLength(1);
 
       await expect(
         service().ingest(
-          exportLogs({ id: A }, [
-            observedFlow({ 'server.address': 'a.example' }),
-            observedFlow({ 'server.address': 'b.example' }),
-          ]),
+          parsed(
+            exportLogs({ id: A }, [
+              observedFlow({ 'server.address': 'a.example' }),
+              observedFlow({ 'server.address': 'b.example' }),
+            ]),
+          ),
+          known(),
         ),
       ).resolves.toEqual({ accepted: 2, dropped: 2, rows: 0 });
     });
@@ -204,10 +228,13 @@ describe('InventoryService', () => {
 
       const failed = await service()
         .ingest(
-          exportLogs({ id: A }, [
-            observedFlow({ 'server.address': 'a.example' }),
-            observedFlow({ 'server.address': 'b.example' }),
-          ]),
+          parsed(
+            exportLogs({ id: A }, [
+              observedFlow({ 'server.address': 'a.example' }),
+              observedFlow({ 'server.address': 'b.example' }),
+            ]),
+          ),
+          known(),
         )
         .then(
           () => null,
@@ -228,12 +255,15 @@ describe('InventoryService', () => {
         values.includes('s7.example');
 
       const result = await service().ingest(
-        exportLogs(
-          { id: A },
-          Array.from({ length: 2_001 }, (_, i) =>
-            observedFlow({ 'server.address': `s${i}.example` }),
+        parsed(
+          exportLogs(
+            { id: A },
+            Array.from({ length: 2_001 }, (_, i) =>
+              observedFlow({ 'server.address': `s${i}.example` }),
+            ),
           ),
         ),
+        known(),
       );
 
       expect(result).toEqual({ accepted: 2_001, dropped: 1, rows: 2_000 });
@@ -260,12 +290,15 @@ describe('InventoryService', () => {
 
       const failed = await service()
         .ingest(
-          exportLogs(
-            { id: A },
-            Array.from({ length: 2_001 }, (_, i) =>
-              observedFlow({ 'server.address': `s${i}.example` }),
+          parsed(
+            exportLogs(
+              { id: A },
+              Array.from({ length: 2_001 }, (_, i) =>
+                observedFlow({ 'server.address': `s${i}.example` }),
+              ),
             ),
           ),
+          known(),
         )
         .then(
           () => null,
@@ -292,10 +325,13 @@ describe('InventoryService', () => {
 
       await expect(
         service().ingest(
-          exportLogs({ id: A }, [
-            observedFlow({ 'server.address': 'a.example' }),
-            observedFlow({ 'server.address': 'c.example' }),
-          ]),
+          parsed(
+            exportLogs({ id: A }, [
+              observedFlow({ 'server.address': 'a.example' }),
+              observedFlow({ 'server.address': 'c.example' }),
+            ]),
+          ),
+          known(),
         ),
       ).rejects.toThrow();
       // The row written before it went is rolled back with the rest.
@@ -309,7 +345,8 @@ describe('InventoryService', () => {
     it('drops a record older than the inventory keeps', async () => {
       const old = Date.now() - 91 * 86_400_000;
       const result = await service().ingest(
-        exportLogs({ id: A }, [observedFlow({}, { end: old })]),
+        parsed(exportLogs({ id: A }, [observedFlow({}, { end: old })])),
+        known(),
       );
       expect(result).toMatchObject({ accepted: 0, dropped: 1 });
       expect(inserts()).toEqual([]);
@@ -318,9 +355,17 @@ describe('InventoryService', () => {
     it('counts a flow once across batches', async () => {
       const inventory = service();
       await inventory.ingest(
-        exportLogs({ id: A }, [observedFlow({ [`${P}end_reason`]: 'active' })]),
+        parsed(
+          exportLogs({ id: A }, [
+            observedFlow({ [`${P}end_reason`]: 'active' }),
+          ]),
+        ),
+        known(),
       );
-      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+      await inventory.ingest(
+        parsed(exportLogs({ id: A }, [observedFlow()])),
+        known(),
+      );
 
       // `flows` is the first column after the shape in each row's values.
       const flows = (s: { values: unknown[] }) => s.values[13];
@@ -334,11 +379,14 @@ describe('InventoryService', () => {
       ]);
       refuses = (text) => text.startsWith('insert into "inventory_flows"');
       refusal = terminated;
-      await expect(inventory.ingest(batch)).rejects.toThrow();
+      await expect(inventory.ingest(parsed(batch), known())).rejects.toThrow();
 
       refuses = () => false;
-      await inventory.ingest(batch);
-      await inventory.ingest(exportLogs({ id: A }, [observedFlow()]));
+      await inventory.ingest(parsed(batch), known());
+      await inventory.ingest(
+        parsed(exportLogs({ id: A }, [observedFlow()])),
+        known(),
+      );
 
       const flows = (s: { values: unknown[] }) => s.values[13];
       // The refused statement, then the one sent again, then the flow's end.
@@ -357,8 +405,8 @@ describe('InventoryService', () => {
       const settle = () => new Promise((resolve) => setImmediate(resolve));
       held = [];
       const both = Promise.allSettled([
-        inventory.ingest(batch()),
-        inventory.ingest(batch()),
+        inventory.ingest(parsed(batch()), known()),
+        inventory.ingest(parsed(batch()), known()),
       ]);
 
       await settle();
@@ -372,20 +420,26 @@ describe('InventoryService', () => {
 
       // Both sent again, once the database is back: counted once.
       held = null;
-      await inventory.ingest(batch());
-      await inventory.ingest(batch());
+      await inventory.ingest(parsed(batch()), known());
+      await inventory.ingest(parsed(batch()), known());
       const flows = (s: { values: unknown[] }) => s.values[13];
       expect(inserts().slice(-2).map(flows)).toEqual([1, 0]);
     });
 
     it('splits a batch only where Postgres’s parameter limit would', async () => {
       await service().ingest(
-        exportLogs(
-          { id: A },
-          Array.from({ length: 2_500 }, (_, i) =>
-            observedFlow({ [`${P}id`]: i, 'server.address': `s${i}.example` }),
+        parsed(
+          exportLogs(
+            { id: A },
+            Array.from({ length: 2_500 }, (_, i) =>
+              observedFlow({
+                [`${P}id`]: i,
+                'server.address': `s${i}.example`,
+              }),
+            ),
           ),
         ),
+        known(),
       );
 
       expect(inserts()).toHaveLength(2);
@@ -514,6 +568,68 @@ describe('InventoryService', () => {
       await expect(service().service(REALM, '../x', Q)).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    describe('changedSince', () => {
+      const AT = new Date('2026-12-08T06:00:00.000Z');
+
+      it('counts in one statement the services of the realm’s active nodes seen anew, or gone quiet, since the moment: every network’s, uncapped', async () => {
+        await expect(service().changedSince(REALM, AT)).resolves.toBe(3);
+
+        expect(statements).toHaveLength(1);
+        const [{ text, values }] = statements;
+        expect(text).toMatch(/^select count\(\*\) from \(select /);
+        // Rows seen since the moment, of the realm's active nodes, from either source.
+        expect(text).toContain(
+          'inner join "nodes" on "nodes"."id" = "inventory_flows"."node_id"',
+        );
+        expect(text).toMatch(
+          /where \("nodes"\."realm_id" = \$\d+ and "nodes"\."status" = \$\d+ and "inventory_flows"\."last_seen" > \$\d+\)/,
+        );
+        expect(text).not.toMatch(/"inventory_flows"\."source" = /);
+        // A service is a pair, as the inventory names one, in its realm.
+        expect(text).toContain(
+          `group by "nodes"."realm_id", "inventory_flows"."source", "inventory_flows"."server", "inventory_flows"."server_port", "inventory_flows"."transport", coalesce("inventory_flows"."protocol", ''), coalesce("inventory_flows"."application", '')`,
+        );
+        // A row first seen since (a new pair, machine or handshake: how a
+        // service turns safe or regresses), or the pair quiet for a day since.
+        expect(text).toMatch(
+          /having \(max\("inventory_flows"\."first_seen"\) > \$\d+ or max\("inventory_flows"\."last_seen"\) < \$\d+\)/,
+        );
+        // Rows seen since a day before the moment: a pair last seen in that
+        // day was still observed at the moment, and may have gone quiet since.
+        expect(values).toEqual(
+          expect.arrayContaining([
+            REALM,
+            'active',
+            new Date(AT.getTime() - QUIET_MS).toISOString(),
+          ]),
+        );
+        const [firstSeen, lastSeen] = values.filter(
+          (v): v is Date => v instanceof Date,
+        );
+        expect(firstSeen).toEqual(AT);
+        expect(
+          Math.abs(lastSeen.getTime() - (Date.now() - QUIET_MS)),
+        ).toBeLessThan(5_000);
+        expect(text).not.toMatch(/ limit /);
+        // No inventory read, and no realm read: the caller reads the realm.
+        expect(nodes.roster).not.toHaveBeenCalled();
+        expect(realms.findOne).not.toHaveBeenCalled();
+      });
+
+      it('counts across every active realm, a realm’s services apart from another’s', async () => {
+        await expect(service().changedSince(null, AT)).resolves.toBe(3);
+
+        const [{ text, values }] = statements;
+        expect(text).toContain(
+          'inner join "realms" on "realms"."id" = "nodes"."realm_id"',
+        );
+        expect(text).toMatch(/"realms"\."status" = \$\d+/);
+        expect(text).not.toMatch(/"nodes"\."realm_id" = \$/);
+        expect(values.filter((v) => v === 'active')).toHaveLength(2);
+        expect(realms.findAll).not.toHaveBeenCalled();
+      });
     });
 
     it('is 404 for a realm that is not one, as the realm lookup says', async () => {

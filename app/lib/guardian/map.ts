@@ -138,6 +138,7 @@ export function deploymentFrom(
     nodeCredentialDays: g.nodeCredentialDays,
     delegationDays: g.delegationDays,
     renewalLeadDays: g.renewalLeadDays,
+    recordRetentionDays: g.recordRetentionDays,
     credentialRefused: g.credentialRefused,
     credentialUnchecked: g.credentialUnchecked,
     pathLen: g.pathLen ?? 0,

@@ -3,11 +3,12 @@ import {
   GuardianApiClient,
   GuardianApiError,
 } from '../guardian/guardian-api.client';
-import { McpAuthService } from './mcp-auth.service';
+import { McpAuthService, decodeBasic } from './mcp-auth.service';
 
 describe('McpAuthService', () => {
   const config = {
     apiInternalUrl: 'http://api:3001',
+    publicUrl: 'https://guardian.example.gov',
     keycloakTokenUrl:
       'https://keycloak:8443/auth/realms/guardian/protocol/openid-connect/token',
     requestTimeoutMs: 5_000,
@@ -160,6 +161,90 @@ describe('McpAuthService', () => {
         'X-Forwarded-For': '203.0.113.10',
       }),
     );
+  });
+
+  it('gives an AI client a token of its own from Keycloak each time, with the seconds Keycloak gave it', async () => {
+    const { service, api } = makeService();
+    const issued = (token: string) =>
+      new Response(JSON.stringify({ access_token: token, expires_in: 300 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(issued('kc-basic'))
+      .mockResolvedValueOnce(issued('kc-token-1'))
+      .mockResolvedValueOnce(issued('kc-token-2'));
+    global.fetch = fetchMock as typeof fetch;
+    // A Basic caller with the same id and secret fills the cache first.
+    api.get.mockResolvedValue({
+      subject: 'sub',
+      kind: 'service',
+      clientId: 'guardian-sa-agent',
+      serviceAccountId: '00000000-0000-4000-8000-000000000009',
+      scopes: [],
+    });
+    await service.authenticate(
+      `Basic ${Buffer.from('guardian-sa-agent:secret').toString('base64')}`,
+    );
+    const first = await service.clientToken('guardian-sa-agent', 'secret');
+    // Never the cached token: Keycloak is asked, so a rotated secret is
+    // refused at once and the client is told the token's whole life.
+    expect(first).toEqual({ accessToken: 'kc-token-1', expiresIn: 300 });
+    const again = await service.clientToken('guardian-sa-agent', 'secret');
+    expect(again.accessToken).toBe('kc-token-2');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // The secret the Basic caller cached, once Keycloak stops taking it.
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    await expect(
+      service.clientToken('guardian-sa-agent', 'secret'),
+    ).rejects.toThrow(UnauthorizedException);
+    await expect(service.clientToken('someone-else', 'secret')).rejects.toThrow(
+      UnauthorizedException,
+    );
+  });
+
+  it('passes on the seconds Keycloak gave, whole, and 300 when it gave none that make sense', async () => {
+    const { service } = makeService();
+    const issued = (expiresIn: unknown) =>
+      new Response(
+        JSON.stringify({ access_token: 'kc', expires_in: expiresIn }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    for (const [given, told] of [
+      [299.7, 299],
+      [0, 300],
+      [-5, 300],
+      ['120', 300],
+    ] as const) {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(issued(given)) as typeof fetch;
+      const { expiresIn } = await service.clientToken(
+        'guardian-sa-agent',
+        'secret',
+      );
+      expect(expiresIn).toBe(told);
+    }
+  });
+
+  it('form-urldecodes a Basic id and secret only at the token endpoint (RFC 6749 2.3.1)', () => {
+    const basic = (raw: string) => Buffer.from(raw).toString('base64');
+    const encoded = basic('guardian-sa-x:a%2Bb%3Ac+d');
+    expect(decodeBasic(encoded, { formEncoded: true })).toEqual({
+      clientId: 'guardian-sa-x',
+      clientSecret: 'a+b:c d',
+    });
+    expect(decodeBasic(encoded)).toEqual({
+      clientId: 'guardian-sa-x',
+      clientSecret: 'a%2Bb%3Ac+d',
+    });
+    expect(() =>
+      decodeBasic(basic('guardian-sa-x:%E0'), { formEncoded: true }),
+    ).toThrow(UnauthorizedException);
   });
 
   it('rejects Basic credentials for non-service-account clients before contacting Keycloak', async () => {

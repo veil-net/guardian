@@ -8,6 +8,7 @@ import accountsConfig from './accounts/accounts.config';
 import auditConfig from './audit/audit.config';
 import { AuditModule } from './audit/audit.module';
 import { EvidenceModule } from './audit/evidence/evidence.module';
+import { AgentModule } from './agent/agent.module';
 import { AnchorModule } from './anchor/anchor.module';
 import { loadConfiguration } from './config/configuration';
 import guardianConfig from './config/guardian.config';
@@ -16,6 +17,7 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { CryptoModule } from './crypto/seal.service';
 import { DatabaseModule } from './database/database.module';
+import { FindingsModule } from './findings/findings.module';
 import { HealthModule } from './health/health.module';
 import inventoryConfig from './inventory/inventory.config';
 import { InventoryModule } from './inventory/inventory.module';
@@ -114,6 +116,14 @@ import { ServiceAccountsModule } from './service-accounts/service-accounts.modul
     // handed over by the collector and read by auditors. A view, like
     // ObservabilityModule, with a table of its own; nothing depends on it.
     InventoryModule,
+
+    // What each person's AI agent found and reported, and the people who
+    // decide on it: a record over the flow store. Nothing depends on it.
+    FindingsModule,
+    // Each person's AI agent: its account, its runs and its OAuth links.
+    // Global, because people's accounts and realm members depend on it: an
+    // agent follows its owner down when their role or realms change.
+    AgentModule,
 
     // The certificates this guardian issues and the TLS endpoints it probes,
     // made and checked by conflux cert. Its own tables; nothing depends on it.

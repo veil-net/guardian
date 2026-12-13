@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import request from 'supertest';
 
+import { WINDOWS } from '../src/inventory/inventory.dto';
 import { exportLogs, observedFlow } from '../src/testing/otlp';
 import {
   blocker,
@@ -998,6 +999,514 @@ describe('Guardian (e2e)', () => {
       ).expect(200);
     });
 
+    /**
+     * When the store's whole-record case's records ended (each started 30 s
+     * before): set when that case runs, not when the file is read, and the
+     * same for both, so an hour's summary of them is one bucket.
+     */
+    const whole = { end: 0 };
+
+    it('keeps each record whole in the flow store, once however often it is sent', async () => {
+      whole.end = Date.now() - 60_000;
+      const batch = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedFlow(
+          { [`${P}id`]: 101, 'user.name': 'store-check' },
+          { start: whole.end - 30_000, end: whole.end },
+        ),
+        observedFlow(
+          {
+            [`${P}id`]: 102,
+            [`${P}source`]: 'overlay',
+            'anchor.peer': 'anchorpeer1',
+            [`${P}relays`]: ['relayone'],
+            'user.name': 'store-check',
+          },
+          { start: whole.end - 30_000, end: whole.end },
+        ),
+      ]);
+      // The collector sends a batch again after a 503: stored once.
+      await ingest(batch).expect(200);
+      await ingest(batch).expect(200);
+
+      const rows = deployment.sql(
+        `SELECT flow_id, realm_id, source, client_address, process, pid, relays, details->>'tls.curve' FROM flow_records WHERE user_name = 'store-check' ORDER BY flow_id`,
+      );
+      expect(rows).toEqual([
+        [
+          '101',
+          realmId,
+          'interfaces',
+          '192.0.2.10',
+          'curl',
+          '4242',
+          '',
+          'X25519MLKEM768',
+        ],
+        [
+          '102',
+          realmId,
+          'overlay',
+          '192.0.2.10',
+          'curl',
+          '4242',
+          '{relayone}',
+          'X25519MLKEM768',
+        ],
+      ]);
+
+      // A node this guardian never commissioned left nothing behind.
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE server = 'stranger.example.gov'`,
+        ),
+      ).toEqual([['0']]);
+    });
+
+    it('keeps the record that ends a flow beside its last active one, and drops a revoked node’s and a record from the future', async () => {
+      // anchor's last `active` record of a flow runs to its tick; the record
+      // that ends it idle, with no packet since, starts and ends at that tick.
+      const tick = Date.now() - 120_000;
+      const pair = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedFlow(
+          {
+            [`${P}id`]: 103,
+            [`${P}end_reason`]: 'active',
+            'user.name': 'store-pair',
+          },
+          { start: tick - 60_000, end: tick },
+        ),
+        observedFlow(
+          {
+            [`${P}id`]: 103,
+            [`${P}end_reason`]: 'idle',
+            'user.name': 'store-pair',
+          },
+          { start: tick, end: tick },
+        ),
+        // A host whose clock is a day ahead: it would outlive the retention.
+        observedFlow(
+          { [`${P}id`]: 104, 'user.name': 'store-future' },
+          { end: Date.now() + 86_400_000 },
+        ),
+      ]);
+      await ingest(pair).expect(200);
+      await ingest(pair).expect(200);
+      expect(
+        deployment.sql(
+          `SELECT end_reason FROM flow_records WHERE user_name = 'store-pair' ORDER BY start_time`,
+        ),
+      ).toEqual([['active'], ['idle']]);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE user_name = 'store-future'`,
+        ),
+      ).toEqual([['0']]);
+
+      // A node revoked is dropped as one never commissioned is.
+      const retired = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${realmId}/nodes`)
+          .send({ name: 'retired' })
+          .expect(201),
+      ).node.id;
+      await as('admin')
+        .delete(`/realms/${realmId}/nodes/${retired}`)
+        .expect(200);
+      await ingest(
+        exportLogs({ id: retired, name: 'retired' }, [
+          observedFlow({ [`${P}id`]: 105, 'user.name': 'store-revoked' }),
+        ]),
+      ).expect(200);
+      expect(
+        deployment.sql(
+          `SELECT count(*) FROM flow_records WHERE user_name = 'store-revoked'`,
+        ),
+      ).toEqual([['0']]);
+    });
+
+    it('answers an auditor’s queries of the store, and a user none', async () => {
+      // A record of another realm's node, which no query of this realm answers.
+      const realms = body<RealmView[]>(
+        await as('admin').get('/realms').expect(200),
+      );
+      const fieldId = realms.find((r) => r.name === 'field')!.id;
+      const elsewhere = body<CommissionedNodeView>(
+        await as('admin')
+          .post(`/realms/${fieldId}/nodes`)
+          .send({ name: 'elsewhere' })
+          .expect(201),
+      ).node.id;
+      await ingest(
+        exportLogs({ id: elsewhere, name: 'elsewhere' }, [
+          observedFlow({ [`${P}id`]: 201, 'user.name': 'store-check' }),
+        ]),
+      ).expect(200);
+      const [[otherId]] = deployment.sql(
+        `SELECT id FROM flow_records WHERE node_id = '${elsewhere}'`,
+      );
+
+      const page = body<{
+        records: { id: string; process: string; clientAddress: string }[];
+        next: string | null;
+        untrusted: string[];
+      }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/search`)
+          .send({
+            user: ['store-check'],
+            clientAddress: '192.0.2.0/24',
+            fields: ['process', 'clientAddress'],
+            sort: 'end',
+            limit: 1,
+          })
+          .expect(200),
+      );
+      expect(page.records).toEqual([
+        expect.objectContaining({
+          process: 'curl',
+          clientAddress: '192.0.2.10',
+        }),
+      ]);
+      expect(page.untrusted).toContain('process');
+      // The second record, on the next page, and no third: the other
+      // realm's is not among them.
+      const rest = body<{ records: { id: string }[]; next: string | null }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/search`)
+          .send({ user: ['store-check'], limit: 1, cursor: page.next })
+          .expect(200),
+      );
+      expect(rest.records).toHaveLength(1);
+      expect(rest.records[0].id).not.toBe(page.records[0].id);
+      expect(rest.next).toBeNull();
+      expect([page.records[0].id, rest.records[0].id]).not.toContain(otherId);
+
+      const summary = body<{
+        groups: {
+          key: { process: string; time: string };
+          flows: number;
+          records: number;
+        }[];
+        untrusted: string[];
+      }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/summarize`)
+          .send({
+            user: ['store-check'],
+            groupBy: ['process', 'time'],
+            bucket: '1h',
+          })
+          .expect(200),
+      );
+      expect(summary.groups).toHaveLength(1);
+      expect(summary.groups[0]).toMatchObject({
+        key: { process: 'curl' },
+        flows: 2,
+        records: 2,
+      });
+      // A bucket in ISO 8601, as every time the API answers.
+      expect(summary.groups[0].key.time).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/,
+      );
+      expect(summary.untrusted).toEqual(
+        expect.arrayContaining(['process', 'user']),
+      );
+
+      // Nothing was there the day before, so every group is new.
+      const now = Date.now();
+      const compared = body<{ groups: { key: { serverName: string } }[] }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/compare`)
+          .send({
+            user: ['store-check'],
+            baselineFrom: new Date(now - 2 * 86_400_000).toISOString(),
+            baselineTo: new Date(now - 86_400_000).toISOString(),
+            groupBy: ['process', 'serverName'],
+          })
+          .expect(200),
+      );
+      expect(compared.groups.map((g) => g.key.serverName)).toEqual([
+        'api.example.com',
+      ]);
+
+      // What the baseline had is not new, a missing key (no unit) matching a
+      // missing key; what it never had is.
+      await ingest(
+        exportLogs({ id: nodeId, name: 'observer' }, [
+          observedFlow(
+            { [`${P}id`]: 106, 'user.name': 'store-compare' },
+            { end: now - 2 * 86_400_000 },
+          ),
+          observedFlow({ [`${P}id`]: 107, 'user.name': 'store-compare' }),
+          observedFlow({
+            [`${P}id`]: 108,
+            'user.name': 'store-compare',
+            'process.executable.name': 'wget',
+          }),
+        ]),
+      ).expect(200);
+      const fresh = body<{
+        groups: { key: { process: string; unit: string | null } }[];
+      }>(
+        await as('auditor')
+          .post(`/realms/${realmId}/flow-records/compare`)
+          .send({
+            user: ['store-compare'],
+            baselineFrom: new Date(now - 3 * 86_400_000).toISOString(),
+            baselineTo: new Date(now - 86_400_000).toISOString(),
+            groupBy: ['process', 'unit'],
+          })
+          .expect(200),
+      );
+      expect(fresh.groups.map((g) => g.key)).toEqual([
+        { process: 'wget', unit: null },
+      ]);
+
+      // One record whole: every field as it came.
+      const [[wholeId]] = deployment.sql(
+        `SELECT id FROM flow_records WHERE user_name = 'store-check' AND flow_id = 101`,
+      );
+      expect(
+        body<Record<string, unknown>>(
+          await as('auditor')
+            .get(`/realms/${realmId}/flow-records/${wholeId}`)
+            .expect(200),
+        ),
+      ).toEqual({
+        id: wholeId,
+        nodeId,
+        flowId: '101',
+        endReason: 'closed',
+        startTime: new Date(whole.end - 30_000).toISOString(),
+        endTime: new Date(whole.end).toISOString(),
+        source: 'interfaces',
+        role: 'client',
+        interfaceIndex: 2,
+        networkType: 'ipv4',
+        transport: 'tcp',
+        ipProtocol: 6,
+        clientAddress: '192.0.2.10',
+        clientPort: 50_123,
+        server: 'api.example.com',
+        serverIp: '203.0.113.5',
+        serverPort: 443,
+        serverName: 'api.example.com',
+        protocol: 'tls',
+        appProtocol: null,
+        payload: null,
+        joined: false,
+        incomplete: false,
+        keyExchange: 'hybrid',
+        group: 'X25519MLKEM768',
+        standing: 'nist',
+        lagging: null,
+        clientOfferedPq: true,
+        authentication: 'unobservable',
+        tlsVersion: 'TLS 1.3',
+        cipher: 'TLS_AES_128_GCM_SHA256',
+        process: 'curl',
+        pid: 4242,
+        userId: '1000',
+        userName: 'store-check',
+        unit: null,
+        peer: null,
+        relays: null,
+        clientIpv4: null,
+        serverIpv4: null,
+        espClientSpi: null,
+        espServerSpi: null,
+        bytesToServer: 1_400,
+        bytesToClient: 9_800,
+        packetsToServer: 12,
+        packetsToClient: 15,
+        details: {
+          'tls.protocol.name': 'tls',
+          'tls.curve': 'X25519MLKEM768',
+          'tls.resumed': false,
+          'tls.supported_groups': ['X25519MLKEM768', 'x25519', 'secp256r1'],
+          'tls.key_share_groups': ['X25519MLKEM768', 'x25519'],
+          'tls.signature_schemes': ['ECDSAWithP256AndSHA256', 'PSSWithSHA256'],
+          'tls.alpn': ['h2', 'http/1.1'],
+          'tls.ech': false,
+          'tls.client.supported_ciphers': [
+            'TLS_AES_128_GCM_SHA256',
+            'TLS_AES_256_GCM_SHA384',
+            'TLS_CHACHA20_POLY1305_SHA256',
+          ],
+        },
+        nodeName: 'observer',
+      });
+      // Another realm's record is no record of this one.
+      await as('auditor')
+        .get(`/realms/${realmId}/flow-records/${otherId}`)
+        .expect(404);
+
+      const coverage = body<{ nodes: { nodeId: string; state: string }[] }>(
+        await as('auditor')
+          .get(`/realms/${realmId}/flow-records/coverage`)
+          .expect(200),
+      );
+      expect(coverage.nodes.find((n) => n.nodeId === nodeId)?.state).toBe(
+        'observing',
+      );
+      expect(coverage.nodes.map((n) => n.nodeId)).not.toContain(elsewhere);
+
+      await as('user')
+        .post(`/realms/${realmId}/flow-records/search`)
+        .send({})
+        .expect(403);
+      await as('auditor')
+        .post(`/realms/${realmId}/flow-records/search`)
+        .send({ from: new Date(now - 8 * 86_400_000).toISOString() })
+        .expect(400);
+    });
+
+    it('keeps findings for an agent to report and a person to decide, and shows a user none', async () => {
+      // No agent has reported yet: an auditor reads an empty page.
+      expect(
+        body<{ items: unknown[]; next: string | null }>(
+          await as('auditor')
+            .get(`/findings?realm=${realmId}&limit=1`)
+            .expect(200),
+        ),
+      ).toEqual({ items: [], next: null });
+      // A cursor no page gave is refused as one, not run against the store.
+      const forged = Buffer.from(
+        `${new Date().toISOString()}|not-a-uuid`,
+      ).toString('base64url');
+      await as('auditor').get(`/findings?cursor=${forged}`).expect(400);
+      // The figures, every statement of them run against Postgres.
+      const from = new Date(
+        Math.floor(Date.now() / 86_400_000) * 86_400_000 - 6 * 86_400_000,
+      ).toISOString();
+      expect(
+        body<Record<string, unknown>>(
+          await as('auditor')
+            .get(
+              `/findings/summary?realm=${realmId}&days=7&from=${from}&tz=Europe/London`,
+            )
+            .expect(200),
+        ),
+      ).toMatchObject({
+        from,
+        days: 7,
+        open: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+        openByCategory: {},
+        newLastWeek: 0,
+        closedByAgentLastWeek: 0,
+        acknowledgeMedianMinutes: null,
+      });
+      // A person, however privileged, does not report: the agent's account does.
+      const refused = await as('manager')
+        .post(`/realms/${realmId}/findings`)
+        .send({
+          title: 'Port scan',
+          summary: 'A person tried to report this.',
+          severity: 'low',
+          category: 'scanning',
+          confidence: 'low',
+          queries: [
+            { tool: 'search_flow_records', arguments: {}, label: null },
+          ],
+        })
+        .expect(403);
+      expect(JSON.stringify(refused.body)).toMatch(/service account/);
+      await as('user').get('/findings').expect(403);
+    });
+
+    it('shows each agent task never checked in, before anyone links an agent', async () => {
+      type State = { task: string; cadenceMinutes: number; state: string };
+      expect(
+        body<State[]>(await as('auditor').get('/agent/tasks').expect(200)),
+      ).toEqual([
+        expect.objectContaining({
+          task: 'hunt',
+          cadenceMinutes: 60,
+          state: 'never',
+        }),
+        expect.objectContaining({
+          task: 'quantum-safety',
+          cadenceMinutes: 10080,
+          state: 'never',
+        }),
+      ]);
+      // A schedule is a linked agent's, and only its owner's to set.
+      await as('admin')
+        .put('/agent/tasks/hunt')
+        .send({ cadenceMinutes: 30 })
+        .expect(404);
+      await as('auditor')
+        .put('/agent/tasks/hunt')
+        .send({ cadenceMinutes: 30 })
+        .expect(403);
+      // A run is an agent's to check in, never a person's.
+      await as('admin')
+        .post('/agent/check-ins')
+        .send({
+          task: 'hunt',
+          from: new Date(Date.now() - 3_600_000).toISOString(),
+          to: new Date().toISOString(),
+          realms: [realmId],
+          recordsExamined: 0,
+          findingsWritten: 0,
+          summary: 'A person trying.',
+        })
+        .expect(403);
+      await as('user').get('/agent/tasks').expect(403);
+      // No runs yet, paged as every log; a cursor no page gave is refused.
+      expect(
+        body<{ items: unknown[]; next: string | null }>(
+          await as('auditor').get('/agent/runs?task=hunt').expect(200),
+        ),
+      ).toEqual({ items: [], next: null });
+      await as('auditor')
+        .get(
+          `/agent/runs?task=hunt&cursor=${Buffer.from('2026-12-13T00:00:00.000Z|x').toString('base64url')}`,
+        )
+        .expect(400);
+    });
+
+    it('has no agent account for anyone until they turn a task on, and gives a manager’s no more than the manager holds', async () => {
+      for (const who of ['admin', 'manager', 'auditor'] as const) {
+        expect(
+          body<{ account: unknown; tasks: Record<string, boolean> }>(
+            await as(who).get('/agent/account').expect(200),
+          ),
+        ).toEqual({
+          account: null,
+          tasks: { hunt: false, 'quantum-safety': false },
+          blockNodes: false,
+          // Where an AI client may return once a link is approved: the defaults.
+          redirectUris: [
+            'https://claude.ai/api/mcp/auth_callback',
+            'https://claude.com/api/mcp/auth_callback',
+            'https://chatgpt.com/connector_platform_oauth_redirect',
+          ],
+        });
+      }
+      expect(
+        body<unknown[]>(await as('admin').get('/agents').expect(200)),
+      ).toEqual([]);
+      await as('manager').get('/agents').expect(403);
+      // Discover's plan and blocking are an admin's, so a manager's agent holds neither.
+      expect(
+        JSON.stringify(
+          (
+            await as('manager')
+              .post('/agent/tasks/quantum-safety/on')
+              .send({})
+              .expect(403)
+          ).body,
+        ),
+      ).toMatch(/inventory:write/);
+      await as('manager')
+        .post('/agent/tasks/hunt/on')
+        .send({ blockNodes: true })
+        .expect(403);
+      await as('auditor').post('/agent/tasks/hunt/on').send({}).expect(403);
+      await as('user').get('/agent/account').expect(403);
+    });
+
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
       const view = body<{
         coverage: { reporting: number; lastRecordAt: string | null };
@@ -1126,6 +1635,139 @@ describe('Guardian (e2e)', () => {
         await as('user').get(`/realms/${realmId}/inventory${path}`).expect(403);
       }
       await as('user').get('/inventory/report').expect(403);
+    });
+
+    /**
+     * What an AI agent adds to Discover, kept in `agent_plans` and
+     * `agent_narratives`. No service account can be made in this suite (the
+     * API has no Keycloak service-accounts client here), so no agent
+     * publishes: what is held is the empty answers, a person refused, and a
+     * report's record naming no sections.
+     */
+    describe('the AI agent’s plan and report sections', () => {
+      const plan = {
+        basedOn: new Date().toISOString(),
+        summary: 'A person tried to publish this.',
+        steps: [
+          {
+            key: 'server|legacy.example.gov:443',
+            order: 1,
+            reason: 'Exposed now.',
+            guidance: 'Upgrade it.',
+          },
+        ],
+      };
+      const sections = {
+        basedOn: plan.basedOn,
+        summary: 'A person tried.',
+        changes: 'None.',
+        risks: 'None.',
+        recommendations: 'None.',
+      };
+
+      it('answers none before an agent writes any, and 404 for a realm that is not one', async () => {
+        expect(
+          body<object>(
+            await as('auditor')
+              .get(`/realms/${realmId}/inventory/plan/agent`)
+              .expect(200),
+          ),
+        ).toEqual({ plan: null });
+        expect(
+          body<object>(
+            await as('auditor')
+              .get(`/realms/${realmId}/inventory/report/narrative`)
+              .expect(200),
+          ),
+        ).toEqual({ narrative: null });
+        expect(
+          body<object>(
+            await as('auditor').get('/inventory/report/narrative').expect(200),
+          ),
+        ).toEqual({ narrative: null });
+
+        const none = '0b6c1a5e-0000-4000-8000-00000000dead';
+        await as('admin')
+          .get(`/realms/${none}/inventory/plan/agent`)
+          .expect(404);
+        await as('admin')
+          .get(`/realms/${none}/inventory/report/narrative`)
+          .expect(404);
+      });
+
+      it('is published by a service account alone: a person, an admin included, is refused', async () => {
+        const refused = await as('admin')
+          .put(`/realms/${realmId}/inventory/plan/agent`)
+          .send(plan)
+          .expect(403);
+        expect(JSON.stringify(refused.body)).toMatch(/AI agent/);
+        await as('admin')
+          .put(`/realms/${realmId}/inventory/report/narrative`)
+          .send(sections)
+          .expect(403);
+        await as('admin')
+          .put('/inventory/report/narrative')
+          .send(sections)
+          .expect(403);
+        // Without inventory:write, refused before anything is read.
+        await as('auditor')
+          .put(`/realms/${realmId}/inventory/plan/agent`)
+          .send(plan)
+          .expect(403);
+        await as('user')
+          .get(`/realms/${realmId}/inventory/plan/agent`)
+          .expect(403);
+
+        expect(
+          deployment.sql(
+            `SELECT (SELECT count(*) FROM agent_plans), (SELECT count(*) FROM agent_narratives)`,
+          ),
+        ).toEqual([['0', '0']]);
+      });
+
+      it('records that a report carried no agent sections, takes narrative=none and no other value, and holds a plan’s window to the inventory’s', async () => {
+        const report = body<{ id: string; narrative: unknown }>(
+          await as('auditor')
+            .get(`/realms/${realmId}/inventory/report?window=24h`)
+            .expect(200),
+        );
+        expect(report.narrative).toBeNull();
+        expect(
+          deployment.sql(
+            `SELECT item, narrative_id IS NULL FROM evidence_downloads WHERE id = '${report.id}'`,
+          ),
+        ).toEqual([['readiness-report', 't']]);
+
+        // The computed report alone, asked for by name, on either route. No
+        // narrative exists here, so this holds that the value is taken, not
+        // that it leaves one out: the controller spec holds that
+        // (`narrative: false` reaches the report).
+        for (const path of [
+          `/realms/${realmId}/inventory/report?window=24h&narrative=none`,
+          '/inventory/report?narrative=none',
+        ]) {
+          const alone = body<{ id: string; narrative: unknown }>(
+            await as('auditor').get(path).expect(200),
+          );
+          expect(alone.narrative).toBeNull();
+          expect(
+            deployment.sql(
+              `SELECT narrative_id IS NULL FROM evidence_downloads WHERE id = '${alone.id}'`,
+            ),
+          ).toEqual([['t']]);
+        }
+        await as('auditor')
+          .get(`/realms/${realmId}/inventory/report?narrative=all`)
+          .expect(400);
+
+        // The migration holds the window to the inventory's: exactly its windows.
+        const [[check]] = deployment.sql(
+          `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'agent_plans_window_valid'`,
+        );
+        expect(
+          [...check.matchAll(/'([^']+)'::/g)].map((m) => m[1]).sort(),
+        ).toEqual(Object.keys(WINDOWS).sort());
+      });
     });
   });
 

@@ -36,6 +36,11 @@ const RANK = Object.fromEntries(LIGHTS.map((l, i) => [l, i])) as Record<Light, n
 /** The light that most needs someone, of some lights; online when there are none. */
 export const worstLight = (lights: Light[]) => lights.reduce<Light>((t, l) => (RANK[l] > RANK[t] ? l : t), "online")
 
+/** Tones from the worst, for the mark beside a tag that says two things: its light and its finding. */
+const TONE_RANK: Record<Tone, number> = { bad: 0, warn: 1, default: 2, muted: 3, ok: 4 }
+/** The worse of a light's tone and a finding's, where there is one. */
+export const worseTone = (a: Tone, b: Tone | null): Tone => (b !== null && TONE_RANK[b] < TONE_RANK[a] ? b : a)
+
 /** A realm as the map draws it: its delegation's tone is the meter's (`meterTone`). */
 export interface LayoutRealm {
   id: string
@@ -89,8 +94,13 @@ export interface LayoutNode {
   /** Its state's word, and how it is reached and its credential, for the tooltip. */
   word: string
   meta: string
-  /** Over its block when it needs someone: "expired", "5 d left", "silent"; empty when it does not. */
+  /**
+   * Over its block when it needs someone: "expired", "5 d left", "silent",
+   * "critical finding"; empty when it does not.
+   */
   tag: string
+  /** Its worst open finding's tone, for a role that reads findings; null with none. */
+  finding: Tone | null
   /** Its credential's days left, "24 d", or "Expired", for its realm's card. */
   cred: string
   /** Its credential's tone (`toneForDays`): its mark beside the days. */
@@ -164,6 +174,8 @@ export interface Block {
    */
   light: Light
   tag: string
+  /** The worst open finding's tone among its nodes, its tag's mark where that is worse than its light; null with none. */
+  finding: Tone | null
   /** A tower's storeys, bottom first, one per node; a node's block has none. */
   storeys: Light[]
   /** It pulses: its node reports, or for a tower, any of its nodes. */
@@ -422,6 +434,10 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
       const said = [...new Set(own.map(concern).sort((a, b) => RANK[b] - RANK[a]).filter((l) => l !== "online"))]
       // A node not reporting says so whatever its light, as its own tag does.
       if (own.some((n) => n.silent) && !said.includes("silent")) said.push("silent")
+      // So does a node with an open finding: the tower is where its realm's nodes are.
+      const found = own.flatMap((n) => (n.finding ? [n.finding] : []))
+      const words: string[] = [...said]
+      if (found.length) words.push(found.length === 1 ? "finding" : `${found.length} with findings`)
       blocks.push({
         id: `realm:${z.id}`,
         realm: z.id,
@@ -429,7 +445,8 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
         cell: centre(z),
         height: HEIGHT.base + Math.min(HEIGHT.storey * own.length, HEIGHT.tower),
         light: worst,
-        tag: said.join(" · "),
+        tag: words.join(" · "),
+        finding: found.reduce<Tone | null>((t, f) => (t === null ? f : worseTone(t, f)), null),
         storeys,
         live: own.some((n) => n.live),
         node: null,
@@ -445,6 +462,7 @@ export function networkLayout({ realms, nodes, flows, folded, gone = [] }: Layou
         height: n.genesis ? HEIGHT.genesis : HEIGHT.node,
         light: n.light,
         tag: n.tag,
+        finding: n.finding,
         storeys: [],
         live: n.live,
         node: n,

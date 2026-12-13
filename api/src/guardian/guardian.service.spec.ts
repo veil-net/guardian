@@ -366,6 +366,7 @@ describe('GuardianService.status', () => {
     'guardian.nodeCredentialDays': 30,
     'guardian.delegationDays': 60,
     'guardian.renewalLeadDays': 7,
+    'guardian.recordRetentionDays': 21,
   };
   const status = (root: () => Promise<unknown>) => {
     const db = {
@@ -389,6 +390,7 @@ describe('GuardianService.status', () => {
       nodeCredentialDays: 30,
       delegationDays: 60,
       renewalLeadDays: 7,
+      recordRetentionDays: 21,
       credentialRefused: null,
       credentialUnchecked: null,
     });

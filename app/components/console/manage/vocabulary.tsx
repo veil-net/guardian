@@ -24,13 +24,10 @@ export const NO_ROLE = "none"
 export const ROLE_ORDER: RoleId[] = ROLE_LADDER.map((r) => r.id)
 
 /** A role as a person reads it; Keycloak's own name is in the role's tip. */
-export const ROLE_WORD: Record<RoleId | typeof NO_ROLE, string> = {
-  "guardian-admin": "Admin",
-  "guardian-manager": "Manager",
-  "guardian-auditor": "Auditor",
-  "guardian-user": "User",
+export const ROLE_WORD = {
+  ...(Object.fromEntries(ROLE_LADDER.map((r) => [r.id, r.word])) as Record<RoleId, string>),
   none: "No role",
-}
+} as Record<RoleId | typeof NO_ROLE, string>
 
 export const roleWord = (role: string | null | undefined) => ROLE_WORD[(role ?? NO_ROLE) as RoleId] ?? role ?? "No role"
 

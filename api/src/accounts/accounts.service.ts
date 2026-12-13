@@ -7,12 +7,19 @@ import {
   Logger,
   NotFoundException,
   ServiceUnavailableException,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { Turns } from '../common/turns';
+import {
+  AgentAccountService,
+  GUARDIAN_ACTOR,
+  type Owner,
+} from '../agent/agent-account.service';
 import { KeycloakEventsService } from '../audit/keycloak-events.service';
 import { signInFacts, type SignInFacts } from '../audit/sign-in-facts';
 import {
@@ -70,6 +77,7 @@ import {
   type KeycloakUser,
 } from './keycloak-admin.client';
 import { temporaryPassword } from './temporary-password';
+import { everyHour, type Hourly } from '../common/hourly';
 
 /** What guardian read about one account, beyond Keycloak's user record. */
 interface Inspected {
@@ -112,11 +120,14 @@ interface Inspected {
  * admins demoting each other at once must not both succeed.
  */
 @Injectable()
-export class AccountsService {
+export class AccountsService
+  implements OnApplicationBootstrap, OnApplicationShutdown
+{
   private readonly logger = new Logger(AccountsService.name);
   private readonly mode: AccountsConfig['mode'];
   /** Every change to an account, one at a time. */
   private readonly changes = new Turns();
+  private hourly?: Hourly;
 
   constructor(
     private readonly keycloak: KeycloakAdmin,
@@ -124,8 +135,127 @@ export class AccountsService {
     @Inject(DRIZZLE) private readonly db: Database,
     private readonly records: KeycloakEventsService,
     config: ConfigService,
+    /** Each person's AI agent, which follows them down. Always given by Nest; optional for specs that build this by hand. */
+    private readonly agents?: AgentAccountService,
   ) {
     this.mode = config.getOrThrow<AccountsConfig>('accounts').mode;
+  }
+
+  onApplicationBootstrap(): void {
+    this.hourly = everyHour(() => this.followAgents());
+  }
+
+  onApplicationShutdown(): void {
+    this.hourly?.stop();
+  }
+
+  /**
+   * Every hour, each person's AI agent brought down to what they hold now in
+   * Keycloak, the backstop for a change that did not pass through here: a
+   * role the agency IdP granted or took at sign-in (brokered), or one made in
+   * Keycloak's own console. A person Keycloak no longer has holds nothing; one
+   * it cannot be asked about is left for the next hour, never narrowed on a
+   * guess. Answers how many agents were followed.
+   */
+  async followAgents(): Promise<number> {
+    if (!this.agents) return 0;
+    let followed = 0;
+    let owners: string[];
+    try {
+      owners = await this.agents.owners();
+    } catch (error) {
+      this.logger.error(`Could not list the AI agents: ${String(error)}`);
+      return 0;
+    }
+    for (const subject of owners) {
+      let owner: { subject: string; username?: string; roles: GuardianRole[] };
+      try {
+        owner = { subject, ...(await this.holds(subject)) };
+      } catch (error) {
+        this.logger.warn(
+          `Could not ask Keycloak about ${subject}, whose AI agent waits for the next hour: ${String(error)}`,
+        );
+        continue;
+      }
+      try {
+        await this.agents.followOwner(owner, GUARDIAN_ACTOR);
+        followed++;
+      } catch (error) {
+        this.logger.error(
+          `${owner.username ?? subject}'s AI agent could not follow them: ${String(error)}`,
+        );
+      }
+    }
+    return followed;
+  }
+
+  /**
+   * What a person holds now, as Keycloak has it: their role, or nothing once
+   * they are disabled or Keycloak no longer has them. Any other failure is
+   * thrown: nobody is narrowed on a guess.
+   */
+  private async holds(
+    subject: string,
+  ): Promise<{ username?: string; roles: GuardianRole[] }> {
+    try {
+      const user = await this.keycloak.getUser(subject);
+      const { role } = await this.inspect(user);
+      return {
+        username: user.username,
+        roles: user.enabled && role ? [role] : [],
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) return { roles: [] };
+      throw error;
+    }
+  }
+
+  /**
+   * Brings a realm member's AI agent down to what they now hold, after their
+   * realms changed (`RealmMembersService`), with the role Keycloak holds for
+   * them now: an admin's realms are not a manager's. Keycloak is asked only
+   * for a person who has a live agent, in its own turn (`followOwner`), so a
+   * member with none is never refused for Keycloak being down.
+   */
+  async followAgent(
+    subject: string,
+    username: string,
+    actor: Actor,
+  ): Promise<void> {
+    await this.follow(
+      subject,
+      username,
+      async () => (await this.holds(subject)).roles,
+      actor,
+      'realm access was changed',
+    );
+  }
+
+  /**
+   * Brings the person's AI agent down to what they now hold, in the same
+   * change (`AgentAccountService.followOwner`). Their own change is made by
+   * then, so a failure here says that, and how the agent is stopped: by hand,
+   * or by the hourly check (`followAgents`), which a retry of a deletion or a
+   * removal from a realm, refused as not found, never reaches.
+   */
+  private async follow(
+    subject: string,
+    username: string,
+    roles: Owner['roles'],
+    actor: Actor,
+    done = 'account was changed',
+  ): Promise<void> {
+    if (!this.agents) return;
+    try {
+      await this.agents.followOwner({ subject, username, roles }, actor);
+    } catch (error) {
+      this.logger.error(
+        `${username}'s AI agent could not follow their change: ${String(error)}`,
+      );
+      throw new ServiceUnavailableException(
+        `${username}'s ${done}, but their AI agent could not follow: disable it on Service accounts, or guardian brings it down within the hour.`,
+      );
+    }
   }
 
   async list(caller: string): Promise<AccountsView> {
@@ -451,6 +581,14 @@ export class AccountsService {
       }
 
       const now = { ...user, enabled: body.enabled ?? user.enabled };
+      // Whatever changed, the agent holds no more than the person now does:
+      // nothing once they are disabled. Asked again, it is asked again.
+      await this.follow(
+        id,
+        user.username,
+        now.enabled && nextRole ? [nextRole] : [],
+        actor,
+      );
       const [scopes, signIns, disables] = await Promise.all([
         this.realmScopes([id]),
         this.signIns([id]),
@@ -515,6 +653,7 @@ export class AccountsService {
         },
       );
       await this.clearManagerScope(id, actor);
+      await this.follow(id, user.username, [], actor, 'account was deleted');
     });
   }
 

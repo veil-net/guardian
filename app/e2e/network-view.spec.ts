@@ -17,6 +17,27 @@ const map = (page: Page) =>
 const picture = (page: Page) => map(page).getByRole("img", { name: /^The network in three dimensions/ })
 
 /**
+ * Protect's overview, once the agent's section above the map has read what
+ * it shows (an admin's or a manager's), scrolled so the map starts just
+ * under the pinned headers, as it does on a page without that section: from
+ * then on it stays where it is, so a point measured on it is still the map's,
+ * and nothing pinned lies over the picture.
+ */
+async function overview(page: Page) {
+  await page.goto("/protect")
+  await expect(map(page)).toBeVisible()
+  const agent = page.getByRole("region", { name: "Agent", exact: true })
+  await expect(agent.getByRole("status")).toHaveCount(0)
+  // A phone's map is short enough that scrolling it into view shows it whole.
+  if (isMobile(page) || (await agent.count()) === 0) return
+  await map(page).evaluate((el) => {
+    // The console's header (3.5rem), then the page's pinned header, which says its height.
+    const pinned = 56 + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--page-header")) || 0)
+    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - pinned - 16, behavior: "instant" })
+  })
+}
+
+/**
  * Where the scene put a node, from its tooltip as the list's row lifts it, against the picture's corner.
  * The pointer goes off the map first: a row the page's scroll slides under it lifts its own node.
  */
@@ -38,7 +59,7 @@ async function spread(page: Page) {
 }
 
 test("the realms, every node in service and the lines between them, with the last hour's flows", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   // rugged-05 is revoked: not drawn.
@@ -53,7 +74,7 @@ test("the realms, every node in service and the lines between them, with the las
 })
 
 test("each realm is a zone in its own colour, and a delegation that needs attention says so on its line", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   // A phone opens flown in to one realm; the whole network shows every delegation.
@@ -88,7 +109,7 @@ async function inZone(page: Page, name: string) {
 
 test("a click on a realm's zone flies the camera in to it, the minimap marks it, and Esc flies back out", async ({ page }) => {
   test.skip(isMobile(page), "a phone opens flown in, with chips to fly between realms")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await expect(card).toHaveAttribute("data-camera", "all")
@@ -109,7 +130,7 @@ test("a click on a realm's zone flies the camera in to it, the minimap marks it,
 
 test("a drag pans the view: every block moves by the same offset, and the floor follows the camera", async ({ page }) => {
   test.skip(isMobile(page), "a phone pans with two fingers")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -131,7 +152,7 @@ test("a drag pans the view: every block moves by the same offset, and the floor 
 
 test("the wheel zooms, a pinch by as much as it moved, and W A S D and the arrows pan", async ({ page }) => {
   test.skip(isMobile(page), "a phone has no wheel or keys: two fingers pan and pinch")
-  await page.goto("/protect")
+  await overview(page)
   await expect(map(page)).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
   const start = await spread(page)
@@ -159,16 +180,17 @@ test("the wheel zooms, a pinch by as much as it moved, and W A S D and the arrow
 })
 
 test("each node's block shows its light, and each genesis node is a lit beacon", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   const node = (name: string) => card.locator(`[data-node="n-${name}"]`)
   await expect(node("gateway-1")).toHaveAttribute("data-light", "online")
   await expect(node("rugged-03")).toHaveAttribute("data-light", "expiring")
   await expect(node("rugged-04")).toHaveAttribute("data-light", "expired")
-  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag says both.
+  // Not reporting and within 3 days of expiring: unlit, since it cannot renew, and its tag says both, then its open
+  // finding (the fixtures' seed 13, low): the light's words first.
   await expect(node("ws-ops-03")).toHaveAttribute("data-light", "silent")
-  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left$/)
+  await expect(card.locator('[data-tag="n-ws-ops-03"]')).toHaveText(/^silent · \d d left · low finding$/)
   await expect(card.locator("[data-beacon]")).toHaveCount(3)
   for (const g of ["genesis-1", "genesis-2", "genesis-3"]) await expect(node(g)).toHaveAttribute("data-beacon", "lit")
   // Relayed is said in words, not drawn.
@@ -184,7 +206,7 @@ test("a genesis node not reporting is unlit, and its beacon goes dark", async ({
     for (const x of body.nodes) if (x.node.name === "genesis-1") x.telemetry.reporting = false
     await route.fulfill({ response, json: body })
   })
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await expect(card.locator('[data-node="n-genesis-1"]')).toHaveAttribute("data-light", "silent")
@@ -193,7 +215,7 @@ test("a genesis node not reporting is unlit, and its beacon goes dark", async ({
 })
 
 test("every node reporting pulses from its base, and one not reporting stays still", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   // 17 in service, ws-ops-03 and rugged-04 not reporting.
@@ -204,7 +226,7 @@ test("every node reporting pulses from its base, and one not reporting stays sti
 
 test("hovering a block lifts it, says what it is and lights its flows", async ({ page }) => {
   test.skip(isMobile(page), "a phone has no pointer to hover with: a tap selects")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
   await picture(page).scrollIntoViewIfNeeded()
@@ -219,9 +241,22 @@ test("hovering a block lifts it, says what it is and lights its flows", async ({
   await expect(card).not.toHaveAttribute("data-focus", /./)
 })
 
+test("a node with an open finding says it in the inspector, its level and its title", async ({ page }) => {
+  test.skip(isMobile(page), "a phone taps: its own test")
+  await overview(page)
+  const card = map(page)
+  await picture(page).scrollIntoViewIfNeeded()
+  const b = (await card.locator('[data-node="n-ws-ops-02"]').boundingBox())!
+  await page.mouse.click(b.x, b.y + 8)
+  await expect(card).toHaveAttribute("data-selected", "n-ws-ops-02")
+  await expect(card.getByRole("region", { name: "ws-ops-02" })).toContainText(
+    /Finding\s*Critical · Port scan of the office subnet from ws-ops-02/
+  )
+})
+
 test("a click on a block selects its node, and the inspector says its path and peers and opens it", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
   await picture(page).scrollIntoViewIfNeeded()
@@ -244,7 +279,7 @@ test("a click on a block selects its node, and the inspector says its path and p
 })
 
 test("Realms folds every realm into one tower, a card's + shows its nodes again, and a tower says what needs someone", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
   await card.getByRole("tab", { name: "Realms" }).click()
@@ -269,8 +304,8 @@ test("Realms folds every realm into one tower, a card's + shows its nodes again,
   await expect(card.locator("[data-node]")).toHaveCount(17)
 })
 
-test("the map leads the overview: first under the page's title, the content's full width, with no legend", async ({ page }) => {
-  await page.goto("/protect")
+test("the map leads the secure network: above its figures, the content's full width, with no legend", async ({ page }) => {
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   const [m, tiles, care] = [
@@ -293,7 +328,7 @@ test("the map leads the overview: first under the page's title, the content's fu
 
 test("on a phone the map opens flown in to the realm that needs someone, chips fly between realms, and a tap inspects", async ({ page }) => {
   test.skip(!isMobile(page), "a phone's map")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await expect(card).toHaveAttribute("data-camera", "field")
@@ -424,7 +459,7 @@ test("a realm's name and subnet lie on open floor beside its zone, with no edge,
   await page.clock.install()
   // With flows empty, what is drawn is all four zones, their blocks and the delegations.
   await page.route("**/api/guardian/realms/*/flows*", (route) => route.fulfill({ json: { prometheus: "ok", window: "1h", flows: [] } }))
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -476,7 +511,7 @@ test("a selected node's block is lit brighter, edges and fill, with nothing laid
   // Its frames are held still on the page's clock (`thirds`).
   await page.clock.install()
   await asRole(page, "user")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -560,26 +595,33 @@ async function overBlocks(page: Page) {
 
 test("zoomed out, a tag for a node that needs someone always shows, and a plain name gives way rather than cover another block", async ({ page }) => {
   test.skip(isMobile(page), "a phone opens flown in")
-  for (const width of [1440, 1024]) {
-    await page.setViewportSize({ width, height: 900 })
-    await page.goto("/protect")
-    const card = map(page)
-    await expect(card).toHaveAttribute("data-state", "ready")
-    await expect(card).toHaveAttribute("data-camera", "all")
-    await picture(page).scrollIntoViewIfNeeded()
-    await page.mouse.move(0, 0)
-    const tags = card.locator('[data-label^="tag:"]')
-    await expect(tags.first()).toBeVisible()
-    const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
-    expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `at ${width}: every tag that needs someone`).toEqual([])
-    expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `at ${width}: a name gave way`).toBe(true)
-    expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `at ${width}: no tag over another block`).toEqual([])
+  // With the agent's open findings, and without: a node with one needs someone, so its name is a tag that always
+  // shows, and the fixtures' findings leave no plain name in the way of a block. Drawn without them, as for a user,
+  // some plain names are, and give way.
+  for (const findings of [true, false]) {
+    if (!findings) await page.route(/\/api\/guardian\/findings(\?|$)/, (r) => r.fulfill({ json: { items: [], next: null } }))
+    for (const width of [1440, 1024]) {
+      const at = `at ${width}, ${findings ? "with" : "without"} findings`
+      await page.setViewportSize({ width, height: 900 })
+      await overview(page)
+      const card = map(page)
+      await expect(card).toHaveAttribute("data-state", "ready")
+      await expect(card).toHaveAttribute("data-camera", "all")
+      await picture(page).scrollIntoViewIfNeeded()
+      await page.mouse.move(0, 0)
+      const tags = card.locator('[data-label^="tag:"]')
+      await expect(tags.first()).toBeVisible()
+      const shown = await tags.evaluateAll((els) => els.map((el) => [(el as HTMLElement).dataset.kind, getComputedStyle(el).visibility] as const))
+      expect(shown.filter(([kind, v]) => kind === "tag" && v !== "visible"), `${at}: every tag that needs someone`).toEqual([])
+      if (!findings) expect(shown.some(([kind, v]) => kind === "name" && v === "hidden"), `${at}: a name gave way`).toBe(true)
+      expect((await overBlocks(page)).filter((hit) => / under tag:/.test(hit)), `${at}: no tag over another block`).toEqual([])
+    }
   }
 })
 
 test("a node not reporting says in its panel why in its state, and a dash for when it last reported", async ({ page }) => {
   test.skip(isMobile(page), "a phone lists the realm's nodes at its foot")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -614,7 +656,7 @@ test("a flow is drawn as an arc over the floor, from one block's top to the othe
       const flows = officeFlow && route.request().url().includes("/realms/office/") ? [officeFlow] : []
       await route.fulfill({ json: { prometheus: "ok", window: "1h", flows } })
     })
-    await page.goto("/protect")
+    await overview(page)
     const card = map(page)
     await expect(card).toHaveAttribute("data-state", "ready")
     await expect(card).toHaveAttribute("data-flows", officeFlow ? "1" : "0")
@@ -653,7 +695,7 @@ test("a flow is drawn as an arc over the floor, from one block's top to the othe
 test("a node's panel keeps out from under the list and whatever else lies over the map", async ({ page }) => {
   test.skip(isMobile(page), "a phone's panel fills the map's foot")
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -698,7 +740,7 @@ test("a node's panel keeps out from under the list and whatever else lies over t
 
 test("a tag is part of the map: it covers no other node's block, the wheel over it zooms, and a drag from it pans", async ({ page }) => {
   test.skip(isMobile(page), "a phone pans and pinches with two fingers")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -764,7 +806,7 @@ test("a tag is part of the map: it covers no other node's block, the wheel over 
 test("a node's panel stays in the view and off its own block, even by the view's edge", async ({ page }) => {
   test.skip(isMobile(page), "a phone's panel fills the map's foot")
   test.slow()
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -830,7 +872,7 @@ test("a node's panel stays in the view and off its own block, even by the view's
 
 test("folding the realm of a selected node lets it go: showing its nodes again does not bring it back", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -851,7 +893,7 @@ test("folding the realm of a selected node lets it go: showing its nodes again d
 
 test("every node carries a tag over its block, its name or what needs someone, and a click on it opens its panel there, with Open node", async ({ page }) => {
   test.skip(isMobile(page), "a phone lists the realm's nodes at its foot")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -888,7 +930,7 @@ test("every node carries a tag over its block, its name or what needs someone, a
 })
 
 test("the map says what it shows: a card by each realm, a tag over each node that needs someone, and no label over another", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -897,7 +939,12 @@ test("the map says what it shows: a card by each realm, a tag over each node tha
   await expect(field).toContainText("1 revoked")
   await expect(card.locator('[data-tag="n-rugged-04"]')).toHaveText(/^expired/)
   await expect(card.locator('[data-tag="n-rugged-03"]')).toHaveText(/^\d+ d left$/)
-  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveCount(0)
+  // A node with an open finding needs someone too: its tag says the finding (the fixtures' admin reads them).
+  await expect(card.locator('[data-tag="n-gateway-1"]')).toHaveText("high finding")
+  // A medium finding on a node online is marked too, in the page's colour: a lesser one is never marked more.
+  await expect(card.locator('[data-tag="n-rugged-01"]')).toHaveText("medium finding")
+  await expect(card.locator('[data-tag="n-rugged-01"] > span')).toHaveCount(1)
+  await expect(card.locator('[data-tag="n-ws-ops-01"]')).toHaveCount(0)
 
   if (!isMobile(page)) {
     // No label's box over another's.
@@ -925,7 +972,7 @@ test("a user sees the realms and nodes, and no flows are asked for", async ({ pa
   await asRole(page, "user")
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await expect(card).toHaveAttribute("data-flows", "0")
@@ -934,7 +981,7 @@ test("a user sees the realms and nodes, and no flows are asked for", async ({ pa
 })
 
 test("a row shows its node's tooltip over its block, and opens it", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   await expect(map(page)).toHaveAttribute("data-state", "ready")
   await map(page).getByRole("button", { name: "List view" }).click()
   const row = map(page).getByRole("list", { name: "Nodes in field" }).getByRole("button", { name: /^Open uplink-1/ })
@@ -948,7 +995,7 @@ test("a row shows its node's tooltip over its block, and opens it", async ({ pag
 })
 
 test("the buttons zoom the view in and out, and Reset view brings it back", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   await expect(map(page)).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
   const view = map(page).getByRole("group", { name: "View" })
@@ -973,7 +1020,7 @@ test("a context the browser takes away leaves the list, with no warning or error
   page.on("console", (m) => {
     if (m.type() === "warning" && m.text().startsWith("THREE.")) warned.push(m.text())
   })
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
 
@@ -1003,7 +1050,7 @@ test("the map moves all the time, reduced motion or not, with no Pause button, a
       return clear.call(this, mask)
     }
   })
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -1029,7 +1076,7 @@ test("the map moves all the time, reduced motion or not, with no Pause button, a
 })
 
 test("commissioning a node moves neither the camera nor the nodes named before it", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   await expect(map(page)).toHaveAttribute("data-state", "ready")
   await map(page).getByRole("button", { name: "List view" }).click()
   const row = () => map(page).getByRole("list", { name: "Nodes in office" }).getByRole("button", { name: /^Open gateway-1/ })
@@ -1056,7 +1103,7 @@ test("without WebGL the map is the list alone, and nothing is said in the consol
   })
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "fallback")
   await expect(picture(page)).toHaveCount(0)
@@ -1068,6 +1115,8 @@ test("without WebGL the map is the list alone, and nothing is said in the consol
 })
 
 test("leaving the overview and coming back draws again each time, and lets each context go", async ({ page }) => {
+  // Five visits, each drawing the map again and waiting for its context to go: near half a minute on a loaded runner.
+  test.slow()
   // Every WebGL2 context the page makes, the probe's included.
   await page.addInitScript(() => {
     const made: WebGL2RenderingContext[] = []
@@ -1081,7 +1130,7 @@ test("leaving the overview and coming back draws again each time, and lets each 
   })
   const live = () =>
     page.evaluate(() => (window as unknown as { __contexts: WebGL2RenderingContext[] }).__contexts.filter((c) => !c.isContextLost()).length)
-  await page.goto("/protect")
+  await overview(page)
   for (let i = 0; i < 5; i++) {
     await expect(map(page)).toHaveAttribute("data-state", "ready")
     // The probe's is gone, and only the one drawing now is held.
@@ -1103,7 +1152,7 @@ async function onBlock(page: Page, selector: string) {
 
 test("a click on a tower shows its realm's nodes, and a right click does nothing", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -1123,7 +1172,7 @@ test("a click on a tower shows its realm's nodes, and a right click does nothing
 
 test("a realm's card flies in to it, and zooming well out of a realm leaves it", async ({ page }) => {
   test.skip(isMobile(page), "a phone's chips fly: its own test")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -1137,7 +1186,7 @@ test("a realm's card flies in to it, and zooming well out of a realm leaves it",
 
 test("Reset view and Esc let the selection go, and a row of a folded realm shows its nodes and selects", async ({ page }) => {
   test.skip(isMobile(page), "a phone taps: its own test")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-flows", /^[1-9]\d*$/)
   await picture(page).scrollIntoViewIfNeeded()
@@ -1169,7 +1218,7 @@ test("Reset view and Esc let the selection go, and a row of a folded realm shows
 
 test("after the page is resized, Reset view frames the whole network again", async ({ page }) => {
   test.skip(isMobile(page), "a phone's view is the phone's")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await page.setViewportSize({ width: 900, height: 900 })
@@ -1187,7 +1236,7 @@ test("a node's last hour is \"Not read\" where its realm's flows could not be re
   test.skip(isMobile(page), "a phone taps: its own test")
   expectRefusal(page, 500)
   await page.route("**/api/guardian/realms/field/flows**", (route) => route.fulfill({ status: 500, json: { message: "store down" } }))
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -1201,7 +1250,7 @@ test("a node's last hour is \"Not read\" where its realm's flows could not be re
 })
 
 test("the map stops drawing while the tab is hidden", async ({ page }) => {
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-state", "ready")
   await picture(page).scrollIntoViewIfNeeded()
@@ -1227,14 +1276,14 @@ test("control: no other page fetches three", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
   await page.waitForLoadState("networkidle")
   expect(three, "three's chunk").toBe(0)
-  await page.goto("/protect")
+  await overview(page)
   await expect(map(page)).toHaveAttribute("data-state", "ready")
   await expect.poll(() => three, "the overview fetches it").toBeGreaterThan(0)
 })
 
 test("on a phone, a chip to another realm lets the selection go, and over the whole network its foot lists the realms", async ({ page }) => {
   test.skip(!isMobile(page), "a phone's map")
-  await page.goto("/protect")
+  await overview(page)
   const card = map(page)
   await expect(card).toHaveAttribute("data-camera", "field")
   await picture(page).scrollIntoViewIfNeeded()

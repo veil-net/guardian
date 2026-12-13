@@ -90,7 +90,12 @@ export interface Page<T> {
   next: string | null;
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * A UUID of any version, in its hyphenated form: every string it matches is
+ * one Postgres' `uuid` takes, though Postgres takes other forms too.
+ */
+export const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function encodeCursor({ at, id }: Cursor): string {
   return Buffer.from(`${at.toISOString()}|${id}`, 'utf8').toString('base64url');

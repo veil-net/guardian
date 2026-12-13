@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Get,
   HttpStatus,
+  Inject,
   Logger,
   Post,
   Req,
@@ -12,12 +13,40 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { ConfigType } from '@nestjs/config';
 import type { Request, Response } from 'express';
-import { McpAuthService } from '../auth/mcp-auth.service';
+import { mcpConfig } from '../config/mcp.config';
+import {
+  BASIC_CHALLENGE,
+  McpAuthService,
+  PROTECTED_RESOURCE_METADATA,
+  splitAuthorization,
+} from '../auth/mcp-auth.service';
 import { GuardianApiError } from '../guardian/guardian-api.client';
 import { McpServerFactory } from './mcp.factory';
 
-const WWW_AUTHENTICATE = 'Bearer realm="guardian", Basic realm="guardian"';
+/**
+ * The challenges a 401 carries: Bearer pointing at the protected resource's
+ * metadata, which is how Claude and ChatGPT find guardian's sign-in (RFC 9728
+ * 5.1), and Basic for a client sending its id and secret directly. A bearer
+ * token that was sent and refused is named `invalid_token` (RFC 6750 3.1).
+ */
+export function wwwAuthenticate(
+  publicUrl: string,
+  refusedBearer = false,
+): string[] {
+  const error = refusedBearer ? ' error="invalid_token",' : '';
+  return [
+    `Bearer realm="guardian",${error} resource_metadata="${publicUrl}${PROTECTED_RESOURCE_METADATA}"`,
+    BASIC_CHALLENGE,
+  ];
+}
+
+/** A bearer credential was sent, as the sign-in check reads the header, so a refusal is the token's. */
+function sentBearer(header: string | undefined): boolean {
+  const split = splitAuthorization(header);
+  return split?.scheme === 'bearer' && split.credential !== '';
+}
 
 /**
  * Stateless MCP Streamable HTTP endpoint at `/mcp`.
@@ -34,6 +63,8 @@ export class McpController {
   constructor(
     private readonly auth: McpAuthService,
     private readonly factory: McpServerFactory,
+    @Inject(mcpConfig.KEY)
+    private readonly config: ConfigType<typeof mcpConfig>,
   ) {}
 
   @Post()
@@ -114,7 +145,13 @@ export class McpController {
       return await this.auth.authenticate(req.headers.authorization, req.ip);
     } catch (error) {
       if (error instanceof UnauthorizedException) {
-        res.setHeader('WWW-Authenticate', WWW_AUTHENTICATE);
+        res.setHeader(
+          'WWW-Authenticate',
+          wwwAuthenticate(
+            this.config.publicUrl,
+            sentBearer(req.headers.authorization),
+          ),
+        );
         res.status(HttpStatus.UNAUTHORIZED).json({
           error: 'unauthorized',
           message: error.message,

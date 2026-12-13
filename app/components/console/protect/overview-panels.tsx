@@ -16,7 +16,19 @@ import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { ChartContainer } from "@/components/ui/chart"
-import { AttentionList, type AttentionItem, type AttentionLevel } from "@/components/console/attention-list"
+import {
+  FINDING_LEVEL,
+  findingLine,
+  SEVERITY_TONE,
+  SEVERITY_WORD,
+  type FindingMark,
+} from "@/components/console/agent/vocabulary"
+import {
+  ATTENTION_LEVELS,
+  AttentionList,
+  type AttentionItem,
+  type AttentionLevel,
+} from "@/components/console/attention-list"
 import { InfoTip } from "@/components/console/info-tip"
 import { LineSwatch, SeriesChart } from "@/components/console/node-telemetry/charts"
 import { FactList, linkText, Loading, Meter, PanelHeader, StatusDot, ToneMark } from "@/components/console/primitives"
@@ -35,7 +47,7 @@ import {
 import { ACTION, ControlOutcome, detailOf } from "@/components/console/realm-control"
 import { useConflux } from "@/hooks/use-conflux"
 import { useLatestControlEvents } from "@/hooks/use-control"
-import { useConsole, type RealmView } from "@/hooks/use-console"
+import { useConsole, type NodeView, type RealmView } from "@/hooks/use-console"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { ApiControlEvent, ApiMetricChart, ApiRealmHour } from "@/lib/guardian/api-types"
 import { ago, fday, ftime, plural, tierLabel } from "@/lib/guardian/format"
@@ -60,7 +72,7 @@ function mapMeta({ n, t }: Reading) {
 type OnFocusNode = (id: string | null) => void
 
 /** One node on the map: its state's dot, its name and how it is reached, its credential's days; it opens the node. */
-function MapNode({ x, onFocusNode }: { x: Reading; onFocusNode?: OnFocusNode }) {
+function MapNode({ x, mark, onFocusNode }: { x: Reading; mark?: FindingMark; onFocusNode?: OnFocusNode }) {
   const g = useConsole()
   const { n } = x
   const state = machineState(n, x.t)
@@ -81,6 +93,14 @@ function MapNode({ x, onFocusNode }: { x: Reading; onFocusNode?: OnFocusNode }) 
         <span className="min-w-0 truncate">
           <span className="sr-only">Open </span>
           <span className="font-mono">{n.name}</span>
+          {/* A level is its mark beside words in the page's colour, never red text. */}
+          {mark && (
+            <span className="text-xs">
+              {" "}
+              · <StatusDot tone={SEVERITY_TONE[mark.severity]} className="mr-1 size-2 align-middle" />
+              {SEVERITY_WORD[mark.severity]} finding
+            </span>
+          )}
           {meta && <span className="text-xs text-muted-foreground"> · {meta}</span>}
           {/* A node that says nothing has its state in its line already. */}
           {!x.t.silent && <span className="sr-only">, {state.word.toLowerCase()}</span>}
@@ -96,12 +116,22 @@ function MapNode({ x, onFocusNode }: { x: Reading; onFocusNode?: OnFocusNode }) 
 }
 
 /** A realm's nodes on the map, the first of them by name and a link to the rest. */
-function MapNodes({ r, active, onFocusNode }: { r: RealmView; active: Reading[]; onFocusNode?: OnFocusNode }) {
+function MapNodes({
+  r,
+  active,
+  marks,
+  onFocusNode,
+}: {
+  r: RealmView
+  active: Reading[]
+  marks?: ReadonlyMap<string, FindingMark>
+  onFocusNode?: OnFocusNode
+}) {
   if (!active.length) return <p className="py-1 text-xs text-muted-foreground">No nodes commissioned.</p>
   return (
     <ul aria-label={`Nodes in ${r.isRoot ? "guardian" : r.name}`} className="-mx-2">
       {active.slice(0, LISTED).map((x) => (
-        <MapNode key={x.n.id} x={x} onFocusNode={onFocusNode} />
+        <MapNode key={x.n.id} x={x} mark={marks?.get(x.n.id)} onFocusNode={onFocusNode} />
       ))}
       {active.length > LISTED && (
         <li className="px-2 py-1.5">
@@ -132,7 +162,17 @@ function Connected({ connected, of }: { connected: number; of: number }) {
  * delegation as a meter (the view tints its line the same), and a row for
  * each active node, which opens it.
  */
-function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Reading[]; onFocusNode?: OnFocusNode }) {
+function RealmBox({
+  r,
+  readings,
+  marks,
+  onFocusNode,
+}: {
+  r: RealmView
+  readings: Reading[]
+  marks?: ReadonlyMap<string, FindingMark>
+  onFocusNode?: OnFocusNode
+}) {
   const active = readings.filter(({ n }) => !n.revoked)
   const revoked = readings.length - active.length
   const connected = active.filter(({ t }) => !t.silent).length
@@ -169,7 +209,7 @@ function RealmBox({ r, readings, onFocusNode }: { r: RealmView; readings: Readin
           </span>
         </div>
       )}
-      <MapNodes r={r} active={active} onFocusNode={onFocusNode} />
+      <MapNodes r={r} active={active} marks={marks} onFocusNode={onFocusNode} />
     </div>
   )
 }
@@ -200,9 +240,11 @@ function Reached({ readings }: { readings: Reading[] }) {
  * buttons. Its list of realms and nodes, headed by how the nodes are reached,
  * is the way in by keyboard: behind List view, over the picture's side (there
  * while the scene loads too), and the map itself without WebGL. The card
- * carries what the scene drew and where its camera is as `data-*`.
+ * carries what the scene drew and where its camera is as `data-*`. A node with
+ * an open finding (`marks`, for a role that reads findings) says so in its tag
+ * over its block in the picture, its list row and its panel.
  */
-export function NetworkMap({ className }: { className?: string }) {
+export function NetworkMap({ className, marks }: { className?: string; marks?: ReadonlyMap<string, FindingMark> }) {
   const g = useConsole()
   const view = useNetworkView()
   const controls = React.useRef<SceneControls>(null)
@@ -216,7 +258,7 @@ export function NetworkMap({ className }: { className?: string }) {
   const drawn = view.report?.state === "ready" ? view.report : null
   const scene = view.state !== "fallback"
   const boxes = realms.map((r) => (
-    <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} onFocusNode={scene ? setFocus : undefined} />
+    <RealmBox key={r.id} r={g.realmView(r)} readings={readings(r.id)} marks={marks} onFocusNode={scene ? setFocus : undefined} />
   ))
   return (
     <Card
@@ -246,7 +288,7 @@ export function NetworkMap({ className }: { className?: string }) {
       />
       {scene ? (
         <div className="relative">
-          <NetworkView view={view} readings={all} controls={controls} focus={focus} className="h-144 @4xl:h-180" />
+          <NetworkView view={view} readings={all} controls={controls} focus={focus} marks={marks} className="h-144 @4xl:h-180" />
           {list && (
             <div data-obstacle className="absolute inset-y-0 right-0 z-30 w-80 max-w-full overflow-y-auto border-l bg-card">
               <Reached readings={all} />
@@ -267,12 +309,27 @@ export function NetworkMap({ className }: { className?: string }) {
 /**
  * The nodes that need someone, worst first, grouped by severity: an expired
  * credential or a block is Critical, a credential within 7 days High, a node
- * not reporting or not exporting Low. Each with its credential's meter and the
- * button that opens it.
+ * not reporting or not exporting Low; a node with an open finding at the
+ * finding's level (`findings`, its worst one, for a role that reads them).
+ * Each node once, at the worse of the two where it has both, its line saying
+ * both; with its credential's meter and the button that opens what is worse.
  */
-export function NodesNeedingAttention({ className }: { className?: string }) {
+export function NodesNeedingAttention({
+  className,
+  findings,
+}: {
+  className?: string
+  findings?: ReadonlyMap<string, FindingMark>
+}) {
   const g = useConsole()
   const LEVEL: Record<Tone, AttentionLevel> = { bad: "critical", warn: "high", default: "medium", muted: "low", ok: "low" }
+  const worse = (a: AttentionLevel, b: AttentionLevel) => ATTENTION_LEVELS.indexOf(a) < ATTENTION_LEVELS.indexOf(b)
+  const title = (n: NodeView) => (
+    <>
+      <span className="font-mono font-medium">{n.name}</span> <span className="text-muted-foreground">· {n.realmName}</span>
+    </>
+  )
+  const cared = new Set<string>()
   const items: AttentionItem[] = g.active
     .map(g.nodeView)
     .map((n) => ({ n, t: g.telemetryOf(n) }))
@@ -281,21 +338,41 @@ export function NodesNeedingAttention({ className }: { className?: string }) {
       return care ? [{ ...r, care }] : []
     })
     .sort((a, b) => a.care.rank - b.care.rank || a.n.days - b.n.days)
-    .map(({ n, care }) => ({
-      key: n.id,
-      level: LEVEL[care.tone],
-      area: "Protect",
-      title: (
-        <>
-          <span className="font-mono font-medium">{n.name}</span> <span className="text-muted-foreground">· {n.realmName}</span>
-        </>
-      ),
-      sub: care.why,
-      action: "Open node",
-      name: n.name,
-      onOpen: () => g.openNode(n.id),
-      aside: <CredentialMeter n={n} />,
-    }))
+    .map(({ n, care }): AttentionItem => {
+      cared.add(n.id)
+      const m = findings?.get(n.id)
+      const finding = m && worse(FINDING_LEVEL[m.severity], LEVEL[care.tone])
+      return {
+        key: n.id,
+        level: finding ? FINDING_LEVEL[m.severity] : LEVEL[care.tone],
+        area: "Protect",
+        title: title(n),
+        sub: m ? `${care.why} · ${findingLine(m)}` : care.why,
+        name: n.name,
+        ...(finding ? { action: "Open finding", href: m.href } : { action: "Open node", onOpen: () => g.openNode(n.id) }),
+        aside: <CredentialMeter n={n} />,
+      }
+    })
+    // A node with an open finding and nothing else joins at the finding's level, the finding its line.
+    .concat(
+      g.active
+        .filter((x) => !cared.has(x.id) && findings?.has(x.id))
+        .map(g.nodeView)
+        .map((n): AttentionItem => {
+          const m = findings!.get(n.id)!
+          return {
+            key: `finding-${n.id}`,
+            level: FINDING_LEVEL[m.severity],
+            area: "Agent",
+            title: title(n),
+            sub: findingLine(m),
+            action: "Open finding",
+            name: n.name,
+            href: m.href,
+            aside: <CredentialMeter n={n} />,
+          }
+        })
+    )
   return (
     <AttentionList
       className={className}

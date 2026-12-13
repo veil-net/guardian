@@ -11,10 +11,18 @@ import {
 import {
   GuardianApiClient,
   GuardianApiError,
-  type RequestContext,
 } from '../guardian/guardian-api.client';
+import { markInventory, registerHuntTools } from './mcp.hunt';
+import { registerPlanTools } from './mcp.plan';
+import {
+  INVENTORY_WINDOW,
+  MUTATING,
+  READ_ONLY,
+  UUID,
+  toRequestContext,
+  type Register,
+} from './mcp.shared';
 
-const UUID = z.string().uuid();
 const SAFE_SEGMENT = z
   .string()
   .min(1)
@@ -33,17 +41,6 @@ const CERT_SERIAL = z
   );
 const METRIC_RANGE = z.enum(['1h', '6h', '24h', '7d']);
 const FLOW_WINDOW = z.enum(['15m', '1h', '24h']);
-const INVENTORY_WINDOW = z.enum(['24h', '7d', '30d', '90d']);
-
-const READ_ONLY: ToolAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-};
-const MUTATING: ToolAnnotations = {
-  readOnlyHint: false,
-  destructiveHint: false,
-};
 const DESTRUCTIVE: ToolAnnotations = {
   readOnlyHint: false,
   destructiveHint: true,
@@ -54,13 +51,6 @@ function hasAnyScope(
   ...required: string[]
 ): boolean {
   return required.some((scope) => hasPermission(caller.scopes, scope));
-}
-
-function toRequestContext(caller: AuthenticatedCaller): RequestContext {
-  return {
-    accessToken: caller.accessToken,
-    sourceAddr: caller.sourceAddr,
-  };
 }
 
 function okResult(data: unknown): CallToolResult {
@@ -129,17 +119,7 @@ export function registerGuardianTools(
   const ctx = toRequestContext(caller);
   const registered: string[] = [];
 
-  const register = <T extends Record<string, z.ZodType>>(
-    name: string,
-    scopes: readonly string[],
-    config: {
-      title: string;
-      description: string;
-      inputSchema?: T;
-      annotations: ToolAnnotations;
-    },
-    handler: (args: { [K in keyof T]: z.infer<T[K]> }) => Promise<unknown>,
-  ) => {
+  const register: Register = (name, scopes, config, handler) => {
     if (scopes.length > 0 && !hasAnyScope(caller, ...scopes)) {
       return;
     }
@@ -154,7 +134,7 @@ export function registerGuardianTools(
         annotations: config.annotations,
       },
       async (args) =>
-        runTool(() => handler(args as { [K in keyof T]: z.infer<T[K]> })),
+        runTool(() => handler(args as Parameters<typeof handler>[0])),
     );
   };
 
@@ -1036,6 +1016,12 @@ export function registerGuardianTools(
 
   // --- Post-quantum inventory & CBOM ----------------------------------------
 
+  // An agent (`inventory:write`) reads every name a remote party chose marked as
+  // data, as the flow tools give it; other clients read the answers unchanged.
+  const forAgent = hasAnyScope(caller, 'inventory:write')
+    ? async (read: Promise<unknown>) => markInventory(await read)
+    : (read: Promise<unknown>) => read;
+
   register(
     'get_realm_inventory',
     ['inventory:read'],
@@ -1050,9 +1036,11 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, window }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/inventory`, ctx, {
-        window,
-      }),
+      forAgent(
+        api.get(`/realms/${encodeURIComponent(realmId)}/inventory`, ctx, {
+          window,
+        }),
+      ),
   );
 
   register(
@@ -1086,13 +1074,22 @@ export function registerGuardianTools(
       inputSchema: {
         realmId: UUID.describe('Realm UUID'),
         window: INVENTORY_WINDOW.optional(),
+        source: z
+          .enum(['interfaces', 'overlay', 'all'])
+          .optional()
+          .describe(
+            'Whose traffic: the hosts’ own (`interfaces`, the default), the overlay’s, or `all`, the plan Discover shows',
+          ),
       },
       annotations: READ_ONLY,
     },
-    ({ realmId, window }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/plan`, ctx, {
-        window,
-      }),
+    ({ realmId, window, source }) =>
+      forAgent(
+        api.get(`/realms/${encodeURIComponent(realmId)}/inventory/plan`, ctx, {
+          window,
+          source,
+        }),
+      ),
   );
 
   register(
@@ -1110,10 +1107,12 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, serviceId, window }) =>
-      api.get(
-        `/realms/${encodeURIComponent(realmId)}/inventory/services/${encodeURIComponent(serviceId)}`,
-        ctx,
-        { window },
+      forAgent(
+        api.get(
+          `/realms/${encodeURIComponent(realmId)}/inventory/services/${encodeURIComponent(serviceId)}`,
+          ctx,
+          { window },
+        ),
       ),
   );
 
@@ -1149,9 +1148,13 @@ export function registerGuardianTools(
       annotations: READ_ONLY,
     },
     ({ realmId, window }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/inventory/report`, ctx, {
-        window,
-      }),
+      forAgent(
+        api.get(
+          `/realms/${encodeURIComponent(realmId)}/inventory/report`,
+          ctx,
+          { window },
+        ),
+      ),
   );
 
   if (caller.realmScope === 'all') {
@@ -1182,7 +1185,7 @@ export function registerGuardianTools(
         },
         annotations: READ_ONLY,
       },
-      ({ window }) => api.get('/inventory/report', ctx, { window }),
+      ({ window }) => forAgent(api.get('/inventory/report', ctx, { window })),
     );
   }
 
@@ -1639,6 +1642,9 @@ export function registerGuardianTools(
         api.delete(`/pki/endpoints/${encodeURIComponent(endpointId)}`, ctx),
     );
   }
+
+  registerHuntTools(register, api, ctx, caller);
+  registerPlanTools(register, api, ctx, caller);
 
   return registered;
 }

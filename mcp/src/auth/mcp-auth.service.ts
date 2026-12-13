@@ -59,6 +59,19 @@ interface TokenCacheEntry {
 const TOKEN_EXPIRY_SKEW_MS = 30_000;
 const MAX_TOKEN_CACHE_ENTRIES = 512;
 
+/** Where an AI client reads how to sign in to `/mcp` (RFC 9728 3.1). */
+export const PROTECTED_RESOURCE_METADATA =
+  '/.well-known/oauth-protected-resource/mcp';
+
+/** The challenge for a client that sends its id and secret itself. */
+export const BASIC_CHALLENGE = 'Basic realm="guardian"';
+
+/** A token Keycloak issued, and the seconds it said it lives. */
+interface Exchanged {
+  accessToken: string;
+  expiresIn: number;
+}
+
 /**
  * Authenticates external MCP callers using either:
  *   1. `Authorization: Bearer <keycloak-jwt>` (forwarded directly to the API), or
@@ -91,14 +104,11 @@ export class McpAuthService {
       );
     }
 
-    const trimmed = authorizationHeader.trim();
-    const space = trimmed.indexOf(' ');
-    if (space <= 0) {
+    const split = splitAuthorization(authorizationHeader);
+    if (!split) {
       throw new UnauthorizedException('Malformed Authorization header');
     }
-
-    const scheme = trimmed.slice(0, space).toLowerCase();
-    const credential = trimmed.slice(space + 1).trim();
+    const { scheme, credential } = split;
     if (!credential) {
       throw new UnauthorizedException('Empty Authorization credential');
     }
@@ -108,17 +118,13 @@ export class McpAuthService {
     }
 
     if (scheme === 'basic') {
-      const { clientId, clientSecret } = decodeBasicCredential(credential);
-      if (!clientId.startsWith('guardian-sa-')) {
-        throw new UnauthorizedException(
-          'Invalid service account client credentials',
-        );
-      }
+      const { clientId, clientSecret } = decodeBasic(credential);
+      checkServiceAccountClient(clientId, clientSecret);
       const cacheKey = hashCredentials(clientId, clientSecret);
       const cached = this.getCachedToken(cacheKey);
       const token =
         cached ??
-        (await this.exchangeClientCredentials(
+        (await this.exchangeAndCache(
           clientId,
           clientSecret,
           cacheKey,
@@ -132,7 +138,7 @@ export class McpAuthService {
         // and exchange once more before failing closed.
         if (cached && error instanceof UnauthorizedException) {
           this.tokenCache.delete(cacheKey);
-          const fresh = await this.exchangeClientCredentials(
+          const fresh = await this.exchangeAndCache(
             clientId,
             clientSecret,
             cacheKey,
@@ -147,6 +153,26 @@ export class McpAuthService {
     throw new UnauthorizedException(
       'Unsupported Authorization scheme (expected Bearer or Basic)',
     );
+  }
+
+  /**
+   * The access token Keycloak gives a service account for its client id and
+   * secret (`client_credentials`), and the seconds Keycloak says it lives:
+   * what `/oauth/token` hands an AI client.
+   *
+   * Asked of Keycloak every time, never served from the Basic cache: a secret
+   * rotated away is refused at once, a token the API has stopped accepting is
+   * never handed out again, and the client is told the token's whole life
+   * rather than what a shared entry has left. An AI client asks this once per
+   * refresh, which is cheap.
+   */
+  async clientToken(
+    clientId: string,
+    clientSecret: string,
+    sourceAddr?: string,
+  ): Promise<Exchanged> {
+    checkServiceAccountClient(clientId, clientSecret);
+    return this.exchangeClientCredentials(clientId, clientSecret, sourceAddr);
   }
 
   private async resolveCaller(
@@ -204,12 +230,37 @@ export class McpAuthService {
     return entry.accessToken;
   }
 
-  private async exchangeClientCredentials(
+  /** A token for Basic, kept until 30 s before it expires. */
+  private async exchangeAndCache(
     clientId: string,
     clientSecret: string,
     cacheKey: string,
     sourceAddr?: string,
   ): Promise<string> {
+    const { accessToken, expiresIn } = await this.exchangeClientCredentials(
+      clientId,
+      clientSecret,
+      sourceAddr,
+    );
+    const ttlMs = Math.max(0, expiresIn * 1_000 - TOKEN_EXPIRY_SKEW_MS);
+    if (ttlMs > 0) {
+      if (this.tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
+        const oldestKey = this.tokenCache.keys().next().value;
+        if (oldestKey !== undefined) this.tokenCache.delete(oldestKey);
+      }
+      this.tokenCache.set(cacheKey, {
+        accessToken,
+        expiresAtMs: Date.now() + ttlMs,
+      });
+    }
+    return accessToken;
+  }
+
+  private async exchangeClientCredentials(
+    clientId: string,
+    clientSecret: string,
+    sourceAddr?: string,
+  ): Promise<Exchanged> {
     const form = new URLSearchParams({
       grant_type: 'client_credentials',
       client_id: clientId,
@@ -285,31 +336,54 @@ export class McpAuthService {
       );
     }
 
-    const expiresInSec =
+    const expiresIn =
       typeof payload.expires_in === 'number' &&
-      Number.isFinite(payload.expires_in)
-        ? payload.expires_in
+      Number.isFinite(payload.expires_in) &&
+      payload.expires_in > 0
+        ? Math.floor(payload.expires_in)
         : 300;
-    const ttlMs = Math.max(0, expiresInSec * 1_000 - TOKEN_EXPIRY_SKEW_MS);
+    return { accessToken: payload.access_token, expiresIn };
+  }
+}
 
-    if (ttlMs > 0) {
-      if (this.tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
-        const oldestKey = this.tokenCache.keys().next().value;
-        if (oldestKey !== undefined) this.tokenCache.delete(oldestKey);
-      }
-      this.tokenCache.set(cacheKey, {
-        accessToken: payload.access_token,
-        expiresAtMs: Date.now() + ttlMs,
-      });
-    }
+/**
+ * An Authorization header's scheme, lower-cased, and its credential, split at
+ * the first space; null when there is no scheme before one. The one reading
+ * of the header: the sign-in check and the 401's challenge both use it.
+ */
+export function splitAuthorization(
+  header: string | undefined,
+): { scheme: string; credential: string } | null {
+  const trimmed = header?.trim() ?? '';
+  const space = trimmed.indexOf(' ');
+  if (space <= 0) return null;
+  return {
+    scheme: trimmed.slice(0, space).toLowerCase(),
+    credential: trimmed.slice(space + 1).trim(),
+  };
+}
 
-    return payload.access_token;
+/** Only a guardian service account signs in with its id and secret. */
+function checkServiceAccountClient(clientId: string, clientSecret: string) {
+  if (!clientId.startsWith('guardian-sa-') || !clientSecret) {
+    throw new UnauthorizedException(
+      'Invalid service account client credentials',
+    );
   }
 }
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
-function decodeBasicCredential(encoded: string): {
+/**
+ * The id and secret of an `Authorization: Basic` credential. At `/mcp` they
+ * are taken as they are; at the OAuth token endpoint (`formEncoded`) each is
+ * form-urldecoded first, as RFC 6749 2.3.1 has a client encode them. Guardian's
+ * generated secrets are alphanumeric, so both read a real secret the same.
+ */
+export function decodeBasic(
+  encoded: string,
+  { formEncoded = false }: { formEncoded?: boolean } = {},
+): {
   clientId: string;
   clientSecret: string;
 } {
@@ -323,8 +397,18 @@ function decodeBasicCredential(encoded: string): {
       'Basic Authorization header must contain client_id:client_secret',
     );
   }
-  const clientId = decoded.slice(0, sep);
-  const clientSecret = decoded.slice(sep + 1);
+  let clientId = decoded.slice(0, sep);
+  let clientSecret = decoded.slice(sep + 1);
+  if (formEncoded) {
+    try {
+      clientId = formDecode(clientId);
+      clientSecret = formDecode(clientSecret);
+    } catch {
+      throw new UnauthorizedException(
+        'Basic Authorization header must contain client_id:client_secret',
+      );
+    }
+  }
   if (!clientId || !clientSecret) {
     throw new UnauthorizedException(
       'Basic Authorization header must contain non-empty client_id and client_secret',
@@ -332,6 +416,8 @@ function decodeBasicCredential(encoded: string): {
   }
   return { clientId, clientSecret };
 }
+
+const formDecode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' '));
 
 function hashCredentials(clientId: string, clientSecret: string): string {
   const idBuf = Buffer.from(clientId, 'utf8');

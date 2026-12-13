@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test"
 
-import { fillSecret, fillSignIn } from "../../e2e/shared"
+import { fillSecret, fillSignIn, fillSignInForm } from "../../e2e/shared"
 import { docker } from "./docker"
 import { secret, service } from "./env"
 import { evidence } from "./evidence"
@@ -19,14 +19,21 @@ const REFUSAL = "#input-error, [id^=input-error], .kc-feedback-text, .pf-v5-c-al
  * then whatever Keycloak asks for on the way — setting up a one-time code and
  * choosing a password at the first sign-in (in that order, by the realm's
  * priorities), a code every time after.
- * Whatever is chosen or enrolled is recorded against the person.
+ * Whatever is chosen or enrolled is recorded against the person. With
+ * `atForm`, the page has already been sent to Keycloak's form by a link of its
+ * own, and comes back wherever that link said.
  */
 export async function signIn(
   page: Page,
   person: Person,
-  opts: { wrongCodeFirst?: boolean; shots?: string } = {}
+  opts: { wrongCodeFirst?: boolean; shots?: string; atForm?: boolean } = {}
 ): Promise<void> {
-  await fillSignIn(page, person.username, person.password)
+  if (opts.atForm) {
+    // Reached by a link of the page's own, such as an AI client's approval page.
+    await fillSignInForm(page, person.username, person.password)
+  } else {
+    await fillSignIn(page, person.username, person.password)
+  }
   if (opts.shots) await evidence(page, `${opts.shots}-a-sign-in`)
   await page.click("#kc-login")
 

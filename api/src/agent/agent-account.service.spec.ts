@@ -1,0 +1,1554 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { getTableColumns, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { drizzle } from 'drizzle-orm/node-postgres';
+
+import type { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { Actor } from '../common/actor';
+import type { Database } from '../database/database.module';
+import * as schema from '../database/schema';
+import type { ServiceAccountsService } from '../service-accounts/service-accounts.service';
+import type { ServiceAccountView } from '../service-accounts/service-accounts.dto';
+import { AgentAccountService, scopesAfter } from './agent-account.service';
+import { checkRedirect } from './redirects';
+import { arrayRow, pgStandIn } from '../testing/pg-stand-in';
+
+const SA = '9c1b2a5e-0000-4000-8000-0000000000aa';
+const SA_2 = '9c1b2a5e-0000-4000-8000-0000000000bb';
+const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
+const OTHER = '0b6c1a5e-0000-4000-8000-0000000000bb';
+const ROOT: GuardianPrincipal = {
+  subject: 'root-sub',
+  username: 'root',
+  roles: [GuardianRole.Admin],
+};
+const ALICE: GuardianPrincipal = {
+  subject: 'alice-sub',
+  username: 'Alice',
+  roles: [GuardianRole.Manager],
+};
+const actorOf = (who: GuardianPrincipal): Actor => ({
+  subject: who.subject,
+  username: who.username ?? null,
+  sourceAddr: null,
+});
+const BASE = ['realms:read', 'nodes:read', 'telemetry:read'];
+const HUNT_SCOPES = ['flow-records:read', 'findings:write'];
+const ALL_REALMS = 'all' as ServiceAccountView['realmScope'];
+const sorted = (s: readonly string[]) => [...s].sort();
+
+function account(
+  scopes: string[],
+  revoked = false,
+  id = SA,
+): ServiceAccountView {
+  return {
+    id,
+    name: 'agent-root',
+    description: '',
+    clientId: 'guardian-sa-0123456789ab',
+    subject: 'service-account-guardian-sa-0123456789ab',
+    scopes: scopes as ServiceAccountView['scopes'],
+    realmScope: 'all',
+    realmIds: [],
+    enabled: true,
+    expired: false,
+    revoked,
+    expiresAt: '2027-12-13T00:00:00.000Z',
+    lastUsedAt: null,
+    createdBy: 'root',
+    createdAt: '2026-12-13T00:00:00.000Z',
+    updatedAt: '2026-12-13T00:00:00.000Z',
+    revokedBy: null,
+    revokedAt: null,
+  };
+}
+
+describe('the agent’s scopes', () => {
+  it('are what its tasks need, each write without its read', () => {
+    expect(
+      sorted(
+        scopesAfter(
+          [],
+          { tasks: [], block: false },
+          { tasks: ['quantum-safety'], block: false },
+        ),
+      ),
+    ).toEqual(sorted([...BASE, 'inventory:write']));
+    expect(
+      sorted(
+        scopesAfter(
+          [],
+          { tasks: [], block: false },
+          { tasks: ['hunt'], block: true },
+        ),
+      ),
+    ).toEqual(
+      sorted([
+        ...BASE,
+        'inventory:read',
+        'flow-records:read',
+        'findings:write',
+        'node-control:write',
+      ]),
+    );
+  });
+});
+
+describe('the agent’s scopes, around one its tasks do not explain', () => {
+  it('keeps such a read while a task’s write comes and goes', () => {
+    const on = scopesAfter(
+      [
+        ...BASE,
+        'inventory:read',
+        'flow-records:read',
+        'findings:write',
+        'node-control:read',
+      ],
+      { tasks: ['hunt'], block: false },
+      { tasks: ['hunt'], block: true },
+    );
+    expect(on).toEqual(
+      expect.arrayContaining(['node-control:read', 'node-control:write']),
+    );
+    const off = scopesAfter(
+      on,
+      { tasks: ['hunt'], block: true },
+      { tasks: ['hunt'], block: false },
+    );
+    expect(off).toContain('node-control:read');
+    expect(off).not.toContain('node-control:write');
+  });
+});
+
+describe('where an AI client may send its owner back', () => {
+  it('is stored, before its owner changes it, as the defaults shown before the agent is made', () => {
+    const { redirectUris } = getTableColumns(schema.agentAccounts);
+    const { sql } = new PgDialect().sqlToQuery(redirectUris.default as SQL);
+    expect(sql).toBe(`'{${schema.DEFAULT_AGENT_REDIRECTS.join(',')}}'::text[]`);
+    expect(sql).toBe(
+      "'{https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://chatgpt.com/connector_platform_oauth_redirect}'::text[]",
+    );
+  });
+
+  it('is https, or http to localhost, whole and as given', () => {
+    for (const ok of [
+      'https://claude.ai/api/mcp/auth_callback',
+      'https://chatgpt.com/connector_platform_oauth_redirect',
+      'http://localhost:33418/callback',
+      'http://127.0.0.1:8976/oauth/callback',
+    ]) {
+      expect(checkRedirect(ok)).toBe(ok);
+    }
+    for (const bad of [
+      'http://claude.ai/api/mcp/auth_callback',
+      'https://claude.ai/cb#fragment',
+      'https://user:pass@claude.ai/cb',
+      'javascript:alert(1)',
+      'not an address',
+    ]) {
+      expect(() => checkRedirect(bad)).toThrow(BadRequestException);
+    }
+  });
+});
+
+/** Realm access and `pg` as both describes below stand them in. */
+let managerScope: 'all' | 'specific';
+let memberships: { realmId: string; access: 'viewer' | 'operator' }[];
+const pg = pgStandIn();
+const { client, statements, answers } = pg;
+const realmAccess = {
+  isAdmin: (who: GuardianPrincipal) => who.roles.includes(GuardianRole.Admin),
+  managerRealmScope: (who: GuardianPrincipal) =>
+    Promise.resolve(
+      who.roles.includes(GuardianRole.Admin) ? 'all' : managerScope,
+    ),
+  membershipsForSubject: () =>
+    Promise.resolve(memberships.map((m) => ({ ...m, realmName: m.realmId }))),
+} as unknown as RealmAccessService;
+/** The service in front of this stand-in for the service accounts. */
+const serviceOver = (accounts: object) =>
+  new AgentAccountService(
+    drizzle({ client, schema } as never) as unknown as Database,
+    accounts as unknown as ServiceAccountsService,
+    realmAccess,
+  );
+/** The task rows written, as [task, enabled]. */
+const taskWrites = () =>
+  statements
+    .filter((s) => /^insert into "agent_tasks"/.test(s.text))
+    .map((s) => [s.values[1], s.values[2]]);
+const resetShared = () => {
+  pg.reset();
+  managerScope = 'all';
+  memberships = [];
+};
+
+/**
+ * Each person's agent account, in front of stand-ins for the service accounts
+ * it is made of, for realm access and for `pg`: what is created, widened,
+ * narrowed and refused.
+ */
+describe('AgentAccountService', () => {
+  /** Each service account as the store holds it now, by id. */
+  let stored: Map<string, ServiceAccountView>;
+  /** Whether guardian paused each, as the service accounts' own turn reads it. */
+  let pausedIn: Map<string, boolean>;
+  /** What each update wrote, worked out from the account as it stood. */
+  let applied: Record<string, unknown>[];
+  const accounts = {
+    create: jest.fn(),
+    update: jest.fn(
+      (
+        id: string,
+        change:
+          | Record<string, unknown>
+          | ((
+              current: ServiceAccountView,
+              paused: boolean,
+            ) => Record<string, unknown>),
+      ) => {
+        const current = stored.get(id)!;
+        const body =
+          typeof change === 'function'
+            ? change(current, pausedIn.get(id) ?? false)
+            : change;
+        applied.push(body);
+        const next = {
+          ...current,
+          ...(body.scopes ? { scopes: body.scopes } : {}),
+          ...(body.realmScope ? { realmScope: body.realmScope } : {}),
+          ...(body.realmIds ? { realmIds: body.realmIds } : {}),
+          ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        } as ServiceAccountView;
+        stored.set(id, next);
+        return Promise.resolve(next);
+      },
+    ),
+    rotate: jest.fn(),
+    revoke: jest.fn(),
+    findOne: jest.fn(),
+    findMany: jest.fn(),
+    note: jest.fn(),
+  };
+  const service = () => serviceOver(accounts);
+  /** The person's agent as the store holds it (none when `scopes` is null), and which tasks are on. */
+  const linked = (
+    who: GuardianPrincipal,
+    scopes: string[] | null,
+    on: schema.AgentTask[],
+    {
+      block = false,
+      revoked = false,
+      id = SA,
+      enabled = true,
+      expired = false,
+      realmScope = ALL_REALMS,
+      realmIds = [] as string[],
+      paused = false,
+      expiresAt = '2027-12-13T00:00:00.000Z',
+      // The end guardian last gave it: the account's own, unless an admin moved it.
+      endGiven = undefined as string | null | undefined,
+    } = {},
+  ) => {
+    const given = endGiven === undefined ? expiresAt : endGiven;
+    answers.push([
+      /from "agent_accounts"/,
+      scopes
+        ? [
+            arrayRow(schema.agentAccounts, {
+              ownerSubject: who.subject,
+              ownerName: who.username,
+              serviceAccountId: id,
+              blockNodes: block,
+              pausedByTasks: paused,
+              redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+              expiresAt: given === null ? null : new Date(given),
+              updatedAt: new Date(),
+            }),
+          ]
+        : [],
+    ]);
+    if (!scopes) return;
+    answers.push([
+      /from "agent_tasks"/,
+      on.map((task) =>
+        arrayRow(schema.agentTasks, {
+          ownerSubject: who.subject,
+          task,
+          enabled: true,
+          cadenceMinutes: 60,
+          updatedAt: new Date(),
+        }),
+      ),
+    ]);
+    const view = {
+      ...account(scopes, revoked, id),
+      enabled,
+      expired,
+      expiresAt,
+      realmScope,
+      realmIds,
+    };
+    stored.set(id, view);
+    pausedIn.set(id, paused);
+    accounts.findOne.mockResolvedValueOnce(view);
+  };
+  const made = (scopes: string[], id = SA) =>
+    accounts.create.mockResolvedValueOnce({
+      serviceAccount: account(scopes, false, id),
+      clientSecret: 'secret-shown-once',
+      mcpUrl: 'https://guardian.example.gov/mcp',
+      tokenUrl: 'https://guardian.example.gov/token',
+    });
+  const createdWith = (call: number) =>
+    (accounts.create.mock.calls[call] as [Record<string, unknown>])[0];
+  const scopesOf = (call: number) => sorted(applied[call].scopes as string[]);
+  const blockWrites = () =>
+    statements
+      .filter((s) => /^insert into "agent_accounts"/.test(s.text))
+      .map((s) => s.values[3]);
+  /** Each write of whether guardian paused the account, in order: a statement that sets it. */
+  const pausedWrites = () =>
+    statements
+      .filter(
+        (s) =>
+          /"paused_by_tasks" = \$/.test(s.text) &&
+          /^(insert|update)/.test(s.text),
+      )
+      .map((s) => {
+        const at = /^update/.test(s.text)
+          ? 0
+          : s.text.split('"paused_by_tasks" =')[0].split('$').length - 1;
+        return s.values[at] as boolean;
+      });
+
+  beforeEach(() => {
+    resetShared();
+    stored = new Map();
+    pausedIn = new Map();
+    applied = [];
+    for (const m of Object.values(accounts)) m.mockClear();
+    for (const m of [
+      accounts.create,
+      accounts.rotate,
+      accounts.revoke,
+      accounts.findOne,
+      accounts.findMany,
+      accounts.note,
+    ]) {
+      m.mockReset();
+    }
+  });
+
+  it('turning on Discover’s task then Protect’s leaves the person one account holding both', async () => {
+    linked(ROOT, null, []);
+    made([...BASE, 'inventory:write']);
+    const first = await service().turnOn(
+      ROOT,
+      'quantum-safety',
+      {},
+      actorOf(ROOT),
+    );
+    expect(first.clientSecret).toBe('secret-shown-once');
+    expect(accounts.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'agent-root',
+        realmScope: 'all',
+        expiresInDays: 365,
+        scopes: expect.arrayContaining([...BASE, 'inventory:write']) as unknown,
+      }),
+      actorOf(ROOT),
+    );
+    const link = statements.find((s) =>
+      /^insert into "agent_accounts"/.test(s.text),
+    )!;
+    expect(link.values).toEqual(expect.arrayContaining(['root-sub', SA]));
+
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety']);
+    const second = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(second.clientSecret).toBeUndefined();
+    expect(second.tasks).toEqual({ hunt: true, 'quantum-safety': true });
+    expect(accounts.create).toHaveBeenCalledTimes(1);
+    expect(accounts.update).toHaveBeenCalledWith(
+      SA,
+      expect.anything(),
+      expect.anything(),
+      'agent',
+    );
+    expect(scopesOf(0)).toEqual(
+      sorted([
+        ...BASE,
+        'inventory:write',
+        'flow-records:read',
+        'findings:write',
+      ]),
+    );
+  });
+
+  it('gives two people two accounts, each linked to its owner', async () => {
+    linked(ROOT, null, []);
+    made([...BASE, 'inventory:read', 'flow-records:read', 'findings:write']);
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    linked(ALICE, null, []);
+    made(
+      [...BASE, 'inventory:read', 'flow-records:read', 'findings:write'],
+      SA_2,
+    );
+    await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+
+    expect(accounts.create).toHaveBeenCalledTimes(2);
+    expect(createdWith(1)).toMatchObject({
+      name: 'agent-alice',
+    });
+    const owners = statements
+      .filter((s) => /^insert into "agent_accounts"/.test(s.text))
+      .map((s) => s.values.slice(0, 3));
+    expect(owners).toEqual([
+      ['root-sub', 'root', SA],
+      ['alice-sub', 'Alice', SA_2],
+    ]);
+    // Each person's own row is the one read.
+    const reads = statements.filter((s) =>
+      /from "agent_accounts" where "agent_accounts"."owner_subject" = \$1/.test(
+        s.text,
+      ),
+    );
+    expect(reads.map((s) => s.values[0])).toEqual(['root-sub', 'alice-sub']);
+  });
+
+  it('holds no more than a manager does: no plan, no blocking', async () => {
+    linked(ALICE, null, []);
+    await expect(
+      service().turnOn(ALICE, 'quantum-safety', {}, actorOf(ALICE)),
+    ).rejects.toThrow(/does not hold inventory:write/);
+    linked(ALICE, null, []);
+    await expect(
+      service().turnOn(ALICE, 'hunt', { blockNodes: true }, actorOf(ALICE)),
+    ).rejects.toThrow(/does not hold node-control:write/);
+    linked(ALICE, [...BASE, 'inventory:read', 'findings:write'], ['hunt']);
+    await expect(
+      service().setBlock(ALICE, true, actorOf(ALICE)),
+    ).rejects.toThrow(ForbiddenException);
+    expect(accounts.create).not.toHaveBeenCalled();
+    expect(accounts.update).not.toHaveBeenCalled();
+  });
+
+  it('sees only the realms a manager of some realms operates', async () => {
+    managerScope = 'specific';
+    memberships = [
+      { realmId: REALM, access: 'operator' },
+      { realmId: OTHER, access: 'viewer' },
+    ];
+    linked(ALICE, null, []);
+    made([...BASE, 'inventory:read', 'flow-records:read', 'findings:write']);
+    await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+    expect(createdWith(0)).toMatchObject({
+      realmScope: 'specific',
+      realmIds: [REALM],
+    });
+
+    for (const dto of [
+      { realmScope: 'all' as const },
+      { realmScope: 'specific' as const, realmIds: [OTHER] },
+    ]) {
+      linked(ALICE, null, []);
+      await expect(
+        service().turnOn(ALICE, 'hunt', dto, actorOf(ALICE)),
+      ).rejects.toThrow(ForbiddenException);
+    }
+    expect(accounts.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('turning one off removes only what it alone needed, and keeps a scope its tasks do not explain', async () => {
+    linked(
+      ROOT,
+      [
+        ...BASE,
+        'inventory:write',
+        'flow-records:read',
+        'findings:write',
+        'pki-certificates:read',
+      ],
+      ['hunt', 'quantum-safety'],
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:write', 'pki-certificates:read']),
+    );
+    const disable = statements.find((s) =>
+      /^insert into "agent_tasks"/.test(s.text),
+    )!;
+    expect(disable.values).toEqual(
+      expect.arrayContaining(['root-sub', 'hunt', false]),
+    );
+  });
+
+  it('writes the task off before the account change, so an admin’s enable reads it off', async () => {
+    const seen: unknown[][] = [];
+    const update = accounts.update.getMockImplementation()!;
+    accounts.update.mockImplementationOnce((id, change) => {
+      seen.push(...taskWrites());
+      return update(id, change);
+    });
+    linked(
+      ROOT,
+      [...BASE, 'inventory:read', 'flow-records:read', 'findings:write'],
+      ['hunt'],
+    );
+    const view = await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(seen).toEqual([['hunt', false]]);
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(view.pausedByTasks).toBe(true);
+  });
+
+  it('takes the task’s scopes off whatever its row says, so a retry after a failed account change finishes the job', async () => {
+    // The hunt's row went off, and the account change after it failed: the
+    // account still holds the hunt's scopes beside the plan's.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['quantum-safety'],
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:write']));
+    expect(applied[0].enabled).toBeUndefined();
+  });
+
+  it('takes node-control:write off whatever the switch’s row says, so a retry finishes the job', async () => {
+    // Blocking was switched on and its row never written: switching it off
+    // takes the scope all the same.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:read', ...HUNT_SCOPES, 'node-control:write'],
+      ['hunt'],
+    );
+    await service().setBlock(ROOT, false, actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT_SCOPES]),
+    );
+  });
+
+  it('never puts a scope back while narrowing: a turn-off or a block-off adds only the base reads', async () => {
+    // Blocking was switched off and its row never written: the row says on,
+    // the account holds no node-control:write. Turning a task off must not
+    // give it back.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['hunt', 'quantum-safety'],
+      { block: true },
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:write']));
+  });
+
+  it('a turn-off puts back the base read a write that goes stood for', async () => {
+    // Quantum-safety off with the hunt still on: inventory:write goes and the
+    // inventory:read it stood for comes back.
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['hunt', 'quantum-safety'],
+    );
+    await service().turnOff(ROOT, 'quantum-safety', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT_SCOPES]),
+    );
+  });
+
+  it('switching blocking off puts back no task scope the account does not hold', async () => {
+    // Defensive: no path leaves a task's row on without its scopes, but
+    // should one drift so, switching blocking off does not widen it.
+    linked(ROOT, [...BASE, 'inventory:read', 'node-control:write'], ['hunt'], {
+      block: true,
+    });
+    await service().setBlock(ROOT, false, actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, 'inventory:read']));
+  });
+
+  it('adds node-control:write only with the switch on, and takes it away again', async () => {
+    const hunting = [
+      ...BASE,
+      'inventory:read',
+      'flow-records:read',
+      'findings:write',
+    ];
+    linked(ROOT, hunting, ['hunt']);
+    await service().setBlock(ROOT, true, actorOf(ROOT));
+    expect(scopesOf(0)).toContain('node-control:write');
+
+    linked(ROOT, [...hunting, 'node-control:write'], ['hunt'], {
+      block: true,
+    });
+    await service().setBlock(ROOT, false, actorOf(ROOT));
+    expect(scopesOf(1)).not.toContain('node-control:write');
+  });
+
+  it('makes a new account when the person’s was revoked, starting fresh: no old task, no blocking unless asked', async () => {
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', 'node-control:write'],
+      ['quantum-safety'],
+      { revoked: true, block: true },
+    );
+    made([], SA_2);
+    const change = await service().turnOn(
+      ROOT,
+      'hunt',
+      { name: 'hunter', realmScope: 'all' },
+      actorOf(ROOT),
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+    expect(accounts.create).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'hunter' }),
+      actorOf(ROOT),
+    );
+    expect(sorted(createdWith(0).scopes as string[])).toEqual(
+      sorted([
+        ...BASE,
+        'inventory:read',
+        'flow-records:read',
+        'findings:write',
+      ]),
+    );
+    expect(change.tasks).toEqual({ hunt: true, 'quantum-safety': false });
+    expect(change.blockNodes).toBe(false);
+    expect(blockWrites()).toEqual([false]);
+    expect(taskWrites()).toEqual(
+      expect.arrayContaining([
+        ['hunt', true],
+        ['quantum-safety', false],
+      ]),
+    );
+  });
+
+  it('shows a revoked agent with every task off, as the next one starts', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      revoked: true,
+      block: true,
+    });
+    await expect(service().view(ROOT)).resolves.toMatchObject({
+      account: null,
+      tasks: { hunt: false, 'quantum-safety': false },
+      blockNodes: false,
+    });
+  });
+
+  it('disables the account when its last task goes off, and enables it when one comes on again, saying which', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety']);
+    const off = await service().turnOff(ROOT, 'quantum-safety', actorOf(ROOT));
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(off.pausedByTasks).toBe(true);
+    // Guardian's pause is the service accounts' to record, in the same turn
+    // as the disable (`ServiceAccountsService.update`), never a write after it.
+    expect(pausedWrites()).toEqual([]);
+    expect(accounts.update).toHaveBeenCalledWith(
+      SA,
+      expect.any(Function),
+      actorOf(ROOT),
+      'agent',
+    );
+
+    statements.length = 0;
+    linked(ROOT, [...BASE], [], { enabled: false, paused: true });
+    const on = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[1]).toMatchObject({ enabled: true });
+    expect(on.pausedByTasks).toBe(false);
+  });
+
+  it('enables only an account guardian paused as the service accounts’ turn finds it, not as read before', async () => {
+    // Read as guardian's pause; an admin's disable then took the service
+    // accounts' turn first, and that is what the change is worked out from.
+    linked(ROOT, [...BASE], [], { enabled: false, paused: true });
+    pausedIn.set(SA, false);
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[0].enabled).toBeUndefined();
+  });
+
+  it('tells the person whether guardian paused their agent’s account, or someone else disabled it', async () => {
+    linked(ROOT, [...BASE], [], { enabled: false, paused: true });
+    await expect(service().view(ROOT)).resolves.toMatchObject({
+      pausedByTasks: true,
+    });
+    linked(ROOT, [...BASE], ['hunt'], { enabled: false, paused: false });
+    await expect(service().view(ROOT)).resolves.toMatchObject({
+      pausedByTasks: false,
+    });
+    // A revoked agent starts fresh.
+    linked(ROOT, [...BASE], [], { revoked: true, paused: true });
+    await expect(service().view(ROOT)).resolves.toMatchObject({
+      pausedByTasks: false,
+    });
+  });
+
+  it('never enables an account an admin disabled, whatever its tasks did since', async () => {
+    // Disabled by an admin with a task on; every task then went off; one comes on.
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      enabled: false,
+    });
+    const off = await service().turnOff(ROOT, 'quantum-safety', actorOf(ROOT));
+    expect(applied[0].enabled).toBeUndefined();
+    // Told it is disabled, not paused: no task turned on enables it.
+    expect(off.pausedByTasks).toBe(false);
+    linked(ROOT, [...BASE], [], { enabled: false, paused: false });
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[1].enabled).toBeUndefined();
+  });
+
+  it('leaves an account an admin disabled alone while a task is still on', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      enabled: false,
+    });
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[0].enabled).toBeUndefined();
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', 'flow-records:read', 'findings:write'],
+      ['quantum-safety', 'hunt'],
+      { enabled: false },
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(applied[1].enabled).toBeUndefined();
+  });
+
+  /** The end each write of the person's agent row gave it, in order (undefined: left as it was). */
+  const endWrites = () =>
+    statements
+      .filter((s) => /^insert into "agent_accounts"/.test(s.text))
+      .map((s) => {
+        const [columns, rest] = s.text.split(') values (');
+        const at = columns
+          .split(',')
+          .findIndex((c) => c.includes('"expires_at"'));
+        const param = /^\$(\d+)$/.exec(
+          rest.split(')')[0].split(',')[at]?.trim() ?? '',
+        );
+        return param ? s.values[Number(param[1]) - 1] : undefined;
+      });
+
+  it('renews an expired account only with a new secret, shown once, so the old one stays dead', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expired: true,
+    });
+    accounts.rotate.mockResolvedValueOnce({
+      id: SA,
+      clientId: 'guardian-sa-0123456789ab',
+      clientSecret: 'a-new-secret',
+    });
+    const out = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[0]).toMatchObject({ expiresInDays: 365 });
+    expect(accounts.rotate).toHaveBeenCalledWith(SA, actorOf(ROOT));
+    // Rotated before it is valid again: a renewal that then fails leaves it
+    // expired, and never brings the old secret back.
+    expect(accounts.rotate.mock.invocationCallOrder[0]).toBeLessThan(
+      accounts.update.mock.invocationCallOrder[0],
+    );
+    expect(out.clientSecret).toBe('a-new-secret');
+
+    // Renewed and rotated, then the tasks could not be saved: the answer says
+    // a new secret was made, and where to get one, never a bare error.
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expired: true,
+    });
+    accounts.rotate.mockResolvedValueOnce({
+      id: SA,
+      clientId: 'guardian-sa-0123456789ab',
+      clientSecret: 'another-secret',
+    });
+    pg.failing = /^insert into "agent_accounts"/;
+    await expect(
+      service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT)),
+    ).rejects.toThrow(
+      "Your agent's account was renewed with a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+    );
+
+    // An admin set its end between the rotation and the renewal: rotated, not
+    // renewed, and the answer says only what was done.
+    pg.reset();
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expired: true,
+    });
+    accounts.rotate.mockImplementationOnce(() => {
+      stored.set(SA, {
+        ...stored.get(SA)!,
+        expiresAt: '2026-01-01T00:00:00.000Z',
+      });
+      return Promise.resolve({
+        id: SA,
+        clientId: 'guardian-sa-0123456789ab',
+        clientSecret: 'a-third-secret',
+      });
+    });
+    pg.failing = /^insert into "agent_accounts"/;
+    await expect(
+      service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT)),
+    ).rejects.toThrow(
+      "Your agent's account was given a new secret, but the change could not be finished: rotate its secret on Setup for one to give your AI clients, and turn the task on again.",
+    );
+    expect(applied.at(-1)!.expiresInDays).toBeUndefined();
+  });
+
+  it('renews an end guardian gave, leaving its record to the service accounts’ turn; never one an admin set', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const soon = new Date(Date.now() + 10 * DAY).toISOString();
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expiresAt: soon,
+    });
+    accounts.update.mockImplementationOnce((id: string, change: unknown) => {
+      const current = stored.get(id)!;
+      applied.push(
+        (change as (c: ServiceAccountView, p: boolean) => object)(
+          current,
+          false,
+        ) as Record<string, unknown>,
+      );
+      return Promise.resolve({
+        ...current,
+        expiresAt: '2027-12-23T00:00:00.000Z',
+      });
+    });
+    const renewed = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[0]).toMatchObject({ expiresInDays: 365 });
+    expect(renewed.expiryByAdmin).toBe(false);
+    // Kept as the end guardian gave by the renewal's own turn
+    // (`ServiceAccountsService.update`), never by a write apart from it.
+    expect(endWrites()).not.toContain('2027-12-23T00:00:00.000Z');
+
+    // An admin moved its end on Service accounts: it is theirs, expired or near.
+    for (const expired of [false, true]) {
+      linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+        expiresAt: soon,
+        expired,
+        endGiven: '2027-12-13T00:00:00.000Z',
+      });
+      const out = await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+      expect(applied.at(-1)!.expiresInDays).toBeUndefined();
+      expect(out.clientSecret).toBeUndefined();
+      expect(out.expiryByAdmin).toBe(true);
+    }
+    expect(accounts.rotate).not.toHaveBeenCalled();
+  });
+
+  it('says whose the end is when it reads the agent, an end from before guardian kept one taken as its own', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      endGiven: '2027-01-01T00:00:00.000Z',
+    });
+    expect((await service().view(ROOT)).expiryByAdmin).toBe(true);
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      endGiven: null,
+    });
+    expect((await service().view(ROOT)).expiryByAdmin).toBe(false);
+  });
+
+  it('renews an account expiring within 30 days when its owner turns a task on, and not one with longer left', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expiresAt: new Date(Date.now() + 10 * DAY).toISOString(),
+    });
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[0]).toMatchObject({ expiresInDays: 365 });
+
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      expiresAt: new Date(Date.now() + 40 * DAY).toISOString(),
+    });
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(applied[1].expiresInDays).toBeUndefined();
+    // Not expired: its secret still works, so none is made.
+    expect(accounts.rotate).not.toHaveBeenCalled();
+  });
+
+  it('lets an owner whose role has narrowed take blocking away', async () => {
+    // Was an admin with Discover's task and blocking on; now a manager.
+    linked(
+      ALICE,
+      [...BASE, 'inventory:write', 'node-control:write'],
+      ['quantum-safety'],
+      { block: true },
+    );
+    await service().setBlock(ALICE, false, actorOf(ALICE));
+    expect(scopesOf(0)).not.toContain('node-control:write');
+  });
+
+  it('refuses realms named without "specific", and a name once the account is made', async () => {
+    await expect(
+      service().turnOn(ROOT, 'hunt', { realmIds: [REALM] }, actorOf(ROOT)),
+    ).rejects.toThrow(/realmScope/);
+    linked(ROOT, [...BASE], ['quantum-safety']);
+    await expect(
+      service().turnOn(ROOT, 'hunt', { name: 'renamed' }, actorOf(ROOT)),
+    ).rejects.toThrow(BadRequestException);
+    expect(accounts.create).not.toHaveBeenCalled();
+    expect(accounts.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps a scoped manager’s agent to the realms they still operate when a task is turned on again', async () => {
+    managerScope = 'specific';
+    memberships = [{ realmId: REALM, access: 'operator' }];
+    linked(
+      ALICE,
+      [...BASE, 'inventory:read', 'flow-records:read', 'findings:write'],
+      [],
+      {
+        enabled: false,
+        realmScope: 'specific',
+        realmIds: [REALM, OTHER],
+      },
+    );
+    await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+    expect(applied[0]).toMatchObject({
+      realmScope: 'specific',
+      realmIds: [REALM],
+    });
+
+    // None of its realms left: it takes those the manager operates now.
+    memberships = [{ realmId: OTHER, access: 'operator' }];
+    linked(
+      ALICE,
+      [...BASE, 'inventory:read', 'flow-records:read', 'findings:write'],
+      [],
+      {
+        enabled: false,
+        realmScope: 'specific',
+        realmIds: [REALM],
+        paused: true,
+      },
+    );
+    await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+    expect(applied[1]).toMatchObject({
+      realmScope: 'specific',
+      realmIds: [OTHER],
+      enabled: true,
+    });
+  });
+
+  it('takes back an account it made when linking it to the person fails', async () => {
+    linked(ROOT, null, []);
+    made([...BASE, 'inventory:write']);
+    pg.failing = /^insert into "agent_accounts"/;
+    accounts.revoke.mockResolvedValueOnce(undefined);
+    await expect(
+      service().turnOn(ROOT, 'quantum-safety', {}, actorOf(ROOT)),
+    ).rejects.toThrow();
+    expect(accounts.revoke).toHaveBeenCalledWith(SA, actorOf(ROOT));
+  });
+
+  it('gives a second person whose name comes out the same an account of their own', async () => {
+    linked(ROOT, null, []);
+    accounts.create.mockRejectedValueOnce(
+      new ConflictException(
+        'An active service account named "agent-root" already exists.',
+      ),
+    );
+    made([...BASE, 'inventory:write']);
+    await service().turnOn(ROOT, 'quantum-safety', {}, actorOf(ROOT));
+    expect(accounts.create).toHaveBeenCalledTimes(2);
+    expect(createdWith(0).name).toBe('agent-root');
+    expect(createdWith(1).name).toMatch(/^agent-root-[0-9a-f]{4}$/);
+  });
+
+  it('makes one account when two tasks are turned on at once', async () => {
+    const row = () =>
+      accounts.create.mock.calls.length === 0
+        ? []
+        : [
+            arrayRow(schema.agentAccounts, {
+              ownerSubject: ROOT.subject,
+              ownerName: ROOT.username,
+              serviceAccountId: SA,
+              blockNodes: false,
+              pausedByTasks: false,
+              redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+              updatedAt: new Date(),
+            }),
+          ];
+    answers.push(
+      [/from "agent_accounts"/, row],
+      [/from "agent_accounts"/, row],
+    );
+    answers.push([
+      /from "agent_tasks"/,
+      () => [
+        arrayRow(schema.agentTasks, {
+          ownerSubject: ROOT.subject,
+          task: 'hunt',
+          enabled: true,
+          cadenceMinutes: 60,
+          updatedAt: new Date(),
+        }),
+      ],
+    ]);
+    made([...BASE, 'inventory:read', 'flow-records:read', 'findings:write']);
+    stored.set(
+      SA,
+      account([
+        ...BASE,
+        'inventory:read',
+        'flow-records:read',
+        'findings:write',
+      ]),
+    );
+    accounts.findOne.mockResolvedValueOnce(stored.get(SA));
+    const svc = service();
+    await Promise.all([
+      svc.turnOn(ROOT, 'hunt', {}, actorOf(ROOT)),
+      svc.turnOn(ROOT, 'quantum-safety', {}, actorOf(ROOT)),
+    ]);
+    expect(accounts.create).toHaveBeenCalledTimes(1);
+    expect(accounts.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('rotates the secret of the person’s own account, and of none other', async () => {
+    linked(ROOT, null, []);
+    await expect(service().rotate(ROOT, actorOf(ROOT))).rejects.toThrow(
+      NotFoundException,
+    );
+    linked(ROOT, [...BASE], []);
+    accounts.rotate.mockResolvedValueOnce({ clientSecret: 'rotated' });
+    await service().rotate(ROOT, actorOf(ROOT));
+    expect(accounts.rotate).toHaveBeenCalledWith(SA, actorOf(ROOT));
+  });
+
+  it('shows the person where their agent’s AI clients may return, the defaults before it is made', async () => {
+    linked(ALICE, [...BASE], ['hunt']);
+    await expect(service().view(ALICE)).resolves.toMatchObject({
+      tasks: { hunt: true, 'quantum-safety': false },
+      redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+    });
+    linked(ROOT, null, []);
+    await expect(service().view(ROOT)).resolves.toEqual({
+      account: null,
+      tasks: { hunt: false, 'quantum-safety': false },
+      blockNodes: false,
+      expiryByAdmin: false,
+      pausedByTasks: false,
+      redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+    });
+  });
+
+  it('keeps each person’s schedule and return addresses on their own agent', async () => {
+    linked(ALICE, [...BASE], ['hunt']);
+    await service().setCadence(ALICE, 'hunt', 15, actorOf(ALICE));
+    const upsert = statements.find((s) =>
+      /^insert into "agent_tasks"/.test(s.text),
+    )!;
+    expect(upsert.text).toMatch(
+      /on conflict \("owner_subject","task"\) do update/,
+    );
+    expect(upsert.values).toEqual(
+      expect.arrayContaining(['alice-sub', 'hunt', 15]),
+    );
+
+    linked(ALICE, [...BASE], ['hunt']);
+    await expect(
+      service().setRedirects(
+        ALICE,
+        ['http://localhost:33418/callback', 'http://localhost:33418/callback'],
+        actorOf(ALICE),
+      ),
+    ).resolves.toEqual(['http://localhost:33418/callback']);
+    const update = statements.find((s) =>
+      /^update "agent_accounts"/.test(s.text),
+    )!;
+    expect(update.text).toMatch(
+      /where "agent_accounts"."owner_subject" = \$\d+/,
+    );
+    expect(update.values).toContain('alice-sub');
+
+    linked(ROOT, null, []);
+    await expect(
+      service().setCadence(ROOT, 'hunt', 15, actorOf(ROOT)),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('records a change of schedule or of return addresses in the account’s events', async () => {
+    linked(ALICE, [...BASE], ['hunt']);
+    await service().setCadence(ALICE, 'hunt', 15, actorOf(ALICE));
+    linked(ALICE, [...BASE], ['hunt']);
+    await service().setRedirects(
+      ALICE,
+      ['http://localhost:33418/callback'],
+      actorOf(ALICE),
+    );
+    expect(accounts.note.mock.calls).toEqual([
+      [SA, 'updated', actorOf(ALICE), { task: 'hunt', cadenceMinutes: 15 }],
+      [
+        SA,
+        'updated',
+        actorOf(ALICE),
+        { redirectUris: ['http://localhost:33418/callback'] },
+      ],
+    ]);
+  });
+
+  it('reads every agent in two queries and one read of their accounts', async () => {
+    const own = (who: GuardianPrincipal, id: string) =>
+      arrayRow(schema.agentAccounts, {
+        ownerSubject: who.subject,
+        ownerName: who.username,
+        serviceAccountId: id,
+        blockNodes: false,
+        pausedByTasks: false,
+        redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+        updatedAt: new Date(),
+      });
+    answers.push(
+      [/from "agent_accounts"/, [own(ROOT, SA), own(ALICE, SA_2)]],
+      [
+        /from "agent_tasks"/,
+        [
+          arrayRow(schema.agentTasks, {
+            ownerSubject: ALICE.subject,
+            task: 'hunt',
+            enabled: true,
+            cadenceMinutes: 30,
+            updatedAt: new Date(),
+          }),
+        ],
+      ],
+    );
+    accounts.findMany.mockResolvedValueOnce([
+      account([...BASE], false, SA),
+      account([...BASE], true, SA_2),
+    ]);
+    const all = await service().all();
+    expect(all.map((a) => [a.ownerSubject, a.account?.id ?? null])).toEqual([
+      ['root-sub', SA],
+      ['alice-sub', null],
+    ]);
+    expect(all[1].tasks.hunt).toEqual({ enabled: true, cadenceMinutes: 30 });
+    expect(statements).toHaveLength(2);
+    expect(accounts.findOne).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * An agent follows its owner: when what the person holds changes (their role,
+ * their realms, their account), their agent comes down to it in the same
+ * change, or is disabled when nothing is left.
+ */
+describe('AgentAccountService.followOwner', () => {
+  let current: ServiceAccountView;
+  let applied: Record<string, unknown>[];
+  const accounts = {
+    findOne: jest.fn(() => Promise.resolve(current)),
+    update: jest.fn(
+      (
+        _id: string,
+        change: (c: ServiceAccountView) => Record<string, unknown>,
+      ) => {
+        const body = typeof change === 'function' ? change(current) : change;
+        applied.push(body);
+        return Promise.resolve(current);
+      },
+    ),
+  };
+  const service = () => serviceOver(accounts);
+  const ADMIN_ACTOR = actorOf(ROOT);
+  /** Alice's agent: these tasks on, these scopes, these realms. */
+  const agent = (
+    on: schema.AgentTask[],
+    scopes: string[],
+    {
+      block = false,
+      realmScope = ALL_REALMS,
+      realmIds = [] as string[],
+      enabled = true,
+      revoked = false,
+    } = {},
+  ) => {
+    answers.push(
+      [
+        /from "agent_accounts"/,
+        [
+          arrayRow(schema.agentAccounts, {
+            ownerSubject: ALICE.subject,
+            ownerName: ALICE.username,
+            serviceAccountId: SA,
+            blockNodes: block,
+            pausedByTasks: false,
+            redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+            updatedAt: new Date(),
+          }),
+        ],
+      ],
+      [
+        /from "agent_tasks"/,
+        on.map((task) =>
+          arrayRow(schema.agentTasks, {
+            ownerSubject: ALICE.subject,
+            task,
+            enabled: true,
+            cadenceMinutes: 60,
+            updatedAt: new Date(),
+          }),
+        ),
+      ],
+    );
+    current = {
+      ...account(scopes, revoked),
+      realmScope,
+      realmIds,
+      enabled,
+    };
+  };
+  const blockWrites = () =>
+    statements
+      .filter((s) => /^update "agent_accounts"/.test(s.text))
+      .map((s) => s.values[0]);
+  const HUNT = ['flow-records:read', 'findings:write'];
+
+  beforeEach(() => {
+    resetShared();
+    applied = [];
+    accounts.update.mockClear();
+  });
+
+  it('takes Discover’s task and blocking from an admin made a manager, and keeps the hunt', async () => {
+    agent(
+      ['hunt', 'quantum-safety'],
+      [...BASE, 'inventory:write', ...HUNT, 'node-control:write'],
+      { block: true },
+    );
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT]),
+    );
+    expect(applied[0].enabled).toBeUndefined();
+    expect(taskWrites()).toEqual([['quantum-safety', false]]);
+    expect(blockWrites()).toEqual([false]);
+    expect(accounts.update).toHaveBeenCalledWith(
+      SA,
+      expect.any(Function),
+      ADMIN_ACTOR,
+      'agent',
+    );
+  });
+
+  it('disables the agent of a person left with no role, disabled or deleted, and turns its tasks off', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(taskWrites()).toEqual([['hunt', false]]);
+    // Guardian's own pause rides on the disable, in the service accounts'
+    // turn (`ServiceAccountsService.update`), never in a write after it.
+    expect(accounts.update).toHaveBeenCalledWith(
+      SA,
+      expect.any(Function),
+      ADMIN_ACTOR,
+      'agent',
+    );
+    expect(statements.some((s) => /"paused_by_tasks" = \$/.test(s.text))).toBe(
+      false,
+    );
+
+    statements.length = 0;
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Auditor] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[1]).toMatchObject({ enabled: false });
+  });
+
+  it('narrows a scoped manager’s agent to the realms they still operate', async () => {
+    managerScope = 'specific';
+    memberships = [
+      { realmId: REALM, access: 'operator' },
+      { realmId: OTHER, access: 'viewer' },
+    ];
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], {
+      realmScope: 'specific',
+      realmIds: [REALM, OTHER],
+    });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({
+      realmScope: 'specific',
+      realmIds: [REALM],
+    });
+    expect(applied[0].enabled).toBeUndefined();
+    expect(taskWrites()).toEqual([]);
+  });
+
+  it('gives an agent of every realm only the realms its owner operates once they are limited to some', async () => {
+    managerScope = 'specific';
+    memberships = [{ realmId: OTHER, access: 'operator' }];
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({
+      realmScope: 'specific',
+      realmIds: [OTHER],
+    });
+  });
+
+  it('disables the agent once its owner operates none of its realms', async () => {
+    managerScope = 'specific';
+    memberships = [{ realmId: OTHER, access: 'viewer' }];
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], {
+      realmScope: 'specific',
+      realmIds: [REALM],
+    });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(applied[0].realmIds).toBeUndefined();
+    expect(taskWrites()).toEqual([['hunt', false]]);
+  });
+
+  it('changes nothing when the owner still holds all of it, has no agent, or its account is gone', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    await service().followOwner(
+      { subject: 'nobody', roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], { revoked: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+    expect(taskWrites()).toEqual([]);
+  });
+
+  it('disables an agent left enabled with every task off, a turn-on that failed half way, taking back what no task explains', async () => {
+    // The account was enabled and given the hunt's scopes; its task was
+    // never saved. An admin may not enable an agent with every task off
+    // (`ServiceAccountsService`), so this is the only way here.
+    agent([], [...BASE, 'inventory:read', ...HUNT], { enabled: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read']),
+    );
+
+    // Its owner left nothing: disabled all the same.
+    agent([], [...BASE, 'inventory:read'], { enabled: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[1]).toMatchObject({ enabled: false });
+  });
+
+  it('keeps the base reads on the disabled agent of a person left nothing, as a service account holds at least one scope', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read']),
+    );
+    // A user keeps only the reads their role holds.
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.User] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[1].scopes as string[])).toEqual(sorted(BASE));
+  });
+
+  it('changes nothing, hour after hour, of an agent already brought down', async () => {
+    // A person left nothing, their agent disabled with the base reads.
+    agent([], [...BASE, 'inventory:read'], { enabled: false });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    // An owner who operates none of its realms any more.
+    managerScope = 'specific';
+    memberships = [{ realmId: OTHER, access: 'viewer' }];
+    agent([], [...BASE, 'inventory:read'], {
+      enabled: false,
+      realmScope: 'specific',
+      realmIds: [REALM],
+    });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+  });
+
+  it('asks for its owner’s roles only when they have a live agent, in its own turn', async () => {
+    const roles = jest.fn(() => Promise.resolve([GuardianRole.Manager]));
+    await service().followOwner({ subject: 'nobody', roles }, ADMIN_ACTOR);
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], { revoked: true });
+    await service().followOwner({ subject: ALICE.subject, roles }, ADMIN_ACTOR);
+    expect(roles).not.toHaveBeenCalled();
+
+    agent(['hunt', 'quantum-safety'], [...BASE, 'inventory:write', ...HUNT]);
+    await service().followOwner({ subject: ALICE.subject, roles }, ADMIN_ACTOR);
+    expect(roles).toHaveBeenCalledTimes(1);
+    // Followed with what it answered: a manager holds no plan.
+    expect(taskWrites()).toEqual([['quantum-safety', false]]);
+
+    // In its own turn: while Keycloak is still answering, another follow of
+    // the same person waits, and reads their agent only after this one ends.
+    statements.length = 0;
+    const reads = () =>
+      statements.filter((s) => /from "agent_accounts"/.test(s.text)).length;
+    let answer!: (r: GuardianRole[]) => void;
+    const slow = jest.fn(
+      () => new Promise<GuardianRole[]>((done) => (answer = done)),
+    );
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    const svc = service();
+    const first = svc.followOwner(
+      { subject: ALICE.subject, roles: slow },
+      ADMIN_ACTOR,
+    );
+    const second = svc.followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    await new Promise((r) => setImmediate(r));
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(reads()).toBe(1);
+    answer([GuardianRole.Manager]);
+    await Promise.all([first, second]);
+    expect(reads()).toBe(2);
+  });
+
+  it('never widens: a task’s or blocking’s scope the agent does not hold stays off', async () => {
+    // The hunt's scopes went with a turn-off whose task write was lost.
+    agent(['hunt'], [...BASE, 'inventory:read']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    // Blocking went off, and the switch's write was lost.
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT], { block: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+    expect(taskWrites()).toEqual([]);
+    expect(blockWrites()).toEqual([]);
+  });
+
+  it('never widens on a write made for another reason: a task’s or blocking’s scope the agent does not hold stays off', async () => {
+    // The plan's write goes (a manager holds none); the hunt's scopes, which
+    // its row says are on and the account lacks, stay off.
+    agent(['hunt'], [...BASE, 'inventory:read', 'inventory:write']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read']),
+    );
+    // The plan's scope goes (its row is off); blocking, which its row says is
+    // on and the account lacks, stays off.
+    agent(['hunt'], [...BASE, 'inventory:write', ...HUNT], { block: true });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[1].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT]),
+    );
+    expect(blockWrites()).toEqual([]);
+  });
+
+  it('takes back blocking’s scope its row says is off', async () => {
+    // Blocking was switched on, and the switch's row never written.
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT, 'node-control:write']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT]),
+    );
+    expect(applied[0].enabled).toBeUndefined();
+    expect(blockWrites()).toEqual([]);
+  });
+
+  it('takes back a task’s scope its task row says is off, and keeps one no task explains', async () => {
+    // The hunt was turned off and its row written, and the account change
+    // after it failed: the hourly follow narrows it.
+    agent(
+      ['quantum-safety'],
+      [...BASE, 'inventory:write', ...HUNT, 'pki-certificates:read'],
+    );
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:write', 'pki-certificates:read']),
+    );
+    expect(applied[0].enabled).toBeUndefined();
+  });
+
+  it('writes the tasks it turns off before the account change, so an admin’s enable reads them off', async () => {
+    const seen: unknown[][] = [];
+    const update = accounts.update.getMockImplementation()!;
+    accounts.update.mockImplementationOnce((id, change) => {
+      seen.push(...taskWrites());
+      return update(id, change);
+    });
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(seen).toEqual([['hunt', false]]);
+  });
+
+  it('reads an admin’s realms as an admin’s, whatever a manager’s scope row left behind', async () => {
+    // Made admin by the agency IdP: their old row and memberships stay.
+    managerScope = 'specific';
+    memberships = [{ realmId: REALM, access: 'viewer' }];
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Admin] },
+      ADMIN_ACTOR,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+  });
+
+  it('never leaves the agent a scope its owner’s role lacks, one its tasks do not explain included', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT, 'inventory:write']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, 'inventory:read', ...HUNT]),
+    );
+    expect(applied[0].enabled).toBeUndefined();
+  });
+});

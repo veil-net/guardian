@@ -15,11 +15,14 @@ export interface Downloaded {
   to: Date | null;
   /** The realm, when one was named; every realm otherwise. */
   realmId: string | null;
+  /** A readiness report's AI agent sections, when it carried them. */
+  narrativeId?: string | null;
 }
 
 /**
  * Records one download in `evidence_downloads`, before a byte of it goes:
- * who, from where, which item, for what period and realm. The one writer of
+ * who, from where, which item, for what period and realm, and, for a
+ * readiness report, the AI agent's sections it carried. The one writer of
  * the table. Answers the row's id and when it was written, which a download
  * may carry as its own.
  */
@@ -38,6 +41,7 @@ export async function recordDownload(
       periodFrom: what.from,
       periodTo: what.to,
       realmId: what.realmId,
+      narrativeId: what.narrativeId ?? null,
     })
     .returning({ id: evidenceDownloads.id, at: evidenceDownloads.at });
   return row;

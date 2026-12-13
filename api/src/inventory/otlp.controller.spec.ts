@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   HttpCode,
@@ -17,6 +16,7 @@ import supertest from 'supertest';
 import type { App } from 'supertest/types';
 
 import { Public } from '../auth/decorators';
+import { FlowRecordsService } from '../flow-records/flow-records.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { exportLogs, observedFlow } from '../testing/otlp';
@@ -25,6 +25,7 @@ import { InventoryService } from './inventory.service';
 import { OTLP_BODY_LIMIT, OTLP_LOGS_PATH, otlpJsonBody } from './otlp.body';
 import { OtlpController } from './otlp.controller';
 import { OtlpTokenGuard } from './otlp.guard';
+import { observedFlows } from './otlp.logs';
 
 /** Any other route, which must keep Nest's own 100 KB JSON limit. */
 @Controller('echo')
@@ -47,6 +48,14 @@ class EchoController {
 describe('OtlpController', () => {
   const TOKEN = 'k'.repeat(43);
   const ingest = jest.fn().mockResolvedValue({ accepted: 0, dropped: 0 });
+  const store = jest.fn().mockResolvedValue({ stored: 0, dropped: 0 });
+  const REALMS = new Map([
+    [
+      '6f1c2a5e-0000-4000-8000-000000000001',
+      '6f1c2a5e-0000-4000-8000-0000000000aa',
+    ],
+  ]);
+  const activeRealms = jest.fn().mockResolvedValue(REALMS);
   let app: INestApplication<App>;
 
   const build = async (token: string) => {
@@ -55,6 +64,10 @@ describe('OtlpController', () => {
       controllers: [OtlpController, EchoController],
       providers: [
         { provide: InventoryService, useValue: { ingest } },
+        {
+          provide: FlowRecordsService,
+          useValue: { ingest: store, activeRealms },
+        },
         {
           provide: ConfigService,
           useValue: {
@@ -83,7 +96,11 @@ describe('OtlpController', () => {
   });
 
   afterAll(() => app.close());
-  beforeEach(() => ingest.mockClear());
+  beforeEach(() => {
+    ingest.mockClear();
+    store.mockClear();
+    activeRealms.mockClear();
+  });
 
   const post = () =>
     supertest(app.getHttpServer())
@@ -98,7 +115,17 @@ describe('OtlpController', () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({});
-    expect(ingest).toHaveBeenCalledWith(BATCH);
+    // Read once, its active nodes looked up once, and handed to both stores:
+    // the flow store first.
+    expect(activeRealms).toHaveBeenCalledTimes(1);
+    expect(store).toHaveBeenCalledWith(observedFlows(BATCH), REALMS);
+    expect(ingest).toHaveBeenCalledWith(
+      observedFlows(BATCH),
+      new Set(REALMS.keys()),
+    );
+    expect(store.mock.invocationCallOrder[0]).toBeLessThan(
+      ingest.mock.invocationCallOrder[0],
+    );
   });
 
   it('is 503 when the batch could not be written, which the collector sends again', async () => {
@@ -109,10 +136,17 @@ describe('OtlpController', () => {
     expect((await post().send(BATCH)).status).toBe(503);
   });
 
-  it('is 400 for a body that is not an OTLP batch, which it would not take again', async () => {
-    ingest.mockRejectedValueOnce(new BadRequestException('not OTLP'));
+  it('is 503 when the flow store could not take it, and leaves the inventory for the batch sent again', async () => {
+    store.mockRejectedValueOnce(new Error('connection terminated'));
 
-    expect((await post().send(BATCH)).status).toBe(400);
+    expect((await post().send(BATCH)).status).toBe(503);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
+  it('is 400 for a body that is not an OTLP batch, which it would not take again', async () => {
+    expect((await post().send({ resourceLogs: {} })).status).toBe(400);
+    expect(store).not.toHaveBeenCalled();
+    expect(ingest).not.toHaveBeenCalled();
   });
 
   it('is never throttled, and needs no session', async () => {
@@ -163,11 +197,11 @@ describe('OtlpController', () => {
   });
 
   it('refuses a caller without the bearer before reading its body, however large', async () => {
-    // Past the 4 MiB limit: read, this would be 413. Unread, it is the 401.
+    // Past the limit: read, this would be 413. Unread, it is the 401.
     const res = await supertest(app.getHttpServer())
       .post(OTLP_LOGS_PATH)
       .type('json')
-      .send(JSON.stringify({ padding: 'x'.repeat(5 * 1024 * 1024) }));
+      .send(JSON.stringify({ padding: 'x'.repeat(OTLP_BODY_LIMIT + 1_024) }));
     expect(res.status).toBe(401);
     expect(ingest).not.toHaveBeenCalled();
   });
@@ -227,12 +261,13 @@ describe('OtlpController', () => {
       });
     };
 
-    it('refuses one past 4 MiB with a 413, by its length or as it streams', async () => {
+    it('refuses one past its limit with a 413, by its length or as it streams', async () => {
       const big = JSON.stringify(sized(OTLP_BODY_LIMIT));
       expect((await post().type('json').send(big)).status).toBe(413);
 
       const mebibyte = Buffer.alloc(1024 * 1024, 'x');
-      expect(await raw(Array.from({ length: 5 }, () => mebibyte))).toBe(413);
+      const past = OTLP_BODY_LIMIT / mebibyte.length + 1;
+      expect(await raw(Array.from({ length: past }, () => mebibyte))).toBe(413);
       expect(ingest).not.toHaveBeenCalled();
     });
 
@@ -252,7 +287,10 @@ describe('OtlpController', () => {
     it('reads gzip, the exporter’s default, bounded once inflated too', async () => {
       const gzip = { 'content-encoding': 'gzip' };
       expect(await raw([gzipSync(JSON.stringify(BATCH))], gzip)).toBe(200);
-      expect(ingest).toHaveBeenCalledWith(BATCH);
+      expect(ingest).toHaveBeenCalledWith(
+        observedFlows(BATCH),
+        expect.any(Set),
+      );
 
       // Small on the wire, past the limit inflated.
       const bomb = gzipSync(JSON.stringify(sized(OTLP_BODY_LIMIT + 1_024)));

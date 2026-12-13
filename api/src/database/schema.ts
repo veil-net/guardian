@@ -9,6 +9,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -16,6 +17,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import type { Sealed } from '../crypto/seal';
+import type { InventoryWindow } from '../inventory/inventory.dto';
 
 /**
  * The database, as TypeScript.
@@ -1243,6 +1245,642 @@ export const inventoryFlows = pgTable(
   ],
 );
 
+/**
+ * Every observed flow record, one row each, as anchor made it: the flow store
+ * an AI agent hunts through over MCP (`flow-records/`), where the inventory
+ * above keeps only what the records add up to.
+ *
+ * Written from the same collector batches as the inventory, before it
+ * (`OtlpController`): a batch the inventory could not take is sent again,
+ * and a record already here is skipped (`flow_records_record`), so a batch
+ * sent twice is stored once. Kept `GUARDIAN_RECORD_RETENTION_DAYS` (14 by
+ * default) by the interval's end and then deleted, hourly, a few thousand rows
+ * at a time; deleting a node deletes its records with it.
+ *
+ * **What a client chose is here as it chose it.** A TLS server name, a server
+ * address that is that name, a process or user name: bounded and cleaned
+ * (`otlp.logs.ts`), never interpreted, and handed to an agent marked as data,
+ * not instructions.
+ */
+export const flowRecords = pgTable(
+  'flow_records',
+  {
+    /** The record's id, as tools and findings cite it. */
+    id: bigint('id', { mode: 'number' })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+
+    /** The realm its node was in when the record came, which every read is scoped to. */
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+
+    /** The machine that saw it, an active node when the record came. */
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+
+    /** anchor's flow id, the same on every record of the flow. */
+    flowId: bigint('flow_id', { mode: 'bigint' }).notNull(),
+
+    /** `active` while the flow went on, else how it ended. */
+    endReason: text('end_reason').notNull(),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+
+    /** `interfaces`, the host's own traffic, or `overlay`, its anchor's. */
+    source: text('source').notNull(),
+    /** The host's part: `client`, `server`, `forwarded` or `unknown`. */
+    role: text('role').notNull(),
+    /** The interface's index; 0 on the overlay. */
+    interfaceIndex: bigint('interface_index', { mode: 'number' }),
+
+    networkType: text('network_type'),
+    transport: text('transport').notNull(),
+    ipProtocol: integer('ip_protocol'),
+
+    clientAddress: inet('client_address'),
+    clientPort: integer('client_port'),
+    /** The server's name where its client asked for one, else its address. */
+    server: text('server').notNull(),
+    serverIp: inet('server_ip'),
+    serverPort: integer('server_port').notNull(),
+    /** The TLS server name the client sent. */
+    serverName: text('server_name'),
+
+    /** What the flow turned out to be: `tls`, `quic`, `ssh` … */
+    protocol: text('protocol'),
+    /** The application protocol, where one was named. */
+    appProtocol: text('app_protocol'),
+    /** What an unrecognised flow's bytes look like. */
+    payload: text('payload'),
+    joined: boolean('joined').notNull().default(false),
+    incomplete: boolean('incomplete').notNull().default(false),
+
+    keyExchange: text('key_exchange').notNull(),
+    group: text('kex_group'),
+    standing: text('standing'),
+    lagging: text('lagging'),
+    clientOfferedPq: boolean('client_offered_pq').notNull().default(false),
+    authentication: text('authentication'),
+    tlsVersion: text('tls_version'),
+    cipher: text('cipher'),
+
+    /** The owner of the host's end, where the observer found it. */
+    process: text('process'),
+    pid: bigint('pid', { mode: 'number' }),
+    userId: text('user_id'),
+    userName: text('user_name'),
+    unit: text('unit'),
+
+    /** On the overlay: the anchor on the far side, and the relays taken, in order. */
+    peer: text('peer'),
+    relays: text('relays').array(),
+    clientIpv4: inet('client_ipv4'),
+    serverIpv4: inet('server_ipv4'),
+    espClientSpi: bigint('esp_client_spi', { mode: 'number' }),
+    espServerSpi: bigint('esp_server_spi', { mode: 'number' }),
+
+    /** Whole IP bytes and packets each way, in the interval. */
+    bytesToServer: bigint('bytes_to_server', { mode: 'number' }).notNull(),
+    bytesToClient: bigint('bytes_to_client', { mode: 'number' }).notNull(),
+    packetsToServer: bigint('packets_to_server', { mode: 'number' }).notNull(),
+    packetsToClient: bigint('packets_to_client', { mode: 'number' }).notNull(),
+
+    /**
+     * The handshake's facts that have no column of their own, as the
+     * inventory's evidence names them.
+     */
+    details: jsonb('details')
+      .$type<Record<string, string | number | boolean | string[]>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+  },
+  (table) => [
+    // One interval of one flow: what makes a batch sent again a no-op. By its
+    // start as well as its end: the record that ends a flow idle after its
+    // last `active` one starts and ends where that one ended. The node and
+    // the end first, so it also serves a node's newest records (coverage).
+    unique('flow_records_record').on(
+      table.nodeId,
+      table.endTime,
+      table.flowId,
+      table.startTime,
+    ),
+    // A realm's records in a window, newest first: every query starts here.
+    index('flow_records_realm_end').on(table.realmId, table.endTime.desc()),
+    // A server by name, as the filter matches it: either name, any case.
+    index('flow_records_realm_server').on(
+      table.realmId,
+      sql`lower(${table.server})`,
+    ),
+    index('flow_records_realm_server_name').on(
+      table.realmId,
+      sql`lower(${table.serverName})`,
+    ),
+    index('flow_records_realm_process').on(table.realmId, table.process),
+    index('flow_records_realm_unit').on(table.realmId, table.unit),
+    index('flow_records_realm_peer').on(table.realmId, table.peer),
+    // The hourly prune.
+    index('flow_records_end').on(table.endTime),
+  ],
+);
+
+export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type FindingStatus =
+  'open' | 'acknowledged' | 'not-a-threat' | 'resolved';
+export type FindingCategory =
+  | 'scanning'
+  | 'lateral-movement'
+  | 'command-and-control'
+  | 'exfiltration'
+  | 'credential-access'
+  | 'unusual-cryptography'
+  | 'policy'
+  | 'other';
+export type FindingConfidence = 'low' | 'medium' | 'high';
+
+/** What a finding suggests a person do, and whether they have. */
+export interface SuggestedAction {
+  kind:
+    | 'block_node'
+    | 'unblock_node'
+    | 'revoke_node'
+    | 'inspect_host'
+    | 'rotate_credentials'
+    | 'contact_owner'
+    | 'other';
+  /** The node it is about, where it is about one: one of the finding's. */
+  nodeId: string | null;
+  reason: string;
+  /** Ticked by a person: who, and when. A block or revoke is done where it is done. */
+  done: { by: string; at: string } | null;
+}
+
+/** A query the console can run again, as the agent ran it over MCP. */
+export interface SavedQuery {
+  tool:
+    'search_flow_records' | 'summarize_flow_records' | 'compare_flow_windows';
+  arguments: Record<string, unknown>;
+  /** What it shows, in the agent's words. */
+  label: string | null;
+}
+
+/**
+ * What an AI agent concluded from the flow records, with its evidence and the
+ * steps it suggests; people decide what happens to it (`findings/`).
+ *
+ * **The agent reports; people decide.** A report whose `key` names an open or
+ * acknowledged finding of the realm adds to it. After a person marks one not
+ * a threat, a report with its key is "seen again" on its timeline, and reopens
+ * it only at a higher severity; after one is resolved, the key opens a new
+ * finding linked to it (`previous_id`). A status a person set is the agent's
+ * to leave alone (`status_by`).
+ *
+ * Kept 365 days from its last change or its latest timeline entry,
+ * whichever is later (a report seen again moves only the timeline), then
+ * deleted with its evidence and timeline. Nothing here is ever carried out:
+ * a suggested block is a button a person may press.
+ */
+export const findings = pgTable(
+  'findings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    /** The agent's own label for "the same thing". */
+    key: text('key'),
+    title: text('title').notNull(),
+    summary: text('summary').notNull(),
+    severity: text('severity').$type<FindingSeverity>().notNull(),
+    category: text('category').$type<FindingCategory>().notNull(),
+    confidence: text('confidence').$type<FindingConfidence>().notNull(),
+    status: text('status').$type<FindingStatus>().notNull().default('open'),
+    /** Who last set the status: the agent, or a person, whose choice holds. */
+    statusBy: text('status_by')
+      .$type<'agent' | 'person'>()
+      .notNull()
+      .default('agent'),
+    /** The nodes it is about, each one of the realm's. */
+    nodeIds: uuid('node_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    actions: jsonb('actions')
+      .$type<SuggestedAction[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    queries: jsonb('queries')
+      .$type<SavedQuery[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** The service account that reported it. */
+    reportedBy: text('reported_by').notNull(),
+    /** The finding this one follows, when its key was resolved before. */
+    previousId: uuid('previous_id').references((): AnyPgColumn => findings.id, {
+      onDelete: 'set null',
+    }),
+    /** The span the agent saw it over, from its evidence or its reports. */
+    firstSeen: timestamp('first_seen', { withTimezone: true }).notNull(),
+    lastSeen: timestamp('last_seen', { withTimezone: true }).notNull(),
+    // Milliseconds, as a JavaScript `Date` holds: `updated_at` is the list's
+    // cursor column (`common/paging.ts`), and `created_at` the summary's days.
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    /** When a person first acknowledged it, for the time it took. */
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      'findings_severity_valid',
+      sql`${table.severity} IN ('critical', 'high', 'medium', 'low', 'info')`,
+    ),
+    check(
+      'findings_status_valid',
+      sql`${table.status} IN ('open', 'acknowledged', 'not-a-threat', 'resolved')`,
+    ),
+    check(
+      'findings_category_valid',
+      sql`${table.category} IN ('scanning', 'lateral-movement', 'command-and-control', 'exfiltration', 'credential-access', 'unusual-cryptography', 'policy', 'other')`,
+    ),
+    check(
+      'findings_confidence_valid',
+      sql`${table.confidence} IN ('low', 'medium', 'high')`,
+    ),
+    check(
+      'findings_status_by_valid',
+      sql`${table.statusBy} IN ('agent', 'person')`,
+    ),
+    // A realm's findings, newest first: the Agent page and the overview.
+    index('findings_realm_updated').on(table.realmId, table.updatedAt.desc()),
+    // A report's key, to the finding it adds to.
+    index('findings_realm_key').on(table.realmId, table.key),
+    // The hourly prune.
+    index('findings_updated').on(table.updatedAt),
+    // The findings that follow one, which the prune's `set null` looks up.
+    index('findings_previous')
+      .on(table.previousId)
+      .where(sql`${table.previousId} is not null`),
+  ],
+);
+
+/**
+ * A flow record a finding cites, copied when it was cited so it outlives the
+ * flow store's retention: kept 90 days from then, the finding's text longer.
+ * Read only with `flow-records:read` as well as `findings:read`.
+ */
+export const findingEvidence = pgTable(
+  'finding_evidence',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    findingId: uuid('finding_id')
+      .notNull()
+      .references(() => findings.id, { onDelete: 'cascade' }),
+    /** The record's id in the store, as the agent cited it. */
+    recordId: bigint('record_id', { mode: 'number' }).notNull(),
+    /** The record whole, as the store answered it (`FlowQueryService.get`). */
+    record: jsonb('record').$type<Record<string, unknown>>().notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique('finding_evidence_record').on(table.findingId, table.recordId),
+    index('finding_evidence_added').on(table.addedAt),
+  ],
+);
+
+export type FindingAction =
+  | 'reported'
+  | 'added'
+  | 'seen-again'
+  | 'reopened'
+  | 'updated'
+  | 'status'
+  | 'action-done';
+
+/**
+ * A finding's timeline: every report (with what it said), update, status
+ * change and action, and who. Each entry is kept 365 days from when it was
+ * written, and goes with its finding before then.
+ */
+export const findingEvents = pgTable(
+  'finding_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    findingId: uuid('finding_id')
+      .notNull()
+      .references(() => findings.id, { onDelete: 'cascade' }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    actor: text('actor').$type<'agent' | 'person'>().notNull(),
+    /** Keycloak `sub`, and the name to show: a username, or a service account's. */
+    actorSubject: text('actor_subject').notNull(),
+    actorName: text('actor_name').notNull(),
+    action: text('action').$type<FindingAction>().notNull(),
+    /** What changed: a status from and to, a note, a severity, evidence added. */
+    details: jsonb('details')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+  },
+  (table) => [
+    check(
+      'finding_events_actor_valid',
+      sql`${table.actor} IN ('agent', 'person')`,
+    ),
+    index('finding_events_finding_at').on(table.findingId, table.at),
+    // The hourly prune, a year after each was written.
+    index('finding_events_at').on(table.at),
+  ],
+);
+
+/** What an agent does on a schedule: hunt intrusions, or keep Discover's plan current. */
+export type AgentTask = 'hunt' | 'quantum-safety';
+
+/**
+ * Where an AI client may send a person back after they approve linking it: the
+ * callbacks claude.ai and ChatGPT use, until the agent's owner changes them.
+ */
+export const DEFAULT_AGENT_REDIRECTS = [
+  'https://claude.ai/api/mcp/auth_callback',
+  'https://claude.com/api/mcp/auth_callback',
+  'https://chatgpt.com/connector_platform_oauth_redirect',
+];
+
+/**
+ * A person's AI agent: the one service account it links with. One per person
+ * (an admin or a manager), holding no more than they do, widened as a task is
+ * turned on and narrowed as one is turned off (`agent/`).
+ */
+export const agentAccounts = pgTable('agent_accounts', {
+  /** Keycloak `sub` of the person whose agent it is. */
+  ownerSubject: text('owner_subject').primaryKey(),
+  ownerName: text('owner_name').notNull(),
+  serviceAccountId: uuid('service_account_id')
+    .notNull()
+    .unique()
+    .references(() => serviceAccounts.id, { onDelete: 'restrict' }),
+  /** "Let the agent block nodes itself": `node-control:write`, off by default. */
+  blockNodes: boolean('block_nodes').notNull().default(false),
+  /**
+   * Guardian disabled the account because every task went off (or its owner
+   * kept none): the next task turned on enables it again. Never set by an
+   * admin's disable, which stays until an admin lifts it.
+   */
+  pausedByTasks: boolean('paused_by_tasks').notNull().default(false),
+  /** Where an AI client may send its owner back after a link is approved (OAuth). */
+  redirectUris: text('redirect_uris')
+    .array()
+    .notNull()
+    // Built from the constant, so the stored default and the one shown before
+    // an agent is made cannot drift; the SQL it gives is the migration's.
+    .default(sql.raw(`'{${DEFAULT_AGENT_REDIRECTS.join(',')}}'::text[]`)),
+  /**
+   * The end guardian last gave its account: when made, or renewed by its owner
+   * turning a task on. An end that differs was set by an admin on Service
+   * accounts, and guardian never moves it. A renewal writes it in the
+   * account's own turn (`ServiceAccountsService.update`). An agent linked
+   * before guardian kept it took its account's end then (migration 0010);
+   * one still null is taken as guardian's.
+   */
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * Each task of an agent: turned on or not, and how often a run is expected,
+ * so a check-in later than twice that is overdue.
+ */
+export const agentTasks = pgTable(
+  'agent_tasks',
+  {
+    ownerSubject: text('owner_subject')
+      .notNull()
+      .references(() => agentAccounts.ownerSubject, { onDelete: 'cascade' }),
+    task: text('task').$type<AgentTask>().notNull(),
+    /** The agent's account holds what the task needs. */
+    enabled: boolean('enabled').notNull().default(false),
+    cadenceMinutes: integer('cadence_minutes').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.ownerSubject, table.task] }),
+    check(
+      'agent_tasks_task_valid',
+      sql`${table.task} IN ('hunt', 'quantum-safety')`,
+    ),
+    check(
+      'agent_tasks_cadence_valid',
+      sql`${table.cadenceMinutes} BETWEEN 5 AND 43200`,
+    ),
+  ],
+);
+
+/**
+ * An AI client its owner linked to their agent over OAuth (Claude, ChatGPT, a
+ * desktop client): the refresh token it holds, as a SHA-256 hash only, kept
+ * for the link's life (the client is confidential). Unlinking ends it; its
+ * next refresh is refused. Pruned once ended or idle past its limit.
+ */
+export const agentLinks = pgTable(
+  'agent_links',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ownerSubject: text('owner_subject')
+      .notNull()
+      .references(() => agentAccounts.ownerSubject, { onDelete: 'cascade' }),
+    serviceAccountId: uuid('service_account_id')
+      .notNull()
+      .references(() => serviceAccounts.id, { onDelete: 'cascade' }),
+    /** Where the client was sent back to, as the owner approved it. */
+    redirectUri: text('redirect_uri').notNull(),
+    /** The client, as its return address names it: Claude, ChatGPT, a desktop client. */
+    client: text('client').notNull(),
+    refreshHash: text('refresh_hash').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    /** The last refresh: a link idle past its limit is refused. */
+    usedAt: timestamp('used_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokedBy: text('revoked_by'),
+  },
+  (table) => [index('agent_links_owner').on(table.ownerSubject)],
+);
+
+/**
+ * An authorization code its owner's approval made (RFC 6749 4.1, PKCE S256):
+ * a SHA-256 hash only, one use, a minute long. Redeemed by the agent's own
+ * service account; a second redemption ends the link the first made.
+ */
+export const agentOauthCodes = pgTable(
+  'agent_oauth_codes',
+  {
+    codeHash: text('code_hash').primaryKey(),
+    ownerSubject: text('owner_subject')
+      .notNull()
+      .references(() => agentAccounts.ownerSubject, { onDelete: 'cascade' }),
+    serviceAccountId: uuid('service_account_id')
+      .notNull()
+      .references(() => serviceAccounts.id, { onDelete: 'cascade' }),
+    redirectUri: text('redirect_uri').notNull(),
+    codeChallenge: text('code_challenge').notNull(),
+    /** RFC 8707: the MCP address the client asked for, when it named one. */
+    resource: text('resource'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    linkId: uuid('link_id').references(() => agentLinks.id, {
+      onDelete: 'set null',
+    }),
+  },
+  (table) => [index('agent_oauth_codes_expires').on(table.expiresAt)],
+);
+
+/**
+ * One run of an agent's task, as it checked in at the end: what it covered,
+ * what it examined and wrote, in its own words. Where the next run starts,
+ * and the Runs tab. Kept 365 days.
+ */
+export const agentRuns = pgTable(
+  'agent_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    task: text('task').$type<AgentTask>().notNull(),
+    /** Milliseconds, so a page of runs names its last exactly (`common/paging.ts`). */
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    /** The span of records the run covered. */
+    rangeFrom: timestamp('range_from', { withTimezone: true }).notNull(),
+    rangeTo: timestamp('range_to', { withTimezone: true }).notNull(),
+    realmIds: uuid('realm_ids').array().notNull(),
+    recordsExamined: bigint('records_examined', { mode: 'number' }).notNull(),
+    findingsWritten: integer('findings_written').notNull(),
+    summary: text('summary').notNull(),
+    /** Whose agent ran it: the person's Keycloak `sub` (`agent_accounts`). */
+    ownerSubject: text('owner_subject').notNull(),
+    /** The service account that ran it: Keycloak `sub`, and its name. */
+    subject: text('subject').notNull(),
+    accountName: text('account_name').notNull(),
+  },
+  (table) => [
+    check(
+      'agent_runs_task_valid',
+      sql`${table.task} IN ('hunt', 'quantum-safety')`,
+    ),
+    check(
+      'agent_runs_range_valid',
+      sql`${table.rangeFrom} <= ${table.rangeTo}`,
+    ),
+    // An agent's runs of a task, newest first: the Runs tab and the last check-in.
+    index('agent_runs_agent_task_at').on(
+      table.ownerSubject,
+      table.task,
+      table.at.desc(),
+      table.id.desc(),
+    ),
+    // The prune.
+    index('agent_runs_at').on(table.at),
+  ],
+);
+
+/** One step of an agent's migration plan: the computed step it is about, by its key, and what the agent adds. */
+export interface AgentPlanStep {
+  /** The computed step's key (`inventory.plan.ts`). */
+  key: string;
+  /** Where the agent puts it, from 1. */
+  order: number;
+  reason: string;
+  owner: string | null;
+  /** A day, `YYYY-MM-DD`. */
+  targetDate: string | null;
+  guidance: string;
+  /** Where the guidance comes from: https addresses. */
+  sources: string[];
+  /** Steps the agent would make together share a group's name. */
+  group: string | null;
+  /** Why the step cannot be made yet, when it cannot. */
+  blocked: string | null;
+}
+
+/**
+ * An AI agent's analysis of one realm's migration plan, on top of the
+ * computed one: an order, owners, dates and guidance for the computed steps,
+ * by their keys, and a summary. Each publication is a row; the newest is the
+ * realm's, and the only one a route reads. Earlier ones are kept as written,
+ * in the database: none is changed or deleted.
+ */
+export const agentPlans = pgTable(
+  'agent_plans',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'restrict' }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    /** The inventory moment it was based on: the newest record the agent read. */
+    basedOn: timestamp('based_on', { withTimezone: true }).notNull(),
+    /** The inventory window it read the plan over (`WINDOWS`, `inventory.dto.ts`). */
+    window: text('window').$type<InventoryWindow>().notNull(),
+    summary: text('summary').notNull(),
+    steps: jsonb('steps').$type<AgentPlanStep[]>().notNull(),
+    /** The service account that wrote it: Keycloak `sub`, and its name. */
+    subject: text('subject').notNull(),
+    writtenBy: text('written_by').notNull(),
+  },
+  (table) => [
+    check(
+      'agent_plans_window_valid',
+      sql`${table.window} IN ('24h', '7d', '30d', '90d')`,
+    ),
+    index('agent_plans_realm_at').on(table.realmId, table.at.desc()),
+  ],
+);
+
+/**
+ * An AI agent's written analysis for a readiness report, one realm's or every
+ * realm's (no realm): four sections the report shows beside its computed
+ * figures. Each publication is a row, the newest shown; a downloaded report
+ * names the one it carried (`evidence_downloads.narrative_id`), so none is
+ * deleted.
+ */
+export const agentNarratives = pgTable(
+  'agent_narratives',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Null: the report across every realm. */
+    realmId: uuid('realm_id').references(() => realms.id, {
+      onDelete: 'restrict',
+    }),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    basedOn: timestamp('based_on', { withTimezone: true }).notNull(),
+    summary: text('summary').notNull(),
+    changes: text('changes').notNull(),
+    risks: text('risks').notNull(),
+    recommendations: text('recommendations').notNull(),
+    subject: text('subject').notNull(),
+    writtenBy: text('written_by').notNull(),
+  },
+  (table) => [
+    index('agent_narratives_realm_at').on(table.realmId, table.at.desc()),
+  ],
+);
+
 /** One CA certificate of an authority, as `conflux cert show` describes it. */
 export interface AuthorityTier {
   role: 'root' | 'issuing';
@@ -1630,6 +2268,9 @@ export type AdminNodeRow = typeof adminNodes.$inferSelect;
 export type AccountEventRow = typeof accountEvents.$inferSelect;
 export type ControlEventRow = typeof controlEvents.$inferSelect;
 export type InventoryFlowRow = typeof inventoryFlows.$inferSelect;
+export type FindingRow = typeof findings.$inferSelect;
+export type AgentRunRow = typeof agentRuns.$inferSelect;
+export type AgentLinkRow = typeof agentLinks.$inferSelect;
 export type CertAuthorityRow = typeof certAuthorities.$inferSelect;
 export type CertificateRow = typeof certificates.$inferSelect;
 export type CertEndpointRow = typeof certEndpoints.$inferSelect;
@@ -1817,6 +2458,10 @@ export const evidenceDownloads = pgTable(
     periodFrom: timestamp('period_from', { withTimezone: true, precision: 3 }),
     periodTo: timestamp('period_to', { withTimezone: true, precision: 3 }),
     realmId: uuid('realm_id'),
+    /** For a readiness report, the agent's written analysis it carried. */
+    narrativeId: uuid('narrative_id').references(() => agentNarratives.id, {
+      onDelete: 'restrict',
+    }),
   },
   (table) => [
     index('evidence_downloads_at').on(table.at.desc(), table.id.desc()),
@@ -2227,7 +2872,14 @@ export const serviceAccountRealms = pgTable(
 );
 
 export type ServiceAccountEventAction =
-  'created' | 'updated' | 'secret-rotated' | 'enabled' | 'disabled' | 'revoked';
+  | 'created'
+  | 'updated'
+  | 'secret-rotated'
+  | 'enabled'
+  | 'disabled'
+  | 'revoked'
+  | 'linked'
+  | 'unlinked';
 
 /** Write-ahead audit log of every service-account lifecycle change. Only grows. */
 export const serviceAccountEvents = pgTable(
@@ -2257,7 +2909,7 @@ export const serviceAccountEvents = pgTable(
   (table) => [
     check(
       'service_account_events_action_valid',
-      sql`${table.action} IN ('created', 'updated', 'secret-rotated', 'enabled', 'disabled', 'revoked')`,
+      sql`${table.action} IN ('created', 'updated', 'secret-rotated', 'enabled', 'disabled', 'revoked', 'linked', 'unlinked')`,
     ),
     check(
       'service_account_events_outcome_valid',

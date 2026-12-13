@@ -24,6 +24,9 @@ const ALLOWED = new Set([
   "pki",
   "audit",
   "inventory",
+  // Findings across realms, and each person's own AI agent.
+  "findings",
+  "agent",
   // Every realm's control record, and its file: each a first segment of its own.
   "control-events",
   "control-events.csv",

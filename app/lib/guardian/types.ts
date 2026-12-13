@@ -20,10 +20,10 @@
  * and what the fixtures let it reach -- as the API's roles guard ranks them.
  */
 export const ROLE_LADDER = [
-  { role: "admin", id: "guardian-admin", what: "Manages realms, accounts, stack settings and compliance." },
-  { role: "manager", id: "guardian-manager", what: "Operates all realms or allocated sub-realms, commissions nodes and assigns owners." },
-  { role: "auditor", id: "guardian-auditor", what: "Internal auditing, compliance evidence, discovery and read-only records." },
-  { role: "user", id: "guardian-user", what: "Read-only access to assigned nodes and enrolment manifest download." },
+  { role: "admin", id: "guardian-admin", word: "Admin", what: "Manages realms, accounts, stack settings and compliance." },
+  { role: "manager", id: "guardian-manager", word: "Manager", what: "Operates all realms or allocated sub-realms, commissions nodes and assigns owners." },
+  { role: "auditor", id: "guardian-auditor", word: "Auditor", what: "Internal auditing, compliance evidence, discovery and read-only records." },
+  { role: "user", id: "guardian-user", word: "User", what: "Read-only access to assigned nodes and enrolment manifest download." },
 ] as const
 
 /** A role of the ladder, as the console names it. */
@@ -66,8 +66,12 @@ export type ServiceAccountScope =
   | "node-control:write"
   | "realm-members:read"
   | "realm-members:write"
+  | "flow-records:read"
+  | "findings:read"
+  | "findings:write"
   | "telemetry:read"
   | "inventory:read"
+  | "inventory:write"
   | "endpoints:read"
   | "endpoints:write"
   | "pki-authorities:read"
@@ -154,6 +158,27 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     writeDetail: "Provision, allocate, update, reset passwords for, and remove sub-realm members.",
   },
   {
+    id: "flow-records",
+    label: "Flow records",
+    group: "Protect",
+    description: "Every observed flow record whole: ends, owner process, PID, user and client address included.",
+    scope: "realm",
+    privileges: ["read"],
+    serviceAccount: ["read"],
+    readDetail: "Search, summarize and compare flow records, read one whole, and read observer coverage.",
+  },
+  {
+    id: "findings",
+    label: "Agent findings",
+    group: "Protect",
+    description: "Findings an AI agent reports from the flow records, its runs, and what people decide about them.",
+    scope: "realm",
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
+    readDetail: "List findings, their evidence and timelines, and the agent's runs.",
+    writeDetail: "Report and update findings and check in (an agent); acknowledge, mark not a threat and resolve (a person).",
+  },
+  {
     id: "telemetry",
     label: "Telemetry & flows",
     group: "Discover",
@@ -169,9 +194,10 @@ export const SERVICE_ACCOUNT_RESOURCE_CATALOGUE: readonly ResourceCatalogueEntry
     group: "Discover",
     description: "Cryptographic inventory, migration plans, readiness reports, and CycloneDX CBOM.",
     scope: "realm",
-    privileges: ["read"],
-    serviceAccount: ["read"],
+    privileges: ["read", "write"],
+    serviceAccount: ["read", "write"],
     readDetail: "Read cryptographic inventory, migration plans, readiness reports, CBOM, and CSV exports.",
+    writeDetail: "Publish an AI agent's migration plan and readiness-report narrative beside the computed ones.",
   },
   {
     id: "endpoints",
@@ -324,6 +350,8 @@ export interface Deployment {
   delegationDays: number
   /** How long before its end a delegation is renewed, as `GET /guardian` says. */
   renewalLeadDays: number
+  /** How many days the flow store keeps each record, as `GET /guardian` says. */
+  recordRetentionDays: number
   /** The mounted credential the API refused at its last start, and why, as `GET /guardian` says; null when none. */
   credentialRefused: CredentialRefusal | null
   /** The mounted credential the signer has not answered for since the API started, as `GET /guardian` says; null when none. */

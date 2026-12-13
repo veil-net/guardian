@@ -80,6 +80,7 @@ export function HourBars({
   label,
   legend,
   ticks,
+  barsClassName,
 }: {
   title: string
   slots: HourSlot[]
@@ -87,6 +88,8 @@ export function HourBars({
   legend: { key: string; label: string; tone: Tone }[]
   /** Under the bars, spread evenly: "06:00", …, "Now". */
   ticks: string[]
+  /** The bars' height where they stand alone in a card, not in a strip: `h-24`. */
+  barsClassName?: string
 }) {
   const most = Math.max(1, ...slots.map((s) => s.parts.reduce((sum, p) => sum + p.value, 0)))
   return (
@@ -102,7 +105,7 @@ export function HourBars({
           ))}
         </ul>
       </span>
-      <div role="img" aria-label={label} className="flex h-8 items-end gap-0.5">
+      <div role="img" aria-label={label} className={cn("flex h-8 items-end gap-0.5", barsClassName)}>
         {slots.map((s) => (
           <span key={s.key} className="flex h-full flex-1 flex-col-reverse gap-px">
             {s.parts

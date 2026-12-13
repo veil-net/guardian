@@ -389,9 +389,20 @@ export function ServiceAccountSecretDialog() {
   )
 }
 
+/**
+ * guardian's MCP endpoint: the API's, at `/mcp`. The service-account routes
+ * answer it too (`mcpUrl`), and a dialog given one shows that; a role that
+ * reads no service account (the agent's owner) has this alone.
+ */
+export const useMcpUrl = () => {
+  const g = useConsole()
+  return `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
+}
+
 function ServiceAccountSecretContent({ shown }: { shown: SecretOverlay }) {
   const g = useConsole()
-  const mcpUrl = shown.mcpUrl ?? `${g.deployment.apiUrl.replace(/\/+$/, "")}/mcp`
+  const derived = useMcpUrl()
+  const mcpUrl = shown.mcpUrl ?? derived
   const [copiedSnippet, setCopiedSnippet] = React.useState(false)
   const basic = toBase64Utf8(`${shown.clientId}:${shown.clientSecret}`)
   const snippet = JSON.stringify(
@@ -455,6 +466,7 @@ function ServiceAccountSecretContent({ shown }: { shown: SecretOverlay }) {
             ? "The previous client secret is immediately invalid."
             : "Store this client secret in your agent or integration secret manager."}
         </ShownOnce>
+        {shown.next && <p className="text-sm">{shown.next}</p>}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium">MCP client configuration</span>
@@ -529,7 +541,11 @@ function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
           items={[
             { key: "now", when: "Now", what: "Active tokens and new token exchanges are rejected immediately." },
             { key: "kept", when: "Kept", what: "Privileges, realm limits, and the client secret remain intact." },
-            { key: "undo", when: "Undo", what: "Enable this service account again at any time." },
+            {
+              key: "undo",
+              when: "Undo",
+              what: "Enable this service account again at any time; a person's AI agent, while a task of it is on.",
+            },
           ]}
         />
       )}

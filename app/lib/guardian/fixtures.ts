@@ -22,6 +22,7 @@ import type {
 } from "./api-types"
 import { DAY, h32, ms, seeded, daysLeft, uptime } from "./format"
 import { DEFAULT_GENESIS_FALLBACK } from "./fallback"
+import { agentScopesAfter } from "./agent-link"
 import {
   ROLE_LADDER,
   type ConfluxNode,
@@ -59,6 +60,8 @@ export const DEPLOYMENT: Deployment = {
   nodeCredentialDays: 90,
   delegationDays: 180,
   renewalLeadDays: 14,
+  // Not the default (14), so a page that shows it can be told from one that assumes it.
+  recordRetentionDays: 21,
   credentialRefused: null,
   credentialUnchecked: null,
   pathLen: 1,
@@ -123,6 +126,11 @@ export const SCOPED_MANAGER_SESSION: Session = {
   idleSeconds: 900,
 }
 
+/** The fixture agent's service account: r.okafor's. */
+export const FIXTURE_AGENT_ID = "5f1c0a2e-0000-4000-8000-000000005a03"
+/** Its name, as the API names r.okafor's agent (`agentAccountName`), and as its findings, runs and Discover analysis are signed. */
+export const FIXTURE_AGENT_NAME = "agent-r.okafor"
+
 export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
   {
     id: "5f1c0a2e-0000-4000-8000-000000005a01",
@@ -161,6 +169,27 @@ export const SERVICE_ACCOUNTS: ApiServiceAccount[] = [
     createdAt: "2026-09-02T14:30:00Z",
     updatedAt: "2026-09-02T14:30:00Z",
     lastUsedAt: "2026-09-21T16:12:00Z",
+    revokedBy: null,
+    revokedAt: null,
+  },
+  {
+    // r.okafor's AI agent (`agent_accounts`), hunting intrusions in every realm.
+    id: FIXTURE_AGENT_ID,
+    name: FIXTURE_AGENT_NAME,
+    description: "r.okafor's AI agent, linked to guardian over MCP: its tasks set what it holds.",
+    clientId: "guardian-sa-agt03e4f",
+    subject: "5f1c0a2e-0000-4000-8000-00000000aa03",
+    scopes: agentScopesAfter([], { tasks: [], block: false }, { tasks: ["hunt"], block: false }),
+    realmScope: "all",
+    realmIds: [],
+    enabled: true,
+    expired: false,
+    revoked: false,
+    expiresAt: "2027-11-01T00:00:00Z",
+    createdBy: "r.okafor",
+    createdAt: "2026-11-01T09:00:00Z",
+    updatedAt: "2026-11-01T09:00:00Z",
+    lastUsedAt: "2026-11-03T05:58:00Z",
     revokedBy: null,
     revokedAt: null,
   },

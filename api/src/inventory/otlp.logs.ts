@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { isIP } from 'node:net';
 
 /**
  * anchor's `anchor.observed_flow` records, out of an OTLP/HTTP JSON
@@ -22,7 +23,10 @@ import { BadRequestException } from '@nestjs/common';
 /** One `AnyValue`, decoded. A 64-bit integer stays exact as a bigint. */
 export type Value = string | bigint | number | boolean | Value[];
 
-/** One flow interval, as the inventory folds it. */
+/**
+ * One flow interval, as the flow store keeps it and the inventory folds it:
+ * what the inventory reads, and the rest of the record in `record`.
+ */
 export interface ObservedFlow {
   /** The `guardian_node` resource attribute: the node's id, as its export block names it. */
   nodeId: string;
@@ -33,7 +37,7 @@ export interface ObservedFlow {
   start: Date;
   end: Date;
   source: 'interfaces' | 'overlay';
-  role: 'client' | 'server' | 'forwarded' | 'unknown';
+  role: ObservedRole;
   server: string;
   serverPort: number;
   transport: string;
@@ -53,8 +57,61 @@ export interface ObservedFlow {
   bytesToClient: number;
   packetsToServer: number;
   packetsToClient: number;
-  /** The handshake's facts, for the detail sheet: see `EVIDENCE`. */
+  /** The handshake's facts, for the detail sheet and the store: see `EVIDENCE`. */
   evidence: Record<string, string | number | boolean | string[]>;
+  /** The rest of the record, which the flow store keeps and the inventory does not fold. */
+  record: RecordDetail;
+}
+
+/**
+ * What a record says beyond what the inventory folds: its ends, its owner and,
+ * on the overlay, its path. Kept whole by the flow store (`flow-records/`).
+ * Each is null where the record did not carry it.
+ */
+export interface RecordDetail {
+  /** `ipv4` or `ipv6`. */
+  networkType: string | null;
+  /** The IP protocol number. */
+  ipProtocol: number | null;
+  clientAddress: string | null;
+  clientPort: number | null;
+  /** The interface's index; 0 on the overlay. */
+  interfaceIndex: number | null;
+  /** The server's address, where `server` may be the name its client asked for. */
+  serverIp: string | null;
+  /** The TLS server name the client sent: chosen by the client, unchecked. */
+  serverName: string | null;
+  /** The application protocol, where one was named (`network.protocol.name`). */
+  appProtocol: string | null;
+  /** What an unrecognised flow's bytes look like. */
+  payload: string | null;
+  /** Seen from its middle. */
+  joined: boolean;
+  /** A handshake cut short by a copy. */
+  incomplete: boolean;
+  pid: number | null;
+  userId: string | null;
+  userName: string | null;
+  /** On the overlay, the relays its traffic took, in order; `[]` for a direct path. */
+  relays: string[] | null;
+  /** On the overlay, the IPv4 addresses an IPv4 flow's ends stand for. */
+  clientIpv4: string | null;
+  serverIpv4: string | null;
+  espClientSpi: number | null;
+  espServerSpi: number | null;
+  /**
+   * The cipher suites a TLS client offered, in its order, at most
+   * `MAX_OFFERED`: a client's fingerprint, for the flow store's `details`.
+   * The inventory never reads it.
+   */
+  offeredCiphers: string[] | null;
+  /**
+   * How many entries the client offered of each list the collector cut (its
+   * entries, or its one entry cut short), by the list's name in the store
+   * and `.offered`: `tls.alpn.offered`. Only where the collector counted one:
+   * a list kept whole has none. The inventory never reads it.
+   */
+  offered: Record<string, number>;
 }
 
 /** What one request held. */
@@ -66,7 +123,16 @@ export interface Batch {
 
 const P = 'anchor.observed_flow.';
 
-const ROLES = new Set(['client', 'server', 'forwarded', 'unknown']);
+/** The host's part in a flow, as a record is stored with it. */
+export const OBSERVED_ROLES = [
+  'client',
+  'server',
+  'forwarded',
+  'unknown',
+] as const;
+export type ObservedRole = (typeof OBSERVED_ROLES)[number];
+
+const ROLES = new Set<string>(OBSERVED_ROLES);
 const KEY_EXCHANGES = new Set([
   'pqc',
   'hybrid',
@@ -91,7 +157,33 @@ const KEY_EXCHANGES = new Set([
 const MAX_TEXT = 1024;
 const MAX_NAME = 255;
 const MAX_SHAPE = 128;
+/** The most relays an overlay record's path is kept with. */
 const MAX_LIST = 128;
+/**
+ * The most entries kept of a list a client offered, the first of a longer
+ * one: its cipher suites, groups, key shares, signature schemes, ALPN
+ * protocols and SSH key exchanges. A browser offers about twenty suites, and a
+ * ClientHello can carry thousands of groups, which the collector cuts to the
+ * same number (collector/config.yaml, `transform/records`; otlp.budget.spec.ts
+ * holds the two together).
+ */
+export const MAX_OFFERED = 64;
+
+/**
+ * The lists the collector cuts, by the attribute anchor writes. For each it
+ * cuts, it writes the list's length first, under `OFFERED_COUNT` and the
+ * list's key (collector/config.yaml, `transform/records`).
+ */
+export const OFFERED_LISTS = [
+  'tls.client.supported_ciphers',
+  `${P}tls.supported_groups`,
+  `${P}tls.key_share_groups`,
+  `${P}tls.signature_schemes`,
+  `${P}tls.alpn`,
+  `${P}ssh.client_kex`,
+] as const;
+/** Guardian's own prefix for a cut list's length: anchor writes nothing under it. */
+export const OFFERED_COUNT = 'guardian.offered.';
 
 /**
  * The handshake facts kept as evidence, by the name the detail sheet shows:
@@ -207,7 +299,7 @@ function observedFlow(
     start: start <= end ? start : end,
     end,
     source,
-    role: (ROLES.has(role) ? role : 'unknown') as ObservedFlow['role'],
+    role: (ROLES.has(role) ? role : 'unknown') as ObservedRole,
     server,
     serverPort,
     transport,
@@ -228,7 +320,70 @@ function observedFlow(
     packetsToServer: count(int(`${P}to_server.packets`)),
     packetsToClient: count(int(`${P}to_client.packets`)),
     evidence: evidence(a),
+    record: recordDetail(a, text, int),
   };
+}
+
+function recordDetail(
+  a: Map<string, Value>,
+  text: (key: string, bytes?: number) => string | null,
+  int: (key: string) => number | null,
+): RecordDetail {
+  const ranged = (key: string, max: number) => {
+    const n = int(key);
+    return n !== null && n >= 0 && n <= max ? n : null;
+  };
+  const relays = a.get(`${P}relays`);
+  const offered = a.get('tls.client.supported_ciphers');
+  return {
+    networkType: text('network.type'),
+    ipProtocol: ranged(`${P}ip_protocol`, 255),
+    clientAddress: address(text('client.address')),
+    clientPort: ranged('client.port', 65_535),
+    interfaceIndex: ranged(`${P}interface`, 2 ** 32 - 1),
+    serverIp: address(text(`${P}server.ip`)),
+    serverName: text('tls.client.server_name', MAX_NAME),
+    appProtocol: text('network.protocol.name'),
+    payload: text(`${P}payload`),
+    joined: a.get(`${P}joined`) === true,
+    incomplete: a.get(`${P}incomplete`) === true,
+    pid: ranged('process.pid', 2 ** 32 - 1),
+    userId: text('user.id'),
+    userName: text('user.name', MAX_NAME),
+    relays: Array.isArray(relays)
+      ? relays
+          .filter((v): v is string => typeof v === 'string')
+          .slice(0, MAX_LIST)
+          .map((v) => clean(v, MAX_SHAPE))
+      : null,
+    clientIpv4: address(text(`${P}client.ipv4`)),
+    serverIpv4: address(text(`${P}server.ipv4`)),
+    espClientSpi: ranged(`${P}esp.client_spi`, 2 ** 32 - 1),
+    espServerSpi: ranged(`${P}esp.server_spi`, 2 ** 32 - 1),
+    offeredCiphers: Array.isArray(offered)
+      ? offered
+          .filter((v): v is string => typeof v === 'string')
+          .slice(0, MAX_OFFERED)
+          .map((v) => clean(v, MAX_SHAPE))
+      : null,
+    offered: offeredCounts(a),
+  };
+}
+
+/**
+ * Each count the collector wrote of a list it cut, as a non-negative integer,
+ * by the name the store keeps the list under (`EVIDENCE`'s, less anchor's
+ * prefix) and `.offered`. Anything else under guardian's prefix is not read.
+ */
+function offeredCounts(a: Map<string, Value>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of OFFERED_LISTS) {
+    const n = integer(a.get(`${OFFERED_COUNT}${key}`));
+    if (n === null || n < 0) continue;
+    const name = key.startsWith(P) ? key.slice(P.length) : key;
+    out[`${name}.offered`] = n;
+  }
+  return out;
 }
 
 function evidence(
@@ -246,7 +401,7 @@ function evidence(
     } else if (Array.isArray(value)) {
       out[name] = value
         .filter((v): v is string => typeof v === 'string')
-        .slice(0, MAX_LIST)
+        .slice(0, MAX_OFFERED)
         .map((v) => clean(v, MAX_TEXT));
     }
   }
@@ -311,6 +466,15 @@ function integer(v: Value | undefined): number | null {
   }
   if (typeof v === 'number' && Number.isSafeInteger(v)) return v;
   return null;
+}
+
+/**
+ * An IP address as Postgres's inet takes one: without an IPv6 zone (Go's
+ * `netip.Addr` writes `fe80::1%eth0`), and null for anything that is not one.
+ */
+function address(v: string | null): string | null {
+  const bare = v?.split('%')[0] ?? '';
+  return isIP(bare) ? bare : null;
 }
 
 /** A counter: never negative, absent as zero. */

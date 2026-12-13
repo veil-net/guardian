@@ -239,6 +239,12 @@ function SettingsAdminView() {
           src: "guardian-internal",
         },
     { k: "Retention", d: "Default value. Size the volume for the fleet, on encrypted storage.", v: "90 days", src: "--storage.tsdb.retention.time" },
+    {
+      k: "Flow records",
+      d: "Every observed flow record, kept whole for an AI agent to query and then deleted. Each record is a row, so this sizes the database.",
+      v: `${deployment.recordRetentionDays} days`,
+      src: "GUARDIAN_RECORD_RETENTION_DAYS · secrets/.env",
+    },
     { k: "Scrape interval", d: "How often Prometheus scrapes the collector.", v: "30 s", src: "prometheus.yml" },
     { k: "Collector credentials", d: "One per node, separate from its renewal bearer token. A revoked node’s entry is removed immediately; the collector reloads the file on change.", v: `${g.active.length} entries · nodes.tokens · 0600`, src: "bearertokenauth/nodes" },
   ]

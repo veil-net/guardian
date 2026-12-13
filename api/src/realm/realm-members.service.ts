@@ -37,6 +37,9 @@ import {
  *
  * Root/genesis realms (`depth === 0`) never accept scoped allocations: genesis
  * nodes bootstrap the whole tree and belong exclusively to all-realms operators.
+ *
+ * A member's AI agent follows each change of their realms in the same change
+ * (`AccountsService.followAgent`): it keeps only the realms they still operate.
  */
 @Injectable()
 export class RealmMembersService {
@@ -94,7 +97,8 @@ export class RealmMembersService {
             .returning();
           return inserted;
         });
-
+        // A manager of every realm is now limited to this one, and so is their agent.
+        await this.accounts.followAgent(account.id, account.username, actor);
         return toRealmMemberView(row);
       } catch (error) {
         if (pgErrorCode(error) === UNIQUE_VIOLATION) {
@@ -107,10 +111,15 @@ export class RealmMembersService {
     });
   }
 
+  /**
+   * Changes a member's access; their AI agent keeps only the realms they still
+   * operate. `actor` is who asked, recorded on the agent's change.
+   */
   async updateAccess(
     realmId: string,
     subject: string,
     access: RealmMemberAccess,
+    actor: Actor,
   ): Promise<RealmMemberView> {
     return this.changes.run(async () => {
       await this.requireSubRealm(realmId, true);
@@ -130,6 +139,7 @@ export class RealmMembersService {
       if (!updated) {
         throw new NotFoundException('Realm member not found.');
       }
+      await this.accounts.followAgent(subject, updated.username, actor);
       return toRealmMemberView(updated);
     });
   }
@@ -159,11 +169,13 @@ export class RealmMembersService {
           isNull(realmMembers.removedAt),
         ),
       )
-      .returning({ id: realmMembers.id });
+      .returning({ id: realmMembers.id, username: realmMembers.username });
 
     if (!updated) {
       throw new NotFoundException('Realm member not found.');
     }
+    // Their agent keeps only the realms they still operate.
+    await this.accounts.followAgent(subject, updated.username, actor);
   }
 
   /**

@@ -1,80 +1,17 @@
 import {
   ServiceUnavailableException,
   UnauthorizedException,
-  type INestApplication,
 } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import supertest from 'supertest';
-import type { App } from 'supertest/types';
-import {
-  McpAuthService,
-  type AuthenticatedCaller,
-} from '../auth/mcp-auth.service';
-import {
-  GuardianApiClient,
-  GuardianApiError,
-} from '../guardian/guardian-api.client';
-import { McpController } from './mcp.controller';
-import { McpServerFactory } from './mcp.factory';
+import { GuardianApiError } from '../guardian/guardian-api.client';
+import { mcpHarness, parseRpc } from '../testing/mcp-harness';
 
 const REALM_ID = '11111111-1111-4111-8111-111111111111';
 
-interface RpcResult<T> {
-  result: T;
-}
-
-function parseSseOrJson<T>(text: string): RpcResult<T> {
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{')) return JSON.parse(trimmed) as RpcResult<T>;
-  for (const line of trimmed.split('\n')) {
-    if (line.startsWith('data:')) {
-      return JSON.parse(line.slice(5).trim()) as RpcResult<T>;
-    }
-  }
-  throw new Error(`Unexpected MCP response body: ${text}`);
-}
-
 describe('McpController (Streamable HTTP)', () => {
-  let app: INestApplication<App>;
-  const auth = {
-    authenticate: jest.fn<
-      Promise<AuthenticatedCaller>,
-      [string | undefined, string | undefined]
-    >(),
-  };
-  const api = {
-    get: jest.fn(),
-    post: jest.fn(),
-    patch: jest.fn(),
-    put: jest.fn(),
-    delete: jest.fn(),
-    checkReady: jest.fn().mockResolvedValue(true),
-  };
-
-  beforeAll(async () => {
-    const module = await Test.createTestingModule({
-      controllers: [McpController],
-      providers: [
-        McpServerFactory,
-        { provide: McpAuthService, useValue: auth },
-        { provide: GuardianApiClient, useValue: api },
-      ],
-    }).compile();
-
-    app = module.createNestApplication();
-    await app.init();
-  });
-
-  afterAll(async () => {
-    await app.close();
-  });
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
+  const { auth, api, http } = mcpHarness();
 
   const rpc = (body: object, authHeader?: string) => {
-    const req = supertest(app.getHttpServer())
+    const req = http()
       .post('/mcp')
       .set('Accept', 'application/json, text/event-stream')
       .set('Content-Type', 'application/json');
@@ -93,8 +30,48 @@ describe('McpController (Streamable HTTP)', () => {
       method: 'tools/list',
     });
     expect(res.status).toBe(401);
-    expect(res.headers['www-authenticate']).toContain('Bearer');
+    // Where Claude and ChatGPT find guardian's sign-in (RFC 9728 5.1).
+    expect(res.headers['www-authenticate']).toContain(
+      'Bearer realm="guardian", resource_metadata="https://guardian.example.gov/.well-known/oauth-protected-resource/mcp"',
+    );
     expect(res.headers['www-authenticate']).toContain('Basic');
+  });
+
+  it('tells a client its bearer token was refused, so it refreshes (RFC 6750 3.1)', async () => {
+    auth.authenticate.mockRejectedValueOnce(
+      new UnauthorizedException('Token expired'),
+    );
+    const res = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      'Bearer expired-token',
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers['www-authenticate']).toContain(
+      'Bearer realm="guardian", error="invalid_token", resource_metadata="https://guardian.example.gov/.well-known/oauth-protected-resource/mcp"',
+    );
+    // A header the sign-in check cannot split (scheme, one space, credential)
+    // was malformed, not a token refused: the challenge names no error.
+    auth.authenticate.mockRejectedValueOnce(
+      new UnauthorizedException('Malformed Authorization header'),
+    );
+    const malformed = await rpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      'Bearer\tabc',
+    );
+    expect(malformed.status).toBe(401);
+    expect(malformed.headers['www-authenticate']).not.toContain(
+      'invalid_token',
+    );
+    for (const method of ['get', 'delete'] as const) {
+      auth.authenticate.mockRejectedValueOnce(
+        new UnauthorizedException('Missing Authorization header'),
+      );
+      const bare = await http()[method]('/mcp');
+      expect(bare.status).toBe(401);
+      expect(bare.headers['www-authenticate']).toContain(
+        'Bearer realm="guardian", resource_metadata="https://guardian.example.gov/.well-known/oauth-protected-resource/mcp"',
+      );
+    }
   });
 
   it('exposes only SOC/flow/control tools for a cybersecurity agent with realmScope=all', async () => {
@@ -117,9 +94,7 @@ describe('McpController (Streamable HTTP)', () => {
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
       'Bearer tok-soc',
     ).expect(200);
-    const payload = parseSseOrJson<{ tools: Array<{ name: string }> }>(
-      listRes.text,
-    );
+    const payload = parseRpc<{ tools: Array<{ name: string }> }>(listRes.text);
     const names = payload.result.tools.map((t) => t.name);
 
     expect(names).toContain('get_realm_flows');
@@ -135,10 +110,12 @@ describe('McpController (Streamable HTTP)', () => {
       { jsonrpc: '2.0', id: 2, method: 'prompts/list' },
       'Bearer tok-soc',
     ).expect(200);
-    const promptNames = parseSseOrJson<{ prompts: Array<{ name: string }> }>(
+    const promptNames = parseRpc<{ prompts: Array<{ name: string }> }>(
       promptRes.text,
     ).result.prompts.map((p) => p.name);
-    expect(promptNames).toContain('investigate_realm_flows');
+    // The hunt replaced the flow triage prompt; it needs the flow store and findings.
+    expect(promptNames).not.toContain('investigate_realm_flows');
+    expect(promptNames).not.toContain('hunt_intrusions');
     expect(promptNames).not.toContain('provision_scoped_realm');
   });
 
@@ -157,7 +134,7 @@ describe('McpController (Streamable HTTP)', () => {
       { jsonrpc: '2.0', id: 1, method: 'tools/list' },
       'Bearer tok-prov',
     ).expect(200);
-    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+    const names = parseRpc<{ tools: Array<{ name: string }> }>(
       listRes.text,
     ).result.tools.map((t) => t.name);
 
@@ -217,7 +194,7 @@ describe('McpController (Streamable HTTP)', () => {
         access: 'operator',
       },
     );
-    const okPayload = parseSseOrJson<{
+    const okPayload = parseRpc<{
       isError?: boolean;
       content: Array<{ text: string }>;
     }>(okCall.text);
@@ -238,7 +215,7 @@ describe('McpController (Streamable HTTP)', () => {
       },
       'Bearer tok-prov',
     ).expect(200);
-    const errPayload = parseSseOrJson<{
+    const errPayload = parseRpc<{
       isError?: boolean;
       content: Array<{ text: string }>;
     }>(errCall.text);
@@ -257,13 +234,13 @@ describe('McpController (Streamable HTTP)', () => {
       realmScope: 'all',
     });
 
-    const getRes = await supertest(app.getHttpServer())
+    const getRes = await http()
       .get('/mcp')
       .set('Authorization', 'Bearer tok')
       .expect(405);
     expect(getRes.headers.allow).toBe('POST');
 
-    const delRes = await supertest(app.getHttpServer())
+    const delRes = await http()
       .delete('/mcp')
       .set('Authorization', 'Bearer tok')
       .expect(405);
@@ -285,7 +262,7 @@ describe('McpController (Streamable HTTP)', () => {
       { jsonrpc: '2.0', id: 20, method: 'tools/list' },
       'Bearer tok-spec',
     ).expect(200);
-    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+    const names = parseRpc<{ tools: Array<{ name: string }> }>(
       listRes.text,
     ).result.tools.map((t) => t.name);
     expect(names).not.toContain('create_sub_realm');
@@ -298,7 +275,7 @@ describe('McpController (Streamable HTTP)', () => {
       { jsonrpc: '2.0', id: 21, method: 'prompts/list' },
       'Bearer tok-spec',
     ).expect(200);
-    const promptNames = parseSseOrJson<{ prompts: Array<{ name: string }> }>(
+    const promptNames = parseRpc<{ prompts: Array<{ name: string }> }>(
       promptRes.text,
     ).result.prompts.map((p) => p.name);
     expect(promptNames).not.toContain('provision_scoped_realm');
@@ -467,7 +444,7 @@ describe('McpController (Streamable HTTP)', () => {
       { jsonrpc: '2.0', id: 50, method: 'tools/list' },
       'Bearer tok-w',
     ).expect(200);
-    const names = parseSseOrJson<{ tools: Array<{ name: string }> }>(
+    const names = parseRpc<{ tools: Array<{ name: string }> }>(
       listRes.text,
     ).result.tools.map((t) => t.name);
     expect(names).toContain('list_pki_authorities');

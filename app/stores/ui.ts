@@ -1,5 +1,7 @@
 import { create } from "zustand"
 
+import type { AgentTask } from "@/lib/guardian/api-types"
+
 /** The dialog open over the console, with whatever it was opened for. */
 type Overlay =
   | { kind: "commission"; realmId: string }
@@ -35,7 +37,12 @@ type Overlay =
   | { kind: "toggle-service-account"; serviceAccountId: string }
   | { kind: "rotate-service-account"; serviceAccountId: string }
   | { kind: "delete-service-account"; serviceAccountId: string }
-  | { kind: "service-account-secret"; name: string; clientId: string; clientSecret: string; rotated: boolean; mcpUrl?: string }
+  /** `next`: the step after it, where it is the result of a flow ("connect your AI client on Setup's step 2"). */
+  | { kind: "service-account-secret"; name: string; clientId: string; clientSecret: string; rotated: boolean; mcpUrl?: string; next?: string }
+  /** The person's own agent: turning a task on (the first makes the account), a new secret, an AI client unlinked. */
+  | { kind: "agent-turn-on"; task: AgentTask }
+  | { kind: "agent-rotate" }
+  | { kind: "agent-unlink"; linkId: string; client: string }
 
 /** The tabs of a node's sheet, under its name and state. */
 type NodeTab = "overview" | "telemetry" | "flows" | "access" | "renewals"

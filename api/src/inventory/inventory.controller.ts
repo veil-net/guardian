@@ -1,8 +1,10 @@
 import {
+  Body,
   Controller,
   Get,
   Param,
   ParseUUIDPipe,
+  Put,
   Query,
   StreamableFile,
 } from '@nestjs/common';
@@ -12,6 +14,16 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { highest, type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import { attachment } from '../common/files';
+import {
+  PublishAgentPlanDto,
+  PublishNarrativeDto,
+  ReportQueryDto,
+} from './agent-plan.dto';
+import {
+  AgentPlanService,
+  type AgentPlanView,
+  type NarrativeView,
+} from './agent-plan.service';
 import {
   InventoryQueryDto,
   withDefaults,
@@ -42,6 +54,7 @@ export class InventoryController {
   constructor(
     private readonly inventory: InventoryService,
     private readonly reports: ReportService,
+    private readonly agentPlans: AgentPlanService,
     private readonly realmAccess: RealmAccessService,
   ) {}
 
@@ -84,6 +97,62 @@ export class InventoryController {
     return this.inventory.plan(realmId, withDefaults(query));
   }
 
+  /**
+   * The newest AI agent's analysis of the plan, on top of the computed one
+   * (its steps by their keys), with how many services changed since; null
+   * when no agent wrote one.
+   */
+  @Get('plan/agent')
+  @RequirePermission('inventory:read')
+  async agentPlan(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ plan: AgentPlanView | null }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    return { plan: await this.agentPlans.plan(realmId) };
+  }
+
+  /**
+   * An agent publishes its analysis of the plan: a service account holding
+   * `inventory:write` and operating the realm, never a person; each step a
+   * computed step's key.
+   */
+  @Put('plan/agent')
+  @RequirePermission('inventory:write')
+  async publishAgentPlan(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Body() body: PublishAgentPlanDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ plan: AgentPlanView }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return { plan: await this.agentPlans.publishPlan(realmId, user, body) };
+  }
+
+  /** The newest sections an agent wrote for the realm's readiness report, or null. */
+  @Get('report/narrative')
+  @RequirePermission('inventory:read')
+  async narrative(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ narrative: NarrativeView | null }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'viewer');
+    return { narrative: await this.agentPlans.narrative(realmId) };
+  }
+
+  /** An agent publishes its sections for the realm's readiness report. */
+  @Put('report/narrative')
+  @RequirePermission('inventory:write')
+  async publishNarrative(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Body() body: PublishNarrativeDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ narrative: NarrativeView }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    return {
+      narrative: await this.agentPlans.publishNarrative(realmId, user, body),
+    };
+  }
+
   /** One service pair in full: why, the evidence, and who saw it. 404 out of scope. */
   @Get('services/:id')
   @RequirePermission('inventory:read')
@@ -99,13 +168,14 @@ export class InventoryController {
 
   /**
    * The realm's readiness report, as one document; recorded, under the id
-   * it carries, before it is answered.
+   * it carries, before it is answered. With the AI agent's newest sections,
+   * unless `narrative=none` asks for the computed report alone.
    */
   @Get('report')
   @RequirePermission('inventory:read')
   async report(
     @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
-    @Query() query: InventoryQueryDto,
+    @Query() query: ReportQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
@@ -118,7 +188,7 @@ export class InventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
-      { includeGlobal },
+      { includeGlobal, narrative: query.narrative !== 'none' },
     );
   }
 
@@ -175,13 +245,44 @@ export class AllRealmsInventoryController {
   constructor(
     private readonly inventory: InventoryService,
     private readonly reports: ReportService,
+    private readonly agentPlans: AgentPlanService,
     private readonly realmAccess: RealmAccessService,
   ) {}
 
+  /** The newest sections an agent wrote for every realm's readiness report, or null. */
+  @Get('report/narrative')
+  @RequirePermission('inventory:read')
+  async narrative(
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ narrative: NarrativeView | null }> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm inventory requires access to all realms.',
+    );
+    return { narrative: await this.agentPlans.narrative(null) };
+  }
+
+  /** An agent publishes its sections for every realm's readiness report. */
+  @Put('report/narrative')
+  @RequirePermission('inventory:write')
+  async publishNarrative(
+    @Body() body: PublishNarrativeDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<{ narrative: NarrativeView }> {
+    await this.realmAccess.assertAllRealms(
+      user,
+      'Cross-realm inventory requires access to all realms.',
+    );
+    return {
+      narrative: await this.agentPlans.publishNarrative(null, user, body),
+    };
+  }
+
+  /** Every realm's report; `narrative=none` as for one realm's. */
   @Get('report')
   @RequirePermission('inventory:read')
   async report(
-    @Query() query: InventoryQueryDto,
+    @Query() query: ReportQueryDto,
     @CurrentActor() actor: Actor,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<ReadinessReport> {
@@ -194,6 +295,7 @@ export class AllRealmsInventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
+      { narrative: query.narrative !== 'none' },
     );
   }
 

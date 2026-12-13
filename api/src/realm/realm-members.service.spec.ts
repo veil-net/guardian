@@ -177,6 +177,75 @@ describe('RealmMembersService', () => {
     expect(accounts.remove).not.toHaveBeenCalled();
   });
 
+  describe('a member’s AI agent', () => {
+    /** Accounts, which bring a member's agent down to what they now hold. */
+    const accountsWith = (one?: Record<string, unknown>) => ({
+      one: jest.fn().mockResolvedValue(one),
+      followAgent: jest.fn(() => Promise.resolve()),
+    });
+    const member = (access: 'operator' | 'viewer') => ({
+      id: 'mem-1',
+      realmId: 'sub-1',
+      subject: 'u-1',
+      username: 'mo',
+      access,
+      addedBySubject: 'admin-sub',
+      addedByUsername: 'sec-admin',
+      addedAt: new Date(),
+      removedAt: null,
+    });
+
+    it('is asked to follow its owner when they are removed from a realm', async () => {
+      const db = fakeDb(
+        [[{ id: 'sub-1', depth: 1, status: 'active' }]],
+        [[{ id: 'mem-1', username: 'mo' }]],
+      );
+      const accounts = accountsWith();
+      const svc = new RealmMembersService(db as never, accounts as never);
+      await svc.remove('sub-1', 'u-1', actor);
+      expect(accounts.followAgent).toHaveBeenCalledWith('u-1', 'mo', actor);
+    });
+
+    it('is asked to follow its owner when they only view a realm now', async () => {
+      const db = fakeDb(
+        [[{ id: 'sub-1', depth: 1, status: 'active' }]],
+        [[member('viewer')]],
+      );
+      const accounts = accountsWith();
+      const svc = new RealmMembersService(db as never, accounts as never);
+      await svc.updateAccess('sub-1', 'u-1', 'viewer', actor);
+      expect(accounts.followAgent).toHaveBeenCalledWith('u-1', 'mo', actor);
+    });
+
+    it('is asked to follow its owner when a manager of every realm is given one realm, and so limited to it', async () => {
+      const db = fakeDb(
+        [[{ id: 'sub-1', depth: 1, status: 'active' }]],
+        [[member('operator')]],
+      );
+      const accounts = accountsWith({
+        id: 'u-1',
+        username: 'mo',
+        role: GuardianRole.Manager,
+        realmScope: 'all',
+        externalAuditor: false,
+        protected: null,
+      });
+      const svc = new RealmMembersService(db as never, accounts as never);
+      await svc.add('sub-1', { subject: 'u-1', access: 'operator' }, actor);
+      expect(accounts.followAgent).toHaveBeenCalledWith('u-1', 'mo', actor);
+    });
+
+    it('is not asked when nothing was removed', async () => {
+      const db = fakeDb([[{ id: 'sub-1', depth: 1, status: 'active' }]], [[]]);
+      const accounts = accountsWith();
+      const svc = new RealmMembersService(db as never, accounts as never);
+      await expect(svc.remove('sub-1', 'u-missing', actor)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(accounts.followAgent).not.toHaveBeenCalled();
+    });
+  });
+
   it('throws 404 when removing a non-existent membership', async () => {
     const db = fakeDb([[{ id: 'sub-1', depth: 1, status: 'active' }]], [[]]);
     const accounts = {};

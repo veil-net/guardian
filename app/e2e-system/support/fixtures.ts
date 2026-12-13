@@ -1,6 +1,8 @@
 /**
  * The system suite's `test`: `as(username)` opens a page signed in as that
- * person, watched for what should never happen on any page —
+ * person, and `as.signedOut(name)` a page signed in as nobody (for a flow that
+ * must start signed out, such as an AI client's approval page), each watched
+ * for what should never happen on any page —
  *
  * - a JavaScript error or `console.error` from the console itself (failed
  *   requests are left to the assertions, which check every status they expect);
@@ -16,17 +18,19 @@
  */
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test"
 
+import { BASE } from "./env"
 import { signedIn } from "./people"
 
-type As = (username: string, opts?: { shots?: string }) => Promise<Page>
+type As = ((username: string, opts?: { shots?: string }) => Promise<Page>) & {
+  signedOut: (name: string) => Promise<Page>
+}
 
 export const test = base.extend<{ as: As }>({
   as: async ({ browser }, use, testInfo) => {
     const opened: { username: string; context: BrowserContext; page: Page }[] = []
     const problems: string[] = []
 
-    await use(async (username, opts) => {
-      const { context, page } = await signedIn(browser, username, opts)
+    const watched = (username: string, context: BrowserContext, page: Page): Page => {
       page.on("pageerror", (e) => problems.push(`${username}: uncaught ${e.message}`))
       page.on("console", (m) => {
         if (m.type() !== "error") return
@@ -39,7 +43,21 @@ export const test = base.extend<{ as: As }>({
       })
       opened.push({ username, context, page })
       return page
-    })
+    }
+
+    const as = Object.assign(
+      async (username: string, opts?: { shots?: string }) => {
+        const { context, page } = await signedIn(browser, username, opts)
+        return watched(username, context, page)
+      },
+      {
+        signedOut: async (name: string) => {
+          const context = await browser.newContext({ baseURL: BASE, ignoreHTTPSErrors: true })
+          return watched(name, context, await context.newPage())
+        },
+      }
+    )
+    await use(as)
 
     if (testInfo.status !== testInfo.expectedStatus) {
       for (const { username, page } of opened) {

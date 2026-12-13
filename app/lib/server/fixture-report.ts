@@ -184,6 +184,8 @@ export interface FixtureReportInput {
   certificates: ApiCertificate[]
   deployment: string
   preparedBy: { username: string; role: string | null }
+  /** The AI agent's sections it carries, as the API attaches its newest. */
+  narrative: ApiReadinessReport["narrative"]
 }
 
 /** `GET /realms/:id/inventory/report` and `GET /inventory/report`. */
@@ -440,6 +442,7 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
     changes: { becameSafe: changes("becameSafe"), regressed: changes("regressed"), noLongerObserved: changes("noLongerObserved") },
     trend: [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, d]) => ({ day, ...d })),
     compliance: COMPLIANCE,
+    narrative: input.narrative,
     appendix: {
       nodes: rated.flatMap(({ realm, machines }) => machines.map((m) => ({ ...m, realm: realm.name }))),
       endpoints,

@@ -214,10 +214,28 @@ const SERVICE_ACCOUNT_VERB: Record<ApiServiceAccountAction, string> = {
   disabled: "Disabled service account",
   enabled: "Enabled service account",
   revoked: "Revoked service account",
+  linked: "Linked an AI client to",
+  unlinked: "Unlinked an AI client from",
 }
 
+/**
+ * A `linked` row, by its detail: the owner's answer at the approval page
+ * (`approved`, true or false), or the link a redemption made (`linkId`, under
+ * the agent's own account). A failed one with neither is a redemption refused,
+ * its `error` saying why.
+ */
+const linkVerb = (e: ApiServiceAccountEvent) =>
+  e.detail?.approved === true
+    ? "Approved linking an AI client to"
+    : e.detail?.approved === false
+      ? "Refused linking an AI client to"
+      : SERVICE_ACCOUNT_VERB.linked
+
 export function serviceAccountEntry(e: ApiServiceAccountEvent, ctx: ActivityContext): ActivityEntry {
-  const verb = SERVICE_ACCOUNT_VERB[e.action]
+  const verb = e.action === "linked" ? linkVerb(e) : SERVICE_ACCOUNT_VERB[e.action]
+  // A link names the AI client it was: "Claude", "ChatGPT", "A desktop client", or its return address's host.
+  const client =
+    (e.action === "linked" || e.action === "unlinked") && typeof e.detail?.client === "string" ? e.detail.client : null
   return {
     key: `service-account:${e.id}`,
     at: e.at,
@@ -227,9 +245,10 @@ export function serviceAccountEntry(e: ApiServiceAccountEvent, ctx: ActivityCont
       <>
         {verb} <span className="font-mono">{e.name}</span>{" "}
         <span className="font-mono text-xs text-muted-foreground">({e.clientId})</span>
+        {client && `: ${client}`}
       </>
     ),
-    words: `${actorWords(e.actor, ctx)} ${verb} ${e.name} ${e.clientId} ${ACCOUNT_OUTCOME[e.outcome].word}`,
+    words: `${actorWords(e.actor, ctx)} ${verb} ${e.name} ${e.clientId}${client ? `: ${client}` : ""} ${ACCOUNT_OUTCOME[e.outcome].word}`,
     outcome: ACCOUNT_OUTCOME[e.outcome],
     problem: e.error,
     from: e.sourceAddr,

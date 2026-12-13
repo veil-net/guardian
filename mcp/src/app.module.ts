@@ -9,6 +9,7 @@ import { GuardianApiClient } from './guardian/guardian-api.client';
 import { HealthController } from './health/health.controller';
 import { McpController } from './mcp/mcp.controller';
 import { McpServerFactory } from './mcp/mcp.factory';
+import { OAuthController } from './oauth/oauth.controller';
 
 @Module({
   imports: [
@@ -18,7 +19,7 @@ import { McpServerFactory } from './mcp/mcp.factory';
     }),
     ThrottlerModule.forRoot(mcpThrottlers()),
   ],
-  controllers: [HealthController, McpController],
+  controllers: [HealthController, McpController, OAuthController],
   providers: [
     GuardianApiClient,
     McpAuthService,

@@ -20,16 +20,7 @@ import type {
 import { OUTSIDE_AUDITOR } from "@/lib/guardian/fixtures"
 import { getNow } from "@/lib/guardian/format"
 import type { Attachment } from "@/lib/server/fixture-inventory"
-
-/** A refusal the audit routes answer, as the API words it. */
-export class AuditRefusal extends Error {
-  constructor(
-    readonly status: number,
-    message: string
-  ) {
-    super(message)
-  }
-}
+import { FixtureRefusal } from "@/lib/server/fixture-refusal"
 
 /** A file the audit routes hand back, as the API sends one. */
 export class AuditFile {
@@ -238,7 +229,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     // (`ALLOWED` + `EFFECTIVE_ROLES`), as the API's roles guard checks it;
     // here, what in an audit an outside auditor may not do.
     const insiders = () => {
-      if (outsider) throw new AuditRefusal(403, "Forbidden resource")
+      if (outsider) throw new FixtureRefusal(403, "Forbidden resource")
     }
     const b = (body ?? {}) as Record<string, unknown>
 
@@ -249,8 +240,8 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         insiders()
         const name = String(b.name ?? "").trim()
         const frameworks = (b.frameworks as string[] | undefined) ?? []
-        if (!name || !frameworks.length || !b.from || !b.to) throw new AuditRefusal(400, "A name, at least one framework and a period are required.")
-        if (String(b.from) >= String(b.to)) throw new AuditRefusal(400, "The start of the period must be before its end.")
+        if (!name || !frameworks.length || !b.from || !b.to) throw new FixtureRefusal(400, "A name, at least one framework and a period are required.")
+        if (String(b.from) >= String(b.to)) throw new FixtureRefusal(400, "The start of the period must be before its end.")
         const audit: ApiAuditDetail = {
           id: `5f1c0a2e-0000-4000-8000-${String(0xc000 + audits.length + 1).padStart(12, "0")}`,
           name,
@@ -268,12 +259,12 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         return auditOf(audit)
       }
       const audit = audits.find((a) => a.id === aid && (!outsider || isMember(a)))
-      if (!audit) throw new AuditRefusal(404, "Audit not found.")
+      if (!audit) throw new FixtureRefusal(404, "Audit not found.")
       if (method === "GET" && !sub) return audit
       // Read whatever the audit's state, as a closed audit's evidence still is.
       if (method === "GET" && sub === "evidence" && !rid) return evidenceOf(audit.frameworks)
       if (method === "GET" && sub === "evidence" && rid) {
-        if (!evidenceOf(audit.frameworks).some((e) => e.id === rid)) throw new AuditRefusal(404, `This audit's frameworks do not include the evidence item ${rid}.`)
+        if (!evidenceOf(audit.frameworks).some((e) => e.id === rid)) throw new FixtureRefusal(404, `This audit's frameworks do not include the evidence item ${rid}.`)
         return new AuditFile({ type: "text/csv; charset=utf-8", filename: `${rid}.csv`, text: `item\r\n${rid}\r\n` })
       }
       if (method === "GET" && sub === "packs" && rid === "new") {
@@ -281,7 +272,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         return zip(new URLSearchParams({ from: audit.period.from, to: audit.period.to }))
       }
       if (method === "GET" && sub === "signing-keys" && !rid) return keys
-      if (audit.status !== "open") throw new AuditRefusal(409, "This audit is closed.")
+      if (audit.status !== "open") throw new FixtureRefusal(409, "This audit is closed.")
       if (method === "POST" && sub === "close" && !rid) {
         insiders()
         Object.assign(audit, { status: "closed", closedBy: me().username, closedAt: at() })
@@ -291,16 +282,16 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         insiders()
         if (method === "POST" && !rid) {
           const account = accounts().find((a) => a.id === b.account)
-          if (!account) throw new AuditRefusal(404, "Account not found.")
-          if (!account.enabled) throw new AuditRefusal(400, `${account.username} is disabled.`)
-          if (!account.externalAuditor) throw new AuditRefusal(400, `${account.username} does not hold the guardian-external-auditor role. Grant it in Keycloak first.`)
-          if (audit.members.some((m) => m.subject === account.id && !m.removedAt)) throw new AuditRefusal(409, `${account.username} is already a member of this audit.`)
+          if (!account) throw new FixtureRefusal(404, "Account not found.")
+          if (!account.enabled) throw new FixtureRefusal(400, `${account.username} is disabled.`)
+          if (!account.externalAuditor) throw new FixtureRefusal(400, `${account.username} does not hold the guardian-external-auditor role. Grant it in Keycloak first.`)
+          if (audit.members.some((m) => m.subject === account.id && !m.removedAt)) throw new FixtureRefusal(409, `${account.username} is already a member of this audit.`)
           audit.members.push({ subject: account.id, username: account.username, addedBy: me().username, addedAt: at(), removedBy: null, removedAt: null })
           return audit
         }
         if (method === "DELETE" && rid) {
           const member = audit.members.find((m) => m.subject === rid && !m.removedAt)
-          if (!member) throw new AuditRefusal(404, "This account is not a member of the audit.")
+          if (!member) throw new FixtureRefusal(404, "This account is not a member of the audit.")
           Object.assign(member, { removedBy: me().username, removedAt: at() })
           return audit
         }
@@ -323,12 +314,12 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
             decidedAt: null,
             comments: [],
           }
-          if (!request.title || !request.body) throw new AuditRefusal(400, "A request requires a title and a description.")
+          if (!request.title || !request.body) throw new FixtureRefusal(400, "A request requires a title and a description.")
           audit.requests.push(request)
           return request
         }
         const request = audit.requests.find((r) => r.id === rid)
-        if (!request) throw new AuditRefusal(404, "Request not found in this audit.")
+        if (!request) throw new FixtureRefusal(404, "Request not found in this audit.")
         if (method === "POST" && act === "comments") {
           request.comments.push({ at: at(), author: by, body: String(b.body ?? "").trim() })
           return request
@@ -338,12 +329,12 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
           const allowed = new Set(evidenceOf(audit.frameworks).map((e) => e.id))
           const evidence = (b.evidence as string[] | undefined) ?? []
           const outside = evidence.filter((e) => !allowed.has(e))
-          if (outside.length) throw new AuditRefusal(400, `This audit's frameworks do not include the evidence item ${outside.join(", ")}.`)
+          if (outside.length) throw new FixtureRefusal(400, `This audit's frameworks do not include the evidence item ${outside.join(", ")}.`)
           Object.assign(request, { status: "answered", answer: String(b.answer ?? "").trim(), evidence, answeredBy: by, answeredAt: at(), decidedBy: null, decidedAt: null })
           return request
         }
         if (method === "POST" && act === "decision") {
-          if (request.status !== "answered") throw new AuditRefusal(409, "Only an answered request can be accepted or rejected.")
+          if (request.status !== "answered") throw new FixtureRefusal(409, "Only an answered request can be accepted or rejected.")
           Object.assign(request, { status: b.decision === "rejected" ? "rejected" : "accepted", decidedBy: by, decidedAt: at() })
           return request
         }
@@ -351,7 +342,7 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       return undefined
     }
     // Nothing else of the audit area is an outside auditor's.
-    if (outsider) throw new AuditRefusal(403, "Forbidden resource")
+    if (outsider) throw new FixtureRefusal(403, "Forbidden resource")
 
     if (what === "tests") {
       const [, , tid, sub] = parts
@@ -368,13 +359,13 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
           if (b.owner === null) Object.assign(test, { owner: null, ownerId: null })
           else {
             const owner = accounts().find((a) => a.id === b.owner && a.enabled)
-            if (!owner) throw new AuditRefusal(400, "The owner must be an enabled account.")
+            if (!owner) throw new FixtureRefusal(400, "The owner must be an enabled account.")
             Object.assign(test, { owner: owner.username, ownerId: owner.id })
           }
         }
         if (b.deadlineDays !== undefined) {
           const days = b.deadlineDays as number | null
-          if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) throw new AuditRefusal(400, "deadlineDays must not be greater than 365")
+          if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) throw new FixtureRefusal(400, "deadlineDays must not be greater than 365")
           test.deadlineDays = days
         }
         return testView(test)
@@ -420,27 +411,27 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
         })
       }
       if (method === "PATCH" && sub === "items") {
-        if (review.status !== "open") throw new AuditRefusal(409, "This access review is closed.")
+        if (review.status !== "open") throw new FixtureRefusal(409, "This access review is closed.")
         const row = review.rows.find((r) => r.accountId === accountId)
-        if (!row) throw new AuditRefusal(404, "This account is not part of the access review.")
-        if (row.accountId === self.id) throw new AuditRefusal(409, "You cannot review your own account. Another admin must decide it.")
+        if (!row) throw new FixtureRefusal(404, "This account is not part of the access review.")
+        if (row.accountId === self.id) throw new FixtureRefusal(409, "You cannot review your own account. Another admin must decide it.")
         if (row.role === "guardian-admin" && review.startedBy === self.username)
-          throw new AuditRefusal(409, `${row.username} is an admin. An admin other than the one who started the review must decide it.`)
+          throw new FixtureRefusal(409, `${row.username} is an admin. An admin other than the one who started the review must decide it.`)
         const decision = b.decision as ApiReviewItem["decision"]
-        if (decision !== "keep" && decision !== "change" && decision !== "remove") throw new AuditRefusal(400, "decision must be one of the following values: keep, change, remove")
+        if (decision !== "keep" && decision !== "change" && decision !== "remove") throw new FixtureRefusal(400, "decision must be one of the following values: keep, change, remove")
         Object.assign(row, { decision, note: String(b.note ?? "").trim() || null, decidedBy: self.username, decidedAt: at() })
         return row
       }
       if (method === "POST" && sub === "close") {
-        if (review.status !== "open") throw new AuditRefusal(409, "This access review is already closed.")
+        if (review.status !== "open") throw new FixtureRefusal(409, "This access review is already closed.")
         const starter = review.startedBy
         const admins = adminsNow()
         if (self.username === starter && admins.some((a) => a !== starter))
-          throw new AuditRefusal(409, "An admin other than the one who started the review must close it.")
+          throw new FixtureRefusal(409, "An admin other than the one who started the review must close it.")
         // Every row some admin may decide is decided first; one nobody may stays open.
         const undecided = review.rows.filter((r) => !r.decision)
         const open = undecided.filter((r) => admins.some((a) => a !== r.username && !(r.role === "guardian-admin" && a === starter))).length
-        if (open) throw new AuditRefusal(409, `${open} account${open === 1 ? " is" : "s are"} still undecided.`)
+        if (open) throw new FixtureRefusal(409, `${open} account${open === 1 ? " is" : "s are"} still undecided.`)
         const noIndependentReviewer = self.username === starter || undecided.length > 0
         Object.assign(review, { status: "closed", closedBy: self.username, closedAt: at(), noIndependentReviewer, note: String(b.note ?? "").trim() || null })
         return { ...review, ...summary(review) }
@@ -468,20 +459,20 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
       if (!pack) return undefined
       const [, , , file, algorithm] = parts
       if (!file) return pack
-      if (pack.status !== "complete") throw new AuditRefusal(404, "This pack has no manifest because it did not complete.")
+      if (pack.status !== "complete") throw new FixtureRefusal(404, "This pack has no manifest because it did not complete.")
       if (file === "manifest.json") {
         return new AuditFile({ type: "application/json", filename: `manifest-${id}.json`, text: `${JSON.stringify({ pack: id, catalogue: "2026.11.4", frameworks: pack.frameworks, period: pack.period }, null, 2)}\n` })
       }
       if (file === "signatures" && algorithm) {
         const known = { es384: "ES384", "ml-dsa-87": "ML-DSA-87" }[algorithm]
-        if (!pack.signatures.some((s) => s.algorithm === known)) throw new AuditRefusal(404, `This pack has no ${algorithm} signature.`)
+        if (!pack.signatures.some((s) => s.algorithm === known)) throw new FixtureRefusal(404, `This pack has no ${algorithm} signature.`)
         return new AuditFile({ type: "application/octet-stream", filename: `manifest-${id}.json.${algorithm.replace(/-/g, "")}.sig`, text: "fixture signature\n" })
       }
       return undefined
     }
     if (what === "evidence" && !id) return EVIDENCE.map((e) => ({ ...e, available: true }))
     if (what === "evidence" && id) {
-      if (!EVIDENCE.some((e) => e.id === id)) throw new AuditRefusal(404, `Evidence item ${id} not found.`)
+      if (!EVIDENCE.some((e) => e.id === id)) throw new FixtureRefusal(404, `Evidence item ${id} not found.`)
       return new AuditFile({ type: "text/csv; charset=utf-8", filename: fixtureCsvName(id, query), text: `item\r\n${id}\r\n` })
     }
     if (what === "catalogue") return catalogue()

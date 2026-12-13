@@ -9,6 +9,7 @@ import { MixBar, MixLegend, ToneMark } from "@/components/console/primitives"
 import { cell, dueWords, FindingDetails, FindingsSummary, head, ScrollBox, SEVERITY_TONE, SEVERITY_WORD, StepAction } from "@/components/console/discover/report/findings"
 import { OUTCOME_LABEL } from "@/components/console/certificates/vocabulary"
 import { PrintFrame } from "@/components/console/discover/report/print"
+import { NarrativeSections } from "@/components/console/discover/agent-analysis"
 import type { ApiReadinessReport } from "@/lib/guardian/api-types"
 import { roleWord } from "@/components/console/manage/vocabulary"
 import { fdate, ftime, listWords, pct, plural } from "@/lib/guardian/format"
@@ -234,6 +235,15 @@ export function ReportDocument({ report: r, preparer }: { report: ApiReadinessRe
                 {r.deadlines.map((d) => `${d.source}: ${d.label}, ${d.text}`).join("; ")}. Section 5 places each step against them.
               </p>
             </div>
+            {/* Beside the computed figures, never in place of them: the agent's newest sections, labelled as its own. */}
+            {r.narrative && (
+              <section aria-labelledby="summary-agent" className="flex flex-col gap-2 border px-4 py-3 print:break-inside-avoid">
+                <h3 id="summary-agent" className="text-sm font-semibold">
+                  The AI agent&apos;s analysis
+                </h3>
+                <NarrativeSections narrative={r.narrative} heading="h4" />
+              </section>
+            )}
           </Section>
 
           <Section id="scope" title="2 · Scope and method" className="print:break-before-page">

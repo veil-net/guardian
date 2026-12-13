@@ -13,7 +13,8 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
 import { serviceAccountCatalogue } from '../auth/permissions';
-import { SERVICE_ACCOUNT_SCOPES } from '../auth/roles';
+import { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, SERVICE_ACCOUNT_SCOPES } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
 import type { Actor } from '../common/actor';
 import { streamCsv } from '../common/csv';
@@ -27,6 +28,8 @@ import {
 import { Turns } from '../common/turns';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  agentAccounts,
+  agentTasks,
   realms,
   serviceAccountEvents,
   serviceAccountRealms,
@@ -63,6 +66,7 @@ export class ServiceAccountsService {
     private readonly keycloak: KeycloakServiceAccountsClient,
     private readonly revocations: TokenRevocations,
     private readonly config: ConfigService,
+    private readonly realmAccess: RealmAccessService,
   ) {}
 
   private endpoints(): { mcpUrl: string; tokenUrl: string } {
@@ -103,6 +107,20 @@ export class ServiceAccountsService {
     const row = await this.requireRow(id);
     const realmMap = await this.loadRealmIds([row.id]);
     return toServiceAccountView(row, realmMap.get(row.id) ?? []);
+  }
+
+  /** The accounts named that exist, with their realms: two queries, however many. */
+  async findMany(ids: readonly string[]): Promise<ServiceAccountView[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.db
+      .select()
+      .from(serviceAccounts)
+      .where(inArray(serviceAccounts.id, [...ids]));
+    const realmMap = await this.loadRealmIds(rows.map((r) => r.id));
+    const now = Date.now();
+    return rows.map((row) =>
+      toServiceAccountView(row, realmMap.get(row.id) ?? [], now),
+    );
   }
 
   private readEvents(
@@ -274,21 +292,28 @@ export class ServiceAccountsService {
     });
   }
 
+  /**
+   * Changes an account. The change may be worked out from the account as it
+   * stands in this change's own turn, so one made meanwhile (an admin's, here,
+   * and a person's agent's, `AgentAccountService`) is never written over.
+   * For a person's agent, whether guardian paused it is read and written in
+   * that turn too: its own disable is guardian's pause, recorded with it; its
+   * own enable, or an admin's either way, ends the pause.
+   */
   async update(
     id: string,
-    body: UpdateServiceAccountDto,
+    change:
+      | UpdateServiceAccountDto
+      | ((
+          current: ServiceAccountView,
+          /** For an agent's own change: whether guardian paused it, as this turn finds it. */
+          paused: boolean,
+        ) => UpdateServiceAccountDto),
     actor: Actor,
+    /** `agent`: a person's agent's own change (`AgentAccountService`), which alone sets its scopes. */
+    from: 'admin' | 'agent' = 'admin',
   ): Promise<ServiceAccountView> {
-    if (
-      body.description === undefined &&
-      body.scopes === undefined &&
-      body.realmScope === undefined &&
-      body.realmIds === undefined &&
-      body.enabled === undefined &&
-      body.expiresInDays === undefined
-    ) {
-      throw new BadRequestException('Specify at least one field to update.');
-    }
+    if (typeof change !== 'function') assertSomeChange(change);
 
     return this.changes.run(async () => {
       const existing = await this.requireRow(id);
@@ -298,19 +323,39 @@ export class ServiceAccountsService {
         );
       }
 
-      const nextRealmScope = body.realmScope ?? existing.realmScope;
       const currentRealms =
         (await this.loadRealmIds([existing.id])).get(existing.id) ?? [];
+      const body =
+        typeof change === 'function'
+          ? change(
+              toServiceAccountView(existing, currentRealms),
+              from === 'agent' && (await this.pausedByTasks(existing.id)),
+            )
+          : change;
+      if (typeof change === 'function') assertSomeChange(body);
+      const nextRealmScope = body.realmScope ?? existing.realmScope;
       const nextRealmIds =
         body.realmIds !== undefined
           ? body.realmIds
           : nextRealmScope === 'specific'
             ? currentRealms
             : [];
+      // A body that is not valid is answered so before it is refused as a
+      // person's agent's.
       this.validateRealmScope(nextRealmScope, nextRealmIds);
       if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
       }
+      const agent =
+        from === 'admin'
+          ? await this.agentOf(
+              existing,
+              currentRealms,
+              body,
+              nextRealmScope,
+              nextRealmIds,
+            )
+          : null;
 
       const action: ServiceAccountEventAction =
         body.enabled === false && existing.enabled
@@ -377,6 +422,27 @@ export class ServiceAccountsService {
             .where(eq(serviceAccounts.id, existing.id))
             .returning();
 
+          const agentRecord = {
+            // The agent's own disable is guardian's pause, which its next task
+            // turned on undoes (`AgentAccountService.turnOn`). An admin's
+            // enable or disable is theirs, which it does not.
+            ...(body.enabled !== undefined &&
+            (from === 'agent' ? body.enabled !== existing.enabled : agent)
+              ? { pausedByTasks: from === 'agent' && !body.enabled }
+              : {}),
+            // The end guardian gives its agent, kept with the account's in
+            // this turn: one written apart could be lost, and its own end
+            // then read as an admin's for good.
+            ...(from === 'agent' && body.expiresInDays !== undefined
+              ? { expiresAt: nextExpiresAt }
+              : {}),
+          };
+          if (Object.keys(agentRecord).length > 0) {
+            await tx
+              .update(agentAccounts)
+              .set(agentRecord)
+              .where(eq(agentAccounts.serviceAccountId, existing.id));
+          }
           if (body.realmScope !== undefined || body.realmIds !== undefined) {
             await tx
               .delete(serviceAccountRealms)
@@ -419,6 +485,105 @@ export class ServiceAccountsService {
         throw error;
       }
     });
+  }
+
+  /** Whether guardian paused the person's agent this account is: every task went off. */
+  private async pausedByTasks(serviceAccountId: string): Promise<boolean> {
+    const [agent] = await this.db
+      .select({ pausedByTasks: agentAccounts.pausedByTasks })
+      .from(agentAccounts)
+      .where(eq(agentAccounts.serviceAccountId, serviceAccountId))
+      .limit(1);
+    return agent?.pausedByTasks ?? false;
+  }
+
+  /**
+   * Whose agent an account an admin is changing is, when that matters: a
+   * change of its scopes is refused, since they follow the tasks its owner
+   * turns on and off; so is a change of its realms that adds one its owner, a
+   * manager of some realms, does not operate (realms it holds already, sent
+   * back unchanged, are no change), and its enable while every task is off,
+   * since it would serve none. Disabling or revoking it, or its realms within
+   * theirs, is the admin's to do.
+   */
+  private async agentOf(
+    existing: ServiceAccountRow,
+    currentRealms: readonly string[],
+    body: UpdateServiceAccountDto,
+    realmScope: ServiceAccountRealmScope,
+    realmIds: readonly string[],
+  ): Promise<{ ownerName: string } | null> {
+    const scopes =
+      body.scopes !== undefined &&
+      (body.scopes.length !== existing.scopes.length ||
+        body.scopes.some((s) => !existing.scopes.includes(s)));
+    const adds = added(existing, currentRealms, realmScope, realmIds);
+    const enables = body.enabled === true && !existing.enabled;
+    if (!scopes && !adds && body.enabled === undefined) return null;
+    const [agent] = await this.db
+      .select({
+        ownerSubject: agentAccounts.ownerSubject,
+        ownerName: agentAccounts.ownerName,
+      })
+      .from(agentAccounts)
+      .where(eq(agentAccounts.serviceAccountId, existing.id))
+      .limit(1);
+    if (!agent) return null;
+    if (scopes) {
+      throw new ConflictException(
+        `${existing.name} is ${agent.ownerName}'s AI agent: its scopes follow the tasks its owner turns on and off on Protect's Agent page. Disable or revoke it here instead.`,
+      );
+    }
+    if (adds) {
+      const operated = await this.operatedBy(agent.ownerSubject);
+      const outside =
+        operated === null
+          ? undefined
+          : adds === 'every realm' || adds === 'the realms it creates'
+            ? adds
+            : adds.find((id) => !operated.includes(id));
+      if (outside) {
+        throw new ConflictException(
+          `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only the realms ${agent.ownerName} operates, and not ${outside}.`,
+        );
+      }
+    }
+    if (enables) {
+      const [on] = await this.db
+        .select({ task: agentTasks.task })
+        .from(agentTasks)
+        .where(
+          and(
+            eq(agentTasks.ownerSubject, agent.ownerSubject),
+            eq(agentTasks.enabled, true),
+          ),
+        )
+        .limit(1);
+      if (!on) {
+        throw new ConflictException(
+          `${existing.name} is ${agent.ownerName}'s AI agent, and every task of it is off, so it would serve none: ask ${agent.ownerName} to turn a task on from their Agent page first.`,
+        );
+      }
+    }
+    return agent;
+  }
+
+  /**
+   * The realms an agent's owner operates when they are a manager of some
+   * realms; null when they may give it every realm. Read from their realm
+   * scope: a manager limited to some realms, or an admin whose scope the
+   * agency IdP left behind, is held to the realms they operate (a refusal,
+   * never a widening, on that guess; their own task turned on re-scopes it).
+   */
+  private async operatedBy(ownerSubject: string): Promise<string[] | null> {
+    const scope = await this.realmAccess.managerRealmScope({
+      subject: ownerSubject,
+      roles: [GuardianRole.Manager],
+    });
+    if (scope === 'all') return null;
+    return (await this.realmAccess.membershipsForSubject(ownerSubject))
+      .filter((m) => m.access === 'operator')
+      .map((m) => m.realmId);
   }
 
   async rotate(id: string, actor: Actor): Promise<RotatedServiceAccountView> {
@@ -619,6 +784,39 @@ export class ServiceAccountsService {
   }
 
   /**
+   * Records a change made around the account rather than to it, once it is
+   * made: the agent's own settings (`updated`: where its clients may return,
+   * how often it runs). One row, settled `done`: there is nothing left to do.
+   * An AI client's link and unlink are recorded by `AgentLinksService`, in the
+   * transaction that makes them.
+   */
+  async note(
+    serviceAccountId: string,
+    action: Extract<ServiceAccountEventAction, 'updated'>,
+    actor: Actor,
+    detail: Record<string, unknown>,
+  ): Promise<void> {
+    const existing = await this.requireRow(serviceAccountId);
+    try {
+      await this.db.insert(serviceAccountEvents).values({
+        actorSubject: actor.subject,
+        actorUsername: actor.username,
+        sourceAddr: actor.sourceAddr,
+        serviceAccountId,
+        clientId: existing.clientId,
+        name: existing.name,
+        action,
+        outcome: 'done',
+        detail,
+      });
+    } catch {
+      throw new ServiceUnavailableException(
+        'The change was made, but it could not be recorded.',
+      );
+    }
+  }
+
+  /**
    * Post-commit settle: Keycloak and the primary Postgres write already
    * succeeded, so a transient error updating the audit row must never throw
    * away a one-time secret response or mark the event failed.
@@ -643,4 +841,39 @@ export class ServiceAccountsService {
         ),
     );
   }
+}
+
+function assertSomeChange(body: UpdateServiceAccountDto): void {
+  if (
+    body.description === undefined &&
+    body.scopes === undefined &&
+    body.realmScope === undefined &&
+    body.realmIds === undefined &&
+    body.enabled === undefined &&
+    body.expiresInDays === undefined
+  ) {
+    throw new BadRequestException('Specify at least one field to update.');
+  }
+}
+
+/**
+ * What a change of an account's realms adds to what it sees now: a wider
+ * scope (every realm, or those it creates) it does not hold yet, or the realms
+ * named that it does not hold; nothing for the same realms sent back, or for
+ * fewer than every realm.
+ */
+function added(
+  existing: Pick<ServiceAccountRow, 'realmScope'>,
+  currentRealms: readonly string[],
+  realmScope: ServiceAccountRealmScope,
+  realmIds: readonly string[],
+): 'every realm' | 'the realms it creates' | string[] | null {
+  if (realmScope !== 'specific') {
+    if (realmScope === existing.realmScope) return null;
+    return realmScope === 'all' ? 'every realm' : 'the realms it creates';
+  }
+  if (existing.realmScope === 'all') return null;
+  const held = existing.realmScope === 'specific' ? currentRealms : [];
+  const more = realmIds.filter((id) => !held.includes(id));
+  return more.length > 0 ? more : null;
 }

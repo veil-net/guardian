@@ -629,6 +629,12 @@ export interface Deployment {
   /** Runs kcadm inside the deployment's own Keycloak. */
   kcadm(...args: string[]): string;
   /**
+   * One read-only query against guardian's database, as the superuser inside
+   * its own container: its rows, a line each, columns split by `|`. For what no
+   * route shows yet, such as the flow store's rows.
+   */
+  sql(query: string): string[][];
+  /**
    * Mounts another credential and restarts the API, which reads it at boot:
    * ingests, re-adopts or refuses it, and runs its renewal tick.
    */
@@ -1166,6 +1172,24 @@ export async function deploy(): Promise<Deployment> {
         await waitFor('api', healthy(API_CONTAINER));
       },
       apiLogs: () => dockerLogs(API_CONTAINER, true),
+      sql: (query: string) =>
+        docker(
+          'exec',
+          PG_CONTAINER,
+          'psql',
+          '-U',
+          'postgres',
+          '-d',
+          'guardian',
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-AtX',
+          '-c',
+          `BEGIN READ ONLY; ${query}; COMMIT`,
+        )
+          .split('\n')
+          .filter((line) => line && line !== 'BEGIN' && line !== 'COMMIT')
+          .map((line) => line.split('|')),
       collectorTokens: () =>
         docker('exec', API_CONTAINER, 'cat', '/srv/app/collector/nodes.tokens')
           .split('\n')

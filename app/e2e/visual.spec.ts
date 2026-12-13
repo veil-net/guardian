@@ -46,6 +46,9 @@ test.describe("screens @visual", () => {
     ["realm-field", "/protect/realms/field"],
     ["nodes", "/protect/nodes"],
     ["renewals", "/protect/renewals"],
+    ["agent", "/protect/agent"],
+    ["agent-runs", "/protect/agent?tab=runs"],
+    ["agent-setup", "/protect/agent?tab=setup"],
     ["telemetry", "/protect/telemetry"],
     ["telemetry-office", "/protect/telemetry?realm=office"],
     ["access", "/protect/access"],
@@ -74,6 +77,10 @@ test.describe("screens @visual", () => {
     ["settings", "/settings"],
     ["settings-general", "/settings?section=general"],
     ["login-error", "/login?error=expired"],
+    [
+      "agent-link",
+      "/oauth/authorize?response_type=code&client_id=guardian-sa-agt03e4f&redirect_uri=https%3A%2F%2Fclaude.ai%2Fapi%2Fmcp%2Fauth_callback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=s",
+    ],
   ] as const
 
   for (const [name, path] of PAGES) {
@@ -93,6 +100,14 @@ test.describe("screens @visual", () => {
     await settle(page)
     // Each read is a new report: its id is its own every time.
     await expect(page).toHaveScreenshot("readiness-report.png", { fullPage: true, mask: [page.locator("[data-report-id]")] })
+  })
+
+  test("finding sheet", async ({ page }) => {
+    await page.goto("/protect/agent?finding=office%3A7a1c2a5e-0000-4000-8000-000000000001")
+    const sheet = dialog(page, "Port scan of the office subnet from ws-ops-02")
+    await expect(sheet).toBeVisible()
+    await settle(page)
+    await expect(sheet).toHaveScreenshot("finding-sheet.png")
   })
 
   test("node sheet", async ({ page }) => {

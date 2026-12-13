@@ -101,7 +101,8 @@ forks, and no paid tier anywhere.
   - **Keycloak & RBAC:** strict FIPS, BCFKS, x509 CAC/PIV, brokered or standalone.
     Authorisation is driven by one authoritative **RBAC resource catalogue**
     (`api/src/auth/permissions.ts`) defining each protected resource (`realms`,
-    `nodes`, `node-control`, `realm-members`, `telemetry`, `inventory`,
+    `nodes`, `node-control`, `realm-members`, `flow-records`, `findings`,
+    `telemetry`, `inventory`,
     `endpoints`, `accounts`, `service-accounts`, `pki-authorities`,
     `pki-certificates`, `audit-logs`, `compliance`, `audit-workspaces`, `stack`)
     with explicit `read` and (where applicable) `write` privileges (`write`
@@ -110,8 +111,10 @@ forks, and no paid tier anywhere.
     is scoped to `all` realms or `specific` active allocated sub-realms in
     `account_realm_scopes` + `realm_members`; `auditor` is standalone read-only
     across the catalogue except `stack`; `user` is strictly scoped to owned
-    nodes with read + enrolment manifest download) resolve deterministically
-    through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
+    nodes with read + enrolment manifest download; `user` holds no
+    `flow-records` or `findings`, and `inventory:write`, an agent's published
+    plan and narrative, is an admin's or a service account's alone) resolve
+    deterministically through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
     `guardian-external-auditor` (invited audit workspaces) and
     `guardian-service-account` (confidential OIDC `client_credentials` service
     accounts `guardian-sa-*` holding `<resource>:read` / `<resource>:write`
@@ -133,7 +136,20 @@ forks, and no paid tier anywhere.
   - **App:** a Next.js backend-for-frontend with httpOnly cookies.
   - **MCP:** an always-on NestJS 12 Streamable HTTP MCP server (`mcp/`) on
     `guardian-edge` only (zero access to `guardian-internal`, Postgres, seal keys,
-    or `anchord`), routed by Caddy at `/mcp` for scoped service accounts.
+    or `anchord`), routed by Caddy at `/mcp` (and the OAuth metadata and `/oauth/token`) for scoped service accounts.
+  - **Findings:** an AI agent linked over MCP reports what it concluded from the
+    flow store as findings, each resting on cited records or saved queries;
+    people decide what happens to them. Nothing in a finding acts on a node: a
+    suggested block is a button for a person whose role allows it, and an agent
+    blocks only by calling `block_node` itself with `node-control:write`.
+    Each admin or manager may link one agent, a service account of their own
+    that never holds more than they do (a manager's: their realms, no plan, no
+    blocking), and comes down with them when an admin changes their role,
+    realms or account; with every task off it is disabled. Its runs and
+    schedule are its own, findings are shared per realm.
+    Claude and ChatGPT link it by OAuth (code + PKCE, the agent's own client id
+    and secret): the owner alone approves, and the token is the agent's own
+    Keycloak token, so guardian's roles decide what it does.
   - **Collector:** OpenTelemetry. Both direct Caddy ingress (`GUARDIAN_INGRESS=direct`,
     with optional `GUARDIAN_TLS_CA` PEM support under `GUARDIAN_TLS=own`) and
     Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`, with Zone gRPC and HTTP/2

@@ -25,6 +25,8 @@ export interface ApiGuardian {
   delegationDays: number
   /** How long before its end a delegation, this guardian's own or a sub-realm's, is renewed: `GUARDIAN_RENEWAL_LEAD_DAYS`. */
   renewalLeadDays: number
+  /** How many days the flow store keeps each observed flow record: `GUARDIAN_RECORD_RETENTION_DAYS`. */
+  recordRetentionDays: number
   /** The mounted credential the API refused at its last start, and why; null when it refused none. */
   credentialRefused: CredentialRefusal | null
   /** The mounted credential the signer has not answered for yet, since when, and its last answer; the API asks again until it does. */
@@ -849,12 +851,63 @@ export interface ApiReadinessReport {
   changes: Record<keyof ApiInventory["changes"], (ApiInventoryChange & { realm: string })[]>
   trend: ApiInventory["trend"]
   compliance: { framework: string; frameworkName: string; control: string; title: string; evidence: string[] }[]
+  /** The AI agent's sections, beside the computed figures; null when no agent wrote any. */
+  narrative: Omit<ApiNarrative, "realmId"> | null
   appendix: {
     nodes: (ApiInventoryMachine & { realm: string })[]
     endpoints: ApiReportEndpoint[]
     certificates: ApiReportCertificate[]
     files: { cbom: string; csv: string[] }
   }
+}
+
+/** What an AI agent adds to one computed step of a plan, which it names by its key. */
+export interface ApiAgentPlanStep {
+  key: string
+  /** Where the agent puts it, from 1. */
+  order: number
+  reason: string
+  owner: string | null
+  /** A day, `YYYY-MM-DD`. */
+  targetDate: string | null
+  guidance: string
+  /** https addresses. */
+  sources: string[]
+  /** Steps to make together share a group's name. */
+  group: string | null
+  /** Why it cannot be made yet. */
+  blocked: string | null
+}
+
+/** `GET /realms/:id/inventory/plan/agent`'s `plan`: an AI agent's newest analysis of the realm's plan. */
+export interface ApiAgentPlan {
+  id: string
+  realmId: string
+  writtenAt: string
+  /** The inventory moment it was based on. */
+  basedOn: string
+  window: InventoryWindow
+  summary: string
+  /** In the agent's order. */
+  steps: ApiAgentPlanStep[]
+  writtenBy: string
+  /** Services that appeared, became safe, regressed or stopped being seen since `basedOn`. */
+  changedSince: number
+}
+
+/** `GET …/inventory/report/narrative`'s `narrative`: an AI agent's newest sections for a readiness report. */
+export interface ApiNarrative {
+  id: string
+  /** Null: every realm's report. */
+  realmId: string | null
+  writtenAt: string
+  basedOn: string
+  summary: string
+  changes: string
+  risks: string
+  recommendations: string
+  writtenBy: string
+  changedSince: number
 }
 
 /** A machine that observed a pair, in the pair's sheet. */
@@ -1408,7 +1461,15 @@ export interface ApiServiceAccountsList {
   serviceAccounts: ApiServiceAccount[]
 }
 
-export type ApiServiceAccountAction = "created" | "updated" | "secret-rotated" | "disabled" | "enabled" | "revoked"
+export type ApiServiceAccountAction =
+  | "created"
+  | "updated"
+  | "secret-rotated"
+  | "disabled"
+  | "enabled"
+  | "revoked"
+  | "linked"
+  | "unlinked"
 
 /** `GET /service-accounts/events`: one service account lifecycle event, matching `ServiceAccountEventView`. */
 export interface ApiServiceAccountEvent {
@@ -1454,4 +1515,242 @@ export interface ApiRotatedServiceAccount {
   id: string
   clientId: string
   clientSecret: string
+}
+
+/** `POST /agent/oauth/preview`: what the approval page asks its owner to approve, matching `LinkPreview`. */
+export interface ApiLinkPreview {
+  agent: {
+    name: string
+    clientId: string
+    ownerName: string
+    scopes: ServiceAccountScope[]
+    realmScope: RealmScope
+    realmIds: string[]
+  }
+  /** Claude, ChatGPT, a desktop client, or the return address's host. */
+  client: string
+  redirectUri: string
+}
+
+/** The same, when the client's request is malformed: said, then sent back (`LinkRefusal`). */
+export interface ApiLinkRefusal {
+  error: "invalid_request" | "unsupported_response_type" | "invalid_target"
+  errorDescription: string
+  redirectTo: string
+}
+
+/** An AI client's authorization request, as `/oauth/authorize` carries it (`AuthorizeDto`). */
+export interface ApiAuthorizeRequest {
+  response_type: string
+  client_id: string
+  redirect_uri: string
+  code_challenge?: string
+  code_challenge_method?: string
+  resource?: string
+  scope?: string
+  state?: string
+}
+
+// ── Findings and the person's AI agent ────────────────────────────────────
+
+export type FindingSeverity = "critical" | "high" | "medium" | "low" | "info"
+export type FindingCategory =
+  | "scanning"
+  | "lateral-movement"
+  | "command-and-control"
+  | "exfiltration"
+  | "credential-access"
+  | "unusual-cryptography"
+  | "policy"
+  | "other"
+export type FindingConfidence = "low" | "medium" | "high"
+export type FindingStatus = "open" | "acknowledged" | "not-a-threat" | "resolved"
+
+/** What a finding suggests a person do, matching `SuggestedAction`. */
+export interface ApiSuggestedAction {
+  kind: "block_node" | "unblock_node" | "revoke_node" | "inspect_host" | "rotate_credentials" | "contact_owner" | "other"
+  nodeId: string | null
+  reason: string
+  done: { by: string; at: string } | null
+}
+
+/** A query the console can run again, as the agent ran it (`SavedQuery`). */
+export interface ApiSavedQuery {
+  tool: "search_flow_records" | "summarize_flow_records" | "compare_flow_windows"
+  arguments: Record<string, unknown>
+  label: string | null
+}
+
+/** `GET /findings`: one finding, matching `FindingView`. */
+export interface ApiFinding {
+  id: string
+  realmId: string
+  key: string | null
+  title: string
+  summary: string
+  severity: FindingSeverity
+  category: FindingCategory
+  confidence: FindingConfidence
+  status: FindingStatus
+  statusBy: "agent" | "person"
+  nodeIds: string[]
+  actions: ApiSuggestedAction[]
+  queries: ApiSavedQuery[]
+  reportedBy: string
+  previousId: string | null
+  firstSeen: string
+  lastSeen: string
+  createdAt: string
+  updatedAt: string
+  acknowledgedAt: string | null
+  evidenceCount: number
+}
+
+export interface ApiFindingEvent {
+  at: string
+  actor: "agent" | "person"
+  actorName: string
+  action: "reported" | "added" | "seen-again" | "reopened" | "updated" | "status" | "action-done"
+  details: Record<string, unknown>
+}
+
+/** A flow record as the store answers it: the fields asked for, `id` and `endTime` always. */
+export type ApiFlowRecord = Record<string, unknown> & { id: string; endTime: string }
+
+/** `GET /realms/:realmId/findings/:id`, matching `FindingDetail`. */
+export interface ApiFindingDetail extends ApiFinding {
+  /** Null without `flow-records:read`. */
+  evidence: { recordId: number; record: ApiFlowRecord; addedAt: string }[] | null
+  /** Its latest entries (at most 500), oldest of them first. */
+  timeline: ApiFindingEvent[]
+  /** How many entries its timeline has, those not answered included. */
+  timelineTotal: number
+}
+
+export type ApiSeverityCounts = Record<FindingSeverity, number>
+
+/** `GET /findings/summary`, matching `FindingSummary`. */
+export interface ApiFindingSummary {
+  from: string
+  days: number
+  open: ApiSeverityCounts
+  openByCategory: Partial<Record<FindingCategory, number>>
+  perDay: ApiSeverityCounts[]
+  newLastWeek: number
+  closedByAgentLastWeek: number
+  acknowledgeMedianMinutes: number | null
+}
+
+/** `POST /realms/:realmId/flow-records/search`, matching `FlowPage`. */
+export interface ApiFlowPage {
+  records: ApiFlowRecord[]
+  next: string | null
+  /** Record fields whose words a remote party or a host's user chose (`UNTRUSTED_FIELDS`). */
+  untrusted: string[]
+}
+
+/** `POST …/flow-records/summarize` and `…/compare`, matching `FlowSummary`. */
+export interface ApiFlowSummary {
+  groups: {
+    key: Record<string, string | number | null>
+    flows: number
+    records: number
+    bytesToServer: number
+    bytesToClient: number
+    servers: number
+    firstSeen: string
+    lastSeen: string
+  }[]
+  truncated: boolean
+  /** Group keys whose words a remote party or a host's user chose (`UNTRUSTED_GROUPS`): process, unit, user, serverName. */
+  untrusted: string[]
+}
+
+/** `GET /realms/:realmId/flow-records/coverage`, matching `Coverage`. */
+export interface ApiFlowCoverage {
+  summary: { nodes: number; observing: number; silent: number; off: number }
+  nodes: {
+    nodeId: string
+    name: string
+    role: string
+    flows: boolean
+    state: "observing" | "silent" | "off"
+    lastRecordAt: string | null
+    recordsLastHour: number
+    /** Packet copies its capture lost in the last hour, which no record shows; null where it exported none or no metrics store answered. */
+    captureLostLastHour: number | null
+  }[]
+  /** The metrics store the losses come from: where not `ok`, a null loss is unknown, not none. */
+  prometheus: "ok" | "down" | "none"
+}
+
+export type AgentTask = "hunt" | "quantum-safety"
+
+/** `GET /agent/account`: the person's own agent, matching `AgentAccountView`. */
+export interface ApiAgentAccount {
+  account: ApiServiceAccount | null
+  tasks: Record<AgentTask, boolean>
+  blockNodes: boolean
+  /**
+   * Guardian, not an admin, disabled the account when its last task went off:
+   * the next task turned on enables it again. False for one an admin disabled,
+   * and with no live account.
+   */
+  pausedByTasks: boolean
+  redirectUris: string[]
+  /** An admin set the account's end on Service accounts: turning a task on never renews it. */
+  expiryByAdmin: boolean
+}
+
+/** `POST /agent/tasks/:task/on`: the same, with the secret when this turn made the account. */
+export interface ApiAgentAccountChange extends ApiAgentAccount {
+  clientSecret?: string
+}
+
+/** `POST /agent/check-ins`: one run of a task, matching `RunView`. */
+export interface ApiAgentRun {
+  id: string
+  task: AgentTask
+  at: string
+  from: string
+  to: string
+  realms: string[]
+  recordsExamined: number
+  findingsWritten: number
+  summary: string
+  accountName: string
+  gapBefore?: boolean
+}
+
+/** `GET /agent/runs/last`: where the next run of a task starts, matching `NextRun`; null with no agent or no realm covered. */
+export interface ApiAgentNextRun {
+  task: AgentTask
+  /** The earliest of where each covered realm's latest checked-in span ended, and one cadence back for a realm never named in one. */
+  from: string
+  /** The realm furthest behind: the realm checked in longest ago (a realm never named first); the realm asked for, for a run of one. */
+  behind: string
+  /** That realm's last check-in; null while it was never named in one. */
+  run: ApiAgentRun | null
+}
+
+/** `GET /agent/tasks`: each task's schedule and check-in state, matching `TaskState`. */
+export interface ApiAgentTask {
+  task: AgentTask
+  enabled: boolean
+  cadenceMinutes: number
+  lastCheckIn: ApiAgentRun | null
+  state: "never" | "on-time" | "overdue"
+  /** Twice the cadence after the earliest of when each covered realm was last checked in (a realm never named, when it was made); null before the first, and while the task is off. */
+  dueBy: string | null
+  /** The realm furthest behind, as `GET /agent/runs/last` names it: the realm checked in longest ago (a realm never named first); null while the task is off or never ran. */
+  behind: string | null
+}
+
+/** `GET /agent/account/links`: an AI client linked by OAuth, matching `LinkView`. */
+export interface ApiAgentLink {
+  id: string
+  client: string
+  redirectUri: string
+  createdAt: string
+  usedAt: string
 }

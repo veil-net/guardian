@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { isServiceAccount } from './principal-kind';
 import {
   ALLOW_ROLES_KEY,
   ANY_ACCOUNT_KEY,
@@ -24,7 +25,6 @@ import {
 import {
   isUserOnlyRole,
   onTheLadder,
-  SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
   type PrincipalRole,
 } from './roles';
@@ -96,7 +96,7 @@ export class RolesGuard implements CanActivate {
     // `@AnyAccount()` routes and non-`@HumanOnly()` routes declaring a
     // service-account-grantable `@RequirePermission(...)`. Everything else
     // fails closed with 403.
-    if (user.kind === 'service' || user.roles.includes(SERVICE_ACCOUNT_ROLE)) {
+    if (isServiceAccount(user)) {
       const held = (user.scopes ?? []).filter((s) =>
         isServiceAccountPermission(s),
       );
