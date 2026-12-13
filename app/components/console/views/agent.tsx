@@ -110,7 +110,7 @@ function Agent() {
             params={params}
             set={set}
             summary={summary}
-            tasks={{ hunt, isPending: tasks.isPending, error: tasks.error }}
+            tasks={{ hunt, isPending: tasks.isPending, error: tasks.data ? null : tasks.error }}
           />
         </>
       )}

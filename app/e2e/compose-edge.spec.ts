@@ -19,7 +19,8 @@ test.skip(({ isMobile }) => isMobile, "the same file on every screen")
  * inline). A secret is the API's by its name or by the file the top-level
  * `secrets:` reads it from. What it cannot follow fails rather than being
  * skipped: a merge in another form or inside a key, an alias where a key's
- * entries would be, a mounted secret whose file it cannot find, and an
+ * entries would be, a mounted secret whose file it cannot find or cannot
+ * follow (a variable, a path out of the project or an absolute one), and an
  * `extends`, `env_file` or `configs`, whose contents it does not look into.
  */
 function compose(): string[] {
@@ -127,7 +128,13 @@ function secretsOf(block: string[]): string[] {
   })
 }
 
-/** The file a secret is read from, as the top-level `secrets:` names it (`./` dropped), or null where it names none. */
+/**
+ * The file a secret is read from, as the top-level `secrets:` names it, or
+ * null where it names none: relative to the project, a leading `${PWD}/` or
+ * `$PWD/` read as `./`, and normalised (`secrets/x`). One that still names a
+ * variable, leaves the project or is absolute is answered as written, and is
+ * one this reader cannot follow (`unfollowable`).
+ */
 function fileOf(lines: string[], secret: string): string | null {
   const top = lines.indexOf("secrets:")
   if (top < 0) return null
@@ -137,18 +144,21 @@ function fileOf(lines: string[], secret: string): string | null {
   for (const l of block.slice(at + 1)) {
     if (!/^ {4}/.test(l)) break
     const file = /^ {4}file\s*:\s*(.+?)\s*(#.*)?$/.exec(l)?.[1]
-    if (file !== undefined) return unquote(file).replace(/^\.\//, "")
+    if (file !== undefined) return path.posix.normalize(unquote(file).replace(/^\$(\{PWD\}|PWD)\//, "./"))
   }
   return null
 }
+
+/** A secret's file this reader cannot compare with the API's: it names a variable, leaves the project or is absolute. */
+const unfollowable = (file: string) => file.includes("$") || file.split("/").includes("..") || file.startsWith("/")
 
 /**
  * What hands a service any of the API's secrets: a secret the API mounts, by
  * its name or its file, a volume of a secrets directory (by any path) or of
  * the whole project, or an environment entry naming the database's address,
  * the seal key or a mounted secret's file; and what this reader cannot look
- * into: a secret whose file it cannot find, an `extends`, `env_file` or
- * `configs`.
+ * into: a secret whose file it cannot find or follow, an `extends`,
+ * `env_file` or `configs`.
  */
 function apiSecretsIn(lines: string[], name: string): string[] {
   const api = new Set(secretsOf(service(lines, "api")))
@@ -160,6 +170,7 @@ function apiSecretsIn(lines: string[], name: string): string[] {
     const file = fileOf(lines, s)
     if (api.has(s)) found.push(`secret ${s}`)
     else if (file === null) found.push(`secret ${s}, whose file this reader cannot find`)
+    else if (unfollowable(file)) found.push(`secret ${s}, from ${file}, which this reader cannot follow`)
     else if (apiFiles.has(file)) found.push(`secret ${s}, from the API's ${file}`)
   }
   for (const lines of entriesOf(block, "volumes") ?? []) {
@@ -240,6 +251,8 @@ test("the secrets check sees a secret in each form it reads, and fails on what i
     "  mcp-extends:",
     "    extends:",
     "      service: api",
+    "  mcp-spelled:",
+    "    secrets: [seal_pwd, seal_far, seal_var, seal_abs]",
     "secrets:",
     "  guardian_seal_key:",
     "    file: ./secrets/guardian_seal_key",
@@ -247,6 +260,14 @@ test("the secrets check sees a secret in each form it reads, and fails on what i
     '    file: "secrets/guardian_seal_key"',
     "  mcp_own:",
     "    environment: MCP_OWN",
+    "  seal_pwd:",
+    "    file: ${PWD}/secrets//./guardian_seal_key",
+    "  seal_far:",
+    "    file: ../guardian/secrets/guardian_seal_key",
+    "  seal_var:",
+    "    file: ${SECRETS_DIR}/guardian_seal_key",
+    "  seal_abs:",
+    "    file: /srv/guardian/secrets/guardian_seal_key",
   ]
   expect(apiSecretsIn(lines, "mcp")).toEqual([
     "secret guardian_seal_key",
@@ -274,6 +295,14 @@ test("the secrets check sees a secret in each form it reads, and fails on what i
     "secret mcp_own, whose file this reader cannot find",
   ])
   expect(apiSecretsIn(lines, "mcp-extends")).toEqual(["extends, which this reader does not look into"])
+  // The API's file spelled another way is still its file; a path that leaves the project or names a variable
+  // cannot be followed.
+  expect(apiSecretsIn(lines, "mcp-spelled")).toEqual([
+    "secret seal_pwd, from the API's secrets/guardian_seal_key",
+    "secret seal_far, from ../guardian/secrets/guardian_seal_key, which this reader cannot follow",
+    "secret seal_var, from ${SECRETS_DIR}/guardian_seal_key, which this reader cannot follow",
+    "secret seal_abs, from /srv/guardian/secrets/guardian_seal_key, which this reader cannot follow",
+  ])
   // What this reader cannot follow fails, rather than leaving its keys out: a merge in another form or inside a
   // key, and an alias where a key's entries would be.
   expect(() => service(["  odd:", "    <<: *a, *b"], "odd")).toThrow(/does not follow/)

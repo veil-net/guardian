@@ -635,6 +635,31 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
   })
 
+  test("figures already read stay when a later read of them fails", async ({ page }) => {
+    expectRefusal(page, 503)
+    let reads = 0
+    await page.route("**/api/guardian/findings/summary?*", (route) => {
+      reads++
+      return reads === 1
+        ? route.fallback()
+        : route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
+    })
+    await page.goto("/protect/agent")
+    const figures = page.getByRole("region", { name: "The agent's figures" })
+    const open = figures.getByRole("group", { name: "Findings · Open" })
+    await expect(open.getByText("6", { exact: true })).toBeVisible()
+    const failedRead = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === "/api/guardian/findings/summary" && r.status() === 503
+    )
+    await page.getByRole("button", { name: "Refresh findings" }).click()
+    expect(await (await failedRead).finished()).toBeNull()
+    await page.evaluate(
+      () => new Promise((done) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)), 0))
+    )
+    await expect(open.getByText("6", { exact: true })).toBeVisible()
+    await expect(figures.getByText("Could not be read.")).toHaveCount(0)
+  })
+
   test("prompts already read stay when a later read of the tasks fails", async ({ page }) => {
     expectRefusal(page, 503)
     let reads = 0
