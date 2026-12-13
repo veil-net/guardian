@@ -898,6 +898,7 @@ export function createFixtureFindings(
         off: rows.filter((r) => r.state === "off").length,
       },
       nodes: rows,
+      prometheus: "ok",
     }
   }
 

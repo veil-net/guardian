@@ -611,6 +611,7 @@ describe('FlowQueryService', () => {
         null,
         null,
       ]);
+      expect(coverage.prometheus).toBe('none');
       expect(prometheus.instant).not.toHaveBeenCalled();
     });
 
@@ -632,6 +633,7 @@ describe('FlowQueryService', () => {
         42,
         null,
       ]);
+      expect(coverage.prometheus).toBe('ok');
     });
 
     it('answers coverage without the capture’s losses when the metrics store cannot', async () => {
@@ -646,6 +648,8 @@ describe('FlowQueryService', () => {
         state: 'observing',
         captureLostLastHour: null,
       });
+      // Said, so an agent tells a store that is down from a capture that lost nothing.
+      expect(coverage.prometheus).toBe('down');
     });
 
     it('does not hide an error that is not the metrics store’s being down', async () => {

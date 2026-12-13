@@ -585,7 +585,7 @@ export function registerHuntTools(
     {
       title: 'Get Observer Coverage',
       description:
-        'Which of a realm’s nodes are observed: sending records in the last hour, silent, or not sending flows at all. Read it first: a node not observed shows nothing, which is not the same as nothing happening.',
+        'Which of a realm’s nodes are observed: sending records in the last hour, silent, or not sending flows at all, with the packet copies each node’s capture lost in the last hour. Read it first: a node not observed shows nothing, which is not the same as nothing happening. `prometheus` says whether the metrics store those losses come from was read (`ok`), is `down`, or is `none`: where it is not `ok`, a null loss is unknown, not none.',
       inputSchema: { realmId: REALM },
       annotations: READ_ONLY,
     },

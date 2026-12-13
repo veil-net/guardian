@@ -32,6 +32,7 @@ import {
 import { flowRecords, nodes } from '../database/schema';
 import {
   fromStore,
+  type StoreState,
   PrometheusClient,
 } from '../observability/prometheus.client';
 import { nodesMatcher } from '../observability/promql';
@@ -127,6 +128,12 @@ export interface CoverageNode {
 export interface Coverage {
   summary: { nodes: number; observing: number; silent: number; off: number };
   nodes: CoverageNode[];
+  /**
+   * The metrics store the capture's losses come from: read (`ok`), down, or
+   * none configured. Where it is not `ok`, every `captureLostLastHour` is null
+   * because it could not be read, not because nothing was lost.
+   */
+  prometheus: StoreState;
 }
 
 /**
@@ -416,7 +423,7 @@ export class FlowQueryService {
         .orderBy(asc(nodes.name)),
     );
 
-    const lost = await this.captureLost(rows.map((n) => n.id));
+    const { prometheus, lost } = await this.captureLost(rows.map((n) => n.id));
     const list: CoverageNode[] = rows.map((n) => {
       const on = n.flows && n.exports;
       return {
@@ -438,6 +445,7 @@ export class FlowQueryService {
         off: list.filter((n) => n.state === 'off').length,
       },
       nodes: list,
+      prometheus,
     };
   }
 
@@ -445,26 +453,32 @@ export class FlowQueryService {
    * Each node's packet copies its capture lost in the last hour, as anchor
    * counts them (`anchor_observe_capture_dropped_total`), in one instant
    * query. Empty where no metrics store is configured or it is down
-   * (`fromStore`): coverage goes on without it.
+   * (`fromStore`), which `prometheus` says: coverage goes on without it.
    */
-  private async captureLost(ids: string[]): Promise<Map<string, number>> {
+  private async captureLost(
+    ids: string[],
+  ): Promise<{ prometheus: StoreState; lost: Map<string, number> }> {
+    const configured = this.prometheus.configured();
     const matcher = nodesMatcher(ids);
-    if (!matcher) return new Map();
-    const { samples = [] } = await fromStore(
-      this.prometheus.configured(),
+    // No node to ask about: nothing to read, and the store's state is only whether there is one.
+    if (!matcher)
+      return { prometheus: configured ? 'ok' : 'none', lost: new Map() };
+    const { prometheus, samples = [] } = await fromStore(
+      configured,
       async () => ({
         samples: await this.prometheus.instant(
           `sum by (guardian_node) (increase(anchor_observe_capture_dropped_total{${matcher}}[1h]))`,
         ),
       }),
     );
-    return new Map(
+    const lost = new Map(
       samples.flatMap((s) =>
         s.labels.guardian_node
           ? [[s.labels.guardian_node, Math.round(s.value)] as const]
           : [],
       ),
     );
+    return { prometheus, lost };
   }
 
   /** A summary of the rows `where` matches, grouped. */

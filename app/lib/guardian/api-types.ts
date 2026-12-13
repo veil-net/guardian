@@ -1680,6 +1680,8 @@ export interface ApiFlowCoverage {
     /** Packet copies its capture lost in the last hour, which no record shows; null where it exported none or no metrics store answered. */
     captureLostLastHour: number | null
   }[]
+  /** The metrics store the losses come from: where not `ok`, a null loss is unknown, not none. */
+  prometheus: "ok" | "down" | "none"
 }
 
 export type AgentTask = "hunt" | "quantum-safety"

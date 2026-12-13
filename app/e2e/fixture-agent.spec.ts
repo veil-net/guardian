@@ -539,6 +539,8 @@ test.describe("the agent's findings", () => {
       if (n.state === "observing") expect(typeof n.captureLostLastHour).toBe("number")
       else expect(n.captureLostLastHour).toBeNull()
     }
+    // The metrics store those counts come from, as the API says it.
+    expect(office.prometheus).toBe("ok")
     expect(api("GET", "/realms/nope/flow-records/coverage").status).toBe(404)
   })
 

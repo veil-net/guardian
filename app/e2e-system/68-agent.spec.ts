@@ -252,6 +252,8 @@ test("a scripted AI client hunts the flow store over MCP and writes a finding fo
   // As the prompt says: who is observed first.
   const coverage = await tool(request, "get_observer_coverage", { realmId })
   expect(JSON.stringify(coverage)).toContain(clientNode)
+  // The stack's metrics store, read for the capture's losses.
+  expect(coverage.prometheus).toBe("ok")
 
   // A broad summary of the window, as the prompt asks, with no port filter: what each node reached on each port.
   type Group = { key: { node: string; port: number | string }; bytesToServer: number }
