@@ -1955,6 +1955,7 @@ check_range GUARDIAN_DELEGATION_DAYS 1 3650 days
 check_range GUARDIAN_RENEWAL_LEAD_DAYS 1 365 days
 check_range GUARDIAN_INBAND_INTERVAL_SECONDS 5 300 seconds
 check_range GUARDIAN_METRIC_INTERVAL_SECONDS 5 3600 seconds
+check_range GUARDIAN_RECORD_RETENTION_DAYS 1 90 days
 
 # And against each other, at the API's defaults where unset. Both are settings
 # that run, and neither does what it says: a lead as long as the delegation has

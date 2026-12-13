@@ -20,7 +20,7 @@ accurate (`workflow.md` step 8). Paths are relative to the guardian root.
 | `collector/`, `prometheus/` | `Dockerfile` + `config.yaml` / `prometheus.yml` |
 | `node-fips/Dockerfile`, `build-node-fips.sh` | Optional FIPS Node base: OpenSSL 3.1.2 FIPS provider, `--tag`, `--push`, `--platform`, `--force` |
 | `api/` | NestJS: `src/{accounts,agent,anchor,audit,auth,common,config,conflux,conflux-node,crypto,database,findings,flow-records,guardian,health,inventory,observability,pki,realm,realm-control,service-accounts}` (`auth/permissions.ts`: authoritative 17-resource `<resource>:read\|write` RBAC catalogue; `common/`: paging, CSV streaming and file answers every log shares; `keycloak.ts`, the base every Keycloak service client extends: token, retry, deadline, refusals in the client's own words; `turns.ts`, work one at a time, each after the last has settled, whole or per key; `backoff.ts`, the pace of whatever waits on the signer), `src/testing/` (spec support), `proto/anchor/v1/` + `proto/anchor.lock.json`, ts-proto output in `src/anchor/gen/`, `scripts/` (proto tooling; `conflux.mjs`, which stages a conflux release in the image), `drizzle/` (ordered incremental Drizzle SQL migrations), `test/` e2e (`support/traveller-stub.mjs` is the traveller stub), gitignored `.bin/` (protoc) and `conflux-local/` (setup.sh `--conflux`). `src/conflux/`: `conflux.release.ts` (fetch, check, stage), `conflux.updater.ts` (hourly, on trial), `conflux.pin.ts` (the realm id the credential's genesis makes, proven against `anchord`), `conflux.service.ts`/`.controller.ts` (`GET /conflux`, `GET /conflux/:name`, `POST /conflux/check`) |
-| `mcp/` | NestJS MCP server (`mcp/Dockerfile`, `src/{auth,common,config,guardian,health,mcp}`): Streamable HTTP MCP endpoint for service accounts (`guardian-sa-*`), tool/prompt gating on the `<resource>:read\|write` RBAC catalogue |
+| `mcp/` | NestJS MCP server (`mcp/Dockerfile`, `src/{auth,common,config,guardian,health,mcp,oauth}`, `src/testing/` spec support outside the build): Streamable HTTP MCP endpoint for service accounts (`guardian-sa-*`), tool/prompt gating on the `<resource>:read\|write` RBAC catalogue; `oauth/`, the OAuth metadata and `POST /oauth/token` a person's agent is linked by in Claude or ChatGPT |
 | `app/` | Next.js BFF and console: `app/` (including VeilNet globe brand icons `icon.svg`, `favicon.ico`, `apple-icon.png`), `components/`, `hooks/`, `lib/`, `stores/`, `e2e/` (Playwright + baselines), `e2e-live/`, `e2e-system/` (the system suite's specs, `playwright.system.config.ts`) |
 | `ci/run.sh` | Run a package command in a container. |
 | `ci/tree/` | The CI tree: genesis, parent and guardian realm, keys committed; `guardian.credentials` is what the suites sign beneath (`README.md` there) |
@@ -170,12 +170,13 @@ ci/run.sh $N api pnpm test [path]              # unit, under --experimental-vm-m
   Debian. Check `journalctl -u conflux` in a kept node's container before
   suspecting the image; where the host has no IPv6, the system suite in CI is
   the conflux run.
-- **Drizzle:** `drizzle.config.ts` generates only, with no DB connection. The
-  schema is one migration: a change to `schema.ts` regenerates it with
-  `(cd api && rm -rf drizzle && pnpm db:generate initial_schema)` (Rule 4: no
-  upgrade path, so nothing is appended). It is applied at boot by
-  `database.module.ts` from `drizzle/`. `pnpm exec drizzle-kit generate --name
-  probe` answering "No schema changes" is the drift check.
+- **Drizzle:** `drizzle.config.ts` generates only, with no DB connection.
+  Deployments upgrade in place (Rule 4), so a change to `schema.ts` appends one
+  generated migration, `(cd api && pnpm db:generate <what_it_does>)`, and never
+  edits one already on `main`; the SQL, the snapshot and the journal are the
+  tool's alone. They are applied at boot by `database.module.ts` from
+  `drizzle/`. `pnpm exec drizzle-kit check`, and `pnpm exec drizzle-kit generate
+  --name probe` answering "No schema changes", are the drift check.
 - **Proto:** `(cd api && PROTOC=$(command -v protoc) pnpm proto:sync && pnpm proto && pnpm proto:check)`.
   The lock covers the import closure of `credentials.proto`, `lifecycle.proto` and
   `node.proto` (`ROOTS` in `api/scripts/proto-lock.mjs`). ts-proto options are

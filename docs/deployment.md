@@ -84,6 +84,7 @@ file permissions. Shipping them to your SIEM is a host integration.
 |---|---|---|
 | `/auth/*` | Keycloak | Operator browsers (sign-in and admin console) |
 | `/mcp`, `/mcp/*` | MCP server | AI agents and automation using scoped service accounts ([mcp.md](mcp.md)) |
+| `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/*`, `/.well-known/oauth-authorization-server`, `/oauth/token` | MCP server | AI clients linking a person's agent over OAuth ([mcp.md](mcp.md#linking-an-ai-client-with-oauth)); the approval page, `/oauth/authorize`, is the app's |
 | `POST /nodes/<id>/credential` | API | Nodes renewing credentials (including expired nodes unable to join the overlay) |
 | `GET /ca/<authority>/{ca.crl,root.crl,chain.pem,root.pem}` | API (public) | Relying parties fetching CRLs and CA certificates ([certificates.md](certificates.md)) |
 | `/opentelemetry.proto.collector.*` | Collector | Nodes exporting OTLP/gRPC telemetry |
@@ -590,8 +591,26 @@ evidence and timeline, each person's agent account, and its runs and schedules
 agent. `0006_agent_links` adds the AI clients a person linked to their agent
 over OAuth and the one-minute codes their approval made
 ([mcp.md](mcp.md#linking-an-ai-client-with-oauth)). The MCP server now reads
-`GUARDIAN_API_URL`, and caddy routes `/.well-known/oauth-*` and `/oauth/token`
-to it: redeploy both.
+`GUARDIAN_API_URL`, and caddy routes `/.well-known/oauth-protected-resource`
+(and below it), `/.well-known/oauth-authorization-server` and `/oauth/token` to
+it: redeploy both.
+
+`0007_agent_plans` adds what an AI agent writes for Discover: `agent_plans`
+(its analyses of a realm's migration plan, each over one inventory window) and
+`agent_narratives` (its sections for a readiness report, one realm's or every
+realm's). Both are empty until an agent publishes, and keep every publication.
+`evidence_downloads` gains `narrative_id`, the sections a recorded report
+carried, null for one without them; its foreign key is `RESTRICT`, so a
+narrative a recorded report names cannot be deleted.
+
+`0008_flow_keys_and_agent_pause` keys a flow record by its node, its end, its
+flow and its start (a flow that ends idle right after a record of it ended keeps
+both records), drops `flow_records.received_at`, and indexes servers and server
+names without case for the hunt's searches. It adds the `agent_plans_window_valid`
+check, which holds an agent's plan to `24h`, `7d`, `30d` or `90d`; keeps
+findings' times to the millisecond; requires a name on every finding event; and
+adds `agent_accounts.paused_by_tasks`, set while guardian itself has disabled an
+agent's account because every task is off.
 
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
@@ -605,6 +624,7 @@ docker compose exec -T postgres pg_dump -U postgres -d guardian --data-only \
   -t evidence_packs -t evidence_downloads -t access_reviews -t access_review_items \
   -t audit_test_transitions -t audit_test_settings \
   -t audits -t audit_members -t audit_requests -t audit_request_comments \
+  -t agent_narratives \
   | gzip > guardian-records-$(date -u +%F).sql.gz
 
 docker compose stop api

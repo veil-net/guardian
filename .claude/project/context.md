@@ -144,7 +144,9 @@ forks, and no paid tier anywhere.
     blocks only by calling `block_node` itself with `node-control:write`.
     Each admin or manager may link one agent, a service account of their own
     that never holds more than they do (a manager's: their realms, no plan, no
-    blocking); its runs and schedule are its own, findings are shared per realm.
+    blocking), and comes down with them when an admin changes their role,
+    realms or account; with every task off it is disabled. Its runs and
+    schedule are its own, findings are shared per realm.
     Claude and ChatGPT link it by OAuth (code + PKCE, the agent's own client id
     and secret): the owner alone approves, and the token is the agent's own
     Keycloak token, so guardian's roles decide what it does.
