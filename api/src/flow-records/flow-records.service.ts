@@ -279,6 +279,9 @@ function row(f: ObservedFlow, realmId: string): NewRecord {
       ...(r.offeredCiphers
         ? { 'tls.client.supported_ciphers': r.offeredCiphers }
         : {}),
+      // How many entries a client offered of a list the collector cut,
+      // beside the list (`tls.alpn.offered`): the store's alone too.
+      ...r.offered,
     },
   };
 }

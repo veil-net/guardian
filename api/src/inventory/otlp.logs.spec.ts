@@ -129,6 +129,8 @@ describe('observedFlows', () => {
             'TLS_AES_256_GCM_SHA384',
             'TLS_CHACHA20_POLY1305_SHA256',
           ],
+          // No list was cut, so no count.
+          offered: {},
         },
       },
     ]);
@@ -184,6 +186,7 @@ describe('observedFlows', () => {
         'TLS_AES_256_GCM_SHA384',
         'TLS_CHACHA20_POLY1305_SHA256',
       ],
+      offered: {},
     });
 
     // A direct path names no relays, which is not the same as none recorded.
@@ -378,6 +381,36 @@ describe('observedFlows', () => {
     );
     expect(flow.evidence['ssh.client_kex']).toHaveLength(64);
     expect(flow.bytesToServer).toBe(0);
+  });
+
+  it('reads how many entries a client offered of each list the collector cut, for the flow store alone', () => {
+    const [flow] = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({
+          'guardian.offered.tls.client.supported_ciphers': 4_000,
+          [`guardian.offered.${P}tls.supported_groups`]: 8_163,
+          [`guardian.offered.${P}tls.key_share_groups`]: 0,
+          [`guardian.offered.${P}tls.signature_schemes`]: -1,
+          [`guardian.offered.${P}tls.alpn`]: '3000',
+          [`guardian.offered.${P}ssh.client_kex`]: 2n ** 60n,
+          // Not a list the collector cuts: not read.
+          [`guardian.offered.${P}relays`]: 9,
+        }),
+      ]),
+    ).flows;
+
+    expect(flow.record.offered).toEqual({
+      'tls.client.supported_ciphers.offered': 4_000,
+      'tls.supported_groups.offered': 8_163,
+      'tls.key_share_groups.offered': 0,
+    });
+    // The inventory folds what it always did: no count among its evidence.
+    expect(
+      Object.keys(flow.evidence).filter((k) => k.endsWith('.offered')),
+    ).toEqual([]);
+
+    const [whole] = observedFlows(exportLogs(NODE, [observedFlow()])).flows;
+    expect(whole.record.offered).toEqual({});
   });
 
   it('keeps the first 64 cipher suites a client offered, for the flow store alone', () => {

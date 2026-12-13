@@ -187,6 +187,31 @@ describe('FlowRecordsService', () => {
     });
   });
 
+  it('keeps beside a list the collector cut how many entries the client offered', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          'guardian.offered.tls.client.supported_ciphers': 4_000,
+          [`guardian.offered.${P}tls.alpn`]: 70,
+          // A list dropped whole still says how long it was.
+          [`${P}ssh.client_kex`]: undefined,
+          [`guardian.offered.${P}ssh.client_kex`]: 1,
+        }),
+      ]),
+    );
+
+    const details = JSON.parse(
+      firstRow(inserts()[0]).details as string,
+    ) as Record<string, unknown>;
+    expect(details).toMatchObject({
+      'tls.client.supported_ciphers.offered': 4_000,
+      'tls.alpn.offered': 70,
+      'ssh.client_kex.offered': 1,
+    });
+    expect(details['tls.alpn']).toEqual(['h2', 'http/1.1']);
+    expect(details).not.toHaveProperty('ssh.client_kex');
+  });
+
   it('puts an overlay record’s path, its owner and its payload in their columns', async () => {
     await ingest(
       batch([

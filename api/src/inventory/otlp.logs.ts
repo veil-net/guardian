@@ -105,6 +105,13 @@ export interface RecordDetail {
    * The inventory never reads it.
    */
   offeredCiphers: string[] | null;
+  /**
+   * How many entries the client offered of each list the collector cut (or,
+   * its first entry alone too long, dropped), by the list's name in the store
+   * and `.offered`: `tls.alpn.offered`. Only where the collector counted one:
+   * a list kept whole has none. The inventory never reads it.
+   */
+  offered: Record<string, number>;
 }
 
 /** What one request held. */
@@ -161,6 +168,22 @@ const MAX_LIST = 128;
  * holds the two together).
  */
 export const MAX_OFFERED = 64;
+
+/**
+ * The lists the collector cuts, by the attribute anchor writes. For each it
+ * cuts, it writes the list's length first, under `OFFERED_COUNT` and the
+ * list's key (collector/config.yaml, `transform/records`).
+ */
+export const OFFERED_LISTS = [
+  'tls.client.supported_ciphers',
+  `${P}tls.supported_groups`,
+  `${P}tls.key_share_groups`,
+  `${P}tls.signature_schemes`,
+  `${P}tls.alpn`,
+  `${P}ssh.client_kex`,
+] as const;
+/** Guardian's own prefix for a cut list's length: anchor writes nothing under it. */
+export const OFFERED_COUNT = 'guardian.offered.';
 
 /**
  * The handshake facts kept as evidence, by the name the detail sheet shows:
@@ -343,7 +366,24 @@ function recordDetail(
           .slice(0, MAX_OFFERED)
           .map((v) => clean(v, MAX_SHAPE))
       : null,
+    offered: offeredCounts(a),
   };
+}
+
+/**
+ * Each count the collector wrote of a list it cut, as a non-negative integer,
+ * by the name the store keeps the list under (`EVIDENCE`'s, less anchor's
+ * prefix) and `.offered`. Anything else under guardian's prefix is not read.
+ */
+function offeredCounts(a: Map<string, Value>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of OFFERED_LISTS) {
+    const n = integer(a.get(`${OFFERED_COUNT}${key}`));
+    if (n === null || n < 0) continue;
+    const name = key.startsWith(P) ? key.slice(P.length) : key;
+    out[`${name}.offered`] = n;
+  }
+  return out;
 }
 
 function evidence(

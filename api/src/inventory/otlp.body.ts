@@ -8,20 +8,20 @@ import { bearerMatches } from './otlp.guard';
 export const OTLP_LOGS_PATH = '/otlp/v1/logs';
 
 /**
- * The largest batch read, compressed or not: twice what a full batch of the
- * worst records anchor can write comes to past the collector's cuts, about
- * 7.6 MiB (otlp.budget.spec.ts). A batch the API refuses is every node's
+ * The largest batch read, compressed or not: three times what a full batch
+ * of the worst records anchor can write comes to past the collector's cuts,
+ * about 8.0 MiB (otlp.budget.spec.ts). A batch the API refuses is every node's
  * records for five seconds lost, so the limit follows the batch, not the
  * other way round.
  */
-export const OTLP_BODY_LIMIT = 16 * 1024 * 1024;
+export const OTLP_BODY_LIMIT = 24 * 1024 * 1024;
 
 /**
  * The ingestion route's own JSON body parser, with its own limit.
  *
  * **Mounted in `main.ts` ahead of Nest's parsers, for this path alone**, so
  * the 100 KB every other route takes stays as it is: a collector batch of 256
- * observed flows is about a megabyte of OTLP JSON, and up to 7.6 MiB of the
+ * observed flows is about a megabyte of OTLP JSON, and up to 8.0 MiB of the
  * worst records (otlp.budget.spec.ts). Nest's JSON parser then finds the body
  * read and leaves it. Named, rather than `express.json()` itself, because Nest
  * skips registering its own parser when it finds one named `jsonParser`
@@ -34,7 +34,7 @@ export const OTLP_BODY_LIMIT = 16 * 1024 * 1024;
  *
  * **The bearer first**, with `OtlpTokenGuard`'s own comparison: the guard runs
  * only once a body is parsed, so without this any container on the stack's
- * networks could have the API buffer and parse 16 MiB a request without the
+ * networks could have the API buffer and parse 24 MiB a request without the
  * token. A request without it is 401 before a byte is read.
  */
 export function otlpJsonBody(token: string, limit = OTLP_BODY_LIMIT) {

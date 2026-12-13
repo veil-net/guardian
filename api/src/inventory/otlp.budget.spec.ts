@@ -18,8 +18,9 @@ import { MAX_OFFERED } from './otlp.logs';
  * 16 KiB). A local user chooses a process's name and a cgroup's path. Nothing
  * in anchor bounds a list's length or checks a string's bytes, so the bound is
  * the collector's: each list cut to its first entries, a list of the client's
- * own strings dropped past a length, control characters stripped from every
- * string and each cut to 1 KB, and the batch's size.
+ * own strings cut further while it is past a length (dropped only when its
+ * first entry alone is), control characters stripped from every string and
+ * each cut to 1 KB, and the batch's size.
  */
 const config = readFileSync(
   join(__dirname, '..', '..', '..', 'collector', 'config.yaml'),
@@ -57,7 +58,20 @@ const cutOf = (key: string) => {
   const match = statement.exec(config);
   return { n: Number(match?.[1]), index: match?.index ?? -1 };
 };
-/** The `delete_key` that drops a list past a length of its JSON, and the length. */
+/**
+ * The `delete_index`es that cut a list further while its JSON is past a
+ * length, in the order they run: each N, the length, and where it stands.
+ */
+const trimsOf = (key: string) =>
+  [
+    ...config.matchAll(
+      new RegExp(
+        `delete_index\\(${path(key)}, (\\d+), Len\\(${path(key)}\\)\\) where Len\\(${path(key)}\\) > \\1 and Len\\(String\\(${path(key)}\\)\\) > (\\d+)`,
+        'g',
+      ),
+    ),
+  ].map((m) => ({ n: Number(m[1]), guard: Number(m[2]), index: m.index }));
+/** The `delete_key` that drops a list whose first entry alone is past a length of its JSON, and the length. */
 const guardOf = (key: string) => {
   const statement = new RegExp(
     `delete_key\\(attributes, "${escape(key)}"\\) where Len\\(String\\(${path(key)}\\)\\) > (\\d+)`,
@@ -65,6 +79,22 @@ const guardOf = (key: string) => {
   const match = statement.exec(config);
   return { n: Number(match?.[1]), index: match?.index ?? -1 };
 };
+
+/** Where the collector keeps how many entries a client offered of a list it cuts. */
+const COUNT = 'guardian.offered.';
+/** The `set` that keeps a list's length before it is cut, its condition, and where it stands. */
+const countOf = (key: string) => {
+  const statement = new RegExp(
+    `set\\(${escape(`attributes["${COUNT}${key}"]`)}, Len\\(${path(key)}\\)\\) where (.*)$`,
+    'm',
+  );
+  const match = statement.exec(config);
+  return { where: match?.[1], index: match?.index ?? -1 };
+};
+/** The statement that deletes whatever a sender wrote under guardian's names, and where it stands. */
+const SCRUB = config.indexOf(
+  'delete_matching_keys(attributes, "^guardian\\\\.offered\\\\.")',
+);
 
 /** What `transform/inventory` cuts every string attribute to, in bytes, once its control characters are stripped. */
 const CUT = at(
@@ -102,10 +132,9 @@ function exporterBytes(value: unknown): number {
 }
 
 /**
- * Bytes of a list as Go's encoding/json writes it, which is what OTTL's
- * `String` makes of a list (`json.Marshal`), so what a guard measures:
- * `JSON.stringify`'s, but for `<`, `>`, `&`, U+2028 and U+2029, which Go
- * writes as `\u` escapes.
+ * Bytes of a list as OTTL's `String` writes it (goccy/go-json's `Marshal`,
+ * with encoding/json's defaults), so what a guard measures: `JSON.stringify`'s,
+ * but for `<`, `>`, `&`, U+2028 and U+2029, which it writes as `\u` escapes.
  */
 function goJsonBytes(list: string[]): number {
   const json = JSON.stringify(list).replace(
@@ -127,6 +156,33 @@ function worstRawList(count: number, guard: number): string[] {
   return list;
 }
 
+/**
+ * What `transform/records` leaves of a list of the client's own strings, as
+ * its statements run: its first entries, then fewer while its JSON is past
+ * the guard, and nothing once even its first entry is.
+ */
+function collectorKeeps(key: string, offered: string[]): string[] | undefined {
+  let list = offered.slice(0, cutOf(key).n);
+  for (const trim of trimsOf(key)) {
+    if (list.length > trim.n && goJsonBytes(list) > trim.guard) {
+      list = list.slice(0, trim.n);
+    }
+  }
+  return goJsonBytes(list) > guardOf(key).n ? undefined : list;
+}
+
+/** How many entries `transform/records` says a client offered of a list: only where it cuts the list. */
+function collectorCounts(key: string, offered: string[]): number | undefined {
+  const kept = collectorKeeps(key, offered);
+  return kept?.length === offered.length ? undefined : offered.length;
+}
+
+/**
+ * The most entries anchor can write of a list, so the widest count: a 16 KiB
+ * handshake of one-byte ALPN entries or SSH commas.
+ */
+const MOST_OFFERED = 16_384;
+
 const repeat = (n: number, name: string) =>
   Array.from({ length: n }, () => name);
 
@@ -146,6 +202,49 @@ const TLS_ONLY = [
   'tls.curve',
 ];
 
+/** An int64 at its widest as OTLP's JSON writes it: 20 characters. */
+const INT64_MIN = -(2n ** 63n);
+/** An anchor ID's text form (internal/id), 58 characters. */
+const ANCHOR_ID = 'a'.repeat(58);
+/** An IPv6 address at its widest as Go's netip writes it, with a zone at an interface name's longest. */
+const IPV6 = `${'ffff:'.repeat(7)}ffff%${'x'.repeat(15)}`;
+
+/**
+ * Everything anchor adds to an overlay flow's record (otelbridge/records.go),
+ * each at its widest: the peer and the route's relays (`proto.MaxRelayHops`,
+ * 5), the IPv4 addresses the ends stand for, IPv6 ends, every number at
+ * int64's full width, and the longest of anchor's names where it has a choice.
+ */
+const OVERLAY = {
+  [`${P}id`]: INT64_MIN,
+  [`${P}end_reason`]: 'evicted',
+  [`${P}start_time_unix_nano`]: INT64_MIN,
+  [`${P}end_time_unix_nano`]: INT64_MIN,
+  [`${P}ip_protocol`]: 255,
+  [`${P}source`]: 'overlay',
+  [`${P}role`]: 'forwarded',
+  [`${P}interface`]: INT64_MIN,
+  'network.type': 'ipv6',
+  'client.address': IPV6,
+  'client.port': 65_535,
+  'server.port': 65_535,
+  [`${P}server.ip`]: IPV6,
+  [`${P}to_server.packets`]: INT64_MIN,
+  [`${P}to_server.bytes`]: INT64_MIN,
+  [`${P}to_client.packets`]: INT64_MIN,
+  [`${P}to_client.bytes`]: INT64_MIN,
+  [`${P}key_exchange`]: 'classical',
+  [`${P}standing`]: 'non-nist',
+  [`${P}lagging`]: 'unknown',
+  'network.protocol.name': 'memcached',
+  'anchor.peer': ANCHOR_ID,
+  [`${P}relays`]: repeat(5, ANCHOR_ID),
+  [`${P}client.ipv4`]: '255.255.255.255',
+  [`${P}server.ipv4`]: '255.255.255.255',
+  'user.id': '4294967295',
+  'process.pid': INT64_MIN,
+};
+
 /**
  * The two worst records anchor can write, past the collector: a TLS flow's
  * and an SSH flow's (a stream is one or the other, inspect/stream.go `Facts`).
@@ -159,7 +258,9 @@ function worstRecords() {
     [`${P}unit`]: quoted,
   };
   const tls = observedFlow({
+    ...OVERLAY,
     ...local,
+    [`${P}quic.version`]: INT64_MIN,
     'server.address': quoted,
     'tls.client.server_name': quoted,
     'tls.cipher': LONGEST_SUITE,
@@ -172,12 +273,19 @@ function worstRecords() {
       cutOf(RAW_LISTS[0]).n,
       guardOf(RAW_LISTS[0]).n,
     ),
+    ...Object.fromEntries(
+      LISTS.filter((key) => key !== `${P}ssh.client_kex`).map((key) => [
+        `${COUNT}${key}`,
+        MOST_OFFERED,
+      ]),
+    ),
     [`${P}tls.certificate.public_key`]: 'ml-dsa-87',
     [`${P}tls.certificate.key_bits`]: 4096,
     [`${P}tls.certificate.signature`]: 'SHA512-RSAPSS',
   });
   const ssh = observedFlow({
     ...Object.fromEntries(TLS_ONLY.map((key) => [key, undefined])),
+    ...OVERLAY,
     ...local,
     'server.address': quoted,
     [`${P}protocol`]: 'ssh',
@@ -188,6 +296,7 @@ function worstRecords() {
     [`${P}ssh.cipher`]: quoted,
     [`${P}ssh.client_software`]: quoted,
     [`${P}ssh.server_software`]: quoted,
+    [`${COUNT}${P}ssh.client_kex`]: MOST_OFFERED,
     [`${P}ssh.client_kex`]: worstRawList(
       cutOf(RAW_LISTS[1]).n,
       guardOf(RAW_LISTS[1]).n,
@@ -216,12 +325,45 @@ describe('the collector’s batches to the API', () => {
     );
   });
 
-  it('drops a list of the client’s own strings only once it is cut, and only past a length', () => {
+  it('trims a list of the client’s own strings further while it is past a length, and drops it only when its first entry alone is', () => {
     for (const key of RAW_LISTS) {
       const guard = guardOf(key);
+      const trims = trimsOf(key);
       expect({ key, guard: guard.n }).toEqual({ key, guard: 1024 });
-      expect(guard.index).toBeGreaterThan(cutOf(key).index);
+      expect({ key, trims: trims.map((t) => [t.n, t.guard]) }).toEqual({
+        key,
+        trims: [
+          [16, guard.n],
+          [4, guard.n],
+          [1, guard.n],
+        ],
+      });
+      // Cut by count first, then trimmed in turn, then the drop.
+      const order = [
+        cutOf(key).index,
+        ...trims.map((t) => t.index),
+        guard.index,
+      ];
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(cutOf(key).index).toBeGreaterThanOrEqual(0);
     }
+    const kex = `${P}ssh.client_kex`;
+    // 30 methods of 33 characters, 1,081 bytes as JSON: its first 16.
+    const thirty = Array.from(
+      { length: 30 },
+      (_, i) => `gss-group14-sha256-${String(i).padStart(14, '0')}`,
+    );
+    expect(goJsonBytes(thirty)).toBe(1_081);
+    expect(collectorKeeps(kex, thirty)).toEqual(thirty.slice(0, 16));
+    // 64 names of 250 bytes keep 4 (1,013 bytes); of 255, only the first.
+    const long = (n: number) =>
+      Array.from({ length: 64 }, (_, i) => `${i}`.padEnd(n, 'x'));
+    expect(collectorKeeps(kex, long(250))).toEqual(long(250).slice(0, 4));
+    expect(collectorKeeps(`${P}tls.alpn`, long(255))).toEqual(
+      long(255).slice(0, 1),
+    );
+    // One name of 16,000 bytes, past the guard alone: dropped.
+    expect(collectorKeeps(kex, ['a'.repeat(16_000)])).toBeUndefined();
     // A client's ordinary lists pass: a browser's ALPN, OpenSSH 10's kex.
     expect(goJsonBytes(['h2', 'http/1.1'])).toBeLessThan(1024);
     const openssh = [
@@ -239,6 +381,39 @@ describe('the collector’s batches to the API', () => {
       'diffie-hellman-group14-sha256',
     ];
     expect(goJsonBytes(openssh) * 2).toBeLessThan(1024);
+    expect(collectorKeeps(kex, openssh)).toEqual(openssh);
+  });
+
+  it('keeps how many entries a client offered of each list it cuts, before cutting it, and of no list it keeps whole', () => {
+    expect(SCRUB).toBeGreaterThanOrEqual(0);
+    for (const key of LISTS) {
+      const count = countOf(key);
+      const cut = cutOf(key);
+      const expected = RAW_LISTS.includes(key as (typeof RAW_LISTS)[number])
+        ? `Len(attributes["${key}"]) > ${cut.n} or Len(String(attributes["${key}"])) > ${guardOf(key).n}`
+        : `Len(attributes["${key}"]) > ${cut.n}`;
+      expect({ key, where: count.where }).toEqual({ key, where: expected });
+      // A sender's own count is gone first; the length is read before the cut.
+      expect(count.index).toBeGreaterThan(SCRUB);
+      expect(count.index).toBeLessThan(cut.index);
+    }
+    const kex = `${P}ssh.client_kex`;
+    const groups = `${P}tls.supported_groups`;
+    expect(collectorCounts(groups, repeat(8_163, LONGEST_GROUP))).toBe(8_163);
+    expect(collectorCounts(groups, repeat(64, LONGEST_GROUP))).toBeUndefined();
+    const thirty = Array.from(
+      { length: 30 },
+      (_, i) => `gss-group14-sha256-${String(i).padStart(14, '0')}`,
+    );
+    expect(collectorCounts(kex, thirty)).toBe(30);
+    expect(collectorCounts(kex, thirty.slice(0, 16))).toBeUndefined();
+    // Dropped, and still counted: its absence is explained.
+    expect(collectorCounts(kex, ['a'.repeat(16_000)])).toBe(1);
+    // The condition the collector reads is exactly "the statements change it".
+    for (const list of [thirty, thirty.slice(0, 16), ['a'.repeat(16_000)]]) {
+      const where = list.length > 64 || goJsonBytes(list) > guardOf(kex).n;
+      expect(collectorCounts(kex, list) !== undefined).toBe(where);
+    }
   });
 
   it('strips control characters from every string before cutting it, and cuts before batching', () => {
@@ -275,7 +450,7 @@ describe('the collector’s batches to the API', () => {
         .find((a) => a.key === key)!
         .value.arrayValue.values.map((v) => v.stringValue);
       expect(list).toHaveLength(MAX_OFFERED);
-      expect(goJsonBytes(list)).toBeLessThanOrEqual(guardOf(key).n);
+      expect(collectorKeeps(key, list)).toEqual(list);
       expect(goJsonBytes(list) + 2).toBeGreaterThan(guardOf(key).n);
     }
     for (const record of [tls, ssh]) {

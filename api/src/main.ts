@@ -47,7 +47,7 @@ async function bootstrap() {
   });
 
   // The collector's observed flows, a few megabytes a batch: read by a parser
-  // of their own, 16 MiB (`OTLP_BODY_LIMIT`), ahead of Nest's, which then leaves the body alone.
+  // of their own, 24 MiB (`OTLP_BODY_LIMIT`), ahead of Nest's, which then leaves the body alone.
   // Every other route keeps Nest's default 100 KB, which the console's
   // backend-for-frontend matches.
   // It checks the collector's bearer before it reads a byte.
