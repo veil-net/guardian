@@ -129,7 +129,8 @@ The same batches are also kept record by record in `flow_records`, before the in
 
 - **One row per record:** every field anchor exports for an interval of a flow: both ends (client address and port, server name, address and port, the TLS server name), the interface, the application protocol, payload class, joined midway and cut-short handshakes, the verdict, the owner (process, PID, user id and name, systemd unit), on the overlay the peer, the relays taken and the IPv4 addresses the ends stand for, an ESP flow's SPIs, bytes and packets each way, and the handshake facts the inventory keeps as evidence. Each row carries the realm its node was in.
 - **Once per record:** a record is keyed by node, flow id and interval end. The store is written first and skips a record it already holds, so a batch the Collector sends again after a `503` is stored once here and counted once in the inventory.
-- **Dropped:** records from unknown or revoked nodes, as the inventory drops them. Circuit records are not stored.
+- **Dropped:** records from unknown or revoked nodes, as the inventory drops them, and records already older than the retention. Circuit records are not stored.
+- **Retention:** `GUARDIAN_RECORD_RETENTION_DAYS` in `secrets/.env`, 14 days by default and at most 90, counted from each record's end; a value outside that range stops the API at boot. Records past it are deleted hourly from boot, 5,000 rows a statement until none are left. Settings › Telemetry shows the value in force.
 
 ### Risk classification
 

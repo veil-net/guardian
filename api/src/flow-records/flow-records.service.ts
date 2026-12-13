@@ -1,7 +1,15 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, eq, inArray } from 'drizzle-orm';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { and, eq, inArray, lt } from 'drizzle-orm';
 
 import type { Transaction } from '../common/csv';
+import type { GuardianConfig } from '../config/guardian.config';
 import {
   DRIZZLE,
   pgErrorCode,
@@ -15,6 +23,17 @@ import type { Batch, ObservedFlow } from '../inventory/otlp.logs';
  * fifty. A collector batch (512 records) is one statement.
  */
 const ROWS_PER_STATEMENT = 1_000;
+
+/** How often records past the retention are deleted. */
+const PRUNE_MS = 60 * 60 * 1000;
+
+/**
+ * Rows one prune statement deletes: a slice, so no statement holds the table
+ * long, and the hourly prune goes on until a slice comes back short.
+ */
+const PRUNE_SLICE = 5_000;
+
+const DAY_MS = 86_400_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -38,12 +57,41 @@ function refusedRow(error: unknown): boolean {
  * or has revoked, are dropped, as the inventory drops them; the rest are
  * inserted, and one already held is skipped, so a batch the collector sends
  * again after a 503 is stored once.
+ *
+ * **Kept** `GUARDIAN_RECORD_RETENTION_DAYS` from each interval's end: a record
+ * already older is dropped as it comes, and the rest deleted hourly, from boot.
  */
 @Injectable()
-export class FlowRecordsService {
+export class FlowRecordsService
+  implements OnApplicationBootstrap, OnApplicationShutdown
+{
   private readonly logger = new Logger(FlowRecordsService.name);
+  private timer?: NodeJS.Timeout;
 
-  constructor(@Inject(DRIZZLE) private readonly db: Database) {}
+  constructor(
+    @Inject(DRIZZLE) private readonly db: Database,
+    private readonly config: ConfigService,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    void this.prune();
+    // `unref`, so the timer never holds the process open at shutdown.
+    this.timer = setInterval(() => void this.prune(), PRUNE_MS);
+    this.timer.unref();
+  }
+
+  onApplicationShutdown(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /** How long a record is kept, in milliseconds. */
+  private retentionMs(): number {
+    return (
+      this.config.getOrThrow<GuardianConfig['recordRetentionDays']>(
+        'guardian.recordRetentionDays',
+      ) * DAY_MS
+    );
+  }
 
   /**
    * One batch: how many records were stored (or already held), and how many
@@ -53,14 +101,16 @@ export class FlowRecordsService {
   async ingest(batch: Batch): Promise<{ stored: number; dropped: number }> {
     const { flows, skipped } = batch;
     const realms = await this.realmsOf(flows);
+    const since = Date.now() - this.retentionMs();
     const rows = flows.flatMap((flow) => {
       const realmId = realms.get(flow.nodeId);
-      return realmId ? [row(flow, realmId)] : [];
+      return realmId && flow.end.getTime() >= since ? [row(flow, realmId)] : [];
     });
     if (rows.length < flows.length) {
       this.logger.warn(
-        `Dropped ${flows.length - rows.length} flow record(s) from a node this ` +
-          'guardian does not know or has revoked',
+        `Dropped ${flows.length - rows.length} flow record(s): from a node ` +
+          'this guardian does not know or has revoked, or older than the ' +
+          'store keeps',
       );
     }
 
@@ -69,6 +119,43 @@ export class FlowRecordsService {
       stored: rows.length - refused,
       dropped: flows.length - rows.length + skipped + refused,
     };
+  }
+
+  /**
+   * Deletes the records that ended before the retention, a slice at a time:
+   * how many. Logged and tried again next hour when the database cannot.
+   */
+  async prune(): Promise<number> {
+    const before = new Date(Date.now() - this.retentionMs());
+    let deleted = 0;
+    try {
+      for (;;) {
+        const { rowCount } = await this.db
+          .delete(flowRecords)
+          .where(
+            inArray(
+              flowRecords.id,
+              this.db
+                .select({ id: flowRecords.id })
+                .from(flowRecords)
+                .where(lt(flowRecords.endTime, before))
+                .limit(PRUNE_SLICE),
+            ),
+          );
+        deleted += rowCount ?? 0;
+        if ((rowCount ?? 0) < PRUNE_SLICE) break;
+      }
+    } catch (error) {
+      this.logger.error(
+        `Could not prune the flow store: ${(error as Error).message}`,
+      );
+    }
+    if (deleted > 0) {
+      this.logger.log(
+        `Pruned ${deleted} flow record(s) that ended before ${before.toISOString()}`,
+      );
+    }
+    return deleted;
   }
 
   /** The realm of each active node the batch names. */

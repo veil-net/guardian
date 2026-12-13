@@ -324,6 +324,8 @@ export interface Deployment {
   delegationDays: number
   /** How long before its end a delegation is renewed, as `GET /guardian` says. */
   renewalLeadDays: number
+  /** How many days the flow store keeps each record, as `GET /guardian` says. */
+  recordRetentionDays: number
   /** The mounted credential the API refused at its last start, and why, as `GET /guardian` says; null when none. */
   credentialRefused: CredentialRefusal | null
   /** The mounted credential the signer has not answered for since the API started, as `GET /guardian` says; null when none. */

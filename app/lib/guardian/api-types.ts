@@ -25,6 +25,8 @@ export interface ApiGuardian {
   delegationDays: number
   /** How long before its end a delegation, this guardian's own or a sub-realm's, is renewed: `GUARDIAN_RENEWAL_LEAD_DAYS`. */
   renewalLeadDays: number
+  /** How many days the flow store keeps each observed flow record: `GUARDIAN_RECORD_RETENTION_DAYS`. */
+  recordRetentionDays: number
   /** The mounted credential the API refused at its last start, and why; null when it refused none. */
   credentialRefused: CredentialRefusal | null
   /** The mounted credential the signer has not answered for yet, since when, and its last answer; the API asks again until it does. */

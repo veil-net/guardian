@@ -59,6 +59,7 @@ export const DEPLOYMENT: Deployment = {
   nodeCredentialDays: 90,
   delegationDays: 180,
   renewalLeadDays: 14,
+  recordRetentionDays: 14,
   credentialRefused: null,
   credentialUnchecked: null,
   pathLen: 1,

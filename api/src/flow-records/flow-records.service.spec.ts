@@ -1,3 +1,4 @@
+import type { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { Database } from '../database/database.module';
@@ -20,6 +21,8 @@ describe('FlowRecordsService', () => {
   let statements: { text: string; values: unknown[] }[];
   let active: string[];
   let refuses: (text: string, values: unknown[]) => Error | null;
+  /** What each delete answers it took, in turn. */
+  let deletes: number[];
 
   const client = {
     query: jest.fn((config: { text: string }, values: unknown[] = []) => {
@@ -30,13 +33,21 @@ describe('FlowRecordsService', () => {
         const rows = active.filter((id) => values.includes(id));
         return Promise.resolve({ rows: rows.map((id) => [id, REALM]) });
       }
+      if (config.text.startsWith('delete from "flow_records"')) {
+        return Promise.resolve({ rows: [], rowCount: deletes.shift() ?? 0 });
+      }
       return Promise.resolve({ rows: [], rowCount: 0 });
     }),
   };
+  let days = 14;
 
   const service = () =>
     new FlowRecordsService(
       drizzle({ client, schema } as never) as unknown as Database,
+      {
+        getOrThrow: (key: string) =>
+          key === 'guardian.recordRetentionDays' ? days : undefined,
+      } as unknown as ConfigService,
     );
 
   const inserts = () =>
@@ -49,7 +60,10 @@ describe('FlowRecordsService', () => {
     statements = [];
     active = [A];
     refuses = () => null;
+    deletes = [];
+    days = 14;
     jest.clearAllMocks();
+    jest.useRealTimers();
   });
 
   it('keeps each record of a batch as a row of its own, in one statement', async () => {
@@ -223,5 +237,70 @@ describe('FlowRecordsService', () => {
     const verbs = statements.map((s) => s.text.split(' ')[0]);
     expect(verbs[1]).toBe('begin');
     expect(verbs.at(-1)).toBe('commit');
+  });
+
+  describe('retention', () => {
+    const DAY = 86_400_000;
+
+    it('drops a record already past the retention as it comes', async () => {
+      days = 7;
+      const now = Date.now();
+      const result = await service().ingest(
+        batch([
+          observedFlow({ [`${P}id`]: 1 }, { end: now - 6 * DAY }),
+          observedFlow({ [`${P}id`]: 2 }, { end: now - 8 * DAY }),
+        ]),
+      );
+
+      expect(result).toEqual({ stored: 1, dropped: 1 });
+      expect(inserts()[0].values).toContain(1n);
+      expect(inserts()[0].values).not.toContain(2n);
+    });
+
+    it('deletes what ended before the retention, a slice at a time, and keeps the rest', async () => {
+      jest.useFakeTimers({
+        now: Date.UTC(2026, 11, 13, 12),
+        doNotFake: ['nextTick', 'setImmediate'],
+      });
+      days = 14;
+      deletes = [5_000, 5_000, 12];
+
+      expect(await service().prune()).toBe(10_012);
+
+      const sent = statements.filter((s) =>
+        s.text.startsWith('delete from "flow_records"'),
+      );
+      // Until a slice comes back short: the table is never locked for long.
+      expect(sent).toHaveLength(3);
+      expect(sent[0].text).toContain(
+        'where "flow_records"."id" in (select "id" from "flow_records" where "flow_records"."end_time" < $1 limit $2)',
+      );
+      // Fourteen days before now: a record that ended after it is kept.
+      expect(sent[0].values).toEqual([
+        new Date(Date.UTC(2026, 10, 29, 12)).toISOString(),
+        5_000,
+      ]);
+    });
+
+    it('says, and tries again later, when the database cannot be pruned', async () => {
+      refuses = (text) =>
+        text.startsWith('delete') ? new Error('the database is gone') : null;
+      await expect(service().prune()).resolves.toBe(0);
+    });
+
+    it('prunes at boot and hourly after, and stops at shutdown', () => {
+      jest.useFakeTimers();
+      const store = service();
+      const prune = jest.spyOn(store, 'prune').mockResolvedValue(0);
+
+      store.onApplicationBootstrap();
+      expect(prune).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(60 * 60 * 1000);
+      expect(prune).toHaveBeenCalledTimes(2);
+
+      store.onApplicationShutdown();
+      jest.advanceTimersByTime(3 * 60 * 60 * 1000);
+      expect(prune).toHaveBeenCalledTimes(2);
+    });
   });
 });

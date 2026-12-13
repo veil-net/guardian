@@ -317,6 +317,7 @@ services:
       GUARDIAN_NODE_CREDENTIAL_DAYS: "${GUARDIAN_NODE_CREDENTIAL_DAYS:-90}"
       GUARDIAN_DELEGATION_DAYS: "${GUARDIAN_DELEGATION_DAYS:-180}"
       GUARDIAN_RENEWAL_LEAD_DAYS: "${GUARDIAN_RENEWAL_LEAD_DAYS:-14}"
+      GUARDIAN_RECORD_RETENTION_DAYS: "${GUARDIAN_RECORD_RETENTION_DAYS:-14}"
       # How often the admin nodes ask every node, and how often nodes export
       # over OTLP (written into each manifest). Both quicker only for the system
       # suite; see docs/observability.md.

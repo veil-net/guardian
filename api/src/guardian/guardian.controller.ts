@@ -71,6 +71,7 @@ export class GuardianController {
         nodeCredentialDays: full.nodeCredentialDays,
         delegationDays: full.delegationDays,
         renewalLeadDays: full.renewalLeadDays,
+        recordRetentionDays: full.recordRetentionDays,
         credentialRefused: null,
         credentialUnchecked: null,
       };
@@ -80,6 +81,7 @@ export class GuardianController {
       nodeCredentialDays: full.nodeCredentialDays,
       delegationDays: full.delegationDays,
       renewalLeadDays: full.renewalLeadDays,
+      recordRetentionDays: full.recordRetentionDays,
       credentialRefused: null,
       credentialUnchecked: null,
       guardianId: '',

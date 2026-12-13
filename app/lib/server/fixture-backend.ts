@@ -643,6 +643,7 @@ function createFixtureBackend(): FixtureBackend {
             nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
             delegationDays: DEPLOYMENT.delegationDays,
             renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+            recordRetentionDays: DEPLOYMENT.recordRetentionDays,
             credentialRefused: null,
             credentialUnchecked: null,
           }
@@ -652,6 +653,7 @@ function createFixtureBackend(): FixtureBackend {
           nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
           delegationDays: DEPLOYMENT.delegationDays,
           renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+          recordRetentionDays: DEPLOYMENT.recordRetentionDays,
           credentialRefused: null,
           credentialUnchecked: null,
           guardianId: "",
@@ -675,6 +677,7 @@ function createFixtureBackend(): FixtureBackend {
         nodeCredentialDays: DEPLOYMENT.nodeCredentialDays,
         delegationDays: DEPLOYMENT.delegationDays,
         renewalLeadDays: DEPLOYMENT.renewalLeadDays,
+        recordRetentionDays: DEPLOYMENT.recordRetentionDays,
         credentialRefused: DEPLOYMENT.credentialRefused,
         credentialUnchecked: DEPLOYMENT.credentialUnchecked,
         guardianId: DEPLOYMENT.guardianId,

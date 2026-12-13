@@ -210,6 +210,26 @@ describe('loadGuardianConfig', () => {
     ).toBe(30);
   });
 
+  it('keeps flow records 14 days by default, and from 1 to 90 days when set', () => {
+    expect(loadGuardianConfig(base()).recordRetentionDays).toBe(14);
+    expect(
+      loadGuardianConfig({ ...base(), GUARDIAN_RECORD_RETENTION_DAYS: '90' })
+        .recordRetentionDays,
+    ).toBe(90);
+    for (const value of ['0', '91', '7.5', 'two weeks']) {
+      expect(() =>
+        loadGuardianConfig({
+          ...base(),
+          GUARDIAN_RECORD_RETENTION_DAYS: value,
+        }),
+      ).toThrow(
+        new RegExp(
+          `GUARDIAN_RECORD_RETENTION_DAYS is ${value}.*days between 1 and 90`,
+        ),
+      );
+    }
+  });
+
   it('asks in-band every 30 s and leaves the export interval at anchor’s 60 s, by default', () => {
     const config = loadGuardianConfig(base());
 
