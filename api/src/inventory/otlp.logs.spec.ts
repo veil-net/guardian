@@ -1,6 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
 
-import { exportLogs, keyValue, nanos, observedFlow } from '../testing/otlp';
+import {
+  exportLogs,
+  keyValue,
+  nanos,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../testing/otlp';
 import { anyValue, attributes, clean, observedFlows } from './otlp.logs';
 
 const NODE = { id: '6f1c2a5e-0000-4000-8000-000000000001' };
@@ -131,6 +138,10 @@ describe('observedFlows', () => {
           ],
           // No list was cut, so no count.
           offered: {},
+          outcome: 'answered',
+          icmpError: null,
+          tcpFlagsToServer: ['SYN', 'ACK', 'FIN', 'PSH'],
+          tcpFlagsToClient: ['SYN', 'ACK', 'FIN', 'PSH'],
         },
       },
     ]);
@@ -187,6 +198,10 @@ describe('observedFlows', () => {
         'TLS_CHACHA20_POLY1305_SHA256',
       ],
       offered: {},
+      outcome: 'answered',
+      icmpError: null,
+      tcpFlagsToServer: ['SYN', 'ACK', 'FIN', 'PSH'],
+      tcpFlagsToClient: ['SYN', 'ACK', 'FIN', 'PSH'],
     });
 
     // A direct path names no relays, which is not the same as none recorded.
@@ -308,13 +323,86 @@ describe('observedFlows', () => {
     expect(observedFlows(body).flows).toHaveLength(1);
   });
 
+  it('skips a flow or probe whose id is no whole number, and keeps the rest', () => {
+    const body = exportLogs(NODE, [
+      observedFlow(),
+      observedFlow(),
+      observedProbe(),
+      observedProbe(),
+    ]) as {
+      resourceLogs: {
+        scopeLogs: {
+          logRecords: { attributes: { key: string; value: unknown }[] }[];
+        }[];
+      }[];
+    };
+    const records = body.resourceLogs[0].scopeLogs[0].logRecords;
+    // OTLP's JSON lets a sender write the id as a double: 7.5, which BigInt
+    // cannot take, or 2^53 + 2, which need not be the id its sender wrote.
+    const id = (i: number, key: string, value: unknown) => {
+      const kv = records[i].attributes.find((a) => a.key === key);
+      if (kv) kv.value = value;
+    };
+    id(1, `${P}id`, { doubleValue: 7.5 });
+    id(3, 'anchor.observed_probe.id', { doubleValue: 2 ** 53 + 2 });
+
+    const read = observedFlows(body);
+    expect(read).toMatchObject({ skipped: 2 });
+    expect(read.flows).toHaveLength(1);
+    expect(read.probes).toHaveLength(1);
+  });
+
   it('skips every record of a resource that names no node', () => {
-    const body = exportLogs(NODE, [observedFlow()]) as {
+    const body = exportLogs(NODE, [
+      observedFlow(),
+      observedProbe(),
+      refusedRecord(),
+    ]) as {
       resourceLogs: { resource: { attributes: unknown[] } }[];
     };
     body.resourceLogs[0].resource.attributes = [];
 
-    expect(observedFlows(body)).toEqual({ flows: [], skipped: 1 });
+    expect(observedFlows(body)).toEqual({
+      flows: [],
+      probes: [],
+      refusals: [],
+      skipped: 3,
+    });
+  });
+
+  it('reads a record that carries two kinds’ ids as the first kind it is whole as', () => {
+    // One record whose attributes are whole as each kind named in `kinds`.
+    const merged = (...kinds: Record<string, unknown>[]) => ({
+      ...kinds[0],
+      attributes: kinds.flatMap((k) => k.attributes as unknown[]),
+    });
+    const kinds = (records: Record<string, unknown>[]) => {
+      const read = observedFlows(exportLogs(NODE, records));
+      return [read.flows.length, read.probes.length, read.refusals.length];
+    };
+    // Whole as more than one: a flow before a probe, a probe before a refusal.
+    expect(
+      kinds([merged(observedFlow(), observedProbe(), refusedRecord())]),
+    ).toEqual([1, 0, 0]);
+    expect(kinds([merged(observedProbe(), refusedRecord())])).toEqual([
+      0, 1, 0,
+    ]);
+    // Whole as the later kind alone: it falls through to that one.
+    expect(
+      kinds([
+        observedFlow({ 'anchor.refused.stage': 'knock' }),
+        observedProbe({ 'anchor.refused.stage': 'knock' }),
+      ]),
+    ).toEqual([1, 1, 0]);
+    expect(
+      kinds([
+        merged(observedFlow({ [`${P}id`]: 'x' }), observedProbe()),
+        merged(
+          observedProbe({ 'anchor.observed_probe.id': 'x' }),
+          refusedRecord(),
+        ),
+      ]),
+    ).toEqual([0, 1, 1]);
   });
 
   it('takes a verdict or a role it does not know as unknown', () => {
@@ -474,6 +562,284 @@ describe('observedFlows', () => {
     expect(sni('\u0000\u0001')).toBeUndefined();
   });
 
+  describe('probe summaries', () => {
+    const Q = 'anchor.observed_probe.';
+
+    it('reads one of anchor’s probe summaries whole, apart from the flows', () => {
+      const end = Date.now() - 60_000;
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          observedFlow(),
+          observedProbe({}, { start: end - 60_000, end }),
+        ]),
+      );
+      expect(batch.flows).toHaveLength(1);
+      expect(batch.skipped).toBe(0);
+      expect(batch.probes).toEqual([
+        {
+          nodeId: NODE.id,
+          probeId: '7',
+          endReason: 'idle',
+          start: new Date(end - 60_000),
+          end: new Date(end),
+          direction: 'inbound',
+          overflow: false,
+          source: 'interfaces',
+          prober: '198.51.100.7',
+          peer: null,
+          interfaceIndex: 2,
+          transport: 'tcp',
+          ipProtocol: 6,
+          targetAddresses: 1,
+          targetAddressesEstimated: false,
+          targetPorts: 900,
+          targetPortsEstimated: false,
+          addressSample: ['192.0.2.10'],
+          portSample: [22, 23, 25, 80, 443],
+          probes: 1_000,
+          refused: 990,
+          unanswered: 10,
+          pid: null,
+          process: null,
+          userId: null,
+          userName: null,
+          unit: null,
+        },
+      ]);
+    });
+
+    it('reads an overflow summary, which names no prober, transport, ports or interface', () => {
+      const [probe] = observedFlows(
+        exportLogs(NODE, [
+          observedProbe({
+            [`${Q}overflow`]: true,
+            [`${Q}source`]: 'overlay',
+            [`${Q}prober`]: undefined,
+            [`${Q}interface`]: undefined,
+            [`${Q}ip_protocol`]: undefined,
+            'network.transport': undefined,
+            [`${Q}targets.ports`]: undefined,
+            [`${Q}targets.ports_estimated`]: undefined,
+            [`${Q}targets.port_sample`]: undefined,
+            [`${Q}targets.addresses`]: 70_000,
+            [`${Q}targets.addresses_estimated`]: true,
+          }),
+        ]),
+      ).probes;
+      expect(probe).toMatchObject({
+        overflow: true,
+        source: 'overlay',
+        prober: null,
+        interfaceIndex: null,
+        transport: null,
+        ipProtocol: null,
+        targetPorts: null,
+        portSample: [],
+        targetAddresses: 70_000,
+        targetAddressesEstimated: true,
+      });
+    });
+
+    it('keeps at most anchor’s samples, only addresses and ports, whatever a sender wrote', () => {
+      const [probe] = observedFlows(
+        exportLogs(NODE, [
+          observedProbe({
+            [`${Q}targets.address_sample`]: [
+              'fe80::1%eth0',
+              'not-an-address',
+              ...Array.from({ length: 40 }, (_, i) => `10.0.0.${i}`),
+            ],
+            [`${Q}targets.port_sample`]: [
+              -1,
+              70_000,
+              ...Array.from({ length: 40 }, (_, i) => i),
+            ],
+          }),
+        ]),
+      ).probes;
+      // The first 16 and 32 entries, less what is not one.
+      expect(probe.addressSample).toEqual([
+        'fe80::1',
+        ...Array.from({ length: 14 }, (_, i) => `10.0.0.${i}`),
+      ]);
+      expect(probe.portSample).toEqual(Array.from({ length: 30 }, (_, i) => i));
+    });
+
+    it('reads an overlay summary’s peer, and bounds each number a sender wrote', () => {
+      const end = Date.UTC(2026, 10, 1);
+      const [overlay, undated, backwards] = observedFlows(
+        exportLogs(NODE, [
+          observedProbe({
+            [`${Q}source`]: 'overlay',
+            'anchor.peer': 'zvukrxk67n',
+            [`${Q}end_reason`]: undefined,
+            [`${Q}interface`]: -1,
+            [`${Q}ip_protocol`]: 256,
+            [`${Q}targets.ports`]: -1,
+            [`${Q}targets.addresses`]: 2n ** 60n,
+            [`${Q}flows`]: -5,
+            [`${Q}refused`]: undefined,
+            'process.pid': 2 ** 32,
+          }),
+          observedProbe(
+            {
+              [`${Q}end_time_unix_nano`]: undefined,
+              [`${Q}start_time_unix_nano`]: undefined,
+              [`${Q}interface`]: 2 ** 32,
+            },
+            { end },
+          ),
+          observedProbe(
+            { [`${Q}start_time_unix_nano`]: nanos(end + 60_000) },
+            { end },
+          ),
+        ]),
+      ).probes;
+      expect(overlay).toMatchObject({
+        source: 'overlay',
+        peer: 'zvukrxk67n',
+        endReason: 'unknown',
+        interfaceIndex: null,
+        ipProtocol: null,
+        targetPorts: null,
+        targetAddresses: 0,
+        probes: 0,
+        refused: 0,
+        pid: null,
+      });
+      expect(undated).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+        interfaceIndex: null,
+      });
+      expect(backwards).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+      });
+    });
+
+    it('skips what is not a whole probe summary', () => {
+      const body = exportLogs(NODE, [
+        observedProbe(),
+        observedProbe({ [`${Q}id`]: 'seven' }),
+        observedProbe({ [`${Q}direction`]: 'sideways' }),
+        observedProbe({ [`${Q}source`]: undefined }),
+        observedProbe(
+          {
+            [`${Q}end_time_unix_nano`]: undefined,
+            [`${Q}start_time_unix_nano`]: undefined,
+          },
+          {},
+        ),
+      ]) as {
+        resourceLogs: {
+          scopeLogs: { logRecords: { timeUnixNano?: string }[] }[];
+        }[];
+      };
+      delete body.resourceLogs[0].scopeLogs[0].logRecords[4].timeUnixNano;
+      expect(observedFlows(body)).toMatchObject({ skipped: 4 });
+      expect(observedFlows(body).probes).toHaveLength(1);
+    });
+  });
+
+  describe('refusals', () => {
+    const R = 'anchor.refused.';
+
+    it('reads a minute of what the anchor turned away, apart from the flows', () => {
+      const end = Date.now() - 60_000;
+      const batch = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord({}, { start: end - 60_000, end }),
+          refusedRecord({
+            [`${R}stage`]: 'gate',
+            [`${R}overflow`]: true,
+            [`${R}reason`]: undefined,
+            [`${R}source.address`]: undefined,
+            [`${R}count`]: 900,
+          }),
+        ]),
+      );
+      expect(batch.flows).toEqual([]);
+      expect(batch.skipped).toBe(0);
+      expect(batch.refusals).toEqual([
+        {
+          nodeId: NODE.id,
+          stage: 'knock',
+          reason: 'signature',
+          sourceAddress: '203.0.113.5',
+          peer: null,
+          destination: null,
+          overflow: false,
+          count: 40,
+          start: new Date(end - 60_000),
+          end: new Date(end),
+        },
+        expect.objectContaining({
+          stage: 'gate',
+          reason: null,
+          sourceAddress: null,
+          overflow: true,
+          count: 900,
+        }),
+      ]);
+    });
+
+    it('keeps a source only as an address, and bounds what a sender wrote', () => {
+      const [r] = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord({
+            [`${R}source.address`]: 'fe80::1%eth0',
+            [`${R}destination`]: `subnets ${'x'.repeat(5_000)}`,
+            'anchor.peer': 'p\u0000eer',
+          }),
+        ]),
+      ).refusals;
+      expect(r.sourceAddress).toBe('fe80::1');
+      expect(Buffer.byteLength(r.destination!)).toBe(128);
+      expect(r.peer).toBe('peer');
+    });
+
+    it('skips what is not a whole refusal record', () => {
+      const body = exportLogs(NODE, [
+        refusedRecord(),
+        refusedRecord({ [`${R}stage`]: '' }),
+        refusedRecord({ [`${R}count`]: undefined }),
+        refusedRecord({ [`${R}count`]: -1 }),
+        // Past what a count can hold exactly.
+        refusedRecord({ [`${R}count`]: 2n ** 60n }),
+      ]);
+      expect(observedFlows(body)).toMatchObject({ skipped: 4 });
+      expect(observedFlows(body).refusals).toHaveLength(1);
+    });
+
+    it('dates a minute by the record when its interval is absent, and never starts it after it ends', () => {
+      const end = Date.UTC(2026, 10, 1);
+      const [undated, backwards] = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord(
+            {
+              [`${R}end_time_unix_nano`]: undefined,
+              [`${R}start_time_unix_nano`]: undefined,
+            },
+            { end },
+          ),
+          refusedRecord(
+            { [`${R}start_time_unix_nano`]: nanos(end + 60_000) },
+            { end },
+          ),
+        ]),
+      ).refusals;
+      expect(undated).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+      });
+      expect(backwards).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+      });
+    });
+  });
+
   it('cleans by code point and cuts by UTF-8 bytes', () => {
     expect(clean('héllo', 3)).toBe('hé');
     expect(clean('\u{1F600}x', 4)).toBe('\u{1F600}');
@@ -487,6 +853,8 @@ describe('observedFlows', () => {
     }
     expect(observedFlows({ resourceLogs: [] })).toEqual({
       flows: [],
+      probes: [],
+      refusals: [],
       skipped: 0,
     });
   });

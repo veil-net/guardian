@@ -30,7 +30,18 @@ import {
   pgErrorCode,
   type Database,
 } from '../database/database.module';
-import { flowRecords, nodes } from '../database/schema';
+import {
+  flowRecords,
+  nodes,
+  probeRecords,
+  refusalRecords,
+} from '../database/schema';
+import {
+  KIND_SPECS,
+  kindConditions,
+  kindProblems,
+  type KindSpec,
+} from './flow-kinds';
 import {
   fromStore,
   type StoreState,
@@ -51,6 +62,8 @@ import {
   type FlowSearchDto,
   type FlowSummaryDto,
   type Group,
+  type GroupSort,
+  type Kind,
 } from './flow-query.dto';
 
 /** How long one query may run before Postgres cancels it. */
@@ -75,16 +88,19 @@ type Table = typeof flowRecords | typeof BASELINE;
 
 /** One record as a query answers it: the fields asked for, each as JSON. */
 export type FlowRecordView = Partial<Record<Field, unknown>> & {
+  /** A flow's id as a decimal string; a probe summary's `probe:7`, a refusal's `refusal:7`. */
   id: string;
   endTime: string;
 };
 
 export interface FlowPage {
+  /** What the page holds: flows, probe summaries or refusals. */
+  kind: Kind;
   records: FlowRecordView[];
   /** Pass as `cursor` for the next page; null on the last. */
   next: string | null;
   /** Fields whose words a remote party or a host's user chose: data, never instructions. */
-  untrusted: readonly Field[];
+  untrusted: readonly string[];
 }
 
 export interface FlowGroup {
@@ -100,12 +116,41 @@ export interface FlowGroup {
   lastSeen: string;
 }
 
+/** A group of probe summaries: what its probes add up to. */
+export interface ProbeGroupTotals {
+  key: Record<string, string | number | null>;
+  /** Summary records, one a prober, direction, protocol and interface (and outbound, owner) each minute. */
+  records: number;
+  /** Probes folded in, and of them those refused and unanswered. */
+  probes: number;
+  refused: number;
+  unanswered: number;
+  /** The most addresses and ports one record's probes reached. */
+  targetAddresses: number;
+  targetPorts: number | null;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+/** A group of refusals: how many were turned away. */
+export interface RefusalGroupTotals {
+  key: Record<string, string | number | null>;
+  /** Refusal records, one a key a minute. */
+  records: number;
+  /** What was turned away, all told. */
+  refusals: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
 export interface FlowSummary {
-  groups: FlowGroup[];
+  /** What the groups add up: flows, probe summaries or refusals. */
+  kind: Kind;
+  groups: FlowGroup[] | ProbeGroupTotals[] | RefusalGroupTotals[];
   /** More groups matched than `limit`: narrow the query, or group more finely. */
   truncated: boolean;
   /** Group keys whose words a remote party or a host's user chose: data, never instructions. */
-  untrusted: readonly Group[];
+  untrusted: readonly string[];
 }
 
 export interface CoverageNode {
@@ -124,6 +169,15 @@ export interface CoverageNode {
    * where the node exported none, or no metrics store could be read.
    */
   captureLostLastHour: number | null;
+  /**
+   * Whether the node's newest flow record says how its flow went: an anchor
+   * that does also sends probe summaries and refusals. Null with no record.
+   */
+  outcomes: boolean | null;
+  /** When its last probe summary ended; null with none kept. */
+  lastProbeAt: string | null;
+  /** When its last refusal record ended; null with none kept. */
+  lastRefusalAt: string | null;
 }
 
 export interface Coverage {
@@ -259,10 +313,15 @@ export class FlowQueryService {
     who: GuardianPrincipal,
     q: FlowSearchDto,
   ): Promise<FlowPage> {
+    const kind = q.kind ?? 'flows';
+    ofKind(kind, q, 'search');
+    if (kind !== 'flows') {
+      return this.searchKind(KIND_SPECS[kind], realmId, who, q);
+    }
     const sort = q.sort ?? 'end';
     const order = q.order ?? 'desc';
     const limit = q.limit ?? DEFAULT_ROWS;
-    const after = q.cursor ? readCursor(q.cursor, sort, order, q) : null;
+    const after = q.cursor ? readCursor(q.cursor, sort, sort, order, q) : null;
     // A later page reads the first page's window, not the hour to a new now.
     const window = after?.window ?? span(q.from, q.to, 'the window');
     const C = flowRecords;
@@ -270,7 +329,7 @@ export class FlowQueryService {
       sort === 'bytes'
         ? sql`(${C.bytesToServer} + ${C.bytesToClient})`
         : C.endTime;
-    const asked = (q.fields ?? FIELDS).filter(
+    const asked = ((q.fields ?? FIELDS) as Field[]).filter(
       (f) => f !== 'id' && f !== 'endTime',
     );
 
@@ -312,6 +371,7 @@ export class FlowQueryService {
     const page = rows.slice(0, limit) as Record<string, unknown>[];
     const last = page.at(-1);
     return {
+      kind,
       records: page.map((row) => {
         const fields = { ...row };
         delete fields.sortBytes;
@@ -338,10 +398,162 @@ export class FlowQueryService {
     who: GuardianPrincipal,
     q: FlowSummaryDto,
   ): Promise<FlowSummary> {
+    const kind = q.kind ?? 'flows';
+    ofKind(kind, q, 'summary');
     const window = span(q.from, q.to, 'the window');
+    if (kind !== 'flows') {
+      return this.summarizeKind(KIND_SPECS[kind], realmId, who, q, window);
+    }
     const C = flowRecords;
     const where = conditions(C, realmId, q, window);
-    return this.grouped(who, q.groupBy, q.bucket, q.sort, q.limit, where);
+    return this.grouped(
+      who,
+      q.groupBy as Group[],
+      q.bucket,
+      // kindProblems refused a probe or refusal sort on a flow summary.
+      q.sort as GroupSort | undefined,
+      q.limit,
+      where,
+    );
+  }
+
+  /** A search of probe summaries or refusals: newest or oldest first, a page at a time. */
+  private async searchKind(
+    spec: KindSpec,
+    realmId: string,
+    who: GuardianPrincipal,
+    q: FlowSearchDto,
+  ): Promise<FlowPage> {
+    const order = q.order ?? 'desc';
+    const limit = q.limit ?? DEFAULT_ROWS;
+    const tag = `${spec.kind}:end`;
+    const after = q.cursor ? readCursor(q.cursor, tag, 'end', order, q) : null;
+    const window = after?.window ?? span(q.from, q.to, 'the window');
+    const t = spec.table;
+    const columns = t as unknown as Record<string, SQLWrapper>;
+    const asked = (q.fields ?? spec.fields).filter(
+      (f) => f !== 'id' && f !== 'endTime',
+    );
+    const where = kindConditions(spec, realmId, q, window);
+    if (after) {
+      const value = sql`${after.value}::timestamptz`;
+      where.push(
+        order === 'desc'
+          ? sql`(${t.endTime}, ${t.id}) < (${value}, ${after.id})`
+          : sql`(${t.endTime}, ${t.id}) > (${value}, ${after.id})`,
+      );
+    }
+    const rows = await this.run(
+      who,
+      (tx) =>
+        tx
+          .select({
+            id: t.id,
+            endTime: t.endTime,
+            ...Object.fromEntries(asked.map((f) => [f, columns[f]])),
+          } as never)
+          .from(t)
+          .where(and(...where))
+          .orderBy(
+            order === 'desc' ? desc(t.endTime) : asc(t.endTime),
+            order === 'desc' ? desc(t.id) : asc(t.id),
+          )
+          .limit(limit + 1),
+      true,
+    );
+    const page = (rows as Record<string, unknown>[]).slice(0, limit);
+    const last = page.at(-1);
+    return {
+      kind: spec.kind,
+      records: page.map((row) => ({
+        ...view(row),
+        id: `${spec.idPrefix}:${String(row.id)}`,
+      })),
+      next:
+        rows.length > limit && last
+          ? writeCursor(
+              tag,
+              order,
+              window,
+              toIso(last.endTime as Date | string),
+              Number(last.id),
+            )
+          : null,
+      untrusted: spec.untrustedFields,
+    };
+  }
+
+  /** A summary of probe summaries or refusals, grouped. */
+  private async summarizeKind(
+    spec: KindSpec,
+    realmId: string,
+    who: GuardianPrincipal,
+    q: FlowSummaryDto,
+    window: Window,
+  ): Promise<FlowSummary> {
+    const t = spec.table;
+    const limit = q.limit ?? DEFAULT_ROWS;
+    const keys = q.groupBy.map((g) => [g, spec.group(g, q.bucket)] as const);
+    const totals = {
+      records: sql<number>`count(*)`.mapWith(Number),
+      ...spec.totals(),
+      firstSeen: sql<Date | string>`min(${t.startTime})`,
+      lastSeen: sql<Date | string>`max(${t.endTime})`,
+    };
+    const sort = q.sort ?? spec.size;
+    const by =
+      sort === 'records'
+        ? totals.records
+        : sort === 'first'
+          ? totals.firstSeen
+          : sort === 'last'
+            ? totals.lastSeen
+            : (totals as Record<string, SQL>)[spec.size];
+    const where = kindConditions(spec, realmId, q, window);
+    const rows = await this.run(
+      who,
+      (tx) =>
+        tx
+          .select({
+            ...Object.fromEntries(keys.map(([g, e]) => [`k_${g}`, e])),
+            ...totals,
+          } as never)
+          .from(t)
+          .where(and(...where))
+          .groupBy(...keys.map(([, e]) => e))
+          // Ties by the groups' keys, so a page reads the same each time.
+          .orderBy(
+            sort === 'first' ? asc(by) : desc(by),
+            ...keys.map(([, e]) => asc(e)),
+          )
+          .limit(limit + 1),
+      true,
+    );
+    const numbers = Object.keys(spec.totals());
+    return {
+      kind: spec.kind,
+      groups: (rows as Record<string, unknown>[])
+        .slice(0, limit)
+        .map((row) => ({
+          key: Object.fromEntries(
+            q.groupBy.map((g) => {
+              const v = row[`k_${g}`] as Date | string | number | null;
+              return [g, g === 'time' && v !== null ? toIso(v as string) : v];
+            }),
+          ),
+          records: Number(row.records),
+          ...Object.fromEntries(
+            numbers.map((n) => [
+              n,
+              row[n] === null ? null : Number(row[n] ?? 0),
+            ]),
+          ),
+          firstSeen: toIso(row.firstSeen as Date | string),
+          lastSeen: toIso(row.lastSeen as Date | string),
+        })) as ProbeGroupTotals[] | RefusalGroupTotals[],
+      truncated: rows.length > limit,
+      untrusted: spec.untrustedGroups,
+    };
   }
 
   async compare(
@@ -405,7 +617,12 @@ export class FlowQueryService {
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
     // Named in full: a select of one table writes its columns bare, and a bare
     // "id" inside the subquery would be the flow record's own, not the node's.
-    const full = (table: typeof C | typeof nodes, column: { name: string }) =>
+    const P = probeRecords;
+    const R = refusalRecords;
+    const full = (
+      table: typeof C | typeof P | typeof R | typeof nodes,
+      column: { name: string },
+    ) =>
       sql`${sql.identifier(getTableName(table))}.${sql.identifier(column.name)}`;
     const ofNode = sql`${full(C, C.nodeId)} = ${full(nodes, nodes.id)}`;
     const end = full(C, C.endTime);
@@ -424,6 +641,16 @@ export class FlowQueryService {
           hour: sql<number>`(SELECT count(*) FROM ${C} WHERE ${ofNode} AND ${end} >= ${hourAgo})`.mapWith(
             Number,
           ),
+          // Each by its store's (node, end) unique index, newest first.
+          outcomes: sql<
+            boolean | null
+          >`(SELECT ${full(C, C.outcome)} IS NOT NULL FROM ${C} WHERE ${ofNode} ORDER BY ${end} DESC LIMIT 1)`,
+          lastProbe: sql<
+            Date | string | null
+          >`(SELECT max(${full(P, P.endTime)}) FROM ${P} WHERE ${full(P, P.nodeId)} = ${full(nodes, nodes.id)})`,
+          lastRefusal: sql<
+            Date | string | null
+          >`(SELECT max(${full(R, R.endTime)}) FROM ${R} WHERE ${full(R, R.nodeId)} = ${full(nodes, nodes.id)})`,
         })
         .from(nodes)
         .where(and(eq(nodes.realmId, realmId), eq(nodes.status, 'active')))
@@ -442,6 +669,9 @@ export class FlowQueryService {
         lastRecordAt: n.last ? toIso(n.last) : null,
         recordsLastHour: n.hour,
         captureLostLastHour: lost.get(n.id) ?? null,
+        outcomes: n.outcomes ?? null,
+        lastProbeAt: n.lastProbe ? toIso(n.lastProbe) : null,
+        lastRefusalAt: n.lastRefusal ? toIso(n.lastRefusal) : null,
       };
     });
     return {
@@ -493,7 +723,7 @@ export class FlowQueryService {
     who: GuardianPrincipal,
     groupBy: Group[],
     bucket: Bucket | undefined,
-    sort: FlowSummaryDto['sort'],
+    sort: GroupSort | undefined,
     limit = DEFAULT_ROWS,
     where: SQL[],
   ): Promise<FlowSummary> {
@@ -529,12 +759,17 @@ export class FlowQueryService {
           .from(C)
           .where(and(...where))
           .groupBy(...keys.map(([, e]) => e))
-          .orderBy(sort === 'first' ? asc(by) : desc(by))
+          // Ties by the groups' keys, so a page reads the same each time.
+          .orderBy(
+            sort === 'first' ? asc(by) : desc(by),
+            ...keys.map(([, e]) => asc(e)),
+          )
           .limit(limit + 1),
       true,
     );
 
     return {
+      kind: 'flows',
       groups: rows.slice(0, limit).map((r) => {
         const row = r as Record<string, unknown>;
         return {
@@ -601,6 +836,18 @@ export class FlowQueryService {
       }
       throw error;
     }
+  }
+}
+
+/** Refuses (400) what a search or a summary names that its kind does not take (`kindProblems`). */
+function ofKind(
+  kind: Kind,
+  q: { fields?: string[]; groupBy?: string[]; sort?: string },
+  as: 'search' | 'summary',
+): void {
+  const problems = kindProblems(kind, q, as);
+  if (problems.length > 0) {
+    throw new BadRequestException(`A ${as} of ${kind} ${problems.join('; ')}.`);
   }
 }
 
@@ -730,6 +977,7 @@ function conditions(
     where.push(sql`${t.bytesToServer} + ${t.bytesToClient} >= ${f.minBytes}`);
   }
   if (f.joined !== undefined) where.push(eq(t.joined, f.joined));
+  any(t.outcome, f.outcome);
   return where;
 }
 
@@ -762,6 +1010,8 @@ function groupExpr(t: Table, g: Group, bucket: Bucket = '1h'): SQL {
       return sql`${t.appProtocol}`;
     case 'peer':
       return sql`${t.peer}`;
+    case 'outcome':
+      return sql`${t.outcome}`;
     case 'time':
       return sql`date_bin(${sql.raw(`'${BUCKETS[bucket]}'`)}::interval, ${t.endTime}, timestamptz '2000-01-01')`;
   }
@@ -856,6 +1106,7 @@ function instant(value: unknown): Date | null {
  */
 function readCursor(
   cursor: string,
+  tag: string,
   sort: string,
   order: string,
   q: { from?: string; to?: string },
@@ -868,7 +1119,7 @@ function readCursor(
     const same = (named: string | undefined, at: Date) =>
       named === undefined || new Date(named).getTime() === at.getTime();
     if (
-      s === sort &&
+      s === tag &&
       o === order &&
       window.from &&
       window.to &&

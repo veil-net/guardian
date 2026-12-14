@@ -109,6 +109,40 @@ export function EditForm({
   React.useEffect(() => {
     form.current?.scrollIntoView({ block: "nearest" })
   }, [])
+  // The pencil that opened it is gone, and a sheet or dialog around it puts focus
+  // lost that way back on its popup (Base UI's focus restore, again a frame
+  // later). Where frames lag, that second move lands after the field's
+  // autofocus, and Escape would then close the sheet. For the form's first few
+  // frames, focus that leaves a field of the form for the dialog that holds the
+  // form goes back to that field. A form that takes no focus is left alone, and
+  // so is focus moved anywhere else first (Shift+Tab, a page focusing a request).
+  React.useEffect(() => {
+    const el = form.current
+    if (!el) return
+    const doc = el.ownerDocument
+    let field: HTMLElement | null = null
+    const watch = (e: FocusEvent) => {
+      const to = e.target
+      if (!(to instanceof HTMLElement)) return
+      if (el.contains(to)) field = to
+      else if (!(to.contains(el) && /^(alert)?dialog$/.test(to.getAttribute("role") ?? ""))) field = null
+      else if (field) field.focus()
+    }
+    // A field may have its focus already, or take it in a moment.
+    if (doc.activeElement instanceof HTMLElement && el.contains(doc.activeElement)) field = doc.activeElement
+    doc.addEventListener("focusin", watch)
+    let frames = 3
+    const tick = () => {
+      frames -= 1
+      if (frames === 0) doc.removeEventListener("focusin", watch)
+      else frame = requestAnimationFrame(tick)
+    }
+    let frame = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(frame)
+      doc.removeEventListener("focusin", watch)
+    }
+  }, [])
 
   return (
     <motion.form

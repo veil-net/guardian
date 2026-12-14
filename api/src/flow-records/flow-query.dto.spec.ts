@@ -29,6 +29,41 @@ describe('flow query DTOs', () => {
       ).toEqual([]);
     });
 
+    it('takes a kind with its own filters, groupings and sorts on search and summarize', () => {
+      expect(
+        flowQueryProblems('search_flow_records', {
+          kind: 'probes',
+          direction: 'inbound',
+          prober: '203.0.113.0/24',
+          overflow: false,
+        }),
+      ).toEqual([]);
+      expect(
+        flowQueryProblems('summarize_flow_records', {
+          kind: 'refusals',
+          stage: ['knock'],
+          sourceAddress: '198.51.100.7',
+          groupBy: ['reason', 'time'],
+          bucket: '5m',
+          sort: 'refusals',
+        }),
+      ).toEqual([]);
+    });
+
+    it('refuses a kind it does not know, and a kind on the comparison, which reads flows only', () => {
+      expect(
+        flowQueryProblems('search_flow_records', { kind: 'circuits' }),
+      ).toEqual([expect.stringMatching(/^kind must be one of/)]);
+      expect(
+        flowQueryProblems('compare_flow_windows', {
+          kind: 'probes',
+          baselineFrom: '2026-12-06T00:00:00Z',
+          baselineTo: '2026-12-13T00:00:00Z',
+          groupBy: ['process'],
+        }),
+      ).toEqual(['property kind should not exist']);
+    });
+
     it('names what the route would refuse: a realm, a field it does not know, a value it cannot take', () => {
       expect(
         flowQueryProblems('search_flow_records', {
@@ -53,7 +88,45 @@ describe('flow query DTOs', () => {
           expect.stringMatching(/^each value in groupBy/),
         ]),
       );
+      // An outcome is no grouping a comparison takes: across an anchor that
+      // starts sending outcomes, every group would come back new.
+      expect(
+        flowQueryProblems('compare_flow_windows', {
+          baselineFrom: '2026-12-06T00:00:00Z',
+          baselineTo: '2026-12-13T00:00:00Z',
+          groupBy: ['outcome'],
+        }),
+      ).toEqual([expect.stringMatching(/^each value in groupBy/)]);
     });
+  });
+
+  it('refuses a filter set to null, which would match nothing, and a value no record has', () => {
+    for (const [args, problem] of [
+      [{ kind: 'probes', overflow: null }, /^overflow must be a boolean/],
+      [{ kind: 'refusals', overflow: null }, /^overflow must be a boolean/],
+      [{ joined: null }, /^joined must be a boolean/],
+      [{ minBytes: null }, /^minBytes must be an integer/],
+      [{ kind: 'probes', direction: 'sideways' }, /^direction must be one of/],
+      [{ kind: 'probes', prober: '10.0.0.0/33' }, /^prober /],
+      [{ kind: 'refusals', sourceAddress: 'fe80::1%eth0' }, /^sourceAddress /],
+      [{ outcome: ['maybe'] }, /^each value in outcome/],
+    ] as const) {
+      expect(flowQueryProblems('search_flow_records', args)).toEqual(
+        expect.arrayContaining([expect.stringMatching(problem)]),
+      );
+    }
+  });
+
+  it('refuses a null bucket, which no default would replace', () => {
+    for (const kind of ['flows', 'probes', 'refusals']) {
+      expect(
+        flowQueryProblems('summarize_flow_records', {
+          kind,
+          groupBy: ['time'],
+          bucket: null,
+        }),
+      ).toEqual([expect.stringMatching(/^bucket must be one of/)]);
+    }
   });
 
   it('reads an instant only as RFC 3339 writes one', () => {

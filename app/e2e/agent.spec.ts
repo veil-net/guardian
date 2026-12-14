@@ -166,7 +166,7 @@ test.describe("the Agent page", () => {
   test("a saved query runs again on the operator's ask", async ({ page }) => {
     await page.goto("/protect/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
-    // The port scan's two saved queries: a search answers records, a summary groups.
+    // Two of the port scan's saved queries: a search answers records, a summary groups.
     const query = (label: string) => sheet(page).getByRole("listitem").filter({ hasText: label })
     const search = query("python3 run by svc-backup, the last 4 hours")
     await search.getByRole("button", { name: "Rerun query" }).click()
@@ -174,6 +174,39 @@ test.describe("the Agent page", () => {
     const summary = query("The hosts python3 reached, the last 4 hours")
     await summary.getByRole("button", { name: "Rerun query" }).click()
     await expect(summary.getByText(/^\d+ groups? now/)).toBeVisible()
+  })
+
+  test("a saved probe or refusal query runs again, each row in its kind's words", async ({ page }) => {
+    await page.goto("/protect/agent?tab=findings")
+    await openFinding(page, PORT_SCAN).click()
+    const query = (label: string) => sheet(page).getByRole("listitem").filter({ hasText: label })
+    const scans = query("Who scanned out, the last 4 hours")
+    await scans.getByRole("button", { name: "Rerun query" }).click()
+    const groups = scans.getByRole("list", { name: "Groups now" })
+    await expect(groups).toContainText("10.20.0.6 · python3")
+    await expect(groups).toContainText(/\d[\d,]* probes/)
+    const turnedAway = query("ws-ops-02 turned away at the gateways")
+    await turnedAway.getByRole("button", { name: "Rerun query" }).click()
+    const records = turnedAway.getByRole("list", { name: "Records now" })
+    await expect(records).toContainText("introduction · blocked")
+    await expect(records).toContainText("10.20.0.6")
+    await expect(records).toContainText("3 refused")
+    await expect(records).toContainText("peer n-ws-ops-02")
+    // A search saved with `fields` shows what it holds, and makes up nothing it does not.
+    const probedIn = query("What probed in, the last 4 hours")
+    await probedIn.getByRole("button", { name: "Rerun query" }).click()
+    const probeRows = probedIn.getByRole("list", { name: "Records now" })
+    await expect(probeRows).toContainText("203.0.113.80")
+    await expect(probeRows).toContainText("1024 probes")
+    // An overflow summary is named as one.
+    await expect(probeRows).toContainText("overflow")
+    await expect(probeRows).not.toContainText(/\b0 (probes|addresses|ports)\b|—|\bout\b|\bin\b|undefined|null/)
+    // A refusal summary groups in its own count, an overflow row's stage among them.
+    const byStage = query("Refusals by stage, the last 4 hours")
+    await byStage.getByRole("button", { name: "Rerun query" }).click()
+    const stages = byStage.getByRole("list", { name: "Groups now" })
+    await expect(stages).toContainText("gate")
+    await expect(stages).toContainText("5100 refused")
   })
 
   test("a manager decides but may not block; blocking is an admin's", async ({ page }) => {

@@ -18,6 +18,12 @@ import { node, person } from "./support/state"
  * writes one finding for each, with the records it rests on and the steps it
  * suggests; the console shows them, and nothing suggested has run.
  *
+ * Then what anchor sums up rather than records flow by flow: client scans
+ * ports of web that nothing listens on, which comes back as probe summaries
+ * (one, or a few where the scan's owner was found part way) and no flow records; and a node blocked from the realm keeps trying,
+ * which the members' anchors report as refusals. The script finds both over
+ * MCP by their kind, and the flows it read carry how each went.
+ *
  * What counts as a scan, a new session or a large upload is the script's
  * judgement, as it would be the AI's: guardian has no detection rules.
  *
@@ -37,6 +43,8 @@ test.describe.configure({ mode: "serial" })
 /** Ports web listens on for the scan alone, so every probe is a whole TCP session. */
 const SCAN = Array.from({ length: 40 }, (_, i) => 7000 + i)
 const SSH = 22
+/** Ports nothing on web listens on: a scan of them is refused, so anchor folds it into a probe summary. */
+const CLOSED = Array.from({ length: 40 }, (_, i) => 7100 + i)
 /** A port web never served before: where the upload goes. */
 const SINK = 9000
 const UPLOAD = 64 * 1024 * 1024
@@ -139,9 +147,33 @@ function measure(when: string): string {
     (added === null ? "" : `; ${added} bytes each record added since the first reading`) +
     `); ${perNodeDay} records and ${Math.round((perNodeDay * (added ?? perRow)) / 1048576)} MiB a node a day ` +
     `at this rate, over ${Math.round(nodeSeconds / Math.max(nodes, 1))} s of records a node on average`
+  // The probe and refusal stores beside it. A run makes few of their rows, so
+  // the empty tables' own pages are most of a figure a row: no measure of
+  // docs/observability.md's sizes, which a fleet's own rows show.
+  const kinds = docker([
+    "exec",
+    service("postgres"),
+    "psql",
+    "-U",
+    "postgres",
+    "-d",
+    "guardian",
+    "-At",
+    "-F",
+    " ",
+    "-c",
+    "select (select count(*) from probe_records), pg_total_relation_size('probe_records'), " +
+      "(select count(*) from refusal_records), pg_total_relation_size('refusal_records')",
+  ])
+  expect(kinds.code, kinds.out).toBe(0)
+  const [probes, probeBytes, refusals, refusalBytes] = kinds.out.trim().split(/\s+/).map(Number)
+  const each = (n: number, b: number) => (n > 0 ? `, ${Math.round(b / n)} bytes a row with its indexes, the empty table's own pages included` : "")
+  const besides =
+    `; probe store: ${probes} summaries, ${probeBytes} bytes${each(probes, probeBytes)}` +
+    `; refusal store: ${refusals} rows, ${refusalBytes} bytes${each(refusals, refusalBytes)}`
   // In the run's log and its report.
-  console.log(line)
-  test.info().annotations.push({ type: "flow-store", description: line })
+  console.log(line + besides)
+  test.info().annotations.push({ type: "flow-store", description: line + besides })
   return line
 }
 
@@ -432,6 +464,211 @@ test("the console shows the three findings, and the block it suggested has not r
   const sheet = admin.getByRole("dialog", { name: "Port scan of web from client" })
   await expect(sheet).toContainText("Inspect the host")
   await evidence(admin, "68-agent-finding")
+})
+
+test("client scans ports of web that nothing listens on: probe summaries over MCP, and no flow records", async ({
+  request,
+}) => {
+  const client = new Machine("client")
+  const realmId = node("client").realmId
+  const clientNode = node("client").id
+  const ip = node("web").address!
+  const from = new Date(Date.now() - 5_000).toISOString()
+  // Refused by web's kernel, each in well under a second: a scan sent within a minute.
+  client.run(["sh", "-c", `for p in ${CLOSED.join(" ")}; do socat -T 1 /dev/null TCP:${ip}:$p,connect-timeout=2; done`], {
+    timeoutMs: 120_000,
+  })
+
+  // Reported once none has come for 60 s: as the prompt asks, by kind.
+  type Probe = {
+    id: string
+    probeId: string
+    endTime: string
+    endReason: string
+    direction: string
+    prober: string
+    addressSample: string[]
+    targetPorts: number
+    probes: number
+    refused: number
+  }
+  // anchor keys an outbound summary by its owner too, which it looks up after
+  // the first packet, racing web's reset: probes counted before it is found go
+  // into a summary of no owner beside the owner's, and a socat gone by then is
+  // named by what its cgroup still runs. So the scan is one to three summaries,
+  // each reported as back-to-back intervals: read once each one's newest
+  // interval has ended (not `active`) and all of them together hold the scan.
+  const sum = (rows: Probe[], f: "targetPorts" | "refused") => rows.reduce((n, r) => n + (r[f] ?? 0), 0)
+  const summaries = (rows: Probe[]) => {
+    const newest = new Map<string, Probe>()
+    for (const r of rows) {
+      const seen = newest.get(r.probeId)
+      if (!seen || r.endTime > seen.endTime) newest.set(r.probeId, r)
+    }
+    return [...newest.values()]
+  }
+  const probes: Probe[] = await eventually(
+    "client's scan of closed ports, as probe summaries",
+    async () => {
+      const page = await tool(request, "search_flow_records", {
+        realmId,
+        from,
+        kind: "probes",
+        nodes: [clientNode],
+        direction: "outbound",
+      })
+      const all = page.records as Probe[]
+      const mine = all.filter((r) => r.addressSample.includes(ip))
+      // Each summary's newest interval, whether it sampled web or not: an
+      // unowned summary may fold client's other probes in after the scan.
+      const ids = new Set(mine.map((r) => r.probeId))
+      return mine.length > 0 &&
+        summaries(all.filter((r) => ids.has(r.probeId))).every((r) => r.endReason !== "active") &&
+        sum(mine, "refused") >= CLOSED.length * 0.75
+        ? mine
+        : null
+    },
+    240_000,
+    5_000
+  )
+  // A few records for the scan, not a flow a port; its probes refused, nearly every port it tried counted.
+  expect(summaries(probes).length, "the scan is a probe summary an owner, not a flow a port").toBeLessThanOrEqual(3)
+  expect(sum(probes, "targetPorts")).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+  expect(sum(probes, "refused")).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+  // Its id is no flow record's: get_flow_record refuses it.
+  expect(probes[0].id).toMatch(/^probe:\d+$/)
+
+  // A summary by prober finds it too, and the scanned ports made no flow record.
+  const summary = await tool(request, "summarize_flow_records", {
+    realmId,
+    from,
+    kind: "probes",
+    direction: "outbound",
+    groupBy: ["node", "prober"],
+  })
+  expect(summary.kind).toBe("probes")
+  expect((summary.groups as { key: { node: string } }[]).some((g) => g.key.node === clientNode)).toBe(true)
+  const flows = await tool(request, "search_flow_records", { realmId, from, nodes: [clientNode], ports: CLOSED })
+  expect(flows.records, "a refused probe makes no flow record").toEqual([])
+
+  // The scan of open ports earlier is flows, each saying how it went: answered.
+  const open = await tool(request, "search_flow_records", {
+    realmId,
+    from: started,
+    nodes: [clientNode],
+    ports: SCAN,
+    fields: ["id", "outcome", "tcpFlagsToClient"],
+    limit: 100,
+  })
+  const outcomes = new Set((open.records as { outcome: string }[]).map((r) => r.outcome))
+  expect([...outcomes], "every flow says how it went").not.toContain(null)
+  expect(outcomes.has("answered")).toBe(true)
+  // And which TCP flags each end sent: web answered, so it acknowledged.
+  expect(
+    (open.records as { tcpFlagsToClient: string[] | null }[]).some((r) => r.tcpFlagsToClient?.includes("ACK")),
+    "web's flags reach the store"
+  ).toBe(true)
+
+  // Coverage says client sends outcomes, and when its last probe summary came.
+  const coverage = await tool(request, "get_observer_coverage", { realmId })
+  const mine = (coverage.nodes as { nodeId: string; outcomes: boolean; lastProbeAt: string | null }[]).find(
+    (n) => n.nodeId === clientNode
+  )
+  expect(mine?.outcomes).toBe(true)
+  expect(mine?.lastProbeAt).toBeTruthy()
+
+  // Cited by a saved query, with its kind: a finding's records are flow records.
+  const finding = await tool(request, "report_finding", {
+    realmId,
+    key: "system-closed-scan-client-web",
+    title: "Scan of closed ports on web from client",
+    summary: `client tried ${sum(probes, "targetPorts")} ports of web that nothing listens on, in one minute.`,
+    severity: "medium",
+    category: "scanning",
+    confidence: "high",
+    nodes: [clientNode],
+    queries: [
+      {
+        tool: "search_flow_records",
+        arguments: { from, to: new Date().toISOString(), kind: "probes", nodes: [clientNode], direction: "outbound" },
+        label: "client's probe summaries",
+      },
+    ],
+  })
+  expect(finding.id).toBeTruthy()
+})
+
+test("a node blocked from the realm keeps trying, and the members' refusals of it are found over MCP", async ({
+  as,
+  request,
+}) => {
+  // Up to 9 minutes of waits (the block, its refusals, the unblock), past the suite's 5.
+  test.setTimeout(10 * 60_000)
+  const admin = await as("sysadmin")
+  const db = node("db")
+  const realmId = db.realmId
+  const clientAddress = node("client").address!
+  const from = new Date(Date.now() - 5_000).toISOString()
+  const reaches = () =>
+    new Machine("client")
+      .run(["sh", "-c", `printf 'hello\\n' | socat -T 3 - TCP:${db.address}:5432,connect-timeout=5`])
+      .out.trim() === "hello"
+
+  const blocked = await call(admin, "POST", `/realms/${realmId}/nodes/${db.id}/block`, {
+    reason: "system suite: its refusals, for the hunt",
+  })
+  expect(blocked.status, JSON.stringify(blocked.body)).toBeLessThan(300)
+  try {
+    await eventually("client can no longer reach db", () => !reaches(), 120_000, 3_000)
+    // db, told nothing, keeps trying client.
+    const dbMachine = new Machine("db")
+    const knock = () =>
+      dbMachine.run(["sh", "-c", `for i in 1 2 3; do socat -T 2 /dev/null TCP:${clientAddress}:22,connect-timeout=3; done`])
+
+    type Group = { key: { stage: string; reason: string | null; peer: string | null }; refusals: number }
+    const groups: Group[] = await eventually(
+      "client's anchor refusing db, as refusals",
+      async () => {
+        knock()
+        const summary = await tool(request, "summarize_flow_records", {
+          realmId,
+          from,
+          kind: "refusals",
+          nodes: [node("client").id],
+          reason: ["blocked"],
+          groupBy: ["stage", "reason", "peer"],
+        })
+        expect(summary.kind).toBe("refusals")
+        return (summary.groups as Group[]).length ? (summary.groups as Group[]) : null
+      },
+      240_000,
+      10_000
+    )
+    expect(groups.reduce((n, g) => n + g.refusals, 0)).toBeGreaterThan(0)
+    // Only db is blocked: an anchor a refusal names is db's.
+    for (const g of groups) if (g.key.peer !== null) expect(g.key.peer).toBe(db.anchorId)
+
+    // A search of them, as the agent drills down.
+    const page = await tool(request, "search_flow_records", {
+      realmId,
+      from,
+      kind: "refusals",
+      reason: ["blocked"],
+      fields: ["id", "stage", "reason", "count"],
+    })
+    expect(page.records.length).toBeGreaterThan(0)
+    expect((page.records as { id: string }[]).every((r) => /^refusal:\d+$/.test(r.id))).toBe(true)
+    const coverage = await tool(request, "get_observer_coverage", { realmId })
+    expect(
+      (coverage.nodes as { nodeId: string; lastRefusalAt: string | null }[]).find((n) => n.nodeId === node("client").id)
+        ?.lastRefusalAt
+    ).toBeTruthy()
+  } finally {
+    // Every later spec expects db as it was.
+    const lifted = await call(admin, "DELETE", `/realms/${realmId}/nodes/${db.id}/block`)
+    expect(lifted.status, JSON.stringify(lifted.body)).toBeLessThan(300)
+    await eventually("client reaches db again", reaches, 180_000, 3_000)
+  }
 })
 
 test("an AI client links by OAuth: its owner signs in on the approval page, approves, and it redeems the code with PKCE", async ({

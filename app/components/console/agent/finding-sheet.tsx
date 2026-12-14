@@ -427,8 +427,16 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
           {shown.map((r) => (
             <li key={r.id} className="flex flex-wrap gap-x-3 px-3 py-1.5">
               <span className="text-foreground/60 tabular-nums">{ftime(r.endTime)}</span>
-              <span>{serverOf(r)}</span>
-              <span>{text(r.process)}</span>
+              {page.kind === "probes" ? (
+                <ProbeRow r={r} />
+              ) : page.kind === "refusals" ? (
+                <RefusalRow r={r} />
+              ) : (
+                <>
+                  <span>{serverOf(r)}</span>
+                  <span>{text(r.process)}</span>
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -436,6 +444,60 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
     </div>
   )
 }
+
+const isNumber = (v: unknown): v is number => typeof v === "number"
+const isText = (v: unknown): v is string => typeof v === "string"
+/** A count anchor estimated past its sample reads "about", where the query answered whether it was. */
+const counted = (n: unknown, estimated: unknown, one: string, many?: string) =>
+  isNumber(n) ? `${estimated === true ? "about " : ""}${plural(n, one, many)}` : null
+
+/**
+ * A probe summary as a rerun found it: only what the query asked for (a search
+ * saved with `fields` answers those alone), and an overflow named as one.
+ */
+function ProbeRow({ r }: { r: ApiFlowRecord }) {
+  const who = r.overflow === true ? "overflow" : isText(r.prober) ? r.prober : null
+  const way = r.direction === "inbound" ? "in" : r.direction === "outbound" ? "out" : null
+  const addresses = counted(r.targetAddresses, r.targetAddressesEstimated, "address", "addresses")
+  const ports = counted(r.targetPorts, r.targetPortsEstimated, "port")
+  const size = [
+    isNumber(r.probes) ? plural(r.probes, "probe") : null,
+    addresses && `${isNumber(r.probes) ? "to " : ""}${addresses}`,
+  ]
+    .filter(Boolean)
+    .join(" ")
+  return (
+    <>
+      {(who || way) && <span>{[who, way].filter(Boolean).join(" ")}</span>}
+      {isText(r.process) && <span>{r.process}</span>}
+      {(size || ports) && <span className="tabular-nums">{[size, ports].filter(Boolean).join(", ")}</span>}
+    </>
+  )
+}
+
+/** A minute of refusals as a rerun found it: only the fields it holds, and an overflow row named as one. */
+function RefusalRow({ r }: { r: ApiFlowRecord }) {
+  const why = [r.stage, r.reason].filter(isText).join(" · ")
+  return (
+    <>
+      {(why || r.overflow === true) && (
+        <span>{[why, r.overflow === true ? "overflow" : null].filter(Boolean).join(" · ")}</span>
+      )}
+      {isText(r.sourceAddress) && <span>{r.sourceAddress}</span>}
+      {isText(r.peer) && <span>peer {r.peer}</span>}
+      {isText(r.destination) && <span>to {r.destination}</span>}
+      {isNumber(r.count) && <span className="tabular-nums">{r.count} refused</span>}
+    </>
+  )
+}
+
+/** What a group adds up to, in its kind's own count. */
+const groupSize = (grp: ApiFlowSummary["groups"][number]) =>
+  "probes" in grp
+    ? plural(grp.probes, "probe")
+    : "refusals" in grp
+      ? `${grp.refusals} refused`
+      : plural(grp.flows, "flow")
 
 function RerunGroups({ summary }: { summary: ApiFlowSummary }) {
   const shown = summary.groups.slice(0, 10)
@@ -453,7 +515,7 @@ function RerunGroups({ summary }: { summary: ApiFlowSummary }) {
                   .map((v) => text(v))
                   .join(" · ")}
               </span>
-              <span className="tabular-nums">{plural(grp.flows, "flow")}</span>
+              <span className="tabular-nums">{groupSize(grp)}</span>
             </li>
           ))}
         </ul>

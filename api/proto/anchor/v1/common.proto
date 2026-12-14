@@ -268,6 +268,17 @@ enum Reason {
   // IPv6 on the host.
   // FAILED_PRECONDITION.
   REASON_TUN_NEEDS_IPV4 = 41;
+
+  // kyberspaced: the keystore no longer holds the key of a store still on disk, so what the store
+  // sealed cannot be opened, and nothing is written over it. Every call but ClearStoredConfig,
+  // GetStatus, StopAlpha, Derive and the Watch stream answers this until a sign-out
+  // (ClearStoredConfig) removes the store. DATA_LOSS.
+  REASON_STORE_KEY_LOST = 42;
+
+  // kyberspaced: the user's keystore refused as a store's key was read, made or deleted: locked,
+  // say, or not answering. The same call tried again once it answers is not refused for this.
+  // UNAVAILABLE.
+  REASON_KEYSTORE_REFUSED = 43;
 }
 
 // Peer is what this anchor knows about another member of its realm.

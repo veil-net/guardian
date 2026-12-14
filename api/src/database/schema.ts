@@ -1341,6 +1341,18 @@ export const flowRecords = pgTable(
     espClientSpi: bigint('esp_client_spi', { mode: 'number' }),
     espServerSpi: bigint('esp_server_spi', { mode: 'number' }),
 
+    /**
+     * How the flow went: `answered`, `refused`, `unanswered` or `unknown`
+     * (anchor's docs/observe.md, "Records"); null from an anchor that sent
+     * none. The ICMP destination unreachable that refused it, where one did,
+     * and the TCP flags each end has sent (`SYN`, `ACK`, `FIN`, `RST`,
+     * `PSH`, `URG`), null where the record carried none.
+     */
+    outcome: text('outcome'),
+    icmpError: text('icmp_error'),
+    tcpFlagsToServer: text('tcp_flags_to_server').array(),
+    tcpFlagsToClient: text('tcp_flags_to_client').array(),
+
     /** Whole IP bytes and packets each way, in the interval. */
     bytesToServer: bigint('bytes_to_server', { mode: 'number' }).notNull(),
     bytesToClient: bigint('bytes_to_client', { mode: 'number' }).notNull(),
@@ -1383,6 +1395,158 @@ export const flowRecords = pgTable(
     index('flow_records_realm_peer').on(table.realmId, table.peer),
     // The hourly prune.
     index('flow_records_end').on(table.endTime),
+  ],
+);
+
+/**
+ * The probe store: anchor's probe summaries (`anchor.observed_probe`), one
+ * row each, kept beside the flow store for an agent to query. A scan is one
+ * summary, not a flow a port: a flow that carried nothing and went unanswered
+ * or was refused is folded into its prober's summary, which anchor reports
+ * every 60 s while the probes go on (anchor's docs/observe.md, "Probes").
+ *
+ * Fed by the same batches as `flow_records` (`FlowRecordsService`), kept and
+ * pruned as long, a summary sent again stored once; never folded into the
+ * inventory.
+ */
+export const probeRecords = pgTable(
+  'probe_records',
+  {
+    id: bigint('id', { mode: 'number' })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+
+    /** anchor's summary id, the same on every record of the summary. */
+    probeId: bigint('probe_id', { mode: 'bigint' }).notNull(),
+    /** `active` while the probes went on, else `idle` or `stopped`. */
+    endReason: text('end_reason').notNull(),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+
+    /** `inbound`: something probed the host or a network it forwards; `outbound`: the host probed out. */
+    direction: text('direction').notNull(),
+    /** Its direction's overflow summary: names no prober, transport, ports or interface. */
+    overflow: boolean('overflow').notNull().default(false),
+    /** `interfaces` or `overlay`. */
+    source: text('source').notNull(),
+    /** The end that asked: the far end inbound, the host's address outbound. */
+    prober: inet('prober'),
+    /** On the overlay, the anchor on the far side. */
+    peer: text('peer'),
+    interfaceIndex: bigint('interface_index', { mode: 'number' }),
+    transport: text('transport'),
+    ipProtocol: integer('ip_protocol'),
+
+    /** Distinct addresses and ports the interval's probes reached, and whether estimated. */
+    targetAddresses: bigint('target_addresses', { mode: 'number' }).notNull(),
+    targetAddressesEstimated: boolean('target_addresses_estimated')
+      .notNull()
+      .default(false),
+    targetPorts: bigint('target_ports', { mode: 'number' }),
+    targetPortsEstimated: boolean('target_ports_estimated')
+      .notNull()
+      .default(false),
+    /** The first addresses (16) and ports (32) reached. */
+    addressSample: text('address_sample').array().notNull(),
+    portSample: integer('port_sample').array().notNull(),
+
+    /** Probes folded in the interval, and of them those refused and unanswered. */
+    probes: bigint('probes', { mode: 'number' }).notNull(),
+    refused: bigint('refused', { mode: 'number' }).notNull(),
+    unanswered: bigint('unanswered', { mode: 'number' }).notNull(),
+
+    /** Outbound, the owner of the host's end, where the observer found it. */
+    process: text('process'),
+    pid: bigint('pid', { mode: 'number' }),
+    userId: text('user_id'),
+    userName: text('user_name'),
+    unit: text('unit'),
+  },
+  (table) => [
+    // One interval of one summary: what makes a batch sent again a no-op.
+    unique('probe_records_record').on(
+      table.nodeId,
+      table.endTime,
+      table.probeId,
+      table.startTime,
+    ),
+    index('probe_records_realm_end').on(table.realmId, table.endTime.desc()),
+    index('probe_records_realm_prober').on(table.realmId, table.prober),
+    // The hourly prune.
+    index('probe_records_end').on(table.endTime),
+  ],
+);
+
+/**
+ * The refusal store: what each node's anchor turned away (`anchor.refused`),
+ * a minute's count of one stage, reason, source, peer and destination a row
+ * (anchor's docs/observe.md, "Refusals"). These are the anchor's own and need
+ * no observer: a node exporting flows sends them whether or not it observes.
+ *
+ * Fed by the same batches as `flow_records` (`FlowRecordsService`), kept and
+ * pruned as long, a row sent again stored once; never folded into the
+ * inventory.
+ */
+export const refusalRecords = pgTable(
+  'refusal_records',
+  {
+    id: bigint('id', { mode: 'number' })
+      .primaryKey()
+      .generatedAlwaysAsIdentity(),
+    realmId: uuid('realm_id')
+      .notNull()
+      .references(() => realms.id, { onDelete: 'cascade' }),
+    nodeId: uuid('node_id')
+      .notNull()
+      .references(() => nodes.id, { onDelete: 'cascade' }),
+
+    /** Where it was refused: `knock`, `gate`, `handshake`, `introduction`, `resource` … */
+    stage: text('stage').notNull(),
+    /** That stage's own name for why; none on an overflow row. */
+    reason: text('reason'),
+    /** The address it came from: the underlay's, the sending member's overlay address at the translator, or the packet's own at the switch. */
+    sourceAddress: inet('source_address'),
+    /** The anchor it came from or was for. */
+    peer: text('peer'),
+    /** What it was for: an overlay address and port, an IPv4 address, what an order asked for. */
+    destination: text('destination'),
+    /** The stage's overflow row: what found no room among the minute's 4,096 keys. */
+    overflow: boolean('overflow').notNull().default(false),
+    /** How many over the minute. */
+    count: bigint('count', { mode: 'number' }).notNull(),
+    startTime: timestamp('start_time', { withTimezone: true }).notNull(),
+    endTime: timestamp('end_time', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    // One minute of one key: what makes a batch sent again a no-op. A key
+    // leaves out what its stage did not know, and a missing part matches a
+    // missing part.
+    unique('refusal_records_record')
+      .on(
+        table.nodeId,
+        table.endTime,
+        table.stage,
+        table.reason,
+        table.sourceAddress,
+        table.peer,
+        table.destination,
+        table.overflow,
+        table.startTime,
+      )
+      .nullsNotDistinct(),
+    index('refusal_records_realm_end').on(table.realmId, table.endTime.desc()),
+    index('refusal_records_realm_source').on(
+      table.realmId,
+      table.sourceAddress,
+    ),
+    // The hourly prune.
+    index('refusal_records_end').on(table.endTime),
   ],
 );
 

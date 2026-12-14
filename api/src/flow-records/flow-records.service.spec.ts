@@ -1,10 +1,16 @@
 import type { ConfigService } from '@nestjs/config';
+import { Logger } from '@nestjs/common';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import { observedFlows, type Batch } from '../inventory/otlp.logs';
-import { exportLogs, observedFlow } from '../testing/otlp';
+import {
+  exportLogs,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../testing/otlp';
 import { FlowRecordsService } from './flow-records.service';
 
 const REALM = '0b6c1a5e-0000-4000-8000-0000000000aa';
@@ -21,8 +27,8 @@ describe('FlowRecordsService', () => {
   let statements: { text: string; values: unknown[] }[];
   let active: string[];
   let refuses: (text: string, values: unknown[]) => Error | null;
-  /** What each delete answers it took, in turn. */
-  let deletes: number[];
+  /** What each delete of each table answers it took, in turn. */
+  let deletes: Record<string, number[]>;
 
   const client = {
     query: jest.fn((config: { text: string }, values: unknown[] = []) => {
@@ -33,8 +39,12 @@ describe('FlowRecordsService', () => {
         const rows = active.filter((id) => values.includes(id));
         return Promise.resolve({ rows: rows.map((id) => [id, REALM]) });
       }
-      if (config.text.startsWith('delete from "flow_records"')) {
-        return Promise.resolve({ rows: [], rowCount: deletes.shift() ?? 0 });
+      const deleted = /^delete from "(\w+)"/.exec(config.text)?.[1];
+      if (deleted) {
+        return Promise.resolve({
+          rows: [],
+          rowCount: deletes[deleted]?.shift() ?? 0,
+        });
       }
       return Promise.resolve({ rows: [], rowCount: 0 });
     }),
@@ -59,35 +69,45 @@ describe('FlowRecordsService', () => {
   /** A batch in, its nodes' realms read first, as `OtlpController` reads them. */
   const ingest = async (b: Batch) => {
     const store = service();
-    return store.ingest(b, await store.activeRealms(b.flows));
+    return store.ingest(b, await store.activeRealms(b));
   };
 
   beforeEach(() => {
     statements = [];
     active = [A];
     refuses = () => null;
-    deletes = [];
+    deletes = {};
     days = 14;
     jest.clearAllMocks();
     jest.useRealTimers();
   });
 
-  /** An insert's first row, by column name: `undefined` where it is the column's default. */
-  const firstRow = ({ text, values }: { text: string; values: unknown[] }) => {
-    const columns = /^insert into "flow_records" \(([^)]*)\)/
-      .exec(text)![1]
-      .split(', ')
-      .map((c) => c.replace(/"/g, ''));
-    const tuple = /values \(([^)]*)\)/.exec(text)![1].split(', ');
-    return Object.fromEntries(
-      columns.map((c, i) => [
-        c,
-        tuple[i] === 'default'
-          ? undefined
-          : values[Number(tuple[i].slice(1)) - 1],
-      ]),
-    );
-  };
+  /**
+   * An insert's row (the first unless asked), by column name: `undefined`
+   * where it is the column's default.
+   */
+  const rowOf =
+    (table: string) =>
+    ({ text, values }: { text: string; values: unknown[] }, index = 0) => {
+      const columns = new RegExp(`^insert into "${table}" \\(([^)]*)\\)`)
+        .exec(text)![1]
+        .split(', ')
+        .map((c) => c.replace(/"/g, ''));
+      const rows = text.slice(
+        text.indexOf(' values '),
+        text.indexOf(' on conflict'),
+      );
+      const tuple = [...rows.matchAll(/\(([^)]*)\)/g)][index][1].split(', ');
+      return Object.fromEntries(
+        columns.map((c, i) => [
+          c,
+          tuple[i] === 'default'
+            ? undefined
+            : values[Number(tuple[i].slice(1)) - 1],
+        ]),
+      );
+    };
+  const firstRow = rowOf('flow_records');
 
   it('keeps each record of a batch as a row of its own, in one statement', async () => {
     const result = await ingest(
@@ -162,6 +182,10 @@ describe('FlowRecordsService', () => {
       server_ipv4: null,
       esp_client_spi: null,
       esp_server_spi: null,
+      outcome: 'answered',
+      icmp_error: null,
+      tcp_flags_to_server: '{"SYN","ACK","FIN","PSH"}',
+      tcp_flags_to_client: '{"SYN","ACK","FIN","PSH"}',
       bytes_to_server: 1_400,
       bytes_to_client: 9_800,
       packets_to_server: 12,
@@ -184,6 +208,70 @@ describe('FlowRecordsService', () => {
           'TLS_CHACHA20_POLY1305_SHA256',
         ],
       },
+    });
+  });
+
+  it('keeps how a refused flow went: its outcome, the ICMP error and the flags each end sent', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}outcome`]: 'refused',
+          [`${P}icmp_error`]: 'port-unreachable',
+          [`${P}tcp.flags_to_server`]: ['SYN'],
+          [`${P}tcp.flags_to_client`]: ['RST', 'ACK'],
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      outcome: 'refused',
+      icmp_error: 'port-unreachable',
+      tcp_flags_to_server: '{"SYN"}',
+      // In anchor's order, whichever order they came in.
+      tcp_flags_to_client: '{"ACK","RST"}',
+    });
+  });
+
+  it('keeps no outcome or flags for a record from an anchor that sent none', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}outcome`]: undefined,
+          [`${P}tcp.flags_to_server`]: undefined,
+          [`${P}tcp.flags_to_client`]: undefined,
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      outcome: null,
+      icmp_error: null,
+      tcp_flags_to_server: null,
+      tcp_flags_to_client: null,
+    });
+  });
+
+  it('reads an outcome it does not know as unknown, and keeps only the flags TCP has, once each', async () => {
+    await ingest(
+      batch([
+        observedFlow({
+          [`${P}outcome`]: 'ignored-me',
+          [`${P}tcp.flags_to_server`]: [
+            'SYN',
+            'SYN',
+            'ECE',
+            'x'.repeat(5_000),
+            'ACK',
+          ],
+          [`${P}tcp.flags_to_client`]: [],
+        }),
+      ]),
+    );
+
+    expect(firstRow(inserts()[0])).toMatchObject({
+      outcome: 'unknown',
+      tcp_flags_to_server: '{"SYN","ACK"}',
+      tcp_flags_to_client: '{}',
     });
   });
 
@@ -299,6 +387,8 @@ describe('FlowRecordsService', () => {
         ...batch([observedFlow({ [`${P}id`]: 2 })], REVOKED).flows,
         ...batch([observedFlow({ [`${P}id`]: 3 })], 'not-a-uuid').flows,
       ],
+      probes: [],
+      refusals: [],
       skipped: 1,
     });
 
@@ -323,14 +413,16 @@ describe('FlowRecordsService', () => {
     expect(inserts()).toHaveLength(0);
 
     statements = [];
-    expect(await ingest({ flows: [], skipped: 0 })).toEqual({
+    expect(
+      await ingest({ flows: [], probes: [], refusals: [], skipped: 0 }),
+    ).toEqual({
       stored: 0,
       dropped: 0,
     });
     expect(statements).toHaveLength(0);
   });
 
-  it('fails a batch the database could not take, with none of it written', async () => {
+  it('fails a batch the database could not take, with none of the store written', async () => {
     refuses = (text) =>
       text.startsWith('insert into "flow_records"')
         ? new Error('Connection terminated unexpectedly')
@@ -386,6 +478,285 @@ describe('FlowRecordsService', () => {
     expect(verbs.at(-1)).toBe('commit');
   });
 
+  describe('probe summaries', () => {
+    const probeInserts = () =>
+      statements.filter((s) =>
+        s.text.startsWith('insert into "probe_records"'),
+      );
+    const firstProbe = rowOf('probe_records');
+
+    it('keeps each summary as a row of its own, every field in its column, stored once if sent again', async () => {
+      const end = Date.now() - 60_000;
+      const result = await ingest(
+        batch([
+          observedProbe({}, { start: end - 60_000, end }),
+          observedFlow(),
+        ]),
+      );
+
+      expect(result).toEqual({ stored: 2, dropped: 0 });
+      expect(inserts()).toHaveLength(1);
+      expect(probeInserts()).toHaveLength(1);
+      expect(probeInserts()[0].text).toContain(
+        'on conflict ("node_id","end_time","probe_id","start_time") do nothing',
+      );
+      expect(firstProbe(probeInserts()[0])).toEqual({
+        id: undefined,
+        realm_id: REALM,
+        node_id: A,
+        probe_id: 7n,
+        end_reason: 'idle',
+        start_time: new Date(end - 60_000).toISOString(),
+        end_time: new Date(end).toISOString(),
+        direction: 'inbound',
+        overflow: false,
+        source: 'interfaces',
+        prober: '198.51.100.7',
+        peer: null,
+        interface_index: 2,
+        transport: 'tcp',
+        ip_protocol: 6,
+        target_addresses: 1,
+        target_addresses_estimated: false,
+        target_ports: 900,
+        target_ports_estimated: false,
+        address_sample: '{"192.0.2.10"}',
+        port_sample: '{22,23,25,80,443}',
+        probes: 1_000,
+        refused: 990,
+        unanswered: 10,
+        process: null,
+        pid: null,
+        user_id: null,
+        user_name: null,
+        unit: null,
+      });
+    });
+
+    it('keeps an overlay summary’s peer', async () => {
+      await ingest(
+        batch([
+          observedProbe({
+            'anchor.observed_probe.source': 'overlay',
+            'anchor.peer': 'zvukrxk67n',
+          }),
+        ]),
+      );
+      expect(firstProbe(probeInserts()[0])).toMatchObject({
+        overflow: false,
+        source: 'overlay',
+        peer: 'zvukrxk67n',
+        prober: '198.51.100.7',
+      });
+    });
+
+    it('keeps an overflow summary as anchor sends one: no prober, peer, protocol or ports, and what it estimated', async () => {
+      // anchor's overflow summary is of any protocol, interface and peer, so
+      // it names none of them, nor how many ports (otelbridge/records.go).
+      await ingest(
+        batch([
+          observedProbe({
+            'anchor.observed_probe.overflow': true,
+            'anchor.observed_probe.source': 'overlay',
+            'anchor.observed_probe.prober': undefined,
+            'anchor.observed_probe.interface': undefined,
+            'anchor.observed_probe.ip_protocol': undefined,
+            'network.transport': undefined,
+            'anchor.observed_probe.targets.addresses': 4_000,
+            'anchor.observed_probe.targets.addresses_estimated': true,
+            'anchor.observed_probe.targets.ports': undefined,
+            'anchor.observed_probe.targets.ports_estimated': undefined,
+            'anchor.observed_probe.targets.port_sample': undefined,
+          }),
+        ]),
+      );
+      expect(firstProbe(probeInserts()[0])).toMatchObject({
+        overflow: true,
+        source: 'overlay',
+        peer: null,
+        prober: null,
+        interface_index: null,
+        transport: null,
+        ip_protocol: null,
+        target_addresses: 4_000,
+        target_addresses_estimated: true,
+        target_ports: null,
+        target_ports_estimated: false,
+        port_sample: '{}',
+        probes: 1_000,
+      });
+    });
+
+    it('keeps an outbound summary’s owner', async () => {
+      await ingest(
+        batch([
+          observedProbe({
+            'anchor.observed_probe.direction': 'outbound',
+            'anchor.observed_probe.prober': '192.0.2.10',
+            'process.pid': 4242,
+            'process.executable.name': 'nmap',
+            'user.id': '1000',
+            'user.name': 'mallory',
+            'anchor.observed_probe.unit': 'session-3.scope',
+          }),
+        ]),
+      );
+      expect(firstProbe(probeInserts()[0])).toMatchObject({
+        direction: 'outbound',
+        prober: '192.0.2.10',
+        pid: 4242,
+        process: 'nmap',
+        user_id: '1000',
+        user_name: 'mallory',
+        unit: 'session-3.scope',
+      });
+    });
+
+    it('drops a summary from a node it does not know, or past the retention', async () => {
+      const result = await ingest({
+        flows: [],
+        probes: [
+          ...batch([observedProbe()]).probes,
+          ...batch([observedProbe()], REVOKED).probes,
+          ...batch([observedProbe({}, { end: Date.now() - 15 * 86_400_000 })])
+            .probes,
+        ],
+        refusals: [],
+        skipped: 0,
+      });
+      expect(result).toEqual({ stored: 1, dropped: 2 });
+      expect(probeInserts()).toHaveLength(1);
+      expect(probeInserts()[0].values).not.toContain(REVOKED);
+    });
+
+    it('fails a batch whose summaries the database could not take, for the collector to send again', async () => {
+      refuses = (text) =>
+        text.startsWith('insert into "probe_records"')
+          ? new Error('Connection terminated unexpectedly')
+          : null;
+      await expect(
+        ingest(batch([observedFlow(), observedProbe()])),
+      ).rejects.toMatchObject({
+        cause: { message: 'Connection terminated unexpectedly' },
+      });
+    });
+  });
+
+  describe('refusals', () => {
+    const refusalInserts = () =>
+      statements.filter((s) =>
+        s.text.startsWith('insert into "refusal_records"'),
+      );
+    const firstRefusal = rowOf('refusal_records');
+
+    it('keeps each minute of each key as a row of its own, stored once if sent again', async () => {
+      const end = Date.now() - 60_000;
+      const result = await ingest(
+        batch([
+          refusedRecord({}, { start: end - 60_000, end }),
+          refusedRecord({
+            'anchor.refused.stage': 'introduction',
+            'anchor.refused.reason': 'blocked',
+            'anchor.refused.source.address': undefined,
+            'anchor.peer': 'zvukrxk67n',
+            'anchor.refused.destination': '[fd00:77::20]:22',
+            'anchor.refused.count': 3,
+          }),
+        ]),
+      );
+
+      expect(result).toEqual({ stored: 2, dropped: 0 });
+      expect(refusalInserts()).toHaveLength(1);
+      // A key that leaves a part out matches one that leaves it out too.
+      expect(refusalInserts()[0].text).toContain(
+        'on conflict ("node_id","end_time","stage","reason","source_address","peer","destination","overflow","start_time") do nothing',
+      );
+      expect(firstRefusal(refusalInserts()[0])).toEqual({
+        id: undefined,
+        realm_id: REALM,
+        node_id: A,
+        stage: 'knock',
+        reason: 'signature',
+        source_address: '203.0.113.5',
+        peer: null,
+        destination: null,
+        overflow: false,
+        count: 40,
+        start_time: new Date(end - 60_000).toISOString(),
+        end_time: new Date(end).toISOString(),
+      });
+      expect(firstRefusal(refusalInserts()[0], 1)).toMatchObject({
+        stage: 'introduction',
+        reason: 'blocked',
+        source_address: null,
+        peer: 'zvukrxk67n',
+        destination: '[fd00:77::20]:22',
+        overflow: false,
+        count: 3,
+      });
+    });
+
+    it('keeps a stage’s overflow row, which names only its stage', async () => {
+      await ingest(
+        batch([
+          refusedRecord({
+            'anchor.refused.stage': 'gate',
+            'anchor.refused.overflow': true,
+            'anchor.refused.reason': undefined,
+            'anchor.refused.source.address': undefined,
+            'anchor.refused.count': 9_001,
+          }),
+        ]),
+      );
+      expect(firstRefusal(refusalInserts()[0])).toMatchObject({
+        stage: 'gate',
+        reason: null,
+        source_address: null,
+        peer: null,
+        destination: null,
+        overflow: true,
+        count: 9_001,
+      });
+    });
+
+    it('drops a refusal the database refuses for what it holds, saying so, and keeps the rest', async () => {
+      refuses = (text, values) =>
+        text.startsWith('insert into "refusal_records"') &&
+        values.includes('bad')
+          ? Object.assign(new Error('invalid input'), { code: '22P02' })
+          : null;
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      const result = await ingest(
+        batch([
+          refusedRecord(),
+          refusedRecord({ 'anchor.refused.reason': 'bad' }),
+        ]),
+      );
+      expect(result).toEqual({ stored: 1, dropped: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('refusal record'),
+      );
+    });
+
+    it('fails a batch whose refusals the database could not take, for the collector to send again', async () => {
+      refuses = (text) =>
+        text.startsWith('insert into "refusal_records"')
+          ? new Error('Connection terminated unexpectedly')
+          : null;
+      await expect(
+        ingest(batch([observedFlow(), observedProbe(), refusedRecord()])),
+      ).rejects.toMatchObject({
+        cause: { message: 'Connection terminated unexpectedly' },
+      });
+    });
+
+    it('drops refusals from a node it does not know', async () => {
+      const result = await ingest(batch([refusedRecord()], REVOKED));
+      expect(result).toEqual({ stored: 0, dropped: 1 });
+      expect(refusalInserts()).toHaveLength(0);
+    });
+  });
+
   describe('retention', () => {
     const DAY = 86_400_000;
 
@@ -410,7 +781,7 @@ describe('FlowRecordsService', () => {
         doNotFake: ['nextTick', 'setImmediate'],
       });
       days = 14;
-      deletes = [5_000, 5_000, 12];
+      deletes = { flow_records: [5_000, 5_000, 12] };
 
       expect(await service().prune()).toBe(10_012);
 
@@ -427,6 +798,38 @@ describe('FlowRecordsService', () => {
         new Date(Date.UTC(2026, 10, 29, 12)).toISOString(),
         5_000,
       ]);
+    });
+
+    it('deletes the probe summaries and refusals that ended before the retention as well', async () => {
+      deletes = {
+        flow_records: [3],
+        probe_records: [5_000, 2],
+        refusal_records: [7],
+      };
+
+      expect(await service().prune()).toBe(5_012);
+      expect(
+        statements.filter((s) =>
+          s.text.startsWith('delete from "refusal_records"'),
+        ),
+      ).toHaveLength(1);
+
+      const sent = statements.filter((s) =>
+        s.text.startsWith('delete from "probe_records"'),
+      );
+      expect(sent).toHaveLength(2);
+      expect(sent[0].text).toContain(
+        'where "probe_records"."id" in (select "id" from "probe_records" where "probe_records"."end_time" < $1 limit $2)',
+      );
+    });
+
+    it('prunes one store when another cannot be', async () => {
+      refuses = (text) =>
+        text.startsWith('delete from "flow_records"')
+          ? new Error('the flow store is locked')
+          : null;
+      deletes = { probe_records: [4] };
+      await expect(service().prune()).resolves.toBe(4);
     });
 
     it('says, and tries again later, when the database cannot be pruned', async () => {

@@ -222,6 +222,8 @@ describe('FlowRecordsController', () => {
       { groupBy: [] },
       { groupBy: ['process', 'unit', 'user', 'peer'] },
       { groupBy: ['process'], bucket: '2h' },
+      // Null is no bucket, and no default stands in for it.
+      { groupBy: ['time'], bucket: null },
     ]) {
       await as(GuardianRole.Admin)
         .post(`${base}/summarize`)
@@ -247,6 +249,14 @@ describe('FlowRecordsController', () => {
       .get(`${base}/99999999999999999999`)
       .expect(400);
     await as(GuardianRole.Admin).get(`${base}/0`).expect(400);
+    // A probe summary's or a refusal's id, as a kind search answers it, is no
+    // flow record's.
+    for (const id of ['probe:7', 'refusal:7']) {
+      const res = await as(GuardianRole.Admin).get(`${base}/${id}`).expect(400);
+      expect((res.body as { message: string }).message).toMatch(
+        /^A flow record id is a whole number/,
+      );
+    }
     expect(queries.get).not.toHaveBeenCalled();
     expect(queries.search).not.toHaveBeenCalled();
     expect(queries.summarize).not.toHaveBeenCalled();

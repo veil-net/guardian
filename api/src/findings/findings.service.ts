@@ -54,7 +54,8 @@ import {
   type SavedQuery,
   type SuggestedAction,
 } from '../database/schema';
-import { flowQueryProblems } from '../flow-records/flow-query.dto';
+import { kindProblems } from '../flow-records/flow-kinds';
+import { flowQueryProblems, type Kind } from '../flow-records/flow-query.dto';
 import {
   recordsById,
   type CitedRecord,
@@ -1027,6 +1028,17 @@ function savedQueries(queries: SavedQueryDto[]) {
       );
     }
     const problems = flowQueryProblems(q.tool, q.arguments);
+    // A search or a summary of one kind takes that kind's filters alone.
+    if (!problems.length && q.tool !== 'compare_flow_windows') {
+      const args = q.arguments as { kind?: Kind };
+      problems.push(
+        ...kindProblems(
+          args.kind ?? 'flows',
+          q.arguments,
+          q.tool === 'search_flow_records' ? 'search' : 'summary',
+        ).map((p) => `a ${args.kind ?? 'flows'} query ${p}`),
+      );
+    }
     if (problems.length) {
       throw new BadRequestException(
         `Saved query ${i + 1} (${q.tool}) would not run again as given: ${problems.join('; ')}. Save its arguments as the tool takes them, without realmId.`,

@@ -1,9 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { exportLogs, observedFlow } from '../testing/otlp';
+import {
+  exportLogs,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../testing/otlp';
 import { OTLP_BODY_LIMIT } from './otlp.body';
-import { MAX_OFFERED, OFFERED_COUNT, OFFERED_LISTS } from './otlp.logs';
+import {
+  MAX_ADDRESS_SAMPLE,
+  MAX_OFFERED,
+  MAX_PORT_SAMPLE,
+  OFFERED_COUNT,
+  OFFERED_LISTS,
+  TCP_FLAGS,
+} from './otlp.logs';
 
 /**
  * The collector's `logs/inventory` pipeline against the API's body limit:
@@ -287,7 +299,16 @@ const OVERLAY = {
   [`${P}server.ipv4`]: '255.255.255.255',
   'user.id': '4294967295',
   'process.pid': INT64_MIN,
+  // How it went: the longest outcome, ICMP error name (observe/analyzer.go,
+  // `unreachableName`) and every flag each way.
+  [`${P}outcome`]: 'unanswered',
+  [`${P}icmp_error`]: 'source-address-failed-policy',
+  [`${P}tcp.flags_to_server`]: [...TCP_FLAGS],
+  [`${P}tcp.flags_to_client`]: [...TCP_FLAGS],
 };
+
+/** The flag lists anchor writes of a TCP flow, a name each of TCP's six flags. */
+const FLAG_LISTS = [`${P}tcp.flags_to_server`, `${P}tcp.flags_to_client`];
 
 /**
  * The two worst records anchor can write, past the collector: a TLS flow's
@@ -357,6 +378,53 @@ function worstRecords() {
     body,
   });
   return { tls: withBody(tls), ssh: withBody(ssh) };
+}
+
+const Q = 'anchor.observed_probe.';
+const ADDRESS_SAMPLE = `${Q}targets.address_sample`;
+const PORT_SAMPLE = `${Q}targets.port_sample`;
+
+/**
+ * The worst probe summary anchor can write (otelbridge/records.go,
+ * `EmitObservedProbe`): outbound on the overlay, so it names the peer and an
+ * owner, every number at int64's width, both samples full of the widest
+ * address and port, and every string a local user chose at the cut.
+ */
+function worstProbe(): Record<string, unknown> {
+  const quoted = QUOTED(CUT);
+  const probe = observedProbe({
+    [`${Q}id`]: INT64_MIN,
+    [`${Q}end_reason`]: 'stopped',
+    [`${Q}start_time_unix_nano`]: INT64_MIN,
+    [`${Q}end_time_unix_nano`]: INT64_MIN,
+    [`${Q}direction`]: 'outbound',
+    [`${Q}source`]: 'overlay',
+    [`${Q}interface`]: INT64_MIN,
+    [`${Q}ip_protocol`]: 255,
+    'network.transport': 'icmpv6',
+    [`${Q}targets.addresses`]: INT64_MIN,
+    [`${Q}targets.ports`]: INT64_MIN,
+    [`${Q}flows`]: INT64_MIN,
+    [`${Q}refused`]: INT64_MIN,
+    [`${Q}unanswered`]: INT64_MIN,
+    [`${Q}prober`]: IPV6,
+    [ADDRESS_SAMPLE]: repeat(cutOf(ADDRESS_SAMPLE).n, IPV6),
+    [PORT_SAMPLE]: Array.from({ length: cutOf(PORT_SAMPLE).n }, () => 65_535),
+    'anchor.peer': ANCHOR_ID,
+    'user.id': '4294967295',
+    'process.pid': INT64_MIN,
+    'user.name': quoted,
+    'process.executable.name': quoted,
+    [`${Q}unit`]: quoted,
+  });
+  // "%s %s %s: %d probes to %d addresses, %d ports", at their widest.
+  const n = String(INT64_MIN);
+  return {
+    ...probe,
+    body: {
+      stringValue: `icmpv6 outbound ${IPV6}: ${n} probes to ${n} addresses, ${n} ports`,
+    },
+  };
 }
 
 /** A full batch of `record`, each from a node of its own: one resource each, the most framing. */
@@ -528,6 +596,80 @@ describe('the collector’s batches to the API', () => {
       const where = list.length > 64 || goJsonBytes(list) > guardOf(kex).n;
       expect(collectorCounts(kex, list) !== undefined).toBe(where);
     }
+  });
+
+  it('cuts each TCP flag list to the six flags TCP has, and drops one a forged sender made long', () => {
+    for (const key of FLAG_LISTS) {
+      expect(cutOf(key).n).toBe(TCP_FLAGS.length);
+      // Six names are 37 bytes of JSON: past 64, a list is not anchor's.
+      expect(goJsonBytes([...TCP_FLAGS])).toBeLessThanOrEqual(guardOf(key).n);
+      expect(guardOf(key).n).toBe(64);
+      // Cut, then dropped if still past the length; both in the processor
+      // that runs before the batch, after its scrub.
+      expect(cutOf(key).index).toBeGreaterThan(SCRUB);
+      expect(guardOf(key).index).toBeGreaterThan(cutOf(key).index);
+    }
+  });
+
+  it('cuts a probe summary’s samples to anchor’s, and drops one a forged sender made long', () => {
+    expect(cutOf(ADDRESS_SAMPLE).n).toBe(MAX_ADDRESS_SAMPLE);
+    expect(cutOf(PORT_SAMPLE).n).toBe(MAX_PORT_SAMPLE);
+    // anchor's own samples, at their widest, pass each guard.
+    expect(goJsonBytes(repeat(MAX_ADDRESS_SAMPLE, IPV6))).toBeLessThanOrEqual(
+      guardOf(ADDRESS_SAMPLE).n,
+    );
+    expect(
+      Buffer.byteLength(
+        JSON.stringify(Array.from({ length: MAX_PORT_SAMPLE }, () => 65_535)),
+      ),
+    ).toBeLessThanOrEqual(guardOf(PORT_SAMPLE).n);
+    for (const key of [ADDRESS_SAMPLE, PORT_SAMPLE]) {
+      expect(cutOf(key).index).toBeGreaterThan(SCRUB);
+      expect(guardOf(key).index).toBeGreaterThan(cutOf(key).index);
+    }
+  });
+
+  it('passes the API observed flows, probe summaries and refusals, and nothing else', () => {
+    const filter =
+      /filter\/inventory:\s*\n\s*error_mode: ignore\s*\n\s*logs:\s*\n\s*log_record:\s*\n\s*- '(.*)'/.exec(
+        config,
+      )?.[1];
+    expect(filter).toBe(
+      'attributes["anchor.observed_flow.id"] == nil and attributes["anchor.observed_probe.id"] == nil and attributes["anchor.refused.stage"] == nil',
+    );
+  });
+
+  it('keeps a full batch of the worst refusal records anchor can write under half the API’s body limit', () => {
+    // Every string at the cut and all `"`: the stage and reason are anchor's,
+    // but an order's destination is what the order asked for.
+    const quoted = QUOTED(CUT);
+    const record = refusedRecord({
+      'anchor.refused.stage': quoted,
+      'anchor.refused.reason': quoted,
+      'anchor.refused.count': INT64_MIN,
+      'anchor.refused.start_time_unix_nano': INT64_MIN,
+      'anchor.refused.end_time_unix_nano': INT64_MIN,
+      'anchor.refused.source.address': IPV6,
+      'anchor.peer': ANCHOR_ID,
+      'anchor.refused.destination': quoted,
+    });
+    expect(
+      exporterBytes(
+        fullBatch({
+          ...record,
+          // "%s %s from %s: %d", at their widest.
+          body: {
+            stringValue: `${quoted} ${quoted} from ${IPV6}: ${INT64_MIN}`,
+          },
+        }),
+      ),
+    ).toBeLessThan(OTLP_BODY_LIMIT / 2);
+  });
+
+  it('keeps a full batch of the worst probe summaries anchor can write under half the API’s body limit', () => {
+    expect(exporterBytes(fullBatch(worstProbe()))).toBeLessThan(
+      OTLP_BODY_LIMIT / 2,
+    );
   });
 
   it('strips control characters from every string before cutting it, and cuts before batching', () => {

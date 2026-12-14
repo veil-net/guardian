@@ -18,8 +18,15 @@ import {
 } from 'class-validator';
 import { isIP } from 'node:net';
 
+import { AbsentOrSet } from '../common/dto';
 import type { SavedQuery } from '../database/schema';
-import { OBSERVED_ROLES } from '../inventory/otlp.logs';
+import {
+  OBSERVED_ROLES,
+  OUTCOMES,
+  PROBE_DIRECTIONS,
+  type Outcome,
+  type ProbeDirection,
+} from '../inventory/otlp.logs';
 
 /** What a query may span, from its `from` to its `to`. */
 export const MAX_SPAN_MS = 7 * 86_400_000;
@@ -83,6 +90,10 @@ export const FIELDS = [
   'serverIpv4',
   'espClientSpi',
   'espServerSpi',
+  'outcome',
+  'icmpError',
+  'tcpFlagsToServer',
+  'tcpFlagsToClient',
   'bytesToServer',
   'bytesToClient',
   'packetsToServer',
@@ -90,6 +101,68 @@ export const FIELDS = [
   'details',
 ] as const;
 export type Field = (typeof FIELDS)[number];
+
+/**
+ * What a search or a summary reads: observed flows (the default), probe
+ * summaries (scans, folded per prober) or refusals (what a node's anchor
+ * turned away).
+ */
+export const KINDS = ['flows', 'probes', 'refusals'] as const;
+export type Kind = (typeof KINDS)[number];
+
+/** A probe summary's fields, as a search of probes names them in `fields` and answers them. */
+export const PROBE_FIELDS = [
+  'id',
+  'nodeId',
+  'probeId',
+  'endReason',
+  'startTime',
+  'endTime',
+  'direction',
+  'overflow',
+  'source',
+  'prober',
+  'peer',
+  'interfaceIndex',
+  'transport',
+  'ipProtocol',
+  'targetAddresses',
+  'targetAddressesEstimated',
+  'targetPorts',
+  'targetPortsEstimated',
+  'addressSample',
+  'portSample',
+  'probes',
+  'refused',
+  'unanswered',
+  'process',
+  'pid',
+  'userId',
+  'userName',
+  'unit',
+] as const;
+export type ProbeField = (typeof PROBE_FIELDS)[number];
+
+/** A refusal record's fields, as a search of refusals names them in `fields` and answers them. */
+export const REFUSAL_FIELDS = [
+  'id',
+  'nodeId',
+  'stage',
+  'reason',
+  'sourceAddress',
+  'peer',
+  'destination',
+  'overflow',
+  'count',
+  'startTime',
+  'endTime',
+] as const;
+export type RefusalField = (typeof REFUSAL_FIELDS)[number];
+
+/** Every field of every kind: what `fields` may name, each held to its kind's by the query. */
+export const ANY_FIELDS = [
+  ...new Set<string>([...FIELDS, ...PROBE_FIELDS, ...REFUSAL_FIELDS]),
+] as (Field | ProbeField | RefusalField)[];
 
 /**
  * The fields whose words a remote party or a host's user chose, not anchor: a
@@ -124,9 +197,65 @@ export const GROUPS = [
   'protocol',
   'application',
   'peer',
+  'outcome',
   'time',
 ] as const;
 export type Group = (typeof GROUPS)[number];
+
+/** A probe summary's fields whose words a host's user chose: its owner's. */
+export const PROBE_UNTRUSTED_FIELDS = [
+  'process',
+  'userName',
+  'unit',
+] as const satisfies readonly ProbeField[];
+
+/**
+ * A refusal's field whose words anchor may not have chosen: what it was for,
+ * which for an order is what the order asked for.
+ */
+export const REFUSAL_UNTRUSTED_FIELDS = [
+  'destination',
+] as const satisfies readonly RefusalField[];
+
+/** What a summary of probe summaries groups by. */
+export const PROBE_GROUPS = [
+  'node',
+  'direction',
+  'prober',
+  'process',
+  'unit',
+  'user',
+  'transport',
+  'peer',
+  'time',
+] as const;
+export type ProbeGroup = (typeof PROBE_GROUPS)[number];
+
+/** What a summary of refusals groups by. */
+export const REFUSAL_GROUPS = [
+  'node',
+  'stage',
+  'reason',
+  'sourceAddress',
+  'peer',
+  'destination',
+  'time',
+] as const;
+export type RefusalGroup = (typeof REFUSAL_GROUPS)[number];
+
+/** Every grouping of every kind: what `groupBy` may name, each held to its kind's by the summary. */
+export const ANY_GROUPS = [
+  ...new Set<string>([...GROUPS, ...PROBE_GROUPS, ...REFUSAL_GROUPS]),
+] as (Group | ProbeGroup | RefusalGroup)[];
+
+export const PROBE_UNTRUSTED_GROUPS = [
+  'process',
+  'unit',
+  'user',
+] as const satisfies readonly ProbeGroup[];
+export const REFUSAL_UNTRUSTED_GROUPS = [
+  'destination',
+] as const satisfies readonly RefusalGroup[];
 
 /** The group keys of `UNTRUSTED_FIELDS`, which a summary or a comparison names. */
 export const UNTRUSTED_GROUPS = [
@@ -303,31 +432,91 @@ export class FlowFilterDto {
   ports?: number[];
 
   /** Bytes both ways together, at least. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsInt()
   @Min(0)
   @Max(Number.MAX_SAFE_INTEGER)
   minBytes?: number;
 
   /** Seen from its middle. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsBoolean()
   joined?: boolean;
-}
 
-/** `POST …/flow-records/search`: matching records, a page at a time. */
-export class FlowSearchDto extends FlowFilterDto {
-  /** The fields to answer; all when absent. `id` and `endTime` always come back. */
+  /**
+   * How it went: any of these. A record from an anchor that sends no
+   * outcome has none, and matches no outcome named.
+   */
   @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
-  @IsIn(FIELDS, { each: true })
-  fields?: Field[];
+  @IsIn(OUTCOMES, { each: true })
+  outcome?: Outcome[];
+}
+
+/**
+ * What a search or a summary narrows by besides a flow's: what is a probe
+ * summary's or a refusal's own. Each kind takes its own filters alone
+ * (`FlowQueryService`), and refuses another kind's by name.
+ */
+class KindFilterDto extends FlowFilterDto {
+  /** Flows (the default), probe summaries or refusals. */
+  @IsOptional()
+  @IsIn(KINDS)
+  kind?: Kind;
+
+  /** Probes: `inbound` (the host was probed) or `outbound` (it probed out). */
+  @IsOptional()
+  @IsIn(PROBE_DIRECTIONS)
+  direction?: ProbeDirection;
+
+  /** Probes: the end that asked, an address or a network. */
+  @IsOptional()
+  @IsAddressOrNetwork()
+  prober?: string;
+
+  /** Probes and refusals: an overflow summary or row, or not. */
+  @AbsentOrSet()
+  @IsBoolean()
+  overflow?: boolean;
+
+  /** Refusals: where it was refused, `knock`, `gate`, `introduction` … */
+  @Names()
+  stage?: string[];
+
+  /** Refusals: the stage's own name for why. */
+  @Names()
+  reason?: string[];
+
+  /** Refusals: the address it came from, an address or a network. */
+  @IsOptional()
+  @IsAddressOrNetwork()
+  sourceAddress?: string;
+
+  /** Refusals: what it was for, exactly. */
+  @Names()
+  destination?: string[];
+}
+
+/** A flow search's sorts; a probe or refusal search sorts by its end alone. */
+export const SEARCH_SORTS = ['end', 'bytes'] as const;
+
+/** `POST …/flow-records/search`: matching records, a page at a time. */
+export class FlowSearchDto extends KindFilterDto {
+  /**
+   * The fields to answer, of the kind searched; all when absent. `id` and
+   * `endTime` always come back.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsIn(ANY_FIELDS, { each: true })
+  fields?: string[];
 
   /** By the interval's end (the default) or by bytes both ways. */
   @IsOptional()
-  @IsIn(['end', 'bytes'])
-  sort?: 'end' | 'bytes';
+  @IsIn(SEARCH_SORTS)
+  sort?: (typeof SEARCH_SORTS)[number];
 
   @IsOptional()
   @IsIn(['asc', 'desc'])
@@ -346,9 +535,21 @@ export class FlowSearchDto extends FlowFilterDto {
   cursor?: string;
 }
 
-const GROUP_SORTS = ['bytes', 'flows', 'records', 'first', 'last'] as const;
+export const GROUP_SORTS = [
+  'bytes',
+  'flows',
+  'records',
+  'first',
+  'last',
+] as const;
+/** How a flow summary or a comparison orders its groups. */
+export type GroupSort = (typeof GROUP_SORTS)[number];
 
-/** What a summary and a comparison both take beside their grouping. */
+/** A summary's sorts: a comparison's, and the size of a probe or refusal group. */
+const SUMMARY_SORTS = [...GROUP_SORTS, 'probes', 'refusals'] as const;
+export type SummarySort = (typeof SUMMARY_SORTS)[number];
+
+/** What a comparison takes beside its windows and grouping: a summary has its own (`FlowSummaryDto`), with a kind. */
 class GroupedQueryDto extends FlowFilterDto {
   /**
    * Largest first by bytes (the default), flows or records, or by last seen;
@@ -356,7 +557,7 @@ class GroupedQueryDto extends FlowFilterDto {
    */
   @IsOptional()
   @IsIn(GROUP_SORTS)
-  sort?: (typeof GROUP_SORTS)[number];
+  sort?: GroupSort;
 
   @IsOptional()
   @IsInt()
@@ -366,18 +567,44 @@ class GroupedQueryDto extends FlowFilterDto {
 }
 
 /** `POST …/flow-records/summarize`: what the matching records add up to. */
-export class FlowSummaryDto extends GroupedQueryDto {
+export class FlowSummaryDto extends KindFilterDto {
+  /** Up to three of the kind's groupings. */
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(3)
-  @IsIn(GROUPS, { each: true })
-  groupBy!: Group[];
+  @IsIn(ANY_GROUPS, { each: true })
+  groupBy!: string[];
 
   /** A time bucket's width, when `groupBy` names `time`: an hour when absent. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsIn(Object.keys(BUCKETS))
   bucket?: Bucket;
+
+  /**
+   * Largest first by its size (the default: bytes of flows, probes of probe
+   * summaries, refusals of refusals), flows or records, or by last seen;
+   * oldest first by first seen.
+   */
+  @IsOptional()
+  @IsIn(SUMMARY_SORTS)
+  sort?: SummarySort;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(MAX_ROWS)
+  limit?: number;
 }
+
+/**
+ * What a comparison groups by: neither a time bucket, which no baseline
+ * shares, nor an outcome, which an anchor that starts sending them would make
+ * new in every group.
+ */
+export const COMPARE_GROUPS = GROUPS.filter(
+  (g) => g !== 'time' && g !== 'outcome',
+);
+export type CompareGroup = Exclude<Group, 'time' | 'outcome'>;
 
 /**
  * `POST …/flow-records/compare`: the groups in the window (`from`, `to`) that
@@ -394,8 +621,8 @@ export class FlowCompareDto extends GroupedQueryDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(3)
-  @IsIn(GROUPS.filter((g) => g !== 'time'), { each: true })
-  groupBy!: Exclude<Group, 'time'>[];
+  @IsIn(COMPARE_GROUPS, { each: true })
+  groupBy!: CompareGroup[];
 }
 
 /**
@@ -413,6 +640,9 @@ export type FlowQueryTool = keyof typeof FLOW_QUERY_DTOS;
  * What the route for `tool` would refuse in `args`, as the API's validation
  * (`requestPipe`) says it, each property named: empty when it would take them.
  * Without `realmId`: the route names its realm in its path, as a finding does.
+ * What a query names that its kind does not take is the service's to refuse
+ * (`kindProblems`), after this: a caller holding a query to the route checks
+ * both, as a finding's saved queries are.
  */
 export function flowQueryProblems(tool: FlowQueryTool, args: object): string[] {
   const dto: new () => object = FLOW_QUERY_DTOS[tool];

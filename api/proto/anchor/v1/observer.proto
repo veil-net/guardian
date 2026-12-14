@@ -117,8 +117,15 @@ message ObserverState {
   int64 cred_not_after_unix_nanos = 18;
 
   // CredLapsed says the credential's moment has come with no renewal since. Everything goes on,
-  // and the records and metrics of what is observed are not exported until SetObserverCred.
+  // and the records, probe summaries and metrics of what is observed are not exported until
+  // SetObserverCred.
   bool cred_lapsed = 19;
+
+  // ProbeSummaries is how many probe summaries are held now, and ProbesFolded how many probes —
+  // flows that carried nothing and went unanswered or were refused — have been folded into them
+  // rather than recorded, since the observer last started: the interfaces source's, as Flows is.
+  int64 probe_summaries = 20;
+  int64 probes_folded = 21;
 }
 
 // ObserverOverlay is what the observer is taking of a running anchor's overlay.
@@ -134,6 +141,11 @@ message ObserverOverlay {
   // SkippedInterface is the anchor's TUN, which the capture leaves out while the overlay is
   // observed; empty in userspace, where there is none.
   string skipped_interface = 5;
+
+  // ProbeSummaries is how many probe summaries are held now, and ProbesFolded how many probes
+  // have been folded into them since the overlay began to be observed.
+  int64 probe_summaries = 6;
+  int64 probes_folded = 7;
 }
 
 // InventoryEntry is one line of the inventory: a service, by what its flows settled on and what

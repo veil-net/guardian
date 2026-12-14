@@ -15,11 +15,10 @@ import {
   Matches,
   Max,
   Min,
-  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
-import { NAME, trim } from '../common/dto';
+import { AbsentOrSet, NAME, trim } from '../common/dto';
 import {
   nodes,
   type FallbackCarriers,
@@ -59,23 +58,23 @@ export class CommissionNodeFallbackDto {
   @IsIn(FALLBACK_CARRIERS)
   carriers!: FallbackCarriers;
 
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsInt()
   @Min(1)
   @Max(65_535)
   listenPort?: number;
 
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsIn(FALLBACK_TLS)
   tls?: FallbackTls;
 
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsString()
   @Length(0, 253)
   @trim()
   domain?: string;
 
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsString()
   @Length(1, 255)
   @trim()
@@ -98,7 +97,7 @@ export class UpdateNodeFallbackDto {
   @IsIn(FALLBACK_TLS)
   tls!: FallbackTls;
 
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsString()
   @Length(0, 253)
   @trim()
@@ -213,7 +212,7 @@ export class CommissionNodeDto {
    * Forward-only gateway mode (member nodes only). Skips overlay IPv4
    * allocation and writes `gateway: true` into the manifest.
    */
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsBoolean()
   gateway?: boolean;
 
@@ -222,7 +221,7 @@ export class CommissionNodeDto {
    * Writes `exit: true` into the manifest so `conflux enrol` prints the
    * `--serve-exit --gateway` command.
    */
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsBoolean()
   exit?: boolean;
 
@@ -231,7 +230,7 @@ export class CommissionNodeDto {
    * `{ carriers: 'both', listenPort: 443, tls: 'self-signed', path: '/anchor' }`
    * when omitted on a genesis node; refused on member nodes.
    */
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsObject()
   @ValidateNested()
   @Type(() => CommissionNodeFallbackDto)
@@ -260,7 +259,7 @@ export class UpdateNodeDto {
    * a UUID, as `GET /accounts` lists it. An enabled person, never a service
    * account. Checked as a UUID before it reaches a Keycloak path.
    */
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsUUID()
   @trim()
   owner?: string;
@@ -268,7 +267,7 @@ export class UpdateNodeDto {
   /**
    * Updated stream-fallback listener settings (active genesis nodes only).
    */
-  @ValidateIf((_, v) => v !== undefined)
+  @AbsentOrSet()
   @IsObject()
   @ValidateNested()
   @Type(() => UpdateNodeFallbackDto)

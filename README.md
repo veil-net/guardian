@@ -190,7 +190,7 @@ postgres/
   conf/                 postgresql.conf, pg_hba.conf
   init/                 Database, role, and extension bootstrap
 bin/                    CI-built anchord + anchorctl pinned to ci/tree (gitignored)
-collector/              Dockerfile    OTLP collector with per-node auth; forwards observed flows to API
+collector/              Dockerfile    OTLP collector with per-node auth; forwards observed flows, probe summaries and refusals to API
 prometheus/             Dockerfile    anchor_* metrics store
 api/
   src/anchor/           anchord supervisor and gRPC client

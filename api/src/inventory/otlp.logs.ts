@@ -2,20 +2,25 @@ import { BadRequestException } from '@nestjs/common';
 import { isIP } from 'node:net';
 
 /**
- * anchor's `anchor.observed_flow` records, out of an OTLP/HTTP JSON
- * `ExportLogsServiceRequest`, as the collector's `otlp_http/inventory` exporter
- * sends them (collector/config.yaml).
+ * anchor's `anchor.observed_flow`, `anchor.observed_probe` and `anchor.refused`
+ * records, out of an OTLP/HTTP JSON `ExportLogsServiceRequest`, as the
+ * collector's `otlp_http/inventory` exporter sends them (collector/config.yaml).
+ * A record's kind is told by its own key (a flow's id, a probe summary's id,
+ * a refusal's stage), and one that carries several is the first of those it
+ * is whole as.
  *
- * **What each value means is anchor's** (`cmd/anchord/internal/export/
- * observed.go`, and `internal/inspect/facts.go` for the verdict); this reads
+ * **What each value means is anchor's** (`otelbridge/records.go`,
+ * `docs/observe.md`, and `internal/inspect/facts.go` for the verdict); this reads
  * it and decides nothing. OTLP's JSON is protobuf's mapping with OTLP's own
  * rules: field names in lowerCamelCase, a 64-bit integer as a decimal string
  * (a number is accepted too), and each value an `AnyValue` with one of
  * `stringValue`, `intValue`, `boolValue`, `doubleValue` or `arrayValue` set —
  * `kvlistValue` and `bytesValue` carry nothing read here.
  *
- * A record missing what makes it one — the node it came from, its flow, the
- * server, the verdict — is counted and skipped rather than failing the batch:
+ * A record missing what makes it one — the node it came from; a flow's id
+ * (a whole number), server and verdict; a probe summary's id, direction and
+ * source; a refusal's stage and count — is counted and skipped rather than
+ * failing the batch:
  * the rest of a batch is worth keeping, and a 400 would only make the
  * collector drop all of it.
  */
@@ -112,14 +117,127 @@ export interface RecordDetail {
    * a list kept whole has none. The inventory never reads it.
    */
   offered: Record<string, number>;
+  /**
+   * How the flow went (`answered`, `refused`, `unanswered`, `unknown`; any
+   * other word read as `unknown`), null from an anchor that sends none; the
+   * ICMP error that refused it; the TCP flags each end sent, only TCP's own,
+   * once each and in anchor's order, null where the record carried none.
+   */
+  outcome: Outcome | null;
+  icmpError: string | null;
+  tcpFlagsToServer: string[] | null;
+  tcpFlagsToClient: string[] | null;
+}
+
+/** How a flow went, as anchor's docs/observe.md, "Records", names it. */
+export const OUTCOMES = [
+  'answered',
+  'refused',
+  'unanswered',
+  'unknown',
+] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+const OUTCOME_SET = new Set<string>(OUTCOMES);
+
+/** TCP's flags, in the order anchor writes them (`observe.FlagNames`). */
+export const TCP_FLAGS = ['SYN', 'ACK', 'FIN', 'RST', 'PSH', 'URG'] as const;
+
+/** A list of flags as anchor writes it, whatever the sender put in it; null where the record carried no list. */
+function tcpFlags(v: Value | undefined): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const sent = new Set(v.filter((f): f is string => typeof f === 'string'));
+  return TCP_FLAGS.filter((f) => sent.has(f));
 }
 
 /** What one request held. */
 export interface Batch {
   flows: ObservedFlow[];
-  /** Log records that were not observed flows, or were missing what makes one. */
+  /** Probe summaries (`anchor.observed_probe`), kept by the flow store alone. */
+  probes: ObservedProbe[];
+  /** What the node's anchor turned away (`anchor.refused`), kept by the flow store alone. */
+  refusals: Refusal[];
+  /**
+   * Log records that were none of these, or were missing what makes one: a
+   * circuit, a daemon's log line.
+   */
   skipped: number;
 }
+
+/**
+ * One probe summary (`anchor.observed_probe`): one prober's probes one way,
+ * over one protocol, on one interface, folded for an interval (anchor's
+ * docs/observe.md, "Probes"). An overflow summary names no prober, transport,
+ * port count or interface. Each is null where the record did not carry it.
+ */
+export interface ObservedProbe {
+  nodeId: string;
+  /** anchor's summary id, the same on every record of it, as a decimal string. */
+  probeId: string;
+  /** Why the record was made: `active`, `idle` or `stopped`. */
+  endReason: string;
+  start: Date;
+  end: Date;
+  /** `inbound` (something probed the host) or `outbound` (the host probed out). */
+  direction: ProbeDirection;
+  overflow: boolean;
+  source: 'interfaces' | 'overlay';
+  /** The end that asked: the far end inbound, the host's address outbound. */
+  prober: string | null;
+  /** On the overlay, the anchor on the far side. */
+  peer: string | null;
+  interfaceIndex: number | null;
+  transport: string | null;
+  ipProtocol: number | null;
+  /** How many distinct addresses and ports the probes reached, and whether each count is estimated. */
+  targetAddresses: number;
+  targetAddressesEstimated: boolean;
+  targetPorts: number | null;
+  targetPortsEstimated: boolean;
+  /** The first addresses and ports reached, at most `MAX_ADDRESS_SAMPLE` and `MAX_PORT_SAMPLE`. */
+  addressSample: string[];
+  portSample: number[];
+  /** The probes folded in the interval, and of them those refused and unanswered. */
+  probes: number;
+  refused: number;
+  unanswered: number;
+  /** Outbound, the owner of the host's end, where found. */
+  pid: number | null;
+  process: string | null;
+  userId: string | null;
+  userName: string | null;
+  unit: string | null;
+}
+
+/**
+ * How many of one kind of thing a node's anchor turned away over a minute
+ * (`anchor.refused`): by stage, reason, source, peer and destination, each
+ * null where the place that refused it did not know it (anchor's
+ * docs/observe.md, "Refusals"). A stage's overflow row names only its stage.
+ */
+export interface Refusal {
+  nodeId: string;
+  /** Where it was refused: `knock`, `gate`, `handshake`, `introduction` … */
+  stage: string;
+  /** That stage's own name for why. */
+  reason: string | null;
+  /** The address it came from: the underlay's, the sending member's overlay address at the translator, or the packet's own at the switch. */
+  sourceAddress: string | null;
+  /** The anchor it came from or was for. */
+  peer: string | null;
+  /** What it was for: an overlay address and port, an IPv4 address, what an order asked for. */
+  destination: string | null;
+  overflow: boolean;
+  count: number;
+  start: Date;
+  end: Date;
+}
+
+export const PROBE_DIRECTIONS = ['inbound', 'outbound'] as const;
+export type ProbeDirection = (typeof PROBE_DIRECTIONS)[number];
+
+/** What anchor samples of a summary's targets (internal/observe, its probe table). */
+export const MAX_ADDRESS_SAMPLE = 16;
+export const MAX_PORT_SAMPLE = 32;
 
 const P = 'anchor.observed_flow.';
 
@@ -218,8 +336,8 @@ export const EVIDENCE = [
 ] as const;
 
 /**
- * Every observed flow in a request. Throws 400 only for a body that is not an
- * `ExportLogsServiceRequest` at all.
+ * Every observed flow, probe summary and refusal in a request. Throws 400 only
+ * for a body that is not an `ExportLogsServiceRequest` at all.
  */
 export function observedFlows(body: unknown): Batch {
   if (!isObject(body) || !Array.isArray(body.resourceLogs)) {
@@ -229,6 +347,8 @@ export function observedFlows(body: unknown): Batch {
   }
 
   const flows: ObservedFlow[] = [];
+  const probes: ObservedProbe[] = [];
+  const refusals: Refusal[] = [];
   let skipped = 0;
 
   for (const resourceLogs of body.resourceLogs) {
@@ -244,28 +364,151 @@ export function observedFlows(body: unknown): Batch {
       if (!isObject(scope) || !Array.isArray(scope.logRecords)) continue;
 
       for (const record of scope.logRecords) {
-        const flow = isObject(record) ? observedFlow(resource, record) : null;
+        if (!isObject(record)) {
+          skipped += 1;
+          continue;
+        }
+        // What a record is, by the id its kind carries.
+        const a = attributes(record.attributes);
+        const flow = a.has(`${P}id`) ? observedFlow(resource, record, a) : null;
+        const probe = a.has(`${Q}id`)
+          ? observedProbe(resource, record, a)
+          : null;
+        const refusal = a.has(`${R}stage`)
+          ? refused(resource, record, a)
+          : null;
         if (flow) flows.push(flow);
+        else if (probe) probes.push(probe);
+        else if (refusal) refusals.push(refusal);
         else skipped += 1;
       }
     }
   }
 
-  return { flows, skipped };
+  return { flows, probes, refusals, skipped };
+}
+
+const R = 'anchor.refused.';
+
+/** One minute's refusals of one key, or null when it is not a whole record. */
+function refused(
+  resource: Map<string, Value>,
+  record: Record<string, unknown>,
+  a: Map<string, Value>,
+): Refusal | null {
+  const text = (key: string) => bounded(a.get(key), MAX_SHAPE);
+  const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
+  const stage = text(`${R}stage`);
+  const n = integer(a.get(`${R}count`));
+  if (!nodeId || !stage || n === null || n < 0) return null;
+  const end =
+    nanos(a.get(`${R}end_time_unix_nano`)) ?? nanos(record.timeUnixNano);
+  if (!end) return null;
+  const start = nanos(a.get(`${R}start_time_unix_nano`)) ?? end;
+  return {
+    nodeId,
+    stage,
+    reason: text(`${R}reason`),
+    sourceAddress: address(text(`${R}source.address`)),
+    peer: text('anchor.peer'),
+    destination: text(`${R}destination`),
+    overflow: a.get(`${R}overflow`) === true,
+    count: n,
+    start: start <= end ? start : end,
+    end,
+  };
+}
+
+const Q = 'anchor.observed_probe.';
+const DIRECTIONS = new Set<string>(PROBE_DIRECTIONS);
+
+/** One probe summary, or null when it is not a whole one. */
+function observedProbe(
+  resource: Map<string, Value>,
+  record: Record<string, unknown>,
+  a: Map<string, Value>,
+): ObservedProbe | null {
+  const text = (key: string, bytes = MAX_SHAPE) => bounded(a.get(key), bytes);
+  const int = (key: string) => integer(a.get(key));
+  const ranged = (key: string, max: number) => {
+    const n = int(key);
+    return n !== null && n >= 0 && n <= max ? n : null;
+  };
+
+  const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
+  const probeId = recordId(a.get(`${Q}id`));
+  const direction = text(`${Q}direction`);
+  const source = text(`${Q}source`);
+  if (
+    !nodeId ||
+    probeId === null ||
+    direction === null ||
+    !DIRECTIONS.has(direction) ||
+    (source !== 'interfaces' && source !== 'overlay')
+  ) {
+    return null;
+  }
+  const end =
+    nanos(a.get(`${Q}end_time_unix_nano`)) ?? nanos(record.timeUnixNano);
+  if (!end) return null;
+  const start = nanos(a.get(`${Q}start_time_unix_nano`)) ?? end;
+  const addresses = a.get(`${Q}targets.address_sample`);
+  const ports = a.get(`${Q}targets.port_sample`);
+
+  return {
+    nodeId,
+    probeId,
+    endReason: text(`${Q}end_reason`) ?? 'unknown',
+    start: start <= end ? start : end,
+    end,
+    direction: direction as ProbeDirection,
+    overflow: a.get(`${Q}overflow`) === true,
+    source,
+    prober: address(text(`${Q}prober`)),
+    peer: text('anchor.peer'),
+    interfaceIndex: ranged(`${Q}interface`, 2 ** 32 - 1),
+    transport: text('network.transport'),
+    ipProtocol: ranged(`${Q}ip_protocol`, 255),
+    targetAddresses: count(int(`${Q}targets.addresses`)),
+    targetAddressesEstimated: a.get(`${Q}targets.addresses_estimated`) === true,
+    targetPorts: ranged(`${Q}targets.ports`, Number.MAX_SAFE_INTEGER),
+    targetPortsEstimated: a.get(`${Q}targets.ports_estimated`) === true,
+    addressSample: Array.isArray(addresses)
+      ? addresses.slice(0, MAX_ADDRESS_SAMPLE).flatMap((v) => {
+          const ip =
+            typeof v === 'string' ? address(clean(v, MAX_SHAPE)) : null;
+          return ip ? [ip] : [];
+        })
+      : [],
+    portSample: Array.isArray(ports)
+      ? ports.slice(0, MAX_PORT_SAMPLE).flatMap((v) => {
+          const n = integer(v);
+          return n !== null && n >= 0 && n <= 65_535 ? [n] : [];
+        })
+      : [],
+    probes: count(int(`${Q}flows`)),
+    refused: count(int(`${Q}refused`)),
+    unanswered: count(int(`${Q}unanswered`)),
+    pid: ranged('process.pid', 2 ** 32 - 1),
+    process: text('process.executable.name', MAX_NAME),
+    userId: text('user.id'),
+    userName: text('user.name', MAX_NAME),
+    unit: text(`${Q}unit`, MAX_TEXT),
+  };
 }
 
 /** One record, or null when it is not a whole observed flow. */
 function observedFlow(
   resource: Map<string, Value>,
   record: Record<string, unknown>,
+  a: Map<string, Value>,
 ): ObservedFlow | null {
-  const a = attributes(record.attributes);
   // In a row's shape, so short (MAX_SHAPE); the rest, MAX_TEXT.
   const text = (key: string, bytes = MAX_SHAPE) => bounded(a.get(key), bytes);
   const int = (key: string) => integer(a.get(key));
 
   const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
-  const flowId = a.get(`${P}id`);
+  const flowId = recordId(a.get(`${P}id`));
   const source = text(`${P}source`);
   const server = text('server.address', MAX_NAME);
   const serverPort = int('server.port');
@@ -274,7 +517,7 @@ function observedFlow(
 
   if (
     !nodeId ||
-    (typeof flowId !== 'bigint' && typeof flowId !== 'number') ||
+    flowId === null ||
     (source !== 'interfaces' && source !== 'overlay') ||
     !server ||
     serverPort === null ||
@@ -294,7 +537,7 @@ function observedFlow(
 
   return {
     nodeId,
-    flowId: String(flowId),
+    flowId,
     endReason: text(`${P}end_reason`, MAX_TEXT) ?? 'unknown',
     start: start <= end ? start : end,
     end,
@@ -367,8 +610,15 @@ function recordDetail(
           .map((v) => clean(v, MAX_SHAPE))
       : null,
     offered: offeredCounts(a),
+    outcome: outcome(text(`${P}outcome`)),
+    icmpError: text(`${P}icmp_error`),
+    tcpFlagsToServer: tcpFlags(a.get(`${P}tcp.flags_to_server`)),
+    tcpFlagsToClient: tcpFlags(a.get(`${P}tcp.flags_to_client`)),
   };
 }
+
+const outcome = (v: string | null): Outcome | null =>
+  v === null ? null : OUTCOME_SET.has(v) ? (v as Outcome) : 'unknown';
 
 /**
  * Each count the collector wrote of a list it cut, as a non-negative integer,
@@ -454,6 +704,17 @@ function int64(v: unknown): bigint | undefined {
         ? BigInt(v)
         : undefined;
   return n !== undefined && n >= INT64_MIN && n <= INT64_MAX ? n : undefined;
+}
+
+/**
+ * A record's id as its decimal string: an int64, or a double that is a safe
+ * integer. A fraction is no id, nor a double at or past 2^53, which need not
+ * be the number its sender wrote.
+ */
+function recordId(v: Value | undefined): string | null {
+  if (typeof v === 'bigint') return String(v);
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return String(v);
+  return null;
 }
 
 /** A value as a safe integer, or null. */

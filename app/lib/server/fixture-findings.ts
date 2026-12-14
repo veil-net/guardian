@@ -8,6 +8,7 @@ import type {
   ApiFlowRecord,
   ApiFlowSummary,
   ApiNode,
+  ApiRecordKind,
   ApiSavedQuery,
   ApiSuggestedAction,
   FindingCategory,
@@ -95,7 +96,344 @@ const GROUPS: Record<string, string> = {
   protocol: "protocol",
   application: "appProtocol",
   peer: "peer",
+  outcome: "outcome",
   time: "time",
+}
+/** What a comparison groups by (`COMPARE_GROUPS`): no time bucket, and no outcome. */
+const COMPARE_GROUPS = Object.keys(GROUPS).filter((g) => g !== "time" && g !== "outcome")
+/** How a flow went (`OUTCOMES`). */
+const OUTCOMES = ["answered", "refused", "unanswered", "unknown"]
+
+/** What a search or a summary reads (`KINDS`). */
+const KINDS = ["flows", "probes", "refusals"] as const
+
+/**
+ * Each kind's filters, groupings (with the field each reads), sorts and
+ * untrusted words, as the API holds a query to them (`flow-kinds.ts`).
+ */
+export const KIND_SPECS = {
+  flows: {
+    // In the API's order (`FLOW_FILTERS`, `FIELDS`), which its refusals list them in.
+    filters: [
+      "source",
+      "role",
+      "process",
+      "unit",
+      "user",
+      "transport",
+      "protocol",
+      "application",
+      "keyExchange",
+      "peer",
+      "endReason",
+      "clientAddress",
+      "serverAddress",
+      "serverName",
+      "ports",
+      "minBytes",
+      "joined",
+      "outcome",
+    ],
+    fields: [
+      "id",
+      "nodeId",
+      "flowId",
+      "endReason",
+      "startTime",
+      "endTime",
+      "source",
+      "role",
+      "interfaceIndex",
+      "networkType",
+      "transport",
+      "ipProtocol",
+      "clientAddress",
+      "clientPort",
+      "server",
+      "serverIp",
+      "serverPort",
+      "serverName",
+      "protocol",
+      "appProtocol",
+      "payload",
+      "joined",
+      "incomplete",
+      "keyExchange",
+      "group",
+      "standing",
+      "lagging",
+      "clientOfferedPq",
+      "authentication",
+      "tlsVersion",
+      "cipher",
+      "process",
+      "pid",
+      "userId",
+      "userName",
+      "unit",
+      "peer",
+      "relays",
+      "clientIpv4",
+      "serverIpv4",
+      "espClientSpi",
+      "espServerSpi",
+      "outcome",
+      "icmpError",
+      "tcpFlagsToServer",
+      "tcpFlagsToClient",
+      "bytesToServer",
+      "bytesToClient",
+      "packetsToServer",
+      "packetsToClient",
+      "details",
+    ],
+    names: NAMES,
+    groups: GROUPS,
+    sorts: { search: ["end", "bytes"], summary: ["bytes", "flows", "records", "first", "last"] },
+    size: "bytes",
+    untrustedFields: UNTRUSTED,
+    untrustedGroups: UNTRUSTED_GROUPS,
+  },
+  probes: {
+    filters: ["source", "process", "unit", "user", "transport", "peer", "endReason", "direction", "prober", "overflow"],
+    fields: [
+      "id",
+      "nodeId",
+      "probeId",
+      "endReason",
+      "startTime",
+      "endTime",
+      "direction",
+      "overflow",
+      "source",
+      "prober",
+      "peer",
+      "interfaceIndex",
+      "transport",
+      "ipProtocol",
+      "targetAddresses",
+      "targetAddressesEstimated",
+      "targetPorts",
+      "targetPortsEstimated",
+      "addressSample",
+      "portSample",
+      "probes",
+      "refused",
+      "unanswered",
+      "process",
+      "pid",
+      "userId",
+      "userName",
+      "unit",
+    ],
+    names: { process: "process", unit: "unit", user: "userName", transport: "transport", peer: "peer", endReason: "endReason" },
+    groups: {
+      node: "nodeId",
+      direction: "direction",
+      prober: "prober",
+      process: "process",
+      unit: "unit",
+      user: "userName",
+      transport: "transport",
+      peer: "peer",
+      time: "time",
+    } as Record<string, string>,
+    sorts: { search: ["end"], summary: ["records", "first", "last", "probes"] },
+    size: "probes",
+    untrustedFields: ["process", "userName", "unit"],
+    untrustedGroups: ["process", "unit", "user"],
+  },
+  refusals: {
+    filters: ["peer", "stage", "reason", "sourceAddress", "destination", "overflow"],
+    fields: ["id", "nodeId", "stage", "reason", "sourceAddress", "peer", "destination", "overflow", "count", "startTime", "endTime"],
+    names: { peer: "peer", stage: "stage", reason: "reason", destination: "destination" },
+    groups: {
+      node: "nodeId",
+      stage: "stage",
+      reason: "reason",
+      sourceAddress: "sourceAddress",
+      peer: "peer",
+      destination: "destination",
+      time: "time",
+    } as Record<string, string>,
+    sorts: { search: ["end"], summary: ["records", "first", "last", "refusals"] },
+    size: "refusals",
+    untrustedFields: ["destination"],
+    untrustedGroups: ["destination"],
+  },
+}
+/** Every kind's filters, fields and groupings together: one its kind lacks is refused by name. */
+const ALL_FILTERS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.filters))]
+const ALL_FIELDS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.fields))]
+const ALL_GROUPS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => Object.keys(k.groups)))]
+
+/** A time bucket's width (`BUCKETS`). */
+const BUCKETS: Record<string, number> = { "1m": MIN, "5m": 5 * MIN, "15m": 15 * MIN, "1h": HOUR, "1d": 24 * HOUR }
+/** An end as its bucket starts, as `date_bin` since 2000-01-01 (a day boundary, as the epoch is) bins it. */
+const binned = (iso: string, bucket: unknown) => {
+  const width = BUCKETS[typeof bucket === "string" ? bucket : "1h"]
+  return new Date(Math.floor(Date.parse(iso) / width) * width).toISOString()
+}
+
+/** An IPv4 address as its 32 bits, or null. The fixture's fleet holds IPv4 alone. */
+const ipv4 = (v: string): number | null => {
+  const parts = v.split(".")
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)) return null
+  return parts.reduce((n, p) => n * 256 + Number(p), 0)
+}
+/** Whether an address is the one named, or in the network named (`<<=`). */
+const within = (value: unknown, want: string) => {
+  if (typeof value !== "string") return false
+  const [net, bits] = want.split("/")
+  if (bits === undefined) return value === net
+  const [a, b] = [ipv4(value), ipv4(net)]
+  if (a === null || b === null) return false
+  const size = 2 ** (32 - Number(bits))
+  return Math.floor(a / size) === Math.floor(b / size)
+}
+/** An address or a network as the API takes one (`addressOrNetwork`): IPv4 or IPv6, no zone, a prefix in range. */
+const addressOrNetwork = (v: unknown) => {
+  if (typeof v !== "string" || v.length > 64 || v.includes("%")) return false
+  const [address, bits, ...rest] = v.split("/")
+  const family = ipv4(address) !== null ? 4 : /^[0-9a-f:.]+$/i.test(address) && address.includes(":") ? 6 : 0
+  if (family === 0 || rest.length) return false
+  return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128))
+}
+
+/** A probe summary's or refusal's id (`probe:7`) as the number its order ties on. */
+const seq = (id: string) => Number(id.slice(id.indexOf(":") + 1))
+
+/**
+ * The office's probe summaries, as anchor sends them (`anchor.observed_probe`):
+ * ws-ops-02's python3 scan of the subnet, one record each half hour of the
+ * four it went on, and something outside knocking on gateway-1's ports.
+ */
+function probeSummaries(realmId: string): ApiFlowRecord[] {
+  if (realmId !== "office") return []
+  const now = getNow()
+  const at = (minutes: number) => new Date(now - minutes * MIN).toISOString()
+  const scan = Array.from({ length: 8 }, (_, i) => {
+    const end = 5 + i * 30
+    return {
+      id: `probe:${9101 + i}`,
+      nodeId: "n-ws-ops-02",
+      probeId: "77",
+      endReason: i === 0 ? "active" : "idle",
+      startTime: at(end + 1),
+      endTime: at(end),
+      direction: "outbound",
+      overflow: false,
+      source: "interfaces",
+      prober: "10.20.0.6",
+      peer: null,
+      interfaceIndex: 2,
+      transport: "tcp",
+      ipProtocol: 6,
+      targetAddresses: 31,
+      // Past its 16-address sample anchor estimates the count.
+      targetAddressesEstimated: true,
+      targetPorts: 10,
+      targetPortsEstimated: false,
+      addressSample: Array.from({ length: 16 }, (_, k) => `10.20.0.${k * 3 + 2}`),
+      portSample: [5432, 3306, 22, 445, 8443, 443, 80, 139, 3389, 6379],
+      probes: 230 + i * 7,
+      refused: 150 + i * 3,
+      unanswered: 80 + i * 4,
+      process: "python3",
+      pid: 48211,
+      userId: "1003",
+      userName: "svc-backup",
+      unit: null,
+    }
+  })
+  const knock = {
+    id: "probe:9201",
+    nodeId: "n-gateway-1",
+    probeId: "12",
+    endReason: "idle",
+    startTime: at(72),
+    endTime: at(70),
+    direction: "inbound",
+    overflow: false,
+    source: "interfaces",
+    prober: "203.0.113.80",
+    peer: null,
+    interfaceIndex: 1,
+    transport: "tcp",
+    ipProtocol: 6,
+    targetAddresses: 1,
+    targetAddressesEstimated: false,
+    targetPorts: 1024,
+    targetPortsEstimated: true,
+    addressSample: ["192.168.20.1"],
+    portSample: Array.from({ length: 32 }, (_, k) => k + 1),
+    probes: 1024,
+    refused: 0,
+    unanswered: 1024,
+    process: null,
+    pid: null,
+    userId: null,
+    userName: null,
+    unit: null,
+  }
+  // Past the 8,192 summaries anchor holds for a source (its interfaces, or its overlay) it folds the rest into one overflow summary a direction:
+  // it names no prober, interface, transport, peer or ports, and still samples the addresses.
+  const overflow = {
+    ...knock,
+    id: "probe:9202",
+    probeId: "13",
+    startTime: at(101),
+    endTime: at(100),
+    overflow: true,
+    prober: null,
+    interfaceIndex: null,
+    transport: null,
+    ipProtocol: null,
+    targetAddresses: 4000,
+    targetAddressesEstimated: true,
+    targetPorts: null,
+    targetPortsEstimated: false,
+    addressSample: Array.from({ length: 16 }, (_, k) => `10.20.0.${k + 11}`),
+    portSample: [],
+    probes: 9000,
+    refused: 0,
+    unanswered: 9000,
+  }
+  return [...scan, knock, overflow]
+}
+
+/** The office's refusals (`anchor.refused`): a replayed knock at gateway-1, and a blocked node trying to come back. */
+function refusals(realmId: string): ApiFlowRecord[] {
+  if (realmId !== "office") return []
+  const now = getNow()
+  const at = (minutes: number) => new Date(now - minutes * MIN).toISOString()
+  const row = (id: number, nodeId: string, minutes: number, rest: Partial<ApiFlowRecord>): ApiFlowRecord => ({
+    id: `refusal:${id}`,
+    nodeId,
+    startTime: at(minutes + 1),
+    endTime: at(minutes),
+    reason: null,
+    sourceAddress: null,
+    peer: null,
+    destination: null,
+    overflow: false,
+    count: 1,
+    stage: "knock",
+    ...rest,
+  })
+  return [
+    row(9301, "n-gateway-1", 40, { stage: "knock", reason: "replayed", sourceAddress: "198.51.100.7", count: 14 }),
+    row(9302, "n-gateway-1", 39, { stage: "knock", reason: "replayed", sourceAddress: "198.51.100.7", count: 9 }),
+    // A stage's overflow row, past 4,096 keys a minute: it names only its stage.
+    row(9304, "n-gateway-1", 90, { stage: "gate", overflow: true, count: 5100 }),
+    row(9303, "n-gateway-2", 25, {
+      stage: "introduction",
+      reason: "blocked",
+      sourceAddress: "10.20.0.6",
+      peer: "n-ws-ops-02",
+      count: 3,
+    }),
+  ]
 }
 
 /** A finding as the store holds it: its whole timeline, of which the API answers the latest {@link MAX_TIMELINE}. */
@@ -162,9 +500,12 @@ interface Seed {
 const PORTS = [5432, 3306, 22, 445, 8443, 443, 80, 139, 3389, 6379]
 
 /**
- * One probe of the scan: a third answered, a third refused, a third
- * unanswered, said in what the store holds today -- the end reason anchor
- * sends, and no bytes back -- since an outcome of its own waits on stage 6.
+ * One connection of the scan as the flow records cited it, with an outcome:
+ * a third answered, a third refused, a third unanswered. The refused and
+ * unanswered carry no payload, which an anchor that sends outcomes folds into
+ * a probe summary instead (`probeSummaries`): they stand for what such an
+ * anchor would make a flow (a refused or unanswered request), kept at 0 bytes
+ * so the screens drawn from these records stay as they are.
  */
 const probe = (i: number): Partial<ApiFlowRecord> => ({
   process: "python3",
@@ -175,6 +516,7 @@ const probe = (i: number): Partial<ApiFlowRecord> => ({
   server: `10.20.0.${((i * 7) % 60) + 2}`,
   serverPort: PORTS[i % PORTS.length],
   endReason: i % 3 === 1 ? "idle" : "closed",
+  outcome: i % 3 === 2 ? "answered" : i % 3 === 0 ? "refused" : "unanswered",
   bytesToServer: i % 3 === 2 ? 74 : 0,
   bytesToClient: i % 3 === 2 ? 312 : 0,
 })
@@ -217,6 +559,28 @@ function seeds(now: number): Seed[] {
           tool: "summarize_flow_records",
           arguments: { from: iso(4), to: iso(0), process: ["python3"], groupBy: ["serverName"] },
           label: "The hosts python3 reached, the last 4 hours",
+        },
+        // Probe summaries and refusals are cited by a saved query, with its kind.
+        {
+          tool: "summarize_flow_records",
+          arguments: { kind: "probes", from: iso(4), to: iso(0), direction: "outbound", groupBy: ["prober", "process"] },
+          label: "Who scanned out, the last 4 hours",
+        },
+        {
+          tool: "search_flow_records",
+          arguments: { kind: "refusals", from: iso(4), to: iso(0), stage: ["introduction"] },
+          label: "ws-ops-02 turned away at the gateways",
+        },
+        // A search saved with `fields` answers those alone: the rerun shows only what it holds.
+        {
+          tool: "search_flow_records",
+          arguments: { kind: "probes", from: iso(4), to: iso(0), direction: "inbound", fields: ["prober", "overflow", "probes"] },
+          label: "What probed in, the last 4 hours",
+        },
+        {
+          tool: "summarize_flow_records",
+          arguments: { kind: "refusals", from: iso(4), to: iso(0), groupBy: ["stage"] },
+          label: "Refusals by stage, the last 4 hours",
         },
       ],
       // The 24 records it was reported with, then twelve added at its last sighting 3.4 hours later: oldest
@@ -869,6 +1233,10 @@ export function createFixtureFindings(
     return out
   }
 
+  /** When a node's newest record of a store ended, or null when it has none. */
+  const newest = (rows: ApiFlowRecord[], nodeId: string) =>
+    rows.filter((r) => r.nodeId === nodeId).map((r) => r.endTime).sort().at(-1) ?? null
+
   /** Each node's observer: off when not asked to, silent when asked and quiet, observing otherwise; by name. */
   const coverage = (realmId: string): ApiFlowCoverage => {
     const own = nodes()
@@ -888,6 +1256,10 @@ export function createFixtureFindings(
         recordsLastHour: state === "observing" ? 600 + n.name.length * 37 : 0,
         // What its capture lost in the hour, from the metrics it exports: some on a busy gateway, none elsewhere.
         captureLostLastHour: state !== "observing" ? null : n.gateway ? 140 + n.name.length : 0,
+        // An observing node's anchor says how each flow went, and so sends probe summaries and refusals; a gateway turns some away.
+        outcomes: state === "observing" ? true : null,
+        lastProbeAt: newest(probeSummaries(realmId), n.id),
+        lastRefusalAt: newest(refusals(realmId), n.id),
       }
     })
     return {
@@ -915,19 +1287,46 @@ export function createFixtureFindings(
     }
     if (q.nodes !== undefined && !Array.isArray(q.nodes)) throw new FixtureRefusal(400, "nodes must be an array")
     const nodeIds = (q.nodes as string[] | undefined) ?? []
+    const outcomes = q.outcome as string[] | undefined
     return (r: ApiFlowRecord) =>
       (!nodeIds.length || nodeIds.includes(String(r.nodeId))) &&
+      (!outcomes?.length || outcomes.includes(String(r.outcome))) &&
       Object.entries(NAMES).every(([name, field]) => {
         const want = q[name] as string[] | undefined
         return !want?.length || want.includes(String(r[field]))
       })
   }
 
+  /**
+   * What the API's DTO refuses in any kind's filters and fields, before the
+   * kind is held to its own (`ofKind`): a list that is not one, a value no
+   * record has, an address that is none, a null where a value is compared.
+   */
+  const filtersOf = (q: Record<string, unknown>) => {
+    matches(q)
+    for (const name of ["stage", "reason", "destination"]) {
+      const v = q[name]
+      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+        throw new FixtureRefusal(400, `${name} must be an array`)
+    }
+    if (q.outcome !== undefined && (!Array.isArray(q.outcome) || q.outcome.some((o) => !OUTCOMES.includes(o))))
+      throw new FixtureRefusal(400, `each value in outcome must be one of the following values: ${OUTCOMES.join(", ")}`)
+    if (q.fields !== undefined && (!Array.isArray(q.fields) || q.fields.some((f) => !ALL_FIELDS.includes(f))))
+      throw new FixtureRefusal(400, `each value in fields must be one of the following values: ${ALL_FIELDS.join(", ")}`)
+    oneOf(q, "direction", ["inbound", "outbound"], true)
+    for (const name of ["overflow", "joined"])
+      if (q[name] !== undefined && typeof q[name] !== "boolean") throw new FixtureRefusal(400, `${name} must be a boolean value`)
+    for (const name of ["prober", "sourceAddress"])
+      if (q[name] !== undefined && q[name] !== null && !addressOrNetwork(q[name]))
+        throw new FixtureRefusal(400, `${name} must be an IP address or a network in CIDR notation, such as 10.0.0.0/8`)
+  }
+
   /** What a summary or a comparison groups by, or the API's 400 for its body. */
   const groupsOf = (q: Record<string, unknown>, compare: boolean): string[] => {
     const groupBy = q.groupBy
     if (!Array.isArray(groupBy) || groupBy.length === 0) throw new FixtureRefusal(400, "groupBy must be an array")
-    const allowed = Object.keys(GROUPS).filter((g) => !compare || g !== "time")
+    // A summary takes any kind's grouping here, and its kind's alone in `ofKind`; a comparison, flows' but time and outcome.
+    const allowed = compare ? COMPARE_GROUPS : ALL_GROUPS
     if (groupBy.some((g) => !allowed.includes(g)))
       throw new FixtureRefusal(400, `each value in groupBy must be one of the following values: ${allowed.join(", ")}`)
     if (compare)
@@ -938,12 +1337,133 @@ export function createFixtureFindings(
     return groupBy as string[]
   }
 
+  /** A search's or a summary's kind (`KINDS`), flows when it names none, or the API's 400. */
+  const kindOf = (q: Record<string, unknown>): ApiRecordKind => {
+    oneOf(q, "kind", KINDS, true)
+    return (q.kind as ApiRecordKind | undefined) ?? "flows"
+  }
+
+  /**
+   * What a query names that its kind does not take, as the API refuses it
+   * (`kindProblems`): another kind's filter, grouping or sort.
+   */
+  const ofKind = (kind: ApiRecordKind, q: Record<string, unknown>, as: "search" | "summary") => {
+    const own = KIND_SPECS[kind]
+    const problems: string[] = []
+    const filters = ALL_FILTERS.filter((f) => q[f] !== undefined && !own.filters.includes(f))
+    if (filters.length)
+      problems.push(`takes no ${filters.map((f) => `\`${f}\``).join(", ")} filter (its filters: from, to, nodes, ${own.filters.join(", ")})`)
+    const fields = ((q.fields as string[] | undefined) ?? []).filter((f) => !own.fields.includes(f))
+    if (fields.length)
+      problems.push(`has no ${fields.map((f) => `\`${f}\``).join(", ")} field (its fields: ${own.fields.join(", ")})`)
+    const groups = ((q.groupBy as string[] | undefined) ?? []).filter((g) => !Object.keys(own.groups).includes(g))
+    if (groups.length)
+      problems.push(`groups by no ${groups.map((g) => `\`${g}\``).join(", ")} (its groupings: ${Object.keys(own.groups).join(", ")})`)
+    const sorts = own.sorts[as]
+    if (q.sort !== undefined && !sorts.includes(q.sort as string))
+      problems.push(`sorts by no ${String(q.sort)} (its sorts: ${sorts.join(", ")})`)
+    if (problems.length) throw new FixtureRefusal(400, `A ${as} of ${kind} ${problems.join("; ")}.`)
+  }
+
+  /** The realm's probe summaries or refusals its kind's filters match, newest first. */
+  const kindRows = (realmId: string, kind: "probes" | "refusals", q: Record<string, unknown>) => {
+    const own = KIND_SPECS[kind]
+    const nodeIds = (q.nodes as string[] | undefined) ?? []
+    // The hour to `to`, or to now (`span`).
+    const to = typeof q.to === "string" ? Date.parse(q.to) : getNow()
+    const from = typeof q.from === "string" ? Date.parse(q.from) : to - HOUR
+    return (kind === "probes" ? probeSummaries(realmId) : refusals(realmId))
+      .filter((r) => Date.parse(r.endTime) >= from && Date.parse(r.endTime) < to)
+      .filter((r) => !nodeIds.length || nodeIds.includes(String(r.nodeId)))
+      .filter((r) =>
+        Object.entries(own.names).every(([name, field]) => {
+          const want = q[name] as string[] | undefined
+          return !want?.length || want.includes(String(r[field]))
+        })
+      )
+      .filter((r) =>
+        // An address names itself; a network, every address in it (as `<<=` does).
+        (["source", "direction", "overflow", "prober", "sourceAddress"] as const).every((f) => {
+          const want = q[f]
+          // A null is no filter, as the API reads one (`@IsOptional`, then a test that it is set).
+          if (want === undefined || want === null || !own.filters.includes(f)) return true
+          if (f === "prober" || f === "sourceAddress") return within(r[f], String(want))
+          return r[f] === want
+        })
+      )
+      .sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime) || seq(b.id) - seq(a.id))
+  }
+
+  /** A summary of probe summaries or refusals, each group's totals as the API adds them up. */
+  const summarizeKind = (realmId: string, kind: "probes" | "refusals", q: Record<string, unknown>): ApiFlowSummary => {
+    const own = KIND_SPECS[kind]
+    const groupBy = q.groupBy as string[]
+    const keyOf = (r: ApiFlowRecord) =>
+      Object.fromEntries(
+        groupBy.map((g) => [g, g === "time" ? binned(r.endTime, q.bucket) : ((r[own.groups[g]] as string | number) ?? null)])
+      )
+    const byKey = new Map<string, ApiFlowRecord[]>()
+    for (const r of kindRows(realmId, kind, q)) {
+      const k = JSON.stringify(keyOf(r))
+      byKey.set(k, [...(byKey.get(k) ?? []), r])
+    }
+    const sum = (rows: ApiFlowRecord[], f: string) => rows.reduce((n, r) => n + (Number(r[f]) || 0), 0)
+    // `max` skips nulls, and is null when every one is (an overflow summary's ports).
+    const most = (rows: ApiFlowRecord[], f: string) => {
+      const values = rows.map((r) => r[f]).filter((v): v is number => typeof v === "number")
+      return values.length ? Math.max(...values) : null
+    }
+    const seen = (rows: ApiFlowRecord[]) => ({
+      firstSeen: rows.map((r) => String(r.startTime)).sort()[0],
+      lastSeen: rows.map((r) => r.endTime).sort().at(-1) ?? "",
+    })
+    const sort = (q.sort as string | undefined) ?? own.size
+    const by = (g: { records: number; firstSeen: string; lastSeen: string } & Record<string, unknown>) =>
+      sort === "first" ? -Date.parse(g.firstSeen) : sort === "last" ? Date.parse(g.lastSeen) : Number(g[sort])
+    // Ties go by the group's key, each part ascending and null last, as the API's ORDER BY does
+    // (here by code unit; there by each column's own order, an address's by its bits, text's by the collation).
+    const keyOrder = (a: { key: Record<string, unknown> }, b: { key: Record<string, unknown> }) => {
+      for (const g of groupBy) {
+        const x = a.key[g]
+        const y = b.key[g]
+        if (x === y) continue
+        if (x === null) return 1
+        if (y === null) return -1
+        return (x as string | number) < (y as string | number) ? -1 : 1
+      }
+      return 0
+    }
+    const limit = typeof q.limit === "number" ? q.limit : 100
+    const rows = [...byKey.values()]
+    if (kind === "probes") {
+      const groups = rows
+        .map((g) => ({
+          key: keyOf(g[0]),
+          records: g.length,
+          probes: sum(g, "probes"),
+          refused: sum(g, "refused"),
+          unanswered: sum(g, "unanswered"),
+          targetAddresses: most(g, "targetAddresses") ?? 0,
+          targetPorts: most(g, "targetPorts"),
+          ...seen(g),
+        }))
+        .sort((a, b) => by(b) - by(a) || keyOrder(a, b))
+      return { kind, groups: groups.slice(0, limit), truncated: groups.length > limit, untrusted: own.untrustedGroups }
+    }
+    const groups = rows
+      .map((g) => ({ key: keyOf(g[0]), records: g.length, refusals: sum(g, "count"), ...seen(g) }))
+      .sort((a, b) => by(b) - by(a) || keyOrder(a, b))
+    return { kind, groups: groups.slice(0, limit), truncated: groups.length > limit, untrusted: own.untrustedGroups }
+  }
+
   /** A summary or a comparison, grouped by what it was asked to group by, from the cited records. */
   const summarize = (realmId: string, q: Record<string, unknown>, compare: boolean): ApiFlowSummary => {
+    const kind = compare ? "flows" : kindOf(q)
+    if (kind !== "flows") return summarizeKind(realmId, kind, q)
     const groupBy = groupsOf(q, compare)
     const keyOf = (r: ApiFlowRecord) =>
       Object.fromEntries(
-        groupBy.map((g) => [g, g === "time" ? r.endTime : ((r[GROUPS[g]] as string | number) ?? null)])
+        groupBy.map((g) => [g, g === "time" ? binned(r.endTime, q.bucket) : ((r[GROUPS[g]] as string | number) ?? null)])
       )
     const byKey = new Map<string, ApiFlowRecord[]>()
     for (const r of cited(realmId).filter(matches(q))) {
@@ -952,6 +1472,7 @@ export function createFixtureFindings(
     }
     const bytes = (rows: ApiFlowRecord[], field: string) => rows.reduce((n, r) => n + (Number(r[field]) || 0), 0)
     return {
+      kind: "flows",
       groups: [...byKey.values()]
         .map((rows) => {
           const ends = rows.map((r) => r.endTime).sort()
@@ -985,11 +1506,28 @@ export function createFixtureFindings(
     if (what === "flow-records") {
       if (method === "GET" && id && id !== "coverage" && !sub) recordIdOf(id)
       if (method === "POST" && id === "search" && !sub) {
-        matches(q)
+        const kind = kindOf(q)
+        filtersOf(q)
         oneOf(q, "sort", ["end", "bytes"], true)
         oneOf(q, "order", ["asc", "desc"], true)
+        ofKind(kind, q, "search")
       }
-      if (method === "POST" && (id === "summarize" || id === "compare") && !sub) groupsOf(q, id === "compare")
+      if (method === "POST" && id === "summarize" && !sub) {
+        const kind = kindOf(q)
+        filtersOf(q)
+        groupsOf(q, false)
+        // `@AbsentOrSet() @IsIn(BUCKETS)`: absent is an hour, and null is refused.
+        if (q.bucket !== undefined && !Object.keys(BUCKETS).includes(q.bucket as string))
+          throw new FixtureRefusal(400, `bucket must be one of the following values: ${Object.keys(BUCKETS).join(", ")}`)
+        ofKind(kind, q, "summary")
+      }
+      if (method === "POST" && id === "compare" && !sub) {
+        // A comparison reads flows alone, and its DTO has no kind, nor a time bucket.
+        for (const k of ["kind", "bucket", ...ALL_FILTERS.filter((f) => !KIND_SPECS.flows.filters.includes(f))])
+          if (q[k] !== undefined) throw new FixtureRefusal(400, `property ${k} should not exist`)
+        filtersOf(q)
+        groupsOf(q, true)
+      }
       return
     }
     if (what !== "findings") return
@@ -1096,12 +1634,34 @@ export function createFixtureFindings(
       }
       if (method === "POST" && id === "search" && !sub) {
         const q = (body ?? {}) as Record<string, unknown>
+        const kind = kindOf(q)
+        if (kind !== "flows") {
+          const own = KIND_SPECS[kind]
+          const way = q.order === "asc" ? -1 : 1
+          const rows = kindRows(realmId, kind, q)
+          // The fields asked for alone, beside the id and end every record answers.
+          const asked = q.fields as string[] | undefined
+          const shown = (r: ApiFlowRecord): ApiFlowRecord =>
+            asked
+              ? (Object.fromEntries(
+                  Object.entries(r).filter(([f]) => f === "id" || f === "endTime" || asked.includes(f))
+                ) as ApiFlowRecord)
+              : r
+          const page: ApiFlowPage = {
+            kind,
+            records: (way === 1 ? rows : rows.reverse()).slice(0, typeof q.limit === "number" ? q.limit : 100).map(shown),
+            next: null,
+            untrusted: own.untrustedFields,
+          }
+          return page
+        }
         // Sorted as the API sorts a search, by the interval's end unless asked by bytes, newest or most first unless
         // asked otherwise, ties by id: never in the order the findings cited them.
         const key = (r: ApiFlowRecord) =>
           q.sort === "bytes" ? Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0) : Date.parse(r.endTime)
         const way = q.order === "asc" ? 1 : -1
         const page: ApiFlowPage = {
+          kind: "flows",
           records: cited(realmId)
             .filter(matches(q))
             .sort((a, b) => way * (key(a) - key(b) || Number(a.id) - Number(b.id)))

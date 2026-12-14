@@ -612,6 +612,14 @@ findings' times to the millisecond; requires a name on every finding event; and
 adds `agent_accounts.paused_by_tasks`, set while guardian itself has disabled an
 agent's account because every task is off, or its owner was left nothing.
 
+`0011_flow_outcomes` adds to each flow record how the flow went (`outcome`,
+`icmp_error`) and the TCP flags each end sent: null on the records already
+kept, and on those of an anchor from before its 2026-12-13 release.
+`0012_probe_records` and `0013_refusal_records` add the stores of anchor's probe
+summaries and refusals ([observability.md](observability.md#probe-summaries-and-refusals)):
+empty at the upgrade and filled from the next collector batch, pruned with the
+flow records. Redeploy the collector with the API: its filter now passes both.
+
 If you intentionally need to reset Guardian's database while preserving
 Keycloak and `secrets/guardian_credential`, export audit CSVs and dump audit
 tables first, then recreate the `guardian` database:

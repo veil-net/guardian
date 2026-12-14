@@ -18,7 +18,7 @@ import { OtlpTokenGuard } from './otlp.guard';
 import { observedFlows } from './otlp.logs';
 
 /**
- * Where the collector hands over observed flows: OTLP/HTTP, JSON, `POST
+ * Where the collector hands over observed flows, probe summaries and refusals: OTLP/HTTP, JSON, `POST
  * /otlp/v1/logs` (collector/config.yaml, `otlp_http/inventory`).
  *
  * **Never reachable from outside the stack.** caddy routes nothing here — its
@@ -36,13 +36,15 @@ import { observedFlows } from './otlp.logs';
  * records it could not use are dropped, not refused, so the collector does not
  * retry what would be dropped again -- a row the database refuses for what it
  * holds among them. A batch that could not be written -- the database down,
- * restarting or out of connections -- is a 503, with none of it written,
- * which the collector sends again (OTLP/HTTP retries a 429, 502, 503 or 504,
+ * restarting or out of connections -- is a 503, with none of it folded into
+ * the inventory (a store written before the failure keeps its rows, which
+ * the batch sent again skips), which the collector sends again (OTLP/HTTP retries a 429, 502, 503 or 504,
  * and drops one answered anything else); a body that is not OTLP stays the
  * 400 it is.
  *
  * **Two stores, one batch.** Each record is kept whole in the flow store
- * (`FlowRecordsService`) and then folded into the inventory. The store goes
+ * (`FlowRecordsService`, which keeps probe summaries and refusals beside the
+ * flows, and never hands them on) and then folded into the inventory. The store goes
  * first and skips a record it already holds, so a batch the inventory could
  * not take is sent again and lands once in each: a 503 from either is a batch
  * the inventory has not counted. So a batch the flow store cannot take is not
@@ -66,7 +68,7 @@ export class OtlpController {
     const batch = observedFlows(body);
     try {
       // The batch's active nodes, read once for both.
-      const realms = await this.records.activeRealms(batch.flows);
+      const realms = await this.records.activeRealms(batch);
       await this.records.ingest(batch, realms);
       await this.inventory.ingest(batch, new Set(realms.keys()));
     } catch (error) {

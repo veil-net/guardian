@@ -46,6 +46,12 @@ service Node {
   // has reported since it started.
   rpc GetMetrics(GetMetricsRequest) returns (GetMetricsResponse);
 
+  // GetRefusals returns what the anchor turned away over the last 15 minutes, a minute's
+  // roll-up at a time and the minute still open as it stands, oldest first. The anchor rolls
+  // refusals up only while flows are exported, so collecting says whether it is doing so now: a
+  // list that is empty with collecting false says nothing of what was refused.
+  rpc GetRefusals(GetRefusalsRequest) returns (GetRefusalsResponse);
+
   // CollectTelemetry asks one anchor in this realm to report its own status, routes and
   // counters: a Telemetry order, which this anchor's credential must grant (the telemetry
   // capability).
@@ -408,6 +414,42 @@ message Observations {
 
 message GetMetricsResponse {
   repeated Sample samples = 1;
+}
+
+message GetRefusalsRequest {}
+
+message GetRefusalsResponse {
+  repeated RefusalRecord refusals = 1;
+
+  // Collecting is whether the anchor is rolling refusals up now: only while flows are exported.
+  bool collecting = 2;
+}
+
+// RefusalRecord is how many of one kind of thing the anchor turned away over a minute: the key is
+// stage, reason, source, peer and destination, each empty where the place that refused it did not
+// know it. See docs/observe.md, "Refusals".
+message RefusalRecord {
+  // Stage is where it was refused: knock, gate, handshake, introduction, resource, switch,
+  // translation, send, circuit, relay or order. Reason is that stage's own name for why, the one
+  // its metric uses.
+  string stage = 1;
+  string reason = 2;
+
+  // Source is the address it came from — the underlay's, or at the switch and the translator a
+  // member's overlay address — peer the anchor it came from or was for, in text form, and
+  // destination what it was for.
+  string source = 3;
+  string peer = 4;
+  string destination = 5;
+
+  // Overflow says this is the stage's overflow record, counting what found no room among the
+  // minute's 4,096 keys: only its stage is set of the key.
+  bool overflow = 6;
+
+  // Count is how many over the minute, start to end.
+  uint64 count = 7;
+  int64 start_unix_nanos = 8;
+  int64 end_unix_nanos = 9;
 }
 
 message CollectTelemetryRequest {
