@@ -6,7 +6,12 @@ import { join } from 'node:path';
 import request from 'supertest';
 
 import { WINDOWS } from '../src/inventory/inventory.dto';
-import { exportLogs, observedFlow } from '../src/testing/otlp';
+import {
+  exportLogs,
+  observedFlow,
+  observedProbe,
+  refusedRecord,
+} from '../src/testing/otlp';
 import {
   blocker,
   deploy,
@@ -1122,6 +1127,45 @@ describe('Guardian (e2e)', () => {
           `SELECT count(*) FROM flow_records WHERE user_name = 'store-revoked'`,
         ),
       ).toEqual([['0']]);
+    });
+
+    it('keeps each probe summary and refusal once however often it is sent, an overflow row with its null keys too', async () => {
+      const end = Date.now() - 90_000;
+      const at = { start: end - 60_000, end };
+      const Q = 'anchor.observed_probe.';
+      const R = 'anchor.refused.';
+      const batch = exportLogs({ id: nodeId, name: 'observer' }, [
+        observedProbe({ [`${Q}id`]: 901, [`${Q}prober`]: '198.51.100.91' }, at),
+        refusedRecord({ [`${R}source.address`]: '203.0.113.91' }, at),
+        // A stage's overflow row: no reason, source, peer or destination, all
+        // null in its key, which NULLS NOT DISTINCT keeps to one row.
+        refusedRecord(
+          {
+            [`${R}stage`]: 'gate',
+            [`${R}overflow`]: true,
+            [`${R}reason`]: undefined,
+            [`${R}source.address`]: undefined,
+            [`${R}count`]: 9_001,
+          },
+          at,
+        ),
+      ]);
+      await ingest(batch).expect(200);
+      await ingest(batch).expect(200);
+
+      expect(
+        deployment.sql(
+          `SELECT probe_id, realm_id, probes, refused FROM probe_records WHERE prober = '198.51.100.91'`,
+        ),
+      ).toEqual([['901', realmId, '1000', '990']]);
+      expect(
+        deployment.sql(
+          `SELECT stage, reason, host(source_address), overflow, count FROM refusal_records WHERE realm_id = '${realmId}' AND (source_address = '203.0.113.91' OR count = 9001) ORDER BY stage`,
+        ),
+      ).toEqual([
+        ['gate', '', '', 't', '9001'],
+        ['knock', 'signature', '203.0.113.91', 'f', '40'],
+      ]);
     });
 
     it('answers an auditor’s queries of the store, and a user none', async () => {
