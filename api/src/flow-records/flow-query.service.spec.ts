@@ -476,7 +476,9 @@ describe('FlowQueryService', () => {
         kind: 'refusals',
         records: [
           {
-            id: '11',
+            // Never a bare number: no flow record's id, so neither
+            // get_flow_record nor a finding's records can take it for one.
+            id: 'refusal:11',
             endTime: '2026-12-13T11:59:00.000Z',
             stage: 'knock',
             count: 40,
@@ -497,6 +499,9 @@ describe('FlowQueryService', () => {
         fields: ['id'],
         limit: 1,
       });
+      expect(first.records).toEqual([
+        { id: 'probe:5', endTime: '2026-12-13T11:59:00.000Z' },
+      ]);
       expect(first.next).toBeTruthy();
 
       statements = [];

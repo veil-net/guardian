@@ -567,6 +567,10 @@ test.describe("the agent's findings", () => {
     const page = api("POST", "/realms/office/flow-records/search", refused).body
     expect(page.kind).toBe("refusals")
     expect(page.records.map((r: { stage: string }) => r.stage)).toEqual(["introduction"])
+    // Their ids are no flow record's, as the API answers them.
+    expect(page.records.map((r: { id: string }) => r.id)).toEqual(["refusal:9303"])
+    const probeIds = api("POST", "/realms/office/flow-records/search", { kind: "probes", limit: 2 }).body.records
+    expect(probeIds.map((r: { id: string }) => r.id)).toEqual(["probe:9101", "probe:9102"])
     expect(page.untrusted).toEqual(["destination"])
     // Flows answer their kind too.
     expect(api("POST", "/realms/office/flow-records/search", { process: ["python3"] }).body.kind).toBe("flows")

@@ -89,6 +89,7 @@ type Table = typeof flowRecords | typeof BASELINE;
 
 /** One record as a query answers it: the fields asked for, each as JSON. */
 export type FlowRecordView = Partial<Record<Field, unknown>> & {
+  /** A flow's id as a decimal string; a probe summary's `probe:7`, a refusal's `refusal:7`. */
   id: string;
   endTime: string;
 };
@@ -465,7 +466,10 @@ export class FlowQueryService {
     const last = page.at(-1);
     return {
       kind: spec.kind,
-      records: page.map(view),
+      records: page.map((row) => ({
+        ...view(row),
+        id: `${spec.idPrefix}:${String(row.id)}`,
+      })),
       next:
         rows.length > limit && last
           ? writeCursor(

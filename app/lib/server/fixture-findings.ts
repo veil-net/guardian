@@ -156,6 +156,9 @@ const KIND_SPECS = {
 /** Every kind's filters together: one its kind lacks is refused. */
 const ALL_FILTERS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.filters))]
 
+/** A probe summary's or refusal's id (`probe:7`) as the number its order ties on. */
+const seq = (id: string) => Number(id.slice(id.indexOf(":") + 1))
+
 /**
  * The office's probe summaries, as anchor sends them (`anchor.observed_probe`):
  * ws-ops-02's python3 scan of the subnet, one record each half hour of the
@@ -168,7 +171,7 @@ function probeSummaries(realmId: string): ApiFlowRecord[] {
   const scan = Array.from({ length: 8 }, (_, i) => {
     const end = 5 + i * 30
     return {
-      id: String(9101 + i),
+      id: `probe:${9101 + i}`,
       nodeId: "n-ws-ops-02",
       probeId: "77",
       endReason: i === 0 ? "active" : "idle",
@@ -199,7 +202,7 @@ function probeSummaries(realmId: string): ApiFlowRecord[] {
     }
   })
   const knock = {
-    id: "9201",
+    id: "probe:9201",
     nodeId: "n-gateway-1",
     probeId: "12",
     endReason: "idle",
@@ -237,7 +240,7 @@ function refusals(realmId: string): ApiFlowRecord[] {
   const now = getNow()
   const at = (minutes: number) => new Date(now - minutes * MIN).toISOString()
   const row = (id: number, nodeId: string, minutes: number, rest: Partial<ApiFlowRecord>): ApiFlowRecord => ({
-    id: String(id),
+    id: `refusal:${id}`,
     nodeId,
     startTime: at(minutes + 1),
     endTime: at(minutes),
@@ -1179,7 +1182,7 @@ export function createFixtureFindings(
           return r[f] === want
         })
       )
-      .sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime) || Number(b.id) - Number(a.id))
+      .sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime) || seq(b.id) - seq(a.id))
   }
 
   /** A summary of probe summaries or refusals, each group's totals as the API adds them up. */

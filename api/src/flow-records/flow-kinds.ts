@@ -85,8 +85,12 @@ type Filters = Omit<Partial<FlowSearchDto>, 'sort'>;
 /** What one kind other than flows is, to a search and a summary. */
 export interface KindSpec {
   kind: 'probes' | 'refusals';
-  /** What a record of it is called in a refusal's words. */
-  noun: string;
+  /**
+   * What its record ids start with. Its ids count from 1 as flow records' do,
+   * so it answers them as `probe:7`, which nothing that takes a flow record's
+   * id (get, a finding's records) takes.
+   */
+  idPrefix: 'probe' | 'refusal';
   table: typeof probeRecords | typeof refusalRecords;
   fields: readonly string[];
   filters: readonly string[];
@@ -119,7 +123,7 @@ const R = refusalRecords;
 
 export const PROBES: KindSpec = {
   kind: 'probes',
-  noun: 'probe summary',
+  idPrefix: 'probe',
   table: P,
   fields: PROBE_FIELDS,
   filters: PROBE_FILTERS,
@@ -174,7 +178,7 @@ export const PROBES: KindSpec = {
 
 export const REFUSALS: KindSpec = {
   kind: 'refusals',
-  noun: 'refusal record',
+  idPrefix: 'refusal',
   table: R,
   fields: REFUSAL_FIELDS,
   filters: REFUSAL_FILTERS,

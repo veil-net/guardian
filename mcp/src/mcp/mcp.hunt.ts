@@ -982,7 +982,7 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "probes"\`
 
 | Field | What it is |
 |---|---|
-| \`id\` | The record's id |
+| \`id\` | The record's id, as \`probe:7\`: no flow record's, so \`get_flow_record\` and a finding's \`records\` refuse it |
 | \`nodeId\` | The node that saw it |
 | \`probeId\` | The summary, across its interval records |
 | \`startTime\`, \`endTime\` | The interval; windows filter by \`endTime\` |
@@ -1011,7 +1011,7 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "refusals"
 
 | Field | What it is |
 |---|---|
-| \`id\` | The record's id |
+| \`id\` | The record's id, as \`refusal:7\`: no flow record's, so \`get_flow_record\` and a finding's \`records\` refuse it |
 | \`nodeId\` | The node whose anchor refused it |
 | \`stage\` | Where it was refused: \`knock\`, \`gate\`, \`handshake\`, \`introduction\`, \`resource\`, \`switch\`, \`translation\`, \`send\`, \`circuit\`, \`relay\`, \`order\` |
 | \`reason\` | The stage's own name for why: \`replayed\`, \`not_admitted\`, \`blocked\`, \`realm_separated\` … |

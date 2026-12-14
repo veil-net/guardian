@@ -231,7 +231,7 @@ describe('MCP: hunting intrusions', () => {
       kind: 'probes',
       records: [
         {
-          id: '7',
+          id: 'probe:7',
           endTime: '2026-12-13T11:59:00.000Z',
           process: injected,
           userName: injected,
@@ -260,7 +260,7 @@ describe('MCP: hunting intrusions', () => {
       kind: 'refusals',
       records: [
         {
-          id: '8',
+          id: 'refusal:8',
           endTime: '2026-12-13T11:59:00.000Z',
           stage: 'order',
           destination: injected,
@@ -457,6 +457,34 @@ describe('MCP: hunting intrusions', () => {
       limit: undefined,
       cursor: undefined,
     });
+  });
+
+  it('takes no probe summary’s or refusal’s id for a flow record’s', async () => {
+    as(HUNTER);
+    for (const [name, args] of [
+      ['get_flow_record', { recordId: 'probe:7' }],
+      ['get_flow_record', { recordId: 'refusal:8' }],
+      [
+        'report_finding',
+        {
+          key: 'scan',
+          title: 'Scan',
+          summary: 'A scan.',
+          severity: 'low',
+          category: 'scanning',
+          confidence: 'low',
+          records: ['probe:7'],
+        },
+      ],
+    ] as const) {
+      const out = await rpc<{ isError?: boolean }>('tools/call', {
+        name,
+        arguments: { realmId: REALM, ...args },
+      });
+      expect(out.isError).toBe(true);
+    }
+    expect(api.get).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it('reports, updates and checks in through the API', async () => {

@@ -486,6 +486,8 @@ test("client scans ports of web that nothing listens on: one probe summary over 
   expect(probes, "the scan is one probe summary, not a flow a port").toHaveLength(1)
   expect(probes[0].targetPorts).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
   expect(probes[0].refused).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+  // Its id is no flow record's: get_flow_record refuses it.
+  expect(probes[0].id).toMatch(/^probe:\d+$/)
 
   // A summary by prober finds it too, and the scanned ports made no flow record.
   const summary = await tool(request, "summarize_flow_records", {
@@ -599,6 +601,7 @@ test("a node blocked from the realm keeps trying, and the members' refusals of i
       fields: ["id", "stage", "reason", "count"],
     })
     expect(page.records.length).toBeGreaterThan(0)
+    expect((page.records as { id: string }[]).every((r) => /^refusal:\d+$/.test(r.id))).toBe(true)
     const coverage = await tool(request, "get_observer_coverage", { realmId })
     expect(
       (coverage.nodes as { nodeId: string; lastRefusalAt: string | null }[]).find((n) => n.nodeId === node("client").id)
