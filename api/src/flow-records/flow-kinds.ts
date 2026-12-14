@@ -13,6 +13,7 @@ import {
   BUCKETS,
   FIELDS,
   GROUPS,
+  GROUP_SORTS,
   PROBE_FIELDS,
   PROBE_GROUPS,
   PROBE_UNTRUSTED_FIELDS,
@@ -21,6 +22,7 @@ import {
   REFUSAL_GROUPS,
   REFUSAL_UNTRUSTED_FIELDS,
   REFUSAL_UNTRUSTED_GROUPS,
+  SEARCH_SORTS,
   type Bucket,
   type FlowSearchDto,
   type Kind,
@@ -242,7 +244,11 @@ export function kindConditions(
   return [...where, ...spec.where(f)];
 }
 
-const SPECS = { probes: PROBES, refusals: REFUSALS } as const;
+/** Each kind beside flows, by its name: the one table its search, summary and checks read. */
+export const KIND_SPECS: Record<Exclude<Kind, 'flows'>, KindSpec> = {
+  probes: PROBES,
+  refusals: REFUSALS,
+};
 
 /** What a flow's search and summary take beside the filters, `FlowQueryService`'s own. */
 const FLOWS = {
@@ -250,8 +256,8 @@ const FLOWS = {
   filters: FLOW_FILTERS as readonly string[],
   groups: GROUPS as readonly string[],
   sorts: {
-    search: ['end', 'bytes'],
-    summary: ['bytes', 'flows', 'records', 'first', 'last'],
+    search: SEARCH_SORTS as readonly string[],
+    summary: GROUP_SORTS as readonly string[],
   },
 };
 
@@ -266,13 +272,13 @@ export function kindProblems(
   q: { fields?: string[]; groupBy?: string[]; sort?: string },
   as: 'search' | 'summary',
 ): string[] {
-  const spec = kind === 'flows' ? FLOWS : SPECS[kind];
+  const spec = kind === 'flows' ? FLOWS : KIND_SPECS[kind];
   const sorts =
     kind === 'flows'
       ? FLOWS.sorts[as]
       : as === 'search'
         ? ['end']
-        : ['records', 'first', 'last', SPECS[kind].size];
+        : ['records', 'first', 'last', KIND_SPECS[kind].size];
   const named = q as Record<string, unknown>;
   const problems: string[] = [];
   const filters = KIND_FILTERS.filter(

@@ -37,8 +37,7 @@ import {
   refusalRecords,
 } from '../database/schema';
 import {
-  PROBES,
-  REFUSALS,
+  KIND_SPECS,
   kindConditions,
   kindProblems,
   type KindSpec,
@@ -839,11 +838,6 @@ export class FlowQueryService {
     }
   }
 }
-
-const KIND_SPECS: Record<Exclude<Kind, 'flows'>, KindSpec> = {
-  probes: PROBES,
-  refusals: REFUSALS,
-};
 
 /** Refuses (400) what a search or a summary names that its kind does not take (`kindProblems`). */
 function ofKind(

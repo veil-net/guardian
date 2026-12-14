@@ -505,6 +505,9 @@ class KindFilterDto extends FlowFilterDto {
   destination?: string[];
 }
 
+/** A flow search's sorts; a probe or refusal search sorts by its end alone. */
+export const SEARCH_SORTS = ['end', 'bytes'] as const;
+
 /** `POST …/flow-records/search`: matching records, a page at a time. */
 export class FlowSearchDto extends KindFilterDto {
   /**
@@ -519,8 +522,8 @@ export class FlowSearchDto extends KindFilterDto {
 
   /** By the interval's end (the default) or by bytes both ways. */
   @IsOptional()
-  @IsIn(['end', 'bytes'])
-  sort?: 'end' | 'bytes';
+  @IsIn(SEARCH_SORTS)
+  sort?: (typeof SEARCH_SORTS)[number];
 
   @IsOptional()
   @IsIn(['asc', 'desc'])
@@ -539,7 +542,13 @@ export class FlowSearchDto extends KindFilterDto {
   cursor?: string;
 }
 
-const GROUP_SORTS = ['bytes', 'flows', 'records', 'first', 'last'] as const;
+export const GROUP_SORTS = [
+  'bytes',
+  'flows',
+  'records',
+  'first',
+  'last',
+] as const;
 /** How a flow summary or a comparison orders its groups. */
 export type GroupSort = (typeof GROUP_SORTS)[number];
 
