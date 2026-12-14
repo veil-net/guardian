@@ -60,7 +60,9 @@ const STORES = [
 
 /**
  * The flow store: every observed flow record kept as it came, one row each,
- * for an agent to query (`flow_records`, schema.ts).
+ * for an agent to query (`flow_records`, schema.ts), and beside it anchor's
+ * probe summaries (`probe_records`) and refusals (`refusal_records`), kept
+ * the same way and never handed on to the inventory.
  *
  * **In**, a collector batch at a time, before the inventory folds the same
  * batch (`OtlpController`): records from a node this guardian does not know,
@@ -105,8 +107,9 @@ export class FlowRecordsService
    * One batch, and the realm of each active node it names (`activeRealms`,
    * read once for both stores by `OtlpController`): how many records were
    * stored (or already held), and how many dropped. Throws when the database
-   * could not take the batch at all, with none of it written, which the
-   * controller answers 503.
+   * could not take a store's rows at all, with none of that store's written,
+   * which the controller answers 503; a store written before it keeps its
+   * rows, which the batch sent again skips.
    */
   async ingest(
     batch: Batch,

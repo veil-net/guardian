@@ -2,20 +2,24 @@ import { BadRequestException } from '@nestjs/common';
 import { isIP } from 'node:net';
 
 /**
- * anchor's `anchor.observed_flow` records, out of an OTLP/HTTP JSON
- * `ExportLogsServiceRequest`, as the collector's `otlp_http/inventory` exporter
- * sends them (collector/config.yaml).
+ * anchor's `anchor.observed_flow`, `anchor.observed_probe` and `anchor.refused`
+ * records, out of an OTLP/HTTP JSON `ExportLogsServiceRequest`, as the
+ * collector's `otlp_http/inventory` exporter sends them (collector/config.yaml).
+ * A record's kind is told by its own key, in this order: a flow's id, a probe
+ * summary's id, a refusal's stage.
  *
- * **What each value means is anchor's** (`cmd/anchord/internal/export/
- * observed.go`, and `internal/inspect/facts.go` for the verdict); this reads
+ * **What each value means is anchor's** (`otelbridge/records.go`,
+ * `docs/observe.md`, and `internal/inspect/facts.go` for the verdict); this reads
  * it and decides nothing. OTLP's JSON is protobuf's mapping with OTLP's own
  * rules: field names in lowerCamelCase, a 64-bit integer as a decimal string
  * (a number is accepted too), and each value an `AnyValue` with one of
  * `stringValue`, `intValue`, `boolValue`, `doubleValue` or `arrayValue` set —
  * `kvlistValue` and `bytesValue` carry nothing read here.
  *
- * A record missing what makes it one — the node it came from, its flow, the
- * server, the verdict — is counted and skipped rather than failing the batch:
+ * A record missing what makes it one — the node it came from; a flow's id
+ * (a whole number), server and verdict; a probe summary's id, direction and
+ * source; a refusal's stage and count — is counted and skipped rather than
+ * failing the batch:
  * the rest of a batch is worth keeping, and a 400 would only make the
  * collector drop all of it.
  */
@@ -137,7 +141,7 @@ const OUTCOME_SET = new Set<string>(OUTCOMES);
 /** TCP's flags, in the order anchor writes them (`observe.FlagNames`). */
 export const TCP_FLAGS = ['SYN', 'ACK', 'FIN', 'RST', 'PSH', 'URG'] as const;
 
-/** A list of flags as anchor writes it, whatever the sender put in it; null for none. */
+/** A list of flags as anchor writes it, whatever the sender put in it; null where the record carried no list. */
 function tcpFlags(v: Value | undefined): string[] | null {
   if (!Array.isArray(v)) return null;
   const sent = new Set(v.filter((f): f is string => typeof f === 'string'));
@@ -152,8 +156,8 @@ export interface Batch {
   /** What the node's anchor turned away (`anchor.refused`), kept by the flow store alone. */
   refusals: Refusal[];
   /**
-   * Log records that were neither, or were missing what makes one: a circuit,
-   * a daemon's log line.
+   * Log records that were none of these, or were missing what makes one: a
+   * circuit, a daemon's log line.
    */
   skipped: number;
 }
@@ -331,8 +335,8 @@ export const EVIDENCE = [
 ] as const;
 
 /**
- * Every observed flow in a request. Throws 400 only for a body that is not an
- * `ExportLogsServiceRequest` at all.
+ * Every observed flow, probe summary and refusal in a request. Throws 400 only
+ * for a body that is not an `ExportLogsServiceRequest` at all.
  */
 export function observedFlows(body: unknown): Batch {
   if (!isObject(body) || !Array.isArray(body.resourceLogs)) {

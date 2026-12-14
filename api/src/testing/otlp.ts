@@ -1,8 +1,9 @@
 /**
- * anchor's `anchor.observed_flow` records as OTLP/HTTP JSON, the way the
- * collector's `otlp_http/inventory` exporter hands them to the API: built from
- * the attributes `cmd/anchord/internal/export/observed.go` writes, with the
- * same names and types, so the specs and the e2e case read what anchor sends.
+ * anchor's `anchor.observed_flow`, `anchor.observed_probe` and `anchor.refused`
+ * records as OTLP/HTTP JSON, the way the collector's `otlp_http/inventory`
+ * exporter hands them to the API: built from the attributes anchor writes
+ * (`otelbridge/records.go`), with the same names and types, so the specs and
+ * the e2e case read what anchor sends.
  *
  * For the specs only: `src/testing/` is outside the build (tsconfig.build.json).
  */

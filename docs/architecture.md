@@ -16,7 +16,7 @@ licences (Apache 2.0, MIT, PostgreSQL) with no paid tiers, paired with VeilNet's
 │                sign-in pages render the profile's AC-8 consent banner
 ├── postgres     18.7 stock + pgaudit + pgcrypto, TLS enforced
 ├── api          NestJS 12 — OIDC resource server; overlay realms and nodes;
-│   │            post-quantum traffic inventory from collector observed flows;
+│   │            post-quantum traffic inventory and flow store from collector records;
 │   │            certificate authorities managed via conflux cert
 │   ├── anchord  supervised child, gRPC over a 0600 Unix socket (signs credentials;
 │   │            no UDP listener, no realm membership, no peers)
@@ -26,7 +26,8 @@ licences (Apache 2.0, MIT, PostgreSQL) with no paid tiers, paired with VeilNet's
 ├── app          Next.js 16 BFF — auth code + PKCE, httpOnly cookies
 ├── mcp          NestJS 12 — stateless MCP Streamable HTTP wrapper over the API
 ├── collector    OpenTelemetry Collector (contrib) — OTLP/gRPC 4317, per-node
-│                credentials; forwards observed flows to the API
+│                credentials; forwards observed flows, probe summaries and refusals
+│                to the API
 ├── prometheus   anchor_* metrics under anchor's native metric names
 └── caddy        TLS termination on 443 (sole published port), path-based routing
 ```
@@ -234,7 +235,8 @@ api ──conflux cert probe, TLS──> watched endpoints
         periodic TLS handshake probe every 6 hours
 
 collector ──http, compose network, Bearer inventory_token──> api ──> postgres
-        observed flows (POST /otlp/v1/logs) for post-quantum inventory; not routed by caddy
+        observed flows, probe summaries and refusals (POST /otlp/v1/logs) for the
+        flow store and the post-quantum inventory; not routed by caddy
 
 api  ──TLS, Bearer <guardianId>.<secret>──> upstream delegation issuer
         delegation renewal off the overlay (optional; failures do not stop local operation)

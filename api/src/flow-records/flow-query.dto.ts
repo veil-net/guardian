@@ -547,7 +547,7 @@ export type GroupSort = (typeof GROUP_SORTS)[number];
 const SUMMARY_SORTS = [...GROUP_SORTS, 'probes', 'refusals'] as const;
 export type SummarySort = (typeof SUMMARY_SORTS)[number];
 
-/** What a summary and a comparison both take beside their grouping. */
+/** What a comparison takes beside its windows and grouping: a summary has its own (`FlowSummaryDto`), with a kind. */
 class GroupedQueryDto extends FlowFilterDto {
   /**
    * Largest first by bytes (the default), flows or records, or by last seen;
@@ -638,6 +638,9 @@ export type FlowQueryTool = keyof typeof FLOW_QUERY_DTOS;
  * What the route for `tool` would refuse in `args`, as the API's validation
  * (`requestPipe`) says it, each property named: empty when it would take them.
  * Without `realmId`: the route names its realm in its path, as a finding does.
+ * What a query names that its kind does not take is the service's to refuse
+ * (`kindProblems`), after this: a caller holding a query to the route checks
+ * both, as a finding's saved queries are.
  */
 export function flowQueryProblems(tool: FlowQueryTool, args: object): string[] {
   const dto: new () => object = FLOW_QUERY_DTOS[tool];

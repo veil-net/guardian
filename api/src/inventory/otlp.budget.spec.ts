@@ -302,7 +302,7 @@ const OVERLAY = {
   // How it went: the longest outcome, ICMP error name (observe/analyzer.go,
   // `unreachableName`) and every flag each way.
   [`${P}outcome`]: 'unanswered',
-  [`${P}icmp_error`]: 'source-routing-header-error',
+  [`${P}icmp_error`]: 'source-address-failed-policy',
   [`${P}tcp.flags_to_server`]: [...TCP_FLAGS],
   [`${P}tcp.flags_to_client`]: [...TCP_FLAGS],
 };

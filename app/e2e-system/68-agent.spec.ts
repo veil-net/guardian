@@ -147,9 +147,31 @@ function measure(when: string): string {
     (added === null ? "" : `; ${added} bytes each record added since the first reading`) +
     `); ${perNodeDay} records and ${Math.round((perNodeDay * (added ?? perRow)) / 1048576)} MiB a node a day ` +
     `at this rate, over ${Math.round(nodeSeconds / Math.max(nodes, 1))} s of records a node on average`
+  // The probe and refusal stores beside it, as docs/observability.md sizes them.
+  const kinds = docker([
+    "exec",
+    service("postgres"),
+    "psql",
+    "-U",
+    "postgres",
+    "-d",
+    "guardian",
+    "-At",
+    "-F",
+    " ",
+    "-c",
+    "select (select count(*) from probe_records), pg_total_relation_size('probe_records'), " +
+      "(select count(*) from refusal_records), pg_total_relation_size('refusal_records')",
+  ])
+  expect(kinds.code, kinds.out).toBe(0)
+  const [probes, probeBytes, refusals, refusalBytes] = kinds.out.trim().split(/\s+/).map(Number)
+  const each = (n: number, b: number) => (n > 0 ? `, ${Math.round(b / n)} bytes each with its indexes` : "")
+  const besides =
+    `; probe store: ${probes} summaries, ${probeBytes} bytes${each(probes, probeBytes)}` +
+    `; refusal store: ${refusals} rows, ${refusalBytes} bytes${each(refusals, refusalBytes)}`
   // In the run's log and its report.
-  console.log(line)
-  test.info().annotations.push({ type: "flow-store", description: line })
+  console.log(line + besides)
+  test.info().annotations.push({ type: "flow-store", description: line + besides })
   return line
 }
 

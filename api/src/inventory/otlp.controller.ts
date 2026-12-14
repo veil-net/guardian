@@ -36,8 +36,9 @@ import { observedFlows } from './otlp.logs';
  * records it could not use are dropped, not refused, so the collector does not
  * retry what would be dropped again -- a row the database refuses for what it
  * holds among them. A batch that could not be written -- the database down,
- * restarting or out of connections -- is a 503, with none of it written,
- * which the collector sends again (OTLP/HTTP retries a 429, 502, 503 or 504,
+ * restarting or out of connections -- is a 503, with none of it folded into
+ * the inventory (a store written before the failure keeps its rows, which
+ * the batch sent again skips), which the collector sends again (OTLP/HTTP retries a 429, 502, 503 or 504,
  * and drops one answered anything else); a body that is not OTLP stays the
  * 400 it is.
  *

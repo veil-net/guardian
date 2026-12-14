@@ -10,7 +10,7 @@ export const OTLP_LOGS_PATH = '/otlp/v1/logs';
 /**
  * The largest batch read, compressed or not: about three times what a full batch
  * of the worst records anchor can write comes to past the collector's cuts,
- * about 8.0 MiB (otlp.budget.spec.ts). A batch the API refuses is every node's
+ * about 8.2 MiB (otlp.budget.spec.ts). A batch the API refuses is every node's
  * records for five seconds lost, so the limit follows the batch, not the
  * other way round.
  */
@@ -21,7 +21,7 @@ export const OTLP_BODY_LIMIT = 24 * 1024 * 1024;
  *
  * **Mounted in `main.ts` ahead of Nest's parsers, for this path alone**, so
  * the 100 KB every other route takes stays as it is: a collector batch of 256
- * observed flows is about a megabyte of OTLP JSON, and up to 8.0 MiB of the
+ * observed flows is about a megabyte of OTLP JSON, and up to 8.2 MiB of the
  * worst records (otlp.budget.spec.ts). Nest's JSON parser then finds the body
  * read and leaves it. Named, rather than `express.json()` itself, because Nest
  * skips registering its own parser when it finds one named `jsonParser`

@@ -338,8 +338,9 @@ processors:
           - truncate_all(attributes, 1024)
 
   # The API's batches *are* gathered: every node's records for five seconds,
-  # up to 256, become one request to the API and one statement for each of
-  # its two stores in Postgres. A refused request loses all of them, so a full
+  # up to 256, become one request to the API and a statement for each of its
+  # stores in Postgres (flow records, probe summaries, refusals, the
+  # inventory). A refused request loses all of them, so a full
   # batch of the worst records must fit the 24 MiB the API's route reads
   # (OTLP_BODY_LIMIT, api/src/inventory/otlp.body.ts). An ordinary record is
   # about 4 KB of OTLP JSON. The worst anchor can write, past the cuts above,
@@ -347,9 +348,10 @@ processors:
   # chose at 1 KB of `"` (server name twice, process, unit, user), the
   # server's group and each list at anchor's longest names, 64 to a list, an
   # ALPN list at its 1 KB guard, all backspaces, a count for each list cut,
-  # and the overlay's peer, five relays and IPv4 ends, with every number at
-  # int64's width and a body naming both IPv6 ends at their widest. 256 of
-  # them are 8.0 MiB, a third of the limit (otlp.budget.spec.ts).
+  # the outcome, ICMP error and every TCP flag each way, and the overlay's
+  # peer, five relays and IPv4 ends, with every number at int64's width and
+  # a body naming both IPv6 ends at their widest. 256 of them are about
+  # 8.2 MiB, a third of the limit (otlp.budget.spec.ts).
   batch/inventory:
     timeout: 5s
     send_batch_size: 256

@@ -422,7 +422,7 @@ describe('FlowRecordsService', () => {
     expect(statements).toHaveLength(0);
   });
 
-  it('fails a batch the database could not take, with none of it written', async () => {
+  it('fails a batch the database could not take, with none of the store written', async () => {
     refuses = (text) =>
       text.startsWith('insert into "flow_records"')
         ? new Error('Connection terminated unexpectedly')

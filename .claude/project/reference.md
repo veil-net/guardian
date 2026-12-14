@@ -73,8 +73,9 @@ committed, and it is said in the summary. Seen on 2026-11-02:
   `collector/config.yaml` with the receiver on plain OTLP/HTTP at loopback and
   `otlp_http/inventory` pointed at a listener that writes each request out, then
   `POST /v1/logs` with records `src/testing/otlp.ts` builds (observed flows of
-  each source, a circuit, a daemon line): the listener must get the observed
-  flows alone, with the bearer, and the Prometheus exporter the `anchor_flow_*`
+  each source, a probe summary, a refusal, a circuit, a daemon line): the
+  listener must get the observed flows, probe summaries and refusals alone,
+  with the bearer, and the Prometheus exporter the `anchor_flow_*`
   and `anchor_circuit_bytes_total` counters. Keep `bearertokenauth/nodes` and
   `include_metadata` on the scratch receiver, with a tokens file holding one
   node's line, and send records whose `guardian_node` names another node: every
