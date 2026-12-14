@@ -48,7 +48,7 @@ export const NOTICE =
  * for, an order's included. No name means one thing in one kind and another
  * in the next, so one list serves them all.
  */
-const RECORD_UNTRUSTED = [
+export const RECORD_UNTRUSTED = [
   'server',
   'serverName',
   'process',
@@ -59,7 +59,7 @@ const RECORD_UNTRUSTED = [
   'destination',
 ];
 /** A summary group's keys whose words anchor did not choose, of every kind. */
-const GROUP_UNTRUSTED = [
+export const GROUP_UNTRUSTED = [
   'process',
   'unit',
   'user',
@@ -430,7 +430,7 @@ const RECORD_ID = z.union([
   z.string().regex(/^\d{1,15}$/),
   z.number().int().positive(),
 ]);
-const GROUPS = [
+export const GROUPS = [
   'node',
   'process',
   'unit',
@@ -446,7 +446,7 @@ const GROUPS = [
   'time',
 ] as const;
 /** What a summary of probe summaries groups by (the API's `PROBE_GROUPS`). */
-const PROBE_GROUPS = [
+export const PROBE_GROUPS = [
   'node',
   'direction',
   'prober',
@@ -458,7 +458,7 @@ const PROBE_GROUPS = [
   'time',
 ] as const;
 /** What a summary of refusals groups by (the API's `REFUSAL_GROUPS`). */
-const REFUSAL_GROUPS = [
+export const REFUSAL_GROUPS = [
   'node',
   'stage',
   'reason',
@@ -529,7 +529,7 @@ const FILTER = {
  * What a search or a summary of one kind narrows by beside the filters above:
  * a kind takes its own and refuses another's, naming what it takes.
  */
-const KIND_FILTER = {
+export const KIND_FILTER = {
   kind: z
     .enum(KINDS)
     .optional()
