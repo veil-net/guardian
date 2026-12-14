@@ -177,7 +177,8 @@ export function observedProbe(
     [`${Q}interface`]: 2,
     [`${Q}ip_protocol`]: 6,
     'network.transport': 'tcp',
-    [`${Q}targets.ports`]: 1_000,
+    // Distinct from its probes, so neither can stand in for the other.
+    [`${Q}targets.ports`]: 900,
     [`${Q}targets.ports_estimated`]: false,
     [`${Q}prober`]: '198.51.100.7',
     [`${Q}targets.port_sample`]: [22, 23, 25, 80, 443],
@@ -192,7 +193,7 @@ export function observedProbe(
     eventName: 'anchor.observed_probe',
     body: {
       stringValue:
-        'tcp inbound 198.51.100.7: 1000 probes to 1 addresses, 1000 ports',
+        'tcp inbound 198.51.100.7: 1000 probes to 1 addresses, 900 ports',
     },
     attributes: Object.entries(attributes)
       .filter((e): e is [string, Attribute | number[]] => e[1] !== undefined)

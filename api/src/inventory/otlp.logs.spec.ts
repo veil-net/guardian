@@ -553,7 +553,7 @@ describe('observedFlows', () => {
           ipProtocol: 6,
           targetAddresses: 1,
           targetAddressesEstimated: false,
-          targetPorts: 1_000,
+          targetPorts: 900,
           targetPortsEstimated: false,
           addressSample: ['192.0.2.10'],
           portSample: [22, 23, 25, 80, 443],

@@ -1,4 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
+import { Logger } from '@nestjs/common';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { Database } from '../database/database.module';
@@ -81,22 +82,32 @@ describe('FlowRecordsService', () => {
     jest.useRealTimers();
   });
 
-  /** An insert's first row, by column name: `undefined` where it is the column's default. */
-  const firstRow = ({ text, values }: { text: string; values: unknown[] }) => {
-    const columns = /^insert into "flow_records" \(([^)]*)\)/
-      .exec(text)![1]
-      .split(', ')
-      .map((c) => c.replace(/"/g, ''));
-    const tuple = /values \(([^)]*)\)/.exec(text)![1].split(', ');
-    return Object.fromEntries(
-      columns.map((c, i) => [
-        c,
-        tuple[i] === 'default'
-          ? undefined
-          : values[Number(tuple[i].slice(1)) - 1],
-      ]),
-    );
-  };
+  /**
+   * An insert's row (the first unless asked), by column name: `undefined`
+   * where it is the column's default.
+   */
+  const rowOf =
+    (table: string) =>
+    ({ text, values }: { text: string; values: unknown[] }, index = 0) => {
+      const columns = new RegExp(`^insert into "${table}" \\(([^)]*)\\)`)
+        .exec(text)![1]
+        .split(', ')
+        .map((c) => c.replace(/"/g, ''));
+      const rows = text.slice(
+        text.indexOf(' values '),
+        text.indexOf(' on conflict'),
+      );
+      const tuple = [...rows.matchAll(/\(([^)]*)\)/g)][index][1].split(', ');
+      return Object.fromEntries(
+        columns.map((c, i) => [
+          c,
+          tuple[i] === 'default'
+            ? undefined
+            : values[Number(tuple[i].slice(1)) - 1],
+        ]),
+      );
+    };
+  const firstRow = rowOf('flow_records');
 
   it('keeps each record of a batch as a row of its own, in one statement', async () => {
     const result = await ingest(
@@ -472,28 +483,7 @@ describe('FlowRecordsService', () => {
       statements.filter((s) =>
         s.text.startsWith('insert into "probe_records"'),
       );
-    /** An insert's first row, by column name, as `firstRow` reads a flow's. */
-    const firstProbe = ({
-      text,
-      values,
-    }: {
-      text: string;
-      values: unknown[];
-    }) => {
-      const columns = /^insert into "probe_records" \(([^)]*)\)/
-        .exec(text)![1]
-        .split(', ')
-        .map((c) => c.replace(/"/g, ''));
-      const tuple = /values \(([^)]*)\)/.exec(text)![1].split(', ');
-      return Object.fromEntries(
-        columns.map((c, i) => [
-          c,
-          tuple[i] === 'default'
-            ? undefined
-            : values[Number(tuple[i].slice(1)) - 1],
-        ]),
-      );
-    };
+    const firstProbe = rowOf('probe_records');
 
     it('keeps each summary as a row of its own, every field in its column, stored once if sent again', async () => {
       const end = Date.now() - 60_000;
@@ -528,7 +518,7 @@ describe('FlowRecordsService', () => {
         ip_protocol: 6,
         target_addresses: 1,
         target_addresses_estimated: false,
-        target_ports: 1_000,
+        target_ports: 900,
         target_ports_estimated: false,
         address_sample: '{"192.0.2.10"}',
         port_sample: '{22,23,25,80,443}',
@@ -540,6 +530,35 @@ describe('FlowRecordsService', () => {
         user_id: null,
         user_name: null,
         unit: null,
+      });
+    });
+
+    it('keeps an overlay overflow summary’s peer, and what anchor estimated', async () => {
+      await ingest(
+        batch([
+          observedProbe({
+            'anchor.observed_probe.overflow': true,
+            'anchor.observed_probe.source': 'overlay',
+            'anchor.peer': 'zvukrxk67n',
+            'anchor.observed_probe.prober': undefined,
+            'anchor.observed_probe.targets.addresses': 4_000,
+            'anchor.observed_probe.targets.addresses_estimated': true,
+            'anchor.observed_probe.targets.ports': undefined,
+            'anchor.observed_probe.targets.ports_estimated': undefined,
+            'anchor.observed_probe.targets.port_sample': undefined,
+          }),
+        ]),
+      );
+      expect(firstProbe(probeInserts()[0])).toMatchObject({
+        overflow: true,
+        source: 'overlay',
+        peer: 'zvukrxk67n',
+        prober: null,
+        target_addresses: 4_000,
+        target_addresses_estimated: true,
+        target_ports: null,
+        target_ports_estimated: false,
+        probes: 1_000,
       });
     });
 
@@ -603,27 +622,7 @@ describe('FlowRecordsService', () => {
       statements.filter((s) =>
         s.text.startsWith('insert into "refusal_records"'),
       );
-    const firstRefusal = ({
-      text,
-      values,
-    }: {
-      text: string;
-      values: unknown[];
-    }) => {
-      const columns = /^insert into "refusal_records" \(([^)]*)\)/
-        .exec(text)![1]
-        .split(', ')
-        .map((c) => c.replace(/"/g, ''));
-      const tuple = /values \(([^)]*)\)/.exec(text)![1].split(', ');
-      return Object.fromEntries(
-        columns.map((c, i) => [
-          c,
-          tuple[i] === 'default'
-            ? undefined
-            : values[Number(tuple[i].slice(1)) - 1],
-        ]),
-      );
-    };
+    const firstRefusal = rowOf('refusal_records');
 
     it('keeps each minute of each key as a row of its own, stored once if sent again', async () => {
       const end = Date.now() - 60_000;
@@ -661,15 +660,69 @@ describe('FlowRecordsService', () => {
         start_time: new Date(end - 60_000).toISOString(),
         end_time: new Date(end).toISOString(),
       });
-      expect(refusalInserts()[0].values).toEqual(
-        expect.arrayContaining([
-          'introduction',
-          'blocked',
-          'zvukrxk67n',
-          '[fd00:77::20]:22',
-          3,
+      expect(firstRefusal(refusalInserts()[0], 1)).toMatchObject({
+        stage: 'introduction',
+        reason: 'blocked',
+        source_address: null,
+        peer: 'zvukrxk67n',
+        destination: '[fd00:77::20]:22',
+        overflow: false,
+        count: 3,
+      });
+    });
+
+    it('keeps a stage’s overflow row, which names only its stage', async () => {
+      await ingest(
+        batch([
+          refusedRecord({
+            'anchor.refused.stage': 'gate',
+            'anchor.refused.overflow': true,
+            'anchor.refused.reason': undefined,
+            'anchor.refused.source.address': undefined,
+            'anchor.refused.count': 9_001,
+          }),
         ]),
       );
+      expect(firstRefusal(refusalInserts()[0])).toMatchObject({
+        stage: 'gate',
+        reason: null,
+        source_address: null,
+        peer: null,
+        destination: null,
+        overflow: true,
+        count: 9_001,
+      });
+    });
+
+    it('drops a refusal the database refuses for what it holds, saying so, and keeps the rest', async () => {
+      refuses = (text, values) =>
+        text.startsWith('insert into "refusal_records"') &&
+        values.includes('bad')
+          ? Object.assign(new Error('invalid input'), { code: '22P02' })
+          : null;
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      const result = await ingest(
+        batch([
+          refusedRecord(),
+          refusedRecord({ 'anchor.refused.reason': 'bad' }),
+        ]),
+      );
+      expect(result).toEqual({ stored: 1, dropped: 1 });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('refusal record'),
+      );
+    });
+
+    it('fails a batch whose refusals the database could not take, for the collector to send again', async () => {
+      refuses = (text) =>
+        text.startsWith('insert into "refusal_records"')
+          ? new Error('Connection terminated unexpectedly')
+          : null;
+      await expect(
+        ingest(batch([observedFlow(), observedProbe(), refusedRecord()])),
+      ).rejects.toMatchObject({
+        cause: { message: 'Connection terminated unexpectedly' },
+      });
     });
 
     it('drops refusals from a node it does not know', async () => {
