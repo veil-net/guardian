@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  ValidateIf,
   IsIn,
   IsInt,
   IsOptional,
@@ -26,6 +27,13 @@ import {
   type Outcome,
   type ProbeDirection,
 } from '../inventory/otlp.logs';
+
+/**
+ * Optional, but never null: a filter compared with `=` would match nothing
+ * at null (`= NULL`), where `@IsOptional` would let it through.
+ */
+const AbsentOrSet = () =>
+  ValidateIf((_: object, value: unknown) => value !== undefined);
 
 /** What a query may span, from its `from` to its `to`. */
 export const MAX_SPAN_MS = 7 * 86_400_000;
@@ -431,14 +439,14 @@ export class FlowFilterDto {
   ports?: number[];
 
   /** Bytes both ways together, at least. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsInt()
   @Min(0)
   @Max(Number.MAX_SAFE_INTEGER)
   minBytes?: number;
 
   /** Seen from its middle. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsBoolean()
   joined?: boolean;
 
@@ -475,7 +483,7 @@ class KindFilterDto extends FlowFilterDto {
   prober?: string;
 
   /** Probes and refusals: an overflow summary or row, or not. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsBoolean()
   overflow?: boolean;
 

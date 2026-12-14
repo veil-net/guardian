@@ -10,7 +10,13 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
-import { GROUPS, type Group } from './flow-query.dto';
+import {
+  GROUPS,
+  PROBE_GROUPS,
+  REFUSAL_GROUPS,
+  type Group,
+} from './flow-query.dto';
+import { PROBES, REFUSALS } from './flow-kinds';
 import type { PrometheusClient } from '../observability/prometheus.client';
 import {
   FlowQueryService,
@@ -550,7 +556,10 @@ describe('FlowQueryService', () => {
       expect(text).toContain(
         'select host("prober"), "direction", count(*), sum("probes"), sum("refused"), sum("unanswered"), max("target_addresses"), max("target_ports"), min("start_time"), max("end_time") from "probe_records"',
       );
-      expect(text).toContain('order by sum("probe_records"."probes") desc');
+      // Ties go by the groups' own keys, so a page reads the same each time.
+      expect(text).toContain(
+        'order by sum("probe_records"."probes") desc, host("probe_records"."prober") asc, "probe_records"."direction" asc limit',
+      );
       expect(summary).toEqual({
         kind: 'probes',
         groups: [
@@ -593,7 +602,9 @@ describe('FlowQueryService', () => {
       expect(text).toContain(
         `select "stage", "reason", date_bin('5 minutes'::interval, "end_time", timestamptz '2000-01-01'), count(*), sum("count")`,
       );
-      expect(text).toContain('order by max("refusal_records"."end_time") desc');
+      expect(text).toContain(
+        'order by max("refusal_records"."end_time") desc, "refusal_records"."stage" asc, "refusal_records"."reason" asc, date_bin(',
+      );
       expect(summary).toEqual({
         kind: 'refusals',
         groups: [
@@ -697,13 +708,56 @@ describe('FlowQueryService', () => {
       expect(GROUPS).toHaveLength(13);
     });
 
+    const BIN =
+      "date_bin('1 hour'::interval, \"end_time\", timestamptz '2000-01-01')";
+    const PROBE_KEYS: Record<(typeof PROBE_GROUPS)[number], string> = {
+      node: '"node_id"',
+      direction: '"direction"',
+      prober: 'host("prober")',
+      process: '"process"',
+      unit: '"unit"',
+      user: '"user_name"',
+      transport: '"transport"',
+      peer: '"peer"',
+      time: BIN,
+    };
+    const REFUSAL_KEYS: Record<(typeof REFUSAL_GROUPS)[number], string> = {
+      node: '"node_id"',
+      stage: '"stage"',
+      reason: '"reason"',
+      sourceAddress: 'host("source_address")',
+      peer: '"peer"',
+      destination: '"destination"',
+      time: BIN,
+    };
+    it.each([
+      ...Object.entries(PROBE_KEYS).map(([g, e]) => ['probes', g, e] as const),
+      ...Object.entries(REFUSAL_KEYS).map(
+        ([g, e]) => ['refusals', g, e] as const,
+      ),
+    ])('groups %s by %s as %s', async (kind, group, expression) => {
+      await service().summarize(REALM, AGENT, { kind, groupBy: [group] });
+      expect(selects()[0].text.startsWith(`select ${expression}, count`)).toBe(
+        true,
+      );
+    });
+
+    it('knows no grouping of a kind but its own, and says so rather than bucketing by time', () => {
+      expect(() => PROBES.group('stage')).toThrow(
+        'A summary of probes groups by no `stage`',
+      );
+      expect(() => REFUSALS.group('process')).toThrow(
+        'A summary of refusals groups by no `process`',
+      );
+    });
+
     it('sorts by first seen oldest first, and by anything else largest first', async () => {
       await service().summarize(REALM, AGENT, {
         groupBy: ['process'],
         sort: 'first',
       });
       expect(selects()[0].text).toContain(
-        'order by min("flow_records"."start_time") asc',
+        'order by min("flow_records"."start_time") asc, "flow_records"."process" asc limit',
       );
       statements = [];
       await service().summarize(REALM, AGENT, {

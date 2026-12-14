@@ -100,6 +100,23 @@ describe('flow query DTOs', () => {
     });
   });
 
+  it('refuses a filter set to null, which would match nothing, and a value no record has', () => {
+    for (const [args, problem] of [
+      [{ kind: 'probes', overflow: null }, /^overflow must be a boolean/],
+      [{ kind: 'refusals', overflow: null }, /^overflow must be a boolean/],
+      [{ joined: null }, /^joined must be a boolean/],
+      [{ minBytes: null }, /^minBytes must be an integer/],
+      [{ kind: 'probes', direction: 'sideways' }, /^direction must be one of/],
+      [{ kind: 'probes', prober: '10.0.0.0/33' }, /^prober /],
+      [{ kind: 'refusals', sourceAddress: 'fe80::1%eth0' }, /^sourceAddress /],
+      [{ outcome: ['maybe'] }, /^each value in outcome/],
+    ] as const) {
+      expect(flowQueryProblems('search_flow_records', args)).toEqual(
+        expect.arrayContaining([expect.stringMatching(problem)]),
+      );
+    }
+  });
+
   it('reads an instant only as RFC 3339 writes one', () => {
     for (const good of [
       '2026-12-13T10:00:00Z',

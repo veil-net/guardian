@@ -522,7 +522,11 @@ export class FlowQueryService {
           .from(t)
           .where(and(...where))
           .groupBy(...keys.map(([, e]) => e))
-          .orderBy(sort === 'first' ? asc(by) : desc(by))
+          // Ties by the groups' keys, so a page reads the same each time.
+          .orderBy(
+            sort === 'first' ? asc(by) : desc(by),
+            ...keys.map(([, e]) => asc(e)),
+          )
           .limit(limit + 1),
       true,
     );
@@ -756,7 +760,11 @@ export class FlowQueryService {
           .from(C)
           .where(and(...where))
           .groupBy(...keys.map(([, e]) => e))
-          .orderBy(sort === 'first' ? asc(by) : desc(by))
+          // Ties by the groups' keys, so a page reads the same each time.
+          .orderBy(
+            sort === 'first' ? asc(by) : desc(by),
+            ...keys.map(([, e]) => asc(e)),
+          )
           .limit(limit + 1),
       true,
     );

@@ -163,8 +163,11 @@ export const PROBES: KindSpec = {
         return sql`${P.transport}`;
       case 'peer':
         return sql`${P.peer}`;
-      default:
+      case 'time':
         return bucketed(P.endTime, bucket);
+      default:
+        // kindProblems refused any other first.
+        throw new Error(`A summary of probes groups by no \`${g}\``);
     }
   },
   totals: () => ({
@@ -212,8 +215,11 @@ export const REFUSALS: KindSpec = {
         return sql`${R.peer}`;
       case 'destination':
         return sql`${R.destination}`;
-      default:
+      case 'time':
         return bucketed(R.endTime, bucket);
+      default:
+        // kindProblems refused any other first.
+        throw new Error(`A summary of refusals groups by no \`${g}\``);
     }
   },
   totals: () => ({ refusals: sql<number>`sum(${R.count})` }),
