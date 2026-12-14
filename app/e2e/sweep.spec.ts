@@ -79,9 +79,11 @@ test.describe("every route @sweep", () => {
       await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(r.title)
       expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
-      expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
       expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
       await expectAccessible()
+      // Last, once the accessibility check has had the page a while: a row of
+      // tabs may come in after the heading. tab-rows.spec.ts waits for each by name.
+      expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
     })
   }
 })
@@ -101,9 +103,11 @@ test.describe("an outside auditor's every route @sweep", () => {
       await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(r.title)
       expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
-      expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
       expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
       await expectAccessible()
+      // Last, once the accessibility check has had the page a while: a row of
+      // tabs may come in after the heading. tab-rows.spec.ts waits for each by name.
+      expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
     })
   }
 })

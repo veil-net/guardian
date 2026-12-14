@@ -1,4 +1,4 @@
-import { expect, nodeSheet, test } from "./fixtures"
+import { expect, nodeSheet, tabsThatScrollVertically, test } from "./fixtures"
 
 /**
  * A machine's sheet: its name and state always in view, then its tabs, each
@@ -60,6 +60,8 @@ test("filters and sorts its flows", async ({ page }) => {
   const rows = sheet.getByRole("region", { name: "Flows" }).locator("tbody tr")
   // Read from Prometheus when the tab opens: count once the rows are in.
   await expect(rows.first()).toBeVisible()
+  // The protocol filter scrolls sideways where it does not fit; the route sweep opens no sheet.
+  expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
   const all = await rows.count()
   expect(all).toBeGreaterThan(2)
   // ICMPv6 carries its message in the port: 32768 is an echo request.
