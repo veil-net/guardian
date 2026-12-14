@@ -376,8 +376,8 @@ function probeSummaries(realmId: string): ApiFlowRecord[] {
     userName: null,
     unit: null,
   }
-  // Past 4,096 probers in a minute anchor folds the rest into one overflow summary a direction:
-  // it names no prober, transport, peer or ports.
+  // Past the 8,192 summaries a node holds anchor folds the rest into one overflow summary a direction:
+  // it names no prober, interface, transport, peer or ports, and still samples the addresses.
   const overflow = {
     ...knock,
     id: "probe:9202",
@@ -392,8 +392,8 @@ function probeSummaries(realmId: string): ApiFlowRecord[] {
     targetAddresses: 4000,
     targetAddressesEstimated: true,
     targetPorts: null,
-    targetPortsEstimated: null,
-    addressSample: [],
+    targetPortsEstimated: false,
+    addressSample: ["10.20.0.11", "10.20.0.12", "10.20.0.13"],
     portSample: [],
     probes: 9000,
     refused: 0,
@@ -1385,7 +1385,8 @@ export function createFixtureFindings(
         // An address names itself; a network, every address in it (as `<<=` does).
         (["source", "direction", "overflow", "prober", "sourceAddress"] as const).every((f) => {
           const want = q[f]
-          if (want === undefined || !own.filters.includes(f)) return true
+          // A null is no filter, as the API's `!== undefined` and `@IsOptional` read it.
+          if (want === undefined || want === null || !own.filters.includes(f)) return true
           if (f === "prober" || f === "sourceAddress") return within(r[f], String(want))
           return r[f] === want
         })
@@ -1419,6 +1420,18 @@ export function createFixtureFindings(
     const sort = (q.sort as string | undefined) ?? own.size
     const by = (g: { records: number; firstSeen: string; lastSeen: string } & Record<string, unknown>) =>
       sort === "first" ? -Date.parse(g.firstSeen) : sort === "last" ? Date.parse(g.lastSeen) : Number(g[sort])
+    // Ties go by the group's key, each part ascending and null last, as the API's ORDER BY does.
+    const keyOrder = (a: { key: Record<string, unknown> }, b: { key: Record<string, unknown> }) => {
+      for (const g of groupBy) {
+        const x = a.key[g]
+        const y = b.key[g]
+        if (x === y) continue
+        if (x === null) return 1
+        if (y === null) return -1
+        return (x as string | number) < (y as string | number) ? -1 : 1
+      }
+      return 0
+    }
     const limit = typeof q.limit === "number" ? q.limit : 100
     const rows = [...byKey.values()]
     if (kind === "probes") {
@@ -1433,12 +1446,12 @@ export function createFixtureFindings(
           targetPorts: most(g, "targetPorts"),
           ...seen(g),
         }))
-        .sort((a, b) => by(b) - by(a))
+        .sort((a, b) => by(b) - by(a) || keyOrder(a, b))
       return { kind, groups: groups.slice(0, limit), truncated: groups.length > limit, untrusted: own.untrustedGroups }
     }
     const groups = rows
       .map((g) => ({ key: keyOf(g[0]), records: g.length, refusals: sum(g, "count"), ...seen(g) }))
-      .sort((a, b) => by(b) - by(a))
+      .sort((a, b) => by(b) - by(a) || keyOrder(a, b))
     return { kind, groups: groups.slice(0, limit), truncated: groups.length > limit, untrusted: own.untrustedGroups }
   }
 
@@ -1502,11 +1515,14 @@ export function createFixtureFindings(
         const kind = kindOf(q)
         filtersOf(q)
         groupsOf(q, false)
+        // `@AbsentOrSet() @IsIn(BUCKETS)`: absent is an hour, and null is refused.
+        if (q.bucket !== undefined && !Object.keys(BUCKETS).includes(q.bucket as string))
+          throw new FixtureRefusal(400, `bucket must be one of the following values: ${Object.keys(BUCKETS).join(", ")}`)
         ofKind(kind, q, "summary")
       }
       if (method === "POST" && id === "compare" && !sub) {
-        // A comparison reads flows alone, and its DTO has no kind.
-        for (const k of ["kind", ...ALL_FILTERS.filter((f) => !KIND_SPECS.flows.filters.includes(f))])
+        // A comparison reads flows alone, and its DTO has no kind, nor a time bucket.
+        for (const k of ["kind", "bucket", ...ALL_FILTERS.filter((f) => !KIND_SPECS.flows.filters.includes(f))])
           if (q[k] !== undefined) throw new FixtureRefusal(400, `property ${k} should not exist`)
         filtersOf(q)
         groupsOf(q, true)

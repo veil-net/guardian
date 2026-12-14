@@ -166,7 +166,7 @@ test.describe("the Agent page", () => {
   test("a saved query runs again on the operator's ask", async ({ page }) => {
     await page.goto("/protect/agent?tab=findings")
     await openFinding(page, PORT_SCAN).click()
-    // The port scan's two saved queries: a search answers records, a summary groups.
+    // Two of the port scan's saved queries: a search answers records, a summary groups.
     const query = (label: string) => sheet(page).getByRole("listitem").filter({ hasText: label })
     const search = query("python3 run by svc-backup, the last 4 hours")
     await search.getByRole("button", { name: "Rerun query" }).click()
@@ -200,7 +200,7 @@ test.describe("the Agent page", () => {
     await expect(probeRows).toContainText("1024 probes")
     // An overflow summary is named as one.
     await expect(probeRows).toContainText("overflow")
-    await expect(probeRows).not.toContainText(/\b0 probes|\bout\b|\bin\b|undefined|null/)
+    await expect(probeRows).not.toContainText(/\b0 (probes|addresses|ports)\b|—|\bout\b|\bin\b|undefined|null/)
     // A refusal summary groups in its own count, an overflow row's stage among them.
     const byStage = query("Refusals by stage, the last 4 hours")
     await byStage.getByRole("button", { name: "Rerun query" }).click()

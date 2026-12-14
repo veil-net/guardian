@@ -609,6 +609,10 @@ test.describe("the agent's findings", () => {
     expect(
       api("POST", "/realms/office/flow-records/compare", { ...compare, groupBy: ["process"], stage: ["knock"] }).body.message
     ).toBe("property stage should not exist")
+    // A comparison takes no time bucket, as it takes no time grouping.
+    expect(
+      api("POST", "/realms/office/flow-records/compare", { ...compare, groupBy: ["process"], bucket: "1h" }).body.message
+    ).toBe("property bucket should not exist")
   })
 
   test("a probe or refusal query is refused what the API refuses, and answers what it answers", () => {
@@ -655,6 +659,27 @@ test.describe("the agent's findings", () => {
     const byHour = summarize({ kind: "probes", from, to, direction: "outbound", groupBy: ["time"] }).body.groups
     expect(byHour.length).toBeLessThan(8)
     for (const g of byHour as { key: { time: string } }[]) expect(Date.parse(g.key.time) % 3_600_000).toBe(0)
+    // A bucket is one the API names, and null is refused, not read as an hour.
+    for (const bucket of ["2h", null])
+      expect(summarize({ kind: "probes", from, to, groupBy: ["time"], bucket }).body.message, String(bucket)).toMatch(
+        /^bucket must be one of the following values: 1m, 5m, 15m, 1h, 1d$/
+      )
+    // A null filter is no filter, as the API reads one.
+    const all = search({ kind: "probes", from, to }).body.records as { id: string }[]
+    for (const f of ["direction", "source", "prober"])
+      expect(search({ kind: "probes", from, to, [f]: null }).body.records, f).toEqual(all)
+    // Groups that tie go by their key, ascending, null last.
+    const byRecords = summarize({ kind: "probes", from, to, groupBy: ["prober"], sort: "records" }).body.groups as {
+      key: { prober: string | null }
+      records: number
+    }[]
+    const ties = byRecords.filter((g, i) => i > 0 && byRecords[i - 1].records === g.records)
+    expect(ties.length).toBeGreaterThan(0)
+    byRecords.forEach((g, i) => {
+      const prev = byRecords[i - 1]
+      if (!prev || prev.records !== g.records) return
+      expect(prev.key.prober === null ? false : g.key.prober === null || prev.key.prober < g.key.prober).toBe(true)
+    })
   })
 
   test("the list refuses what the API refuses, and pages without repeats", () => {

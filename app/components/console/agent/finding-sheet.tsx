@@ -447,7 +447,7 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
 
 const isNumber = (v: unknown): v is number => typeof v === "number"
 const isText = (v: unknown): v is string => typeof v === "string"
-/** A count anchor estimated past its sample reads "about". */
+/** A count anchor estimated past its sample reads "about", where the query answered whether it was. */
 const counted = (n: unknown, estimated: unknown, one: string, many?: string) =>
   isNumber(n) ? `${estimated === true ? "about " : ""}${plural(n, one, many)}` : null
 
