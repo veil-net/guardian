@@ -953,11 +953,15 @@ export function UnderlineTabs<T extends string>({
   rootClassName?: string
 }) {
   const id = React.useId()
+  // The row's height is its tabs' (`h-10`), not the list's own: a list that
+  // scrolls sideways where the row does not fit then grows by a drawn
+  // scrollbar, where a fixed height let the scrollbar take the tabs' room and
+  // scroll the row up and down, the chosen tab's line out of sight.
   const list = (
     <TabsList
       variant="line"
       aria-label={label}
-      className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-10"
+      className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-auto"
     >
       {items.map((x) => (
         <TabsTrigger
