@@ -53,9 +53,9 @@ type NewRefusal = typeof refusalRecords.$inferInsert;
 
 /** The stores a batch is kept in, each pruned alike: what `prune` deletes from. */
 const STORES = [
-  { table: flowRecords, name: 'flow record' },
-  { table: probeRecords, name: 'probe summary' },
-  { table: refusalRecords, name: 'refusal record' },
+  { table: flowRecords, name: 'flow records' },
+  { table: probeRecords, name: 'probe summaries' },
+  { table: refusalRecords, name: 'refusal records' },
 ] as const;
 
 /**
@@ -180,12 +180,12 @@ export class FlowRecordsService
         }
       } catch (error) {
         this.logger.error(
-          `Could not prune the ${name}s: ${(error as Error).message}`,
+          `Could not prune the ${name}: ${(error as Error).message}`,
         );
       }
       if (pruned > 0) {
         this.logger.log(
-          `Pruned ${pruned} ${name}(s) that ended before ${before.toISOString()}`,
+          `Pruned ${pruned} ${name} that ended before ${before.toISOString()}`,
         );
       }
       deleted += pruned;
