@@ -29,7 +29,7 @@ const PAGES: { path: string; rows: string[]; sideways?: string[] }[] = [
   { path: "/protect/nodes", rows: ["Filter nodes"] },
   { path: "/discover/endpoints", rows: ["Filter endpoints"] },
   { path: "/discover/inventory?tab=observers", rows: ["View", "Filter by coverage"] },
-  { path: "/protect/agent?tab=setup", rows: ["AI client", "Way to run it"] },
+  { path: "/protect/agent?tab=setup", rows: ["AI client", "Where it runs"] },
   { path: "/audit/tests", rows: ["Filter tests"] },
   { path: "/audit/controls", rows: ["Framework", "Filter requirements"], sideways: ["Framework"] },
   { path: "/audit/evidence", rows: ["Filter evidence"] },

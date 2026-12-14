@@ -293,6 +293,12 @@ export function setupPromptOf(task: AgentTask, cadenceMinutes: number): string {
   ].join("\n")
 }
 
+/** The first way Setup offers to run a task: the person's own AI schedules it, from `setupPromptOf`. */
+export const AI_SCHEDULE = {
+  label: "Your AI's scheduled tasks",
+  note: "Paste it into a new chat in Claude (claude.ai, Claude Desktop or Cowork) or ChatGPT; in Claude Code, type /schedule, then paste it. It runs in their cloud, at most hourly, so guardian must be reachable from the internet.",
+}
+
 /** The file each task's prompt is kept in, where a scheduler reads it. */
 const PROMPT_FILE: Record<AgentTask, string> = {
   hunt: "~/guardian-hunt-prompt.txt",
