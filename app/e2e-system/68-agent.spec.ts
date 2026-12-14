@@ -442,7 +442,7 @@ test("the console shows the three findings, and the block it suggested has not r
   await evidence(admin, "68-agent-finding")
 })
 
-test("client scans ports of web that nothing listens on: one probe summary over MCP, and no flow records", async ({
+test("client scans ports of web that nothing listens on: probe summaries over MCP, and no flow records", async ({
   request,
 }) => {
   const client = new Machine("client")
@@ -466,8 +466,13 @@ test("client scans ports of web that nothing listens on: one probe summary over 
     probes: number
     refused: number
   }
+  // anchor keys an outbound summary by its owner too, which it looks up after
+  // the first packet: a socat that exits before the answer may land in an
+  // unowned summary, or one owned by its shell. So the scan is one to three
+  // summaries, read once each has ended (none `active`) and together hold it.
+  const sum = (rows: Probe[], f: "targetPorts" | "refused") => rows.reduce((n, r) => n + (r[f] ?? 0), 0)
   const probes: Probe[] = await eventually(
-    "client's scan of closed ports, as a probe summary",
+    "client's scan of closed ports, as probe summaries",
     async () => {
       const page = await tool(request, "search_flow_records", {
         realmId,
@@ -477,15 +482,19 @@ test("client scans ports of web that nothing listens on: one probe summary over 
         direction: "outbound",
       })
       const mine = (page.records as Probe[]).filter((r) => r.addressSample.includes(ip))
-      return mine.some((r) => r.endReason !== "active") ? mine : null
+      return mine.length > 0 &&
+        mine.every((r) => r.endReason !== "active") &&
+        sum(mine, "refused") >= CLOSED.length * 0.75
+        ? mine
+        : null
     },
     240_000,
     5_000
   )
-  // One record for the scan, its probes refused, nearly every port it tried counted.
-  expect(probes, "the scan is one probe summary, not a flow a port").toHaveLength(1)
-  expect(probes[0].targetPorts).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
-  expect(probes[0].refused).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+  // A few records for the scan, not a flow a port; its probes refused, nearly every port it tried counted.
+  expect(probes.length, "the scan is a probe summary an owner, not a flow a port").toBeLessThanOrEqual(3)
+  expect(sum(probes, "targetPorts")).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+  expect(sum(probes, "refused")).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
   // Its id is no flow record's: get_flow_record refuses it.
   expect(probes[0].id).toMatch(/^probe:\d+$/)
 
@@ -514,6 +523,11 @@ test("client scans ports of web that nothing listens on: one probe summary over 
   const outcomes = new Set((open.records as { outcome: string }[]).map((r) => r.outcome))
   expect([...outcomes], "every flow says how it went").not.toContain(null)
   expect(outcomes.has("answered")).toBe(true)
+  // And which TCP flags each end sent: web answered, so it acknowledged.
+  expect(
+    (open.records as { tcpFlagsToClient: string[] | null }[]).some((r) => r.tcpFlagsToClient?.includes("ACK")),
+    "web's flags reach the store"
+  ).toBe(true)
 
   // Coverage says client sends outcomes, and when its last probe summary came.
   const coverage = await tool(request, "get_observer_coverage", { realmId })
@@ -528,7 +542,7 @@ test("client scans ports of web that nothing listens on: one probe summary over 
     realmId,
     key: "system-closed-scan-client-web",
     title: "Scan of closed ports on web from client",
-    summary: `client tried ${probes[0].targetPorts} ports of web that nothing listens on, in one minute.`,
+    summary: `client tried ${sum(probes, "targetPorts")} ports of web that nothing listens on, in one minute.`,
     severity: "medium",
     category: "scanning",
     confidence: "high",
@@ -548,6 +562,8 @@ test("a node blocked from the realm keeps trying, and the members' refusals of i
   as,
   request,
 }) => {
+  // Up to 9 minutes of waits (the block, its refusals, the unblock), past the suite's 5.
+  test.setTimeout(10 * 60_000)
   const admin = await as("sysadmin")
   const db = node("db")
   const realmId = db.realmId
