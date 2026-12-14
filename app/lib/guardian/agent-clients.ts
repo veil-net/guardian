@@ -20,11 +20,8 @@
  *   denied (WebSearch and WebFetch included); an MCP prompt is a command a
  *   person types (`/mcp__guardian__hunt_intrusions`), not something the model
  *   fetches, so the prompts here carry their steps. The native installer puts
- *   `claude` in ~/.local/bin, which cron's and systemd's PATH lack. Scheduled
- *   tasks at claude.ai/code/routines: hourly, daily or weekly, any other
- *   schedule a custom cron expression in UTC set by editing the task, with
- *   claude.ai's connectors.
- *   https://code.claude.com/docs/en/mcp, /headless, /permissions, /routines
+ *   `claude` in ~/.local/bin, which cron's and systemd's PATH lack.
+ *   https://code.claude.com/docs/en/mcp, /headless, /permissions
  *
  * And how each schedules a task from a chat, checked on 14 Dec 2026:
  *
@@ -311,7 +308,7 @@ const PROMPT_FILE: Record<AgentTask, string> = {
   "quantum-safety": "~/guardian-plan-prompt.txt",
 }
 
-export type ScheduleId = "cron" | "systemd" | "routines"
+export type ScheduleId = "cron" | "systemd"
 
 export interface ScheduleWay {
   id: ScheduleId
@@ -332,17 +329,6 @@ const run = (task: AgentTask) => `claude -p "$(cat ${PROMPT_FILE[task]})" --allo
 
 /** Where the native installer puts `claude`, which neither cron's PATH nor systemd's has: ahead of the system's own. */
 const LOCAL_BIN = ".local/bin"
-
-/** A routine's trigger: one of its presets, or a custom cron line set by editing the task, in UTC. */
-function trigger(minutes: number): string {
-  if (minutes <= HOUR_MINUTES) return `Schedule, Hourly${minutes < HOUR_MINUTES ? " (the most often it runs)" : ""}`
-  if (minutes === DAY_MINUTES) return "Schedule, Daily"
-  if (minutes === 7 * DAY_MINUTES) return "Schedule, Weekly"
-  const { cron } = cadenceOf(minutes)
-  return cron
-    ? `Schedule, then edit the task: Custom, ${cron} (UTC)`
-    : `Schedule, then edit the task: Custom, the nearest cron line (${minutes} minutes has none)`
-}
 
 export const SCHEDULES: ScheduleWay[] = [
   {
@@ -383,22 +369,6 @@ export const SCHEDULES: ScheduleWay[] = [
           "OnBootSec=5min",
           "[Install]",
           "WantedBy=timers.target",
-          "",
-        ])
-        .join("\n")
-        .trimEnd(),
-  },
-  {
-    id: "routines",
-    label: "Claude Code on the web",
-    note: "claude.ai/code/routines, New task. It runs in Anthropic's cloud with your claude.ai connectors, at most hourly, so guardian must be reachable from the internet.",
-    text: (runs) =>
-      runs
-        .flatMap(({ task, minutes }) => [
-          `Name        guardian: ${TASK_WORD[task].toLowerCase()}`,
-          `Prompt      the ${task === "hunt" ? "hunting" : "plan"} prompt (step 3)`,
-          `Trigger     ${trigger(minutes)}`,
-          "Connectors  guardian",
           "",
         ])
         .join("\n")

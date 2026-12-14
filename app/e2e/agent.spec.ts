@@ -263,6 +263,12 @@ test.describe("the Agent page", () => {
       "aria-selected",
       "true"
     )
+    // A cloud task is made from the setup prompt, so the routine form is not offered beside it.
+    await expect(schedule.getByRole("tablist", { name: "Where it runs" }).getByRole("tab")).toHaveText([
+      "Your AI's scheduled tasks",
+      "cron",
+      "systemd timer",
+    ])
     await expect(schedule.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
     await expect(schedule).toContainText("Set up a scheduled task for me that runs on its own, with nobody watching.")
     await expect(schedule).toContainText("How often: every hour")

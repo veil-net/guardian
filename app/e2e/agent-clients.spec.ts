@@ -119,12 +119,8 @@ test("a cadence off the list gets a cron line only where cron keeps it evenly", 
   expect(cron).toContain("has no cron line")
 })
 
-test("a cloud task's trigger is one its dialog offers", () => {
-  const routines = SCHEDULES.find((s) => s.id === "routines")!
-  expect(routines.text([{ task: "hunt", minutes: 30 }])).toContain("Schedule, Hourly (the most often it runs)")
-  expect(routines.text([{ task: "hunt", minutes: 1440 }])).toContain("Schedule, Daily")
-  expect(routines.text([{ task: "hunt", minutes: 360 }])).toContain("Custom, 0 */6 * * * (UTC)")
-  expect(routines.text([{ task: "hunt", minutes: 360 }])).not.toContain("Every 6 hours")
+test("a scheduler of the person's own is one that reads the run's prompt from a file: a cloud task is the setup prompt's", () => {
+  expect(SCHEDULES.map((s) => s.id)).toEqual(["cron", "systemd"])
 })
 
 test("a setup prompt asks the AI to schedule the task, carrying what each run does word for word", () => {
