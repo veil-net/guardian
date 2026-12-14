@@ -428,25 +428,9 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
             <li key={r.id} className="flex flex-wrap gap-x-3 px-3 py-1.5">
               <span className="text-foreground/60 tabular-nums">{ftime(r.endTime)}</span>
               {page.kind === "probes" ? (
-                <>
-                  <span>
-                    {text(r.prober)} {r.direction === "inbound" ? "in" : "out"}
-                  </span>
-                  {r.process != null && <span>{text(r.process)}</span>}
-                  <span className="tabular-nums">
-                    {plural(num(r.probes), "probe")} to {plural(num(r.targetAddresses), "address", "addresses")}
-                    {r.targetPorts != null ? `, ${plural(num(r.targetPorts), "port")}` : ""}
-                  </span>
-                </>
+                <ProbeRow r={r} />
               ) : page.kind === "refusals" ? (
-                <>
-                  <span>
-                    {text(r.stage)}
-                    {r.reason != null ? ` · ${text(r.reason)}` : ""}
-                  </span>
-                  {r.sourceAddress != null && <span>{text(r.sourceAddress)}</span>}
-                  <span className="tabular-nums">{num(r.count)} refused</span>
-                </>
+                <RefusalRow r={r} />
               ) : (
                 <>
                   <span>{serverOf(r)}</span>
@@ -458,6 +442,52 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
         </ul>
       )}
     </div>
+  )
+}
+
+const isNumber = (v: unknown): v is number => typeof v === "number"
+const isText = (v: unknown): v is string => typeof v === "string"
+/** A count anchor estimated past its sample reads "about". */
+const counted = (n: unknown, estimated: unknown, one: string, many?: string) =>
+  isNumber(n) ? `${estimated === true ? "about " : ""}${plural(n, one, many)}` : null
+
+/**
+ * A probe summary as a rerun found it: only what the query asked for (a search
+ * saved with `fields` answers those alone), and an overflow named as one.
+ */
+function ProbeRow({ r }: { r: ApiFlowRecord }) {
+  const who = r.overflow === true ? "overflow" : isText(r.prober) ? r.prober : null
+  const way = r.direction === "inbound" ? "in" : r.direction === "outbound" ? "out" : null
+  const addresses = counted(r.targetAddresses, r.targetAddressesEstimated, "address", "addresses")
+  const ports = counted(r.targetPorts, r.targetPortsEstimated, "port")
+  const size = [
+    isNumber(r.probes) ? plural(r.probes, "probe") : null,
+    addresses && `${isNumber(r.probes) ? "to " : ""}${addresses}`,
+  ]
+    .filter(Boolean)
+    .join(" ")
+  return (
+    <>
+      {(who || way) && <span>{[who, way].filter(Boolean).join(" ")}</span>}
+      {isText(r.process) && <span>{r.process}</span>}
+      {(size || ports) && <span className="tabular-nums">{[size, ports].filter(Boolean).join(", ")}</span>}
+    </>
+  )
+}
+
+/** A minute of refusals as a rerun found it: only the fields it holds, and an overflow row named as one. */
+function RefusalRow({ r }: { r: ApiFlowRecord }) {
+  const why = [r.stage, r.reason].filter(isText).join(" · ")
+  return (
+    <>
+      {(why || r.overflow === true) && (
+        <span>{[why, r.overflow === true ? "overflow" : null].filter(Boolean).join(" · ")}</span>
+      )}
+      {isText(r.sourceAddress) && <span>{r.sourceAddress}</span>}
+      {isText(r.peer) && <span>peer {r.peer}</span>}
+      {isText(r.destination) && <span>to {r.destination}</span>}
+      {isNumber(r.count) && <span className="tabular-nums">{r.count} refused</span>}
+    </>
   )
 }
 

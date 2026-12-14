@@ -1614,7 +1614,10 @@ export interface ApiFindingEvent {
   details: Record<string, unknown>
 }
 
-/** A flow record as the store answers it: the fields asked for, `id` and `endTime` always. */
+/**
+ * A record as the store answers it (a flow's, a probe summary's or a
+ * refusal's): the fields asked for, `id` and `endTime` always.
+ */
 export type ApiFlowRecord = Record<string, unknown> & { id: string; endTime: string }
 
 /** `GET /realms/:realmId/findings/:id`, matching `FindingDetail`. */
@@ -1641,10 +1644,10 @@ export interface ApiFindingSummary {
   acknowledgeMedianMinutes: number | null
 }
 
-/** `POST /realms/:realmId/flow-records/search`, matching `FlowPage`. */
 /** What a search or a summary reads (`KINDS`): flow records, probe summaries or refusals. */
 export type ApiRecordKind = "flows" | "probes" | "refusals"
 
+/** `POST /realms/:realmId/flow-records/search`, matching `FlowPage`. */
 export interface ApiFlowPage {
   /** What the records are: a probe summary's and a refusal's fields are their own (`PROBE_FIELDS`, `REFUSAL_FIELDS`). */
   kind: ApiRecordKind

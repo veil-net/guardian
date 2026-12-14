@@ -592,6 +592,71 @@ test.describe("the agent's findings", () => {
     ).toBe("property kind should not exist")
   })
 
+  test("a flow query reads outcomes as the API does: a filter, and a summary's grouping, but no comparison's", () => {
+    const api = backend()
+    const search = (q: object) => api("POST", "/realms/office/flow-records/search", { limit: 500, ...q })
+    const refused = search({ outcome: ["refused"] }).body.records as { outcome: string }[]
+    expect(refused.length).toBeGreaterThan(0)
+    expect(new Set(refused.map((r) => r.outcome))).toEqual(new Set(["refused"]))
+    expect(search({ outcome: ["maybe"] }).status).toBe(400)
+    const byOutcome = api("POST", "/realms/office/flow-records/summarize", { groupBy: ["outcome"] })
+    expect(byOutcome.status).toBe(200)
+    expect(byOutcome.body.groups.map((g: { key: { outcome: string } }) => g.key.outcome).sort()).toEqual(
+      expect.arrayContaining(["answered", "refused", "unanswered"])
+    )
+    const compare = { baselineFrom: "2026-12-06T00:00:00Z", baselineTo: "2026-12-13T00:00:00Z" }
+    expect(api("POST", "/realms/office/flow-records/compare", { ...compare, groupBy: ["outcome"] }).status).toBe(400)
+    expect(
+      api("POST", "/realms/office/flow-records/compare", { ...compare, groupBy: ["process"], stage: ["knock"] }).body.message
+    ).toBe("property stage should not exist")
+  })
+
+  test("a probe or refusal query is refused what the API refuses, and answers what it answers", () => {
+    const api = backend()
+    const search = (q: object) => api("POST", "/realms/office/flow-records/search", q)
+    const summarize = (q: object) => api("POST", "/realms/office/flow-records/summarize", q)
+    // Another kind's field, by name, with what the kind has.
+    expect(search({ kind: "refusals", fields: ["process"] }).body.message).toMatch(
+      /^A search of refusals has no `process` field \(its fields: id, nodeId, stage/
+    )
+    for (const q of [
+      { kind: "probes", direction: "sideways" },
+      { kind: "probes", prober: "nonsense" },
+      { kind: "refusals", sourceAddress: "fe80::1%eth0" },
+      { kind: "probes", overflow: "true" },
+      { kind: "probes", overflow: null },
+      { kind: "refusals", nodes: "n-gateway-1" },
+      { kind: "probes", fields: ["procces"] },
+    ])
+      expect(search(q).status, JSON.stringify(q)).toBe(400)
+    // The fixture's own four hours, from a saved query: its clock is its own.
+    const { from, to } = (
+      api("GET", `/realms/office/findings/${scan}`).body.queries as { arguments: Record<string, unknown> }[]
+    ).find((q) => q.arguments.kind === "probes")!.arguments as { from: string; to: string }
+    // A host is its own network (/32); a network holds every address under its prefix, octet or not.
+    const probers = (prober: string) =>
+      (search({ kind: "probes", prober, from, to }).body.records as { prober: string }[]).length
+    expect(probers("10.20.0.6/32")).toBe(8)
+    expect(probers("10.16.0.0/12")).toBe(8)
+    expect(probers("10.32.0.0/12")).toBe(0)
+    expect(probers("0.0.0.0/0")).toBe(9)
+    expect(search({ kind: "probes", source: "overlay" }).body.records).toEqual([])
+    // A search with `fields` answers those, with its id and end.
+    const [one] = search({ kind: "probes", fields: ["prober"], limit: 1 }).body.records
+    expect(Object.keys(one).sort()).toEqual(["endTime", "id", "prober"])
+    // An overflow summary names no ports: its group's most is null, not 0.
+    const byProber = summarize({ kind: "probes", from, to, direction: "inbound", groupBy: ["prober"] }).body.groups as {
+      key: { prober: string | null }
+      targetPorts: number | null
+    }[]
+    expect(byProber.find((g) => g.key.prober === null)?.targetPorts).toBeNull()
+    expect(byProber.find((g) => g.key.prober === "203.0.113.80")?.targetPorts).toBe(1024)
+    // A time grouping is a bucket, an hour unless asked: the scan's 8 records, half an hour apart, in 4 or 5.
+    const byHour = summarize({ kind: "probes", from, to, direction: "outbound", groupBy: ["time"] }).body.groups
+    expect(byHour.length).toBeLessThan(8)
+    for (const g of byHour as { key: { time: string } }[]) expect(Date.parse(g.key.time) % 3_600_000).toBe(0)
+  })
+
   test("the list refuses what the API refuses, and pages without repeats", () => {
     const api = backend()
     for (const q of ["limit=-1", "limit=0", "severity=bogus", "cursor=Zm9yZ2Vk"])
@@ -655,7 +720,11 @@ test.describe("the agent's findings", () => {
       if (n.state === "observing") expect(n.outcomes).toBe(true)
       else expect(n.outcomes).toBeNull()
     }
-    expect(office.nodes.some((n: { lastProbeAt: string | null }) => n.lastProbeAt !== null)).toBe(true)
+    // When each last sent a probe summary or a refusal: from the records the realm holds, null where it holds none.
+    const at = (name: string) => office.nodes.find((n: { name: string }) => n.name === name)
+    expect(at("ws-ops-02").lastProbeAt).not.toBeNull()
+    expect(at("gateway-1").lastRefusalAt).not.toBeNull()
+    expect(at("ws-ops-02").lastRefusalAt).toBeNull()
     // The metrics store those counts come from, as the API says it.
     expect(office.prometheus).toBe("ok")
     expect(api("GET", "/realms/nope/flow-records/coverage").status).toBe(404)
