@@ -150,14 +150,36 @@ test.describe("the owner", () => {
     await sheet.getByRole("button", { name: "Edit owner of gateway-2" }).click()
     const form = sheet.getByRole("form", { name: "Edit owner of gateway-2" })
     const select = form.getByRole("combobox", { name: "Owner" })
+    await expect(select).toBeFocused()
     await select.selectOption({ label: "Rhea Okafor · r.okafor" })
-    // Escape from the edit's own field: the edit's to cancel, not the sheet's to
-    // close. Pressed on the page, it went wherever focus was, and once in CI that
-    // was outside the edit, which closed the sheet.
-    await select.press("Escape")
+    await page.keyboard.press("Escape")
     await expect(form).toBeHidden()
-    await expect(sheet).toBeVisible()
+    // Still open, not closing: a closing sheet stays visible through its exit.
+    await expect(sheet).toHaveAttribute("data-open")
+    await expect(sheet).not.toHaveAttribute("data-ending-style")
     await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
+  })
+
+  test("in the sheet, the edit keeps focus where frames lag behind", async ({ page }) => {
+    // A busy machine: each frame a little late, so the sheet's own focus restore
+    // for the pencil that went lands after the field's autofocus.
+    await page.addInitScript(() => {
+      const frame = window.requestAnimationFrame.bind(window)
+      window.requestAnimationFrame = (cb) => window.setTimeout(() => frame(cb), 60)
+      window.cancelAnimationFrame = (id) => window.clearTimeout(id)
+    })
+    await page.reload()
+    await page.getByRole("button", { name: "Open gateway-2" }).click()
+    const sheet = nodeSheet(page, "gateway-2")
+    await sheet.getByRole("button", { name: "Edit owner of gateway-2" }).click()
+    const select = sheet.getByRole("form", { name: "Edit owner of gateway-2" }).getByRole("combobox", { name: "Owner" })
+    await expect(select).toBeVisible()
+    // Once the frames queued by then have run, the sheet's restore among them.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    await expect(select).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(sheet).toHaveAttribute("data-open")
+    await expect(sheet).not.toHaveAttribute("data-ending-style")
   })
 
   test("a revoked machine keeps its owner: the pencil says why it cannot", async ({ page }) => {

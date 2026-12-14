@@ -109,6 +109,20 @@ export function EditForm({
   React.useEffect(() => {
     form.current?.scrollIntoView({ block: "nearest" })
   }, [])
+  // The pencil that opened it is gone, and a sheet or dialog around it puts focus
+  // lost that way back on itself a frame later (Base UI's focus restore). Where
+  // frames lag, that lands after the field's autofocus: hand focus back to the
+  // field, unless the operator has moved it somewhere of their own since.
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const el = form.current
+      const active = el?.ownerDocument.activeElement
+      if (!el || !active || el.contains(active)) return
+      if (active !== el.ownerDocument.body && !active.contains(el)) return
+      el.querySelector<HTMLElement>("input, select, textarea")?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [])
 
   return (
     <motion.form
