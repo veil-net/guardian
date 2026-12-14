@@ -115,7 +115,7 @@ export function EditForm({
   // autofocus, and Escape would then close the sheet. For the form's first few
   // frames, focus that leaves a field of the form for the dialog that holds the
   // form goes back to that field. A form that takes no focus is left alone, and
-  // so is focus a page moves on purpose (to a request it opened, say).
+  // so is focus moved anywhere else first (Shift+Tab, a page focusing a request).
   React.useEffect(() => {
     const el = form.current
     if (!el) return
@@ -125,7 +125,8 @@ export function EditForm({
       const to = e.target
       if (!(to instanceof HTMLElement)) return
       if (el.contains(to)) field = to
-      else if (field && to.contains(el) && /^(alert)?dialog$/.test(to.getAttribute("role") ?? "")) field.focus()
+      else if (!(to.contains(el) && /^(alert)?dialog$/.test(to.getAttribute("role") ?? ""))) field = null
+      else if (field) field.focus()
     }
     // A field may have its focus already, or take it in a moment.
     if (doc.activeElement instanceof HTMLElement && el.contains(doc.activeElement)) field = doc.activeElement

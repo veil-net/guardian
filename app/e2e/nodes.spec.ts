@@ -160,13 +160,13 @@ test.describe("the owner", () => {
     await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
   })
 
-  for (const how of ["click", "Enter"] as const) {
+  for (const how of ["click", "Enter", "Space"] as const) {
     test(`in the sheet, an edit opened by ${how} keeps focus where frames lag behind`, async ({ page }) => {
       // A busy machine: each frame a little late, so the sheet's own focus restore
       // for the pencil that went can land after the field's autofocus.
       await page.addInitScript(() => {
         const frame = window.requestAnimationFrame.bind(window)
-        window.requestAnimationFrame = (cb) => window.setTimeout(() => frame(cb), 60)
+        window.requestAnimationFrame = (cb) => window.setTimeout(() => frame(cb), 150)
         window.cancelAnimationFrame = (id) => window.clearTimeout(id)
       })
       await page.reload()
@@ -174,7 +174,7 @@ test.describe("the owner", () => {
       const sheet = nodeSheet(page, "gateway-2")
       const pencil = sheet.getByRole("button", { name: "Edit owner of gateway-2" })
       if (how === "click") await pencil.click()
-      else await pencil.press("Enter")
+      else await pencil.press(how)
       const select = sheet.getByRole("form", { name: "Edit owner of gateway-2" }).getByRole("combobox", { name: "Owner" })
       await expect(select).toBeVisible()
       // Once the frames queued by then have run, the sheet's restore among them.
