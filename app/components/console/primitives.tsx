@@ -866,9 +866,14 @@ export function ActiveThumb({ layoutId, className }: { layoutId: string; classNa
   )
 }
 
-/** A tab trigger whose active look is the sliding `ActiveThumb`, not its own. */
+/**
+ * A tab trigger whose active look is the sliding `ActiveThumb`, not its own.
+ * The primitive's underline (`after:`), which only the line variant shows,
+ * sits 5 px below the trigger, past the list's foot: drawn even unseen, it
+ * made a list in a sideways-scrolling box scroll up and down too.
+ */
 export const thumbTrigger =
-  "data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
+  "after:hidden data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
 
 export interface SegmentItem<T extends string> {
   value: T
@@ -948,11 +953,15 @@ export function UnderlineTabs<T extends string>({
   rootClassName?: string
 }) {
   const id = React.useId()
+  // The row's height is its tabs' (`h-10`), not the list's own: a list that
+  // scrolls sideways where the row does not fit then grows by a drawn
+  // scrollbar, where a fixed height let the scrollbar take the tabs' room and
+  // scroll the row up and down, the chosen tab's line out of sight.
   const list = (
     <TabsList
       variant="line"
       aria-label={label}
-      className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-10"
+      className="max-w-full justify-start gap-5 overflow-x-auto p-0 group-data-horizontal/tabs:h-auto"
     >
       {items.map((x) => (
         <TabsTrigger

@@ -184,6 +184,30 @@ export async function horizontalOverflow(page: Page) {
 }
 
 /**
+ * Tab lists that scroll up and down, by name. A row of tabs is one line high:
+ * it may scroll sideways on a narrow screen, never vertically. What scrolls is
+ * the list or a box around it no taller than the row, allowing for a sideways
+ * scrollbar; a pane that holds more than the row is the page's, not the row's.
+ */
+export async function tabsThatScrollVertically(page: Page) {
+  return page.evaluate(() => {
+    const found: string[] = []
+    for (const list of document.querySelectorAll('[role="tablist"]')) {
+      const row = list.getBoundingClientRect().height
+      for (let el: Element | null = list; el && el !== document.body; el = el.parentElement) {
+        if (el.getBoundingClientRect().height > row + 20) break
+        const { overflowY } = getComputedStyle(el)
+        if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) {
+          found.push(list.getAttribute("aria-label") ?? "a tab list with no name")
+          break
+        }
+      }
+    }
+    return found
+  })
+}
+
+/**
  * Text and icons on the accent — a teal fill, `bg-primary` and its kin — that
  * are not white, as "colour on fill: text". The browser computes the theme's
  * oklch colours as lab(), or oklch() in older builds.
