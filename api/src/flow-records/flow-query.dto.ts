@@ -19,7 +19,13 @@ import {
 import { isIP } from 'node:net';
 
 import type { SavedQuery } from '../database/schema';
-import { OBSERVED_ROLES, OUTCOMES, type Outcome } from '../inventory/otlp.logs';
+import {
+  OBSERVED_ROLES,
+  OUTCOMES,
+  PROBE_DIRECTIONS,
+  type Outcome,
+  type ProbeDirection,
+} from '../inventory/otlp.logs';
 
 /** What a query may span, from its `from` to its `to`. */
 export const MAX_SPAN_MS = 7 * 86_400_000;
@@ -96,6 +102,68 @@ export const FIELDS = [
 export type Field = (typeof FIELDS)[number];
 
 /**
+ * What a search or a summary reads: observed flows (the default), probe
+ * summaries (scans, folded per prober) or refusals (what a node's anchor
+ * turned away).
+ */
+export const KINDS = ['flows', 'probes', 'refusals'] as const;
+export type Kind = (typeof KINDS)[number];
+
+/** A probe summary's fields, as a search of probes names them in `fields` and answers them. */
+export const PROBE_FIELDS = [
+  'id',
+  'nodeId',
+  'probeId',
+  'endReason',
+  'startTime',
+  'endTime',
+  'direction',
+  'overflow',
+  'source',
+  'prober',
+  'peer',
+  'interfaceIndex',
+  'transport',
+  'ipProtocol',
+  'targetAddresses',
+  'targetAddressesEstimated',
+  'targetPorts',
+  'targetPortsEstimated',
+  'addressSample',
+  'portSample',
+  'probes',
+  'refused',
+  'unanswered',
+  'process',
+  'pid',
+  'userId',
+  'userName',
+  'unit',
+] as const;
+export type ProbeField = (typeof PROBE_FIELDS)[number];
+
+/** A refusal record's fields, as a search of refusals names them in `fields` and answers them. */
+export const REFUSAL_FIELDS = [
+  'id',
+  'nodeId',
+  'stage',
+  'reason',
+  'sourceAddress',
+  'peer',
+  'destination',
+  'overflow',
+  'count',
+  'startTime',
+  'endTime',
+] as const;
+export type RefusalField = (typeof REFUSAL_FIELDS)[number];
+
+/** Every field of every kind: what `fields` may name, each held to its kind's by the query. */
+export const ANY_FIELDS = [
+  ...new Set<string>([...FIELDS, ...PROBE_FIELDS, ...REFUSAL_FIELDS]),
+] as (Field | ProbeField | RefusalField)[];
+
+/**
  * The fields whose words a remote party or a host's user chose, not anchor: a
  * server's name and the TLS server name a client sent, a process, user or unit
  * name, the key-exchange group a handshake named, and the handshake's details
@@ -132,6 +200,61 @@ export const GROUPS = [
   'time',
 ] as const;
 export type Group = (typeof GROUPS)[number];
+
+/** A probe summary's fields whose words a host's user chose: its owner's. */
+export const PROBE_UNTRUSTED_FIELDS = [
+  'process',
+  'userName',
+  'unit',
+] as const satisfies readonly ProbeField[];
+
+/**
+ * A refusal's field whose words anchor may not have chosen: what it was for,
+ * which for an order is what the order asked for.
+ */
+export const REFUSAL_UNTRUSTED_FIELDS = [
+  'destination',
+] as const satisfies readonly RefusalField[];
+
+/** What a summary of probe summaries groups by. */
+export const PROBE_GROUPS = [
+  'node',
+  'direction',
+  'prober',
+  'process',
+  'unit',
+  'user',
+  'transport',
+  'peer',
+  'time',
+] as const;
+export type ProbeGroup = (typeof PROBE_GROUPS)[number];
+
+/** What a summary of refusals groups by. */
+export const REFUSAL_GROUPS = [
+  'node',
+  'stage',
+  'reason',
+  'sourceAddress',
+  'peer',
+  'destination',
+  'time',
+] as const;
+export type RefusalGroup = (typeof REFUSAL_GROUPS)[number];
+
+/** Every grouping of every kind: what `groupBy` may name, each held to its kind's by the summary. */
+export const ANY_GROUPS = [
+  ...new Set<string>([...GROUPS, ...PROBE_GROUPS, ...REFUSAL_GROUPS]),
+] as (Group | ProbeGroup | RefusalGroup)[];
+
+export const PROBE_UNTRUSTED_GROUPS = [
+  'process',
+  'unit',
+  'user',
+] as const satisfies readonly ProbeGroup[];
+export const REFUSAL_UNTRUSTED_GROUPS = [
+  'destination',
+] as const satisfies readonly RefusalGroup[];
 
 /** The group keys of `UNTRUSTED_FIELDS`, which a summary or a comparison names. */
 export const UNTRUSTED_GROUPS = [
@@ -330,14 +453,61 @@ export class FlowFilterDto {
   outcome?: Outcome[];
 }
 
+/**
+ * What a search or a summary narrows by besides a flow's: what is a probe
+ * summary's or a refusal's own. Each kind takes its own filters alone
+ * (`FlowQueryService`), and refuses another kind's by name.
+ */
+class KindFilterDto extends FlowFilterDto {
+  /** Flows (the default), probe summaries or refusals. */
+  @IsOptional()
+  @IsIn(KINDS)
+  kind?: Kind;
+
+  /** Probes: `inbound` (the host was probed) or `outbound` (it probed out). */
+  @IsOptional()
+  @IsIn(PROBE_DIRECTIONS)
+  direction?: ProbeDirection;
+
+  /** Probes: the end that asked, an address or a network. */
+  @IsOptional()
+  @IsAddressOrNetwork()
+  prober?: string;
+
+  /** Probes and refusals: an overflow summary or row, or not. */
+  @IsOptional()
+  @IsBoolean()
+  overflow?: boolean;
+
+  /** Refusals: where it was refused, `knock`, `gate`, `introduction` … */
+  @Names()
+  stage?: string[];
+
+  /** Refusals: the stage's own name for why. */
+  @Names()
+  reason?: string[];
+
+  /** Refusals: the address it came from, an address or a network. */
+  @IsOptional()
+  @IsAddressOrNetwork()
+  sourceAddress?: string;
+
+  /** Refusals: what it was for, exactly. */
+  @Names()
+  destination?: string[];
+}
+
 /** `POST …/flow-records/search`: matching records, a page at a time. */
-export class FlowSearchDto extends FlowFilterDto {
-  /** The fields to answer; all when absent. `id` and `endTime` always come back. */
+export class FlowSearchDto extends KindFilterDto {
+  /**
+   * The fields to answer, of the kind searched; all when absent. `id` and
+   * `endTime` always come back.
+   */
   @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
-  @IsIn(FIELDS, { each: true })
-  fields?: Field[];
+  @IsIn(ANY_FIELDS, { each: true })
+  fields?: string[];
 
   /** By the interval's end (the default) or by bytes both ways. */
   @IsOptional()
@@ -362,6 +532,12 @@ export class FlowSearchDto extends FlowFilterDto {
 }
 
 const GROUP_SORTS = ['bytes', 'flows', 'records', 'first', 'last'] as const;
+/** How a flow summary or a comparison orders its groups. */
+export type GroupSort = (typeof GROUP_SORTS)[number];
+
+/** A summary's sorts: a comparison's, and the size of a probe or refusal group. */
+const SUMMARY_SORTS = [...GROUP_SORTS, 'probes', 'refusals'] as const;
+export type SummarySort = (typeof SUMMARY_SORTS)[number];
 
 /** What a summary and a comparison both take beside their grouping. */
 class GroupedQueryDto extends FlowFilterDto {
@@ -371,7 +547,7 @@ class GroupedQueryDto extends FlowFilterDto {
    */
   @IsOptional()
   @IsIn(GROUP_SORTS)
-  sort?: (typeof GROUP_SORTS)[number];
+  sort?: GroupSort;
 
   @IsOptional()
   @IsInt()
@@ -381,17 +557,33 @@ class GroupedQueryDto extends FlowFilterDto {
 }
 
 /** `POST …/flow-records/summarize`: what the matching records add up to. */
-export class FlowSummaryDto extends GroupedQueryDto {
+export class FlowSummaryDto extends KindFilterDto {
+  /** Up to three of the kind's groupings. */
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(3)
-  @IsIn(GROUPS, { each: true })
-  groupBy!: Group[];
+  @IsIn(ANY_GROUPS, { each: true })
+  groupBy!: string[];
 
   /** A time bucket's width, when `groupBy` names `time`: an hour when absent. */
   @IsOptional()
   @IsIn(Object.keys(BUCKETS))
   bucket?: Bucket;
+
+  /**
+   * Largest first by its size (the default: bytes of flows, probes of probe
+   * summaries, refusals of refusals), flows or records, or by last seen;
+   * oldest first by first seen.
+   */
+  @IsOptional()
+  @IsIn(SUMMARY_SORTS)
+  sort?: SummarySort;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(MAX_ROWS)
+  limit?: number;
 }
 
 /**

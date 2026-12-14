@@ -29,6 +29,41 @@ describe('flow query DTOs', () => {
       ).toEqual([]);
     });
 
+    it('takes a kind with its own filters, groupings and sorts on search and summarize', () => {
+      expect(
+        flowQueryProblems('search_flow_records', {
+          kind: 'probes',
+          direction: 'inbound',
+          prober: '203.0.113.0/24',
+          overflow: false,
+        }),
+      ).toEqual([]);
+      expect(
+        flowQueryProblems('summarize_flow_records', {
+          kind: 'refusals',
+          stage: ['knock'],
+          sourceAddress: '198.51.100.7',
+          groupBy: ['reason', 'time'],
+          bucket: '5m',
+          sort: 'refusals',
+        }),
+      ).toEqual([]);
+    });
+
+    it('refuses a kind it does not know, and a kind on the comparison, which reads flows only', () => {
+      expect(
+        flowQueryProblems('search_flow_records', { kind: 'circuits' }),
+      ).toEqual([expect.stringMatching(/^kind must be one of/)]);
+      expect(
+        flowQueryProblems('compare_flow_windows', {
+          kind: 'probes',
+          baselineFrom: '2026-12-06T00:00:00Z',
+          baselineTo: '2026-12-13T00:00:00Z',
+          groupBy: ['process'],
+        }),
+      ).toEqual(['property kind should not exist']);
+    });
+
     it('names what the route would refuse: a realm, a field it does not know, a value it cannot take', () => {
       expect(
         flowQueryProblems('search_flow_records', {

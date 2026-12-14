@@ -271,6 +271,25 @@ describe('FindingsService', () => {
           ],
         }),
       ).rejects.toThrow(/Saved query 1 \(summarize_flow_records\).*groupBy/);
+      // A refusal search takes a refusal's filters, not a flow's.
+      await expect(
+        service().report(
+          REALM,
+          AGENT,
+          query({ kind: 'refusals', process: ['nc'], ...W }),
+        ),
+      ).rejects.toThrow(/a refusals query takes no `process` filter/);
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          queries: [
+            {
+              tool: 'summarize_flow_records',
+              arguments: { kind: 'probes', groupBy: ['stage'], ...W },
+            },
+          ],
+        }),
+      ).rejects.toThrow(/a probes query groups by no `stage`/);
       expect(statements).toEqual([]);
 
       realmHas(null);

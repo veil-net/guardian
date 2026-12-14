@@ -394,6 +394,275 @@ describe('FlowQueryService', () => {
     });
   });
 
+  describe('kinds', () => {
+    it('searches the realm’s probe summaries in the window, every probe filter as SQL', async () => {
+      const page = await service().search(REALM, AGENT, {
+        kind: 'probes',
+        from: iso(NOW - 2 * HOUR),
+        to: iso(NOW),
+        nodes: [NODE],
+        source: 'interfaces',
+        process: ['nmap'],
+        unit: ['session-3.scope'],
+        user: ['mallory'],
+        transport: ['tcp'],
+        peer: ['anchorpeer1'],
+        endReason: ['idle'],
+        direction: 'inbound',
+        prober: '198.51.100.0/24',
+        overflow: false,
+      });
+
+      const [{ text, values }] = selects();
+      for (const part of [
+        'from "probe_records"',
+        '"probe_records"."realm_id" = $',
+        '"probe_records"."end_time" >= $',
+        '"probe_records"."end_time" < $',
+        '"probe_records"."node_id" in ($',
+        '"probe_records"."source" = $',
+        '"probe_records"."process" in ($',
+        '"probe_records"."unit" in ($',
+        '"probe_records"."user_name" in ($',
+        '"probe_records"."transport" in ($',
+        '"probe_records"."peer" in ($',
+        '"probe_records"."end_reason" in ($',
+        '"probe_records"."direction" = $',
+        '"probe_records"."prober" <<= $',
+        '"probe_records"."overflow" = $',
+        'order by "probe_records"."end_time" desc, "probe_records"."id" desc',
+      ]) {
+        expect(text).toContain(part);
+      }
+      expect(text).not.toContain('"flow_records"');
+      expect(values).toEqual(
+        expect.arrayContaining([REALM, NODE, 'nmap', '198.51.100.0/24', 101]),
+      );
+      expect(page.kind).toBe('probes');
+      expect([...page.untrusted].sort()).toEqual([
+        'process',
+        'unit',
+        'userName',
+      ]);
+    });
+
+    it('searches the realm’s refusals, every refusal filter as SQL, and answers the fields asked for', async () => {
+      answer = [[11, '2026-12-13 11:59:00+00', 'knock', 40]];
+      const page = await service().search(REALM, AGENT, {
+        kind: 'refusals',
+        stage: ['knock'],
+        reason: ['signature'],
+        sourceAddress: '203.0.113.0/24',
+        peer: ['zvukrxk67n'],
+        destination: ['[fd00:77::20]:22'],
+        overflow: false,
+        fields: ['stage', 'count'],
+      });
+
+      const [{ text }] = selects();
+      for (const part of [
+        'select "id", "end_time", "stage", "count" from "refusal_records"',
+        '"refusal_records"."realm_id" = $',
+        '"refusal_records"."stage" in ($',
+        '"refusal_records"."reason" in ($',
+        '"refusal_records"."source_address" <<= $',
+        '"refusal_records"."peer" in ($',
+        '"refusal_records"."destination" in ($',
+        '"refusal_records"."overflow" = $',
+      ]) {
+        expect(text).toContain(part);
+      }
+      expect(page).toEqual({
+        kind: 'refusals',
+        records: [
+          {
+            id: '11',
+            endTime: '2026-12-13T11:59:00.000Z',
+            stage: 'knock',
+            count: 40,
+          },
+        ],
+        next: null,
+        untrusted: ['destination'],
+      });
+    });
+
+    it('carries a search of probes on where its page stopped, and takes no other kind’s cursor', async () => {
+      answer = [
+        [5, '2026-12-13 11:59:00+00'],
+        [4, '2026-12-13 11:58:00+00'],
+      ];
+      const first = await service().search(REALM, AGENT, {
+        kind: 'probes',
+        fields: ['id'],
+        limit: 1,
+      });
+      expect(first.next).toBeTruthy();
+
+      statements = [];
+      await service().search(REALM, AGENT, {
+        kind: 'probes',
+        fields: ['id'],
+        limit: 1,
+        cursor: first.next!,
+      });
+      expect(selects()[0].text).toContain(
+        '("probe_records"."end_time", "probe_records"."id") < ($',
+      );
+
+      await expect(
+        service().search(REALM, AGENT, { cursor: first.next! }),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service().search(REALM, AGENT, {
+          kind: 'refusals',
+          cursor: first.next!,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('summarizes probe summaries by prober and direction, largest first by probes', async () => {
+      answer = [
+        [
+          '198.51.100.7',
+          'inbound',
+          3,
+          3_000,
+          2_990,
+          10,
+          1,
+          1_000,
+          iso(NOW - HOUR),
+          iso(NOW),
+        ],
+      ];
+      const summary = await service().summarize(REALM, AGENT, {
+        kind: 'probes',
+        groupBy: ['prober', 'direction'],
+      });
+
+      const [{ text }] = selects();
+      expect(text).toContain(
+        'select host("prober"), "direction", count(*), sum("probes"), sum("refused"), sum("unanswered"), max("target_addresses"), max("target_ports"), min("start_time"), max("end_time") from "probe_records"',
+      );
+      expect(text).toContain('order by sum("probe_records"."probes") desc');
+      expect(summary).toEqual({
+        kind: 'probes',
+        groups: [
+          {
+            key: { prober: '198.51.100.7', direction: 'inbound' },
+            records: 3,
+            probes: 3_000,
+            refused: 2_990,
+            unanswered: 10,
+            targetAddresses: 1,
+            targetPorts: 1_000,
+            firstSeen: iso(NOW - HOUR),
+            lastSeen: iso(NOW),
+          },
+        ],
+        truncated: false,
+        untrusted: ['process', 'unit', 'user'],
+      });
+    });
+
+    it('summarizes refusals by stage and reason, largest first by how many were turned away', async () => {
+      answer = [
+        [
+          'knock',
+          'signature',
+          '2026-12-13 11:55:00+00',
+          2,
+          80,
+          iso(NOW - HOUR),
+          iso(NOW),
+        ],
+      ];
+      const summary = await service().summarize(REALM, AGENT, {
+        kind: 'refusals',
+        groupBy: ['stage', 'reason', 'time'],
+        bucket: '5m',
+        sort: 'last',
+      });
+      const [{ text }] = selects();
+      expect(text).toContain(
+        `select "stage", "reason", date_bin('5 minutes'::interval, "end_time", timestamptz '2000-01-01'), count(*), sum("count")`,
+      );
+      expect(text).toContain('order by max("refusal_records"."end_time") desc');
+      expect(summary).toEqual({
+        kind: 'refusals',
+        groups: [
+          {
+            key: {
+              stage: 'knock',
+              reason: 'signature',
+              time: '2026-12-13T11:55:00.000Z',
+            },
+            records: 2,
+            refusals: 80,
+            firstSeen: iso(NOW - HOUR),
+            lastSeen: iso(NOW),
+          },
+        ],
+        truncated: false,
+        untrusted: ['destination'],
+      });
+    });
+
+    it.each([
+      [{ stage: ['knock'] }, 'search', 'flows', /takes no `stage` filter/],
+      [
+        { kind: 'probes', serverName: 'example.com', outcome: ['refused'] },
+        'search',
+        'probes',
+        /takes no `serverName`, `outcome` filter/,
+      ],
+      [
+        { kind: 'probes', fields: ['serverName'] },
+        'search',
+        'probes',
+        /has no `serverName` field/,
+      ],
+      [
+        { kind: 'refusals', sort: 'bytes' },
+        'search',
+        'refusals',
+        /sorts by no bytes/,
+      ],
+      [
+        { kind: 'refusals', groupBy: ['process'] },
+        'summary',
+        'refusals',
+        /groups by no `process`/,
+      ],
+      [{ groupBy: ['stage'] }, 'summary', 'flows', /groups by no `stage`/],
+      [
+        { groupBy: ['node'], sort: 'probes' },
+        'summary',
+        'flows',
+        /sorts by no probes/,
+      ],
+      [
+        { kind: 'probes', groupBy: ['node'], sort: 'bytes' },
+        'summary',
+        'probes',
+        /sorts by no bytes/,
+      ],
+    ] as const)(
+      'refuses what a kind does not take, by name: %j',
+      async (q, as, kind, message) => {
+        const ask =
+          as === 'search'
+            ? service().search(REALM, AGENT, q as never)
+            : service().summarize(REALM, AGENT, q as never);
+        await expect(ask).rejects.toThrow(BadRequestException);
+        await expect(ask).rejects.toThrow(message);
+        await expect(ask).rejects.toThrow(`A ${as} of ${kind}`);
+        expect(selects()).toHaveLength(0);
+      },
+    );
+  });
+
   describe('summarize', () => {
     it.each<[Group, string]>([
       ['node', '"node_id"'],
@@ -494,6 +763,7 @@ describe('FlowQueryService', () => {
       });
 
       expect(summary).toEqual({
+        kind: 'flows',
         groups: [
           {
             key: { process: 'curl' },
