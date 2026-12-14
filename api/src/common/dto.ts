@@ -6,6 +6,7 @@ import {
   IsString,
   Length,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 
 /**
@@ -22,6 +23,15 @@ export const requestPipe = () =>
     forbidNonWhitelisted: true,
     transform: true,
   });
+
+/**
+ * Optional, but never null: absent is left alone, and anything else, null
+ * included, is held to the decorators below it. `@IsOptional` would let a
+ * null through, which a filter compared with `=` matches nothing at, and a
+ * default parameter does not replace.
+ */
+export const AbsentOrSet = () =>
+  ValidateIf((_: object, value: unknown) => value !== undefined);
 
 /**
  * A name an operator gives a realm or a node: letters, digits, spaces, hyphens

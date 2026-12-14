@@ -117,6 +117,18 @@ describe('flow query DTOs', () => {
     }
   });
 
+  it('refuses a null bucket, which no default would replace', () => {
+    for (const kind of ['flows', 'probes', 'refusals']) {
+      expect(
+        flowQueryProblems('summarize_flow_records', {
+          kind,
+          groupBy: ['time'],
+          bucket: null,
+        }),
+      ).toEqual([expect.stringMatching(/^bucket must be one of/)]);
+    }
+  });
+
   it('reads an instant only as RFC 3339 writes one', () => {
     for (const good of [
       '2026-12-13T10:00:00Z',

@@ -131,6 +131,14 @@ describe('FindingsController', () => {
       .post(base)
       .send({ ...REPORT, act: 'now' })
       .expect(400);
+    // A probe summary's or a refusal's id is no flow record's: a finding
+    // cites those by saving the query.
+    for (const id of ['probe:7', 'refusal:7']) {
+      await agent('findings:write')
+        .post(base)
+        .send({ ...REPORT, records: [id] })
+        .expect(400);
+    }
     expect(service.report).not.toHaveBeenCalled();
   });
 

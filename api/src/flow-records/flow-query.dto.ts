@@ -4,7 +4,6 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
-  ValidateIf,
   IsIn,
   IsInt,
   IsOptional,
@@ -19,6 +18,7 @@ import {
 } from 'class-validator';
 import { isIP } from 'node:net';
 
+import { AbsentOrSet } from '../common/dto';
 import type { SavedQuery } from '../database/schema';
 import {
   OBSERVED_ROLES,
@@ -27,13 +27,6 @@ import {
   type Outcome,
   type ProbeDirection,
 } from '../inventory/otlp.logs';
-
-/**
- * Optional, but never null: a filter compared with `=` would match nothing
- * at null (`= NULL`), where `@IsOptional` would let it through.
- */
-const AbsentOrSet = () =>
-  ValidateIf((_: object, value: unknown) => value !== undefined);
 
 /** What a query may span, from its `from` to its `to`. */
 export const MAX_SPAN_MS = 7 * 86_400_000;
@@ -583,7 +576,7 @@ export class FlowSummaryDto extends KindFilterDto {
   groupBy!: string[];
 
   /** A time bucket's width, when `groupBy` names `time`: an hour when absent. */
-  @IsOptional()
+  @AbsentOrSet()
   @IsIn(Object.keys(BUCKETS))
   bucket?: Bucket;
 
