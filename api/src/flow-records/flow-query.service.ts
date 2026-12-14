@@ -119,7 +119,7 @@ export interface FlowGroup {
 /** A group of probe summaries: what its probes add up to. */
 export interface ProbeGroupTotals {
   key: Record<string, string | number | null>;
-  /** Summary records, one a prober, protocol and interface (and outbound, owner) each minute. */
+  /** Summary records, one a prober, direction, protocol and interface (and outbound, owner) each minute. */
   records: number;
   /** Probes folded in, and of them those refused and unanswered. */
   probes: number;

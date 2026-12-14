@@ -1510,7 +1510,7 @@ export const refusalRecords = pgTable(
     stage: text('stage').notNull(),
     /** That stage's own name for why; none on an overflow row. */
     reason: text('reason'),
-    /** The address it came from: the underlay's, or at the switch and the translator a member's overlay address. */
+    /** The address it came from: the underlay's, the sending member's overlay address at the translator, or the packet's own at the switch. */
     sourceAddress: inet('source_address'),
     /** The anchor it came from or was for. */
     peer: text('peer'),

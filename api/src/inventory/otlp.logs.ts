@@ -220,7 +220,7 @@ export interface Refusal {
   stage: string;
   /** That stage's own name for why. */
   reason: string | null;
-  /** The address it came from: the underlay's, or a member's overlay address. */
+  /** The address it came from: the underlay's, the sending member's overlay address at the translator, or the packet's own at the switch. */
   sourceAddress: string | null;
   /** The anchor it came from or was for. */
   peer: string | null;

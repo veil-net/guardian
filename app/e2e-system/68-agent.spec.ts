@@ -19,8 +19,8 @@ import { node, person } from "./support/state"
  * suggests; the console shows them, and nothing suggested has run.
  *
  * Then what anchor sums up rather than records flow by flow: client scans
- * ports of web that nothing listens on, which comes back as one probe summary
- * and no flow records; and a node blocked from the realm keeps trying,
+ * ports of web that nothing listens on, which comes back as probe summaries
+ * (one, or a few where the scan's owner was found part way) and no flow records; and a node blocked from the realm keeps trying,
  * which the members' anchors report as refusals. The script finds both over
  * MCP by their kind, and the flows it read carry how each went.
  *
@@ -147,7 +147,9 @@ function measure(when: string): string {
     (added === null ? "" : `; ${added} bytes each record added since the first reading`) +
     `); ${perNodeDay} records and ${Math.round((perNodeDay * (added ?? perRow)) / 1048576)} MiB a node a day ` +
     `at this rate, over ${Math.round(nodeSeconds / Math.max(nodes, 1))} s of records a node on average`
-  // The probe and refusal stores beside it, as docs/observability.md sizes them.
+  // The probe and refusal stores beside it. A run makes few of their rows, so
+  // the empty tables' own pages are most of a figure a row: no measure of
+  // docs/observability.md's sizes, which a fleet's own rows show.
   const kinds = docker([
     "exec",
     service("postgres"),
@@ -165,7 +167,7 @@ function measure(when: string): string {
   ])
   expect(kinds.code, kinds.out).toBe(0)
   const [probes, probeBytes, refusals, refusalBytes] = kinds.out.trim().split(/\s+/).map(Number)
-  const each = (n: number, b: number) => (n > 0 ? `, ${Math.round(b / n)} bytes each with its indexes` : "")
+  const each = (n: number, b: number) => (n > 0 ? `, ${Math.round(b / n)} bytes a row with its indexes, the empty table's own pages included` : "")
   const besides =
     `; probe store: ${probes} summaries, ${probeBytes} bytes${each(probes, probeBytes)}` +
     `; refusal store: ${refusals} rows, ${refusalBytes} bytes${each(refusals, refusalBytes)}`
@@ -480,6 +482,8 @@ test("client scans ports of web that nothing listens on: probe summaries over MC
   // Reported once none has come for 60 s: as the prompt asks, by kind.
   type Probe = {
     id: string
+    probeId: string
+    endTime: string
     endReason: string
     direction: string
     prober: string
@@ -489,10 +493,20 @@ test("client scans ports of web that nothing listens on: probe summaries over MC
     refused: number
   }
   // anchor keys an outbound summary by its owner too, which it looks up after
-  // the first packet: a socat that exits before the answer may land in an
-  // unowned summary, or one owned by its shell. So the scan is one to three
-  // summaries, read once each has ended (none `active`) and together hold it.
+  // the first packet, racing web's reset: probes counted before it is found go
+  // into a summary of no owner beside the owner's, and a socat gone by then is
+  // named by what its cgroup still runs. So the scan is one to three summaries,
+  // each reported as back-to-back intervals: read once each one's newest
+  // interval has ended (not `active`) and all of them together hold the scan.
   const sum = (rows: Probe[], f: "targetPorts" | "refused") => rows.reduce((n, r) => n + (r[f] ?? 0), 0)
+  const summaries = (rows: Probe[]) => {
+    const newest = new Map<string, Probe>()
+    for (const r of rows) {
+      const seen = newest.get(r.probeId)
+      if (!seen || r.endTime > seen.endTime) newest.set(r.probeId, r)
+    }
+    return [...newest.values()]
+  }
   const probes: Probe[] = await eventually(
     "client's scan of closed ports, as probe summaries",
     async () => {
@@ -505,7 +519,7 @@ test("client scans ports of web that nothing listens on: probe summaries over MC
       })
       const mine = (page.records as Probe[]).filter((r) => r.addressSample.includes(ip))
       return mine.length > 0 &&
-        mine.every((r) => r.endReason !== "active") &&
+        summaries(mine).every((r) => r.endReason !== "active") &&
         sum(mine, "refused") >= CLOSED.length * 0.75
         ? mine
         : null
@@ -514,7 +528,7 @@ test("client scans ports of web that nothing listens on: probe summaries over MC
     5_000
   )
   // A few records for the scan, not a flow a port; its probes refused, nearly every port it tried counted.
-  expect(probes.length, "the scan is a probe summary an owner, not a flow a port").toBeLessThanOrEqual(3)
+  expect(summaries(probes).length, "the scan is a probe summary an owner, not a flow a port").toBeLessThanOrEqual(3)
   expect(sum(probes, "targetPorts")).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
   expect(sum(probes, "refused")).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
   // Its id is no flow record's: get_flow_record refuses it.
