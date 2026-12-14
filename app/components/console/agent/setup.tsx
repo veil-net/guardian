@@ -766,6 +766,10 @@ function Schedule({
             prompt={promptOf(t, cadenceMinutes)}
             copyLabel={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`}
           />
+        ) : cadenceMinutes < AI_SCHEDULE.minMinutes ? (
+          <p key={t} role="note" className="border px-3 py-2.5 text-sm">
+            {AI_SCHEDULE.tooOften(t, cadenceMinutes)}
+          </p>
         ) : (
           <PromptText
             key={t}

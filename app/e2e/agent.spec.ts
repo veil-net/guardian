@@ -882,9 +882,36 @@ test.describe("the Agent page's setup, changed", () => {
         })
       })
       await page.goto("/protect/agent?tab=setup")
+      // The run's own prompt, which a scheduler of the person's own reads.
+      await page.getByRole("tab", { name: "cron" }).click()
       await expect(page.getByText(`start the last ${span} before now`)).toBeVisible()
     })
   }
+
+  test("a task run more often than hourly gets no setup prompt: the AIs' scheduled tasks run hourly at most", async ({
+    page,
+  }) => {
+    await page.route("**/api/guardian/agent/tasks", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      const res = await route.fetch()
+      const tasks = (await res.json()) as { task: string }[]
+      await route.fulfill({
+        response: res,
+        json: tasks.map((t) => (t.task === "hunt" ? { ...t, cadenceMinutes: 15 } : t)),
+      })
+    })
+    await page.goto("/protect/agent?tab=setup")
+    const setup = page.getByRole("list", { name: "Setup" })
+    await expect(setup).toContainText(
+      "Intrusion hunting is set to every 15 minutes, and scheduled tasks in Claude and ChatGPT run hourly at most. Set it to Every hour in step 3, or run it with cron or a systemd timer."
+    )
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toHaveCount(0)
+    await expect(setup).not.toContainText("Set up a scheduled task for me")
+    // A scheduler of the person's own keeps it.
+    await page.getByRole("tab", { name: "cron" }).click()
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+    await expect(setup.locator("pre").last()).toContainText("*/15 * * * *")
+  })
 
   test("the realm scope stays on every tab, as the top bar's does wide: the findings' count follows it", async ({
     page,

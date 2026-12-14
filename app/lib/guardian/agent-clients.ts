@@ -297,6 +297,12 @@ export function setupPromptOf(task: AgentTask, cadenceMinutes: number): string {
 export const AI_SCHEDULE = {
   label: "Your AI's scheduled tasks",
   note: "Paste it into a new chat in Claude (claude.ai, Claude Desktop or Cowork) or ChatGPT; in Claude Code, type /schedule, then paste it. It runs in their cloud, at most hourly, so guardian must be reachable from the internet.",
+  /** The most often their scheduled tasks run: a task asked for more often gets no setup prompt. */
+  minMinutes: HOUR_MINUTES,
+  /** In place of the setup prompt of a task run more often than that. */
+  tooOften: (task: AgentTask, minutes: number) =>
+    `${TASK_WORD[task]} is set to ${cadenceOf(minutes).label.toLowerCase()}, and scheduled tasks in Claude and ChatGPT run hourly at most. ` +
+    "Set it to Every hour in step 3, or run it with cron or a systemd timer.",
 }
 
 /** The file each task's prompt is kept in, where a scheduler reads it. */
