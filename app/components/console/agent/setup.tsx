@@ -44,11 +44,14 @@ import {
 } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import {
+  AI_SCHEDULE,
   CADENCES,
   cadenceOf,
   CLIENTS,
+  PROMPT_FILE,
   promptOf,
   SCHEDULES,
+  setupPromptOf,
   TASK_WORD,
   type ClientId,
   type ScheduleId,
@@ -65,7 +68,7 @@ import { ago, DAY, fdate, fday, ftime, getNow, listWords, ms } from "@/lib/guard
 
 /**
  * Setup, in the order a person does it: turn on what the agent does, connect
- * an AI client, give it the prompt, and run it on a schedule. Each step is
+ * an AI client, choose how often, and have the AI schedule it. Each step is
  * ticked once it is done, and each is where its values are changed. `task`
  * is the one a link asked for (Discover's card asks for the plan's): turned
  * on first, or, once there is an account, offered first.
@@ -107,14 +110,9 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
         <SetupStep n={2} done={linked || checkedIn} title="Connect your AI" off={!made}>
           {sa && <Connect account={a} sa={sa} links={links} />}
         </SetupStep>
-        <SetupStep n={3} done={checkedIn} title="Give it the prompt" off={!made}>
+        <SetupStep n={3} done={checkedIn} title="Choose how often" off={!made}>
           {made && (
-            <Prompt account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasksError} retry={tasks} />
-          )}
-        </SetupStep>
-        <SetupStep n={4} done={checkedIn} title="Run it on a schedule" off={!made}>
-          {made && (
-            <Schedule
+            <HowOften
               account={a}
               tasks={tasks.data ?? []}
               pending={tasks.isPending}
@@ -122,6 +120,11 @@ export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask;
               stale={!!tasks.error}
               retry={tasks}
             />
+          )}
+        </SetupStep>
+        <SetupStep n={4} done={checkedIn} title="Have your AI schedule it" off={!made}>
+          {made && (
+            <Schedule account={a} tasks={tasks.data ?? []} pending={tasks.isPending} error={tasksError} retry={tasks} />
           )}
         </SetupStep>
       </ol>
@@ -679,49 +682,8 @@ function LinkedClients({ links, owner }: { links: ReturnType<typeof useAgentLink
   )
 }
 
-/**
- * Step 3: the prompt for each task that is on, to copy, written for its
- * cadence: only once `/agent/tasks` has said it, never from a guess, since a
- * hunt's prompt says how far back to start.
- */
-function Prompt({
-  account: a,
-  tasks,
-  pending,
-  error,
-  retry,
-}: {
-  account: ApiAgentAccount
-  tasks: ApiAgentTask[]
-  pending: boolean
-  error: Error | null
-  retry: Retryable
-}) {
-  if (pending) return <Loading label="Loading the prompts…" lines={2} />
-  if (error) return <ReadError title="The prompts could not be loaded" error={error} retry={retry} />
-  // Which tasks are on is the account's to say, as step 4 reads it; each one's cadence is its task's.
-  const on = tasks.filter((t) => a.tasks[t.task])
-  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to see its prompt.</p>
-  return (
-    <div className="flex flex-col gap-3">
-      {on.map(({ task: t, cadenceMinutes }) => {
-        const prompt = promptOf(t, cadenceMinutes)
-        return (
-          <div key={t} className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-foreground/60">{TASK_WORD[t]}</span>
-              <CopyButton value={prompt} label={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`} />
-            </div>
-            <p className="bg-muted px-3 py-2.5 text-sm/relaxed">{prompt}</p>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-/** Step 4: how often each task that is on is expected (overdue is judged against it), and a way to run it that often. */
-function Schedule({
+/** Step 3: how often each task that is on is expected to run; overdue is judged against it, and step 4 schedules it so. */
+function HowOften({
   account: a,
   tasks,
   pending,
@@ -733,37 +695,123 @@ function Schedule({
   tasks: ApiAgentTask[]
   pending: boolean
   error: Error | null
-  /** A later read failed: the cadences and snippet hold, but each check-in mark goes, as the header's does. */
+  /** A later read failed: the cadences hold, but each check-in mark goes, as the header's does. */
   stale: boolean
   retry: Retryable
 }) {
-  const [way, setWay] = React.useState<ScheduleId>("cron")
   if (pending) return <Loading label="Loading the schedule…" lines={2} />
   if (error) return <ReadError title="The schedule could not be loaded" error={error} retry={retry} />
-  // Which tasks are on is the account's to say, as step 3 reads it; each one's schedule is its task's.
+  // Which tasks are on is the account's to say, as step 4 reads it; each one's schedule is its task's.
   const on = tasks.filter((t) => a.tasks[t.task])
-  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to schedule it.</p>
-  const w = SCHEDULES.find((x) => x.id === way) ?? SCHEDULES[0]
-  const text = w.text(on.map((t) => ({ task: t.task, minutes: t.cadenceMinutes })))
+  if (!on.length)
+    return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to choose how often it runs.</p>
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2">
       <ul aria-label="How often" className="flex flex-col divide-y border">
         {on.map((t) => (
           <CadenceRow key={t.task} task={t} stale={stale} />
         ))}
       </ul>
+      <p className="text-xs text-muted-foreground">
+        Guardian marks a task overdue once twice this passes since a realm it covers was last checked in.
+      </p>
+    </div>
+  )
+}
+
+type Way = "ai" | ScheduleId
+
+/**
+ * Step 4: a way to run each task that is on at its cadence, written only once
+ * `/agent/tasks` has said it, never from a guess, since a hunt's prompt says
+ * how far back to start. First the person's own AI, from a setup prompt that
+ * carries the run's; then a scheduler of their own, which reads each run's
+ * prompt from a file.
+ */
+function Schedule({
+  account: a,
+  tasks,
+  pending,
+  error,
+  retry,
+}: {
+  account: ApiAgentAccount
+  tasks: ApiAgentTask[]
+  pending: boolean
+  error: Error | null
+  retry: Retryable
+}) {
+  const [way, setWay] = React.useState<Way>("ai")
+  if (pending) return <Loading label="Loading the prompts…" lines={2} />
+  if (error) return <ReadError title="The prompts could not be loaded" error={error} retry={retry} />
+  // Which tasks are on is the account's to say, as step 3 reads it; each one's cadence is its task's.
+  const on = tasks.filter((t) => a.tasks[t.task])
+  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to schedule it.</p>
+  const w = way === "ai" ? null : (SCHEDULES.find((x) => x.id === way) ?? SCHEDULES[0])
+  const text = w?.text(on.map((t) => ({ task: t.task, minutes: t.cadenceMinutes })))
+  return (
+    <div className="flex flex-col gap-3">
       <Segmented
-        label="Way to run it"
+        label="Where it runs"
         value={way}
         onValueChange={setWay}
-        items={SCHEDULES.map((x) => ({ value: x.id, label: x.label }))}
+        items={[
+          { value: "ai" as Way, label: AI_SCHEDULE.label },
+          ...SCHEDULES.map((x) => ({ value: x.id as Way, label: x.label })),
+        ]}
         className="max-w-full overflow-x-auto"
       />
-      <p className="text-xs text-muted-foreground">{w.note}</p>
-      <div className="relative">
-        <CodeBlock lines={text.split("\n")} className="pr-10" />
-        <CopyButton value={text} label={`Copy the ${w.label} setup`} className="absolute top-1.5 right-1.5 dark" />
+      {w ? (
+        <p className="text-xs text-muted-foreground">{w.note}</p>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {AI_SCHEDULE.note}{" "}
+          <InfoTip label="About scheduled tasks">
+            {AI_SCHEDULE.more}
+          </InfoTip>
+        </p>
+      )}
+      {on.map(({ task: t, cadenceMinutes }) =>
+        w ? (
+          <PromptText
+            key={t}
+            title={`${TASK_WORD[t]}, saved as ${PROMPT_FILE[t]}`}
+            prompt={promptOf(t, cadenceMinutes)}
+            copyLabel={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`}
+          />
+        ) : !AI_SCHEDULE.can(cadenceMinutes) ? (
+          <p key={t} role="note" className="flex gap-2.5 bg-foreground/24 px-3 py-2.5 text-xs dark:bg-foreground/16">
+            <StatusDot tone="default" className="mt-1 size-2" />
+            <span>{AI_SCHEDULE.tooOften(t, cadenceMinutes)}</span>
+          </p>
+        ) : (
+          <PromptText
+            key={t}
+            title={TASK_WORD[t]}
+            prompt={setupPromptOf(t, cadenceMinutes)}
+            copyLabel={`Copy the ${TASK_WORD[t].toLowerCase()} setup prompt`}
+          />
+        )
+      )}
+      {w && text && (
+        <div className="relative">
+          <CodeBlock lines={text.split("\n")} className="pr-10" />
+          <CopyButton value={text} label={`Copy the ${w.label} setup`} className="absolute top-1.5 right-1.5 dark" />
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A prompt to copy, under its task's name: kept as written, its lines and all. */
+function PromptText({ title, prompt, copyLabel }: { title: string; prompt: string; copyLabel: string }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-medium text-foreground/60">{title}</span>
+        <CopyButton value={prompt} label={copyLabel} />
       </div>
+      <p className="bg-muted px-3 py-2.5 text-sm/relaxed whitespace-pre-wrap">{prompt}</p>
     </div>
   )
 }

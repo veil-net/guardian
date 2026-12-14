@@ -12,6 +12,16 @@ import {
   test,
   toast,
 } from "./fixtures"
+import { setupPromptOf } from "@/lib/guardian/agent-clients"
+
+/** The fixtures' agent's hunt with `change` laid over it, as `GET /agent/tasks` answers it. Call it before the navigation. */
+const huntIs = (page: Page, change: Record<string, unknown>) =>
+  page.route("**/api/guardian/agent/tasks", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    const res = await route.fetch()
+    const tasks = (await res.json()) as { task: string }[]
+    await route.fulfill({ response: res, json: tasks.map((t) => (t.task === "hunt" ? { ...t, ...change } : t)) })
+  })
 
 /**
  * Protect's Agent page: what a person's own AI agent found in the realms they
@@ -241,8 +251,86 @@ test.describe("the Agent page", () => {
 
     await page.getByRole("combobox", { name: "Intrusion hunting" }).selectOption("30")
     await expect(setup).toContainText("48 runs a day")
+    await page.getByRole("tab", { name: "cron" }).click()
     await expect(setup.locator("pre").last()).toContainText("*/30 * * * *")
     await expectAccessible()
+  })
+
+  test("setup reads in the order a person does it: how often, then the AI schedules it at that", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    const setup = page.getByRole("list", { name: "Setup" })
+    await expect(setup.getByRole("heading", { level: 2 })).toHaveText([
+      "1. Turn on what the agent does",
+      "2. Connect your AI",
+      "3. Choose how often",
+      "4. Have your AI schedule it",
+    ])
+    const step = (n: string) => setup.getByRole("listitem").filter({ has: page.getByRole("heading", { name: n }) })
+    await expect(step("3. Choose how often").getByRole("list", { name: "How often" })).toBeVisible()
+    const schedule = step("4. Have your AI schedule it")
+    // The first way offered is the person's own AI: the setup prompt, at the cadence step 3 holds.
+    await expect(schedule.getByRole("tab", { name: "Your AI's scheduled tasks" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+    // A cloud task is made from the setup prompt, so the routine form is not offered beside it.
+    await expect(schedule.getByRole("tablist", { name: "Where it runs" }).getByRole("tab")).toHaveText([
+      "Your AI's scheduled tasks",
+      "cron",
+      "systemd timer",
+    ])
+    await expect(schedule.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
+    await expect(schedule).toContainText("Set up a scheduled task for me that runs on its own, with nobody watching.")
+    // Claude Code's cloud tasks take claude.ai's connectors, never a server added in its CLI.
+    await schedule.getByRole("button", { name: "About scheduled tasks" }).click()
+    await expect(page.locator("[data-slot=tooltip-content]")).toContainText("not one added with claude mcp add")
+    await expect(schedule).toContainText("How often: every hour")
+    await page.getByRole("combobox", { name: "Intrusion hunting" }).selectOption({ label: "Every day" })
+    await expect(schedule).toContainText("How often: every day")
+  })
+
+  test("a scheduler of the person's own gets what each run does, and the file it reads it from", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    const setup = page.getByRole("list", { name: "Setup" })
+    for (const way of ["cron", "systemd timer"]) {
+      await page.getByRole("tab", { name: way }).click()
+      await expect(setup.getByText("Intrusion hunting, saved as ~/guardian-hunt-prompt.txt", { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+      await expect(setup.locator("pre").last()).toContainText("~/guardian-hunt-prompt.txt")
+    }
+  })
+
+  test("the header copies the hunt's setup prompt, and opens Setup where the AIs can't schedule it", async ({ page }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.goto("/protect/agent?tab=findings")
+    await page.getByRole("button", { name: "Copy the setup prompt", exact: true }).click()
+    await expect(toast(page, "Setup prompt copied.")).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(setupPromptOf("hunt", 60))
+
+    await huntIs(page, { cadenceMinutes: 15 })
+    await page.goto("/protect/agent?tab=findings")
+    await page.getByRole("button", { name: "Open Setup", exact: true }).click()
+    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
+    // On Setup it would lead nowhere: step 4 says why.
+    await expect(page.getByRole("button", { name: "Open Setup", exact: true })).toHaveCount(0)
+  })
+
+  test("a clipboard that refuses the setup prompt says where on Setup to copy it", async ({ page }) => {
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new DOMException("Denied", "NotAllowedError"))
+    })
+    await page.goto("/protect/agent?tab=findings")
+    await page.getByRole("button", { name: "Copy the setup prompt", exact: true }).click()
+    await expect(toast(page, "Clipboard access was denied. Copy the setup prompt from Setup's step 4.")).toBeVisible()
+  })
+
+  test("with no runs yet, the Runs tab points at where the AI is given its schedule", async ({ page }) => {
+    await page.route("**/api/guardian/agent/runs?*", (route) =>
+      route.request().method() === "GET" ? route.fulfill({ json: { items: [], next: null } }) : route.fallback()
+    )
+    await page.goto("/protect/agent?tab=runs")
+    await expect(page.getByText("Setup's step 4 has your AI schedule it.", { exact: false })).toBeVisible()
   })
 
   test("unlinking a client asks first, then stops it", async ({ page }) => {
@@ -439,7 +527,7 @@ test.describe("the Agent page's findings, decided", () => {
     const doing = page.getByText(/ · hunting /)
     await expect(doing).toBeVisible()
     await page.getByRole("tab", { name: "Setup" }).click()
-    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
     // The header's mark, and Setup's own for the task while Setup is open.
     const mark = page.getByText(/^Checked in \d+m ago$/)
     await expect(mark).toHaveCount(2)
@@ -784,11 +872,11 @@ test.describe("the Agent page's setup, changed", () => {
     })
     await page.goto("/protect/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "Loading the prompts…" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
     release()
-    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toBeVisible()
   })
 
   test("prompts the tasks could not be read for are not written from a guess", async ({ page }) => {
@@ -803,7 +891,7 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(failed).toBeVisible()
     await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible()
     await expect(page.getByText(/start the last/)).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
   })
 
   test("prompts already read stay when a later read of the tasks fails", async ({ page }) => {
@@ -817,7 +905,7 @@ test.describe("the Agent page's setup, changed", () => {
         : route.fulfill({ status: 503, json: { message: "The API cannot be reached. Try again in a moment." } })
     })
     await page.goto("/protect/agent?tab=setup")
-    const copy = page.getByRole("button", { name: "Copy the intrusion hunting prompt" })
+    const copy = page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })
     await expect(copy).toBeVisible()
     // A cadence change reads the tasks again, which fails: what was read, with the change, stays.
     const failedRead = page.waitForResponse(
@@ -841,25 +929,36 @@ test.describe("the Agent page's setup, changed", () => {
 
   for (const [cadenceMinutes, span] of [
     [1440, "day"],
-    // A routine runs hourly at most: a shorter cadence still falls back an hour.
+    // A cloud task runs hourly at most: a shorter cadence still falls back an hour.
     [15, "hour"],
   ] as const) {
     test(`a hunt every ${cadenceMinutes} minutes falls back the last ${span} when it cannot read its last check-in`, async ({
       page,
     }) => {
-      await page.route("**/api/guardian/agent/tasks", async (route) => {
-        if (route.request().method() !== "GET") return route.fallback()
-        const res = await route.fetch()
-        const tasks = (await res.json()) as { task: string }[]
-        await route.fulfill({
-          response: res,
-          json: tasks.map((t) => (t.task === "hunt" ? { ...t, cadenceMinutes } : t)),
-        })
-      })
+      await huntIs(page, { cadenceMinutes })
       await page.goto("/protect/agent?tab=setup")
+      // The run's own prompt, which a scheduler of the person's own reads.
+      await page.getByRole("tab", { name: "cron" }).click()
       await expect(page.getByText(`start the last ${span} before now`)).toBeVisible()
     })
   }
+
+  test("a task run more often than hourly gets no setup prompt: the AIs' scheduled tasks run hourly at most", async ({
+    page,
+  }) => {
+    await huntIs(page, { cadenceMinutes: 15 })
+    await page.goto("/protect/agent?tab=setup")
+    const setup = page.getByRole("list", { name: "Setup" })
+    await expect(setup).toContainText(
+      "Intrusion hunting is set to every 15 minutes, and scheduled tasks in Claude and ChatGPT run hourly at most. Set it to Every hour in step 3, or run it with cron or a systemd timer."
+    )
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toHaveCount(0)
+    await expect(setup).not.toContainText("Set up a scheduled task for me")
+    // A scheduler of the person's own keeps it.
+    await page.getByRole("tab", { name: "cron" }).click()
+    await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+    await expect(setup.locator("pre").last()).toContainText("*/15 * * * *")
+  })
 
   test("the realm scope stays on every tab, as the top bar's does wide: the findings' count follows it", async ({
     page,
@@ -965,15 +1064,6 @@ test.describe("Protect's overview", () => {
     await expect(section(page, "Secure network")).toHaveCount(0)
     expect(asked.filter((p) => /\/(findings|agent)\b/.test(p))).toEqual([])
   })
-
-  /** The tasks as the API answers them, the hunt's changed. */
-  const huntIs = (page: Page, change: Record<string, unknown>) =>
-    page.route("**/api/guardian/agent/tasks", async (route) => {
-      if (route.request().method() !== "GET") return route.continue()
-      const res = await route.fetch()
-      const tasks = (await res.json()) as { task: string }[]
-      await route.fulfill({ response: res, json: tasks.map((t) => (t.task === "hunt" ? { ...t, ...change } : t)) })
-    })
 
   test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {
     await huntIs(page, { state: "overdue" })
