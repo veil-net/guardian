@@ -712,7 +712,7 @@ function HowOften({
           <CadenceRow key={t.task} task={t} stale={stale} />
         ))}
       </ul>
-      <p className="text-xs text-muted-foreground">Guardian marks a task overdue once twice this passes with no check-in.</p>
+      <p className="text-xs text-muted-foreground">Guardian marks a task overdue once twice this passes since its last check-in.</p>
     </div>
   )
 }
@@ -764,7 +764,7 @@ function Schedule({
       ) : (
         <p className="text-xs text-muted-foreground">
           {AI_SCHEDULE.note}{" "}
-          <InfoTip label="About scheduled tasks" className="align-middle">
+          <InfoTip label="About scheduled tasks">
             {AI_SCHEDULE.more}
           </InfoTip>
         </p>

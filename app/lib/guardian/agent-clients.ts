@@ -261,10 +261,10 @@ export function promptOf(task: AgentTask, cadenceMinutes: number): string {
 }
 
 /**
- * What a task's runs may use besides guardian, said both ways: in words, for
- * the AI that schedules it, and as the tools a headless run is allowed (only
- * those may run) -- guardian's, and for the plan the web search and fetch its
- * research needs. And the name its scheduled task is saved under.
+ * What a task's runs may use, said both ways: in words, for the AI that
+ * schedules it, and as the tools a headless run is allowed (only those may
+ * run) -- guardian, and for the plan the web search and fetch its research
+ * needs. And the name its scheduled task is saved under.
  */
 const RUNS: Record<AgentTask, { name: string; tools: string; allowedTools: string }> = {
   hunt: { name: "guardian: intrusion hunting", tools: "the guardian connector", allowedTools: `"mcp__guardian__*"` },
@@ -284,7 +284,8 @@ const RUNS: Record<AgentTask, { name: string; tools: string; allowedTools: strin
  * that cannot reach guardian, or has a tool that asks first, has nobody to
  * answer it, so the AI is asked to say so. It shows the task before saving it,
  * names the nearest schedule it can keep that runs at least as often (a slower
- * one leaves gaps the run prompt's fallback span does not cover), and runs it
+ * one can leave the task overdue, and where a run cannot read its last
+ * check-in, its fallback span of one cadence leaves a gap), and runs it
  * once, so the page shows a check-in.
  */
 export function setupPromptOf(task: AgentTask, cadenceMinutes: number): string {
@@ -316,7 +317,7 @@ export const AI_SCHEDULE = {
   label: "Your AI's scheduled tasks",
   note: "Paste it into a new chat in Claude or ChatGPT, or after /schedule in Claude Code. It runs in their cloud, hourly at most, so guardian must be reachable from the internet.",
   /** What the note leaves out: where each AI takes it, and what it needs there. */
-  more: "Claude takes it in claude.ai, Claude Desktop or Cowork. Claude Code's /schedule uses your claude.ai connectors, not one added with claude mcp add, so connect guardian on step 2's claude.ai tab first. ChatGPT's help doesn't say whether a scheduled task can use a custom connector; the prompt asks it to tell you if it can't.",
+  more: "Claude Code's /schedule uses your claude.ai connectors, not one added with claude mcp add: connect guardian on step 2's claude.ai and Claude Desktop tab first. ChatGPT's help doesn't say whether a scheduled task can use a custom connector; the prompt asks it to say so if it can't.",
   /** Whether their scheduled tasks can run a task this often: a task asked for more often gets no setup prompt. */
   can: (minutes: number) => minutes >= CLOUD_MIN_MINUTES,
   /** In place of the setup prompt of a task run more often than that. */

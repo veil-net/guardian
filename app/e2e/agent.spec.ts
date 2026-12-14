@@ -14,18 +14,14 @@ import {
 } from "./fixtures"
 import { setupPromptOf } from "@/lib/guardian/agent-clients"
 
-/** The fixtures' agent, its hunt expected every `minutes`: `GET /agent/tasks` answered so. Call it before the navigation. */
-async function huntEvery(page: Page, minutes: number) {
-  await page.route("**/api/guardian/agent/tasks", async (route) => {
+/** The fixtures' agent's hunt with `change` laid over it, as `GET /agent/tasks` answers it. Call it before the navigation. */
+const huntIs = (page: Page, change: Record<string, unknown>) =>
+  page.route("**/api/guardian/agent/tasks", async (route) => {
     if (route.request().method() !== "GET") return route.fallback()
     const res = await route.fetch()
     const tasks = (await res.json()) as { task: string }[]
-    await route.fulfill({
-      response: res,
-      json: tasks.map((t) => (t.task === "hunt" ? { ...t, cadenceMinutes: minutes } : t)),
-    })
+    await route.fulfill({ response: res, json: tasks.map((t) => (t.task === "hunt" ? { ...t, ...change } : t)) })
   })
-}
 
 /**
  * Protect's Agent page: what a person's own AI agent found in the realms they
@@ -311,7 +307,7 @@ test.describe("the Agent page", () => {
     await expect(toast(page, "Setup prompt copied.")).toBeVisible()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(setupPromptOf("hunt", 60))
 
-    await huntEvery(page, 15)
+    await huntIs(page, { cadenceMinutes: 15 })
     await page.goto("/protect/agent?tab=findings")
     await page.getByRole("button", { name: "Open Setup", exact: true }).click()
     await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
@@ -939,7 +935,7 @@ test.describe("the Agent page's setup, changed", () => {
     test(`a hunt every ${cadenceMinutes} minutes falls back the last ${span} when it cannot read its last check-in`, async ({
       page,
     }) => {
-      await huntEvery(page, cadenceMinutes)
+      await huntIs(page, { cadenceMinutes })
       await page.goto("/protect/agent?tab=setup")
       // The run's own prompt, which a scheduler of the person's own reads.
       await page.getByRole("tab", { name: "cron" }).click()
@@ -950,7 +946,7 @@ test.describe("the Agent page's setup, changed", () => {
   test("a task run more often than hourly gets no setup prompt: the AIs' scheduled tasks run hourly at most", async ({
     page,
   }) => {
-    await huntEvery(page, 15)
+    await huntIs(page, { cadenceMinutes: 15 })
     await page.goto("/protect/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await expect(setup).toContainText(
@@ -1070,14 +1066,6 @@ test.describe("Protect's overview", () => {
   })
 
   /** The tasks as the API answers them, the hunt's changed. */
-  const huntIs = (page: Page, change: Record<string, unknown>) =>
-    page.route("**/api/guardian/agent/tasks", async (route) => {
-      if (route.request().method() !== "GET") return route.continue()
-      const res = await route.fetch()
-      const tasks = (await res.json()) as { task: string }[]
-      await route.fulfill({ response: res, json: tasks.map((t) => (t.task === "hunt" ? { ...t, ...change } : t)) })
-    })
-
   test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {
     await huntIs(page, { state: "overdue" })
     await page.goto("/protect")

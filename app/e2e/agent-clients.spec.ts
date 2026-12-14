@@ -159,7 +159,7 @@ test("a setup prompt asks for the task's own cadence, and for the nearest the AI
   expect(setupPromptOf("quantum-safety", 10080)).toContain("How often: every week\n")
   expect(setupPromptOf("hunt", 2 * 1440)).toContain("How often: every 2 days\n")
   expect(setupPromptOf("hunt", 90)).toContain("How often: every 90 minutes\n")
-  // A slower schedule would leave gaps the run's fallback span does not cover.
+  // A slower schedule can leave the task overdue, and a gap where a run falls back one cadence.
   expect(setupPromptOf("hunt", 360)).toContain(
     "If you can't run it every 6 hours, tell me and suggest the nearest schedule you can that runs at least as often."
   )
