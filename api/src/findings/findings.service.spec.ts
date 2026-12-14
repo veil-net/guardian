@@ -290,7 +290,34 @@ describe('FindingsService', () => {
           ],
         }),
       ).rejects.toThrow(/a probes query groups by no `stage`/);
+      // A flows query is held to flows' filters too: a probe's is refused, not dropped.
+      await expect(
+        service().report(REALM, AGENT, query({ direction: 'outbound', ...W })),
+      ).rejects.toThrow(/a flows query takes no `direction` filter/);
       expect(statements).toEqual([]);
+
+      // A refusal summary sorted by its own size, and a probe search, are saved.
+      realmHas(null);
+      await expect(
+        service().report(REALM, AGENT, {
+          ...REPORT,
+          queries: [
+            {
+              tool: 'summarize_flow_records',
+              arguments: {
+                kind: 'refusals',
+                groupBy: ['stage'],
+                sort: 'refusals',
+                ...W,
+              },
+            },
+            {
+              tool: 'search_flow_records',
+              arguments: { kind: 'probes', direction: 'outbound', ...W },
+            },
+          ],
+        }),
+      ).resolves.toMatchObject({ outcome: 'created' });
 
       realmHas(null);
       await expect(
