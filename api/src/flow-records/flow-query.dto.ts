@@ -587,6 +587,16 @@ export class FlowSummaryDto extends KindFilterDto {
 }
 
 /**
+ * What a comparison groups by: neither a time bucket, which no baseline
+ * shares, nor an outcome, which an anchor that starts sending them would make
+ * new in every group.
+ */
+export const COMPARE_GROUPS = GROUPS.filter(
+  (g) => g !== 'time' && g !== 'outcome',
+);
+export type CompareGroup = Exclude<Group, 'time' | 'outcome'>;
+
+/**
  * `POST …/flow-records/compare`: the groups in the window (`from`, `to`) that
  * never appear in the baseline, which ends by the window's start, such as a
  * process reaching a server for the first time.
@@ -601,8 +611,8 @@ export class FlowCompareDto extends GroupedQueryDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(3)
-  @IsIn(GROUPS.filter((g) => g !== 'time'), { each: true })
-  groupBy!: Exclude<Group, 'time'>[];
+  @IsIn(COMPARE_GROUPS, { each: true })
+  groupBy!: CompareGroup[];
 }
 
 /**

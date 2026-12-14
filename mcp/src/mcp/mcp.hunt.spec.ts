@@ -459,6 +459,72 @@ describe('MCP: hunting intrusions', () => {
     });
   });
 
+  it('compares flow records alone, refusing another kind, its filters or an outcome grouping', async () => {
+    as(HUNTER);
+    api.post.mockResolvedValue({ groups: [], truncated: false, untrusted: [] });
+    const windows = {
+      realmId: REALM,
+      baselineFrom: '2026-12-06T00:00:00Z',
+      baselineTo: '2026-12-13T00:00:00Z',
+      groupBy: ['process'],
+    };
+    for (const args of [
+      { kind: 'probes' },
+      { kind: 'refusals' },
+      { stage: ['knock'] },
+      { direction: 'outbound' },
+      { prober: '10.0.0.0/8' },
+      { groupBy: ['outcome'] },
+    ]) {
+      const out = await rpc<{ isError?: boolean }>('tools/call', {
+        name: 'compare_flow_windows',
+        arguments: { ...windows, ...args },
+      });
+      expect(out.isError).toBe(true);
+    }
+    expect(api.post).not.toHaveBeenCalled();
+
+    // `kind: "flows"` is what it reads anyway, and the API is not asked about it.
+    await call('compare_flow_windows', { ...windows, kind: 'flows' });
+    expect(api.post).toHaveBeenLastCalledWith(
+      `/realms/${REALM}/flow-records/compare`,
+      CTX,
+      {
+        baselineFrom: '2026-12-06T00:00:00Z',
+        baselineTo: '2026-12-13T00:00:00Z',
+        groupBy: ['process'],
+      },
+    );
+
+    // Nor is a comparison of another kind saved with a finding.
+    const out = await rpc<{ isError?: boolean }>('tools/call', {
+      name: 'report_finding',
+      arguments: {
+        realmId: REALM,
+        key: 'new-talker',
+        title: 'New talker',
+        summary: 'Something new.',
+        severity: 'low',
+        category: 'other',
+        confidence: 'low',
+        queries: [
+          {
+            tool: 'compare_flow_windows',
+            arguments: {
+              ...windows,
+              realmId: undefined,
+              from: '2026-12-13T00:00:00Z',
+              to: '2026-12-13T01:00:00Z',
+              kind: 'refusals',
+            },
+          },
+        ],
+      },
+    });
+    expect(out.isError).toBe(true);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   it('takes no probe summary’s or refusal’s id for a flow record’s', async () => {
     as(HUNTER);
     for (const [name, args] of [

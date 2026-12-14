@@ -88,6 +88,15 @@ describe('flow query DTOs', () => {
           expect.stringMatching(/^each value in groupBy/),
         ]),
       );
+      // An outcome is no grouping a comparison takes: across an anchor that
+      // starts sending outcomes, every group would come back new.
+      expect(
+        flowQueryProblems('compare_flow_windows', {
+          baselineFrom: '2026-12-06T00:00:00Z',
+          baselineTo: '2026-12-13T00:00:00Z',
+          groupBy: ['outcome'],
+        }),
+      ).toEqual([expect.stringMatching(/^each value in groupBy/)]);
     });
   });
 

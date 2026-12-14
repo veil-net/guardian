@@ -610,14 +610,45 @@ const SUMMARIZE = {
     ),
   limit: ROWS,
 };
+/**
+ * A comparison reads flow records alone. Another kind, or a probe or refusal
+ * filter, is refused here: left out of the schema, the SDK would drop it, and
+ * the comparison would run over flows as if it had not been asked.
+ */
+const NOT_COMPARED = Object.fromEntries(
+  Object.keys(KIND_FILTER)
+    .filter((k) => k !== 'kind')
+    .map((k) => [
+      k,
+      z
+        .never()
+        .optional()
+        .describe('Probes and refusals only: a comparison takes none'),
+    ]),
+);
 const COMPARE = {
   ...FILTER,
+  kind: z
+    .literal('flows')
+    .optional()
+    .describe('Flow records alone: a comparison takes no other kind'),
+  ...NOT_COMPARED,
   baselineFrom: TIME,
   baselineTo: TIME,
   groupBy: z
-    .array(z.enum(GROUPS.filter((g) => g !== 'time') as [string, ...string[]]))
+    .array(
+      z.enum(
+        GROUPS.filter((g) => g !== 'time' && g !== 'outcome') as [
+          string,
+          ...string[],
+        ],
+      ),
+    )
     .min(1)
-    .max(3),
+    .max(3)
+    .describe(
+      'Up to three groupings of flows; not `time`, nor `outcome`, which an anchor that starts sending outcomes would make new everywhere',
+    ),
   sort: SORT_GROUPS,
   limit: ROWS,
 };
@@ -676,7 +707,10 @@ function saved(
         `queries[${i}].arguments are not what ${q.tool} takes, with the \`from\` and \`to\` it ran over:\n${z.prettifyError(parsed.error)}`,
       );
     }
-    return { ...q, arguments: parsed.data };
+    const args: Record<string, unknown> = { ...parsed.data };
+    // A comparison's `kind` can only be flows, which the API's route does not take.
+    if (q.tool === 'compare_flow_windows') delete args.kind;
+    return { ...q, arguments: args };
   });
 }
 
@@ -740,7 +774,8 @@ export function registerHuntTools(
       inputSchema: { realmId: REALM, ...COMPARE },
       annotations: READ_ONLY,
     },
-    async ({ realmId, ...rest }) =>
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    async ({ realmId, kind, ...rest }) =>
       markGroups(await api.post(`${store(realmId)}/compare`, ctx, rest)),
   );
 
