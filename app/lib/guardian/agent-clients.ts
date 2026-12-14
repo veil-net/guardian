@@ -26,6 +26,21 @@
  *   claude.ai's connectors.
  *   https://code.claude.com/docs/en/mcp, /headless, /permissions, /routines
  *
+ * And how each schedules a task from a chat, checked on 14 Dec 2026:
+ *
+ * - Claude (chat, Desktop, Cowork): describe the task and how often in plain
+ *   words; Claude shows the name, schedule and instructions before saving.
+ *   Hourly, daily, weekly or on weekdays, with the person's connectors; a
+ *   connector tool set to "Always ask" can leave a run waiting or without it.
+ *   https://support.claude.com/en/articles/13854387
+ * - Claude Code: `/schedule` makes the same cloud task from a conversation,
+ *   at most hourly (a custom cron line more often is refused), with claude.ai's
+ *   connectors. `/loop` runs only while its session is open.
+ *   https://code.claude.com/docs/en/routines, /scheduled-tasks
+ * - ChatGPT: ask in a chat for a task; paid plans repeat it up to hourly, Free
+ *   once a day. Its page does not say whether a task reaches a custom MCP
+ *   server. https://help.openai.com/en/articles/10291617
+ *
  * Nothing here holds the secret: it is shown once, when the account is made
  * or its secret rotated, and every step names where it goes.
  */
@@ -239,6 +254,43 @@ export function promptOf(task: AgentTask, cadenceMinutes: number): string {
     "and from 7 days before that, the realm, the records you examined (the inventory's pairs), findingsWritten 0 and a short " +
     "summary. In Claude Code, /mcp__guardian__update_pqc_plan gives these steps for one realm at a time."
   )
+}
+
+/** The name a scheduled task is saved under in the person's AI, and what it may use besides guardian. */
+const SCHEDULED: Record<AgentTask, { name: string; tools: string }> = {
+  hunt: { name: "guardian: intrusion hunting", tools: "the guardian connector" },
+  "quantum-safety": {
+    name: "guardian: quantum-safety plan",
+    tools: "the guardian connector, and web search for the vendor research",
+  },
+}
+
+/**
+ * What a person pastes into their AI to have it schedule a task: the task's
+ * name, its cadence and the tools it uses, with `promptOf`'s run prompt whole
+ * between marks, as what each run does. A scheduled run has nobody to answer
+ * a tool that asks first, so the AI is asked to say where one does; it shows
+ * the task before saving it, names the nearest schedule it can keep where it
+ * cannot keep this one, and runs it once, so the page shows a check-in.
+ */
+export function setupPromptOf(task: AgentTask, cadenceMinutes: number): string {
+  const { name, tools } = SCHEDULED[task]
+  const often = cadenceOf(cadenceMinutes).label.toLowerCase()
+  return [
+    "Set up a scheduled task for me that runs on its own, with nobody watching.",
+    "",
+    `Name: ${name}`,
+    `How often: ${often}`,
+    `Tools: ${tools}. If any of them asks before it runs, tell me, since a scheduled run can't wait for my answer.`,
+    "",
+    "Each run does exactly this:",
+    '"""',
+    promptOf(task, cadenceMinutes),
+    '"""',
+    "",
+    `If you can't run it ${often}, tell me and suggest the nearest schedule you can. Show me the task before you save it. ` +
+      "Once it's saved, run it once now if you can, so guardian's Agent page shows it checked in.",
+  ].join("\n")
 }
 
 /** The file each task's prompt is kept in, where a scheduler reads it. */

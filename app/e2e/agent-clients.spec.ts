@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-import { cadenceOf, CLIENTS, promptOf, SCHEDULES } from "@/lib/guardian/agent-clients"
+import { cadenceOf, CLIENTS, promptOf, SCHEDULES, setupPromptOf } from "@/lib/guardian/agent-clients"
 
 // Words, not a screen: one project reads them.
 test.skip(({ isMobile }) => isMobile, "the same words on every screen")
@@ -125,4 +125,36 @@ test("a cloud task's trigger is one its dialog offers", () => {
   expect(routines.text([{ task: "hunt", minutes: 1440 }])).toContain("Schedule, Daily")
   expect(routines.text([{ task: "hunt", minutes: 360 }])).toContain("Custom, 0 */6 * * * (UTC)")
   expect(routines.text([{ task: "hunt", minutes: 360 }])).not.toContain("Every 6 hours")
+})
+
+test("a setup prompt asks the AI to schedule the task, carrying what each run does word for word", () => {
+  for (const [task, minutes] of [
+    ["hunt", 60],
+    ["quantum-safety", 10080],
+  ] as const) {
+    const setup = setupPromptOf(task, minutes)
+    // The run's own prompt, whole, between marks the AI keeps it inside.
+    expect(setup).toContain(`"""\n${promptOf(task, minutes)}\n"""`)
+    expect(setup).toMatch(/^Set up a scheduled task for me that runs on its own, with nobody watching\./)
+    // A scheduled run cannot wait for anyone, nor can a setup that guessed: it is shown first, then tried.
+    expect(setup).toContain("If any of them asks before it runs, tell me, since a scheduled run can't wait for my answer.")
+    expect(setup).toContain("Show me the task before you save it.")
+    expect(setup).toContain("run it once now if you can")
+  }
+  expect(setupPromptOf("hunt", 60)).toContain("Name: guardian: intrusion hunting\n")
+  expect(setupPromptOf("hunt", 60)).toContain("Tools: the guardian connector.")
+  expect(setupPromptOf("quantum-safety", 10080)).toContain("Name: guardian: quantum-safety plan\n")
+  // The plan's research reads vendors' pages.
+  expect(setupPromptOf("quantum-safety", 10080)).toContain("Tools: the guardian connector, and web search")
+})
+
+test("a setup prompt asks for the task's own cadence, and for the nearest the AI can keep where it can't", () => {
+  expect(setupPromptOf("hunt", 60)).toContain("How often: every hour\n")
+  expect(setupPromptOf("hunt", 360)).toContain("How often: every 6 hours\n")
+  expect(setupPromptOf("hunt", 1440)).toContain("How often: every day\n")
+  expect(setupPromptOf("quantum-safety", 10080)).toContain("How often: every week\n")
+  expect(setupPromptOf("hunt", 2 * 1440)).toContain("How often: every 2 days\n")
+  expect(setupPromptOf("hunt", 360)).toContain(
+    "If you can't run it every 6 hours, tell me and suggest the nearest schedule you can."
+  )
 })
