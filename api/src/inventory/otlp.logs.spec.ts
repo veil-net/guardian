@@ -323,6 +323,35 @@ describe('observedFlows', () => {
     expect(observedFlows(body).flows).toHaveLength(1);
   });
 
+  it('skips a flow or probe whose id is no whole number, and keeps the rest', () => {
+    const body = exportLogs(NODE, [
+      observedFlow(),
+      observedFlow(),
+      observedProbe(),
+      observedProbe(),
+    ]) as {
+      resourceLogs: {
+        scopeLogs: {
+          logRecords: { attributes: { key: string; value: unknown }[] }[];
+        }[];
+      }[];
+    };
+    const records = body.resourceLogs[0].scopeLogs[0].logRecords;
+    // OTLP's JSON lets a sender write the id as a double: 7.5, or 2^53 + 2,
+    // which BigInt could not take, or could take only rounded.
+    const id = (i: number, key: string, value: unknown) => {
+      const kv = records[i].attributes.find((a) => a.key === key);
+      if (kv) kv.value = value;
+    };
+    id(1, `${P}id`, { doubleValue: 7.5 });
+    id(3, 'anchor.observed_probe.id', { doubleValue: 2 ** 53 + 2 });
+
+    const read = observedFlows(body);
+    expect(read).toMatchObject({ skipped: 2 });
+    expect(read.flows).toHaveLength(1);
+    expect(read.probes).toHaveLength(1);
+  });
+
   it('skips every record of a resource that names no node', () => {
     const body = exportLogs(NODE, [observedFlow()]) as {
       resourceLogs: { resource: { attributes: unknown[] } }[];

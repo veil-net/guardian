@@ -431,12 +431,12 @@ function observedProbe(
   };
 
   const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
-  const probeId = a.get(`${Q}id`);
+  const probeId = recordId(a.get(`${Q}id`));
   const direction = text(`${Q}direction`);
   const source = text(`${Q}source`);
   if (
     !nodeId ||
-    (typeof probeId !== 'bigint' && typeof probeId !== 'number') ||
+    probeId === null ||
     direction === null ||
     !DIRECTIONS.has(direction) ||
     (source !== 'interfaces' && source !== 'overlay')
@@ -452,7 +452,7 @@ function observedProbe(
 
   return {
     nodeId,
-    probeId: String(probeId),
+    probeId,
     endReason: text(`${Q}end_reason`) ?? 'unknown',
     start: start <= end ? start : end,
     end,
@@ -503,7 +503,7 @@ function observedFlow(
   const int = (key: string) => integer(a.get(key));
 
   const nodeId = bounded(resource.get('guardian_node'), MAX_SHAPE);
-  const flowId = a.get(`${P}id`);
+  const flowId = recordId(a.get(`${P}id`));
   const source = text(`${P}source`);
   const server = text('server.address', MAX_NAME);
   const serverPort = int('server.port');
@@ -512,7 +512,7 @@ function observedFlow(
 
   if (
     !nodeId ||
-    (typeof flowId !== 'bigint' && typeof flowId !== 'number') ||
+    flowId === null ||
     (source !== 'interfaces' && source !== 'overlay') ||
     !server ||
     serverPort === null ||
@@ -532,7 +532,7 @@ function observedFlow(
 
   return {
     nodeId,
-    flowId: String(flowId),
+    flowId,
     endReason: text(`${P}end_reason`, MAX_TEXT) ?? 'unknown',
     start: start <= end ? start : end,
     end,
@@ -699,6 +699,16 @@ function int64(v: unknown): bigint | undefined {
         ? BigInt(v)
         : undefined;
   return n !== undefined && n >= INT64_MIN && n <= INT64_MAX ? n : undefined;
+}
+
+/**
+ * A record's id as its decimal string: an int64, or a double that is a whole
+ * number BigInt takes exactly. A fraction, or a double past 2^53, is no id.
+ */
+function recordId(v: Value | undefined): string | null {
+  if (typeof v === 'bigint') return String(v);
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return String(v);
+  return null;
 }
 
 /** A value as a safe integer, or null. */
