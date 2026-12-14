@@ -712,7 +712,9 @@ function HowOften({
           <CadenceRow key={t.task} task={t} stale={stale} />
         ))}
       </ul>
-      <p className="text-xs text-muted-foreground">Guardian marks a task overdue once twice this passes since its last check-in.</p>
+      <p className="text-xs text-muted-foreground">
+        Guardian marks a task overdue once twice this passes since a realm it covers was last checked in.
+      </p>
     </div>
   )
 }

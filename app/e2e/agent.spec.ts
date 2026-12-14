@@ -1065,7 +1065,6 @@ test.describe("Protect's overview", () => {
     expect(asked.filter((p) => /\/(findings|agent)\b/.test(p))).toEqual([])
   })
 
-  /** The tasks as the API answers them, the hunt's changed. */
   test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {
     await huntIs(page, { state: "overdue" })
     await page.goto("/protect")
