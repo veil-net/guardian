@@ -866,9 +866,14 @@ export function ActiveThumb({ layoutId, className }: { layoutId: string; classNa
   )
 }
 
-/** A tab trigger whose active look is the sliding `ActiveThumb`, not its own. */
+/**
+ * A tab trigger whose active look is the sliding `ActiveThumb`, not its own.
+ * The primitive's underline (`after:`), which only the line variant shows,
+ * sits 5 px below the trigger, past the list's foot: drawn even unseen, it
+ * made a list in a sideways-scrolling box scroll up and down too.
+ */
 export const thumbTrigger =
-  "data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
+  "after:hidden data-active:bg-transparent group-data-[variant=default]/tabs-list:data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent"
 
 export interface SegmentItem<T extends string> {
   value: T

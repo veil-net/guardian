@@ -1,8 +1,9 @@
-import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, test } from "./fixtures"
+import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, tabsThatScrollVertically, test } from "./fixtures"
 
 /**
- * Every route: its heading, its tab title, no sideways scroll, white text on the
- * accent, and no accessibility violations.
+ * Every route: its heading, its tab title, no sideways scroll, no row of tabs
+ * that scrolls up and down, white text on the accent, and no accessibility
+ * violations.
  */
 const ROUTES = [
   { path: "/login", heading: "Sign in", title: "Sign in · Guardian" },
@@ -78,6 +79,7 @@ test.describe("every route @sweep", () => {
       await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(r.title)
       expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
+      expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
       expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
       await expectAccessible()
     })
@@ -99,6 +101,7 @@ test.describe("an outside auditor's every route @sweep", () => {
       await expect(page.getByRole("heading", { level: 1, name: r.heading, exact: true })).toBeVisible()
       await expect(page).toHaveTitle(r.title)
       expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
+      expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
       expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
       await expectAccessible()
     })
