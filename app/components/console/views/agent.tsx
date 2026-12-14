@@ -18,7 +18,7 @@ import { RoleRequired } from "@/components/console/states"
 import { useAgentAccount, useAgentTasks } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useAgentSummary, useFlowCoverage } from "@/hooks/use-findings"
-import { promptOf } from "@/lib/guardian/agent-clients"
+import { AI_SCHEDULE, setupPromptOf } from "@/lib/guardian/agent-clients"
 import { listWords } from "@/lib/guardian/format"
 
 const TITLE = "Agent"
@@ -96,7 +96,16 @@ function Agent() {
               <Button onClick={() => g.openModal({ kind: "agent-turn-on", task: first })}>Turn on the agent</Button>
             )
           : // Written for the hunt's cadence, so only once the tasks have said it.
-            account.data?.tasks.hunt && hunt && <CopyPrompt cadence={hunt.cadenceMinutes} />}
+            account.data?.tasks.hunt &&
+            hunt && (
+              <CopyPrompt
+                cadence={hunt.cadenceMinutes}
+                openSetup={() => {
+                  set({ tab: "setup" })
+                  toPageTop()
+                }}
+              />
+            )}
       </PageHeader>
       {tab === null ? (
         <Loading label="Loading your agent…" lines={4} />
@@ -120,21 +129,31 @@ function Agent() {
   )
 }
 
-/** The hunting prompt for its cadence, copied: what a person pastes into a client that already has guardian. */
-function CopyPrompt({ cadence }: { cadence: number }) {
+/**
+ * The hunt's setup prompt for its cadence, copied: what a person pastes into
+ * their AI to have it schedule the hunt. A hunt run more often than the AIs'
+ * scheduled tasks can run has none, so the button opens Setup, which says why.
+ */
+function CopyPrompt({ cadence, openSetup }: { cadence: number; openSetup: () => void }) {
   const g = useConsole()
+  if (cadence < AI_SCHEDULE.minMinutes)
+    return (
+      <Button variant="outline" onClick={openSetup}>
+        Open Setup
+      </Button>
+    )
   async function copy() {
     try {
-      await navigator.clipboard.writeText(promptOf("hunt", cadence))
-      g.flash("Prompt copied.")
+      await navigator.clipboard.writeText(setupPromptOf("hunt", cadence))
+      g.flash("Setup prompt copied.")
     } catch {
-      g.flash("Clipboard access was denied. Copy the prompt from Setup's step 3.")
+      g.flash("Clipboard access was denied. Copy the setup prompt from Setup's step 4.")
     }
   }
   return (
     <Button variant="outline" onClick={() => void copy()}>
       <CopyIcon data-icon="inline-start" />
-      Copy the prompt
+      Copy the setup prompt
     </Button>
   )
 }

@@ -12,6 +12,7 @@ import {
   test,
   toast,
 } from "./fixtures"
+import { setupPromptOf } from "@/lib/guardian/agent-clients"
 
 /**
  * Protect's Agent page: what a person's own AI agent found in the realms they
@@ -285,6 +286,36 @@ test.describe("the Agent page", () => {
       await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
       await expect(setup.locator("pre").last()).toContainText("~/guardian-hunt-prompt.txt")
     }
+  })
+
+  test("the header copies the hunt's setup prompt, and opens Setup where the AIs can't schedule it", async ({ page }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.goto("/protect/agent?tab=findings")
+    await page.getByRole("button", { name: "Copy the setup prompt", exact: true }).click()
+    await expect(toast(page, "Setup prompt copied.")).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(setupPromptOf("hunt", 60))
+
+    await page.route("**/api/guardian/agent/tasks", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback()
+      const res = await route.fetch()
+      const tasks = (await res.json()) as { task: string }[]
+      await route.fulfill({
+        response: res,
+        json: tasks.map((t) => (t.task === "hunt" ? { ...t, cadenceMinutes: 15 } : t)),
+      })
+    })
+    await page.goto("/protect/agent?tab=findings")
+    await page.getByRole("button", { name: "Open Setup", exact: true }).click()
+    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
+  })
+
+  test("with no runs yet, the Runs tab points at where the AI is given its schedule", async ({ page }) => {
+    await page.route("**/api/guardian/agent/runs?*", (route) =>
+      route.request().method() === "GET" ? route.fulfill({ json: { items: [], next: null } }) : route.fallback()
+    )
+    await page.goto("/protect/agent?tab=runs")
+    await expect(page.getByText("Setup's step 4 has your AI schedule it.", { exact: false })).toBeVisible()
   })
 
   test("unlinking a client asks first, then stops it", async ({ page }) => {
@@ -827,10 +858,10 @@ test.describe("the Agent page's setup, changed", () => {
     await page.goto("/protect/agent?tab=setup")
     await expect(page.getByRole("status").filter({ hasText: "Loading the prompts…" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
     release()
     await expect(page.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toBeVisible()
   })
 
   test("prompts the tasks could not be read for are not written from a guess", async ({ page }) => {
@@ -845,7 +876,7 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(failed).toBeVisible()
     await expect(failed.getByRole("button", { name: "Retry" })).toBeVisible()
     await expect(page.getByText(/start the last/)).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Copy the prompt", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Copy the setup prompt", exact: true })).toHaveCount(0)
   })
 
   test("prompts already read stay when a later read of the tasks fails", async ({ page }) => {

@@ -161,7 +161,7 @@ export function RunsTab() {
           )}
           {!record.pending && !record.error && lines.length === 0 && (
             <EmptyState title="No runs yet">
-              Each run of your agent checks in here as it finishes. Setup&apos;s step 4 runs it on a schedule.
+              Each run of your agent checks in here as it finishes. Setup&apos;s step 4 has your AI schedule it.
             </EmptyState>
           )}
         </div>
