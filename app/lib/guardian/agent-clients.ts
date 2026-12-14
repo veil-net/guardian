@@ -303,7 +303,7 @@ export const AI_SCHEDULE = {
 }
 
 /** The file each task's prompt is kept in, where a scheduler reads it. */
-const PROMPT_FILE: Record<AgentTask, string> = {
+export const PROMPT_FILE: Record<AgentTask, string> = {
   hunt: "~/guardian-hunt-prompt.txt",
   "quantum-safety": "~/guardian-plan-prompt.txt",
 }
@@ -353,7 +353,7 @@ export const SCHEDULES: ScheduleWay[] = [
   {
     id: "systemd",
     label: "systemd timer",
-    note: "A user timer on a Linux host where Claude Code is set up: one service and timer per task, then systemctl --user enable --now, and loginctl enable-linger so it runs while you are logged out.",
+    note: "A user timer on a Linux host where Claude Code is set up: one service and timer per task, then systemctl --user enable --now, and loginctl enable-linger so it runs while you are logged out. Save each prompt to its file first.",
     text: (runs) =>
       runs
         .flatMap(({ task, minutes }) => [

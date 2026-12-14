@@ -48,6 +48,7 @@ import {
   CADENCES,
   cadenceOf,
   CLIENTS,
+  PROMPT_FILE,
   promptOf,
   SCHEDULES,
   setupPromptOf,
@@ -762,7 +763,7 @@ function Schedule({
         w ? (
           <PromptText
             key={t}
-            title={TASK_WORD[t]}
+            title={`${TASK_WORD[t]}, saved as ${PROMPT_FILE[t]}`}
             prompt={promptOf(t, cadenceMinutes)}
             copyLabel={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`}
           />

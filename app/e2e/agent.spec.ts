@@ -276,6 +276,17 @@ test.describe("the Agent page", () => {
     await expect(schedule).toContainText("How often: every day")
   })
 
+  test("a scheduler of the person's own gets what each run does, and the file it reads it from", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    const setup = page.getByRole("list", { name: "Setup" })
+    for (const way of ["cron", "systemd timer"]) {
+      await page.getByRole("tab", { name: way }).click()
+      await expect(setup.getByText("Intrusion hunting, saved as ~/guardian-hunt-prompt.txt", { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Copy the intrusion hunting prompt" })).toBeVisible()
+      await expect(setup.locator("pre").last()).toContainText("~/guardian-hunt-prompt.txt")
+    }
+  })
+
   test("unlinking a client asks first, then stops it", async ({ page }) => {
     await page.goto("/protect/agent?tab=setup")
     await page.getByRole("list", { name: "Linked clients" }).getByRole("button", { name: "Unlink" }).click()
