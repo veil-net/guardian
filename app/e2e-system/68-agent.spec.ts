@@ -18,6 +18,12 @@ import { node, person } from "./support/state"
  * writes one finding for each, with the records it rests on and the steps it
  * suggests; the console shows them, and nothing suggested has run.
  *
+ * Then what anchor sums up rather than records flow by flow: client scans
+ * ports of web that nothing listens on, which comes back as one probe summary
+ * and no flow records; and a node blocked from the realm keeps trying,
+ * which the members' anchors report as refusals. The script finds both over
+ * MCP by their kind, and the flows it read carry how each went.
+ *
  * What counts as a scan, a new session or a large upload is the script's
  * judgement, as it would be the AI's: guardian has no detection rules.
  *
@@ -37,6 +43,8 @@ test.describe.configure({ mode: "serial" })
 /** Ports web listens on for the scan alone, so every probe is a whole TCP session. */
 const SCAN = Array.from({ length: 40 }, (_, i) => 7000 + i)
 const SSH = 22
+/** Ports nothing on web listens on: a scan of them is refused, so anchor folds it into a probe summary. */
+const CLOSED = Array.from({ length: 40 }, (_, i) => 7100 + i)
 /** A port web never served before: where the upload goes. */
 const SINK = 9000
 const UPLOAD = 64 * 1024 * 1024
@@ -432,6 +440,176 @@ test("the console shows the three findings, and the block it suggested has not r
   const sheet = admin.getByRole("dialog", { name: "Port scan of web from client" })
   await expect(sheet).toContainText("Inspect the host")
   await evidence(admin, "68-agent-finding")
+})
+
+test("client scans ports of web that nothing listens on: one probe summary over MCP, and no flow records", async ({
+  request,
+}) => {
+  const client = new Machine("client")
+  const realmId = node("client").realmId
+  const clientNode = node("client").id
+  const ip = node("web").address!
+  const from = new Date(Date.now() - 5_000).toISOString()
+  // Refused by web's kernel, each in well under a second: a scan sent within a minute.
+  client.run(["sh", "-c", `for p in ${CLOSED.join(" ")}; do socat -T 1 /dev/null TCP:${ip}:$p,connect-timeout=2; done`], {
+    timeoutMs: 120_000,
+  })
+
+  // Reported once none has come for 60 s: as the prompt asks, by kind.
+  type Probe = {
+    id: string
+    endReason: string
+    direction: string
+    prober: string
+    addressSample: string[]
+    targetPorts: number
+    probes: number
+    refused: number
+  }
+  const probes: Probe[] = await eventually(
+    "client's scan of closed ports, as a probe summary",
+    async () => {
+      const page = await tool(request, "search_flow_records", {
+        realmId,
+        from,
+        kind: "probes",
+        nodes: [clientNode],
+        direction: "outbound",
+      })
+      const mine = (page.records as Probe[]).filter((r) => r.addressSample.includes(ip))
+      return mine.some((r) => r.endReason !== "active") ? mine : null
+    },
+    240_000,
+    5_000
+  )
+  // One record for the scan, its probes refused, nearly every port it tried counted.
+  expect(probes, "the scan is one probe summary, not a flow a port").toHaveLength(1)
+  expect(probes[0].targetPorts).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+  expect(probes[0].refused).toBeGreaterThanOrEqual(CLOSED.length * 0.75)
+
+  // A summary by prober finds it too, and the scanned ports made no flow record.
+  const summary = await tool(request, "summarize_flow_records", {
+    realmId,
+    from,
+    kind: "probes",
+    direction: "outbound",
+    groupBy: ["node", "prober"],
+  })
+  expect(summary.kind).toBe("probes")
+  expect((summary.groups as { key: { node: string } }[]).some((g) => g.key.node === clientNode)).toBe(true)
+  const flows = await tool(request, "search_flow_records", { realmId, from, nodes: [clientNode], ports: CLOSED })
+  expect(flows.records, "a refused probe makes no flow record").toEqual([])
+
+  // The scan of open ports earlier is flows, each saying how it went: answered.
+  const open = await tool(request, "search_flow_records", {
+    realmId,
+    from: started,
+    nodes: [clientNode],
+    ports: SCAN,
+    fields: ["id", "outcome", "tcpFlagsToClient"],
+    limit: 100,
+  })
+  const outcomes = new Set((open.records as { outcome: string }[]).map((r) => r.outcome))
+  expect([...outcomes], "every flow says how it went").not.toContain(null)
+  expect(outcomes.has("answered")).toBe(true)
+
+  // Coverage says client sends outcomes, and when its last probe summary came.
+  const coverage = await tool(request, "get_observer_coverage", { realmId })
+  const mine = (coverage.nodes as { nodeId: string; outcomes: boolean; lastProbeAt: string | null }[]).find(
+    (n) => n.nodeId === clientNode
+  )
+  expect(mine?.outcomes).toBe(true)
+  expect(mine?.lastProbeAt).toBeTruthy()
+
+  // Cited by a saved query, with its kind: a finding's records are flow records.
+  const finding = await tool(request, "report_finding", {
+    realmId,
+    key: "system-closed-scan-client-web",
+    title: "Scan of closed ports on web from client",
+    summary: `client tried ${probes[0].targetPorts} ports of web that nothing listens on, in one minute.`,
+    severity: "medium",
+    category: "scanning",
+    confidence: "high",
+    nodes: [clientNode],
+    queries: [
+      {
+        tool: "search_flow_records",
+        arguments: { from, to: new Date().toISOString(), kind: "probes", nodes: [clientNode], direction: "outbound" },
+        label: "client's probe summaries",
+      },
+    ],
+  })
+  expect(finding.id).toBeTruthy()
+})
+
+test("a node blocked from the realm keeps trying, and the members' refusals of it are found over MCP", async ({
+  as,
+  request,
+}) => {
+  const admin = await as("sysadmin")
+  const db = node("db")
+  const realmId = db.realmId
+  const clientAddress = node("client").address!
+  const from = new Date(Date.now() - 5_000).toISOString()
+  const reaches = () =>
+    new Machine("client")
+      .run(["sh", "-c", `printf 'hello\\n' | socat -T 3 - TCP:${db.address}:5432,connect-timeout=5`])
+      .out.trim() === "hello"
+
+  const blocked = await call(admin, "POST", `/realms/${realmId}/nodes/${db.id}/block`, {
+    reason: "system suite: its refusals, for the hunt",
+  })
+  expect(blocked.status, JSON.stringify(blocked.body)).toBeLessThan(300)
+  try {
+    await eventually("client can no longer reach db", () => !reaches(), 120_000, 3_000)
+    // db, told nothing, keeps trying client.
+    const dbMachine = new Machine("db")
+    const knock = () =>
+      dbMachine.run(["sh", "-c", `for i in 1 2 3; do socat -T 2 /dev/null TCP:${clientAddress}:22,connect-timeout=3; done`])
+
+    type Group = { key: { stage: string; reason: string | null; peer: string | null }; refusals: number }
+    const groups: Group[] = await eventually(
+      "client's anchor refusing db, as refusals",
+      async () => {
+        knock()
+        const summary = await tool(request, "summarize_flow_records", {
+          realmId,
+          from,
+          kind: "refusals",
+          nodes: [node("client").id],
+          reason: ["blocked"],
+          groupBy: ["stage", "reason", "peer"],
+        })
+        expect(summary.kind).toBe("refusals")
+        return (summary.groups as Group[]).length ? (summary.groups as Group[]) : null
+      },
+      240_000,
+      10_000
+    )
+    expect(groups.reduce((n, g) => n + g.refusals, 0)).toBeGreaterThan(0)
+    // Only db is blocked: an anchor a refusal names is db's.
+    for (const g of groups) if (g.key.peer !== null) expect(g.key.peer).toBe(db.anchorId)
+
+    // A search of them, as the agent drills down.
+    const page = await tool(request, "search_flow_records", {
+      realmId,
+      from,
+      kind: "refusals",
+      reason: ["blocked"],
+      fields: ["id", "stage", "reason", "count"],
+    })
+    expect(page.records.length).toBeGreaterThan(0)
+    const coverage = await tool(request, "get_observer_coverage", { realmId })
+    expect(
+      (coverage.nodes as { nodeId: string; lastRefusalAt: string | null }[]).find((n) => n.nodeId === node("client").id)
+        ?.lastRefusalAt
+    ).toBeTruthy()
+  } finally {
+    // Every later spec expects db as it was.
+    const lifted = await call(admin, "DELETE", `/realms/${realmId}/nodes/${db.id}/block`)
+    expect(lifted.status, JSON.stringify(lifted.body)).toBeLessThan(300)
+    await eventually("client reaches db again", reaches, 180_000, 3_000)
+  }
 })
 
 test("an AI client links by OAuth: its owner signs in on the approval page, approves, and it redeems the code with PKCE", async ({
