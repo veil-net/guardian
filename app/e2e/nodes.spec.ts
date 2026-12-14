@@ -149,8 +149,12 @@ test.describe("the owner", () => {
     await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
     await sheet.getByRole("button", { name: "Edit owner of gateway-2" }).click()
     const form = sheet.getByRole("form", { name: "Edit owner of gateway-2" })
-    await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Rhea Okafor · r.okafor" })
-    await page.keyboard.press("Escape")
+    const select = form.getByRole("combobox", { name: "Owner" })
+    await select.selectOption({ label: "Rhea Okafor · r.okafor" })
+    // Escape from the edit's own field: the edit's to cancel, not the sheet's to
+    // close. Pressed on the page, it went wherever focus was, and once in CI that
+    // was outside the edit, which closed the sheet.
+    await select.press("Escape")
     await expect(form).toBeHidden()
     await expect(sheet).toBeVisible()
     await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
