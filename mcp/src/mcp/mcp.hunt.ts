@@ -534,7 +534,7 @@ export const KIND_FILTER = {
     .enum(KINDS)
     .optional()
     .describe(
-      'What to read: `flows` (the default), `probes` (scans: a summary a prober, protocol and interface each minute, and outbound an owner) or `refusals` (what the anchor turned away). Each kind has its own fields, filters and groupings (guardian://flow-records/fields)',
+      'What to read: `flows` (the default), `probes` (scans: a summary a prober, direction, protocol and interface each minute, and outbound an owner) or `refusals` (what the anchor turned away). Each kind has its own fields, filters and groupings (guardian://flow-records/fields)',
     ),
   direction: z
     .enum(['inbound', 'outbound'])
@@ -732,7 +732,7 @@ export function registerHuntTools(
     {
       title: 'Search Flow Records',
       description:
-        'Matching flow records of a realm, one per interval of a flow: who talked to whom, the process, user and unit behind it, bytes, the key exchange, how it went. With `kind` "probes", probe summaries instead: one a prober, protocol and interface (and outbound, owner) each minute, gathering the connection attempts no one answered or that were refused (a scan); with `kind` "refusals", what each node’s anchor turned away, a minute at a time. Newest (or, for flows, largest) first, at most 500 a page; pass `next` back as `cursor`, with the same `kind`, `sort`, `order`, `from` and `to` (or none, as the first page) as the first page. Cite flow records by `id` in report_finding; cite probe summaries and refusals by saving the query. Run flow queries one after another: an account has at most 4 in flight.',
+        'Matching flow records of a realm, one per interval of a flow: who talked to whom, the process, user and unit behind it, bytes, the key exchange, how it went. With `kind` "probes", probe summaries instead: one a prober, direction, protocol and interface (and outbound, owner) each minute, gathering the connection attempts no one answered or that were refused (a scan); with `kind` "refusals", what each node’s anchor turned away, a minute at a time. Newest (or, for flows, largest) first, at most 500 a page; pass `next` back as `cursor`, with the same `kind`, `sort`, `order`, `from` and `to` (or none, as the first page) as the first page. Cite flow records by `id` in report_finding; cite probe summaries and refusals by saving the query. Run flow queries one after another: an account has at most 4 in flight.',
       inputSchema: {
         realmId: REALM,
         ...SEARCH,
@@ -770,7 +770,7 @@ export function registerHuntTools(
     {
       title: 'Compare Flow Windows',
       description:
-        "What is new: the groups of a window (from, to) that never appear in a baseline window before it, such as a process reaching a server for the first time. The baseline ends no later than the window's `from`, and each window spans at most 7 days. Flow records only: it takes no `kind`.",
+        'What is new: the groups of a window (from, to) that never appear in a baseline window before it, such as a process reaching a server for the first time. The baseline ends no later than the window\'s `from`, and each window spans at most 7 days. Flow records only: a `kind`, if given, is "flows".',
       inputSchema: { realmId: REALM, ...COMPARE },
       annotations: READ_ONLY,
     },
@@ -1013,7 +1013,7 @@ Summaries group by \`node\`, \`process\`, \`unit\`, \`user\`, \`clientAddress\`,
 
 # Probe summary fields
 
-Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "probes"\`. A connection attempt that carried no payload either way and was refused or went unanswered (a TCP SYN, an ICMP echo, an empty datagram) is a **probe**: it makes no flow record, and is folded instead into its prober's summary, one a prober, direction, protocol and interface (and, outbound, owner), reported each minute probes go on. A scan sent within a minute is one record. Only a node whose anchor sends outcomes sends these (\`get_observer_coverage\`).
+Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "probes"\`. A connection attempt that carried no payload either way and was refused or went unanswered (a TCP SYN, an ICMP echo, an empty datagram) is a **probe**: it makes no flow record, and is folded instead into its prober's summary, one a prober, direction, protocol and interface (and, outbound, owner), reported each minute probes go on. A scan sent within a minute is one record, or outbound two: probes counted before anchor has found their owner go into a summary of no owner beside the owner's. Only a node whose anchor sends outcomes sends these (\`get_observer_coverage\`).
 
 | Field | What it is |
 |---|---|
@@ -1050,7 +1050,7 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "refusals"
 | \`nodeId\` | The node whose anchor refused it |
 | \`stage\` | Where it was refused: \`knock\`, \`gate\`, \`handshake\`, \`introduction\`, \`resource\`, \`switch\`, \`translation\`, \`send\`, \`circuit\`, \`relay\`, \`order\` |
 | \`reason\` | The stage's own name for why: \`replayed\`, \`not_admitted\`, \`blocked\`, \`realm_separated\` … |
-| \`sourceAddress\` | The address it came from, without its port: the underlay's (a UDP source, which can be spoofed), at the switch and the translator a member's overlay address; for \`switch\` \`forwarding-refused\`, whatever source the packet carried, unchecked, which a member can forge; none over the stream fallback |
+| \`sourceAddress\` | The address it came from, without its port: the underlay's (a UDP source, which can be spoofed); at the translator, the sending member's overlay address; at the switch, only for \`forwarding-refused\`: whatever source the packet carried, unchecked, which a member can forge; none over the stream fallback |
 | \`peer\` | The anchor it came from or was for |
 | \`destination\` | *untrusted*: what it was for: an overlay address and port, an IPv4 address, what an order asked for |
 | \`overflow\` | A stage's overflow row, past 4,096 keys a minute: it names only its stage |

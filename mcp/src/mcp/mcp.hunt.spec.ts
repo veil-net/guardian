@@ -567,6 +567,42 @@ describe('MCP: hunting intrusions', () => {
     });
     expect(out.isError).toBe(true);
     expect(api.post).toHaveBeenCalledTimes(1);
+
+    // A comparison saved with `kind: "flows"` is saved without it, as the
+    // API's comparison takes none.
+    const saved = await rpc<{ isError?: boolean }>('tools/call', {
+      name: 'report_finding',
+      arguments: {
+        realmId: REALM,
+        key: 'new-talker',
+        title: 'New talker',
+        summary: 'Something new.',
+        severity: 'low',
+        category: 'other',
+        confidence: 'low',
+        queries: [
+          {
+            tool: 'compare_flow_windows',
+            arguments: {
+              ...windows,
+              realmId: undefined,
+              from: '2026-12-13T00:00:00Z',
+              to: '2026-12-13T01:00:00Z',
+              kind: 'flows',
+            },
+          },
+        ],
+      },
+    });
+    expect(saved.isError).toBeFalsy();
+    const [, , body] = api.post.mock.calls.at(-1) as [
+      string,
+      unknown,
+      { queries: { tool: string; arguments: Record<string, unknown> }[] },
+    ];
+    expect(body.queries[0].tool).toBe('compare_flow_windows');
+    expect(body.queries[0].arguments).not.toHaveProperty('kind');
+    expect(body.queries[0].arguments).toMatchObject({ groupBy: ['process'] });
   });
 
   it('takes no probe summary’s or refusal’s id for a flow record’s', async () => {

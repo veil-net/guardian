@@ -15,9 +15,11 @@ import {
 } from './mcp.hunt';
 
 /**
- * Each list of names the API holds a flow-records query to, as its own source
- * spells it (`export const NAME = [ 'a', 'b' ] as const`): the tools' schemas
- * offer the same, in the same order, and mark at least what the API marks.
+ * The lists of names the API holds a flow-records query to, as its own source
+ * spells them (`export const NAME = [ 'a', 'b' ] as const`): the fields,
+ * groupings, outcomes and the kinds' filters the tools offer are the same, in
+ * the same order, and the tools mark at least what the API marks. The kinds,
+ * sorts, directions and roles each tool also lists are not compared here.
  */
 function lists(...files: string[]): Record<string, string[]> {
   const out: Record<string, string[]> = {};
