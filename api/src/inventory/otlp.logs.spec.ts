@@ -353,7 +353,11 @@ describe('observedFlows', () => {
   });
 
   it('skips every record of a resource that names no node', () => {
-    const body = exportLogs(NODE, [observedFlow()]) as {
+    const body = exportLogs(NODE, [
+      observedFlow(),
+      observedProbe(),
+      refusedRecord(),
+    ]) as {
       resourceLogs: { resource: { attributes: unknown[] } }[];
     };
     body.resourceLogs[0].resource.attributes = [];
@@ -362,8 +366,23 @@ describe('observedFlows', () => {
       flows: [],
       probes: [],
       refusals: [],
-      skipped: 1,
+      skipped: 3,
     });
+  });
+
+  it('reads a record that carries two kinds’ ids as the first kind it is whole as', () => {
+    const read = observedFlows(
+      exportLogs(NODE, [
+        observedFlow({ 'anchor.refused.stage': 'knock' }),
+        observedProbe({ 'anchor.refused.stage': 'knock' }),
+      ]),
+    );
+    expect(read).toMatchObject({ skipped: 0 });
+    expect([
+      read.flows.length,
+      read.probes.length,
+      read.refusals.length,
+    ]).toEqual([1, 1, 0]);
   });
 
   it('takes a verdict or a role it does not know as unknown', () => {
@@ -626,6 +645,59 @@ describe('observedFlows', () => {
       expect(probe.portSample).toEqual(Array.from({ length: 30 }, (_, i) => i));
     });
 
+    it('reads an overlay summary’s peer, and bounds each number a sender wrote', () => {
+      const end = Date.UTC(2026, 10, 1);
+      const [overlay, undated, backwards] = observedFlows(
+        exportLogs(NODE, [
+          observedProbe({
+            [`${Q}source`]: 'overlay',
+            'anchor.peer': 'zvukrxk67n',
+            [`${Q}end_reason`]: undefined,
+            [`${Q}interface`]: -1,
+            [`${Q}ip_protocol`]: 256,
+            [`${Q}targets.ports`]: -1,
+            [`${Q}targets.addresses`]: 2n ** 60n,
+            [`${Q}flows`]: -5,
+            [`${Q}refused`]: undefined,
+            'process.pid': 2 ** 32,
+          }),
+          observedProbe(
+            {
+              [`${Q}end_time_unix_nano`]: undefined,
+              [`${Q}start_time_unix_nano`]: undefined,
+              [`${Q}interface`]: 2 ** 32,
+            },
+            { end },
+          ),
+          observedProbe(
+            { [`${Q}start_time_unix_nano`]: nanos(end + 60_000) },
+            { end },
+          ),
+        ]),
+      ).probes;
+      expect(overlay).toMatchObject({
+        source: 'overlay',
+        peer: 'zvukrxk67n',
+        endReason: 'unknown',
+        interfaceIndex: null,
+        ipProtocol: null,
+        targetPorts: null,
+        targetAddresses: 0,
+        probes: 0,
+        refused: 0,
+        pid: null,
+      });
+      expect(undated).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+        interfaceIndex: null,
+      });
+      expect(backwards).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+      });
+    });
+
     it('skips what is not a whole probe summary', () => {
       const body = exportLogs(NODE, [
         observedProbe(),
@@ -713,9 +785,38 @@ describe('observedFlows', () => {
         refusedRecord({ [`${R}stage`]: '' }),
         refusedRecord({ [`${R}count`]: undefined }),
         refusedRecord({ [`${R}count`]: -1 }),
+        // Past what a count can hold exactly.
+        refusedRecord({ [`${R}count`]: 2n ** 60n }),
       ]);
-      expect(observedFlows(body)).toMatchObject({ skipped: 3 });
+      expect(observedFlows(body)).toMatchObject({ skipped: 4 });
       expect(observedFlows(body).refusals).toHaveLength(1);
+    });
+
+    it('dates a minute by the record when its interval is absent, and never starts it after it ends', () => {
+      const end = Date.UTC(2026, 10, 1);
+      const [undated, backwards] = observedFlows(
+        exportLogs(NODE, [
+          refusedRecord(
+            {
+              [`${R}end_time_unix_nano`]: undefined,
+              [`${R}start_time_unix_nano`]: undefined,
+            },
+            { end },
+          ),
+          refusedRecord(
+            { [`${R}start_time_unix_nano`]: nanos(end + 60_000) },
+            { end },
+          ),
+        ]),
+      ).refusals;
+      expect(undated).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+      });
+      expect(backwards).toMatchObject({
+        start: new Date(end),
+        end: new Date(end),
+      });
     });
   });
 

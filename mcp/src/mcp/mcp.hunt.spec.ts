@@ -459,6 +459,50 @@ describe('MCP: hunting intrusions', () => {
     });
   });
 
+  it('passes how a flow went on: an outcome filter, a summary by it, its fields', async () => {
+    as(HUNTER);
+    api.post.mockResolvedValue({
+      kind: 'flows',
+      records: [],
+      next: null,
+      untrusted: [],
+    });
+    await call('search_flow_records', {
+      realmId: REALM,
+      outcome: ['refused', 'unanswered'],
+      fields: ['outcome', 'icmpError', 'tcpFlagsToServer', 'tcpFlagsToClient'],
+    });
+    expect(api.post).toHaveBeenLastCalledWith(
+      `/realms/${REALM}/flow-records/search`,
+      CTX,
+      {
+        outcome: ['refused', 'unanswered'],
+        fields: [
+          'outcome',
+          'icmpError',
+          'tcpFlagsToServer',
+          'tcpFlagsToClient',
+        ],
+      },
+    );
+    api.post.mockResolvedValue({ groups: [], truncated: false, untrusted: [] });
+    await call('summarize_flow_records', {
+      realmId: REALM,
+      groupBy: ['outcome'],
+    });
+    expect(api.post).toHaveBeenLastCalledWith(
+      `/realms/${REALM}/flow-records/summarize`,
+      CTX,
+      { groupBy: ['outcome'] },
+    );
+    const bad = await rpc<{ isError?: boolean }>('tools/call', {
+      name: 'search_flow_records',
+      arguments: { realmId: REALM, outcome: ['rejected'] },
+    });
+    expect(bad.isError).toBe(true);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
   it('compares flow records alone, refusing another kind, its filters or an outcome grouping', async () => {
     as(HUNTER);
     api.post.mockResolvedValue({ groups: [], truncated: false, untrusted: [] });
@@ -832,7 +876,9 @@ describe('MCP: hunting intrusions', () => {
     expect(guide).toMatch(/one after another/);
     // Every field a search may name has its row: named in a row's first
     // cell, which may name a few (`group`, `standing`, `lagging`).
+    // In the flow section alone: the probe and refusal tables share many names.
     const named = guide
+      .slice(0, guide.indexOf('# Probe summary fields'))
       .split('\n')
       .filter((line) => line.startsWith('| `'))
       .map((line) => line.split('|')[1]);
@@ -924,7 +970,9 @@ describe('MCP: hunting intrusions', () => {
     expect(refusals).toContain('`kind: "refusals"`');
     const row = (text: string, field: string) =>
       text.split('\n').find((l) => l.startsWith(`| \`${field}\``)) ?? '';
-    expect(row(probes, 'process')).toContain('*untrusted*');
+    for (const f of ['process', 'userName', 'unit']) {
+      expect(row(probes, f)).toContain('*untrusted*');
+    }
     expect(row(refusals, 'destination')).toContain('*untrusted*');
     // A finding cites them by a saved query: its records are flow records.
     expect(guide).toMatch(/cite[sd]? .*by a saved query/i);
