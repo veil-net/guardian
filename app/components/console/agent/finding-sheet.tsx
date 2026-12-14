@@ -427,8 +427,32 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
           {shown.map((r) => (
             <li key={r.id} className="flex flex-wrap gap-x-3 px-3 py-1.5">
               <span className="text-foreground/60 tabular-nums">{ftime(r.endTime)}</span>
-              <span>{serverOf(r)}</span>
-              <span>{text(r.process)}</span>
+              {page.kind === "probes" ? (
+                <>
+                  <span>
+                    {text(r.prober)} {r.direction === "inbound" ? "in" : "out"}
+                  </span>
+                  {r.process != null && <span>{text(r.process)}</span>}
+                  <span className="tabular-nums">
+                    {plural(num(r.probes), "probe")} to {plural(num(r.targetAddresses), "address", "addresses")}
+                    {r.targetPorts != null ? `, ${plural(num(r.targetPorts), "port")}` : ""}
+                  </span>
+                </>
+              ) : page.kind === "refusals" ? (
+                <>
+                  <span>
+                    {text(r.stage)}
+                    {r.reason != null ? ` · ${text(r.reason)}` : ""}
+                  </span>
+                  {r.sourceAddress != null && <span>{text(r.sourceAddress)}</span>}
+                  <span className="tabular-nums">{num(r.count)} refused</span>
+                </>
+              ) : (
+                <>
+                  <span>{serverOf(r)}</span>
+                  <span>{text(r.process)}</span>
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -436,6 +460,14 @@ function RerunRecords({ page }: { page: ApiFlowPage }) {
     </div>
   )
 }
+
+/** What a group adds up to, in its kind's own count. */
+const groupSize = (grp: ApiFlowSummary["groups"][number]) =>
+  "probes" in grp
+    ? plural(grp.probes, "probe")
+    : "refusals" in grp
+      ? `${grp.refusals} refused`
+      : plural(grp.flows, "flow")
 
 function RerunGroups({ summary }: { summary: ApiFlowSummary }) {
   const shown = summary.groups.slice(0, 10)
@@ -453,7 +485,7 @@ function RerunGroups({ summary }: { summary: ApiFlowSummary }) {
                   .map((v) => text(v))
                   .join(" · ")}
               </span>
-              <span className="tabular-nums">{plural(grp.flows, "flow")}</span>
+              <span className="tabular-nums">{groupSize(grp)}</span>
             </li>
           ))}
         </ul>

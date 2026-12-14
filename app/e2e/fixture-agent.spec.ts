@@ -552,6 +552,42 @@ test.describe("the agent's findings", () => {
     expect(api("POST", "/realms/office/flow-records/search", { process: "python3" }).status).toBe(400)
   })
 
+  test("a saved probe or refusal query runs again by its kind, which takes its own filters alone", () => {
+    const api = backend()
+    const queries = api("GET", `/realms/office/findings/${scan}`).body.queries as {
+      arguments: Record<string, unknown>
+    }[]
+    const probes = queries.find((q) => q.arguments.kind === "probes")!.arguments
+    const summary = api("POST", "/realms/office/flow-records/summarize", probes).body
+    expect(summary.kind).toBe("probes")
+    expect(summary.groups[0]).toMatchObject({ key: { prober: "10.20.0.6", process: "python3" } })
+    expect(summary.groups[0].probes).toBeGreaterThan(0)
+    expect(summary.untrusted).toEqual(["process", "unit", "user"])
+    const refused = queries.find((q) => q.arguments.kind === "refusals")!.arguments
+    const page = api("POST", "/realms/office/flow-records/search", refused).body
+    expect(page.kind).toBe("refusals")
+    expect(page.records.map((r: { stage: string }) => r.stage)).toEqual(["introduction"])
+    expect(page.untrusted).toEqual(["destination"])
+    // Flows answer their kind too.
+    expect(api("POST", "/realms/office/flow-records/search", { process: ["python3"] }).body.kind).toBe("flows")
+    // Another kind's filter, grouping or sort is refused, naming what the kind takes, and so is a kind on a comparison.
+    const wrong = api("POST", "/realms/office/flow-records/search", { kind: "refusals", process: ["nc"] })
+    expect(wrong.status).toBe(400)
+    expect(wrong.body.message).toMatch(/^A search of refusals takes no `process` filter/)
+    expect(
+      api("POST", "/realms/office/flow-records/summarize", { kind: "probes", groupBy: ["stage"] }).body.message
+    ).toMatch(/^A summary of probes groups by no `stage`/)
+    expect(api("POST", "/realms/office/flow-records/search", { kind: "circuits" }).status).toBe(400)
+    expect(
+      api("POST", "/realms/office/flow-records/compare", {
+        kind: "probes",
+        baselineFrom: "2026-12-06T00:00:00Z",
+        baselineTo: "2026-12-13T00:00:00Z",
+        groupBy: ["process"],
+      }).body.message
+    ).toBe("property kind should not exist")
+  })
+
   test("the list refuses what the API refuses, and pages without repeats", () => {
     const api = backend()
     for (const q of ["limit=-1", "limit=0", "severity=bogus", "cursor=Zm9yZ2Vk"])

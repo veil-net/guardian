@@ -8,6 +8,7 @@ import type {
   ApiFlowRecord,
   ApiFlowSummary,
   ApiNode,
+  ApiRecordKind,
   ApiSavedQuery,
   ApiSuggestedAction,
   FindingCategory,
@@ -98,6 +99,170 @@ const GROUPS: Record<string, string> = {
   time: "time",
 }
 
+/** What a search or a summary reads (`KINDS`). */
+const KINDS = ["flows", "probes", "refusals"] as const
+
+/**
+ * Each kind's filters, groupings (with the field each reads), sorts and
+ * untrusted words, as the API holds a query to them (`flow-kinds.ts`).
+ */
+const KIND_SPECS = {
+  flows: {
+    filters: Object.keys(NAMES).concat(["source", "role", "clientAddress", "serverAddress", "serverName", "ports", "minBytes", "joined", "outcome"]),
+    names: NAMES,
+    groups: { ...GROUPS, outcome: "outcome" } as Record<string, string>,
+    sorts: { search: ["end", "bytes"], summary: ["bytes", "flows", "records", "first", "last"] },
+    size: "bytes",
+    untrustedFields: UNTRUSTED,
+    untrustedGroups: UNTRUSTED_GROUPS,
+  },
+  probes: {
+    filters: ["source", "process", "unit", "user", "transport", "peer", "endReason", "direction", "prober", "overflow"],
+    names: { process: "process", unit: "unit", user: "userName", transport: "transport", peer: "peer", endReason: "endReason" },
+    groups: {
+      node: "nodeId",
+      direction: "direction",
+      prober: "prober",
+      process: "process",
+      unit: "unit",
+      user: "userName",
+      transport: "transport",
+      peer: "peer",
+      time: "time",
+    } as Record<string, string>,
+    sorts: { search: ["end"], summary: ["records", "first", "last", "probes"] },
+    size: "probes",
+    untrustedFields: ["process", "userName", "unit"],
+    untrustedGroups: ["process", "unit", "user"],
+  },
+  refusals: {
+    filters: ["peer", "stage", "reason", "sourceAddress", "destination", "overflow"],
+    names: { peer: "peer", stage: "stage", reason: "reason", destination: "destination" },
+    groups: {
+      node: "nodeId",
+      stage: "stage",
+      reason: "reason",
+      sourceAddress: "sourceAddress",
+      peer: "peer",
+      destination: "destination",
+      time: "time",
+    } as Record<string, string>,
+    sorts: { search: ["end"], summary: ["records", "first", "last", "refusals"] },
+    size: "refusals",
+    untrustedFields: ["destination"],
+    untrustedGroups: ["destination"],
+  },
+}
+/** Every kind's filters together: one its kind lacks is refused. */
+const ALL_FILTERS = [...new Set(Object.values(KIND_SPECS).flatMap((k) => k.filters))]
+
+/**
+ * The office's probe summaries, as anchor sends them (`anchor.observed_probe`):
+ * ws-ops-02's python3 scan of the subnet, one record each half hour of the
+ * four it went on, and something outside knocking on gateway-1's ports.
+ */
+function probeSummaries(realmId: string): ApiFlowRecord[] {
+  if (realmId !== "office") return []
+  const now = getNow()
+  const at = (minutes: number) => new Date(now - minutes * MIN).toISOString()
+  const scan = Array.from({ length: 8 }, (_, i) => {
+    const end = 5 + i * 30
+    return {
+      id: String(9101 + i),
+      nodeId: "n-ws-ops-02",
+      probeId: "77",
+      endReason: i === 0 ? "active" : "idle",
+      startTime: at(end + 1),
+      endTime: at(end),
+      direction: "outbound",
+      overflow: false,
+      source: "interfaces",
+      prober: "10.20.0.6",
+      peer: null,
+      interfaceIndex: 2,
+      transport: "tcp",
+      ipProtocol: 6,
+      targetAddresses: 31,
+      targetAddressesEstimated: false,
+      targetPorts: 10,
+      targetPortsEstimated: false,
+      addressSample: Array.from({ length: 16 }, (_, k) => `10.20.0.${k * 3 + 2}`),
+      portSample: [5432, 3306, 22, 445, 8443, 443, 80, 139, 3389, 6379],
+      probes: 230 + i * 7,
+      refused: 150 + i * 3,
+      unanswered: 80 + i * 4,
+      process: "python3",
+      pid: 48211,
+      userId: "1003",
+      userName: "svc-backup",
+      unit: null,
+    }
+  })
+  const knock = {
+    id: "9201",
+    nodeId: "n-gateway-1",
+    probeId: "12",
+    endReason: "idle",
+    startTime: at(72),
+    endTime: at(70),
+    direction: "inbound",
+    overflow: false,
+    source: "interfaces",
+    prober: "203.0.113.80",
+    peer: null,
+    interfaceIndex: 1,
+    transport: "tcp",
+    ipProtocol: 6,
+    targetAddresses: 1,
+    targetAddressesEstimated: false,
+    targetPorts: 1024,
+    targetPortsEstimated: true,
+    addressSample: ["192.168.20.1"],
+    portSample: Array.from({ length: 32 }, (_, k) => k + 1),
+    probes: 1024,
+    refused: 0,
+    unanswered: 1024,
+    process: null,
+    pid: null,
+    userId: null,
+    userName: null,
+    unit: null,
+  }
+  return [...scan, knock]
+}
+
+/** The office's refusals (`anchor.refused`): a replayed knock at gateway-1, and a blocked node trying to come back. */
+function refusals(realmId: string): ApiFlowRecord[] {
+  if (realmId !== "office") return []
+  const now = getNow()
+  const at = (minutes: number) => new Date(now - minutes * MIN).toISOString()
+  const row = (id: number, nodeId: string, minutes: number, rest: Partial<ApiFlowRecord>): ApiFlowRecord => ({
+    id: String(id),
+    nodeId,
+    startTime: at(minutes + 1),
+    endTime: at(minutes),
+    reason: null,
+    sourceAddress: null,
+    peer: null,
+    destination: null,
+    overflow: false,
+    count: 1,
+    stage: "knock",
+    ...rest,
+  })
+  return [
+    row(9301, "n-gateway-1", 40, { stage: "knock", reason: "replayed", sourceAddress: "198.51.100.7", count: 14 }),
+    row(9302, "n-gateway-1", 39, { stage: "knock", reason: "replayed", sourceAddress: "198.51.100.7", count: 9 }),
+    row(9303, "n-gateway-2", 25, {
+      stage: "introduction",
+      reason: "blocked",
+      sourceAddress: "10.20.0.6",
+      peer: "n-ws-ops-02",
+      count: 3,
+    }),
+  ]
+}
+
 /** A finding as the store holds it: its whole timeline, of which the API answers the latest {@link MAX_TIMELINE}. */
 type Stored = Omit<ApiFindingDetail, "timelineTotal">
 /** How many of a finding's latest timeline entries one read answers (`MAX_TIMELINE`). */
@@ -162,9 +327,11 @@ interface Seed {
 const PORTS = [5432, 3306, 22, 445, 8443, 443, 80, 139, 3389, 6379]
 
 /**
- * One probe of the scan: a third answered, a third refused, a third
- * unanswered, said in what the store holds today -- the end reason anchor
- * sends, and no bytes back -- since an outcome of its own waits on stage 6.
+ * One connection of the scan as the flow records cited it: a third answered,
+ * a third refused, a third unanswered, each with the outcome anchor now sends
+ * beside its end reason. (An anchor that sends outcomes folds the refused and
+ * unanswered into probe summaries instead, `probeSummaries`; these are the
+ * records the agent cited before.)
  */
 const probe = (i: number): Partial<ApiFlowRecord> => ({
   process: "python3",
@@ -175,6 +342,7 @@ const probe = (i: number): Partial<ApiFlowRecord> => ({
   server: `10.20.0.${((i * 7) % 60) + 2}`,
   serverPort: PORTS[i % PORTS.length],
   endReason: i % 3 === 1 ? "idle" : "closed",
+  outcome: i % 3 === 2 ? "answered" : i % 3 === 0 ? "refused" : "unanswered",
   bytesToServer: i % 3 === 2 ? 74 : 0,
   bytesToClient: i % 3 === 2 ? 312 : 0,
 })
@@ -217,6 +385,17 @@ function seeds(now: number): Seed[] {
           tool: "summarize_flow_records",
           arguments: { from: iso(4), to: iso(0), process: ["python3"], groupBy: ["serverName"] },
           label: "The hosts python3 reached, the last 4 hours",
+        },
+        // Probe summaries and refusals are cited by a saved query, with its kind.
+        {
+          tool: "summarize_flow_records",
+          arguments: { kind: "probes", from: iso(4), to: iso(0), direction: "outbound", groupBy: ["prober", "process"] },
+          label: "Who scanned out, the last 4 hours",
+        },
+        {
+          tool: "search_flow_records",
+          arguments: { kind: "refusals", from: iso(4), to: iso(0), stage: ["introduction"] },
+          label: "ws-ops-02 turned away at the gateways",
         },
       ],
       // The 24 records it was reported with, then twelve added at its last sighting 3.4 hours later: oldest
@@ -942,8 +1121,114 @@ export function createFixtureFindings(
     return groupBy as string[]
   }
 
+  /** A search's or a summary's kind (`KINDS`), flows when it names none, or the API's 400. */
+  const kindOf = (q: Record<string, unknown>): ApiRecordKind => {
+    oneOf(q, "kind", KINDS, true)
+    return (q.kind as ApiRecordKind | undefined) ?? "flows"
+  }
+
+  /**
+   * What a query names that its kind does not take, as the API refuses it
+   * (`kindProblems`): another kind's filter, grouping or sort.
+   */
+  const ofKind = (kind: ApiRecordKind, q: Record<string, unknown>, as: "search" | "summary") => {
+    const own = KIND_SPECS[kind]
+    const problems: string[] = []
+    const filters = ALL_FILTERS.filter((f) => q[f] !== undefined && !own.filters.includes(f))
+    if (filters.length)
+      problems.push(`takes no ${filters.map((f) => `\`${f}\``).join(", ")} filter (its filters: from, to, nodes, ${own.filters.join(", ")})`)
+    const groups = ((q.groupBy as string[] | undefined) ?? []).filter((g) => !Object.keys(own.groups).includes(g))
+    if (groups.length)
+      problems.push(`groups by no ${groups.map((g) => `\`${g}\``).join(", ")} (its groupings: ${Object.keys(own.groups).join(", ")})`)
+    const sorts = own.sorts[as]
+    if (q.sort !== undefined && !sorts.includes(q.sort as string))
+      problems.push(`sorts by no ${String(q.sort)} (its sorts: ${sorts.join(", ")})`)
+    if (problems.length) throw new FixtureRefusal(400, `A ${as} of ${kind} ${problems.join("; ")}.`)
+  }
+
+  /** The realm's probe summaries or refusals its kind's filters match, newest first. */
+  const kindRows = (realmId: string, kind: "probes" | "refusals", q: Record<string, unknown>) => {
+    const own = KIND_SPECS[kind]
+    const nodeIds = (q.nodes as string[] | undefined) ?? []
+    for (const name of Object.keys(own.names)) {
+      const v = q[name]
+      if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string")))
+        throw new FixtureRefusal(400, `${name} must be an array`)
+    }
+    const from = typeof q.from === "string" ? Date.parse(q.from) : getNow() - HOUR
+    const to = typeof q.to === "string" ? Date.parse(q.to) : getNow()
+    return (kind === "probes" ? probeSummaries(realmId) : refusals(realmId))
+      .filter((r) => Date.parse(r.endTime) >= from && Date.parse(r.endTime) < to)
+      .filter((r) => !nodeIds.length || nodeIds.includes(String(r.nodeId)))
+      .filter((r) =>
+        Object.entries(own.names).every(([name, field]) => {
+          const want = q[name] as string[] | undefined
+          return !want?.length || want.includes(String(r[field]))
+        })
+      )
+      .filter((r) =>
+        // An address names itself; a network, every address in it (as `<<=` does), here by its prefix's text.
+        (["direction", "overflow", "prober", "sourceAddress"] as const).every((f) => {
+          const want = q[f]
+          if (want === undefined) return true
+          if (f === "prober" || f === "sourceAddress") {
+            const [net, bits] = String(want).split("/")
+            const value = String(r[f] ?? "")
+            return bits === undefined ? value === net : value.startsWith(net.split(".").slice(0, Number(bits) / 8).join(".") + ".")
+          }
+          return r[f] === want
+        })
+      )
+      .sort((a, b) => Date.parse(b.endTime) - Date.parse(a.endTime) || Number(b.id) - Number(a.id))
+  }
+
+  /** A summary of probe summaries or refusals, each group's totals as the API adds them up. */
+  const summarizeKind = (realmId: string, kind: "probes" | "refusals", q: Record<string, unknown>): ApiFlowSummary => {
+    const own = KIND_SPECS[kind]
+    const groupBy = q.groupBy as string[]
+    const keyOf = (r: ApiFlowRecord) =>
+      Object.fromEntries(groupBy.map((g) => [g, g === "time" ? r.endTime : ((r[own.groups[g]] as string | number) ?? null)]))
+    const byKey = new Map<string, ApiFlowRecord[]>()
+    for (const r of kindRows(realmId, kind, q)) {
+      const k = JSON.stringify(keyOf(r))
+      byKey.set(k, [...(byKey.get(k) ?? []), r])
+    }
+    const sum = (rows: ApiFlowRecord[], f: string) => rows.reduce((n, r) => n + (Number(r[f]) || 0), 0)
+    const most = (rows: ApiFlowRecord[], f: string) => Math.max(...rows.map((r) => Number(r[f]) || 0))
+    const seen = (rows: ApiFlowRecord[]) => ({
+      firstSeen: rows.map((r) => String(r.startTime)).sort()[0],
+      lastSeen: rows.map((r) => r.endTime).sort().at(-1) ?? "",
+    })
+    const sort = (q.sort as string | undefined) ?? own.size
+    const by = (g: { records: number; firstSeen: string; lastSeen: string } & Record<string, unknown>) =>
+      sort === "first" ? -Date.parse(g.firstSeen) : sort === "last" ? Date.parse(g.lastSeen) : Number(g[sort])
+    const limit = typeof q.limit === "number" ? q.limit : 100
+    const rows = [...byKey.values()]
+    if (kind === "probes") {
+      const groups = rows
+        .map((g) => ({
+          key: keyOf(g[0]),
+          records: g.length,
+          probes: sum(g, "probes"),
+          refused: sum(g, "refused"),
+          unanswered: sum(g, "unanswered"),
+          targetAddresses: most(g, "targetAddresses"),
+          targetPorts: most(g, "targetPorts"),
+          ...seen(g),
+        }))
+        .sort((a, b) => by(b) - by(a))
+      return { kind, groups: groups.slice(0, limit), truncated: groups.length > limit, untrusted: own.untrustedGroups }
+    }
+    const groups = rows
+      .map((g) => ({ key: keyOf(g[0]), records: g.length, refusals: sum(g, "count"), ...seen(g) }))
+      .sort((a, b) => by(b) - by(a))
+    return { kind, groups: groups.slice(0, limit), truncated: groups.length > limit, untrusted: own.untrustedGroups }
+  }
+
   /** A summary or a comparison, grouped by what it was asked to group by, from the cited records. */
   const summarize = (realmId: string, q: Record<string, unknown>, compare: boolean): ApiFlowSummary => {
+    const kind = compare ? "flows" : kindOf(q)
+    if (kind !== "flows") return summarizeKind(realmId, kind, q)
     const groupBy = groupsOf(q, compare)
     const keyOf = (r: ApiFlowRecord) =>
       Object.fromEntries(
@@ -956,6 +1241,7 @@ export function createFixtureFindings(
     }
     const bytes = (rows: ApiFlowRecord[], field: string) => rows.reduce((n, r) => n + (Number(r[field]) || 0), 0)
     return {
+      kind: "flows",
       groups: [...byKey.values()]
         .map((rows) => {
           const ends = rows.map((r) => r.endTime).sort()
@@ -989,11 +1275,24 @@ export function createFixtureFindings(
     if (what === "flow-records") {
       if (method === "GET" && id && id !== "coverage" && !sub) recordIdOf(id)
       if (method === "POST" && id === "search" && !sub) {
-        matches(q)
+        const kind = kindOf(q)
+        if (kind === "flows") matches(q)
         oneOf(q, "sort", ["end", "bytes"], true)
         oneOf(q, "order", ["asc", "desc"], true)
+        ofKind(kind, q, "search")
       }
-      if (method === "POST" && (id === "summarize" || id === "compare") && !sub) groupsOf(q, id === "compare")
+      if (method === "POST" && id === "summarize" && !sub) {
+        const kind = kindOf(q)
+        if (kind === "flows") groupsOf(q, false)
+        else if (!Array.isArray(q.groupBy) || q.groupBy.length === 0)
+          throw new FixtureRefusal(400, "groupBy must be an array")
+        ofKind(kind, q, "summary")
+      }
+      if (method === "POST" && id === "compare" && !sub) {
+        // A comparison reads flows alone, and its DTO has no kind.
+        if (q.kind !== undefined) throw new FixtureRefusal(400, "property kind should not exist")
+        groupsOf(q, true)
+      }
       return
     }
     if (what !== "findings") return
@@ -1100,12 +1399,26 @@ export function createFixtureFindings(
       }
       if (method === "POST" && id === "search" && !sub) {
         const q = (body ?? {}) as Record<string, unknown>
+        const kind = kindOf(q)
+        if (kind !== "flows") {
+          const own = KIND_SPECS[kind]
+          const way = q.order === "asc" ? -1 : 1
+          const rows = kindRows(realmId, kind, q)
+          const page: ApiFlowPage = {
+            kind,
+            records: (way === 1 ? rows : rows.reverse()).slice(0, typeof q.limit === "number" ? q.limit : 50),
+            next: null,
+            untrusted: own.untrustedFields,
+          }
+          return page
+        }
         // Sorted as the API sorts a search, by the interval's end unless asked by bytes, newest or most first unless
         // asked otherwise, ties by id: never in the order the findings cited them.
         const key = (r: ApiFlowRecord) =>
           q.sort === "bytes" ? Number(r.bytesToServer ?? 0) + Number(r.bytesToClient ?? 0) : Date.parse(r.endTime)
         const way = q.order === "asc" ? 1 : -1
         const page: ApiFlowPage = {
+          kind: "flows",
           records: cited(realmId)
             .filter(matches(q))
             .sort((a, b) => way * (key(a) - key(b) || Number(a.id) - Number(b.id)))

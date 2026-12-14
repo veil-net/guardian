@@ -1642,29 +1642,65 @@ export interface ApiFindingSummary {
 }
 
 /** `POST /realms/:realmId/flow-records/search`, matching `FlowPage`. */
+/** What a search or a summary reads (`KINDS`): flow records, probe summaries or refusals. */
+export type ApiRecordKind = "flows" | "probes" | "refusals"
+
 export interface ApiFlowPage {
+  /** What the records are: a probe summary's and a refusal's fields are their own (`PROBE_FIELDS`, `REFUSAL_FIELDS`). */
+  kind: ApiRecordKind
   records: ApiFlowRecord[]
   next: string | null
-  /** Record fields whose words a remote party or a host's user chose (`UNTRUSTED_FIELDS`). */
+  /** Record fields whose words a remote party or a host's user chose (`UNTRUSTED_FIELDS`, and each kind's). */
   untrusted: string[]
 }
 
-/** `POST …/flow-records/summarize` and `…/compare`, matching `FlowSummary`. */
-export interface ApiFlowSummary {
-  groups: {
-    key: Record<string, string | number | null>
-    flows: number
-    records: number
-    bytesToServer: number
-    bytesToClient: number
-    servers: number
-    firstSeen: string
-    lastSeen: string
-  }[]
-  truncated: boolean
-  /** Group keys whose words a remote party or a host's user chose (`UNTRUSTED_GROUPS`): process, unit, user, serverName. */
-  untrusted: string[]
+/** A summary's group of flows, matching `FlowGroup`. */
+export interface ApiFlowGroup {
+  key: Record<string, string | number | null>
+  flows: number
+  records: number
+  bytesToServer: number
+  bytesToClient: number
+  servers: number
+  firstSeen: string
+  lastSeen: string
 }
+
+/** A summary's group of probe summaries, matching `ProbeGroupTotals`. */
+export interface ApiProbeGroup {
+  key: Record<string, string | number | null>
+  records: number
+  /** Probes folded in, and of them those refused and unanswered. */
+  probes: number
+  refused: number
+  unanswered: number
+  /** The most addresses and ports one record's probes reached. */
+  targetAddresses: number
+  targetPorts: number | null
+  firstSeen: string
+  lastSeen: string
+}
+
+/** A summary's group of refusals, matching `RefusalGroupTotals`. */
+export interface ApiRefusalGroup {
+  key: Record<string, string | number | null>
+  records: number
+  /** What was turned away, all told. */
+  refusals: number
+  firstSeen: string
+  lastSeen: string
+}
+
+/** `POST …/flow-records/summarize` and `…/compare`, matching `FlowSummary`. */
+export type ApiFlowSummary = {
+  truncated: boolean
+  /** Group keys whose words a remote party or a host's user chose (`UNTRUSTED_GROUPS`, and each kind's). */
+  untrusted: string[]
+} & (
+  | { kind: "flows"; groups: ApiFlowGroup[] }
+  | { kind: "probes"; groups: ApiProbeGroup[] }
+  | { kind: "refusals"; groups: ApiRefusalGroup[] }
+)
 
 /** `GET /realms/:realmId/flow-records/coverage`, matching `Coverage`. */
 export interface ApiFlowCoverage {

@@ -176,6 +176,23 @@ test.describe("the Agent page", () => {
     await expect(summary.getByText(/^\d+ groups? now/)).toBeVisible()
   })
 
+  test("a saved probe or refusal query runs again, each row in its kind's words", async ({ page }) => {
+    await page.goto("/protect/agent?tab=findings")
+    await openFinding(page, PORT_SCAN).click()
+    const query = (label: string) => sheet(page).getByRole("listitem").filter({ hasText: label })
+    const scans = query("Who scanned out, the last 4 hours")
+    await scans.getByRole("button", { name: "Rerun query" }).click()
+    const groups = scans.getByRole("list", { name: "Groups now" })
+    await expect(groups).toContainText("10.20.0.6 · python3")
+    await expect(groups).toContainText(/\d[\d,]* probes/)
+    const turnedAway = query("ws-ops-02 turned away at the gateways")
+    await turnedAway.getByRole("button", { name: "Rerun query" }).click()
+    const records = turnedAway.getByRole("list", { name: "Records now" })
+    await expect(records).toContainText("introduction · blocked")
+    await expect(records).toContainText("10.20.0.6")
+    await expect(records).toContainText("3 refused")
+  })
+
   test("a manager decides but may not block; blocking is an admin's", async ({ page }) => {
     await asRole(page, "manager")
     await page.goto(`/protect/agent?tab=findings`)
