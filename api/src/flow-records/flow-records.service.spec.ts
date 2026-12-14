@@ -533,14 +533,35 @@ describe('FlowRecordsService', () => {
       });
     });
 
-    it('keeps an overlay overflow summary’s peer, and what anchor estimated', async () => {
+    it('keeps an overlay summary’s peer', async () => {
+      await ingest(
+        batch([
+          observedProbe({
+            'anchor.observed_probe.source': 'overlay',
+            'anchor.peer': 'zvukrxk67n',
+          }),
+        ]),
+      );
+      expect(firstProbe(probeInserts()[0])).toMatchObject({
+        overflow: false,
+        source: 'overlay',
+        peer: 'zvukrxk67n',
+        prober: '198.51.100.7',
+      });
+    });
+
+    it('keeps an overflow summary as anchor sends one: no prober, peer, protocol or ports, and what it estimated', async () => {
+      // anchor's overflow summary is of any protocol, interface and peer, so
+      // it names none of them, nor how many ports (otelbridge/records.go).
       await ingest(
         batch([
           observedProbe({
             'anchor.observed_probe.overflow': true,
             'anchor.observed_probe.source': 'overlay',
-            'anchor.peer': 'zvukrxk67n',
             'anchor.observed_probe.prober': undefined,
+            'anchor.observed_probe.interface': undefined,
+            'anchor.observed_probe.ip_protocol': undefined,
+            'network.transport': undefined,
             'anchor.observed_probe.targets.addresses': 4_000,
             'anchor.observed_probe.targets.addresses_estimated': true,
             'anchor.observed_probe.targets.ports': undefined,
@@ -552,12 +573,16 @@ describe('FlowRecordsService', () => {
       expect(firstProbe(probeInserts()[0])).toMatchObject({
         overflow: true,
         source: 'overlay',
-        peer: 'zvukrxk67n',
+        peer: null,
         prober: null,
+        interface_index: null,
+        transport: null,
+        ip_protocol: null,
         target_addresses: 4_000,
         target_addresses_estimated: true,
         target_ports: null,
         target_ports_estimated: false,
+        port_sample: '{}',
         probes: 1_000,
       });
     });

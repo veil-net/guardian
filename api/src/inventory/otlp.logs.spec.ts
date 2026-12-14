@@ -337,8 +337,8 @@ describe('observedFlows', () => {
       }[];
     };
     const records = body.resourceLogs[0].scopeLogs[0].logRecords;
-    // OTLP's JSON lets a sender write the id as a double: 7.5, or 2^53 + 2,
-    // which BigInt could not take, or could take only rounded.
+    // OTLP's JSON lets a sender write the id as a double: 7.5, which BigInt
+    // cannot take, or 2^53 + 2, which need not be the id its sender wrote.
     const id = (i: number, key: string, value: unknown) => {
       const kv = records[i].attributes.find((a) => a.key === key);
       if (kv) kv.value = value;
@@ -371,18 +371,38 @@ describe('observedFlows', () => {
   });
 
   it('reads a record that carries two kinds’ ids as the first kind it is whole as', () => {
-    const read = observedFlows(
-      exportLogs(NODE, [
+    // One record whose attributes are whole as each kind named in `kinds`.
+    const merged = (...kinds: Record<string, unknown>[]) => ({
+      ...kinds[0],
+      attributes: kinds.flatMap((k) => k.attributes as unknown[]),
+    });
+    const kinds = (records: Record<string, unknown>[]) => {
+      const read = observedFlows(exportLogs(NODE, records));
+      return [read.flows.length, read.probes.length, read.refusals.length];
+    };
+    // Whole as more than one: a flow before a probe, a probe before a refusal.
+    expect(
+      kinds([merged(observedFlow(), observedProbe(), refusedRecord())]),
+    ).toEqual([1, 0, 0]);
+    expect(kinds([merged(observedProbe(), refusedRecord())])).toEqual([
+      0, 1, 0,
+    ]);
+    // Whole as the later kind alone: it falls through to that one.
+    expect(
+      kinds([
         observedFlow({ 'anchor.refused.stage': 'knock' }),
         observedProbe({ 'anchor.refused.stage': 'knock' }),
       ]),
-    );
-    expect(read).toMatchObject({ skipped: 0 });
-    expect([
-      read.flows.length,
-      read.probes.length,
-      read.refusals.length,
-    ]).toEqual([1, 1, 0]);
+    ).toEqual([1, 1, 0]);
+    expect(
+      kinds([
+        merged(observedFlow({ [`${P}id`]: 'x' }), observedProbe()),
+        merged(
+          observedProbe({ 'anchor.observed_probe.id': 'x' }),
+          refusedRecord(),
+        ),
+      ]),
+    ).toEqual([0, 1, 1]);
   });
 
   it('takes a verdict or a role it does not know as unknown', () => {

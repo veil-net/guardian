@@ -5,8 +5,9 @@ import { isIP } from 'node:net';
  * anchor's `anchor.observed_flow`, `anchor.observed_probe` and `anchor.refused`
  * records, out of an OTLP/HTTP JSON `ExportLogsServiceRequest`, as the
  * collector's `otlp_http/inventory` exporter sends them (collector/config.yaml).
- * A record's kind is told by its own key, in this order: a flow's id, a probe
- * summary's id, a refusal's stage.
+ * A record's kind is told by its own key (a flow's id, a probe summary's id,
+ * a refusal's stage), and one that carries several is the first of those it
+ * is whole as.
  *
  * **What each value means is anchor's** (`otelbridge/records.go`,
  * `docs/observe.md`, and `internal/inspect/facts.go` for the verdict); this reads
@@ -706,8 +707,9 @@ function int64(v: unknown): bigint | undefined {
 }
 
 /**
- * A record's id as its decimal string: an int64, or a double that is a whole
- * number BigInt takes exactly. A fraction, or a double past 2^53, is no id.
+ * A record's id as its decimal string: an int64, or a double that is a safe
+ * integer. A fraction is no id, nor a double at or past 2^53, which need not
+ * be the number its sender wrote.
  */
 function recordId(v: Value | undefined): string | null {
   if (typeof v === 'bigint') return String(v);

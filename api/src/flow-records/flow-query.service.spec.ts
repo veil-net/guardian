@@ -908,6 +908,8 @@ describe('FlowQueryService', () => {
         22,
       ]);
 
+      // Three minutes on, the first page's window, not a new one.
+      jest.advanceTimersByTime(3 * 60_000);
       statements = [];
       await service().search(REALM, AGENT, {
         kind: 'refusals',
@@ -928,6 +930,7 @@ describe('FlowQueryService', () => {
           new Date(to as string).toISOString(),
         ]),
       );
+      expect(values).not.toContain(iso(NOW + 3 * 60_000));
       // A flow search's cursor is no refusal search's.
       answer = [
         [5, '2026-12-13 11:59:00+00', 10],
