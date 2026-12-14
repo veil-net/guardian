@@ -45,11 +45,15 @@ test.describe("rows of tabs with scrollbars drawn @desktop", () => {
       await page.goto(p.path)
       for (const name of p.rows) await expect(page.getByRole("tablist", { name, exact: true })).toBeVisible()
       await settle(page)
+      // A row too wide for the page, under a scrollbar the browser drew: with
+      // scrollbars hidden the row overflows just the same, and proves nothing.
       for (const name of p.sideways ?? [])
         expect(
-          await page.getByRole("tablist", { name, exact: true }).evaluate((el) => el.scrollWidth > el.clientWidth),
-          `${name} scrolls sideways`
-        ).toBe(true)
+          await page
+            .getByRole("tablist", { name, exact: true })
+            .evaluate((el) => ({ sideways: el.scrollWidth > el.clientWidth, scrollbar: el.getBoundingClientRect().height > el.clientHeight })),
+          `${name} scrolls sideways under a drawn scrollbar`
+        ).toEqual({ sideways: true, scrollbar: true })
       expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
     })
   }
