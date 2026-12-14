@@ -517,9 +517,13 @@ test("client scans ports of web that nothing listens on: probe summaries over MC
         nodes: [clientNode],
         direction: "outbound",
       })
-      const mine = (page.records as Probe[]).filter((r) => r.addressSample.includes(ip))
+      const all = page.records as Probe[]
+      const mine = all.filter((r) => r.addressSample.includes(ip))
+      // Each summary's newest interval, whether it sampled web or not: an
+      // unowned summary may fold client's other probes in after the scan.
+      const ids = new Set(mine.map((r) => r.probeId))
       return mine.length > 0 &&
-        summaries(mine).every((r) => r.endReason !== "active") &&
+        summaries(all.filter((r) => ids.has(r.probeId))).every((r) => r.endReason !== "active") &&
         sum(mine, "refused") >= CLOSED.length * 0.75
         ? mine
         : null

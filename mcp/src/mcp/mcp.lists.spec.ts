@@ -17,8 +17,9 @@ import {
 /**
  * The lists of names the API holds a flow-records query to, as its own source
  * spells them (`export const NAME = [ 'a', 'b' ] as const`): the fields,
- * groupings, outcomes and the kinds' filters the tools offer are the same, in
- * the same order, and the tools mark at least what the API marks. The kinds,
+ * groupings and outcomes the tools offer are the same, in the same order, the
+ * kinds' filters the same names, and the tools mark at least what the API
+ * marks. The kinds,
  * sorts, directions and roles each tool also lists are not compared here.
  */
 function lists(...files: string[]): Record<string, string[]> {

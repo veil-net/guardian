@@ -376,7 +376,7 @@ function probeSummaries(realmId: string): ApiFlowRecord[] {
     userName: null,
     unit: null,
   }
-  // Past the 8,192 summaries a node holds anchor folds the rest into one overflow summary a direction:
+  // Past the 8,192 summaries anchor holds for a source (its interfaces, or its overlay) it folds the rest into one overflow summary a direction:
   // it names no prober, interface, transport, peer or ports, and still samples the addresses.
   const overflow = {
     ...knock,
@@ -393,7 +393,7 @@ function probeSummaries(realmId: string): ApiFlowRecord[] {
     targetAddressesEstimated: true,
     targetPorts: null,
     targetPortsEstimated: false,
-    addressSample: ["10.20.0.11", "10.20.0.12", "10.20.0.13"],
+    addressSample: Array.from({ length: 16 }, (_, k) => `10.20.0.${k + 11}`),
     portSample: [],
     probes: 9000,
     refused: 0,
@@ -1385,7 +1385,7 @@ export function createFixtureFindings(
         // An address names itself; a network, every address in it (as `<<=` does).
         (["source", "direction", "overflow", "prober", "sourceAddress"] as const).every((f) => {
           const want = q[f]
-          // A null is no filter, as the API's `!== undefined` and `@IsOptional` read it.
+          // A null is no filter, as the API reads one (`@IsOptional`, then a test that it is set).
           if (want === undefined || want === null || !own.filters.includes(f)) return true
           if (f === "prober" || f === "sourceAddress") return within(r[f], String(want))
           return r[f] === want
@@ -1420,7 +1420,8 @@ export function createFixtureFindings(
     const sort = (q.sort as string | undefined) ?? own.size
     const by = (g: { records: number; firstSeen: string; lastSeen: string } & Record<string, unknown>) =>
       sort === "first" ? -Date.parse(g.firstSeen) : sort === "last" ? Date.parse(g.lastSeen) : Number(g[sort])
-    // Ties go by the group's key, each part ascending and null last, as the API's ORDER BY does.
+    // Ties go by the group's key, each part ascending and null last, as the API's ORDER BY does
+    // (here by code unit; there by each column's own order, an address's by its bits, text's by the collation).
     const keyOrder = (a: { key: Record<string, unknown> }, b: { key: Record<string, unknown> }) => {
       for (const g of groupBy) {
         const x = a.key[g]

@@ -1023,7 +1023,7 @@ Ask \`search_flow_records\` or \`summarize_flow_records\` for \`kind: "probes"\`
 | \`startTime\`, \`endTime\` | The interval; windows filter by \`endTime\` |
 | \`endReason\` | Why the record was made: \`active\` (probes go on), \`idle\` (none for 60 s) or \`stopped\` |
 | \`direction\` | \`inbound\` (something probed the host, or a network it forwards) or \`outbound\` (the host probed out) |
-| \`overflow\` | An overflow summary, of every prober past the 8,192 a node holds: it names no prober, transport or ports |
+| \`overflow\` | An overflow summary, of every prober past the 8,192 summaries anchor holds for its interfaces, or for its overlay: it names no prober, transport or ports |
 | \`source\` | \`interfaces\` or \`overlay\` |
 | \`prober\` | The end that asked: the far end inbound (the source the probes carried, which a scanner can spoof), the host's address outbound |
 | \`peer\` | On the overlay, the anchor on the far side |
