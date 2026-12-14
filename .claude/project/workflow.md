@@ -103,7 +103,8 @@ run. A dirty or stale sibling is never synced or built against.
    - `observability/`, `collector/`, `prometheus/` (metric names)
    - `ci/anchor-pair.sh` (anchor's `make release`, `GENESIS_DIR`, the lockdown
      probe)
-   - `collector/config.yaml` (`anchor.observed_flow`, `anchor.circuit`)
+   - `collector/config.yaml` (`anchor.observed_flow`, `anchor.observed_probe`,
+     `anchor.refused`, `anchor.circuit`)
 3. **Traveller API.** Diff the guardian-facing routes and the credential schema
    in `siblings.md` against `guardian.service.ts` (`renewDelegation`),
    `guardian.credential.ts`, `setup.sh`, the e2e support, and the docs: path,
