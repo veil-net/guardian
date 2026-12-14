@@ -703,7 +703,8 @@ function HowOften({
   if (error) return <ReadError title="The schedule could not be loaded" error={error} retry={retry} />
   // Which tasks are on is the account's to say, as step 4 reads it; each one's schedule is its task's.
   const on = tasks.filter((t) => a.tasks[t.task])
-  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to schedule it.</p>
+  if (!on.length)
+    return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to choose how often it runs.</p>
   return (
     <div className="flex flex-col gap-2">
       <ul aria-label="How often" className="flex flex-col divide-y border">
@@ -711,7 +712,7 @@ function HowOften({
           <CadenceRow key={t.task} task={t} stale={stale} />
         ))}
       </ul>
-      <p className="text-xs text-muted-foreground">Guardian marks a task overdue when it misses this.</p>
+      <p className="text-xs text-muted-foreground">Guardian marks a task overdue once twice this passes with no check-in.</p>
     </div>
   )
 }
@@ -743,7 +744,7 @@ function Schedule({
   if (error) return <ReadError title="The prompts could not be loaded" error={error} retry={retry} />
   // Which tasks are on is the account's to say, as step 3 reads it; each one's cadence is its task's.
   const on = tasks.filter((t) => a.tasks[t.task])
-  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to see its prompt.</p>
+  if (!on.length) return <p className="text-xs text-muted-foreground">Turn a task on in step 1 to schedule it.</p>
   const w = way === "ai" ? null : (SCHEDULES.find((x) => x.id === way) ?? SCHEDULES[0])
   const text = w?.text(on.map((t) => ({ task: t.task, minutes: t.cadenceMinutes })))
   return (
@@ -758,7 +759,16 @@ function Schedule({
         ]}
         className="max-w-full overflow-x-auto"
       />
-      <p className="text-xs text-muted-foreground">{w ? w.note : AI_SCHEDULE.note}</p>
+      {w ? (
+        <p className="text-xs text-muted-foreground">{w.note}</p>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {AI_SCHEDULE.note}{" "}
+          <InfoTip label="About scheduled tasks" className="align-middle">
+            {AI_SCHEDULE.more}
+          </InfoTip>
+        </p>
+      )}
       {on.map(({ task: t, cadenceMinutes }) =>
         w ? (
           <PromptText
@@ -767,9 +777,10 @@ function Schedule({
             prompt={promptOf(t, cadenceMinutes)}
             copyLabel={`Copy the ${TASK_WORD[t].toLowerCase()} prompt`}
           />
-        ) : cadenceMinutes < AI_SCHEDULE.minMinutes ? (
-          <p key={t} role="note" className="border px-3 py-2.5 text-sm">
-            {AI_SCHEDULE.tooOften(t, cadenceMinutes)}
+        ) : !AI_SCHEDULE.can(cadenceMinutes) ? (
+          <p key={t} role="note" className="flex gap-2.5 bg-foreground/24 px-3 py-2.5 text-xs dark:bg-foreground/16">
+            <StatusDot tone="default" className="mt-1 size-2" />
+            <span>{AI_SCHEDULE.tooOften(t, cadenceMinutes)}</span>
           </p>
         ) : (
           <PromptText

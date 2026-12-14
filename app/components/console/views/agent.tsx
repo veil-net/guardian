@@ -100,10 +100,15 @@ function Agent() {
             hunt && (
               <CopyPrompt
                 cadence={hunt.cadenceMinutes}
-                openSetup={() => {
-                  set({ tab: "setup" })
-                  toPageTop()
-                }}
+                // On Setup the button would lead nowhere: its step 4 says why there is no setup prompt.
+                openSetup={
+                  tab === "setup"
+                    ? undefined
+                    : () => {
+                        set({ tab: "setup" })
+                        toPageTop()
+                      }
+                }
               />
             )}
       </PageHeader>
@@ -132,15 +137,18 @@ function Agent() {
 /**
  * The hunt's setup prompt for its cadence, copied: what a person pastes into
  * their AI to have it schedule the hunt. A hunt run more often than the AIs'
- * scheduled tasks can run has none, so the button opens Setup, which says why.
+ * scheduled tasks can run has none, so the button opens Setup, which says why,
+ * and on Setup there is no button.
  */
-function CopyPrompt({ cadence, openSetup }: { cadence: number; openSetup: () => void }) {
+function CopyPrompt({ cadence, openSetup }: { cadence: number; openSetup?: () => void }) {
   const g = useConsole()
-  if (cadence < AI_SCHEDULE.minMinutes)
+  if (!AI_SCHEDULE.can(cadence))
     return (
-      <Button variant="outline" onClick={openSetup}>
-        Open Setup
-      </Button>
+      openSetup && (
+        <Button variant="outline" onClick={openSetup}>
+          Open Setup
+        </Button>
+      )
     )
   async function copy() {
     try {
