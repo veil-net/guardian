@@ -160,27 +160,31 @@ test.describe("the owner", () => {
     await expect(sheet.getByRole("region", { name: "gateway-2 details" })).toContainText("Morgan Hale")
   })
 
-  test("in the sheet, the edit keeps focus where frames lag behind", async ({ page }) => {
-    // A busy machine: each frame a little late, so the sheet's own focus restore
-    // for the pencil that went lands after the field's autofocus.
-    await page.addInitScript(() => {
-      const frame = window.requestAnimationFrame.bind(window)
-      window.requestAnimationFrame = (cb) => window.setTimeout(() => frame(cb), 60)
-      window.cancelAnimationFrame = (id) => window.clearTimeout(id)
+  for (const how of ["click", "Enter"] as const) {
+    test(`in the sheet, an edit opened by ${how} keeps focus where frames lag behind`, async ({ page }) => {
+      // A busy machine: each frame a little late, so the sheet's own focus restore
+      // for the pencil that went can land after the field's autofocus.
+      await page.addInitScript(() => {
+        const frame = window.requestAnimationFrame.bind(window)
+        window.requestAnimationFrame = (cb) => window.setTimeout(() => frame(cb), 60)
+        window.cancelAnimationFrame = (id) => window.clearTimeout(id)
+      })
+      await page.reload()
+      await page.getByRole("button", { name: "Open gateway-2" }).click()
+      const sheet = nodeSheet(page, "gateway-2")
+      const pencil = sheet.getByRole("button", { name: "Edit owner of gateway-2" })
+      if (how === "click") await pencil.click()
+      else await pencil.press("Enter")
+      const select = sheet.getByRole("form", { name: "Edit owner of gateway-2" }).getByRole("combobox", { name: "Owner" })
+      await expect(select).toBeVisible()
+      // Once the frames queued by then have run, the sheet's restore among them.
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+      await expect(select).toBeFocused()
+      await page.keyboard.press("Escape")
+      await expect(sheet).toHaveAttribute("data-open")
+      await expect(sheet).not.toHaveAttribute("data-ending-style")
     })
-    await page.reload()
-    await page.getByRole("button", { name: "Open gateway-2" }).click()
-    const sheet = nodeSheet(page, "gateway-2")
-    await sheet.getByRole("button", { name: "Edit owner of gateway-2" }).click()
-    const select = sheet.getByRole("form", { name: "Edit owner of gateway-2" }).getByRole("combobox", { name: "Owner" })
-    await expect(select).toBeVisible()
-    // Once the frames queued by then have run, the sheet's restore among them.
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
-    await expect(select).toBeFocused()
-    await page.keyboard.press("Escape")
-    await expect(sheet).toHaveAttribute("data-open")
-    await expect(sheet).not.toHaveAttribute("data-ending-style")
-  })
+  }
 
   test("a revoked machine keeps its owner: the pencil says why it cannot", async ({ page }) => {
     await page.getByRole("tablist", { name: "Filter nodes" }).getByRole("tab", { name: /^Revoked/ }).click()
