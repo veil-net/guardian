@@ -888,6 +888,10 @@ export function createFixtureFindings(
         recordsLastHour: state === "observing" ? 600 + n.name.length * 37 : 0,
         // What its capture lost in the hour, from the metrics it exports: some on a busy gateway, none elsewhere.
         captureLostLastHour: state !== "observing" ? null : n.gateway ? 140 + n.name.length : 0,
+        // An observing node's anchor says how each flow went, and so sends probe summaries and refusals; a gateway turns some away.
+        outcomes: state === "observing" ? true : null,
+        lastProbeAt: state === "observing" ? new Date(getNow() - 4 * MIN).toISOString() : null,
+        lastRefusalAt: state === "observing" && n.gateway ? new Date(getNow() - 7 * MIN).toISOString() : null,
       }
     })
     return {

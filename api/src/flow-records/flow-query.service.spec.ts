@@ -880,11 +880,12 @@ describe('FlowQueryService', () => {
       const [{ text }] = selects();
       expect(text).toContain('"nodes"."realm_id" = $');
       expect(text).toContain('"nodes"."status" = $');
-      // Each count is the node's: its subqueries name the outer row's id in
+      // Each count is the node's: its subqueries (the last record, the hour's
+      // count, whether the newest has an outcome) name the outer row's id in
       // full, since a bare "id" there is the flow record's own (a bigint).
       expect(
         text.match(/"flow_records"\."node_id" = "nodes"\."id"/g),
-      ).toHaveLength(2);
+      ).toHaveLength(3);
       expect(text).not.toMatch(/"node_id" = "id"/);
       // No metrics store: what the capture lost is not known.
       expect(coverage.nodes.map((n) => n.captureLostLastHour)).toEqual([
@@ -894,6 +895,64 @@ describe('FlowQueryService', () => {
       ]);
       expect(coverage.prometheus).toBe('none');
       expect(prometheus.instant).not.toHaveBeenCalled();
+    });
+
+    it('says which nodes send outcomes, probe summaries and refusals, and when each last came', async () => {
+      // … then whether the newest record has an outcome, the last probe summary, the last refusal.
+      answer = [
+        [
+          NODE,
+          'gateway-1',
+          'member',
+          true,
+          true,
+          iso(NOW - 60_000),
+          12,
+          true,
+          iso(NOW - 2 * 60_000),
+          iso(NOW - 3 * 60_000),
+        ],
+        [
+          'n2',
+          'gateway-2',
+          'member',
+          true,
+          true,
+          iso(NOW - 60_000),
+          4,
+          false,
+          null,
+          null,
+        ],
+        ['n3', 'lab-1', 'member', false, true, null, 0, null, null, null],
+      ];
+      const coverage = await service().coverage(REALM, AGENT);
+
+      expect(
+        coverage.nodes.map((n) => [
+          n.name,
+          n.outcomes,
+          n.lastProbeAt,
+          n.lastRefusalAt,
+        ]),
+      ).toEqual([
+        ['gateway-1', true, iso(NOW - 2 * 60_000), iso(NOW - 3 * 60_000)],
+        // An anchor from before outcomes: it sends neither probes nor refusals.
+        ['gateway-2', false, null, null],
+        // No record yet: not known.
+        ['lab-1', null, null, null],
+      ]);
+      const [{ text }] = selects();
+      // Each is the node's own, read by the stores' (node, end) index.
+      expect(text).toMatch(
+        /"flow_records"\."outcome" IS NOT NULL FROM "flow_records" WHERE "flow_records"\."node_id" = "nodes"\."id" ORDER BY "flow_records"\."end_time" DESC LIMIT 1/,
+      );
+      expect(text).toMatch(
+        /max\("probe_records"\."end_time"\) FROM "probe_records" WHERE "probe_records"\."node_id" = "nodes"\."id"/,
+      );
+      expect(text).toMatch(
+        /max\("refusal_records"\."end_time"\) FROM "refusal_records" WHERE "refusal_records"\."node_id" = "nodes"\."id"/,
+      );
     });
 
     it('says how many copies each node’s capture lost in the last hour, from one metrics query', async () => {

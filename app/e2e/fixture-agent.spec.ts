@@ -611,7 +611,11 @@ test.describe("the agent's findings", () => {
     for (const n of office.nodes) {
       if (n.state === "observing") expect(typeof n.captureLostLastHour).toBe("number")
       else expect(n.captureLostLastHour).toBeNull()
+      // Who sends the new records: an observing node's anchor says how each flow went.
+      if (n.state === "observing") expect(n.outcomes).toBe(true)
+      else expect(n.outcomes).toBeNull()
     }
+    expect(office.nodes.some((n: { lastProbeAt: string | null }) => n.lastProbeAt !== null)).toBe(true)
     // The metrics store those counts come from, as the API says it.
     expect(office.prometheus).toBe("ok")
     expect(api("GET", "/realms/nope/flow-records/coverage").status).toBe(404)

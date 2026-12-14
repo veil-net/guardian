@@ -1679,6 +1679,12 @@ export interface ApiFlowCoverage {
     recordsLastHour: number
     /** Packet copies its capture lost in the last hour, which no record shows; null where it exported none or no metrics store answered. */
     captureLostLastHour: number | null
+    /** Whether its newest record says how the flow went: an anchor that does also sends probe summaries and refusals. Null with no record. */
+    outcomes: boolean | null
+    /** When its last probe summary ended; null with none kept. */
+    lastProbeAt: string | null
+    /** When its last refusal record ended; null with none kept. */
+    lastRefusalAt: string | null
   }[]
   /** The metrics store the losses come from: where not `ok`, a null loss is unknown, not none. */
   prometheus: "ok" | "down" | "none"

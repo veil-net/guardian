@@ -30,7 +30,12 @@ import {
   pgErrorCode,
   type Database,
 } from '../database/database.module';
-import { flowRecords, nodes } from '../database/schema';
+import {
+  flowRecords,
+  nodes,
+  probeRecords,
+  refusalRecords,
+} from '../database/schema';
 import {
   PROBES,
   REFUSALS,
@@ -164,6 +169,15 @@ export interface CoverageNode {
    * where the node exported none, or no metrics store could be read.
    */
   captureLostLastHour: number | null;
+  /**
+   * Whether the node's newest flow record says how its flow went: an anchor
+   * that does also sends probe summaries and refusals. Null with no record.
+   */
+  outcomes: boolean | null;
+  /** When its last probe summary ended; null with none kept. */
+  lastProbeAt: string | null;
+  /** When its last refusal record ended; null with none kept. */
+  lastRefusalAt: string | null;
 }
 
 export interface Coverage {
@@ -596,7 +610,12 @@ export class FlowQueryService {
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
     // Named in full: a select of one table writes its columns bare, and a bare
     // "id" inside the subquery would be the flow record's own, not the node's.
-    const full = (table: typeof C | typeof nodes, column: { name: string }) =>
+    const P = probeRecords;
+    const R = refusalRecords;
+    const full = (
+      table: typeof C | typeof P | typeof R | typeof nodes,
+      column: { name: string },
+    ) =>
       sql`${sql.identifier(getTableName(table))}.${sql.identifier(column.name)}`;
     const ofNode = sql`${full(C, C.nodeId)} = ${full(nodes, nodes.id)}`;
     const end = full(C, C.endTime);
@@ -615,6 +634,16 @@ export class FlowQueryService {
           hour: sql<number>`(SELECT count(*) FROM ${C} WHERE ${ofNode} AND ${end} >= ${hourAgo})`.mapWith(
             Number,
           ),
+          // Each by its store's (node, end) unique index, newest first.
+          outcomes: sql<
+            boolean | null
+          >`(SELECT ${full(C, C.outcome)} IS NOT NULL FROM ${C} WHERE ${ofNode} ORDER BY ${end} DESC LIMIT 1)`,
+          lastProbe: sql<
+            Date | string | null
+          >`(SELECT max(${full(P, P.endTime)}) FROM ${P} WHERE ${full(P, P.nodeId)} = ${full(nodes, nodes.id)})`,
+          lastRefusal: sql<
+            Date | string | null
+          >`(SELECT max(${full(R, R.endTime)}) FROM ${R} WHERE ${full(R, R.nodeId)} = ${full(nodes, nodes.id)})`,
         })
         .from(nodes)
         .where(and(eq(nodes.realmId, realmId), eq(nodes.status, 'active')))
@@ -633,6 +662,9 @@ export class FlowQueryService {
         lastRecordAt: n.last ? toIso(n.last) : null,
         recordsLastHour: n.hour,
         captureLostLastHour: lost.get(n.id) ?? null,
+        outcomes: n.outcomes ?? null,
+        lastProbeAt: n.lastProbe ? toIso(n.lastProbe) : null,
+        lastRefusalAt: n.lastRefusal ? toIso(n.lastRefusal) : null,
       };
     });
     return {
