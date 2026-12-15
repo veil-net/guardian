@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
+import { OnboardingService } from './onboarding.service';
 import { RealmAccessService } from './realm-access.service';
 import { TokenRevocations } from './token-revocations';
 
@@ -14,7 +15,12 @@ import { TokenRevocations } from './token-revocations';
     PassportModule.register({ defaultStrategy: 'jwt', session: false }),
   ],
   controllers: [AuthController],
-  providers: [JwtStrategy, TokenRevocations, RealmAccessService],
+  providers: [
+    JwtStrategy,
+    TokenRevocations,
+    RealmAccessService,
+    OnboardingService,
+  ],
   // Exported globally so realm-scoped controllers enforce one RealmAccessService
   // and AccountsModule / ServiceAccountsModule share TokenRevocations.
   exports: [TokenRevocations, RealmAccessService],

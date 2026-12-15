@@ -120,6 +120,13 @@
       "when": 1797334667923,
       "tag": "0016_node_observer",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797336200243,
+      "tag": "0017_account_onboarding",
+      "breakpoints": true
     }
   ]
 }

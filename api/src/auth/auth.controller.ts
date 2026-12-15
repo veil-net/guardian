@@ -1,19 +1,26 @@
-import { Controller, Get } from '@nestjs/common';
+import { Body, Controller, Get, Put } from '@nestjs/common';
 import { CurrentUser, Roles, AnyAccount } from './decorators';
+import { OnboardingDto } from './onboarding.dto';
+import { OnboardingService } from './onboarding.service';
 import { resolvePrincipalPermissions } from './permissions';
 import { RealmAccessService } from './realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from './roles';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly realmAccess: RealmAccessService) {}
+  constructor(
+    private readonly realmAccess: RealmAccessService,
+    private readonly onboarding: OnboardingService,
+  ) {}
 
   /**
    * The authenticated principal, as this service understands it.
    *
    * Returns roles, effective realm scope (`all` | `specific` | `owned-nodes` |
    * `none`), active sub-realm allocations for scoped managers, and capability
-   * scopes for MCP service accounts.
+   * scopes for MCP service accounts. A person also learns whether the
+   * console's "Connect your AI" step is still theirs to answer (`onboarding`:
+   * `due`, `connected`, `skipped`, or `none` for an auditor).
    */
   @Get('me')
   @AnyAccount()
@@ -40,6 +47,7 @@ export class AuthController {
       realmScope === 'specific'
         ? await this.realmAccess.membershipsForSubject(user.subject)
         : undefined;
+    const onboarding = await this.onboarding.stateOf(user);
 
     return {
       subject: user.subject,
@@ -50,9 +58,23 @@ export class AuthController {
       kind: 'human' as const,
       realmScope,
       ...(memberships ? { memberships } : {}),
+      onboarding,
       sessionId: user.sessionId,
       expiresAt: user.expiresAt?.toISOString(),
     };
+  }
+
+  /**
+   * A person's answer to "Connect your AI", kept with their account so the step
+   * never comes back on any browser. Refused to anyone with no agent of their own.
+   */
+  @Put('me/onboarding')
+  @AnyAccount()
+  answerOnboarding(
+    @CurrentUser() user: GuardianPrincipal,
+    @Body() body: OnboardingDto,
+  ) {
+    return this.onboarding.record(user, body.outcome);
   }
 
   /**

@@ -2910,6 +2910,33 @@ export const auditRequestComments = pgTable(
 );
 
 /**
+ * A person's answer to the console's first-sign-in step, "Connect your AI":
+ * whether they connected an agent or skipped it. One row per account, keyed by
+ * its Keycloak subject, so the step never comes back on any browser once
+ * answered; the latest answer stands. No row means it is still to be asked, of
+ * an admin, manager or user (an auditor has no agent, and is never asked).
+ */
+export type OnboardingOutcome = 'connected' | 'skipped';
+
+export const accountOnboarding = pgTable(
+  'account_onboarding',
+  {
+    subject: text('subject').primaryKey(),
+    username: text('username'),
+    outcome: text('outcome').$type<OnboardingOutcome>().notNull(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'account_onboarding_outcome',
+      sql`${table.outcome} IN ('connected', 'skipped')`,
+    ),
+  ],
+);
+
+/**
  * Explicit realm scope for `guardian-manager` accounts.
  *
  * No row (or `'all'`) means the manager has access to all realms (the
