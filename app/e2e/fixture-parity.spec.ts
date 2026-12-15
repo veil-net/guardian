@@ -1,0 +1,201 @@
+import { randomUUID } from "node:crypto"
+
+import { expect, test } from "@playwright/test"
+
+import type { ApiAgentAccountChange, ApiServiceAccount, ApiSignIn } from "@/lib/guardian/api-types"
+import { fixtureBackendFor } from "@/lib/server/fixture-backend"
+
+// The fixture backend itself, not a screen: one project runs it.
+test.skip(({ isMobile }) => isMobile, "no screen")
+
+/**
+ * The fixtures answer each role as the API does, where round 2 of the audit
+ * found them answering otherwise: what a manager may hand to a service account,
+ * whose change an agent's is, a change's body, a person's report, the last node
+ * keeping a user among a manager's people, whose sign-ins a manager reads, an
+ * account's onboarding, a report's left-out line and a finding's evidence count.
+ */
+type Caller = { role?: string }
+const ADMIN: Caller = { role: "admin" }
+const MANAGER: Caller = { role: "manager" }
+const SCOPED: Caller = { role: "scoped-manager" }
+const USER: Caller = { role: "user" }
+
+function backend() {
+  const call = fixtureBackendFor(`spec-${randomUUID()}`)
+  return (method: string, path: string, body?: unknown, caller: Caller = ADMIN, query = "") =>
+    // A fixture answer is read as the API's JSON is, field by field.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    call(method, path, new URLSearchParams(query), body, caller) as { status: number; body: any }
+}
+type Api = ReturnType<typeof backend>
+
+const listed = (api: Api, caller: Caller) => api("GET", "/service-accounts", undefined, caller).body as { availableScopes: string[]; serviceAccounts: ApiServiceAccount[] }
+/** t.chen's agent, made by turning its hunt on. */
+const scopedAgent = (api: Api) => (api("POST", "/agent/tasks/hunt/on", {}, SCOPED).body as ApiAgentAccountChange).account!
+
+test.describe("what a manager hands a service account (R2P-1, R2P-11)", () => {
+  test("a manager is offered no privilege an admin alone delegates: authorities, certificates, endpoints, audit logs", () => {
+    const api = backend()
+    const offered = listed(api, SCOPED).availableScopes
+    expect(offered).toContain("nodes:read")
+    for (const scope of ["pki-authorities:read", "pki-certificates:read", "endpoints:read", "audit-logs:read"])
+      expect(offered).not.toContain(scope)
+    const made = api(
+      "POST",
+      "/service-accounts",
+      { name: "lab-certs", scopes: ["pki-certificates:read"], realmScope: "specific", realmIds: ["lab"], expiresInDays: 30 },
+      SCOPED
+    )
+    expect(made.status).toBe(403)
+    expect(made.body.message).toBe("A manager gives a service account only the realms they operate and the privileges they hold.")
+  })
+
+  test("a manager's agent holds nothing their role does not delegate, whoever gives it", () => {
+    const api = backend()
+    const agent = scopedAgent(api)
+    const given = api("PATCH", `/service-accounts/${agent.id}`, { scopes: [...agent.scopes, "pki-certificates:read"] })
+    expect(given.status).toBe(409)
+    expect(given.body.message).toContain("does not hold pki-certificates:read")
+  })
+
+  test("a manager sees no other person's AI agent, even one within their realms", () => {
+    const api = backend()
+    scopedAgent(api)
+    expect(listed(api, ADMIN).serviceAccounts.map((s) => s.name)).toContain("agent-t.chen")
+    expect(listed(api, MANAGER).serviceAccounts.map((s) => s.name)).not.toContain("agent-t.chen")
+  })
+})
+
+test("a manager's change of their own agent on Service accounts is its owner's: the end they set is not an admin's (R2P-2)", () => {
+  const api = backend()
+  const agent = scopedAgent(api)
+  expect(api("PATCH", `/service-accounts/${agent.id}`, { expiresInDays: 10 }, SCOPED).status).toBe(200)
+  // An end its owner sets is theirs as guardian's is, so a task turned on renews it; one an admin set is never renewed.
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.expiryByAdmin).toBe(false)
+  expect(api("PATCH", `/service-accounts/${agent.id}`, { expiresInDays: 20 }).status).toBe(200)
+  expect(api("GET", "/agent/account", undefined, SCOPED).body.expiryByAdmin).toBe(true)
+})
+
+test("a service account's change is held to the API's body: each field as its DTO says, and no other (R2P-3)", () => {
+  const api = backend()
+  const id = (listed(api, ADMIN).serviceAccounts.find((s) => !s.revoked && s.name !== "agent-r.okafor"))!.id
+  for (const [body, message] of [
+    [{ scopes: [] }, "scopes should not be empty"],
+    [{ scopes: "nodes:read" }, "scopes must be an array"],
+    [{ scopes: ["nodes:read", "nodes:read"] }, "All scopes's elements must be unique"],
+    [{ scopes: ["nodes:fly"] }, /^each value in scopes must be one of the following values: /],
+    [{ description: "x".repeat(241) }, "description must be shorter than or equal to 240 characters"],
+    [{ realmScope: "nowhere" }, "realmScope must be one of the following values: all, specific, own-created, owned-nodes"],
+    [{ realmIds: ["lab", "lab"] }, "All realmIds's elements must be unique"],
+    [{ enabled: "yes" }, "enabled must be a boolean value"],
+    [{ colour: "red" }, "property colour should not exist"],
+  ] as const) {
+    const refused = api("PATCH", `/service-accounts/${id}`, body)
+    expect(refused.status, JSON.stringify(body)).toBe(400)
+    if (typeof message === "string") expect(refused.body.message, JSON.stringify(body)).toBe(message)
+    else expect(refused.body.message, JSON.stringify(body)).toMatch(message)
+  }
+})
+
+test("a user's report or update of a finding passes the role gate, then is a manager's action (R2P-4)", () => {
+  const api = backend()
+  const report = { title: "Port scan", summary: "A scan of the office range.", severity: "high", category: "scanning", confidence: "high" }
+  expect(api("POST", "/realms/office/findings", {}, USER).body.message).toBe("title must be a string")
+  const refused = api("POST", "/realms/office/findings", report, USER)
+  expect(refused.status).toBe(403)
+  expect(refused.body.message).toBe("Manager access is required for this action.")
+})
+
+test.describe("the last node keeping a user among a manager's people (R2P-5)", () => {
+  /** a.kim made with bench-1, and b.lee with bench-2, by lab's manager. */
+  function twoUsers() {
+    const api = backend()
+    const a = api("POST", "/realms/lab/nodes/n-bench-1/owner-account", { username: "a.kim", firstName: "Ari", lastName: "Kim" }, SCOPED)
+    expect(a.status).toBe(201)
+    const b = api("POST", "/realms/lab/nodes/n-bench-2/owner-account", { username: "b.lee", firstName: "Bo", lastName: "Lee" }, SCOPED)
+    expect(b.status).toBe(201)
+    return { api, a: a.body.account.id as string, b: b.body.account.id as string }
+  }
+  const handAway = "This is the last node keeping its owner among your people: revoke it instead, then delete their account."
+
+  test("is not handed to a new user, nor to another of theirs", () => {
+    const { api, b } = twoUsers()
+    const again = api("POST", "/realms/lab/nodes/n-bench-1/owner-account", { username: "c.ng", firstName: "Cy", lastName: "Ng" }, SCOPED)
+    expect(again.status).toBe(409)
+    expect(again.body.message).toBe(handAway)
+    // The account made first is taken back: no c.ng is left behind.
+    expect((api("GET", "/accounts").body.accounts as { username: string }[]).some((x) => x.username === "c.ng")).toBe(false)
+    const moved = api("PATCH", "/realms/lab/nodes/n-bench-1", { owner: b }, SCOPED)
+    expect(moved.status).toBe(409)
+    expect(moved.body.message).toBe(handAway)
+    // An admin answers for everyone: the rule is a manager's.
+    expect(api("PATCH", "/realms/lab/nodes/n-bench-1", { owner: b }).status).toBe(200)
+  })
+
+  test("is not deleted once revoked, while it still keeps them among the manager's people", () => {
+    const { api } = twoUsers()
+    expect(api("DELETE", "/realms/lab/nodes/n-bench-1", undefined, SCOPED).status).toBe(200)
+    const removed = api("DELETE", "/realms/lab/nodes/n-bench-1/permanent", undefined, SCOPED)
+    expect(removed.status).toBe(409)
+    expect(removed.body.message).toBe("This is the last node keeping its owner among your people: delete their account first.")
+  })
+})
+
+test("a manager reads the sign-ins of the users of their realms and their own, no one else's (R2P-6)", () => {
+  const api = backend()
+  const names = (caller: Caller) =>
+    new Set((api("GET", "/audit/sign-ins", undefined, caller, "limit=500").body.items as ApiSignIn[]).map((s) => s.username))
+  expect(names(ADMIN)).toContain("s.ibarra")
+  // A manager of every realm: their own, and the users who own a node; never an auditor's or another manager's.
+  const theirs = names(MANAGER)
+  expect(theirs).toContain("r.okafor")
+  for (const other of ["s.ibarra", "m.hale", "admin"]) expect(theirs).not.toContain(other)
+  // lab's manager answers for no user yet.
+  expect([...names(SCOPED)].filter((n) => n !== "t.chen")).toEqual([])
+})
+
+test("an account whose agent was made, and since revoked, has connected an AI: the step is not asked (R2P-9)", () => {
+  const api = backend()
+  const agent = scopedAgent(api)
+  expect(api("DELETE", `/service-accounts/${agent.id}`).status).toBe(204)
+  expect(api("GET", "/auth/me", undefined, SCOPED).body.onboarding).toBe("connected")
+})
+
+test("a manager's report says it lists only the TLS endpoints and certificates they made (R2P-8)", () => {
+  const api = backend()
+  const leftOut = (caller: Caller) =>
+    (api("GET", "/inventory/report", undefined, caller).body.scope.exclusions as { what: string; why: string }[]).filter(
+      (e) => e.what === "TLS endpoints and certificates other people made"
+    )
+  expect(leftOut(ADMIN)).toEqual([])
+  expect(leftOut(MANAGER)).toEqual([
+    { what: "TLS endpoints and certificates other people made", why: "Not yours: this report lists only the TLS endpoints and certificates you made." },
+  ])
+})
+
+test("a user's count of a finding's evidence is of what their own nodes recorded, in the list as in the finding (R2P-8)", () => {
+  const api = backend()
+  const items = api("GET", "/findings", undefined, USER, "limit=200").body.items as { id: string; realmId: string; evidenceCount: number }[]
+  expect(items.length).toBeGreaterThan(0)
+  for (const f of items) {
+    const one = api("GET", `/realms/${f.realmId}/findings/${f.id}`, undefined, USER).body as { evidence?: unknown[]; evidenceCount: number }
+    expect(f.evidenceCount, f.id).toBe(one.evidence?.length ?? 0)
+    expect(one.evidenceCount, f.id).toBe(f.evidenceCount)
+  }
+})
+
+test("a manager watching an endpoint someone else watches is told so, and reads nothing its probe said (R2P-7)", () => {
+  const api = backend()
+  const watched = api("POST", "/pki/endpoints", { host: "intranet.office.example.gov", port: 443 }, SCOPED)
+  expect(watched.status).toBe(409)
+  expect(watched.body.message).toBe("intranet.office.example.gov:443 is already watched by someone else; an admin sees what it serves.")
+  expect(api("POST", "/pki/endpoints", { host: "intranet.office.example.gov", port: 443 }).body.message).toBe("intranet.office.example.gov:443 is already watched.")
+  // r.okafor watches every seeded endpoint: what their probes said is theirs, and no one else's.
+  const said = (caller: Caller) =>
+    (api("GET", "/pki/events", undefined, caller, "limit=500").body.items as { action: string }[]).filter((e) =>
+      ["served", "probe-held", "probe-failed"].includes(e.action)
+    ).length
+  expect(said(MANAGER)).toBeGreaterThan(0)
+  expect(said(SCOPED)).toBe(0)
+})

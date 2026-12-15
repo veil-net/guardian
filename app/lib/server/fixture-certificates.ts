@@ -279,8 +279,10 @@ export function createFixturePki() {
       served: served ? { serial: served.serial, commonName: served.commonName } : null,
     }
     if (served) {
-      record("served", served.serial, null, at(-2, 9, 40), { host: e.host, port: e.port, replacing: "ECDSA P-256" })
-      record(e.outcome === "holds" ? "probe-held" : "probe-failed", served.serial, null, at(-1, 9, 42), { host: e.host, port: e.port, group: report.group })
+      // Who watched the endpoint when it was said, as the API keeps it on each entry (`details.watchedBy`).
+      const watchedBy = endpoint.addedBy
+      record("served", served.serial, null, at(-2, 9, 40), { host: e.host, port: e.port, replacing: "ECDSA P-256", watchedBy })
+      record(e.outcome === "holds" ? "probe-held" : "probe-failed", served.serial, null, at(-1, 9, 42), { host: e.host, port: e.port, group: report.group, watchedBy })
     }
     return endpoint
   })
@@ -343,6 +345,11 @@ export function createFixturePki() {
     if (!mineC(c)) throw new FixtureRefusal(404, "No certificate has that serial number.")
     return c
   }
+  /** What an endpoint's probe said: a manager reads it of the endpoints they watched when it was said (the API's `ENDPOINT_ACTIONS`). */
+  const ENDPOINT_ACTIONS: ReadonlySet<string> = new Set(["endpoint-added", "endpoint-removed", "served", "probe-held", "probe-failed"])
+  const watchedBy = (e: ApiPkiEvent) => (e.details as { watchedBy?: unknown } | null)?.watchedBy
+  /** Whether a manager sees an event of a certificate's record: one they did, or anything but what another's endpoint said (`endpointEventSeen`). */
+  const endpointEventSeen = (e: ApiPkiEvent) => only === null || e.actor === only || !ENDPOINT_ACTIONS.has(e.action) || watchedBy(e) === only
   const ownEndpoint = (id: string) => {
     const e = endpointOf(id)
     if (!mineE(e)) throw new FixtureRefusal(404, "Endpoint not found.")
@@ -386,7 +393,7 @@ export function createFixturePki() {
         })),
       },
       endpoints: endpoints.filter((e) => e.served?.serial === c.serial),
-      events: events.filter((e) => e.serial === c.serial).sort((x, y) => y.at.localeCompare(x.at)),
+      events: events.filter((e) => e.serial === c.serial && endpointEventSeen(e)).sort((x, y) => y.at.localeCompare(x.at)),
     }
   }
 
@@ -667,8 +674,14 @@ export function createFixturePki() {
       if (!id && method === "POST") {
         const ask = body as { host: string; port: number; serverName?: string }
         if (!/^[A-Za-z0-9.:-]+$/.test(ask.host ?? "")) throw new FixtureRefusal(400, "host must be a DNS name or an IP address, not a URL")
-        if (endpoints.some((e) => e.host === ask.host.toLowerCase() && e.port === ask.port)) {
-          throw new FixtureRefusal(409, `${ask.host}:${ask.port} is already watched.`)
+        const existing = endpoints.find((e) => e.host === ask.host.toLowerCase() && e.port === ask.port)
+        if (existing) {
+          throw new FixtureRefusal(
+            409,
+            only !== null && existing.addedBy !== only
+              ? `${ask.host}:${ask.port} is already watched by someone else; an admin sees what it serves.`
+              : `${ask.host}:${ask.port} is already watched.`
+          )
         }
         const e: ApiEndpoint = {
           id: `e1f2a3b4-c5d6-4e7f-8a9b-${String(endpoints.length + 100).padStart(12, "0")}`,
@@ -704,8 +717,9 @@ export function createFixturePki() {
         : events.filter(
             (e) =>
               e.actor === only ||
+              (ENDPOINT_ACTIONS.has(e.action) && watchedBy(e) === only) ||
               authorities.some((x) => x.id === e.authorityId && mineA(x)) ||
-              certs.some((x) => x.serial === e.serial && mineC(x))
+              (!ENDPOINT_ACTIONS.has(e.action) && certs.some((x) => x.serial === e.serial && mineC(x)))
           )
     if (a === "events" && method === "GET") return fixturePage(recorded(), query)
     if (a === "events.csv" && method === "GET") {

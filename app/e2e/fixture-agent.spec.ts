@@ -779,10 +779,10 @@ test.describe("the agent's findings", () => {
     const empty = api("POST", "/realms/office/findings", {})
     expect(empty.status).toBe(400)
     expect(empty.body.message).toBe("title must be a string")
-    // A user is stopped at the role gate.
+    // A user holds findings:write (their agent reports), so passes the role gate, and is refused as no manager.
     const user = api("POST", "/realms/office/findings", report, { role: "user" })
     expect(user.status).toBe(403)
-    expect(user.body.message).toBe("Forbidden resource")
+    expect(user.body.message).toBe("Manager access is required for this action.")
   })
 
   test("coverage marks a node that should report and is silent, and an unknown realm is 404", () => {

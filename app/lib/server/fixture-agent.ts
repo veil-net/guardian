@@ -65,6 +65,12 @@ export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "compliance:read",
   "audit-workspaces:read",
 ])
+/** What only an admin hands to a service account, an agent included: the API's `ADMIN_DELEGATED` (`delegablePermissions`). */
+const ADMIN_DELEGATED = ["pki-authorities", "pki-certificates", "endpoints", "audit-logs"]
+/** What a manager may hand to a service account, their own agent included: what they hold but for what an admin alone delegates. */
+export const MANAGER_DELEGATES: ReadonlySet<string> = new Set(
+  [...MANAGER_HOLDS].filter((p) => !ADMIN_DELEGATED.includes(p.slice(0, p.indexOf(":"))))
+)
 /** What a user's role holds of what an agent may: `ROLE_PERMISSIONS['guardian-user']`, a write with its read. */
 const USER_HOLDS: ReadonlySet<string> = new Set([
   "realms:read",
@@ -180,7 +186,7 @@ interface AgentState {
   /** What an admin took off it, and gave it, on Service accounts: no task's turn undoes either (`agent_accounts`). */
   withheld: string[]
   granted: string[]
-  /** Its owner holds every permission: what an admin gives it is capped by `MANAGER_HOLDS` otherwise. */
+  /** Its owner holds every permission: what an admin gives it is capped by `MANAGER_DELEGATES` otherwise. */
   ownerAdmin: boolean
   /** Its owner is a user: it sees their own nodes, and holds no more than `USER_HOLDS`. */
   ownerUser?: boolean
@@ -557,7 +563,7 @@ export function createFixtureAgents(opts: {
   }
   /** Whether the agent's owner holds a scope: what an admin gave it goes back on only then (the API's `ownerMay`). */
   const ownerMay = (s: AgentState) => (scope: ServiceAccountScope) =>
-    s.ownerAdmin || (s.ownerUser ? USER_HOLDS : MANAGER_HOLDS).has(scope)
+    s.ownerAdmin || (s.ownerUser ? USER_HOLDS : MANAGER_DELEGATES).has(scope)
   /** A path's task (`ParseEnumPipe`), or a query's (`@IsIn`). */
   const taskOf = (t: string | undefined, from: "path" | "query"): AgentTask => {
     if (t === "hunt" || t === "quantum-safety") return t
@@ -879,5 +885,7 @@ export function createFixtureAgents(opts: {
     const s = states.get(user ? `${person} (user)` : person)
     return !!s && accountOf(s) !== null
   }
-  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminScopes, everyone, made })
+  /** Whose AI agent a service account is: its owner's subject, or null for one that is no agent's (`agentOwners`). */
+  const ownerOf = (serviceAccountId: string) => [...states.values()].find((s) => s.saId === serviceAccountId)?.ownerSubject ?? null
+  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminScopes, everyone, made, ownerOf })
 }

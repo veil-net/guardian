@@ -1165,6 +1165,8 @@ export function createFixtureFindings(
   /** A finding the caller reads: any, or for a user one about their own nodes alone (the API's `aboutOwnedOnly`). */
   const about = (f: Stored) => !owns || (f.nodeIds.length > 0 && f.nodeIds.every(owns))
   const ownRecord = (r: ApiFlowRecord) => !owns || owns(String(r.nodeId))
+  /** A user's count of a finding's evidence is of what their own nodes recorded, as they read it (the API's `evidenceOfOwned`). */
+  const counted = (f: Stored): number => (owns && f.evidence ? f.evidence.filter((e) => ownRecord(e.record)).length : f.evidenceCount)
 
   const one = (readable: (realmId: string) => boolean, realmId: string, id: string) => {
     if (!readable(realmId)) throw new FixtureRefusal(404, "Realm not found.")
@@ -1630,7 +1632,7 @@ export function createFixtureFindings(
         rows.map((f) => ({ at: f.updatedAt, id: f.id, f })),
         new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) })
       )
-      return { items: page.items.map((r) => view(r.f)), next: page.next }
+      return { items: page.items.map((r) => ({ ...view(r.f), evidenceCount: counted(r.f) })), next: page.next }
     }
 
     // /realms/:realmId/(findings|flow-records)/…
@@ -1701,6 +1703,7 @@ export function createFixtureFindings(
         ...f,
         // A user's: the evidence their own nodes recorded, as the API's `get` filters it.
         ...(f.evidence ? { evidence: f.evidence.filter((e) => ownRecord(e.record)) } : {}),
+        evidenceCount: counted(f),
         timeline: f.timeline.slice(-MAX_TIMELINE),
         timelineTotal: f.timeline.length,
       }
