@@ -190,6 +190,14 @@ export class AccountsService
   }
 
   /**
+   * The roles a person holds now, as Keycloak has them: none once they are
+   * disabled or gone. Keycloak being unreachable is thrown, never guessed.
+   */
+  async rolesOf(subject: string): Promise<GuardianRole[]> {
+    return (await this.holds(subject)).roles;
+  }
+
+  /**
    * What a person holds now, as Keycloak has it: their role, or nothing once
    * they are disabled or Keycloak no longer has them. Any other failure is
    * thrown: nobody is narrowed on a guess.

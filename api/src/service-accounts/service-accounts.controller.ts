@@ -13,6 +13,7 @@ import {
   type StreamableFile,
 } from '@nestjs/common';
 
+import { AccountsService } from '../accounts/accounts.service';
 import { RequirePermission } from '../auth/decorators';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
@@ -39,7 +40,11 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  */
 @Controller('service-accounts')
 export class ServiceAccountsController {
-  constructor(private readonly serviceAccounts: ServiceAccountsService) {}
+  constructor(
+    private readonly serviceAccounts: ServiceAccountsService,
+    /** What a person's agent's owner holds, which a privilege an admin gives it must be within. */
+    private readonly people: AccountsService,
+  ) {}
 
   @Get()
   @RequirePermission('service-accounts:read')
@@ -88,7 +93,9 @@ export class ServiceAccountsController {
     @Body() body: UpdateServiceAccountDto,
     @CurrentActor() actor: Actor,
   ): Promise<ServiceAccountView> {
-    return this.serviceAccounts.update(id, body, actor);
+    return this.serviceAccounts.update(id, body, actor, 'admin', {
+      ownerRoles: (subject) => this.people.rolesOf(subject),
+    });
   }
 
   @Post(':id/rotate')

@@ -93,6 +93,7 @@ describe('AgentRunsService', () => {
     ownerName: ownerSubject.replace(/-sub$/, ''),
     account: null,
     blockNodes: false,
+    admin: { withheld: [], granted: [] },
     redirectUris: [],
     tasks: {
       hunt: { enabled: true, cadenceMinutes: cadence },

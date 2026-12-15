@@ -104,6 +104,7 @@ const rootsAgent = (over: Partial<ServiceAccountView> = {}): Agent => ({
   ownerName: 'root',
   account: account(over),
   blockNodes: false,
+  admin: { withheld: [], granted: [] },
   redirectUris: [
     ...schema.DEFAULT_AGENT_REDIRECTS,
     'http://localhost/callback',

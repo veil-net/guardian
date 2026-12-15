@@ -34,7 +34,10 @@ import type {
   ServiceAccountView,
   UpdateServiceAccountDto,
 } from '../service-accounts/service-accounts.dto';
-import { ServiceAccountsService } from '../service-accounts/service-accounts.service';
+import {
+  ServiceAccountsService,
+  type AdminChoices,
+} from '../service-accounts/service-accounts.service';
 import { TASKS, type TurnOnDto } from './agent.dto';
 import { checkRedirect } from './redirects';
 
@@ -120,27 +123,39 @@ function needs(w: Wants): Set<ServiceAccountPermission> {
  * The account's scopes once its tasks change from `before` to `after`: what
  * `before` needed comes off, what `after` needs goes on (only what `within`
  * lets on, when given), and a scope the account holds that `before` does not
- * explain stays. An admin cannot give an agent's account scopes, so that is
- * only drift: a change of the account whose task rows were not saved after it
- * (a turn-on, or blocking switched on), or a task saved off whose account
- * change then failed. A caller taking a task or blocking away passes it in
- * `before` whatever its row says, so its own scopes go; `followOwner`, passing
- * every task, takes back the rest. A write a task needs stands for its read,
- * so that read is not stored beside it; such a read is, so it stays when the
- * write goes.
+ * explain stays. What an admin chose on Service accounts (`admin`) holds over
+ * the tasks: one they took off never goes on, and one they gave stays, and
+ * goes back on where `within` lets it. Any other scope `before` does not
+ * explain is drift: a change of the account whose task rows were not saved
+ * after it (a turn-on, or blocking switched on), or a task saved off whose
+ * account change then failed. A caller taking a task or blocking away passes
+ * it in `before` whatever its row says, so its own scopes go; `followOwner`,
+ * passing every task, takes back the rest. A write a task needs stands for its
+ * read, so that read is not stored beside it; such a read is, so it stays when
+ * the write goes.
  */
 export function scopesAfter(
   current: readonly string[],
   before: Wants,
   after: Wants,
   within: (scope: ServiceAccountPermission) => boolean = () => true,
+  admin: AdminChoices = { withheld: [], granted: [] },
 ): ServiceAccountPermission[] {
   const had = needs(before) as Set<string>;
-  const byHand = new Set(current.filter((s) => !had.has(s)));
-  const held = new Set([...byHand, ...[...needs(after)].filter(within)]);
+  const byHand = new Set(
+    current.filter((s) => !had.has(s) || admin.granted.includes(s)),
+  );
+  const held = new Set([
+    ...byHand,
+    ...[...needs(after)].filter(within),
+    ...SERVICE_ACCOUNT_PERMISSIONS.filter(
+      (p) => admin.granted.includes(p) && within(p),
+    ),
+  ]);
   return SERVICE_ACCOUNT_PERMISSIONS.filter(
     (p) =>
       held.has(p) &&
+      !admin.withheld.includes(p) &&
       (byHand.has(p) ||
         !(
           p.endsWith(':read') &&
@@ -179,6 +194,8 @@ export interface Agent {
   redirectUris: string[];
   /** The end guardian last gave its account (`agent_accounts.expires_at`). */
   expiresAt?: Date | null;
+  /** What an admin took off it and gave it on Service accounts. */
+  admin: AdminChoices;
   tasks: Record<AgentTask, TaskSetting>;
 }
 
@@ -213,6 +230,11 @@ export interface AgentAccountView {
    * never renews it, and only an admin moves it again there.
    */
   expiryByAdmin: boolean;
+  /**
+   * Privileges an admin took off the agent on Service accounts: a task that
+   * needs one runs without it, since turning it on never puts it back.
+   */
+  withheld: string[];
 }
 
 export interface AgentAccountChange extends AgentAccountView {
@@ -387,13 +409,19 @@ export class AgentAccountService {
         let renewed = false;
         account = await this.accounts.update(
           live.id,
-          (current, paused) => {
+          (current, paused, admin) => {
             renewed =
               renewable(current) &&
               endIsGuardians(given, current) &&
               (!current.expired || revive);
             return {
-              scopes: scopesAfter(current.scopes, before, after),
+              scopes: scopesAfter(
+                current.scopes,
+                before,
+                after,
+                ownerMay(who),
+                admin,
+              ),
               ...(realms ?? {}),
               // Guardian paused it when every task went off: on again with
               // this one. An account an admin disabled stays as it is.
@@ -458,13 +486,14 @@ export class AgentAccountService {
       const account = now.account
         ? await this.accounts.update(
             now.account.id,
-            (current) => {
+            (current, _paused, admin) => {
               const change: UpdateServiceAccountDto = {
                 scopes: scopesAfter(
                   current.scopes,
                   had,
                   after,
                   heldOrBase(current.scopes),
+                  admin,
                 ),
               };
               // Off is off: guardian pauses it, recorded with the disable in
@@ -508,14 +537,15 @@ export class AgentAccountService {
       const had = blockNodes ? before : { ...before, block: true };
       const account = await this.accounts.update(
         live.id,
-        (current) => ({
+        (current, _paused, admin) => ({
           scopes: blockNodes
-            ? scopesAfter(current.scopes, had, after)
+            ? scopesAfter(current.scopes, had, after, ownerMay(who), admin)
             : scopesAfter(
                 current.scopes,
                 had,
                 after,
                 heldOrBase(current.scopes),
+                admin,
               ),
         }),
         actor,
@@ -625,16 +655,27 @@ export class AgentAccountService {
       // aside. An owner left none of the base reads leaves them on the
       // disabled account, since a service account holds at least one scope:
       // nothing enables it again but a task its owner may turn on.
-      const scopesFor = (current: ServiceAccountView['scopes']) => {
+      const scopesFor = (
+        current: ServiceAccountView['scopes'],
+        admin: AdminChoices,
+      ) => {
         const held = heldOrBase(current);
         const within = (s: ServiceAccountPermission) => allowed(s) && held(s);
         const kept = none
-          ? scopesAfter([], NOTHING, after, within)
-          : scopesAfter(current.filter(allowed), EVERY_TASK, after, within);
-        return kept.length > 0 ? kept : [...BASE_SCOPES];
+          ? scopesAfter([], NOTHING, after, within, admin)
+          : scopesAfter(
+              current.filter(allowed),
+              EVERY_TASK,
+              after,
+              within,
+              admin,
+            );
+        if (kept.length > 0) return kept;
+        const base = BASE_SCOPES.filter((s) => !admin.withheld.includes(s));
+        return base.length > 0 ? base : [...BASE_SCOPES];
       };
       const off = before.tasks.filter((t) => !after.tasks.includes(t));
-      const next = scopesFor(live.scopes);
+      const next = scopesFor(live.scopes, now.admin);
       const narrower =
         off.length > 0 ||
         after.block !== before.block ||
@@ -658,9 +699,9 @@ export class AgentAccountService {
       });
       await this.accounts.update(
         live.id,
-        (current) => {
+        (current, _paused, admin) => {
           const change: UpdateServiceAccountDto = {
-            scopes: scopesFor(current.scopes),
+            scopes: scopesFor(current.scopes, admin),
           };
           if (realms && realms !== 'none') Object.assign(change, realms);
           // Guardian's pause, recorded with the disable in the same turn.
@@ -883,6 +924,12 @@ export class AgentAccountService {
   }
 }
 
+/** Whether the person's role holds a scope: what an admin gave their agent goes back on only then. */
+const ownerMay =
+  (who: GuardianPrincipal) =>
+  (scope: ServiceAccountPermission): boolean =>
+    hasPermission(resolveHumanPermissions(who.roles), scope);
+
 /** Refuses an agent holding anything its owner's role does not. */
 function capped(who: GuardianPrincipal, w: Wants) {
   const held = resolveHumanPermissions(who.roles);
@@ -925,6 +972,10 @@ function toAgent(
     pausedByTasks: row.pausedByTasks,
     redirectUris: row.redirectUris,
     expiresAt: row.expiresAt,
+    admin: {
+      withheld: row.withheldScopes ?? [],
+      granted: row.grantedScopes ?? [],
+    },
     tasks,
   };
 }
@@ -940,6 +991,7 @@ function toView(agent: Agent | null): AgentAccountView {
     expiryByAdmin: agent?.account
       ? !endIsGuardians(agent, agent.account)
       : false,
+    withheld: agent?.account ? [...agent.admin.withheld] : [],
   };
 }
 

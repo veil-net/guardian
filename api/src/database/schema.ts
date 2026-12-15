@@ -1815,6 +1815,22 @@ export const agentAccounts = pgTable('agent_accounts', {
    * one still null is taken as guardian's.
    */
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  /**
+   * Privileges an admin took off the agent on Service accounts. No task
+   * turned on, and no hourly follow, puts one back: only an admin does.
+   */
+  withheldScopes: text('withheld_scopes')
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  /**
+   * Privileges an admin gave the agent beyond what its tasks need. A task
+   * turned off leaves them; its owner's role still caps them.
+   */
+  grantedScopes: text('granted_scopes')
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
   updatedAt: timestamp('updated_at', { withTimezone: true })
     .notNull()
     .defaultNow(),

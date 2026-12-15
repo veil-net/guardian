@@ -7,6 +7,7 @@ import {
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
+import { GuardianRole } from '../auth/roles';
 import type { Actor } from '../common/actor';
 import {
   SERVICE_ACCOUNT_PREFIX,
@@ -382,8 +383,15 @@ describe('ServiceAccountsService & prefix fence', () => {
     expect(agent.scopes).toEqual(['realms:read', 'findings:write']);
   });
 
-  it('refuses an admin’s change of a person’s agent’s scopes, and lets them disable it', async () => {
-    const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
+  describe('an admin’s change of a person’s agent’s privileges', () => {
+    const agentRow = {
+      ownerSubject: 'alice-sub',
+      ownerName: 'alice',
+      withheldScopes: [],
+      grantedScopes: [],
+    };
+    /** Alice's role, as Keycloak holds it now. */
+    const ownerRoles = jest.fn(() => Promise.resolve([GuardianRole.Manager]));
     const svc = (
       selects: unknown[][],
       sets: Record<string, unknown>[] = [],
@@ -413,44 +421,126 @@ describe('ServiceAccountsService & prefix fence', () => {
         noRealms,
       );
     };
-    await expect(
-      svc([[saRow(['realms:read', 'findings:write'])], [], [agentRow]]).update(
+    const held = () => [
+      [saRow(['realms:read', 'flow-records:read', 'findings:write'])],
+      [],
+      [agentRow],
+    ];
+
+    it('takes one off, and keeps it off as the admin’s', async () => {
+      const sets: Record<string, unknown>[] = [];
+      await svc(held(), sets).update(
         'sa-uuid-1',
-        { scopes: ['realms:read'] },
+        { scopes: ['realms:read', 'flow-records:read'] },
         actor,
-      ),
-    ).rejects.toThrow(/alice's AI agent.*Disable or revoke/);
+        'admin',
+        { ownerRoles },
+      );
+      expect(sets).toContainEqual(
+        expect.objectContaining({
+          scopes: ['realms:read', 'flow-records:read'],
+        }),
+      );
+      expect(sets).toContainEqual({
+        withheldScopes: ['findings:write'],
+        grantedScopes: [],
+      });
+    });
 
-    // The same scopes, sent back with a description, are no change of them:
-    // the account is a person's agent, so any other answer would be the 409.
-    await expect(
-      svc([[saRow(['realms:read', 'findings:write'])], [], [agentRow]]).update(
+    it('gives one its owner holds, kept as the admin’s, and refuses one beyond them, naming it', async () => {
+      const sets: Record<string, unknown>[] = [];
+      await svc(held(), sets).update(
         'sa-uuid-1',
-        { scopes: ['findings:write', 'realms:read'], description: 'x' },
+        {
+          scopes: [
+            'realms:read',
+            'flow-records:read',
+            'findings:write',
+            'endpoints:read',
+          ],
+        },
         actor,
-      ),
-    ).resolves.toBeDefined();
+        'admin',
+        { ownerRoles },
+      );
+      expect(sets).toContainEqual({
+        withheldScopes: [],
+        grantedScopes: ['endpoints:read'],
+      });
+      expect(ownerRoles).toHaveBeenCalledWith('alice-sub');
 
-    // Disabling is the admin's stop: the agent's next task turned on keeps it.
-    const sets: Record<string, unknown>[] = [];
-    await svc(
-      [[saRow(['realms:read', 'findings:write'])], [], [agentRow]],
-      sets,
-    ).update('sa-uuid-1', { enabled: false }, actor);
-    expect(sets).toContainEqual(
-      expect.objectContaining({ pausedByTasks: false }),
-    );
+      await expect(
+        svc(held()).update(
+          'sa-uuid-1',
+          {
+            scopes: [
+              'realms:read',
+              'flow-records:read',
+              'findings:write',
+              'inventory:write',
+            ],
+          },
+          actor,
+          'admin',
+          { ownerRoles },
+        ),
+      ).rejects.toThrow(
+        "agent-root is alice's AI agent, which never holds more than its owner: alice does not hold inventory:write.",
+      );
+    });
 
-    // An end the admin sets is theirs: the agent's record of the end
-    // guardian gave stays, so the two differ and read as the admin's.
-    const ends: Record<string, unknown>[] = [];
-    await svc(
-      [[saRow(['realms:read', 'findings:write'])], [], [agentRow]],
-      ends,
-    ).update('sa-uuid-1', { expiresInDays: 7 }, actor);
-    expect(ends.filter((v) => !('scopes' in v))).not.toContainEqual(
-      expect.objectContaining({ expiresAt: expect.anything() as unknown }),
-    );
+    it('puts back one it took off, as it was before', async () => {
+      const sets: Record<string, unknown>[] = [];
+      await svc(
+        [
+          [saRow(['realms:read', 'flow-records:read'])],
+          [],
+          [{ ...agentRow, withheldScopes: ['findings:write'] }],
+        ],
+        sets,
+      ).update(
+        'sa-uuid-1',
+        { scopes: ['realms:read', 'flow-records:read', 'findings:write'] },
+        actor,
+        'admin',
+        { ownerRoles },
+      );
+      expect(sets).toContainEqual({ withheldScopes: [], grantedScopes: [] });
+    });
+
+    it('answers the same privileges sent back as no change of them, and lets the admin disable it', async () => {
+      // The same scopes, sent back with a description, are no change of them:
+      // Keycloak is not asked about the owner.
+      ownerRoles.mockClear();
+      const same: Record<string, unknown>[] = [];
+      await svc(held(), same).update(
+        'sa-uuid-1',
+        {
+          scopes: ['findings:write', 'flow-records:read', 'realms:read'],
+          description: 'x',
+        },
+        actor,
+        'admin',
+        { ownerRoles },
+      );
+      expect(ownerRoles).not.toHaveBeenCalled();
+      expect(same.some((v) => 'withheldScopes' in v)).toBe(false);
+
+      // Disabling is the admin's stop: the agent's next task turned on keeps it.
+      const sets: Record<string, unknown>[] = [];
+      await svc(held(), sets).update('sa-uuid-1', { enabled: false }, actor);
+      expect(sets).toContainEqual(
+        expect.objectContaining({ pausedByTasks: false }),
+      );
+
+      // An end the admin sets is theirs: the agent's record of the end
+      // guardian gave stays, so the two differ and read as the admin's.
+      const ends: Record<string, unknown>[] = [];
+      await svc(held(), ends).update('sa-uuid-1', { expiresInDays: 7 }, actor);
+      expect(ends.filter((v) => !('scopes' in v))).not.toContainEqual(
+        expect.objectContaining({ expiresAt: expect.anything() as unknown }),
+      );
+    });
   });
 
   describe('an admin’s realm edit of a person’s agent', () => {

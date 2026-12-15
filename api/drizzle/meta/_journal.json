@@ -99,6 +99,13 @@
       "when": 1797205943950,
       "tag": "0013_refusal_records",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797326125066,
+      "tag": "0014_agent_admin_scopes",
+      "breakpoints": true
     }
   ]
 }

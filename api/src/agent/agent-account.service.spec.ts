@@ -200,6 +200,8 @@ describe('AgentAccountService', () => {
   let stored: Map<string, ServiceAccountView>;
   /** Whether guardian paused each, as the service accounts' own turn reads it. */
   let pausedIn: Map<string, boolean>;
+  /** What an admin took off or gave each, as the service accounts’ own turn reads it. */
+  let adminIn: Map<string, { withheld: string[]; granted: string[] }>;
   /** What each update wrote, worked out from the account as it stood. */
   let applied: Record<string, unknown>[];
   const accounts = {
@@ -212,12 +214,17 @@ describe('AgentAccountService', () => {
           | ((
               current: ServiceAccountView,
               paused: boolean,
+              admin: { withheld: string[]; granted: string[] },
             ) => Record<string, unknown>),
       ) => {
         const current = stored.get(id)!;
         const body =
           typeof change === 'function'
-            ? change(current, pausedIn.get(id) ?? false)
+            ? change(
+                current,
+                pausedIn.get(id) ?? false,
+                adminIn.get(id) ?? { withheld: [], granted: [] },
+              )
             : change;
         applied.push(body);
         const next = {
@@ -255,6 +262,9 @@ describe('AgentAccountService', () => {
       expiresAt = '2027-12-13T00:00:00.000Z',
       // The end guardian last gave it: the account's own, unless an admin moved it.
       endGiven = undefined as string | null | undefined,
+      // What an admin took off it, and gave it, on Service accounts.
+      withheld = [] as string[],
+      granted = [] as string[],
     } = {},
   ) => {
     const given = endGiven === undefined ? expiresAt : endGiven;
@@ -270,6 +280,8 @@ describe('AgentAccountService', () => {
               pausedByTasks: paused,
               redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
               expiresAt: given === null ? null : new Date(given),
+              withheldScopes: withheld,
+              grantedScopes: granted,
               updatedAt: new Date(),
             }),
           ]
@@ -298,6 +310,7 @@ describe('AgentAccountService', () => {
     };
     stored.set(id, view);
     pausedIn.set(id, paused);
+    adminIn.set(id, { withheld, granted });
     accounts.findOne.mockResolvedValueOnce(view);
   };
   const made = (scopes: string[], id = SA) =>
@@ -333,6 +346,7 @@ describe('AgentAccountService', () => {
     resetShared();
     stored = new Map();
     pausedIn = new Map();
+    adminIn = new Map();
     applied = [];
     for (const m of Object.values(accounts)) m.mockClear();
     for (const m of [
@@ -488,6 +502,36 @@ describe('AgentAccountService', () => {
     expect(disable.values).toEqual(
       expect.arrayContaining(['root-sub', 'hunt', false]),
     );
+  });
+
+  it('keeps off a privilege an admin took off when a task that needs it is turned on', async () => {
+    linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
+      withheld: ['findings:write'],
+    });
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:write', 'flow-records:read']),
+    );
+  });
+
+  it('keeps a privilege an admin gave when the task that needs it goes off', async () => {
+    linked(
+      ROOT,
+      [...BASE, 'inventory:write', ...HUNT_SCOPES],
+      ['hunt', 'quantum-safety'],
+      { granted: ['findings:write'] },
+    );
+    await service().turnOff(ROOT, 'hunt', actorOf(ROOT));
+    expect(scopesOf(0)).toEqual(
+      sorted([...BASE, 'inventory:write', 'findings:write']),
+    );
+  });
+
+  it('shows its owner which privileges an admin took off their agent', async () => {
+    linked(ROOT, [...BASE, 'flow-records:read'], ['hunt'], {
+      withheld: ['findings:write'],
+    });
+    expect((await service().view(ROOT)).withheld).toEqual(['findings:write']);
   });
 
   it('writes the task off before the account change, so an admin’s enable reads it off', async () => {
@@ -965,6 +1009,8 @@ describe('AgentAccountService', () => {
               blockNodes: false,
               pausedByTasks: false,
               redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+              withheldScopes: [],
+              grantedScopes: [],
               updatedAt: new Date(),
             }),
           ];
@@ -1029,6 +1075,7 @@ describe('AgentAccountService', () => {
       expiryByAdmin: false,
       pausedByTasks: false,
       redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+      withheld: [],
     });
   });
 
@@ -1096,6 +1143,8 @@ describe('AgentAccountService', () => {
         blockNodes: false,
         pausedByTasks: false,
         redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+        withheldScopes: [],
+        grantedScopes: [],
         updatedAt: new Date(),
       });
     answers.push(
@@ -1141,9 +1190,16 @@ describe('AgentAccountService.followOwner', () => {
     update: jest.fn(
       (
         _id: string,
-        change: (c: ServiceAccountView) => Record<string, unknown>,
+        change: (
+          c: ServiceAccountView,
+          paused: boolean,
+          admin: { withheld: string[]; granted: string[] },
+        ) => Record<string, unknown>,
       ) => {
-        const body = typeof change === 'function' ? change(current) : change;
+        const body =
+          typeof change === 'function'
+            ? change(current, false, { withheld, granted: [] })
+            : change;
         applied.push(body);
         return Promise.resolve(current);
       },
@@ -1151,6 +1207,8 @@ describe('AgentAccountService.followOwner', () => {
   };
   const service = () => serviceOver(accounts);
   const ADMIN_ACTOR = actorOf(ROOT);
+  /** What an admin took off Alice's agent on Service accounts. */
+  let withheld: string[] = [];
   /** Alice's agent: these tasks on, these scopes, these realms. */
   const agent = (
     on: schema.AgentTask[],
@@ -1174,6 +1232,8 @@ describe('AgentAccountService.followOwner', () => {
             blockNodes: block,
             pausedByTasks: false,
             redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
+            withheldScopes: [],
+            grantedScopes: [],
             updatedAt: new Date(),
           }),
         ],
@@ -1207,7 +1267,26 @@ describe('AgentAccountService.followOwner', () => {
   beforeEach(() => {
     resetShared();
     applied = [];
+    withheld = [];
     accounts.update.mockClear();
+  });
+
+  it('never puts back a privilege an admin took off, a base read included', async () => {
+    withheld = ['telemetry:read'];
+    agent(['hunt'], ['realms:read', 'nodes:read', 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied).toEqual([]);
+
+    // Left nothing to do, it keeps it off on the disabled account too.
+    agent(['hunt'], ['realms:read', 'nodes:read', 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0].scopes).not.toContain('telemetry:read');
   });
 
   it('takes Discover’s task and blocking from an admin made a manager, and keeps the hunt', async () => {
