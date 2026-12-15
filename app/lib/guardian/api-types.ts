@@ -308,6 +308,8 @@ export interface ApiNode {
   address: string | null
   gateway: boolean
   exit: boolean
+  /** An observer: a member that runs `conflux observe`, no anchor and no overlay address. */
+  observer: boolean
   fallback: NodeFallback | null
   notAfter: string
   exports: boolean
@@ -400,6 +402,8 @@ export interface CommissionBody {
   gateway?: boolean
   /** Internet exit hint (member gateway nodes only; requires `gateway`). */
   exit?: boolean
+  /** An observer: no anchor, no overlay address, flows on (member nodes only). */
+  observer?: boolean
   /** Stream-fallback listener settings (genesis nodes only). */
   fallback?: NodeFallback
 }

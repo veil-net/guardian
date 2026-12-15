@@ -22,6 +22,7 @@ import {
 } from "@/components/console/certificates/dialogs"
 import { ControlCredentialDialog } from "@/components/console/control-credential"
 import { CommissionDialog } from "@/components/console/commission-dialog"
+import { CommissionObserverDialog } from "@/components/console/commission-observer-dialog"
 import { DeleteNodeDialog } from "@/components/console/delete-node-dialog"
 import { ManifestDialog } from "@/components/console/manifest-dialog"
 import { NodeSheet } from "@/components/console/node-sheet"
@@ -43,6 +44,7 @@ export function ConsoleOverlays() {
     <>
       <NodeSheet />
       <CommissionDialog />
+      <CommissionObserverDialog />
       <ManifestDialog />
       <NewRealmDialog />
       <ArchiveRealmDialog />

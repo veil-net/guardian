@@ -119,6 +119,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     address: n.address,
     gateway: n.gateway,
     exit: n.exit,
+    observer: n.observer,
     fallback: n.fallback,
     notAfter: n.notAfter,
     exports: n.exports,
@@ -157,6 +158,7 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   publicAddr: n.publicAddr,
   gateway: n.gateway,
   exit: n.exit,
+  observer: n.observer,
   fallback: n.fallback,
   notAfter: n.notAfter,
   lastRenewed: n.lastRenewedAt,
@@ -1584,8 +1586,16 @@ function createFixtureBackend(): FixtureBackend {
         const genesis = realm.depth === 0
         const gateway = !genesis && input.gateway === true
         const exit = gateway && input.exit === true
+        // As the API refuses an observer: it runs no anchor, so it seeds no tree,
+        // takes no gateway or address, and is there to record flows.
+        const observer = input.observer === true
+        if (observer && genesis)
+          throw new Refusal(400, "A genesis node seeds the tree and runs an anchor; an observer is commissioned in a sub-realm.")
+        if (observer && (input.gateway || input.exit || input.address))
+          throw new Refusal(400, "An observer runs no anchor: it takes no gateway, exit or overlay IPv4 address.")
+        if (observer && input.flows === false) throw new Refusal(400, "An observer records flows: they cannot be turned off for one.")
         let address: string | null = null
-        if (!genesis && !gateway) {
+        if (!genesis && !gateway && !observer) {
           // As the API allocates: with no address asked for, the lowest one in the
           // range no active node holds.
           const free = lowestFree(
@@ -1607,6 +1617,7 @@ function createFixtureBackend(): FixtureBackend {
             desc: input.description ?? "",
             gw: gateway,
             exit,
+            obs: observer,
             fb: genesis ? (input.fallback ?? DEFAULT_GENESIS_FALLBACK) : undefined,
           }),
           flows: input.flows !== false,

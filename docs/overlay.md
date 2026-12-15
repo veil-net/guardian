@@ -244,7 +244,7 @@ Omit `--observe` if the node was commissioned with `"flows": false` ([observabil
 | Internet exit node / client | `--serve-exit` / `--use-exit` (explicit CLI flags only; never inherited from manifest) |
 | Unprivileged userspace proxy | `sudo conflux proxy 8080=127.0.0.1:3000` (also supports `--subnet` and exit flags) |
 | Genesis relay node | `sudo conflux seed` (or `conflux up`) on the host matching `publicAddr` |
-| Observer (commissioned with `"observer": true`) | `sudo conflux observe`: records flows for this Guardian with no anchor, no TUN device and no overlay address |
+| Observer (commissioned with `"observer": true`) | `sudo conflux observe --yes`: records flows for this Guardian with no anchor, no TUN device and no overlay address (`--yes` because `conflux enrol` leaves the machine set to run an anchor, which `observe` asks before replacing) |
 | Serial / radio uplink | Add `--uplink /dev/ttyUSB0:115200` |
 
 Remember: a subnet gateway and every peer accessing its advertised subnet must reside in the same sub-realm.

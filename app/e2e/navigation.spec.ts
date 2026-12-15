@@ -80,7 +80,7 @@ test("the rail switches product, the sidebar lists its pages, and both mark the 
 
 test("every product is whole: each page it lists is its own, and no placeholder is left", async ({ page }) => {
   const products = [
-    ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports"]],
+    ["/discover", "Discover", ["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers"]],
     ["/protect", "Protect", [/^Nodes/, "Realms", "Telemetry", "Access", /^Renewals/, /^Agent/]],
     ["/manage", "Manage", ["People", "Service accounts", "Certificates", "Authorities", "Activity"]],
     // Audit's, the last to come: Reviews and the auditors' workspace after Evidence.

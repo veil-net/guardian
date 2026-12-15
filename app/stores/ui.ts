@@ -5,6 +5,8 @@ import type { AgentTask } from "@/lib/guardian/api-types"
 /** The dialog open over the console, with whatever it was opened for. */
 type Overlay =
   | { kind: "commission"; realmId: string }
+  /** Commissioning an observer from Discover: no anchor, no overlay address, flows on. */
+  | { kind: "commission-observer"; realmId: string }
   /**
    * A node's manifest. Straight after commissioning it came back with the node,
    * and is held only while this dialog is open; otherwise it is fetched.

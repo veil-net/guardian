@@ -94,6 +94,8 @@ export function useNavPages(): {
       { title: "Migration plan", href: "/discover/plan" },
       { title: "TLS endpoints", href: "/discover/endpoints" },
       { title: "Reports", href: "/discover/reports" },
+      // Discover commissions its own machines: observers, whatever else this guardian runs.
+      ...(g.can.commission ? [{ title: "Observers", href: "/discover/observers" }] : []),
     ],
   }
   const protect: NavProduct = {

@@ -267,6 +267,8 @@ export interface InstallShape {
   genesis?: boolean
   gateway?: boolean
   exit?: boolean
+  /** An observer: `conflux observe`, with no anchor. */
+  observer?: boolean
 }
 
 /** The lines a node runs, for the build picked: check it, install it, enrol, and come up. */
@@ -278,13 +280,17 @@ export function installLines(
 ): string[] {
   // conflux's observer records flows and the PQC inventory, and runs only when asked.
   const obs = observe ? " --observe" : ""
-  const start = shape?.genesis
-    ? `seed${obs}`
-    : shape?.gateway && shape?.exit
-      ? `up --serve-exit --gateway${obs}`
-      : shape?.gateway
-        ? `up --gateway --subnet SUBNET${obs}`
-        : `up${obs}`
+  // An observer runs no anchor, so it is never "up"; --yes because enrol leaves the
+  // machine marked as one that would run an anchor, and observe asks before stopping one.
+  const start = shape?.observer
+    ? "observe --yes"
+    : shape?.genesis
+      ? `seed${obs}`
+      : shape?.gateway && shape?.exit
+        ? `up --serve-exit --gateway${obs}`
+        : shape?.gateway
+          ? `up --gateway --subnet SUBNET${obs}`
+          : `up${obs}`
   if (!build) return ["sudo install -m 0755 conflux /usr/local/bin/conflux", `sudo conflux enrol --manifest ${manifest}`, `sudo conflux ${start}`]
   // Windows, in PowerShell as Administrator: conflux copies itself where its service runs it.
   if (build.os === "windows") return [`Get-FileHash ${build.name}`, `.\\${build.name} enrol --manifest ${manifest}`, `.\\${build.name} ${start}`]

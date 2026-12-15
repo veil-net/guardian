@@ -1,0 +1,232 @@
+"use client"
+
+import * as React from "react"
+import { ChevronRightIcon, PlusIcon, ScanEyeIcon } from "lucide-react"
+import { cn } from "cn"
+
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
+import { Table, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { DataPager, usePager } from "@/components/console/data-pager"
+import { DataToolbar, narrowedBy, NoMatch, TableRefresh, TableSearch } from "@/components/console/data-toolbar"
+import { RequireCredential } from "@/components/console/first-run"
+import { ALL_REALMS } from "@/components/console/inventory/vocabulary"
+import { NodeListItem } from "@/components/console/node-list"
+import {
+  dataPanel,
+  dataPanelBody,
+  Page,
+  PageHeader,
+  RowOpenButton,
+  Segmented,
+  softBadge,
+  TableRows,
+  rowOpenProps,
+  tableCell,
+  tableHead,
+  tableHeadRow,
+} from "@/components/console/primitives"
+import { usePeople } from "@/components/console/protect/owner"
+import { CredentialMeter, observerOf, ownerName, reachedText, StateMark } from "@/components/console/protect/vocabulary"
+import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
+import { EmptyState, RoleRequired } from "@/components/console/states"
+import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
+import type { NodeTelemetry } from "@/lib/guardian/types"
+
+type Row = { n: NodeView; t: NodeTelemetry }
+type Filter = "all" | "observing" | "silent" | "only" | "revoked"
+
+const FILTERS: { value: Filter; label: string; test: (r: Row) => boolean }[] = [
+  { value: "all", label: "All", test: () => true },
+  { value: "observing", label: "Observing", test: ({ n, t }) => observerOf(n, t) === "Observing" },
+  { value: "silent", label: "Not reporting", test: ({ n, t }) => observerOf(n, t) === "Not reporting" },
+  { value: "only", label: "Observer only", test: ({ n }) => n.observer },
+  { value: "revoked", label: "Revoked", test: ({ n }) => n.revoked },
+]
+
+type Params = { filter: Filter; realm: string }
+
+const parse = (sp: URLSearchParams, realm: string): Params => ({
+  filter: FILTERS.find((f) => f.value === sp.get("filter"))?.value ?? "all",
+  realm: realm === ALL_REALMS ? "" : realm,
+})
+
+const observersHref = (p: Partial<Params>) => {
+  const q = new URLSearchParams()
+  if (p.filter && p.filter !== "all") q.set("filter", p.filter)
+  if (p.realm) q.set("realm", p.realm)
+  const s = q.toString()
+  return `/discover/observers${s ? `?${s}` : ""}`
+}
+
+const head = tableHead
+const cell = tableCell
+
+/** Discover's observers: every machine whose flow records feed the PQC inventory, and commissioning one. */
+export function ObserversView() {
+  const g = useConsole()
+  if (!g.can.commission)
+    return (
+      <Page>
+        <PageHeader title="Observers" description="Machines that record which services they reach, for the PQC inventory." />
+        <RoleRequired title="Manager role required">Commissioning observers is part of the Manager role.</RoleRequired>
+      </Page>
+    )
+  return (
+    <RequireCredential>
+      <Observers />
+    </RequireCredential>
+  )
+}
+
+function Observers() {
+  const g = useConsole()
+  const refresh = useRefreshFleet()
+  const people = usePeople()
+  const [params, set] = useScopedParams(parse, observersHref)
+  const [query, setQuery] = React.useState("")
+  const { filter, realm } = params
+
+  // An observer is any node that records flows, or was one: an overlay node observing beside its
+  // anchor, or one commissioned to observe alone.
+  const all: Row[] = g.nodes
+    .map(g.nodeView)
+    .filter((n) => (n.observer || n.flows) && (!realm || n.realm === realm))
+    .map((n) => ({ n, t: g.telemetryOf(n) }))
+  const test = (FILTERS.find((f) => f.value === filter) ?? FILTERS[0]).test
+  const q = query.trim().toLowerCase()
+  const rows = all
+    .filter(test)
+    .filter(({ n }) => !q || `${n.name} ${n.realmName} ${n.anchor} ${ownerName(n.owner, people)}`.toLowerCase().includes(q))
+  const { pageRows, pager } = usePager(rows, 10, `${filter}|${realm}|${q}`)
+  const narrowed = filter !== "all" || q !== ""
+  const clear = () => {
+    set({ filter: "all" })
+    setQuery("")
+  }
+
+  // The realm in scope when it is a sub-realm this operator runs, else the first one they do.
+  const commissionRealm =
+    g.realms.find((r) => r.id === realm && r.depth > 0 && g.canOperateRealm(r.id)) ??
+    g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
+
+  return (
+    <Page className="flex-1">
+      <PageHeader
+        title="Observers"
+        scope={<RealmScope place="page" />}
+        description="Machines that record which services they reach, for the PQC inventory."
+        info={{
+          label: "About observers",
+          text: "An observer records the cryptography of its host's traffic, never the content. One commissioned here runs conflux observe: no anchor and no overlay address.",
+        }}
+      >
+        {commissionRealm && (
+          <Button onClick={() => g.openModal({ kind: "commission-observer", realmId: commissionRealm.id })}>
+            <PlusIcon data-icon="inline-start" />
+            Commission observer
+          </Button>
+        )}
+      </PageHeader>
+
+      <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
+        <DataToolbar>
+          <TableSearch value={query} onChange={setQuery} placeholder="Name, realm or owner" label="Search observers" className="sm:w-72" />
+          <Segmented
+            className="max-w-full overflow-x-auto"
+            label="Filter observers"
+            value={filter}
+            onValueChange={(f) => set({ filter: f as Filter })}
+            items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: all.filter(f.test).length }))}
+          />
+          <TableRefresh refresh={refresh} label="Refresh observers" />
+        </DataToolbar>
+        <div className={cn("flex-1", dataPanelBody)}>
+          <ul aria-label="Observers" className="divide-y md:hidden">
+            {pageRows.map(({ n }) => (
+              <li key={n.id}>
+                <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
+              </li>
+            ))}
+          </ul>
+          <Table className="min-w-200 max-md:hidden">
+            <TableHeader>
+              <TableRow className={tableHeadRow}>
+                <TableHead className={head}>Observer</TableHead>
+                <TableHead className={cn(head, "w-36")}>Runs as</TableHead>
+                <TableHead className={cn(head, "w-32")}>Status</TableHead>
+                <TableHead className={cn(head, "w-32")}>Last report</TableHead>
+                <TableHead className={cn(head, "w-32")}>Credential</TableHead>
+                <TableHead className={cn(head, "w-36")}>Owner</TableHead>
+                <TableHead className={cn(head, "w-6")}>
+                  <span className="sr-only">Open</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>
+              {pageRows.map(({ n, t }) => {
+                const openIt = () => g.openNode(n.id)
+                const open = rowOpenProps(openIt)
+                const state = observerOf(n, t)
+                return (
+                  <TableRow key={n.id} {...open} className={cn(open.className, n.revoked && "text-muted-foreground")}>
+                    <TableCell className={cell}>
+                      <RowOpenButton name={n.name} onOpen={openIt} className="block font-mono font-medium">
+                        {n.name}
+                      </RowOpenButton>
+                      <div className="max-w-72 truncate text-xs text-muted-foreground">
+                        {n.realmName}
+                        {n.desc ? ` · ${n.desc}` : ""}
+                      </div>
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-xs")}>
+                      {n.observer ? (
+                        <Badge variant="secondary" className={softBadge}>
+                          Observer only
+                        </Badge>
+                      ) : (
+                        <span className="text-foreground/60">Overlay node</span>
+                      )}
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-xs")}>
+                      <StateMark
+                        state={
+                          state === null
+                            ? { tone: "muted", word: "Revoked" }
+                            : { tone: state === "Observing" ? "ok" : "muted", word: state }
+                        }
+                      />
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-xs text-foreground/60")}>{reachedText(t)}</TableCell>
+                    <TableCell className={cell}>
+                      <CredentialMeter n={n} />
+                    </TableCell>
+                    <TableCell className={cn(cell, "text-xs")}>{ownerName(n.owner, people)}</TableCell>
+                    <TableCell className={cell}>
+                      <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground" />
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableRows>
+          </Table>
+          {rows.length === 0 &&
+            (all.length === 0 ? (
+              <EmptyState icon={<ScanEyeIcon />} title="No observers yet" className="py-12">
+                Commission an observer to start the PQC inventory.
+              </EmptyState>
+            ) : (
+              <NoMatch
+                onClear={narrowed ? clear : undefined}
+                detail={narrowedBy(query, [filter !== "all" && `Status: ${FILTERS.find((f) => f.value === filter)?.label}`])}
+              >
+                No observer matches.
+              </NoMatch>
+            ))}
+        </div>
+        <DataPager pager={pager} />
+      </Card>
+    </Page>
+  )
+}

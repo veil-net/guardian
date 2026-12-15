@@ -164,6 +164,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
               {n.exit ? "Gateway · Internet exit" : "Gateway"}
             </Badge>
           )}
+          {n.observer && (
+            <Badge variant="secondary" className={softBadge}>
+              Observer only
+            </Badge>
+          )}
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
           {n.revoked && n.block && (
             <Badge variant="outline" className={toneBadge.bad}>
@@ -322,6 +327,8 @@ function OverviewTab({ n }: { n: NodeView }) {
                 <span className="font-sans text-muted-foreground">None · seed mode</span>
               ) : n.gateway ? (
                 <span className="font-sans text-muted-foreground">None · gateway mode</span>
+              ) : n.observer ? (
+                <span className="font-sans text-muted-foreground">None · observer only</span>
               ) : (
                 "Allocated on first renewal"
               ),
