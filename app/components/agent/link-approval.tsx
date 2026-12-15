@@ -108,7 +108,7 @@ export function LinkRoleRefused({ signer }: { signer: LinkSigner }) {
   return (
     <LinkCard signer={signer}>
       <Problem title="Your role can’t link an AI agent">
-        Only an admin or a manager has an agent of their own, and only they can link it.
+        An auditor has no agent of their own, so there is nothing to link.
       </Problem>
     </LinkCard>
   )

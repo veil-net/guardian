@@ -20,12 +20,12 @@ import { consoleInit } from "@/lib/server/console"
 
 export const metadata: Metadata = { title: "Link an AI client" }
 
-/** Who is signed in, and whether their role may have an agent: an admin's or a manager's (`findings:write`). */
+/** Who is signed in, and whether their role may have an agent: an admin's, a manager's or a user's (an auditor has none). */
 function signerOf(username: string, role: Role | null | undefined): LinkSigner & { mayLink: boolean } {
   return {
     username,
     role: ROLE_LADDER.find((r) => r.role === role)?.word ?? null,
-    mayLink: role === "admin" || role === "manager",
+    mayLink: role === "admin" || role === "manager" || role === "user",
   }
 }
 
