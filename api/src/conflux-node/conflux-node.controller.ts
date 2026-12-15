@@ -14,10 +14,17 @@ import {
   Query,
 } from '@nestjs/common';
 
+import type { CreatedAccountView } from '../accounts/accounts.dto';
 import { AccountsService } from '../accounts/accounts.service';
-import { AllowRoles, CurrentUser, RequirePermission } from '../auth/decorators';
+import {
+  AllowRoles,
+  CurrentUser,
+  HumanOnly,
+  RequirePermission,
+} from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
+import { AccountIdentityDto } from '../common/dto';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -162,6 +169,7 @@ export class ConfluxNodeController {
     // The node's 404 before Keycloak is asked anything about the account.
     if (body.owner) {
       await this.nodes.findOne(realmId, id);
+      await this.assertMayHandTo(user, body.owner);
     }
     const owner = body.owner
       ? await this.accounts.ownerFor(body.owner)
@@ -175,6 +183,65 @@ export class ConfluxNodeController {
         actor,
       ),
     );
+  }
+
+  /**
+   * A new user who owns this node: made with a temporary password, shown once,
+   * and the node handed to them, together. How a manager makes a user, so
+   * none they make is one their People list would not show
+   * (`AccountsController`). The account is taken back if the node cannot be
+   * handed over.
+   */
+  @Post(':id/owner-account')
+  @RequirePermission('accounts:write')
+  @HumanOnly()
+  async ownerAccount(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: AccountIdentityDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
+  ): Promise<CreatedAccountView & { node: NodeView }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    await this.nodes.findOne(realmId, id);
+    const made = await this.accounts.create(
+      { ...body, role: GuardianRole.User },
+      actor,
+    );
+    try {
+      const node = await this.nodes.updateNode(
+        realmId,
+        id,
+        {
+          owner: { subject: made.account.id, username: made.account.username },
+        },
+        actor,
+      );
+      return { ...made, node: toNodeView(node) };
+    } catch (error) {
+      await this.accounts.rollbackCreatedUser(made.account.id);
+      throw error;
+    }
+  }
+
+  /**
+   * A manager hands a node only to a user they answer for (one who owns a node
+   * in a realm they operate), or keeps it; an admin, to anyone a node may be
+   * handed to.
+   */
+  private async assertMayHandTo(user: GuardianPrincipal, owner: string) {
+    const managed = this.realmAccess.isServiceAccount(user)
+      ? null
+      : await this.realmAccess.managedPeople(user);
+    if (managed === null || owner === user.subject) return;
+    const [role] = managed.includes(owner)
+      ? await this.accounts.rolesOf(owner)
+      : [];
+    if (role !== GuardianRole.User) {
+      throw new ForbiddenException(
+        'A manager hands a node only to a user who owns a node in a realm they operate, or keeps it.',
+      );
+    }
   }
 
   /**

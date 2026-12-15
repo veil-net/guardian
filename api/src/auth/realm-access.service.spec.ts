@@ -146,6 +146,47 @@ describe('RealmAccessService', () => {
     await expect(svc.readableRealmIds(manager)).resolves.toEqual([]);
   });
 
+  it('says which realms a person operates: every one for an admin or an all-realms manager, a scoped manager’s operator rows, none for anyone else', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        // The all-realms manager's scope row: none.
+        [],
+        // The scoped manager's scope row, then their allocations.
+        [{ realmScope: 'specific' }],
+        [
+          { realmId: 'sub-1', realmName: 'lab', access: 'operator' },
+          { realmId: 'sub-2', realmName: 'office', access: 'viewer' },
+        ],
+      ]) as never,
+    );
+    await expect(svc.operatedRealmIds(admin)).resolves.toBeNull();
+    await expect(svc.operatedRealmIds(manager)).resolves.toBeNull();
+    await expect(svc.operatedRealmIds(manager)).resolves.toEqual(['sub-1']);
+    await expect(svc.operatedRealmIds(auditor)).resolves.toEqual([]);
+    await expect(svc.operatedRealmIds(nodeUser)).resolves.toEqual([]);
+    await expect(svc.operatedRealmIds(saAll)).resolves.toEqual([]);
+  });
+
+  it('names the people a manager answers for: whoever owns a node in a realm they operate; everyone for an admin', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ realmId: 'sub-1', realmName: 'lab', access: 'operator' }],
+        [{ ownerSubject: 'u-user-1' }, { ownerSubject: 'u-manager' }],
+        // A scoped manager who operates nothing answers for nobody, without a read of nodes.
+        [{ realmScope: 'specific' }],
+        [{ realmId: 'sub-2', realmName: 'office', access: 'viewer' }],
+      ]) as never,
+    );
+    await expect(svc.managedPeople(admin)).resolves.toBeNull();
+    await expect(svc.managedPeople(manager)).resolves.toEqual([
+      'u-user-1',
+      'u-manager',
+    ]);
+    await expect(svc.managedPeople(manager)).resolves.toEqual([]);
+    await expect(svc.managedPeople(auditor)).resolves.toEqual([]);
+  });
+
   it('enforces viewer vs operator access for a scoped manager', async () => {
     const svc = new RealmAccessService(
       fakeDb([

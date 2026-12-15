@@ -1,0 +1,178 @@
+import { ForbiddenException } from '@nestjs/common';
+
+import type { AccountsService } from '../accounts/accounts.service';
+import { HUMAN_ONLY_KEY, REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
+import type { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { RealmService } from '../realm/realm.service';
+import type { CollectorCredentials } from './conflux-node.collector';
+import { ConfluxNodeController } from './conflux-node.controller';
+import type { ConfluxNodeService } from './conflux-node.service';
+
+/**
+ * A manager makes a user together with the node they will own, and hands a
+ * node only to a user they answer for, or keeps it: no user they make or
+ * give a node to is one their People list would not show.
+ */
+describe('a node’s owner, as a manager gives it', () => {
+  const REALM = '6f1c2a5e-0000-4000-8000-0000000000aa';
+  const NODE_ID = '6f1c2a5e-0000-4000-8000-000000000001';
+  const NODE = {
+    id: NODE_ID,
+    realmId: REALM,
+    name: 'bench-4',
+    anchorId: 'anchornode',
+    status: 'active',
+    ownerSubject: 'sub-mgr',
+    ownerUsername: 'mo',
+    issuedAt: new Date('2026-12-01T00:00:00Z'),
+    notAfter: new Date('2027-03-01T00:00:00Z'),
+  };
+  const ADMIN: GuardianPrincipal = {
+    subject: 'sub-admin',
+    roles: [
+      GuardianRole.Admin,
+      GuardianRole.Manager,
+      GuardianRole.Auditor,
+      GuardianRole.User,
+    ],
+  };
+  const MANAGER: GuardianPrincipal = {
+    subject: 'sub-mgr',
+    username: 'mo',
+    roles: [GuardianRole.Manager, GuardianRole.User],
+  };
+  const ACTOR = { subject: 'sub-mgr', username: 'mo', sourceAddr: null };
+  const MADE = {
+    account: { id: 'sub-new', username: 'j.okafor' },
+    temporaryPassword: 'tmp',
+  };
+  const ROLES: Record<string, GuardianRole[]> = {
+    'sub-user-1': [GuardianRole.User],
+    'sub-user-2': [GuardianRole.User],
+    'sub-mgr-2': [GuardianRole.Manager],
+    'sub-mgr': [GuardianRole.Manager],
+  };
+
+  const setup = () => {
+    const nodes = {
+      findOne: jest.fn().mockResolvedValue(NODE),
+      updateNode: jest
+        .fn()
+        .mockResolvedValue({
+          ...NODE,
+          ownerSubject: 'sub-new',
+          ownerUsername: 'j.okafor',
+        }),
+    };
+    const accounts = {
+      create: jest.fn().mockResolvedValue(MADE),
+      rollbackCreatedUser: jest.fn().mockResolvedValue(undefined),
+      ownerFor: jest.fn((id: string) =>
+        Promise.resolve({ subject: id, username: id }),
+      ),
+      rolesOf: jest.fn((id: string) => Promise.resolve(ROLES[id] ?? [])),
+    };
+    const realmAccess = {
+      assertRealmAccess: jest.fn().mockResolvedValue(undefined),
+      isServiceAccount: () => false,
+      isAdmin: (u: GuardianPrincipal) => u === ADMIN,
+      // The manager answers for sub-user-1 and sub-mgr-2 (who own a node in their realms), and themselves.
+      managedPeople: jest.fn((u: GuardianPrincipal) =>
+        Promise.resolve(
+          u === ADMIN ? null : ['sub-user-1', 'sub-mgr-2', 'sub-mgr'],
+        ),
+      ),
+    };
+    const controller = new ConfluxNodeController(
+      nodes as unknown as ConfluxNodeService,
+      {} as RealmService,
+      {} as CollectorCredentials,
+      accounts as unknown as AccountsService,
+      realmAccess as unknown as RealmAccessService,
+    );
+    return { controller, nodes, accounts, realmAccess };
+  };
+
+  const BODY = { username: 'j.okafor', firstName: 'Jo', lastName: 'Okafor' };
+
+  it('makes a user who owns the node, in a realm the manager operates', async () => {
+    const { controller, nodes, accounts, realmAccess } = setup();
+    const made = await controller.ownerAccount(
+      REALM,
+      NODE_ID,
+      BODY,
+      MANAGER,
+      ACTOR,
+    );
+    expect(realmAccess.assertRealmAccess).toHaveBeenCalledWith(
+      REALM,
+      MANAGER,
+      'operator',
+    );
+    expect(accounts.create).toHaveBeenCalledWith(
+      { ...BODY, role: GuardianRole.User },
+      ACTOR,
+    );
+    expect(nodes.updateNode).toHaveBeenCalledWith(
+      REALM,
+      NODE_ID,
+      { owner: { subject: 'sub-new', username: 'j.okafor' } },
+      ACTOR,
+    );
+    expect(made).toMatchObject({
+      account: MADE.account,
+      temporaryPassword: 'tmp',
+      node: { id: NODE_ID },
+    });
+  });
+
+  it('takes the account back when the node cannot be handed to it', async () => {
+    const { controller, nodes, accounts } = setup();
+    nodes.updateNode.mockRejectedValueOnce(new Error('database down'));
+    await expect(
+      controller.ownerAccount(REALM, NODE_ID, BODY, MANAGER, ACTOR),
+    ).rejects.toThrow('database down');
+    expect(accounts.rollbackCreatedUser).toHaveBeenCalledWith('sub-new');
+  });
+
+  it('looks the node up before making anyone', async () => {
+    const { controller, nodes, accounts } = setup();
+    nodes.findOne.mockRejectedValueOnce(new Error('Node not found.'));
+    await expect(
+      controller.ownerAccount(REALM, NODE_ID, BODY, MANAGER, ACTOR),
+    ).rejects.toThrow('Node not found.');
+    expect(accounts.create).not.toHaveBeenCalled();
+  });
+
+  it('is a people write, for people only', () => {
+    const handler = ConfluxNodeController.prototype.ownerAccount;
+    expect(Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, handler)).toEqual([
+      'accounts:write',
+    ]);
+    expect(Reflect.getMetadata(HUMAN_ONLY_KEY, handler)).toBe(true);
+  });
+
+  it('hands a node only to a user the manager answers for, or back to themselves', async () => {
+    const { controller, nodes } = setup();
+    for (const owner of ['sub-user-1', 'sub-mgr']) {
+      await controller.update(REALM, NODE_ID, { owner }, MANAGER, ACTOR);
+    }
+    expect(nodes.updateNode).toHaveBeenCalledTimes(2);
+    for (const owner of ['sub-user-2', 'sub-mgr-2']) {
+      await expect(
+        controller.update(REALM, NODE_ID, { owner }, MANAGER, ACTOR),
+      ).rejects.toThrow(ForbiddenException);
+    }
+    expect(nodes.updateNode).toHaveBeenCalledTimes(2);
+    // An admin hands it to anyone a node may be handed to.
+    await controller.update(
+      REALM,
+      NODE_ID,
+      { owner: 'sub-mgr-2' },
+      ADMIN,
+      ACTOR,
+    );
+    expect(nodes.updateNode).toHaveBeenCalledTimes(3);
+  });
+});

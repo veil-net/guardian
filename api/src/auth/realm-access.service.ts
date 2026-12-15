@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import { isServiceAccount } from './principal-kind';
@@ -347,6 +347,44 @@ export class RealmAccessService {
       return;
     }
     await this.assertRealmAccess(realmId, user, requiredAccess);
+  }
+
+  /**
+   * The realms a person may change things in, as a manager does: `null` for
+   * every realm (an admin, or a manager of every realm), the active sub-realms
+   * a scoped manager is an operator of (never those they only view), and none
+   * for anyone else.
+   */
+  async operatedRealmIds(user: GuardianPrincipal): Promise<string[] | null> {
+    if (this.isAdmin(user)) return null;
+    if (this.isServiceAccount(user) || !isManagerRole(user.roles)) return [];
+    if ((await this.managerRealmScope(user)) === 'all') return null;
+    return (await this.membershipsForSubject(user.subject))
+      .filter((m) => m.access === 'operator')
+      .map((m) => m.realmId);
+  }
+
+  /**
+   * The people a manager answers for: whoever owns a node in a realm they
+   * operate (`operatedRealmIds`), whatever their role, which the caller
+   * checks. `null` for an admin, who answers for everyone; none for anyone
+   * else.
+   */
+  async managedPeople(user: GuardianPrincipal): Promise<string[] | null> {
+    if (this.isAdmin(user)) return null;
+    const operated = await this.operatedRealmIds(user);
+    if (operated !== null && operated.length === 0) return [];
+    const rows = await this.db
+      .selectDistinct({ ownerSubject: nodes.ownerSubject })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          eq(realms.status, 'active'),
+          operated === null ? undefined : inArray(nodes.realmId, operated),
+        ),
+      );
+    return rows.map((r) => r.ownerSubject);
   }
 
   /** Active sub-realm allocations for a scoped manager (used by `/auth/me` and People views). */

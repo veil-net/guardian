@@ -293,7 +293,10 @@ export class AccountsService
    * audit metadata). Excludes service accounts, disabled accounts, and
    * `guardian-external-auditor` accounts.
    */
-  async owners(): Promise<OwnerDirectoryEntry[]> {
+  async owners(
+    /** Kept to those it names, by each one's highest role: a manager's own directory. */
+    keep: (id: string, role: GuardianRole | null) => boolean = () => true,
+  ): Promise<OwnerDirectoryEntry[]> {
     const users = (await this.keycloak.listUsers()).filter(
       (u) => !isServiceAccount(u) && u.enabled,
     );
@@ -302,7 +305,9 @@ export class AccountsService
     );
     return users
       .filter(
-        (_u, i) => !rolesByUser[i].some((r) => r.name === EXTERNAL_AUDITOR),
+        (u, i) =>
+          !rolesByUser[i].some((r) => r.name === EXTERNAL_AUDITOR) &&
+          keep(u.id, highest(rolesByUser[i].map((r) => r.name))),
       )
       .map((u) => ({
         id: u.id,
