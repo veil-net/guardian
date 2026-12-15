@@ -173,6 +173,8 @@ export function useOperator() {
       discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
       /** Protect fleet operations product (Admin + Manager + node-scoped User), unless GUARDIAN_PROTECT is off. Hidden from Auditor. */
       protect: products.protect && (isAdmin || isManager || isUserOnly),
+      /** A realm's own pages in Protect (Admin + Manager), unless GUARDIAN_PROTECT is off: a user sees their nodes, not their realms. */
+      realmPages: products.protect && isManager,
       /** Per-realm renewals, flows, and per-realm control events (Admin + Auditor + Manager). Hidden from User. */
       realmAudit: isAdmin || isAuditorOnly || isManager,
       /** May commission/revoke/delete nodes and assign node owners in at least one accessible realm. */

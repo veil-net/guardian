@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, rail, sidebar, tabBar, test } from "./fixtures"
+import { asRole, dialog, expect, isMobile, nodeSheet, rail, sidebar, tabBar, test } from "./fixtures"
 
 /**
  * A manager runs the realms they operate as an admin would, but for the realms
@@ -161,4 +161,34 @@ test("a manager of every realm has no realm credential card: the delegation is t
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
     await expect(page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Realm credential/ }) }), path).toHaveCount(0)
   }
+})
+
+test("a user meets no link to a realm's page: not on the map, a node's panel or the jump list (U4, U7)", async ({ page }) => {
+  await asRole(page, "user")
+  await page.goto("/protect")
+  const map = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Network map/ }) })
+  await map.getByRole("button", { name: "List view" }).click()
+  const own = map.getByRole("button", { name: /^Open ws-ops-01/ })
+  await own.scrollIntoViewIfNeeded()
+  await expect(page.locator('a[href^="/protect/realms"]')).toHaveCount(0)
+  await own.click()
+  await expect(nodeSheet(page, "ws-ops-01")).toBeVisible()
+  await expect(nodeSheet(page, "ws-ops-01")).toContainText("office")
+  await expect(nodeSheet(page, "ws-ops-01").locator('a[href^="/protect/realms"]')).toHaveCount(0)
+  await page.keyboard.press("Escape")
+
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  const palette = dialog(page, "Search or jump to")
+  await palette.getByRole("combobox", { name: "Search or jump to" }).fill("field")
+  await expect(palette.getByRole("group", { name: "Realms" })).toHaveCount(0)
+})
+
+test("a manager's jump list offers what they may make: a user, a service account, an authority (U7)", async ({ page }) => {
+  await asRole(page, "scoped-manager")
+  await page.goto("/manage")
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  const palette = dialog(page, "Search or jump to")
+  for (const name of ["Create user", "Create service account", "New authority"])
+    await expect(palette.getByRole("option", { name: new RegExp(`^${name}`) })).toHaveCount(1)
+  await expect(palette.getByRole("option", { name: /^Create account/ })).toHaveCount(0)
 })

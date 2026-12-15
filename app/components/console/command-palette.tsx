@@ -142,7 +142,7 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
           },
         ]
       : []),
-    ...(g.can.protect && g.adopted
+    ...(g.can.realmPages && g.adopted
       ? g.realms.map((r) => ({
           id: `realm:${r.id}`,
           title: g.realmLabel(r),
@@ -196,16 +196,24 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     ...(g.can.pkiManage
       ? [{ id: "issue-certificate", title: "Issue certificate", group: "Actions" as const, run: then(() => g.openModal({ kind: "issue-certificate" })) }]
       : []),
-    ...(g.can.realm
+    ...(g.can.pkiManage
       ? [{ id: "new-authority", title: "New authority", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-authority" })) }]
       : []),
     ...(g.can.pkiManage
       ? [{ id: "watch-endpoint", title: "Watch endpoint", group: "Actions" as const, run: then(() => g.openModal({ kind: "watch-endpoint" })) }]
       : []),
-    ...(g.can.realm && g.deployment.identityMode !== "brokered"
-      ? [{ id: "new-account", title: "Create account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-account" })) }]
+    // A manager makes users, with a node in a realm they operate, and service accounts within their reach.
+    ...(g.can.people && g.deployment.identityMode !== "brokered"
+      ? [
+          {
+            id: "new-account",
+            title: g.isAdmin ? "Create account" : "Create user",
+            group: "Actions" as const,
+            run: then(() => g.openModal({ kind: "new-account" })),
+          },
+        ]
       : []),
-    ...(g.can.realm
+    ...(g.can.people
       ? [{ id: "new-service-account", title: "Create service account", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-service-account" })) }]
       : []),
     ...(g.can.audit

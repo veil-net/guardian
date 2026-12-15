@@ -173,6 +173,7 @@ function RealmBox({
   marks?: ReadonlyMap<string, FindingMark>
   onFocusNode?: OnFocusNode
 }) {
+  const g = useConsole()
   const active = readings.filter(({ n }) => !n.revoked)
   const revoked = readings.length - active.length
   const connected = active.filter(({ t }) => !t.silent).length
@@ -183,9 +184,13 @@ function RealmBox({
   return (
     <div className="flex min-w-0 flex-col gap-1.5 border-b px-3.5 py-2.5">
       <div className="flex min-w-0 items-baseline gap-2.5">
-        <Link href={realmHref(r.id)} className="truncate font-semibold underline-offset-4 outline-none hover:underline focus-visible:underline">
-          {r.isRoot ? "guardian" : r.name}
-        </Link>
+        {g.can.realmPages ? (
+          <Link href={realmHref(r.id)} className="truncate font-semibold underline-offset-4 outline-none hover:underline focus-visible:underline">
+            {r.isRoot ? "guardian" : r.name}
+          </Link>
+        ) : (
+          <span className="truncate font-semibold">{r.isRoot ? "guardian" : r.name}</span>
+        )}
         <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{r.cidr}</span>
       </div>
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
