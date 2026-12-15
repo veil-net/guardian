@@ -16,16 +16,20 @@ import { highestRole } from "@/lib/guardian/map"
 import { ROLE_LADDER, type Role } from "@/lib/guardian/types"
 import { currentSession, KeycloakUnreachable } from "@/lib/server/api"
 import { dataMode } from "@/lib/server/config"
-import { consoleInit } from "@/lib/server/console"
+import { consoleInit, consoleProducts } from "@/lib/server/console"
 
 export const metadata: Metadata = { title: "Link an AI client" }
 
-/** Who is signed in, and whether their role may have an agent: an admin's, a manager's or a user's (an auditor has none). */
-function signerOf(username: string, role: Role | null | undefined): LinkSigner & { mayLink: boolean } {
+/**
+ * Who is signed in, and whether their role may have an agent here: an admin's
+ * or a manager's, and a user's while Protect is on, where a user's agent lives
+ * (an auditor has none).
+ */
+function signerOf(username: string, role: Role | null | undefined, protect: boolean): LinkSigner & { mayLink: boolean } {
   return {
     username,
     role: ROLE_LADDER.find((r) => r.role === role)?.word ?? null,
-    mayLink: role === "admin" || role === "manager" || role === "user",
+    mayLink: role === "admin" || role === "manager" || (role === "user" && protect),
   }
 }
 
@@ -48,6 +52,7 @@ export default async function AuthorizePage({
   await connection()
   let signer: (LinkSigner & { mayLink: boolean }) | undefined
   let unavailable = false
+  const { protect } = await consoleProducts()
   if (dataMode() === "live") {
     const current = await currentSession().catch((error: unknown) => {
       // Keycloak restarting is a moment's wait, not a reason to sign in again.
@@ -56,11 +61,11 @@ export default async function AuthorizePage({
     })
     unavailable = current === "unavailable"
     if (current && current !== "unavailable")
-      signer = signerOf(current.session.user.username, highestRole(current.session.user.roles))
+      signer = signerOf(current.session.user.username, highestRole(current.session.user.roles), protect)
   } else {
     // The fixture person, tried as the tier the UI suite's cookie names.
     const init = await consoleInit()
-    if ("session" in init) signer = signerOf(init.session.username, init.session.role)
+    if ("session" in init) signer = signerOf(init.session.username, init.session.role, protect)
   }
 
   const repeated = repeatedParams(params)

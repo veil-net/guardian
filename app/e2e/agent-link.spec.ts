@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test"
 import { agentNeeds, agentScopesAfter } from "@/lib/guardian/agent-link"
 import type { AgentTask } from "@/lib/guardian/api-types"
 
-import { asRole, expect, expectRefusal, test } from "./fixtures"
+import { asRole, expect, expectRefusal, productsOff, test } from "./fixtures"
 
 /** An AI client's authorization request for the fixture agent, as ChatGPT would send it. */
 const ask = (over: Record<string, string> = {}) =>
@@ -124,6 +124,17 @@ test.describe("linking an AI client to a person's agent", () => {
     await asRole(page, "auditor")
     await page.goto(ask())
     await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
+    expect(asked).toEqual([])
+  })
+
+  test("a user links no agent while Protect is off, where a user's agent lives (R2G-2)", async ({ page }) => {
+    const asked = askedOf(page)
+    await asRole(page, "user")
+    await productsOff(page, "protect")
+    await page.goto(ask())
+    await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
+    await expect(alertOf(page)).not.toContainText("auditor")
     await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
     expect(asked).toEqual([])
   })

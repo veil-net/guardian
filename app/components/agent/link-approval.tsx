@@ -103,12 +103,12 @@ export function LinkUnavailable() {
   )
 }
 
-/** A role with no agent: only an admin or a manager has one to link. */
+/** A role with no agent here: an auditor, or a user while Protect is off. */
 export function LinkRoleRefused({ signer }: { signer: LinkSigner }) {
   return (
     <LinkCard signer={signer}>
       <Problem title="Your role can’t link an AI agent">
-        An auditor has no agent of their own, so there is nothing to link.
+        Your role has no AI agent of its own on this stack, so there is nothing to link.
       </Problem>
     </LinkCard>
   )
