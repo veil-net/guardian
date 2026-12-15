@@ -121,7 +121,9 @@ describe('RBAC resource catalogue', () => {
     expect(managerPerms).not.toContain('node-control:write');
     // People: the users of their realms (AccountsController), never a role.
     expect(managerPerms).toContain('accounts:write');
-    expect(managerPerms).not.toContain('service-accounts:read');
+    // Service accounts: those within their realms and privileges (ServiceAccountsController).
+    expect(managerPerms).toContain('service-accounts:read');
+    expect(managerPerms).toContain('service-accounts:write');
     expect(managerPerms).not.toContain('pki-authorities:write');
     expect(managerPerms).not.toContain('audit-logs:read');
 

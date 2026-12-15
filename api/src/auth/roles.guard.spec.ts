@@ -136,7 +136,7 @@ describe('RolesGuard', () => {
     ).toThrow(ForbiddenException);
     expect(() =>
       guard.canActivate(
-        context({ permissions: ['service-accounts:read'] }, { roles: manager }),
+        context({ permissions: ['stack:read'] }, { roles: manager }),
       ),
     ).toThrow(ForbiddenException);
 

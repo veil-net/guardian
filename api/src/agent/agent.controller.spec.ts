@@ -131,13 +131,15 @@ describe('AgentController', () => {
       'alice-sub',
       undefined,
     );
-    for (const role of [GuardianRole.Auditor, GuardianRole.Admin]) {
+    // A manager's list is those of the accounts they manage (AgentRunsService).
+    for (const role of [
+      GuardianRole.Auditor,
+      GuardianRole.Admin,
+      GuardianRole.Manager,
+    ]) {
       await http().get('/agents').set('x-roles', role).expect(200);
     }
-    await http()
-      .get('/agents')
-      .set('x-roles', GuardianRole.Manager)
-      .expect(403);
+    await http().get('/agents').set('x-roles', GuardianRole.User).expect(403);
   });
 
   it('lets a person set their own agent’s cadence, within bounds', async () => {

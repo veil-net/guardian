@@ -7,6 +7,11 @@ import {
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  hasPermission,
+  resolveHumanPermissions,
+  type Permission,
+} from './permissions';
 import { isServiceAccount } from './principal-kind';
 import {
   accountRealmScopes,
@@ -25,6 +30,13 @@ import {
   onTheLadder,
   type GuardianPrincipal,
 } from './roles';
+
+/** What bounds a service account: its realms and its privileges. */
+export interface BoundedServiceAccount {
+  realmScope: string;
+  realmIds: readonly string[];
+  scopes: readonly string[];
+}
 
 export interface UserRealmMembership {
   realmId: string;
@@ -362,6 +374,31 @@ export class RealmAccessService {
     return (await this.membershipsForSubject(user.subject))
       .filter((m) => m.access === 'operator')
       .map((m) => m.realmId);
+  }
+
+  /**
+   * Which service accounts a person sees and changes: `null` for an admin or
+   * an auditor (every one; what they may do with it is their permissions'),
+   * and for a manager only those within what they hold, the realms they
+   * operate (any realm boundary, for a manager of every realm; specific sub-
+   * realms they operate otherwise) and the privileges their role holds. No
+   * one else sees any.
+   */
+  async serviceAccountBound(
+    user: GuardianPrincipal,
+  ): Promise<((sa: BoundedServiceAccount) => boolean) | null> {
+    if (this.isAdmin(user) || this.isAuditorOnly(user)) return null;
+    if (this.isServiceAccount(user) || !isManagerRole(user.roles)) {
+      return () => false;
+    }
+    const operated = await this.operatedRealmIds(user);
+    const held = resolveHumanPermissions(user.roles);
+    return (sa) =>
+      sa.scopes.every((s) => hasPermission(held, s as Permission)) &&
+      (operated === null ||
+        (sa.realmScope === 'specific' &&
+          sa.realmIds.length > 0 &&
+          sa.realmIds.every((id) => operated.includes(id))));
   }
 
   /**

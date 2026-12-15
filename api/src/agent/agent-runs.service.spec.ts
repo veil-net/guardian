@@ -33,6 +33,11 @@ const MANAGER: GuardianPrincipal = {
   username: 'alice',
   roles: [GuardianRole.Manager],
 };
+const USER: GuardianPrincipal = {
+  subject: 'una-sub',
+  username: 'una',
+  roles: [GuardianRole.User],
+};
 const ADMIN: GuardianPrincipal = {
   subject: 'root-sub',
   username: 'root',
@@ -83,7 +88,12 @@ describe('AgentRunsService', () => {
 
   const { client, statements, answers, reset } = pgStandIn();
   const readableRealmIds = jest.fn(() => Promise.resolve(readable));
-  const realmAccess = { readableRealmIds } as unknown as RealmAccessService;
+  /** Which accounts the caller sees on Service accounts: every one unless a spec bounds it, as a manager's. */
+  let bound: ((sa: { scopes: readonly string[] }) => boolean) | null;
+  const realmAccess = {
+    readableRealmIds,
+    serviceAccountBound: jest.fn(() => Promise.resolve(bound)),
+  } as unknown as RealmAccessService;
   /** Root's agent is HUNTER; Alice's has the hunt on a 30-minute cadence. */
   const agentOf = (
     ownerSubject: string,
@@ -139,6 +149,7 @@ describe('AgentRunsService', () => {
   beforeEach(() => {
     reset();
     readable = null;
+    bound = null;
     readableRealmIds.mockClear();
     people = [agentOf('root-sub'), agentOf('alice-sub', 30)];
     jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate'] });
@@ -238,9 +249,13 @@ describe('AgentRunsService', () => {
       await service().runs(AUDITOR, { task: 'hunt', owner: 'alice-sub' });
       const select = statements.find((s) => /from "agent_runs"/.test(s.text))!;
       expect(select.values[0]).toBe('alice-sub');
+      // A manager names only the agents of the accounts they manage.
+      bound = () => false;
       await expect(
         service().runs(MANAGER, { task: 'hunt', owner: 'root-sub' }),
-      ).rejects.toThrow(/service-accounts:read/);
+      ).rejects.toThrow(
+        'A manager reads the agents only of the service accounts they manage.',
+      );
       await expect(
         service().runs(HUNTER, { task: 'hunt', owner: 'alice-sub' }),
       ).rejects.toThrow(/only its own/);
@@ -734,8 +749,34 @@ describe('AgentRunsService', () => {
         'alice-sub',
         'alice-sub',
       ]);
-      await expect(service().everyone(MANAGER)).rejects.toThrow(
+      await expect(service().everyone(USER)).rejects.toThrow(
         /service-accounts:read/,
+      );
+    });
+
+    it('shows a manager only their own agent and those whose account is within what they hold', async () => {
+      const within = {
+        id: 'sa-in',
+        realmScope: 'specific',
+        realmIds: [REALM],
+        scopes: ['nodes:read'],
+      };
+      const beyond = { ...within, id: 'sa-out', scopes: ['inventory:write'] };
+      people = [
+        agentOf('root-sub'),
+        agentOf('alice-sub', 30),
+        { ...agentOf('bob-sub'), account: within as never },
+        { ...agentOf('carol-sub'), account: beyond as never },
+      ];
+      bound = (sa) => sa.scopes.every((p) => p !== 'inventory:write');
+      const seen = await service().everyone(MANAGER);
+      expect(seen.map((a) => a.owner)).toEqual(['alice-sub', 'bob-sub']);
+      await expect(service().state(MANAGER, 'bob-sub')).resolves.toBeDefined();
+      await expect(service().state(MANAGER, 'carol-sub')).rejects.toThrow(
+        'A manager reads the agents only of the service accounts they manage.',
+      );
+      await expect(service().state(MANAGER, 'root-sub')).rejects.toThrow(
+        'A manager reads the agents only of the service accounts they manage.',
       );
     });
 

@@ -23,7 +23,10 @@ import {
   type Permission,
 } from '../auth/permissions';
 import { serviceAccountOf } from '../auth/principal-kind';
-import { RealmAccessService } from '../auth/realm-access.service';
+import {
+  RealmAccessService,
+  type BoundedServiceAccount,
+} from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import { everyHour, type Hourly } from '../common/hourly';
 import {
@@ -331,7 +334,10 @@ export class AgentRunsService
     );
   }
 
-  /** Every person's agent, with its tasks' state: an admin's or an auditor's view. */
+  /**
+   * Every person's agent, with its tasks' state: an admin's or an auditor's
+   * view, and a manager's of their own and those whose account they manage.
+   */
   async everyone(who: GuardianPrincipal): Promise<AgentSummary[]> {
     // The route holds this too; kept because the answer names every person.
     if (!may(who, 'service-accounts:read')) {
@@ -340,11 +346,13 @@ export class AgentRunsService
       );
     }
     const readable = await this.realmAccess.readableRealmIds(who);
+    const bound = await this.realmAccess.serviceAccountBound(who);
     const tasks = readableTasks(who);
     let active: Promise<ActiveRealm[]> | undefined;
     const realmsOnce = () => (active ??= this.activeRealms());
     const out: AgentSummary[] = [];
     for (const agent of await this.agents.all()) {
+      if (bound && !seesAgent(who, agent, bound)) continue;
       out.push({
         owner: agent.ownerSubject,
         ownerName: agent.ownerName,
@@ -527,7 +535,16 @@ export class AgentRunsService
         "Reading another person's agent needs service-accounts:read.",
       );
     }
-    return this.agents.find(owner ?? who.subject);
+    const agent = await this.agents.find(owner ?? who.subject);
+    if (owner && owner !== who.subject) {
+      const bound = await this.realmAccess.serviceAccountBound(who);
+      if (bound && !(agent && seesAgent(who, agent, bound))) {
+        throw new ForbiddenException(
+          'A manager reads the agents only of the service accounts they manage.',
+        );
+      }
+    }
+    return agent;
   }
 
   private async latest(
@@ -648,4 +665,16 @@ function toView(row: AgentRunRow, readable: string[] | null = null): RunView {
     summary: row.summary,
     accountName: row.accountName,
   };
+}
+
+/** A manager sees their own agent, and another's whose live account is within what they hold. */
+function seesAgent(
+  who: GuardianPrincipal,
+  agent: Agent,
+  bound: (sa: BoundedServiceAccount) => boolean,
+): boolean {
+  return (
+    agent.ownerSubject === who.subject ||
+    (agent.account !== null && bound(agent.account))
+  );
 }

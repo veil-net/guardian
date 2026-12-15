@@ -187,6 +187,40 @@ describe('RealmAccessService', () => {
     await expect(svc.managedPeople(auditor)).resolves.toEqual([]);
   });
 
+  it('bounds the service accounts a manager sees to the realms they operate and the privileges they hold', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        // The all-realms manager's scope row: none.
+        [],
+        // The scoped manager's scope row, then their allocations.
+        [{ realmScope: 'specific' }],
+        [
+          { realmId: 'sub-1', realmName: 'lab', access: 'operator' },
+          { realmId: 'sub-2', realmName: 'office', access: 'viewer' },
+        ],
+      ]) as never,
+    );
+    const sa = (
+      realmScope: string,
+      realmIds: string[],
+      scopes: string[] = ['nodes:read'],
+    ) => ({ realmScope, realmIds, scopes });
+    await expect(svc.serviceAccountBound(admin)).resolves.toBeNull();
+    await expect(svc.serviceAccountBound(auditor)).resolves.toBeNull();
+    const everyRealm = (await svc.serviceAccountBound(manager))!;
+    expect(everyRealm(sa('all', []))).toBe(true);
+    expect(everyRealm(sa('all', [], ['inventory:write']))).toBe(false);
+    const scoped = (await svc.serviceAccountBound(manager))!;
+    expect(scoped(sa('specific', ['sub-1']))).toBe(true);
+    expect(scoped(sa('specific', ['sub-1', 'sub-2']))).toBe(false);
+    expect(scoped(sa('specific', []))).toBe(false);
+    expect(scoped(sa('all', []))).toBe(false);
+    expect(scoped(sa('own-created', []))).toBe(false);
+    expect(scoped(sa('specific', ['sub-1'], ['realms:write']))).toBe(false);
+    const none = (await svc.serviceAccountBound(nodeUser))!;
+    expect(none(sa('all', []))).toBe(false);
+  });
+
   it('enforces viewer vs operator access for a scoped manager', async () => {
     const svc = new RealmAccessService(
       fakeDb([

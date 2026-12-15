@@ -151,16 +151,25 @@ export class ServiceAccountsService {
     );
   }
 
+  /** `only`: just these accounts' events (a manager's); every account's when null. */
   private readEvents(
     db: Pick<Database, 'select'>,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    only: readonly string[] | null = null,
   ) {
     const conditions = rangeWhere(
       serviceAccountEvents.at,
       serviceAccountEvents.id,
       range,
     );
+    if (only) {
+      conditions.push(
+        only.length > 0
+          ? inArray(serviceAccountEvents.serviceAccountId, [...only])
+          : sql`false`,
+      );
+    }
     return db
       .select()
       .from(serviceAccountEvents)
@@ -169,12 +178,18 @@ export class ServiceAccountsService {
       .limit(limit);
   }
 
-  async events(range: Range): Promise<Page<ServiceAccountEventView>> {
-    const rows = await this.readEvents(this.db, range, range.limit + 1);
+  async events(
+    range: Range,
+    only: readonly string[] | null = null,
+  ): Promise<Page<ServiceAccountEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1, only);
     return toPage(rows, range.limit, toServiceAccountEventView);
   }
 
-  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+  eventsCsv(
+    range: Pick<Range, 'from' | 'to'>,
+    only: readonly string[] | null = null,
+  ): Readable {
     return streamCsv(this.db, {
       header: [
         'at',
@@ -188,7 +203,7 @@ export class ServiceAccountsService {
         'source_addr',
       ],
       read: (tx, cursor, limit) =>
-        this.readEvents(tx, { ...range, cursor }, limit),
+        this.readEvents(tx, { ...range, cursor }, limit, only),
       cells: (row) => {
         const e = toServiceAccountEventView(row);
         return [
