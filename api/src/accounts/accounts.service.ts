@@ -301,7 +301,10 @@ export class AccountsService
    * `guardian-external-auditor` accounts.
    */
   async owners(
-    /** Kept to those it names, by each one's highest role: a manager's own directory. */
+    /**
+     * Kept to those it names, by each one's highest role: a manager's own
+     * directory, the users they answer for and themselves.
+     */
     keep: (id: string, role: GuardianRole | null) => boolean = () => true,
   ): Promise<OwnerDirectoryEntry[]> {
     const users = (await this.keycloak.listUsers()).filter(

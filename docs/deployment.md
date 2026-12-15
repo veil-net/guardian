@@ -477,8 +477,11 @@ other two:
 - **`GUARDIAN_PROTECT=off`:** no Protect in the rail, sidebar, tab bar, jump list
   or Overview, and its addresses answer not found. Machines are commissioned as
   observers from Discover's Observers page (`conflux observe`: no anchor, no
-  overlay address), and the Agent page sits under Discover.
-- **`GUARDIAN_AUDIT=off`:** no Audit, the same way. An auditor lands in Discover.
+  overlay address), and People's **Create user** commissions the user's node as
+  an observer too. The Agent page sits under Discover, and a user is not asked
+  to connect an AI, since a user's agent lives under Protect.
+- **`GUARDIAN_AUDIT=off`:** no Audit, the same way, for a manager who reads it
+  too. An auditor lands in Discover.
 
 They hide screens alone: the app reads them, the API never does, and every route
 answers as it would with both on. Settings shows which are on. Edit
