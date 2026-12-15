@@ -25,7 +25,13 @@ describe('deleting a retired (revoked) node', () => {
   const setup = (node: Record<string, unknown> | null = REVOKED_NODE) => {
     const deleted: unknown[] = [];
     const recorded: Record<string, unknown>[] = [];
+    const locks: string[] = [];
     const tx = {
+      // An account's advisory lock: only that one was asked for is kept.
+      execute: () => {
+        locks.push('account');
+        return Promise.resolve({ rows: [] });
+      },
       select: () => ({
         from: () => ({
           where: () => ({
@@ -58,7 +64,7 @@ describe('deleting a retired (revoked) node', () => {
       {} as SealService,
       {} as ConfigService,
     );
-    return { service, deleted, recorded };
+    return { service, deleted, recorded, locks };
   };
 
   it('deletes a revoked node and records node-deleted in the same transaction', async () => {
@@ -85,6 +91,30 @@ describe('deleting a retired (revoked) node', () => {
         sourceAddr: '10.0.0.9',
       },
     ]);
+  });
+
+  it('runs the caller’s check, its owner’s account held, and deletes nothing when it refuses (S20)', async () => {
+    const { service, deleted, recorded, locks } = setup();
+    const seen: unknown[] = [];
+    await expect(
+      service.remove('realm-1', REVOKED_NODE.id, ACTOR, (row) => {
+        seen.push(row.id);
+        return Promise.reject(new ConflictException('last node'));
+      }),
+    ).rejects.toThrow('last node');
+    expect(seen).toEqual([REVOKED_NODE.id]);
+    expect(locks).toEqual(['account']);
+    expect(deleted).toEqual([]);
+    expect(recorded).toEqual([]);
+  });
+
+  it('says an active node is to be revoked before the caller’s check is asked', async () => {
+    const { service } = setup({ ...REVOKED_NODE, status: 'active' });
+    const guard = jest.fn().mockResolvedValue(undefined);
+    await expect(
+      service.remove('realm-1', REVOKED_NODE.id, ACTOR, guard),
+    ).rejects.toThrow('revoke it before deleting');
+    expect(guard).not.toHaveBeenCalled();
   });
 
   it('refuses an active node with 409 Conflict and deletes nothing', async () => {

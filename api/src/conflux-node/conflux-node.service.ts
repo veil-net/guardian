@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { and, desc, eq, getTableColumns, gte, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
-import { holdOwner } from '../accounts/accounts.service';
+import { holdAccount, holdOwner } from '../accounts/accounts.service';
 import { AnchorClient } from '../anchor/anchor.client';
 import type { Actor } from '../common/actor';
 import { streamCsv } from '../common/csv';
@@ -1166,7 +1166,13 @@ export class ConfluxNodeService {
    * `node-deleted` control event naming the deleted node in the same
    * transaction.
    */
-  async remove(realmId: string, id: string, actor: Actor): Promise<void> {
+  async remove(
+    realmId: string,
+    id: string,
+    actor: Actor,
+    /** The caller's check of the node, its owner's account held, as `updateNode`'s. */
+    guard?: (row: NodeRow) => Promise<void>,
+  ): Promise<void> {
     await this.db.transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -1180,6 +1186,10 @@ export class ConfluxNodeService {
         throw new ConflictException(
           'Node is active; revoke it before deleting.',
         );
+      }
+      if (guard) {
+        await holdAccount(tx, row.ownerSubject);
+        await guard(row);
       }
 
       await tx.insert(controlEvents).values({
@@ -1257,6 +1267,13 @@ export class ConfluxNodeService {
     id: string,
     changes: { owner?: NodeOwner; fallback?: UpdateNodeFallbackDto },
     actor: Actor,
+    /**
+     * The caller's check of the node as it stands, run in the transaction
+     * with the row locked and, on a hand-over, its present owner's account
+     * held (`holdAccount`): two hand-overs of one person's nodes check one
+     * after the other, each seeing what the first wrote.
+     */
+    guard?: (row: NodeRow) => Promise<void>,
   ): Promise<NodeRow> {
     const nextOwner = changes.owner;
     if (!nextOwner && !changes.fallback) {
@@ -1284,6 +1301,12 @@ export class ConfluxNodeService {
         .for('update');
 
       if (!row) throw new NotFoundException('Node not found');
+      if (guard) {
+        if (nextOwner && row.ownerSubject !== nextOwner.subject) {
+          await holdAccount(tx, row.ownerSubject);
+        }
+        await guard(row);
+      }
       if (nextFallback && row.role !== 'genesis') {
         throw new BadRequestException(
           'Only genesis nodes host a stream-fallback listener.',

@@ -135,6 +135,42 @@ describe('a node’s owner', () => {
     expect(row).toMatchObject({ ownerSubject: 'sub-ops' });
   });
 
+  it('runs the caller’s check on the locked row, its present owner’s account held, before writing (S20)', async () => {
+    const { service, written, recorded, locks } = setup();
+    const seen: unknown[] = [];
+    await service.updateNode(
+      'realm-1',
+      NODE.id,
+      { owner: NEW_OWNER },
+      ACTOR,
+      (row) => {
+        seen.push(row.ownerSubject);
+        locks.push('checked');
+        return Promise.resolve();
+      },
+    );
+    expect(seen).toEqual(['sub-commissioner']);
+    expect(locks).toEqual([
+      'account:sub-ops',
+      'update',
+      'account:sub-commissioner',
+      'checked',
+    ]);
+    expect(written).toHaveLength(1);
+    expect(recorded).toHaveLength(1);
+  });
+
+  it('writes and records nothing when the caller’s check refuses (S20)', async () => {
+    const { service, written, recorded } = setup();
+    await expect(
+      service.updateNode('realm-1', NODE.id, { owner: NEW_OWNER }, ACTOR, () =>
+        Promise.reject(new Error('last node')),
+      ),
+    ).rejects.toThrow('last node');
+    expect(written).toEqual([]);
+    expect(recorded).toEqual([]);
+  });
+
   it('refuses an account whose deletion is under way or done, and writes nothing', async () => {
     for (const deletion of [deleting('pending'), deleting('done', 3_600_000)]) {
       const { service, written, recorded, locks } = setup(NODE, [deletion]);

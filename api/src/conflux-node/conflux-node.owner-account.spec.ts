@@ -57,11 +57,33 @@ describe('a node’s owner, as a manager gives it', () => {
   const setup = () => {
     const nodes = {
       findOne: jest.fn().mockResolvedValue(NODE),
-      updateNode: jest.fn().mockResolvedValue({
-        ...NODE,
-        ownerSubject: 'sub-new',
-        ownerUsername: 'j.okafor',
-      }),
+      // Runs the hand-over's guard on the row it locks, as the service does.
+      updateNode: jest.fn(
+        async (
+          realmId: string,
+          id: string,
+          _changes: unknown,
+          _actor: unknown,
+          guard?: (row: typeof NODE) => Promise<void>,
+        ) => {
+          await guard?.((await nodes.findOne(realmId, id)) as typeof NODE);
+          return {
+            ...NODE,
+            ownerSubject: 'sub-new',
+            ownerUsername: 'j.okafor',
+          };
+        },
+      ),
+      remove: jest.fn(
+        async (
+          realmId: string,
+          id: string,
+          _actor: unknown,
+          guard?: (row: typeof NODE) => Promise<void>,
+        ) => {
+          await guard?.((await nodes.findOne(realmId, id)) as typeof NODE);
+        },
+      ),
     };
     const accounts = {
       create: jest.fn().mockResolvedValue(MADE),
@@ -86,6 +108,8 @@ describe('a node’s owner, as a manager gives it', () => {
       assertRealmAccess: jest.fn().mockResolvedValue(undefined),
       isServiceAccount: (u: GuardianPrincipal) => u.kind === 'service',
       serviceAccountCreator: jest.fn().mockResolvedValue('sub-mgr'),
+      // No one runs a node outside the manager's realms unless a test says so.
+      runsNodeBesides: jest.fn().mockResolvedValue(false),
       isAdmin: (u: GuardianPrincipal) => u === ADMIN,
       // The manager answers for sub-user-1 and sub-mgr-2 (who own a node in their realms), and themselves.
       managedPeople: jest.fn((u: GuardianPrincipal) =>
@@ -131,6 +155,7 @@ describe('a node’s owner, as a manager gives it', () => {
       NODE_ID,
       { owner: { subject: 'sub-new', username: 'j.okafor' } },
       ACTOR,
+      expect.any(Function),
     );
     expect(made).toMatchObject({
       account: MADE.account,
@@ -244,9 +269,68 @@ describe('a node’s owner, as a manager gives it', () => {
     await expect(
       controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
     ).rejects.toThrow(ConflictException);
-    expect(nodes.updateNode).not.toHaveBeenCalled();
     // An admin may.
     await controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, ADMIN, ACTOR);
+    expect(nodes.updateNode).toHaveBeenCalledTimes(2);
+  });
+
+  /** sub-user-1 owns this node and nothing else in the manager's realms. */
+  const lastNode = (realmAccess: ReturnType<typeof setup>['realmAccess']) => {
+    realmAccess.managedPeople.mockImplementation(
+      (u: GuardianPrincipal, except?: string) =>
+        Promise.resolve(
+          u === ADMIN
+            ? null
+            : except === NODE_ID
+              ? ['sub-mgr-2', 'sub-mgr']
+              : ['sub-user-1', 'sub-mgr-2', 'sub-mgr'],
+        ),
+    );
+  };
+  const USERS_NODE = {
+    ...NODE,
+    ownerSubject: 'sub-user-1',
+    ownerUsername: 'u1',
+  };
+
+  it('makes no new owner for the last node keeping its user among the manager’s people (R2A-1)', async () => {
+    const { controller, nodes, accounts, realmAccess } = setup();
+    nodes.findOne.mockResolvedValue(USERS_NODE);
+    lastNode(realmAccess);
+    await expect(
+      controller.ownerAccount(REALM, NODE_ID, BODY, MANAGER, ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(accounts.create).not.toHaveBeenCalled();
+  });
+
+  it('hands on a node whose owner still runs one elsewhere (R2A-2)', async () => {
+    const { controller, nodes, realmAccess } = setup();
+    nodes.findOne.mockResolvedValue(USERS_NODE);
+    lastNode(realmAccess);
+    realmAccess.runsNodeBesides.mockResolvedValue(true);
+    await controller.update(
+      REALM,
+      NODE_ID,
+      { owner: 'sub-mgr' },
+      MANAGER,
+      ACTOR,
+    );
+    expect(realmAccess.runsNodeBesides).toHaveBeenCalledWith(
+      'sub-user-1',
+      NODE_ID,
+    );
     expect(nodes.updateNode).toHaveBeenCalledTimes(1);
+  });
+
+  it('never lets a manager delete the last node keeping its user among their people (R2C-1)', async () => {
+    const { controller, nodes, realmAccess } = setup();
+    nodes.findOne.mockResolvedValue({ ...USERS_NODE, status: 'revoked' });
+    lastNode(realmAccess);
+    await expect(
+      controller.remove(REALM, NODE_ID, MANAGER, ACTOR),
+    ).rejects.toThrow('delete their account first');
+    // An admin may.
+    await controller.remove(REALM, NODE_ID, ADMIN, ACTOR);
+    expect(nodes.remove).toHaveBeenCalledTimes(2);
   });
 });

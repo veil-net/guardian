@@ -467,7 +467,10 @@ export class RealmAccessService {
     if (operated !== null && operated.length === 0) return [];
     const notExcept = except ? ne(nodes.id, except) : undefined;
     const rows = await this.db
-      .select({ ownerSubject: nodes.ownerSubject, status: nodes.status })
+      .selectDistinct({
+        ownerSubject: nodes.ownerSubject,
+        status: nodes.status,
+      })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
       .where(
@@ -477,15 +480,12 @@ export class RealmAccessService {
           notExcept,
         ),
       );
-    const running = [
-      ...new Set(
-        rows.filter((r) => r.status === 'active').map((r) => r.ownerSubject),
-      ),
-    ];
+    const active = new Set(
+      rows.filter((r) => r.status === 'active').map((r) => r.ownerSubject),
+    );
+    const running = [...active];
     const revokedOnly = [
-      ...new Set(
-        rows.map((r) => r.ownerSubject).filter((s) => !running.includes(s)),
-      ),
+      ...new Set(rows.map((r) => r.ownerSubject).filter((s) => !active.has(s))),
     ];
     if (revokedOnly.length === 0) return running;
     const elsewhere = new Set(
@@ -503,6 +503,22 @@ export class RealmAccessService {
       ).map((r) => r.ownerSubject),
     );
     return [...running, ...revokedOnly.filter((s) => !elsewhere.has(s))];
+  }
+
+  /** Whether this person runs an active node other than `except`, in any realm. */
+  async runsNodeBesides(owner: string, except: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: nodes.id })
+      .from(nodes)
+      .where(
+        and(
+          eq(nodes.ownerSubject, owner),
+          eq(nodes.status, 'active'),
+          ne(nodes.id, except),
+        ),
+      )
+      .limit(1);
+    return !!row;
   }
 
   /** Who made a service account, whose rule its hand-overs follow; null when it is gone. */

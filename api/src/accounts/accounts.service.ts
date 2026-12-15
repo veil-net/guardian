@@ -1244,6 +1244,17 @@ function lockAccount(
 }
 
 /**
+ * Holds a node's present owner until the transaction ends (`lockAccount`), so
+ * a check of what a hand-over or deletion leaves them runs one at a time.
+ */
+export function holdAccount(
+  tx: Pick<Transaction, 'execute'>,
+  subject: string,
+): Promise<void> {
+  return lockAccount(tx, subject);
+}
+
+/**
  * How long a deletion recorded `pending` may still be under way: Keycloak's
  * longest answer to the call (`CALL_MS`), and a margin for the record's own
  * writes around it. One older was answered, and its record not settled -- the
