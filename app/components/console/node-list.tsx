@@ -5,7 +5,7 @@ import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
 import { Meter, StatusDot } from "@/components/console/primitives"
-import { credShort, machineState, observerOf, type MachineState } from "@/components/console/protect/vocabulary"
+import { credShort, machineState, observerMark, observerOf, type MachineState } from "@/components/console/protect/vocabulary"
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { meterTone, toneBadge } from "@/lib/guardian/tone"
 
@@ -74,7 +74,7 @@ export function NodeListItem({
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {observer && (
             <>
-              <StatusDot tone={observer === "Observing" ? "ok" : "muted"} />
+              <StatusDot tone={observerMark(observer).tone} />
               <span className="shrink-0">{OBSERVER_SAID[observer]}</span>
               <span aria-hidden>·</span>
             </>

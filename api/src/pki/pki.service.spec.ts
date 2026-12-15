@@ -400,11 +400,11 @@ describe('the certificate service’s rules', () => {
 });
 
 /**
- * Whether its reader may renew or revoke a certificate (R2D-3): either signs
+ * Whether the caller may renew or revoke a certificate, judged as the writer (R2D-3): either signs
  * with its authority's key, which is its maker's, so a manager may only for a
  * certificate of an authority they made; an admin for any.
  */
-describe('a certificate’s renew and revoke, as its reader may', () => {
+describe('a certificate’s renew and revoke, as its writer may', () => {
   const at = new Date('2030-01-01T00:00:00Z');
   const cert = (serial: string, authorityId: string, by = 'sub-mgr') => ({
     serial,

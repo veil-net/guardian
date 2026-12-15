@@ -323,8 +323,8 @@ export interface CertificateView {
   /**
    * Whether the caller may renew or revoke it: an admin (or a service account
    * of every realm) any; anyone else only one they issued from an authority
-   * they made, as either signs with its key. Judged as the writer, so an
-   * auditor, who reads everyone's, may change none.
+   * they made, as either signs with its key. Judged as the writer: an
+   * auditor, who reads everyone's, only such a one.
    */
   mayChange: boolean;
 }
