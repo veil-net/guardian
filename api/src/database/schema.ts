@@ -2408,7 +2408,9 @@ export type PkiAction =
  *
  * `actor_subject` is null for what guardian did on its own: the daily lists and
  * the probes. An endpoint is named in `details` (host, port), not referenced, as
- * it may stop being watched. Grows forever, like `control_events`.
+ * it may stop being watched, and `details.watchedBy` names who added it then:
+ * a manager reads the entries of the endpoints they watched by it. Grows
+ * forever, like `control_events`.
  */
 export const pkiEvents = pgTable(
   'pki_events',
