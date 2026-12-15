@@ -1736,8 +1736,8 @@ load_conf "$SOURCE" CONF
 UPDATED_KEYS=()
 # Whether the stack this run updates was already behind the tunnel: only then
 # is a cloudflared running that holds what this run changes (TLS_RELOAD). Read
-# from the deployment's own settings, which --force starts over from the
-# template but leaves running.
+# from the deployment's own settings: --force starts the settings over from
+# the template, but leaves the stack running.
 WAS_TUNNEL=0
 [ "$(prior GUARDIAN_INGRESS)" != cloudflare ] || WAS_TUNNEL=1
 

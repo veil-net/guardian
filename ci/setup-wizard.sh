@@ -919,7 +919,8 @@ ANSWERS
 
 # ---------------------------------------------------------------------------
 # Case 18: behind a tunnel, a certificate from a private CA names that CA as
-# the CA Pool, the one setup puts beside the stack's own
+# the CA Pool, the one setup puts beside the stack's own; on direct ingress
+# first, the same CA is said to be for OTLP export alone
 # ---------------------------------------------------------------------------
 test_cloudflare_steps_name_private_ca() {
   local dir="$WORK/cf-ownca" out=""

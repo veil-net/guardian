@@ -306,7 +306,7 @@ export function createFixturePki() {
       .filter((e) => e.served?.serial === c.serial)
       .map((e) => ({ id: e.id, host: e.host, port: e.port, serverName: e.serverName })),
     // As the API's: either signs with its authority's key, so anyone but an admin may only for one they issued from an
-    // authority they made, judged as the writer: an auditor, who reads every one, changes only such a one.
+    // authority they made, judged as the writer (authorship alone: the routes still need the write privileges).
     mayChange: changer === null || (c.issuedBy === changer && authorityOf(c.authorityId).createdBy === changer),
   })
   /** Every certificate as `GET /pki/certificates` lists it: the soonest to end first. */

@@ -321,10 +321,11 @@ export interface CertificateView {
   replacedBy: string | null;
   servedOn: EndpointRef[];
   /**
-   * Whether the caller may renew or revoke it: an admin (or a service account
-   * of every realm) any; anyone else only one they issued from an authority
-   * they made, as either signs with its key. Judged as the writer: an
-   * auditor, who reads everyone's, only such a one.
+   * Whose it is to renew or revoke, as either signs with its authority's
+   * key: an admin's (or a service account of every realm's) any; anyone
+   * else's only one they issued from an authority they made. Authorship
+   * alone: the routes still need pki-certificates:write (renew) and
+   * pki-authorities:write (revoke), which no auditor holds.
    */
   mayChange: boolean;
 }
