@@ -34,6 +34,10 @@ test("Discover commissions an observer: no anchor, no overlay address, and confl
   await expect(manifest).toContainText("sudo conflux observe --yes")
   await expect(manifest).not.toContainText("conflux up")
   await expect(manifest).toContainText("no anchor and no overlay address")
+  // Anchor captures on Linux, macOS and Windows: no BSD build is offered for an observer (U11).
+  const platforms = await manifest.getByLabel("Platform").locator("option").allTextContents()
+  expect(platforms.length).toBeGreaterThan(0)
+  expect(platforms.filter((p) => /BSD/.test(p))).toEqual([])
 
   const [download] = await Promise.all([
     page.waitForEvent("download"),

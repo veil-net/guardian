@@ -377,6 +377,11 @@ export function GetConflux({
   )
 }
 
+/** The release with only the builds that can observe: anchor captures on Linux, macOS and Windows, not on the BSDs. */
+export function observingBuilds(conflux: ApiConflux | undefined): ApiConflux | undefined {
+  return conflux && { ...conflux, binaries: conflux.binaries.filter((b) => b.os !== "freebsd" && b.os !== "openbsd") }
+}
+
 /** The build to offer first: the one this API runs, or the first there is. */
 export function defaultBuild(conflux: ApiConflux | undefined, picked: string | null) {
   const builds = conflux?.binaries ?? []
