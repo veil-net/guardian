@@ -1258,8 +1258,11 @@ test.describe("Protect's overview", () => {
     await expect(page.getByRole("heading", { name: "Network map" })).toBeVisible()
     await expect(section(page, "Agent")).toHaveCount(0)
     await expect(section(page, "Secure network")).toHaveCount(0)
-    // The nav's badge: the open findings about their own nodes, and nothing else of the agent's.
-    expect(asked.filter((p) => /\/(findings|agent)\b/.test(p) && !p.endsWith("/findings/summary"))).toEqual([])
+    // The nav's badge: the open findings about their own nodes, and nothing else of the agent's,
+    // read from the API (the nav's link to their Agent page is a page, which a build prefetches).
+    expect(
+      asked.filter((p) => p.startsWith("/api/") && /\/(findings|agent)\b/.test(p) && !p.endsWith("/findings/summary"))
+    ).toEqual([])
   })
 
   test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {
