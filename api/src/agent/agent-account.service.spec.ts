@@ -673,6 +673,26 @@ describe('AgentAccountService', () => {
     );
   });
 
+  it('starts a remade agent with no admin choice about the revoked one', async () => {
+    linked(ROOT, [...BASE, 'audit-logs:read'], ['hunt'], {
+      revoked: true,
+      withheld: ['flow-records:read'],
+      granted: ['audit-logs:read'],
+    });
+    made([], SA_2);
+    await service().turnOn(ROOT, 'hunt', {}, actorOf(ROOT));
+    const write = statements.find((x) =>
+      /^insert into "agent_accounts"/.test(x.text),
+    )!;
+    // On the conflict's update: the person's row outlives the account it named.
+    const setTo = (column: string) =>
+      [...write.text.matchAll(new RegExp(`"${column}" = \\$(\\d+)`, 'g'))].map(
+        (m) => write.values[Number(m[1]) - 1],
+      );
+    expect(setTo('withheld_scopes')).toEqual(['{}']);
+    expect(setTo('granted_scopes')).toEqual(['{}']);
+  });
+
   it('shows a revoked agent with every task off, as the next one starts', async () => {
     linked(ROOT, [...BASE, 'inventory:write'], ['quantum-safety'], {
       revoked: true,

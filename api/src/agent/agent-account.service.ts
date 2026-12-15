@@ -875,9 +875,13 @@ export class AgentAccountService {
   ) {
     const now = new Date();
     const ownerName = who.username ?? who.subject;
+    // A new account (one guardian just gave its end) starts afresh: no admin's
+    // choice about the revoked one it replaces carries over.
     const paused = {
       ...(pausedByTasks === undefined ? {} : { pausedByTasks }),
-      ...(expiresAt === undefined ? {} : { expiresAt }),
+      ...(expiresAt === undefined
+        ? {}
+        : { expiresAt, withheldScopes: [], grantedScopes: [] }),
     };
     await db
       .insert(agentAccounts)
