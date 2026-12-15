@@ -8,7 +8,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { eq, inArray, isNull, lt, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, or } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
@@ -139,7 +139,22 @@ export class EndpointsService
       .onConflictDoNothing()
       .returning();
     if (!row) {
-      throw new ConflictException(`${host}:${dto.port} is already watched.`);
+      // Another person's is not in a manager's list: say why it is refused.
+      const [existing] = await this.db
+        .select({ by: certEndpoints.addedBySubject })
+        .from(certEndpoints)
+        .where(
+          and(
+            eq(certEndpoints.host, host),
+            eq(certEndpoints.port, dto.port),
+            eq(certEndpoints.serverName, serverName),
+          ),
+        );
+      throw new ConflictException(
+        existing && existing.by !== actor.subject
+          ? `${host}:${dto.port} is already watched by someone else; an admin sees what it serves.`
+          : `${host}:${dto.port} is already watched.`,
+      );
     }
     await this.record('endpoint-added', actor, row, null, {});
     return (await this.tool.unavailable())

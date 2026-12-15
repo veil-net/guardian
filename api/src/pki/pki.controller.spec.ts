@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
@@ -22,6 +22,8 @@ const MINE = '0b6c1a5e-0000-4000-8000-0000000000aa';
 const THEIRS = '0b6c1a5e-0000-4000-8000-0000000000bb';
 const MY_CERT = '01:AA';
 const THEIR_CERT = '01:BB';
+/** One the manager issued from an authority an admin made. */
+const MINE_FROM_THEIRS = '01:CC';
 
 /**
  * A manager's certificates: the authorities, certificates and TLS endpoints
@@ -35,6 +37,12 @@ describe('PkiController, for a manager', () => {
       [THEIRS]: 'root-sub',
       [MY_CERT]: 'm-sub',
       [THEIR_CERT]: 'root-sub',
+      [MINE_FROM_THEIRS]: 'm-sub',
+    };
+    const authorityOf: Record<string, string> = {
+      [MY_CERT]: MINE,
+      [THEIR_CERT]: THEIRS,
+      [MINE_FROM_THEIRS]: THEIRS,
     };
     const pki = {
       toolkit: jest.fn(() => Promise.resolve({})),
@@ -57,6 +65,9 @@ describe('PkiController, for a manager', () => {
       certificateIssuer: jest.fn((serial: string) =>
         Promise.resolve(owners[serial] ?? null),
       ),
+      certificateAuthorityMaker: jest.fn((serial: string) =>
+        Promise.resolve(owners[authorityOf[serial]] ?? null),
+      ),
     };
     const endpoints = {
       list: jest.fn(() => Promise.resolve([])),
@@ -69,6 +80,9 @@ describe('PkiController, for a manager', () => {
       isServiceAccount: () => false,
       isAdmin: (u: GuardianPrincipal) => u.roles.includes(GuardianRole.Admin),
       isAuditorOnly: () => false,
+      readsEveryone: (u: GuardianPrincipal) =>
+        u.roles.includes(GuardianRole.Admin) ||
+        u.roles.includes(GuardianRole.Auditor),
       assertAllRealms: jest.fn(() => Promise.resolve()),
     };
     return {
@@ -158,5 +172,69 @@ describe('PkiController, for a manager', () => {
     expect(pki.issue).toHaveBeenCalledTimes(1);
     expect(pki.revoke).toHaveBeenCalledTimes(1);
     expect(pki.updateAuthority).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads everyone’s as a manager who is an auditor too, and still acts on only their own (S15)', async () => {
+    const { c, pki } = controller();
+    const both: GuardianPrincipal = {
+      ...MANAGER,
+      roles: [GuardianRole.Manager, GuardianRole.Auditor],
+    };
+    await c.authorities(both);
+    expect(pki.authorities).toHaveBeenLastCalledWith(null);
+    await expect(
+      c.revoke(THEIR_CERT, { reason: 'superseded' } as never, both, ACTOR),
+    ).rejects.toThrow(NotFoundException);
+    await expect(c.updateAuthority(THEIRS, {}, both, ACTOR)).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(pki.revoke).not.toHaveBeenCalled();
+    expect(pki.updateAuthority).not.toHaveBeenCalled();
+  });
+
+  it('renews or revokes only a certificate of an authority they made (S13)', async () => {
+    const { c, pki } = controller();
+    await expect(
+      c.revoke(
+        MINE_FROM_THEIRS,
+        { reason: 'superseded' } as never,
+        MANAGER,
+        ACTOR,
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(c.renew(MINE_FROM_THEIRS, {}, MANAGER, ACTOR)).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(pki.revoke).not.toHaveBeenCalled();
+    expect(pki.renew).not.toHaveBeenCalled();
+    // An admin may.
+    await c.revoke(
+      MINE_FROM_THEIRS,
+      { reason: 'superseded' } as never,
+      ADMIN,
+      ACTOR,
+    );
+    expect(pki.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a certificate, an issue and a revocation as theirs alone, so nobody else’s endpoint shows (S13)', async () => {
+    const { c, pki } = controller();
+    await c.certificate(MY_CERT, MANAGER);
+    expect(pki.certificate).toHaveBeenLastCalledWith(MY_CERT, 'm-sub');
+    await c.issue({ authorityId: MINE } as never, MANAGER, ACTOR);
+    expect(pki.issue).toHaveBeenLastCalledWith(
+      { authorityId: MINE },
+      ACTOR,
+      'm-sub',
+    );
+    await c.revoke(MY_CERT, { reason: 'superseded' } as never, MANAGER, ACTOR);
+    expect(pki.revoke).toHaveBeenLastCalledWith(
+      MY_CERT,
+      'superseded',
+      ACTOR,
+      'm-sub',
+    );
+    await c.certificate(MY_CERT, ADMIN);
+    expect(pki.certificate).toHaveBeenLastCalledWith(MY_CERT, null);
   });
 });

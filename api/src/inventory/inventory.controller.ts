@@ -334,9 +334,7 @@ function madeBy(
   realmAccess: RealmAccessService,
   user: GuardianPrincipal,
 ): string | null {
-  return realmAccess.isServiceAccount(user) ||
-    realmAccess.isAdmin(user) ||
-    realmAccess.isAuditorOnly(user)
+  return realmAccess.isServiceAccount(user) || realmAccess.readsEveryone(user)
     ? null
     : user.subject;
 }

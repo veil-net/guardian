@@ -12,6 +12,7 @@ import {
   algorithmOf,
   commonNameOf,
   crlDue,
+  endpointEventSeen,
   escapeDn,
   EXPIRING_MS,
   issuerName,
@@ -114,6 +115,108 @@ describe('a revocation’s answer', () => {
         },
       ],
     });
+  });
+});
+
+/**
+ * A manager's certificate shows only what they made: the endpoints they
+ * watch serving it, a successor they issued, and of its record nothing
+ * another person's endpoint said.
+ */
+describe('a certificate, as its manager sees it (S13)', () => {
+  it('leaves out another person’s endpoint and successor', async () => {
+    const at = new Date('2030-01-01T00:00:00Z');
+    const row = {
+      serial: '0a',
+      authorityId: 'ca-1',
+      commonName: 'intranet.office.example.gov',
+      subject: 'CN=intranet.office.example.gov',
+      names: ['intranet.office.example.gov'],
+      profile: 'server',
+      keyAlgorithm: 'ML-DSA-65',
+      keyClass: 'pqc',
+      signature: 'ML-DSA-65',
+      authentication: 'pqc',
+      notBefore: at,
+      notAfter: new Date('2031-01-01T00:00:00Z'),
+      revokedAt: at,
+      revocationReason: 'superseded',
+      keyOrigin: 'request',
+      issuedAt: at,
+      issuedBySubject: 'sub-mgr',
+      issuedByUsername: 'mo',
+      replaces: null,
+      pem: '',
+    };
+    const endpoint = (id: string, by: string) => ({
+      id,
+      host: `${id}.example.gov`,
+      port: 443,
+      serverName: '',
+      servedSerial: '0a',
+      addedBySubject: by,
+    });
+    const reads = [{ ...row, revokedAt: null, revocationReason: null }, row];
+    const db = {
+      select: (fields?: object) => ({
+        from: (table: unknown) => ({
+          where: () =>
+            Promise.resolve(
+              table === schema.certificates
+                ? fields
+                  ? [{ serial: '0b', by: 'sub-admin' }]
+                  : [reads.shift() ?? row]
+                : table === schema.certAuthorities
+                  ? [{ id: 'ca-1', name: 'Lab', intermediate: true }]
+                  : [
+                      endpoint('mine', 'sub-mgr'),
+                      endpoint('theirs', 'sub-admin'),
+                    ],
+            ),
+        }),
+      }),
+    } as unknown as Database;
+    const pki = new PkiService(
+      db,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+    jest
+      .spyOn(
+        pki as unknown as { withAuthority: () => Promise<void> },
+        'withAuthority',
+      )
+      .mockResolvedValue(undefined);
+    const actor = { subject: 'sub-mgr', username: 'mo', sourceAddr: null };
+    const view = await pki.revoke('0a', 'superseded', actor, 'sub-mgr');
+    expect(view.replacedBy).toBeNull();
+    expect(view.servedOn.map((e) => e.id)).toEqual(['mine']);
+  });
+
+  it('keeps of its record only what their own endpoints said', () => {
+    const theirs = [{ host: 'mine.example.gov', port: 443 }];
+    const probe = (host: string, actorSubject: string | null = null) => ({
+      action: 'served' as const,
+      actorSubject,
+      details: { host, port: 443 },
+    });
+    expect(
+      endpointEventSeen(probe('mine.example.gov'), 'sub-mgr', theirs),
+    ).toBe(true);
+    expect(
+      endpointEventSeen(probe('theirs.example.gov'), 'sub-mgr', theirs),
+    ).toBe(false);
+    expect(
+      endpointEventSeen(
+        { action: 'revoked', actorSubject: 'sub-admin', details: {} },
+        'sub-mgr',
+        theirs,
+      ),
+    ).toBe(true);
+    expect(endpointEventSeen(probe('theirs.example.gov'), null, [])).toBe(true);
   });
 });
 

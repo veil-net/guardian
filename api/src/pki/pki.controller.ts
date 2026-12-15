@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Body,
   Controller,
   Delete,
@@ -77,7 +78,7 @@ export class PkiController {
   @Get('toolkit')
   @RequirePermission('pki-authorities:read', 'pki-certificates:read')
   async toolkit(@CurrentUser() user: GuardianPrincipal): Promise<ToolkitView> {
-    await this.mine(user);
+    await this.mine(user, 'read');
     return this.pki.toolkit();
   }
 
@@ -88,7 +89,7 @@ export class PkiController {
   async authorities(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<AuthorityView[]> {
-    return this.pki.authorities(await this.mine(user));
+    return this.pki.authorities(await this.mine(user, 'read'));
   }
 
   @Post('authorities')
@@ -108,7 +109,7 @@ export class PkiController {
     @Param('id', uuid) id: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<AuthorityView> {
-    await this.ownAuthority(user, id);
+    await this.ownAuthority(user, id, 'read');
     return this.pki.authority(id);
   }
 
@@ -145,7 +146,7 @@ export class PkiController {
     @Param('file') file: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.ownAuthority(user, id);
+    await this.ownAuthority(user, id, 'read');
     if (!(AUTHORITY_FILES as readonly string[]).includes(file)) {
       throw new BadRequestException(
         `file must be one of ${AUTHORITY_FILES.join(', ')}`,
@@ -161,14 +162,14 @@ export class PkiController {
   async certificates(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateView[]> {
-    return this.pki.certificates(await this.mine(user));
+    return this.pki.certificates(await this.mine(user, 'read'));
   }
 
   @Get('certificates/export.csv')
   @RequirePermission('pki-certificates:read')
   @HumanOnly()
   async csv(@CurrentUser() user: GuardianPrincipal): Promise<StreamableFile> {
-    const rows = await this.pki.certificates(await this.mine(user));
+    const rows = await this.pki.certificates(await this.mine(user, 'read'));
     return attachment({
       body: certificatesCsv(rows),
       type: 'text/csv; charset=utf-8',
@@ -184,8 +185,8 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
-    await this.ownAuthority(user, body.authorityId);
-    return this.pki.issue(body, actor);
+    const by = await this.ownAuthority(user, body.authorityId);
+    return this.pki.issue(body, actor, by);
   }
 
   /** What a signing request asks for, before anything is issued for it. */
@@ -206,8 +207,8 @@ export class PkiController {
     @Param('serial') serial: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateDetail> {
-    await this.ownCertificate(user, serialOf(serial));
-    return this.pki.certificate(serialOf(serial));
+    const by = await this.ownCertificate(user, serialOf(serial), 'read');
+    return this.pki.certificate(serialOf(serial), by);
   }
 
   /** `pem`, `chain` (as a server presents it), `der`, or `ca` (the authority's chain). */
@@ -219,7 +220,7 @@ export class PkiController {
     @Param('form') form: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.ownCertificate(user, serialOf(serial));
+    await this.ownCertificate(user, serialOf(serial), 'read');
     if (!(DOWNLOADS as readonly string[]).includes(form)) {
       throw new BadRequestException(
         `form must be one of ${DOWNLOADS.join(', ')}`,
@@ -238,8 +239,9 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
-    await this.ownCertificate(user, serialOf(serial));
-    return this.pki.renew(serialOf(serial), body, actor);
+    const by = await this.ownCertificate(user, serialOf(serial));
+    await this.fromOwnAuthority(by, serialOf(serial));
+    return this.pki.renew(serialOf(serial), body, actor, by);
   }
 
   @Post('certificates/:serial/revoke')
@@ -251,8 +253,9 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<CertificateView> {
-    await this.ownCertificate(user, serialOf(serial));
-    return this.pki.revoke(serialOf(serial), body.reason, actor);
+    const by = await this.ownCertificate(user, serialOf(serial));
+    await this.fromOwnAuthority(by, serialOf(serial));
+    return this.pki.revoke(serialOf(serial), body.reason, actor, by);
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
@@ -262,7 +265,7 @@ export class PkiController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<PkiEventView>> {
-    return this.pki.events(toRange(query), await this.mine(user));
+    return this.pki.events(toRange(query), await this.mine(user, 'read'));
   }
 
   /** The record over a period as CSV, whole: `?from&to`. */
@@ -275,7 +278,7 @@ export class PkiController {
   ): Promise<StreamableFile> {
     const range = toRange(query);
     return streamedAttachment(
-      this.pki.eventsCsv(range, await this.mine(user)),
+      this.pki.eventsCsv(range, await this.mine(user, 'read')),
       'text/csv; charset=utf-8',
       rangeFilename('certificate-events', range.from, range.to, 'csv'),
     );
@@ -288,7 +291,7 @@ export class PkiController {
   async endpointList(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<EndpointView[]> {
-    return this.endpoints.list(await this.mine(user));
+    return this.endpoints.list(await this.mine(user, 'read'));
   }
 
   /** Watches an endpoint, and probes it now. */
@@ -336,12 +339,17 @@ export class PkiController {
   }
 
   /**
-   * Whose certificates a person works with: everyone's (`null`) for an admin
-   * or an auditor, and for a service account that reaches every realm; a
-   * manager's own, wherever they operate: the authorities, certificates and
-   * TLS endpoints they made, and nothing of anyone else's.
+   * Whose certificates a person works with: everyone's (`null`) for an admin,
+   * and for a service account that reaches every realm; for reading, also for
+   * anyone who reads everyone (`readsEveryone`: an auditor, a manager who is
+   * one too). A manager's own otherwise, wherever they operate: the
+   * authorities, certificates and TLS endpoints they made, and nothing of
+   * anyone else's.
    */
-  private async mine(user: GuardianPrincipal): Promise<string | null> {
+  private async mine(
+    user: GuardianPrincipal,
+    purpose: 'read' | 'write' = 'write',
+  ): Promise<string | null> {
     if (this.realmAccess.isServiceAccount(user)) {
       await this.realmAccess.assertAllRealms(
         user,
@@ -351,7 +359,7 @@ export class PkiController {
     }
     if (
       this.realmAccess.isAdmin(user) ||
-      this.realmAccess.isAuditorOnly(user)
+      (purpose === 'read' && this.realmAccess.readsEveryone(user))
     ) {
       return null;
     }
@@ -359,17 +367,39 @@ export class PkiController {
   }
 
   /** Refuses another person's authority to a manager, as not found: their list never showed it. */
-  private async ownAuthority(user: GuardianPrincipal, id: string) {
-    const by = await this.mine(user);
+  private async ownAuthority(
+    user: GuardianPrincipal,
+    id: string,
+    purpose: 'read' | 'write' = 'write',
+  ): Promise<string | null> {
+    const by = await this.mine(user, purpose);
     if (by && (await this.pki.authorityMaker(id)) !== by) {
       throw new NotFoundException('Certificate authority not found.');
     }
+    return by;
   }
 
-  private async ownCertificate(user: GuardianPrincipal, serial: string) {
-    const by = await this.mine(user);
+  private async ownCertificate(
+    user: GuardianPrincipal,
+    serial: string,
+    purpose: 'read' | 'write' = 'write',
+  ): Promise<string | null> {
+    const by = await this.mine(user, purpose);
     if (by && (await this.pki.certificateIssuer(serial)) !== by) {
       throw new NotFoundException('No certificate has that serial number.');
+    }
+    return by;
+  }
+
+  /**
+   * A manager renews or revokes only a certificate of an authority they made:
+   * either signs with that authority's key, which is its maker's.
+   */
+  private async fromOwnAuthority(by: string | null, serial: string) {
+    if (by && (await this.pki.certificateAuthorityMaker(serial)) !== by) {
+      throw new ForbiddenException(
+        'Only whoever made its authority, or an admin, renews or revokes this certificate.',
+      );
     }
   }
 

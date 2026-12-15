@@ -109,6 +109,8 @@ describe('AccountsController, for a manager', () => {
       isServiceAccount: () => false,
       isAdmin: (u: GuardianPrincipal) => u === ADMIN,
       isAuditorOnly: () => false,
+      readsEveryone: (u: GuardianPrincipal) =>
+        u === ADMIN || u.roles.includes(GuardianRole.Auditor),
       assertAllRealms: jest.fn().mockResolvedValue(undefined),
       managedPeople: jest.fn((u: GuardianPrincipal) =>
         Promise.resolve(u === ADMIN ? null : MANAGED),
@@ -205,6 +207,20 @@ describe('AccountsController, for a manager', () => {
     ).rejects.toThrow(ForbiddenException);
     expect(accounts.update).not.toHaveBeenCalled();
     expect(accounts.create).not.toHaveBeenCalled();
+  });
+
+  it('reads everyone as a manager who is an auditor too, and still changes only their users (S15)', async () => {
+    const { controller, accounts } = setup();
+    const both: GuardianPrincipal = {
+      ...MANAGER,
+      roles: [GuardianRole.Manager, GuardianRole.Auditor, GuardianRole.User],
+    };
+    expect((await controller.list(both)).accounts).toEqual(EVERYONE);
+    await controller.events({}, both);
+    expect(accounts.events).toHaveBeenLastCalledWith(expect.anything(), null);
+    await expect(
+      controller.update(OTHER_MANAGER.id, { enabled: false }, both, ACTOR),
+    ).rejects.toThrow(NotFoundException);
   });
 
   it('leaves an admin’s changes as they were', async () => {

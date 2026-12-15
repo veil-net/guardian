@@ -69,6 +69,11 @@ describe('InventoryController', () => {
         u.roles.includes(GuardianRole.Auditor) &&
         !u.roles.includes(GuardianRole.Manager),
     ),
+    readsEveryone: jest.fn(
+      (u: { roles: string[] }) =>
+        u.roles.includes(GuardianRole.Admin) ||
+        u.roles.includes(GuardianRole.Auditor),
+    ),
   };
 
   beforeAll(async () => {
@@ -187,7 +192,8 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
-      { includeGlobal: true, madeBy: 'someone', narrative: true },
+      // A manager who is an auditor too reads everyone's (S15).
+      { includeGlobal: true, madeBy: null, narrative: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);

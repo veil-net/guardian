@@ -70,7 +70,7 @@ export class AccountsController {
       );
     }
     const view = await this.accounts.list(user.subject);
-    const managed = await this.managed(user);
+    const managed = await this.managed(user, 'read');
     if (!managed) return view;
     return {
       ...view,
@@ -80,14 +80,20 @@ export class AccountsController {
 
   /**
    * The users a manager answers for: those who own a node in a realm the
-   * manager operates. Null for one who answers for everyone: an admin, or an
-   * auditor or all-realms service account, who only read.
+   * manager operates. Null for one who answers for everyone: an admin, an
+   * auditor or all-realms service account, who only read, and for reading,
+   * anyone who reads everyone (`readsEveryone`: a manager who is an auditor
+   * too still changes only their users).
    */
-  private async managed(user: GuardianPrincipal): Promise<Set<string> | null> {
+  private async managed(
+    user: GuardianPrincipal,
+    purpose: 'read' | 'write' = 'write',
+  ): Promise<Set<string> | null> {
     if (
       this.realmAccess.isAdmin(user) ||
       this.realmAccess.isAuditorOnly(user) ||
-      this.realmAccess.isServiceAccount(user)
+      this.realmAccess.isServiceAccount(user) ||
+      (purpose === 'read' && this.realmAccess.readsEveryone(user))
     ) {
       return null;
     }
@@ -103,7 +109,7 @@ export class AccountsController {
    * manager's, the people they answer for and what they did themselves.
    */
   private async recordOf(user: GuardianPrincipal): Promise<RecordScope | null> {
-    const managed = await this.managed(user);
+    const managed = await this.managed(user, 'read');
     return managed ? { subjects: [...managed], actor: user.subject } : null;
   }
 

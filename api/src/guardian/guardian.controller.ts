@@ -12,11 +12,7 @@ import {
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { ALL_PERMISSIONS } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
-import {
-  GuardianRole,
-  isAdminRole,
-  type GuardianPrincipal,
-} from '../auth/roles';
+import { type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
   AttestChecklistDto,
@@ -68,8 +64,7 @@ export class GuardianController {
     // parent/genesis details, or upstream renewal error text.
     if (
       this.realmAccess.isServiceAccount(user) ||
-      isAdminRole(user.roles) ||
-      user.roles.includes(GuardianRole.Auditor)
+      this.realmAccess.readsEveryone(user)
     ) {
       return full;
     }

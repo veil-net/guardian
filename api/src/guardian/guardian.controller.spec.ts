@@ -37,6 +37,10 @@ describe('GuardianController.status', () => {
     isUserOnly: (u: GuardianPrincipal) =>
       u.roles.length === 1 && u.roles[0] === GuardianRole.User,
     assertAllRealms: jest.fn(),
+    readsEveryone: (u: GuardianPrincipal) =>
+      u.kind !== 'service' &&
+      (u.roles.includes(GuardianRole.Admin) ||
+        u.roles.includes(GuardianRole.Auditor)),
   };
   const controller = new GuardianController(
     { status: () => Promise.resolve(full) } as unknown as GuardianService,
