@@ -13,13 +13,14 @@ import { eq, type SQL } from 'drizzle-orm';
 
 import {
   SERVICE_ACCOUNT_PERMISSIONS,
+  delegablePermissions,
   hasPermission,
-  resolveHumanPermissions,
   type ServiceAccountPermission,
 } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import {
   isUserOnlyRole,
+  mayHaveAgentRole,
   type GuardianPrincipal,
   type PrincipalRole,
 } from '../auth/roles';
@@ -189,6 +190,12 @@ export function scopesAfter(
 const heldOrBase =
   (current: readonly string[]) => (s: ServiceAccountPermission) =>
     BASE_SCOPES.includes(s) || current.includes(s);
+
+/** What its owner's narrowing change may put on: `heldOrBase`, of what they may give it. */
+const narrowing =
+  (who: Pick<GuardianPrincipal, 'roles'>, current: readonly string[]) =>
+  (s: ServiceAccountPermission) =>
+    heldOrBase(current)(s) && ownerMay(who)(s);
 
 export interface TaskSetting {
   enabled: boolean;
@@ -439,8 +446,9 @@ export class AgentAccountService {
               endIsGuardians(given, current) &&
               (!current.expired || revive);
             return {
+              // Never more than its owner may give it, whatever it drifted to.
               scopes: scopesAfter(
-                current.scopes,
+                current.scopes.filter(ownerMay(who)),
                 before,
                 after,
                 ownerMay(who),
@@ -516,7 +524,7 @@ export class AgentAccountService {
                   current.scopes,
                   had,
                   after,
-                  heldOrBase(current.scopes),
+                  narrowing(who, current.scopes),
                   admin,
                 ),
               };
@@ -568,7 +576,7 @@ export class AgentAccountService {
                 current.scopes,
                 had,
                 after,
-                heldOrBase(current.scopes),
+                narrowing(who, current.scopes),
                 admin,
               ),
         }),
@@ -685,7 +693,7 @@ export class AgentAccountService {
       const roles =
         typeof owner.roles === 'function' ? await owner.roles() : owner.roles;
       const before = wants(now);
-      const held = resolveHumanPermissions(roles);
+      const held = delegablePermissions(roles);
       const allowed = (s: ServiceAccountPermission) => hasPermission(held, s);
       const holds = (w: Wants) => ownerNeeds(w, allowed).every(allowed);
       let after: Wants = {
@@ -703,6 +711,7 @@ export class AgentAccountService {
       // whatever its tasks (`ServiceAccountsService`).
       const none =
         realms === 'none' ||
+        !mayHaveAgentRole(roles) ||
         !holds(NOTHING) ||
         !TASKS.some((t) => holds({ tasks: [t], block: false }));
       if (none) after = { ...after, tasks: [] };
@@ -716,10 +725,13 @@ export class AgentAccountService {
       // aside. An owner left none of the base reads leaves them on the
       // disabled account, since a service account holds at least one scope:
       // nothing enables it again but a task its owner may turn on.
+      // Left nothing of theirs (`left`), it is disabled whatever else, so
+      // what it keeps is never used until an enable checks it again
+      // (`ServiceAccountsService`).
       const scopesFor = (
         current: ServiceAccountView['scopes'],
         admin: AdminChoices,
-      ) => {
+      ): { scopes: ServiceAccountPermission[]; left: boolean } => {
         const held = heldOrBase(current);
         const within = (s: ServiceAccountPermission) => allowed(s) && held(s);
         const kept = idle
@@ -731,11 +743,14 @@ export class AgentAccountService {
               within,
               admin,
             );
-        if (kept.length > 0) return kept;
+        if (kept.length > 0) return { scopes: kept, left: true };
         const base = BASE_SCOPES.filter((s) => !admin.withheld.includes(s));
         const theirs = base.filter(allowed);
-        if (theirs.length > 0) return theirs;
-        return base.length > 0 ? base : [...BASE_SCOPES];
+        if (theirs.length > 0) return { scopes: theirs, left: true };
+        return {
+          scopes: base.length > 0 ? base : [...BASE_SCOPES],
+          left: false,
+        };
       };
       const off = before.tasks.filter((t) => !after.tasks.includes(t));
       const next = scopesFor(live.scopes, now.admin);
@@ -743,8 +758,8 @@ export class AgentAccountService {
         off.length > 0 ||
         after.block !== before.block ||
         (realms !== null && realms !== 'none') ||
-        live.scopes.some((s) => !next.includes(s)) ||
-        (none && live.enabled);
+        live.scopes.some((s) => !next.scopes.includes(s)) ||
+        ((none || !next.left) && live.enabled);
       if (!narrower) return;
       // The tasks go off first, so an admin's enable in between reads them
       // off (`ServiceAccountsService`); a change of the account that fails
@@ -763,12 +778,11 @@ export class AgentAccountService {
       await this.accounts.update(
         live.id,
         (current, _paused, admin) => {
-          const change: UpdateServiceAccountDto = {
-            scopes: scopesFor(current.scopes, admin),
-          };
+          const { scopes, left } = scopesFor(current.scopes, admin);
+          const change: UpdateServiceAccountDto = { scopes };
           if (realms && realms !== 'none') Object.assign(change, realms);
           // Guardian's pause, recorded with the disable in the same turn.
-          if (none && current.enabled) change.enabled = false;
+          if ((none || !left) && current.enabled) change.enabled = false;
           return change;
         },
         actor,
@@ -851,7 +865,7 @@ export class AgentAccountService {
         : { ...OWNED_NODES, realmIds: [] };
     }
     if (account.realmScope === 'owned-nodes') return null;
-    const operated = await this.operatedOnly(owner);
+    const operated = await this.realmAccess.operatedRealmIds(owner);
     if (operated === null) return null;
     const kept =
       account.realmScope === 'specific'
@@ -867,17 +881,6 @@ export class AgentAccountService {
     return { realmScope: 'specific', realmIds: kept };
   }
 
-  /** The realms a manager of some realms operates; null for an admin or a manager of every realm. */
-  private async operatedOnly(
-    owner: GuardianPrincipal,
-  ): Promise<string[] | null> {
-    if ((await this.realmAccess.managerRealmScope(owner)) === 'all')
-      return null;
-    return (await this.realmAccess.membershipsForSubject(owner.subject))
-      .filter((m) => m.access === 'operator')
-      .map((m) => m.realmId);
-  }
-
   /**
    * The realms a new or re-scoped agent may see: what its owner asked for, all
    * of it theirs. An admin, or a manager of every realm, may give it every realm
@@ -890,6 +893,11 @@ export class AgentAccountService {
     realmScope: 'all' | 'specific' | 'owned-nodes';
     realmIds: string[];
   }> {
+    if (!mayHaveAgentRole(who.roles)) {
+      throw new ForbiddenException(
+        'An auditor has no AI agent of their own: it would read as an auditor does.',
+      );
+    }
     if (isUserOnlyRole(who.roles)) {
       if (dto.realmScope !== undefined) {
         throw new ForbiddenException(
@@ -898,7 +906,7 @@ export class AgentAccountService {
       }
       return { ...OWNED_NODES, realmIds: [] };
     }
-    const operated = await this.operatedOnly(who);
+    const operated = await this.realmAccess.operatedRealmIds(who);
     if (operated === null) {
       const realmScope = dto.realmScope ?? 'all';
       return {
@@ -1009,15 +1017,19 @@ export class AgentAccountService {
   }
 }
 
-/** Whether the person's role holds a scope: what an admin gave their agent goes back on only then. */
+/**
+ * Whether the person may give their agent a scope: one their role holds and
+ * hands on (`delegablePermissions`: a manager's reach into PKI, endpoints and
+ * the records is theirs alone). What an admin gave it goes back on only then.
+ */
 const ownerMay =
-  (who: GuardianPrincipal) =>
+  (who: Pick<GuardianPrincipal, 'roles'>) =>
   (scope: ServiceAccountPermission): boolean =>
-    hasPermission(resolveHumanPermissions(who.roles), scope);
+    hasPermission(delegablePermissions(who.roles), scope);
 
-/** Refuses an agent holding anything its owner's role does not. */
+/** Refuses an agent holding anything its owner may not give it. */
 function capped(who: GuardianPrincipal, w: Wants) {
-  const held = resolveHumanPermissions(who.roles);
+  const held = delegablePermissions(who.roles);
   for (const scope of ownerNeeds(w, ownerMay(who))) {
     if (!hasPermission(held, scope)) {
       throw new ForbiddenException(

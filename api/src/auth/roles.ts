@@ -23,14 +23,18 @@ import {
  * ```
  *
  * - `guardian-admin`: full platform control (contains `manager` and `auditor`,
- *   and transitively `user`). Only admins reach Stack & compliance and Settings.
+ *   and transitively `user`). Only admins reach Stack & compliance's changes
+ *   and Settings.
  * - `guardian-manager`: realm operations (contains `user`, NOT `auditor`),
  *   scoped either to all realms (default) or to specific sub-realms allocated
- *   in `account_realm_scopes` + `realm_members`.
+ *   in `account_realm_scopes` + `realm_members`: the users owning nodes there,
+ *   service accounts within those realms, the authorities, certificates and
+ *   endpoints they made, Activity in that scope, and the Audit product read.
  * - `guardian-auditor`: internal auditing and compliance read-only access
  *   across Audit, Discover, and audit records (no fleet operations).
  * - `guardian-user`: node member, scoped strictly to nodes allocated to them
- *   (`nodes.owner_subject`), read-only plus enrolment manifest download.
+ *   (`nodes.owner_subject`): their status, telemetry, blocks, manifests, flow
+ *   records and findings, and an AI agent bounded to them.
  */
 export enum GuardianRole {
   /** Shapes the deployment: all realms, all nodes, stack & settings, accounts, PKI and audits. */
@@ -42,7 +46,7 @@ export enum GuardianRole {
   /** Internal auditor: read-only access to Audit, Discover, and audit records. */
   Auditor = 'guardian-auditor',
 
-  /** Node member: read-only status, telemetry, blocks and manifest download for owned nodes. */
+  /** Node member: their own nodes' status, telemetry, blocks, manifests, flow records and findings, and their agent. */
   User = 'guardian-user',
 }
 
@@ -119,6 +123,15 @@ export const isUserOnlyRole = (roles: readonly PrincipalRole[]): boolean =>
   !roles.includes(GuardianRole.Manager) &&
   !roles.includes(GuardianRole.Auditor) &&
   !roles.includes(GuardianRole.Admin);
+
+/**
+ * Who has an AI agent of their own: an admin, a manager, or a user alone. An
+ * auditor reads and decides nothing an agent reports; one who is a user and
+ * an auditor both has none either, since an agent bounded to their nodes
+ * would still read as an auditor's.
+ */
+export const mayHaveAgentRole = (roles: readonly PrincipalRole[]): boolean =>
+  isAdminRole(roles) || isManagerRole(roles) || isUserOnlyRole(roles);
 
 /** The authenticated principal attached to a request after JWT validation. */
 export interface GuardianPrincipal {

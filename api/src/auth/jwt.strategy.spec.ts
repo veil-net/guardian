@@ -82,4 +82,26 @@ describe('JwtStrategy', () => {
     }).validate(claims);
     expect(principal.nodeOwner).toBeUndefined();
   });
+
+  it('lets an agent bounded to its owner’s nodes use only what a user may, whatever its account holds (S3)', async () => {
+    const principal = await strategy({
+      ...ACCOUNT,
+      scopes: [
+        'realms:read',
+        'nodes:read',
+        'inventory:read',
+        'inventory:write',
+        'flow-records:read',
+        'findings:write',
+      ],
+      realmScope: 'owned-nodes',
+      nodeOwner: 'u-alice',
+    }).validate(claims);
+    expect(principal.scopes).toEqual([
+      'realms:read',
+      'nodes:read',
+      'flow-records:read',
+      'findings:write',
+    ]);
+  });
 });

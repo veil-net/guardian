@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { getTableName } from 'drizzle-orm';
+import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 
 import {
   ConflictException,
@@ -220,6 +221,8 @@ function setup(
   const closedMemberships: string[] = [];
   /** Each transaction's statements, in order: a lock by its SQL. */
   const transactions: string[][] = [];
+  /** Each table a row was deleted from, in order. */
+  const deletes: string[] = [];
   const dialect = new PgDialect();
   const db = {
     transaction: (run: (tx: unknown) => Promise<unknown>) => {
@@ -272,8 +275,9 @@ function setup(
         });
       },
     }),
-    delete: () => ({
+    delete: (table: PgTable) => ({
       where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+        deletes.push(getTableName(table));
         for (const p of dialect.sqlToQuery(cond).params) {
           if (typeof p === 'string') realmScopesStore.delete(p);
         }
@@ -401,6 +405,7 @@ function setup(
     askedBefore,
     machines,
     transactions,
+    deletes,
     disableReads,
     store,
     revocations,
@@ -1179,6 +1184,13 @@ describe('AccountsService', () => {
       await service.remove(other, actor);
       expect(keycloak.users.has(other)).toBe(false);
       expect(keycloak.users.has(adminId)).toBe(true);
+    });
+
+    it('forgets whether a deleted account answered "Connect your AI" (S19)', async () => {
+      const { keycloak, service, actor, deletes } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+      await service.remove(usr, actor);
+      expect(deletes).toContain('account_onboarding');
     });
 
     it('refuses to delete an account that still owns an active node, until it is handed on', async () => {

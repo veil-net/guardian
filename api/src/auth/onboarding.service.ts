@@ -8,21 +8,17 @@ import {
   type OnboardingOutcome,
 } from '../database/schema';
 import { isServiceAccount } from './principal-kind';
-import { GuardianRole, type GuardianPrincipal } from './roles';
+import { mayHaveAgentRole, type GuardianPrincipal } from './roles';
 
 /** Where a person stands with "Connect your AI": still to be asked, answered, or never asked. */
 export type OnboardingState = 'due' | OnboardingOutcome | 'none';
 
 /**
- * Whether this caller has an AI agent of their own to connect: a person who is
- * an admin, a manager or a user. An auditor reads and decides nothing an agent
- * reports, and a service account is itself an account, not a person.
+ * Whether this caller has an AI agent of their own to connect (`mayHaveAgentRole`);
+ * a service account is itself an account, not a person.
  */
 const mayHaveAgent = (who: GuardianPrincipal): boolean =>
-  !isServiceAccount(who) &&
-  [GuardianRole.Admin, GuardianRole.Manager, GuardianRole.User].some((r) =>
-    who.roles.includes(r),
-  );
+  !isServiceAccount(who) && mayHaveAgentRole(who.roles);
 
 /**
  * The console's first-sign-in step, kept per account: once a person connects an
@@ -40,7 +36,8 @@ export class OnboardingService {
       .where(eq(accountOnboarding.subject, who.subject))
       .limit(1);
     if (row) return row.outcome;
-    // Someone who linked an agent before the step existed has connected one already.
+    // Someone with an agent has connected one: made before the step was
+    // answered, here or on Agent.
     const [agent] = await this.db
       .select({ owner: agentAccounts.ownerSubject })
       .from(agentAccounts)
@@ -60,10 +57,10 @@ export class OnboardingService {
     }
     await this.db
       .insert(accountOnboarding)
-      .values({ subject: who.subject, username: who.username ?? null, outcome })
+      .values({ subject: who.subject, outcome })
       .onConflictDoUpdate({
         target: accountOnboarding.subject,
-        set: { outcome, username: who.username ?? null, at: sql`now()` },
+        set: { outcome, at: sql`now()` },
       });
     return { onboarding: outcome };
   }

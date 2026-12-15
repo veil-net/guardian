@@ -80,9 +80,7 @@ describe('OnboardingService', () => {
       /^insert into "account_onboarding"/.test(s.text),
     );
     expect(write?.text).toMatch(/on conflict \("subject"\) do update/);
-    expect(write?.values).toEqual(
-      expect.arrayContaining(['u-9', 'dana', 'skipped']),
-    );
+    expect(write?.values).toEqual(expect.arrayContaining(['u-9', 'skipped']));
   });
 
   it('refuses an answer from anyone who has no agent to connect', async () => {

@@ -2922,7 +2922,6 @@ export const accountOnboarding = pgTable(
   'account_onboarding',
   {
     subject: text('subject').primaryKey(),
-    username: text('username'),
     outcome: text('outcome').$type<OnboardingOutcome>().notNull(),
     at: timestamp('at', { withTimezone: true, precision: 3 })
       .notNull()

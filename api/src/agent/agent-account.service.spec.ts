@@ -181,6 +181,18 @@ const realmAccess = {
     ),
   membershipsForSubject: () =>
     Promise.resolve(memberships.map((m) => ({ ...m, realmName: m.realmId }))),
+  operatedRealmIds: (who: GuardianPrincipal) =>
+    Promise.resolve(
+      who.roles.includes(GuardianRole.Admin)
+        ? null
+        : !who.roles.includes(GuardianRole.Manager)
+          ? []
+          : managerScope === 'all'
+            ? null
+            : memberships
+                .filter((m) => m.access === 'operator')
+                .map((m) => m.realmId),
+    ),
 } as unknown as RealmAccessService;
 /** The service in front of this stand-in for the service accounts. */
 const serviceOver = (accounts: object) =>
@@ -496,6 +508,54 @@ describe('AgentAccountService', () => {
       ).rejects.toThrow(/only your own nodes/);
     }
     expect(accounts.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('never gives a user’s agent back a read their role lacks, turning a task or blocking off (S4)', async () => {
+    // Carol's agent hunts, and drifted to hold inventory:read and blocking.
+    linked(CAROL, [...BASE, 'inventory:read', ...HUNT_SCOPES], ['hunt'], {
+      realmScope: 'owned-nodes' as ServiceAccountView['realmScope'],
+    });
+    await service().turnOff(CAROL, 'hunt', actorOf(CAROL));
+    expect(scopesOf(0)).not.toContain('inventory:read');
+    linked(CAROL, [...BASE, ...HUNT_SCOPES, 'node-control:write'], ['hunt'], {
+      block: true,
+    });
+    await service().setBlock(CAROL, false, actorOf(CAROL));
+    expect(scopesOf(1)).not.toContain('inventory:read');
+    expect(scopesOf(1)).not.toContain('node-control:write');
+  });
+
+  it('keeps nothing its owner does not hold when a task comes on, whatever the account drifted to (S4)', async () => {
+    linked(CAROL, [...BASE, 'endpoints:read', 'inventory:read'], [], {
+      realmScope: 'owned-nodes' as ServiceAccountView['realmScope'],
+    });
+    await service().turnOn(CAROL, 'hunt', {}, actorOf(CAROL));
+    expect(scopesOf(0)).toEqual(sorted([...BASE, ...HUNT_SCOPES]));
+  });
+
+  it('gives a manager’s agent nothing a manager may not hand on: no PKI, endpoints or records (S1)', async () => {
+    linked(ALICE, [...BASE, 'inventory:read', 'endpoints:read'], []);
+    await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+    expect(scopesOf(0)).not.toContain('endpoints:read');
+    const view = await (async () => {
+      linked(ALICE, [...BASE, 'inventory:read', ...HUNT_SCOPES], ['hunt']);
+      return service().view(ALICE);
+    })();
+    expect(
+      view.mayHold.some((s) => /^(pki-|endpoints|audit-logs)/.test(s)),
+    ).toBe(false);
+  });
+
+  it('makes no agent for one who is an auditor and a user both (S11)', async () => {
+    const both: GuardianPrincipal = {
+      ...CAROL,
+      roles: [GuardianRole.User, GuardianRole.Auditor],
+    };
+    linked(both, null, []);
+    await expect(
+      service().turnOn(both, 'hunt', {}, actorOf(both)),
+    ).rejects.toThrow(ForbiddenException);
+    expect(accounts.create).not.toHaveBeenCalled();
   });
 
   it('sees only the realms a manager of some realms operates', async () => {
@@ -1354,7 +1414,7 @@ describe('AgentAccountService.followOwner', () => {
             blockNodes: block,
             pausedByTasks: false,
             redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
-            withheldScopes: [],
+            withheldScopes: withheld,
             grantedScopes: [],
             updatedAt: new Date(),
           }),
@@ -1612,6 +1672,43 @@ describe('AgentAccountService.followOwner', () => {
       sorted([...BASE, ...HUNT]),
     );
     expect(applied[1].enabled).toBeUndefined();
+  });
+
+  it('disables, never leaves enabled, an agent left nothing its owner holds (S5)', async () => {
+    // An admin took off every base read a user holds: nothing is left that
+    // is theirs, so it goes down rather than keep a read they lack.
+    withheld = ['realms:read', 'nodes:read', 'telemetry:read'];
+    agent([], [...BASE], {
+      realmScope: 'owned-nodes' as ServiceAccountView['realmScope'],
+    });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.User] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+  });
+
+  it('disables the agent of one who is an auditor and a user both (S11)', async () => {
+    agent(['hunt'], [...BASE, ...HUNT], {
+      realmScope: 'owned-nodes' as ServiceAccountView['realmScope'],
+    });
+    await service().followOwner(
+      {
+        subject: ALICE.subject,
+        roles: [GuardianRole.User, GuardianRole.Auditor],
+      },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+  });
+
+  it('takes PKI, endpoints and records off a manager’s agent, which a manager may not hand on (S1)', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT, 'endpoints:read']);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0].scopes).not.toContain('endpoints:read');
   });
 
   it('changes nothing, hour after hour, of an agent already brought down', async () => {

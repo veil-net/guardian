@@ -24,7 +24,12 @@ import {
   type PrincipalRole,
   type ServiceAccountScope,
 } from './roles';
-import { isServiceAccountPermission } from './permissions';
+import {
+  hasPermission,
+  isServiceAccountPermission,
+  resolveHumanPermissions,
+  type Permission,
+} from './permissions';
 import { TokenRevocations } from './token-revocations';
 
 /**
@@ -178,8 +183,15 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
           'Service account is bounded to its owner’s nodes but is no person’s agent',
         );
       }
-      const scopes = sa.scopes.filter((s): s is ServiceAccountScope =>
-        isServiceAccountPermission(s),
+      // One bounded to its owner's nodes uses only what a user may there,
+      // whatever its account came to hold: its owner's other roles reach
+      // further than their own nodes.
+      const userMay = resolveHumanPermissions([GuardianRole.User]);
+      const scopes = sa.scopes.filter(
+        (s): s is ServiceAccountScope =>
+          isServiceAccountPermission(s) &&
+          (sa.realmScope !== 'owned-nodes' ||
+            hasPermission(userMay, s as Permission)),
       );
       this.touchLastUsed(sa.id);
 

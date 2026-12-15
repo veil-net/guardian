@@ -423,12 +423,6 @@
           "primaryKey": true,
           "notNull": true
         },
-        "username": {
-          "name": "username",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "outcome": {
           "name": "outcome",
           "type": "text",

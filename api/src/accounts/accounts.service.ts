@@ -53,6 +53,7 @@ import {
 } from '../database/database.module';
 import {
   accountEvents,
+  accountOnboarding,
   accountRealmScopes,
   nodes,
   realmMembers,
@@ -672,6 +673,10 @@ export class AccountsService
         },
       );
       await this.clearManagerScope(id, actor);
+      // Its answer to "Connect your AI" goes with it: a subject is never reused.
+      await this.db
+        .delete(accountOnboarding)
+        .where(eq(accountOnboarding.subject, id));
       await this.follow(id, user.username, [], actor, 'account was deleted');
     });
   }
