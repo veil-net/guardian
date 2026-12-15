@@ -346,7 +346,14 @@ export function createFixturePki() {
     return c
   }
   /** What an endpoint's probe said: a manager reads it of the endpoints they watched when it was said (the API's `ENDPOINT_ACTIONS`). */
-  const ENDPOINT_ACTIONS: ReadonlySet<string> = new Set(["endpoint-added", "endpoint-removed", "served", "probe-held", "probe-failed"])
+  const ENDPOINT_ACTIONS: ReadonlySet<string> = new Set([
+    "endpoint-added",
+    "endpoint-removed",
+    "served",
+    "probe-held",
+    "probe-failed",
+    "probe-unreachable",
+  ])
   const watchedBy = (e: ApiPkiEvent) => (e.details as { watchedBy?: unknown } | null)?.watchedBy
   /** Whether a manager sees an event of a certificate's record: one they did, or anything but what another's endpoint said (`endpointEventSeen`). */
   const endpointEventSeen = (e: ApiPkiEvent) => only === null || e.actor === only || !ENDPOINT_ACTIONS.has(e.action) || watchedBy(e) === only

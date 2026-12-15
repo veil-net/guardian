@@ -894,12 +894,14 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     const scopedRealms = myMemberships?.map((m) => m.realmId) ?? null
     const scoped = caller.role === "scoped-manager"
     const person = scoped ? SCOPED_MANAGER_SESSION.username : me.username
+    /** Who asks: the subject the API's rules compare with an owner or a maker. */
+    const callerSubject = scoped ? SCOPED_MANAGER_SESSION.subject : me.id
 
     const agentCaller = () => {
       const tier = fixtureRole(caller.role)
       return {
         person,
-        subject: scoped ? SCOPED_MANAGER_SESSION.subject : me.id,
+        subject: callerSubject,
         admin: !scoped && tier === "admin",
         readsEveryone: !scoped && (tier === "admin" || tier === "auditor"),
         operates: myMemberships?.filter((m) => m.access === "operator").map((m) => m.realmId) ?? null,
@@ -927,8 +929,6 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
             return { operated, people: peopleOf(), peopleOf }
           })()
         : null
-    /** Who asks: the subject the API's rules compare with an owner or a maker. */
-    const callerSubject = scoped ? SCOPED_MANAGER_SESSION.subject : me.id
     /**
      * A service account a manager manages: privileges they may hand on, only realms they operate, and no other
      * person's AI agent (`serviceAccountBound`).
@@ -1193,7 +1193,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
           ),
         })
       }
-      const beyond = "A manager gives a service account only the realms they operate and the privileges they hold."
+      const beyond =
+        "A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give."
       if (!id && method === "POST") {
         const ask = body as CreateServiceAccountBody
         if (!bounded({ scopes: ask.scopes ?? [], realmScope: ask.realmScope ?? "all", realmIds: ask.realmIds ?? [] }))

@@ -48,7 +48,7 @@ test.describe("what a manager hands a service account (R2P-1, R2P-11)", () => {
       SCOPED
     )
     expect(made.status).toBe(403)
-    expect(made.body.message).toBe("A manager gives a service account only the realms they operate and the privileges they hold.")
+    expect(made.body.message).toBe("A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give.")
   })
 
   test("a manager's agent holds nothing their role does not delegate, whoever gives it", () => {
