@@ -314,7 +314,11 @@ function NewUserForm() {
       let node: { id: string; realm: string } | undefined = f.how === "existing" ? existing : undefined
       if (!node && made && made.realm === f.realm && made.name === nodeName) node = made
       if (!node) {
-        const res = await commission.mutateAsync({ realmId: f.realm, body: { name: nodeName } })
+        // With Protect off, a machine joins as an observer, as Discover's dialog commissions it.
+        const res = await commission.mutateAsync({
+          realmId: f.realm,
+          body: g.products.protect ? { name: nodeName } : { name: nodeName, observer: true, flows: true },
+        })
         setMade({ id: res.node.id, realm: res.node.realm, name: nodeName })
         node = res.node
       }
@@ -454,7 +458,7 @@ function NewUserForm() {
             [
               "Node",
               f.how === "new"
-                ? `${nodeName}, commissioned now`
+                ? `${nodeName}, commissioned now${g.products.protect ? "" : " as an observer"}`
                 : `${existing?.name ?? "—"}, taken from ${existing?.owner.username ?? "—"}`,
               1,
             ],

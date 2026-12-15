@@ -63,6 +63,29 @@ test("with Protect off, a new stack's admin makes the genesis node and the first
   await expect(dialog(page, /sub-realm/i)).toBeVisible()
 })
 
+test("with Protect off, a manager's new user gets an observer (U9)", async ({ page }) => {
+  await productsOff(page, "protect")
+  await asRole(page, "scoped-manager")
+  const bodies: unknown[] = []
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/api\/guardian\/realms\/[^/]+\/nodes$/.test(new URL(r.url()).pathname)) bodies.push(r.postDataJSON())
+  })
+  await page.goto("/manage/people")
+  await page.getByRole("button", { name: "Create user" }).first().click()
+  const form = dialog(page, "Create user")
+  const next = form.getByRole("button", { name: "Next" })
+  await form.getByLabel("Username").fill("o.lee")
+  await form.getByLabel("First name").fill("Oda")
+  await form.getByLabel("Last name").fill("Lee")
+  await next.click()
+  await form.getByLabel("Node name").fill("probe-9")
+  await next.click()
+  await expect(form).toContainText(/Node\s*probe-9, commissioned now as an observer/)
+  await form.getByRole("button", { name: "Create user" }).click()
+  await expect(dialog(page, "Temporary password for o.lee")).toBeVisible()
+  expect(bodies).toEqual([{ name: "probe-9", observer: true, flows: true }])
+})
+
 test("with Protect off, the jump list offers observers, not nodes or realms", async ({ page }) => {
   await productsOff(page, "protect")
   await page.goto("/discover")
