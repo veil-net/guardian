@@ -30,6 +30,7 @@ import {
 import { usePeople } from "@/components/console/protect/owner"
 import {
   CredentialMeter,
+  observerMark,
   observerOf,
   ownerName,
   reachedText,
@@ -53,7 +54,7 @@ const stateOf = ({ n, t, cov }: Row) => (n.revoked ? null : cov ? COVERAGE_WORD[
 /** A row's state as its dot and word, wide or on a phone. */
 const markOf = (r: Row): MachineState => {
   const word = stateOf(r)
-  return word === null ? { tone: "muted", word: "Revoked" } : { tone: word === "Observing" ? "ok" : "muted", word }
+  return word === null ? { tone: "muted", word: "Revoked" } : observerMark(word)
 }
 type Filter = "all" | "observing" | "silent" | "only" | "revoked"
 

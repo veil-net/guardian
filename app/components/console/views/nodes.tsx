@@ -35,6 +35,7 @@ import {
   credShort,
   machinesHref,
   machineState,
+  observerMark,
   observerOf,
   type MachineFilter,
   type MachinesParams,
@@ -274,7 +275,7 @@ function Machines() {
                     )}
                     <TableCell className={cn(cell, "text-xs")}>
                       {observer ? (
-                        <StateMark state={{ tone: observer === "Observing" ? "ok" : "muted", word: observer }} />
+                        <StateMark state={observerMark(observer)} />
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}

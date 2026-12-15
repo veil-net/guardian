@@ -9,7 +9,6 @@ import { credShort, machineState, observerOf, type MachineState } from "@/compon
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { meterTone, toneBadge } from "@/lib/guardian/tone"
 
-
 /** What its observer says, in a phone row's words. */
 const OBSERVER_SAID = { Observing: "Observing", "Not reporting": "Observer not reporting", Off: "Observer off" } as const
 

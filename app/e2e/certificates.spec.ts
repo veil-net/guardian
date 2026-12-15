@@ -284,7 +284,8 @@ test.describe("who sees what", () => {
     await expect(page.getByRole("menuitem", { name: "Renew…" })).toBeVisible()
   })
 
-  test("Manage's renewals offer a manager no renewal of a certificate of an authority someone else made (R3 D-1)", async ({ page }) => {
+  test("Manage's renewals offer a manager no renewal of a certificate of an authority someone else made (R3 D-1)", async ({ page, isMobile }) => {
+    test.skip(isMobile, "the Renew button is the wide row's; a phone's row opens the certificate")
     // bench-2, ending within the month: r.okafor issued it from m.hale's Lab.
     await page.route("**/api/guardian/pki/certificates", async (route) => {
       const response = await route.fetch()
