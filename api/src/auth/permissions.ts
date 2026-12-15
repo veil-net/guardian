@@ -355,6 +355,7 @@ export const ROLE_PERMISSIONS: Readonly<
     'service-accounts:read',
     'service-accounts:write',
     'pki-authorities:read',
+    'pki-authorities:write',
     'pki-certificates:read',
     'pki-certificates:write',
   ],

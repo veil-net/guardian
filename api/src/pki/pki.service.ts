@@ -190,13 +190,27 @@ export class PkiService
 
   // --- authorities ---------------------------------------------------------
 
-  async authorities(): Promise<AuthorityView[]> {
+  /** Every authority, or only those `by` made (a manager's). */
+  async authorities(by: string | null = null): Promise<AuthorityView[]> {
     const [rows, counts] = await Promise.all([
-      this.db.select().from(certAuthorities).orderBy(certAuthorities.createdAt),
+      this.db
+        .select()
+        .from(certAuthorities)
+        .where(by ? eq(certAuthorities.createdBySubject, by) : undefined)
+        .orderBy(certAuthorities.createdAt),
       this.certificateCounts(),
     ]);
     const byId = new Map(counts.map((c) => [c.authorityId, c]));
     return rows.map((row) => this.authorityView(row, byId.get(row.id)));
+  }
+
+  /** Who made an authority; null for none. */
+  async authorityMaker(id: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certAuthorities.createdBySubject })
+      .from(certAuthorities)
+      .where(eq(certAuthorities.id, id));
+    return row?.by ?? null;
   }
 
   async authority(id: string): Promise<AuthorityView> {
@@ -436,9 +450,14 @@ export class PkiService
 
   // --- certificates ---------------------------------------------------------
 
-  async certificates(): Promise<CertificateView[]> {
+  /** Every certificate, or only those `by` issued (a manager's). */
+  async certificates(by: string | null = null): Promise<CertificateView[]> {
     const [rows, authorities, served] = await Promise.all([
-      this.db.select().from(certificates).orderBy(certificates.notAfter),
+      this.db
+        .select()
+        .from(certificates)
+        .where(by ? eq(certificates.issuedBySubject, by) : undefined)
+        .orderBy(certificates.notAfter),
       this.db
         .select({
           id: certAuthorities.id,
@@ -467,6 +486,15 @@ export class PkiService
         now,
       }),
     );
+  }
+
+  /** Who issued a certificate; null for none. */
+  async certificateIssuer(serial: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certificates.issuedBySubject })
+      .from(certificates)
+      .where(eq(certificates.serial, serial));
+    return row?.by ?? null;
   }
 
   async certificate(serial: string): Promise<CertificateDetail> {

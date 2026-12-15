@@ -103,12 +103,23 @@ export class EndpointsService
     ]);
   }
 
-  async list(): Promise<EndpointView[]> {
+  /** Every endpoint watched, or only those `by` added (a manager's). */
+  async list(by: string | null = null): Promise<EndpointView[]> {
     const rows = await this.db
       .select()
       .from(certEndpoints)
+      .where(by ? eq(certEndpoints.addedBySubject, by) : undefined)
       .orderBy(certEndpoints.host, certEndpoints.port);
     return this.views(rows);
+  }
+
+  /** Who added an endpoint; null for none. */
+  async addedBy(id: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certEndpoints.addedBySubject })
+      .from(certEndpoints)
+      .where(eq(certEndpoints.id, id));
+    return row?.by ?? null;
   }
 
   async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
@@ -175,13 +186,15 @@ export class EndpointsService
     this.soonTimers.add(t);
   }
 
-  async probeAll(): Promise<EndpointView[]> {
+  /** Probes every endpoint now, or every one `by` added (a manager's). */
+  async probeAll(by: string | null = null): Promise<EndpointView[]> {
     await this.requireToolkit();
     const rows = await this.db
       .select({ id: certEndpoints.id })
-      .from(certEndpoints);
+      .from(certEndpoints)
+      .where(by ? eq(certEndpoints.addedBySubject, by) : undefined);
     await this.inTurn(rows.map((r) => r.id));
-    return this.list();
+    return this.list(by);
   }
 
   /** The endpoints not probed for six hours, probed. */

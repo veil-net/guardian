@@ -6,6 +6,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -76,10 +77,7 @@ export class PkiController {
   @Get('toolkit')
   @RequirePermission('pki-authorities:read', 'pki-certificates:read')
   async toolkit(@CurrentUser() user: GuardianPrincipal): Promise<ToolkitView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.mine(user);
     return this.pki.toolkit();
   }
 
@@ -90,11 +88,7 @@ export class PkiController {
   async authorities(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<AuthorityView[]> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
-    return this.pki.authorities();
+    return this.pki.authorities(await this.mine(user));
   }
 
   @Post('authorities')
@@ -104,10 +98,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.mine(user);
     return this.pki.createAuthority(body, actor);
   }
 
@@ -117,10 +108,7 @@ export class PkiController {
     @Param('id', uuid) id: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<AuthorityView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownAuthority(user, id);
     return this.pki.authority(id);
   }
 
@@ -132,10 +120,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownAuthority(user, id);
     return this.pki.updateAuthority(id, body, actor);
   }
 
@@ -147,10 +132,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AuthorityView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownAuthority(user, id);
     return this.pki.publishCrl(id, actor);
   }
 
@@ -163,10 +145,7 @@ export class PkiController {
     @Param('file') file: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownAuthority(user, id);
     if (!(AUTHORITY_FILES as readonly string[]).includes(file)) {
       throw new BadRequestException(
         `file must be one of ${AUTHORITY_FILES.join(', ')}`,
@@ -182,22 +161,14 @@ export class PkiController {
   async certificates(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateView[]> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
-    return this.pki.certificates();
+    return this.pki.certificates(await this.mine(user));
   }
 
   @Get('certificates/export.csv')
   @RequirePermission('pki-certificates:read')
   @HumanOnly()
   async csv(@CurrentUser() user: GuardianPrincipal): Promise<StreamableFile> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
-    const rows = await this.pki.certificates();
+    const rows = await this.pki.certificates(await this.mine(user));
     return attachment({
       body: certificatesCsv(rows),
       type: 'text/csv; charset=utf-8',
@@ -213,10 +184,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownAuthority(user, body.authorityId);
     return this.pki.issue(body, actor);
   }
 
@@ -228,10 +196,7 @@ export class PkiController {
     @Body() body: InspectRequestDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<RequestView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.mine(user);
     return this.pki.inspectRequest(body.request);
   }
 
@@ -241,10 +206,7 @@ export class PkiController {
     @Param('serial') serial: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateDetail> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownCertificate(user, serialOf(serial));
     return this.pki.certificate(serialOf(serial));
   }
 
@@ -257,10 +219,7 @@ export class PkiController {
     @Param('form') form: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownCertificate(user, serialOf(serial));
     if (!(DOWNLOADS as readonly string[]).includes(form)) {
       throw new BadRequestException(
         `form must be one of ${DOWNLOADS.join(', ')}`,
@@ -279,10 +238,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<IssuedView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownCertificate(user, serialOf(serial));
     return this.pki.renew(serialOf(serial), body, actor);
   }
 
@@ -295,10 +251,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<CertificateView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownCertificate(user, serialOf(serial));
     return this.pki.revoke(serialOf(serial), body.reason, actor);
   }
 
@@ -336,11 +289,7 @@ export class PkiController {
   async endpointList(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<EndpointView[]> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
-    return this.endpoints.list();
+    return this.endpoints.list(await this.mine(user));
   }
 
   /** Watches an endpoint, and probes it now. */
@@ -351,10 +300,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<EndpointView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.mine(user);
     return this.endpoints.watch(body, actor);
   }
 
@@ -364,11 +310,7 @@ export class PkiController {
   async probeAll(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<EndpointView[]> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
-    return this.endpoints.probeAll();
+    return this.endpoints.probeAll(await this.mine(user));
   }
 
   @Post('endpoints/:id/probe')
@@ -378,10 +320,7 @@ export class PkiController {
     @Param('id', uuid) id: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<EndpointView> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownEndpoint(user, id);
     return this.endpoints.probe(id);
   }
 
@@ -393,11 +332,53 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI access requires access to all realms.',
-    );
+    await this.ownEndpoint(user, id);
     return this.endpoints.unwatch(id, actor);
+  }
+
+  /**
+   * Whose certificates a person works with: everyone's (`null`) for an admin
+   * or an auditor, and for a service account that reaches every realm; a
+   * manager's own, wherever they operate: the authorities, certificates and
+   * TLS endpoints they made, and nothing of anyone else's.
+   */
+  private async mine(user: GuardianPrincipal): Promise<string | null> {
+    if (this.realmAccess.isServiceAccount(user)) {
+      await this.realmAccess.assertAllRealms(
+        user,
+        'PKI access requires access to all realms.',
+      );
+      return null;
+    }
+    if (
+      this.realmAccess.isAdmin(user) ||
+      this.realmAccess.isAuditorOnly(user)
+    ) {
+      return null;
+    }
+    return user.subject;
+  }
+
+  /** Refuses another person's authority to a manager, as not found: their list never showed it. */
+  private async ownAuthority(user: GuardianPrincipal, id: string) {
+    const by = await this.mine(user);
+    if (by && (await this.pki.authorityMaker(id)) !== by) {
+      throw new NotFoundException('Certificate authority not found.');
+    }
+  }
+
+  private async ownCertificate(user: GuardianPrincipal, serial: string) {
+    const by = await this.mine(user);
+    if (by && (await this.pki.certificateIssuer(serial)) !== by) {
+      throw new NotFoundException('No certificate has that serial number.');
+    }
+  }
+
+  private async ownEndpoint(user: GuardianPrincipal, id: string) {
+    const by = await this.mine(user);
+    if (by && (await this.endpoints.addedBy(id)) !== by) {
+      throw new NotFoundException('Endpoint not found.');
+    }
   }
 }
 

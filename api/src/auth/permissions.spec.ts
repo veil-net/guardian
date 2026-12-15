@@ -124,7 +124,8 @@ describe('RBAC resource catalogue', () => {
     // Service accounts: those within their realms and privileges (ServiceAccountsController).
     expect(managerPerms).toContain('service-accounts:read');
     expect(managerPerms).toContain('service-accounts:write');
-    expect(managerPerms).not.toContain('pki-authorities:write');
+    // Certificates: the authorities, certificates and endpoints they made (PkiController).
+    expect(managerPerms).toContain('pki-authorities:write');
     expect(managerPerms).not.toContain('audit-logs:read');
 
     // User reads realms, nodes, and telemetry (blocks are allowed explicitly).

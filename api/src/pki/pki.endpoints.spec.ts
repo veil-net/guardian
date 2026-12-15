@@ -30,7 +30,10 @@ describe('a round of probes', () => {
     });
     let rootReads = 0;
     const read = (rows: unknown[]) => ({
-      where: () => Promise.resolve(rows),
+      where: () => ({
+        orderBy: () => Promise.resolve(rows),
+        then: (resolve: (rows: unknown[]) => void) => resolve(rows),
+      }),
       orderBy: () => Promise.resolve(rows),
       then: (resolve: (rows: unknown[]) => void) => resolve(rows),
     });
