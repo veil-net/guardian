@@ -71,14 +71,17 @@ const observersHref = (p: Partial<Params>) => {
 const head = tableHead
 const cell = tableCell
 
-/** Discover's observers: every machine whose flow records feed the PQC inventory, and commissioning one. */
+/**
+ * Discover's observers: every machine whose flow records feed the PQC inventory, and commissioning one. An auditor
+ * reads them, as the rest of Discover; commissioning is a manager's, in the realms they operate.
+ */
 export function ObserversView() {
   const g = useConsole()
-  if (!g.can.commission)
+  if (!g.can.discover)
     return (
       <Page>
         <PageHeader title="Observers" description="Machines that record which services they reach, for the PQC inventory." />
-        <RoleRequired title="Manager role required">Commissioning observers is part of the Manager role.</RoleRequired>
+        <RoleRequired title="Auditor or Manager role required">Observers are available to the Auditor, Manager and Admin roles.</RoleRequired>
       </Page>
     )
   return (

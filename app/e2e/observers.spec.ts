@@ -83,11 +83,18 @@ test("Protect's dialog is unchanged: it never commissions an observer", async ({
   await expect(form.getByRole("radio", { name: /observer/i })).toHaveCount(0)
 })
 
-test("an auditor has no Observers page, and is told why at its address", async ({ page }) => {
-  await asRole(page, "auditor")
-  await page.goto("/discover")
-  await expect(page.getByRole("link", { name: "Observers" })).toHaveCount(0)
+test("a user has no Observers page, and is told why at its address", async ({ page }) => {
+  await asRole(page, "user")
   await page.goto("/discover/observers")
-  await expect(page.getByText("Manager role required")).toBeVisible()
+  await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
   await expect(page.getByRole("button", { name: "Commission observer" })).toHaveCount(0)
+})
+
+test("an auditor reads the observers, and commissions none (U15)", async ({ page }) => {
+  await asRole(page, "auditor")
+  await page.goto("/discover/observers?realm=office")
+  await expect(page.getByRole("heading", { name: "Observers", level: 1 })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Open gateway-1/ }).filter({ visible: true })).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Commission observer" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "New sub-realm" })).toHaveCount(0)
 })

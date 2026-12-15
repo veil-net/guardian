@@ -99,8 +99,8 @@ export function useNavPages(): {
       { title: "Migration plan", href: "/discover/plan" },
       { title: "TLS endpoints", href: "/discover/endpoints" },
       { title: "Reports", href: "/discover/reports" },
-      // Discover commissions its own machines: observers, whatever else this guardian runs.
-      ...(g.can.commission ? [{ title: "Observers", href: "/discover/observers" }] : []),
+      // Discover commissions its own machines: observers, whatever else this guardian runs. An auditor reads them.
+      { title: "Observers", href: "/discover/observers" },
       // With Protect off, the agent comes to Discover, where its quantum-safety work is.
       ...(!g.products.protect && g.isManager ? [agentPage("/discover/agent")] : []),
     ],
