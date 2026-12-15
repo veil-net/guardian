@@ -128,12 +128,13 @@ test.describe("linking an AI client to a person's agent", () => {
     expect(asked).toEqual([])
   })
 
-  test("a user links no agent while Protect is off, where a user's agent lives (R2G-2)", async ({ page }) => {
+  test("with Protect off, a user links no agent: a user's agent lives in Protect (R2G-2)", async ({ page }) => {
     const asked = askedOf(page)
     await asRole(page, "user")
     await productsOff(page, "protect")
     await page.goto(ask())
     await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
+    await expect(alertOf(page)).toContainText("Your role has no AI agent of its own on this stack, so there is nothing to link.")
     await expect(alertOf(page)).not.toContainText("auditor")
     await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
     expect(asked).toEqual([])

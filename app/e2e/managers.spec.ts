@@ -108,6 +108,36 @@ test("a manager gives a user an existing node in their realm instead", async ({ 
   for (const name of ["m.hale", "s.ibarra", "kc-break-glass"]) await expect(people(page).filter({ hasText: name })).toHaveCount(0)
 })
 
+test("a user whose only node in the manager's realm is revoked, and who runs none elsewhere, stays theirs (managedPeople)", async ({ page }) => {
+  await asRole(page, "scoped-manager")
+  await page.goto("/manage/people")
+  await page.getByRole("button", { name: "Create user" }).first().click()
+  const form = dialog(page, "Create user")
+  const next = form.getByRole("button", { name: "Next" })
+  await form.getByLabel("Username").fill("a.kim")
+  await form.getByLabel("First name").fill("Ari")
+  await form.getByLabel("Last name").fill("Kim")
+  await next.click()
+  await next.click()
+  await form.getByLabel("Node name").fill("bench-4")
+  await next.click()
+  await form.getByRole("button", { name: "Create user" }).click()
+  await dialog(page, "Temporary password for a.kim").getByRole("button", { name: "Done" }).click()
+  await expect(people(page).filter({ hasText: "a.kim" })).toHaveCount(1)
+
+  await page.goto("/protect/nodes")
+  await page.getByRole("button", { name: "Open bench-4" }).first().click()
+  await nodeSheet(page, "bench-4").getByRole("button", { name: "Revoke" }).click()
+  const confirm = dialog(page, "Revoke bench-4?")
+  await confirm.getByLabel(/to confirm/).fill("bench-4")
+  await confirm.getByRole("button", { name: "Revoke node" }).click()
+  await expect(confirm).toBeHidden()
+
+  // As the API's managedPeople: only revoked nodes there and no active one anywhere still makes them the manager's.
+  await page.goto("/manage/people")
+  await expect(people(page).filter({ hasText: "a.kim" })).toHaveCount(1)
+})
+
 test("a manager of some realms sees and makes only service accounts within their realms and privileges", async ({ page }) => {
   await asRole(page, "scoped-manager")
   await page.goto("/manage/service-accounts")

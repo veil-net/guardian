@@ -822,6 +822,28 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(page.getByRole("button", { name: "Turn on the agent" }).first()).toBeVisible()
   })
 
+  test("an agent's secret rotated on Service accounts has its owner's agent read again on the way back (U14)", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    await expect(page.getByRole("list", { name: "Setup" })).toContainText("agent-r.okafor")
+    await page.getByRole("button", { name: "Search or jump to" }).click()
+    await dialog(page, "Search or jump to").getByRole("combobox", { name: "Search or jump to" }).fill("Service accounts")
+    await dialog(page, "Search or jump to").getByRole("option", { name: /^Service accounts/ }).first().click()
+    await expect(page.getByRole("heading", { name: "Service accounts", level: 1 })).toBeVisible()
+    await page.getByRole("button", { name: /agent-r\.okafor/ }).first().click()
+    const sheet = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
+    await sheet.getByRole("button", { name: "Rotate secret" }).click()
+    await dialog(page, "Rotate client secret?").getByRole("button", { name: "Rotate secret" }).click()
+    await dialog(page, /Secret rotated for agent-r\.okafor/).getByRole("button", { name: "Done" }).click()
+    await page.keyboard.press("Escape")
+    // Back on the Agent page within the queries' stale time: what it read is read again, not shown from the cache.
+    const reread = page.waitForRequest((r) => r.method() === "GET" && new URL(r.url()).pathname === "/api/guardian/agent/account", {
+      timeout: 5_000,
+    })
+    await page.goBack()
+    await expect(page).toHaveURL(/\/protect\/agent/)
+    await reread
+  })
+
   test("its owner revokes the agent's account, asked first; its tasks go off with it", async ({ page }) => {
     await page.goto("/protect/agent?tab=setup")
     await page.getByRole("button", { name: "Manage account" }).click()
