@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 
 import type { AccountsService } from '../accounts/accounts.service';
 import { HUMAN_ONLY_KEY, REQUIRED_PERMISSIONS_KEY } from '../auth/decorators';
@@ -70,15 +70,29 @@ describe('a node’s owner, as a manager gives it', () => {
         Promise.resolve({ subject: id, username: id }),
       ),
       rolesOf: jest.fn((id: string) => Promise.resolve(ROLES[id] ?? [])),
+      usersAmong: jest.fn((ids: string[]) =>
+        Promise.resolve(
+          new Set(
+            ids.filter(
+              (id) =>
+                (ROLES[id] ?? []).length === 1 &&
+                ROLES[id][0] === GuardianRole.User,
+            ),
+          ),
+        ),
+      ),
     };
     const realmAccess = {
       assertRealmAccess: jest.fn().mockResolvedValue(undefined),
-      isServiceAccount: () => false,
+      isServiceAccount: (u: GuardianPrincipal) => u.kind === 'service',
+      serviceAccountCreator: jest.fn().mockResolvedValue('sub-mgr'),
       isAdmin: (u: GuardianPrincipal) => u === ADMIN,
       // The manager answers for sub-user-1 and sub-mgr-2 (who own a node in their realms), and themselves.
       managedPeople: jest.fn((u: GuardianPrincipal) =>
         Promise.resolve(
-          u === ADMIN ? null : ['sub-user-1', 'sub-mgr-2', 'sub-mgr'],
+          u === ADMIN || u.roles.includes(GuardianRole.Admin)
+            ? null
+            : ['sub-user-1', 'sub-mgr-2', 'sub-mgr'],
         ),
       ),
     };
@@ -175,5 +189,64 @@ describe('a node’s owner, as a manager gives it', () => {
       ACTOR,
     );
     expect(nodes.updateNode).toHaveBeenCalledTimes(3);
+  });
+
+  it('makes no owner for a revoked node, before making anyone (S9)', async () => {
+    const { controller, nodes, accounts } = setup();
+    nodes.findOne.mockResolvedValueOnce({ ...NODE, status: 'revoked' });
+    await expect(
+      controller.ownerAccount(REALM, NODE_ID, BODY, MANAGER, ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(accounts.create).not.toHaveBeenCalled();
+  });
+
+  it('lets a service account hand a node on only as the person who made it may (S10)', async () => {
+    const { controller, nodes, realmAccess } = setup();
+    const SA: GuardianPrincipal = {
+      subject: 'sa-sub',
+      roles: [],
+      kind: 'service',
+      serviceAccountId: 'sa-1',
+      realmScope: 'all',
+      scopes: ['nodes:write'],
+    };
+    await expect(
+      controller.update(REALM, NODE_ID, { owner: 'sub-user-2' }, SA, ACTOR),
+    ).rejects.toThrow(ForbiddenException);
+    await controller.update(REALM, NODE_ID, { owner: 'sub-user-1' }, SA, ACTOR);
+    expect(nodes.updateNode).toHaveBeenCalledTimes(1);
+    // One an admin made hands it to anyone a node may be handed to.
+    realmAccess.serviceAccountCreator.mockResolvedValue('sub-admin');
+    ROLES['sub-admin'] = [GuardianRole.Admin];
+    await controller.update(REALM, NODE_ID, { owner: 'sub-user-2' }, SA, ACTOR);
+    expect(nodes.updateNode).toHaveBeenCalledTimes(2);
+    delete ROLES['sub-admin'];
+  });
+
+  it('never hands away the last node that keeps a user among the manager’s people (S20)', async () => {
+    const { controller, nodes, realmAccess } = setup();
+    nodes.findOne.mockResolvedValue({
+      ...NODE,
+      ownerSubject: 'sub-user-1',
+      ownerUsername: 'u1',
+    });
+    // Without this node, sub-user-1 owns nothing in the manager's realms.
+    realmAccess.managedPeople.mockImplementation(
+      (u: GuardianPrincipal, except?: string) =>
+        Promise.resolve(
+          u === ADMIN
+            ? null
+            : except === NODE_ID
+              ? ['sub-mgr-2', 'sub-mgr']
+              : ['sub-user-1', 'sub-mgr-2', 'sub-mgr'],
+        ),
+    );
+    await expect(
+      controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, MANAGER, ACTOR),
+    ).rejects.toThrow(ConflictException);
+    expect(nodes.updateNode).not.toHaveBeenCalled();
+    // An admin may.
+    await controller.update(REALM, NODE_ID, { owner: 'sub-mgr' }, ADMIN, ACTOR);
+    expect(nodes.updateNode).toHaveBeenCalledTimes(1);
   });
 });

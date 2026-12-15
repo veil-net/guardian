@@ -326,6 +326,33 @@ export class AccountsService
       .sort((a, b) => a.username.localeCompare(b.username));
   }
 
+  /**
+   * Which of these are users a manager may answer for: whose highest role is
+   * user, and no outside auditor. Asked of Keycloak one by one, so a manager's
+   * own people cost what they number.
+   */
+  async usersAmong(ids: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(ids)];
+    const rolesByUser = await inBatches(unique, CONCURRENCY, (id) =>
+      this.keycloak
+        .effectiveRealmRoles(id)
+        .catch((error: unknown): KeycloakRole[] => {
+          // One deleted since its node was handed on is no one's to answer for.
+          if (error instanceof NotFoundException) return [];
+          throw error;
+        }),
+    );
+    return new Set(
+      unique.filter((_, i) => {
+        const names = rolesByUser[i].map((r) => r.name);
+        return (
+          !names.includes(EXTERNAL_AUDITOR) &&
+          highest(names) === GuardianRole.User
+        );
+      }),
+    );
+  }
+
   /** The list's view of each of these accounts: one pipeline for many or one. */
   private async views(
     users: KeycloakUser[],
@@ -475,6 +502,8 @@ export class AccountsService
     id: string,
     body: UpdateAccountDto,
     actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
   ): Promise<AccountView> {
     if (
       body.role === undefined &&
@@ -487,6 +516,7 @@ export class AccountsService
     }
 
     return this.changes.run(async () => {
+      await within?.();
       const { user, inspected } = await this.target(id, actor);
 
       const currentRole: AssignableRole | null = inspected.role;
@@ -631,10 +661,13 @@ export class AccountsService
   async resetPassword(
     id: string,
     actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
   ): Promise<{ temporaryPassword: string }> {
     this.standaloneOnly('given new passwords');
 
     return this.changes.run(async () => {
+      await within?.();
       const { user } = await this.target(id, actor);
       const password = temporaryPassword();
 
@@ -649,10 +682,16 @@ export class AccountsService
     });
   }
 
-  async remove(id: string, actor: Actor): Promise<void> {
+  async remove(
+    id: string,
+    actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
+  ): Promise<void> {
     this.standaloneOnly('deleted');
 
     await this.changes.run(async () => {
+      await within?.();
       const { user, inspected } = await this.target(id, actor);
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
@@ -737,8 +776,14 @@ export class AccountsService
    * it takes nothing away. Allowed in brokered mode too: a lockout is
    * Keycloak's, whoever holds the account.
    */
-  async unlock(id: string, actor: Actor): Promise<AccountView> {
+  async unlock(
+    id: string,
+    actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
+  ): Promise<AccountView> {
     return this.changes.run(async () => {
+      await within?.();
       const { user, inspected } = await this.target(id, actor);
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
@@ -760,8 +805,14 @@ export class AccountsService
   }
 
   /** Ends every session the account has; it signs in again to go on. */
-  async signOut(id: string, actor: Actor): Promise<void> {
+  async signOut(
+    id: string,
+    actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
+  ): Promise<void> {
     await this.changes.run(async () => {
+      await within?.();
       const { user } = await this.target(id, actor);
 
       await this.change(actor, 'signed-out', user, {}, () =>

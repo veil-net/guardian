@@ -18,7 +18,7 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
-import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import { type GuardianPrincipal } from '../auth/roles';
 import {
   CreateAccountDto,
   UpdateAccountDto,
@@ -74,7 +74,7 @@ export class AccountsController {
     if (!managed) return view;
     return {
       ...view,
-      accounts: view.accounts.filter((a) => managed.has(a.id) && isUser(a)),
+      accounts: view.accounts.filter((a) => managed.has(a.id)),
     };
   }
 
@@ -91,7 +91,11 @@ export class AccountsController {
     ) {
       return null;
     }
-    return new Set((await this.realmAccess.managedPeople(user)) ?? []);
+    // Users alone: never another manager, an admin or an auditor who owns a
+    // node there.
+    return this.accounts.usersAmong(
+      (await this.realmAccess.managedPeople(user)) ?? [],
+    );
   }
 
   /**
@@ -104,18 +108,17 @@ export class AccountsController {
   }
 
   /**
-   * Refuses a change by a manager to anyone but a user they answer for, as not
-   * found: their list never showed them.
+   * The check a change by a manager runs inside its own turn
+   * (`AccountsService`): anyone but a user they answer for is refused as not
+   * found, since their list never showed them.
    */
-  private async assertManages(user: GuardianPrincipal, id: string) {
-    const managed = await this.managed(user);
-    if (!managed) return;
-    if (
-      !managed.has(id) ||
-      !isUser(await this.accounts.one(id, user.subject))
-    ) {
-      throw new NotFoundException('Account not found.');
-    }
+  private manages(user: GuardianPrincipal, id: string) {
+    return async () => {
+      const managed = await this.managed(user);
+      if (managed && !managed.has(id)) {
+        throw new NotFoundException('Account not found.');
+      }
+    };
   }
 
   /**
@@ -132,10 +135,7 @@ export class AccountsController {
     const managed = await this.managed(user);
     if (!managed) return this.accounts.owners();
     // A manager hands a node to a user they answer for, or keeps it.
-    return this.accounts.owners(
-      (id, role) =>
-        id === user.subject || (managed.has(id) && role === GuardianRole.User),
-    );
+    return this.accounts.owners((id) => id === user.subject || managed.has(id));
   }
 
   /** The record over a period, a page at a time: `?from&to&limit&cursor`. */
@@ -174,8 +174,7 @@ export class AccountsController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<AccountView> {
-    await this.assertManages(user, id);
-    return this.accounts.unlock(id, actor);
+    return this.accounts.unlock(id, actor, this.manages(user, id));
   }
 
   @Post()
@@ -209,8 +208,7 @@ export class AccountsController {
         'A manager may enable or disable a user, never give a role or a realm scope.',
       );
     }
-    await this.assertManages(user, id);
-    return this.accounts.update(id, body, actor);
+    return this.accounts.update(id, body, actor, this.manages(user, id));
   }
 
   /** A new temporary password, answered once; the account's sessions end. */
@@ -221,8 +219,7 @@ export class AccountsController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<{ temporaryPassword: string }> {
-    await this.assertManages(user, id);
-    return this.accounts.resetPassword(id, actor);
+    return this.accounts.resetPassword(id, actor, this.manages(user, id));
   }
 
   @Post(':id/sign-out')
@@ -233,8 +230,7 @@ export class AccountsController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
-    await this.assertManages(user, id);
-    return this.accounts.signOut(id, actor);
+    return this.accounts.signOut(id, actor, this.manages(user, id));
   }
 
   @Delete(':id')
@@ -245,11 +241,6 @@ export class AccountsController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<void> {
-    await this.assertManages(user, id);
-    return this.accounts.remove(id, actor);
+    return this.accounts.remove(id, actor, this.manages(user, id));
   }
 }
-
-/** A person whose highest role is user, and no outside auditor: one a manager may answer for. */
-const isUser = (a: Pick<AccountView, 'role' | 'externalAuditor'>) =>
-  a.role === GuardianRole.User && !a.externalAuditor;

@@ -1186,6 +1186,24 @@ describe('AccountsService', () => {
       expect(keycloak.users.has(adminId)).toBe(true);
     });
 
+    it('runs its caller’s check inside the change’s own turn, changing nothing when it refuses (S8)', async () => {
+      const { keycloak, service, actor, recorded } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+      const refuse = () => Promise.reject(new Error('not theirs'));
+      for (const change of [
+        () => service.update(usr, { enabled: false }, actor, refuse),
+        () => service.unlock(usr, actor, refuse),
+        () => service.resetPassword(usr, actor, refuse),
+        () => service.signOut(usr, actor, refuse),
+        () => service.remove(usr, actor, refuse),
+      ]) {
+        await expect(change()).rejects.toThrow('not theirs');
+      }
+      expect(keycloak.users.get(usr)!.user.enabled).toBe(true);
+      expect(keycloak.users.has(usr)).toBe(true);
+      expect(recorded).toHaveLength(0);
+    });
+
     it('forgets whether a deleted account answered "Connect your AI" (S19)', async () => {
       const { keycloak, service, actor, deletes } = setup();
       const usr = keycloak.add('usr', { realm: [GuardianRole.User] });

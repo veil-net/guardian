@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Body,
   Controller,
   Delete,
@@ -22,6 +23,7 @@ import {
   HumanOnly,
   RequirePermission,
 } from '../auth/decorators';
+import { hasPermission, resolveHumanPermissions } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { AccountIdentityDto } from '../common/dto';
@@ -169,8 +171,8 @@ export class ConfluxNodeController {
     }
     // The node's 404 before Keycloak is asked anything about the account.
     if (body.owner) {
-      await this.nodes.findOne(realmId, id);
-      await this.assertMayHandTo(user, body.owner);
+      const node = await this.nodes.findOne(realmId, id);
+      await this.assertMayHandTo(user, body.owner, node);
     }
     const owner = body.owner
       ? await this.accounts.ownerFor(body.owner)
@@ -204,7 +206,18 @@ export class ConfluxNodeController {
     @CurrentActor() actor: Actor,
   ): Promise<CreatedAccountView & { node: NodeView }> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    await this.nodes.findOne(realmId, id);
+    if (!hasPermission(resolveHumanPermissions(user.roles), 'nodes:write')) {
+      throw new ForbiddenException(
+        'Making a node’s owner hands the node on, which needs nodes:write.',
+      );
+    }
+    const node = await this.nodes.findOne(realmId, id);
+    // A revoked node keeps its last owner as a record: it is never handed on.
+    if (node.status !== 'active') {
+      throw new ConflictException(
+        `${node.name} is revoked, so it is not handed to anyone: make the user with a running node.`,
+      );
+    }
     const made = await this.accounts.create(
       { ...body, role: GuardianRole.User },
       actor,
@@ -228,21 +241,55 @@ export class ConfluxNodeController {
   /**
    * A manager hands a node only to a user they answer for (one who owns a node
    * in a realm they operate), or keeps it; an admin, to anyone a node may be
-   * handed to.
+   * handed to. A service account hands it on as the person who made it may.
+   * A manager never hands away the node that keeps its owner among their
+   * people: that user would drop out of their People list, with no one there
+   * to delete them.
    */
-  private async assertMayHandTo(user: GuardianPrincipal, owner: string) {
-    const managed = this.realmAccess.isServiceAccount(user)
-      ? null
-      : await this.realmAccess.managedPeople(user);
-    if (managed === null || owner === user.subject) return;
-    const [role] = managed.includes(owner)
-      ? await this.accounts.rolesOf(owner)
-      : [];
-    if (role !== GuardianRole.User) {
-      throw new ForbiddenException(
-        'A manager hands a node only to a user who owns a node in a realm they operate, or keeps it.',
+  private async assertMayHandTo(
+    user: GuardianPrincipal,
+    owner: string,
+    node: { id: string; ownerSubject: string },
+  ) {
+    const who = this.realmAccess.isServiceAccount(user)
+      ? await this.creatorOf(user)
+      : user;
+    const managed = await this.realmAccess.managedPeople(who);
+    if (managed === null) return;
+    if (owner !== who.subject) {
+      const theirs = managed.includes(owner)
+        ? await this.accounts.usersAmong([owner])
+        : new Set<string>();
+      if (!theirs.has(owner)) {
+        throw new ForbiddenException(
+          'A manager hands a node only to a user who owns a node in a realm they operate, or keeps it.',
+        );
+      }
+    }
+    const previous = node.ownerSubject;
+    if (
+      previous === owner ||
+      previous === who.subject ||
+      !managed.includes(previous)
+    ) {
+      return;
+    }
+    const still = (await this.realmAccess.managedPeople(who, node.id)) ?? [];
+    if (
+      !still.includes(previous) &&
+      (await this.accounts.usersAmong([previous])).has(previous)
+    ) {
+      throw new ConflictException(
+        'This is the last node keeping its owner among your people: revoke it instead, then delete their account.',
       );
     }
+  }
+
+  /** The person whose rule a service account's hand-over follows: who made it, as they now are. */
+  private async creatorOf(user: GuardianPrincipal): Promise<GuardianPrincipal> {
+    const subject = await this.realmAccess.serviceAccountCreator(user);
+    if (!subject) return { subject: user.subject, roles: [] };
+    return { subject, roles: await this.accounts.rolesOf(subject) };
   }
 
   /**

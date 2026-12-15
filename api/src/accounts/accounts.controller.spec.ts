@@ -47,7 +47,24 @@ describe('AccountsController, for a manager', () => {
       ? GuardianRole.Manager
       : (EVERYONE.find((a) => a.id === id)?.role ?? null);
 
+  /** The changes a check let through, by method. */
+  let done: Record<string, number>;
+  /**
+   * A change that answers `value` once the controller's check, handed to it
+   * to run inside its own turn (S8), lets it through.
+   */
+  const inTurn =
+    <T>(name: string, value: T) =>
+    async (...args: unknown[]): Promise<T> => {
+      const within = args.at(-1);
+      if (typeof within !== 'function') throw new Error(`${name}: no check`);
+      await (within as () => Promise<void>)();
+      done[name] = (done[name] ?? 0) + 1;
+      return value;
+    };
+
   const setup = () => {
+    done = {};
     const accounts = {
       list: jest
         .fn()
@@ -74,12 +91,19 @@ describe('AccountsController, for a manager', () => {
           ),
       ),
       create: jest.fn().mockResolvedValue({}),
-      update: jest.fn().mockResolvedValue(THEIRS),
-      unlock: jest.fn().mockResolvedValue(THEIRS),
-      resetPassword: jest.fn().mockResolvedValue({ temporaryPassword: 'x' }),
-      signOut: jest.fn().mockResolvedValue(undefined),
-      remove: jest.fn().mockResolvedValue(undefined),
+      update: jest.fn(inTurn('update', THEIRS)),
+      unlock: jest.fn(inTurn('unlock', THEIRS)),
+      resetPassword: jest.fn(
+        inTurn('resetPassword', { temporaryPassword: 'x' }),
+      ),
+      signOut: jest.fn(inTurn('signOut', undefined)),
+      remove: jest.fn(inTurn('remove', undefined)),
       events: jest.fn().mockResolvedValue({ items: [], next: null }),
+      usersAmong: jest.fn((ids: string[]) =>
+        Promise.resolve(
+          new Set(ids.filter((id) => roleOf(id) === GuardianRole.User)),
+        ),
+      ),
     };
     const realmAccess = {
       isServiceAccount: () => false,
@@ -100,8 +124,9 @@ describe('AccountsController, for a manager', () => {
   it('reads the account record of the people they answer for, and of what they did, only', async () => {
     const { controller, accounts } = setup();
     await controller.events({}, MANAGER);
+    // Their users alone: never another manager who owns a node there (S7).
     expect(accounts.events).toHaveBeenCalledWith(expect.anything(), {
-      subjects: MANAGED,
+      subjects: [THEIRS.id],
       actor: MANAGER.subject,
     });
     await controller.events({}, ADMIN);
@@ -124,7 +149,7 @@ describe('AccountsController, for a manager', () => {
   });
 
   it('changes, locks, unlocks, resets, signs out and deletes their users, and nobody else, 404 as the list never showed them', async () => {
-    const { controller, accounts } = setup();
+    const { controller } = setup();
     const actions = [
       (id: string) => controller.update(id, { enabled: false }, MANAGER, ACTOR),
       (id: string) => controller.unlock(id, MANAGER, ACTOR),
@@ -143,11 +168,14 @@ describe('AccountsController, for a manager', () => {
         await expect(act(outside)).rejects.toThrow(NotFoundException);
       }
     }
-    expect(accounts.update).toHaveBeenCalledTimes(1);
-    expect(accounts.unlock).toHaveBeenCalledTimes(1);
-    expect(accounts.resetPassword).toHaveBeenCalledTimes(1);
-    expect(accounts.signOut).toHaveBeenCalledTimes(1);
-    expect(accounts.remove).toHaveBeenCalledTimes(1);
+    // Checked inside each change's own turn (S8): only THEIRS got through.
+    expect(done).toEqual({
+      update: 1,
+      unlock: 1,
+      resetPassword: 1,
+      signOut: 1,
+      remove: 1,
+    });
   });
 
   it('never lets a manager give a role or a realm scope, nor make an account apart from its node', async () => {
@@ -202,9 +230,14 @@ describe('AccountsController, for a manager', () => {
       OTHER_MANAGER.id,
       { role: GuardianRole.Auditor },
       ACTOR,
+      expect.any(Function),
     );
     expect(accounts.create).toHaveBeenCalled();
-    expect(accounts.remove).toHaveBeenCalledWith(AUDITOR.id, ACTOR);
+    expect(accounts.remove).toHaveBeenCalledWith(
+      AUDITOR.id,
+      ACTOR,
+      expect.any(Function),
+    );
     expect(accounts.one).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
@@ -20,6 +20,7 @@ import {
   realmMembers,
   realms,
   serviceAccountRealms,
+  serviceAccounts,
   type AccountRealmScope,
   type RealmMemberAccess,
 } from '../database/schema';
@@ -449,26 +450,70 @@ export class RealmAccessService {
   }
 
   /**
-   * The people a manager answers for: whoever owns a node in a realm they
-   * operate (`operatedRealmIds`), whatever their role, which the caller
-   * checks. `null` for an admin, who answers for everyone; none for anyone
-   * else.
+   * The people a manager answers for: whoever owns a running node in a realm
+   * they operate (`operatedRealmIds`), and whoever owns only revoked ones
+   * there while running none elsewhere, so an account left with no running
+   * node can still be deleted by someone; whatever their role, which the
+   * caller checks. `except`: as though that node were no one's, to ask
+   * whether a hand-over leaves its owner among them. `null` for an admin, who
+   * answers for everyone; none for anyone else.
    */
-  async managedPeople(user: GuardianPrincipal): Promise<string[] | null> {
+  async managedPeople(
+    user: GuardianPrincipal,
+    except?: string,
+  ): Promise<string[] | null> {
     if (this.isAdmin(user)) return null;
     const operated = await this.operatedRealmIds(user);
     if (operated !== null && operated.length === 0) return [];
+    const notExcept = except ? ne(nodes.id, except) : undefined;
     const rows = await this.db
-      .selectDistinct({ ownerSubject: nodes.ownerSubject })
+      .select({ ownerSubject: nodes.ownerSubject, status: nodes.status })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
       .where(
         and(
           eq(realms.status, 'active'),
           operated === null ? undefined : inArray(nodes.realmId, operated),
+          notExcept,
         ),
       );
-    return rows.map((r) => r.ownerSubject);
+    const running = [
+      ...new Set(
+        rows.filter((r) => r.status === 'active').map((r) => r.ownerSubject),
+      ),
+    ];
+    const revokedOnly = [
+      ...new Set(
+        rows.map((r) => r.ownerSubject).filter((s) => !running.includes(s)),
+      ),
+    ];
+    if (revokedOnly.length === 0) return running;
+    const elsewhere = new Set(
+      (
+        await this.db
+          .selectDistinct({ ownerSubject: nodes.ownerSubject })
+          .from(nodes)
+          .where(
+            and(
+              inArray(nodes.ownerSubject, revokedOnly),
+              eq(nodes.status, 'active'),
+              notExcept,
+            ),
+          )
+      ).map((r) => r.ownerSubject),
+    );
+    return [...running, ...revokedOnly.filter((s) => !elsewhere.has(s))];
+  }
+
+  /** Who made a service account, whose rule its hand-overs follow; null when it is gone. */
+  async serviceAccountCreator(user: GuardianPrincipal): Promise<string | null> {
+    if (!user.serviceAccountId) return null;
+    const [row] = await this.db
+      .select({ createdBySubject: serviceAccounts.createdBySubject })
+      .from(serviceAccounts)
+      .where(eq(serviceAccounts.id, user.serviceAccountId))
+      .limit(1);
+    return row?.createdBySubject ?? null;
   }
 
   /** Active sub-realm allocations for a scoped manager (used by `/auth/me` and People views). */

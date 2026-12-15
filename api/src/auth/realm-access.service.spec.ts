@@ -173,7 +173,10 @@ describe('RealmAccessService', () => {
       fakeDb([
         [{ realmScope: 'specific' }],
         [{ realmId: 'sub-1', realmName: 'lab', access: 'operator' }],
-        [{ ownerSubject: 'u-user-1' }, { ownerSubject: 'u-manager' }],
+        [
+          { ownerSubject: 'u-user-1', status: 'active' },
+          { ownerSubject: 'u-manager', status: 'active' },
+        ],
         // A scoped manager who operates nothing answers for nobody, without a read of nodes.
         [{ realmScope: 'specific' }],
         [{ realmId: 'sub-2', realmName: 'office', access: 'viewer' }],
@@ -186,6 +189,26 @@ describe('RealmAccessService', () => {
     ]);
     await expect(svc.managedPeople(manager)).resolves.toEqual([]);
     await expect(svc.managedPeople(auditor)).resolves.toEqual([]);
+  });
+
+  it('answers for one whose node in their realms is revoked only while they run no node elsewhere (S7)', async () => {
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmScope: 'specific' }],
+        [{ realmId: 'sub-1', realmName: 'lab', access: 'operator' }],
+        [
+          { ownerSubject: 'u-active', status: 'active' },
+          { ownerSubject: 'u-moved', status: 'revoked' },
+          { ownerSubject: 'u-gone', status: 'revoked' },
+        ],
+        // Of those with only a revoked node here, who runs one elsewhere.
+        [{ ownerSubject: 'u-moved' }],
+      ]) as never,
+    );
+    await expect(svc.managedPeople(manager)).resolves.toEqual([
+      'u-active',
+      'u-gone',
+    ]);
   });
 
   it('bounds the service accounts a manager sees to the realms they operate and the privileges they hold', async () => {
