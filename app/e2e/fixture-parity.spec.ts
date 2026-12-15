@@ -133,6 +133,18 @@ test.describe("the last node keeping a user among a manager's people (R2P-5)", (
     expect(api("PATCH", "/realms/lab/nodes/n-bench-1", { owner: b }).status).toBe(200)
   })
 
+  test("a revoked node keeps its user among the manager's people only while they run none elsewhere (R3 E-5)", () => {
+    const { api, a, b } = twoUsers()
+    const people = () => (api("GET", "/accounts", undefined, SCOPED).body.accounts as { id: string }[]).map((x) => x.id)
+    // b.lee also runs a node in office, which lab's manager does not operate.
+    const office = (api("GET", "/realms/office/nodes").body as { id: string; status: string }[]).find((n) => n.status === "active")!
+    expect(api("PATCH", `/realms/office/nodes/${office.id}`, { owner: b }).status).toBe(200)
+    expect(api("DELETE", "/realms/lab/nodes/n-bench-1", undefined, SCOPED).status).toBe(200)
+    expect(api("DELETE", "/realms/lab/nodes/n-bench-2", undefined, SCOPED).status).toBe(200)
+    expect(people()).toContain(a)
+    expect(people()).not.toContain(b)
+  })
+
   test("is not deleted once revoked, while it still keeps them among the manager's people", () => {
     const { api } = twoUsers()
     expect(api("DELETE", "/realms/lab/nodes/n-bench-1", undefined, SCOPED).status).toBe(200)
