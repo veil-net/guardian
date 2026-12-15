@@ -66,8 +66,8 @@ function Discover() {
 
   const filters = { window: scope.window, source: scope.source, policy: scope.policy }
   const inv = useScopedInventory(useScopeRealms(scope.realm), filters, { enabled: g.can.discover, poll: g.live })
-  const certificates = useCertificates({ enabled: g.can.endpoints, poll: false })
-  const endpoints = useEndpoints({ enabled: g.can.endpoints, poll: false })
+  const certificates = useCertificates({ enabled: g.can.manage, poll: false })
+  const endpoints = useEndpoints({ enabled: g.can.manage, poll: false })
   const cbom =
     scope.realm === ALL_REALMS
       ? g.can.discoverGlobal
@@ -117,7 +117,7 @@ function Discover() {
 
   const certList = Object.values(certificates.data ?? {})
   const endpointList = Object.values(endpoints.data ?? {}).sort((a, b) => a.host.localeCompare(b.host) || a.port - b.port)
-  const held = g.can.endpoints ? (
+  const held = g.can.manage ? (
     <section aria-label="Certificates and endpoints" className="grid items-stretch gap-4 md:grid-cols-2">
       <CertificatesCard certs={certList} pending={certificates.isPending} error={certificates.error} />
       <EndpointsCard endpoints={endpointList} pending={endpoints.isPending} error={endpoints.error} />
@@ -165,11 +165,11 @@ function Discover() {
         </section>
         <TopExposures inv={data} scope={scope} realmName={realmName} onOpen={(s) => setOpen({ realmId: s.realmId, id: s.id })} />
         <section
-          aria-label={g.can.endpoints ? "Changes, certificates and endpoints" : "Changes"}
-          className={cn("grid items-stretch gap-4", g.can.endpoints ? "md:grid-cols-2 xl:grid-cols-3" : "grid-cols-1")}
+          aria-label={g.can.manage ? "Changes, certificates and endpoints" : "Changes"}
+          className={cn("grid items-stretch gap-4", g.can.manage ? "md:grid-cols-2 xl:grid-cols-3" : "grid-cols-1")}
         >
           <ChangesCard inv={data} />
-          {g.can.endpoints && (
+          {g.can.manage && (
             <>
               <CertificatesCard certs={certList} pending={certificates.isPending} error={certificates.error} />
               <EndpointsCard endpoints={endpointList} pending={endpoints.isPending} error={endpoints.error} />

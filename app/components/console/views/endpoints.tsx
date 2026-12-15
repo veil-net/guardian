@@ -40,9 +40,9 @@ export function EndpointsView() {
   // A link may open it narrowed: the certificates' "Endpoints failing post-quantum" does.
   const [{ filter }, setParams] = useAddressParams(parseEndpointParams, endpointsHref)
   const setFilter = (next: EndpointFilter) => setParams({ filter: next })
-  const toolkit = useCertToolkit({ enabled: g.can.endpoints })
-  const endpoints = useEndpoints({ enabled: g.can.endpoints, poll: g.live })
-  const certificates = useCertificates({ enabled: g.can.endpoints, poll: false })
+  const toolkit = useCertToolkit({ enabled: g.can.manage })
+  const endpoints = useEndpoints({ enabled: g.can.manage, poll: g.live })
+  const certificates = useCertificates({ enabled: g.can.manage, poll: false })
   const people = usePeople()
   const probeAll = useProbeAll()
   const list = Object.values(endpoints.data ?? {})
@@ -80,7 +80,7 @@ export function EndpointsView() {
     </PageHeader>
   )
 
-  if (!g.can.endpoints)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={header}

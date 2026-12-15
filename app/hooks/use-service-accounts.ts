@@ -82,14 +82,19 @@ function useCreateServiceAccount() {
 
 /**
  * A person's own agent's keys, `use-agent.ts`'s `agentKeys` (that file reads this one, so it is not imported): its
- * account, links and tasks under `["agent"]`, and every person's agent (`["agents"]`). An agent is a service account,
- * so a change made to one here is the agent's too.
+ * account and links under `["agent", "account"]`, its tasks, and every person's agent (`["agents"]`). An agent is a
+ * service account, so a change made to one here is the agent's too; its runs and a link's preview are not.
  */
-const AGENT = ["agent"] as const
+const AGENT_ACCOUNT = ["agent", "account"] as const
+const AGENT_TASKS = ["agent", "tasks"] as const
 const AGENTS = ["agents"] as const
 
 const invalidateAgents = (client: QueryClient) =>
-  Promise.all([client.invalidateQueries({ queryKey: AGENT }), client.invalidateQueries({ queryKey: AGENTS, exact: true })])
+  Promise.all([
+    client.invalidateQueries({ queryKey: AGENT_ACCOUNT }),
+    client.invalidateQueries({ queryKey: AGENT_TASKS, exact: true }),
+    client.invalidateQueries({ queryKey: AGENTS, exact: true }),
+  ])
 
 function useUpdateServiceAccount() {
   return useMutation({

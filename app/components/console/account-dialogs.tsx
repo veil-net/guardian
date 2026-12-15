@@ -501,7 +501,7 @@ export function TemporaryPasswordDialog() {
  */
 function TemporaryPassword({ overlay }: { overlay: PasswordOverlay }) {
   const g = useConsole()
-  const accounts = useAccounts(g.can.records)
+  const accounts = useAccounts(g.can.manage)
   const a = Object.values(accounts.data ?? {}).find((x) => x.username === overlay.username)
 
   return (
@@ -576,7 +576,7 @@ function useAccountOverlay(kind: AccountOverlay["kind"]) {
   const mine = modal?.kind === kind ? modal : null
   const [shown, forget] = useLatest(mine)
   // Read only while one is open: the dialogs are mounted on every page, most of which show no people.
-  const accounts = useAccounts(g.can.records && shown !== null)
+  const accounts = useAccounts(g.can.manage && shown !== null)
   const account = shown ? accounts.data?.[shown.accountId] : undefined
   return {
     account,

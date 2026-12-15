@@ -43,8 +43,8 @@ export function ServiceAccountSheet() {
   const g = useConsole()
   const [shownId, forget] = useLatest(g.state.serviceAccount)
   const own = g.state.serviceAccountOwn
-  const list = useServiceAccounts(g.can.records && shownId !== null && !own)
-  const agents = useAgents(g.can.records && shownId !== null && !own)
+  const list = useServiceAccounts(g.can.manage && shownId !== null && !own)
+  const agents = useAgents(g.can.manage && shownId !== null && !own)
   const mine = useAgentAccount(own && shownId !== null)
   const sa = !shownId
     ? null

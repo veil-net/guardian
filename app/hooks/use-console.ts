@@ -157,11 +157,14 @@ export function useOperator() {
     can: {
       /** Internal auditing & compliance product (Admin; Auditor and every Manager read it), unless GUARDIAN_AUDIT is off. */
       audit: products.audit && (isAdmin || isAuditorOnly || role === "manager"),
-      /** Manage's record (activity, a person's, an account's or a certificate's history; Admin + Auditor + every Manager, in their reach), whether the Audit product is shown or not. */
-      records: isAdmin || isAuditorOnly || role === "manager",
       /** An AI agent of their own, on Protect's Agent page or, with Protect off, Discover's (Admin + Manager); a user's, bounded to their nodes, only where Protect is. */
       agent: isManager || (isUserOnly && products.protect),
-      /** Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). */
+      /**
+       * Manage product (Admin + Auditor read-only + every Manager, for the realms they operate), and with it
+       * Manage's record (activity, a person's, an account's or a certificate's history, in their reach, whether
+       * the Audit product is shown or not) and Discover's TLS endpoints (every one to Admin and Auditor, a
+       * Manager's own to them).
+       */
       manage: isAdmin || isAuditorOnly || role === "manager",
       /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
       readsEveryone: isAdmin || isAuditorOnly,
@@ -169,8 +172,6 @@ export function useOperator() {
       people: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Discover product (Admin + Auditor + Manager). */
       discover: isAdmin || isAuditorOnly || isManager,
-      /** Discover's TLS endpoints: every one to Admin and Auditor, a Manager's own to them. */
-      endpoints: isAdmin || isAuditorOnly || role === "manager",
       /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
       discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
       /** Protect fleet operations product (Admin + Manager + node-scoped User), unless GUARDIAN_PROTECT is off. Hidden from Auditor. */

@@ -179,7 +179,7 @@ export function useNavPages(): {
   // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
   // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals; their agent)
   // With GUARDIAN_PROTECT or GUARDIAN_AUDIT off, that product is absent for every role (`can`).
-  const discoverForRole: NavProduct = g.can.endpoints
+  const discoverForRole: NavProduct = g.can.manage
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
   // A user sees what their nodes need: their nodes, their telemetry, their agent, and no realm's renewals, rules or tree.

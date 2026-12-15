@@ -9,5 +9,5 @@ export const metadata: Metadata = { title: "Agent" }
 /** The Agent page comes to Discover only when the console shows no Protect, where it otherwise is. */
 export default async function DiscoverAgentPage() {
   if ((await consoleProducts()).protect) notFound()
-  return <AgentView inDiscover />
+  return <AgentView />
 }
