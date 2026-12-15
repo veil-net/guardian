@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
+import { asRole, dialog, expect, isMobile, tableRows, productsOff, rail, tabBar, test } from "./fixtures"
 
 /** The products the console offers: the rail on a wide screen, the tab bar on a phone. */
 const products = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
@@ -89,17 +89,29 @@ test("with Protect off, a manager's new user gets an observer (U9)", async ({ pa
 test("an observer's state comes from its flow records, which an observer alone still sends (U10)", async ({ page }) => {
   await productsOff(page, "protect")
   // ws-ops-03 sends no telemetry, but its flow records still come in.
+  let records = true
   await page.route("**/api/guardian/realms/office/flow-records/coverage", async (route) => {
     const response = await route.fetch()
     const body = (await response.json()) as { nodes: { name: string; state: string; lastRecordAt: string | null }[] }
     for (const n of body.nodes)
-      if (n.name === "ws-ops-03") Object.assign(n, { state: "observing", lastRecordAt: new Date(Date.now() - 120_000).toISOString() })
+      if (n.name === "ws-ops-03")
+        Object.assign(n, records ? { state: "observing", lastRecordAt: new Date(Date.now() - 120_000).toISOString() } : { state: "silent" })
     await route.fulfill({ response, json: body })
   })
   await page.goto("/discover/observers?realm=office&filter=silent")
   await expect(page.getByRole("button", { name: /^Open ws-ops-03/ }).filter({ visible: true })).toHaveCount(0)
   await page.goto("/discover/observers?realm=office&filter=observing")
   await expect(page.getByRole("button", { name: /^Open ws-ops-03/ }).filter({ visible: true })).toHaveCount(1)
+  // The row says the same, on a phone as on a wide screen (R2F-2).
+  const row = isMobile(page)
+    ? page.getByRole("list", { name: "Observers" }).getByRole("button").filter({ hasText: "ws-ops-03" })
+    : tableRows(page).filter({ hasText: "ws-ops-03" })
+  await expect(row).toContainText("Observing")
+  await expect(row).not.toContainText(/not reporting/i)
+  // Refresh reads the records again (R2F-3).
+  records = false
+  await page.getByRole("button", { name: "Refresh observers" }).click()
+  await expect(page.getByRole("button", { name: /^Open ws-ops-03/ }).filter({ visible: true })).toHaveCount(0)
 })
 
 test("with Protect off, the jump list offers observers, not nodes or realms", async ({ page }) => {

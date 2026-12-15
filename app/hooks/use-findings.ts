@@ -236,13 +236,17 @@ function useFinding(realmId: string, id: string, enabled: boolean) {
   )
 }
 
-const coverageQuery = (realmId: string) =>
+const coverageQuery = (realmId: string, poll = false) =>
   queryOptions({
     queryKey: findingKeys.coverage(realmId),
     queryFn: async () =>
       read<ApiFlowCoverage>(await fetch(`/api/guardian/realms/${encodeURIComponent(realmId)}/flow-records/coverage`)),
     retry: retryUnlessAnswered,
+    refetchInterval: poll ? POLL : false,
   })
+
+/** These realms' coverage keys: what a page that shows it reads again on Refresh. */
+const coverageKeys = (realmIds: string[]) => realmIds.map(findingKeys.coverage)
 
 /** Every realm's coverage as one: how many nodes are observed of how many, and which are not. */
 function combineCoverage(reads: UseQueryResult<ApiFlowCoverage>[]) {
@@ -257,16 +261,16 @@ function combineCoverage(reads: UseQueryResult<ApiFlowCoverage>[]) {
 
 /** `GET /realms/:realmId/flow-records/coverage` for each realm: which nodes the agent can see. */
 function useFlowCoverage(realmIds: string[]) {
-  return useQueries({ queries: realmIds.map(coverageQuery), combine: combineCoverage })
+  return useQueries({ queries: realmIds.map((id) => coverageQuery(id)), combine: combineCoverage })
 }
 
 /**
  * Each realm's coverage, by node: what its flow records say of it, the one
  * word on an observer that runs no anchor and so sends no in-band telemetry.
  */
-function useCoverageByNode(realmIds: string[]) {
+function useCoverageByNode(realmIds: string[], poll = false) {
   return useQueries({
-    queries: realmIds.map(coverageQuery),
+    queries: realmIds.map((id) => coverageQuery(id, poll)),
     combine: (reads) => new Map(reads.flatMap((r) => r.data?.nodes ?? []).map((c) => [c.nodeId, c] as const)),
   })
 }
@@ -376,6 +380,7 @@ export {
   ACTIVE,
   OPEN_FINDINGS,
   SUMMARY_DAYS,
+  coverageKeys,
   useAgentSummary,
   useCoverageByNode,
   useFinding,

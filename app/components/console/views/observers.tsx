@@ -32,7 +32,7 @@ import { CredentialMeter, observerOf, ownerName, reachedText, StateMark } from "
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { EmptyState, RoleRequired } from "@/components/console/states"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
-import { useCoverageByNode } from "@/hooks/use-findings"
+import { coverageKeys, useCoverageByNode } from "@/hooks/use-findings"
 import type { ApiFlowCoverage } from "@/lib/guardian/api-types"
 import { ago } from "@/lib/guardian/format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
@@ -93,15 +93,16 @@ export function ObserversView() {
 
 function Observers() {
   const g = useConsole()
-  const refresh = useRefreshFleet()
   const people = usePeople()
   const [params, set] = useScopedParams(parse, observersHref)
   const [query, setQuery] = React.useState("")
   const { filter, realm } = params
 
   // An observer is any node that records flows, or was one: an overlay node observing beside its
-  // anchor, or one commissioned to observe alone.
-  const coverage = useCoverageByNode(realm ? [realm] : g.realms.filter((r) => r.status === "active").map((r) => r.id))
+  // anchor, or one commissioned to observe alone. Its state is its flow records', read again with the fleet.
+  const covered = realm ? [realm] : g.realms.filter((r) => r.status === "active").map((r) => r.id)
+  const coverage = useCoverageByNode(covered, g.live)
+  const refresh = useRefreshFleet(undefined, coverageKeys(covered))
   const all: Row[] = g.nodes
     .map(g.nodeView)
     .filter((n) => (n.observer || n.flows) && (!realm || n.realm === realm))
@@ -165,9 +166,9 @@ function Observers() {
         </DataToolbar>
         <div className={cn("flex-1", dataPanelBody)}>
           <ul aria-label="Observers" className="divide-y md:hidden">
-            {pageRows.map(({ n }) => (
-              <li key={n.id}>
-                <NodeListItem n={n} onOpen={() => g.openNode(n.id)} />
+            {pageRows.map((row) => (
+              <li key={row.n.id}>
+                <NodeListItem n={row.n} observed={stateOf(row)} onOpen={() => g.openNode(row.n.id)} />
               </li>
             ))}
           </ul>

@@ -35,9 +35,10 @@ test("Discover commissions an observer: no anchor, no overlay address, and confl
   await expect(manifest).not.toContainText("conflux up")
   await expect(manifest).toContainText("no anchor and no overlay address")
   // Anchor captures on Linux, macOS and Windows: no BSD build is offered for an observer (U11).
-  const platforms = await manifest.getByLabel("Platform").locator("option").allTextContents()
-  expect(platforms.length).toBeGreaterThan(0)
-  expect(platforms.filter((p) => /BSD/.test(p))).toEqual([])
+  // The release is read as the dialog opens: wait for its builds before reading them.
+  const options = manifest.getByLabel("Platform").locator("option")
+  await expect(options.first()).toBeAttached()
+  await expect(options.filter({ hasText: /BSD/ })).toHaveCount(0)
 
   const [download] = await Promise.all([
     page.waitForEvent("download"),

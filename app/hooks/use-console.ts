@@ -12,7 +12,7 @@
  * does, once for the whole console.
  */
 import { useEffect } from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQueryClient, type QueryKey } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 
 import { toast } from "@/components/ui/toast"
@@ -528,10 +528,10 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
  * each one's nodes and the blocks in force there — every realm's, or only
  * those of `realmIds`.
  */
-export function useRefreshFleet(realmIds?: string[]) {
+export function useRefreshFleet(realmIds?: string[], also: readonly QueryKey[] = []) {
   const realms = useRealms()
   const ids = realmIds ?? activeIdsOf(Object.values(realms.data ?? {}))
-  return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)])])
+  return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)]), ...also])
 }
 
 /**
