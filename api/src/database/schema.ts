@@ -1653,6 +1653,12 @@ export const findings = pgTable(
       .default(sql`'[]'::jsonb`),
     /** The service account that reported it. */
     reportedBy: text('reported_by').notNull(),
+    /**
+     * Whose own agent (a service account bounded to its owner's nodes)
+     * reported it: that person's agent, whichever account it is now, adds to
+     * it and no other agent does. Null for an agent no owner bounds.
+     */
+    reportedFor: text('reported_for'),
     /** The finding this one follows, when its key was resolved before. */
     previousId: uuid('previous_id').references((): AnyPgColumn => findings.id, {
       onDelete: 'set null',

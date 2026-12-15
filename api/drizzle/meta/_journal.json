@@ -127,6 +127,13 @@
       "when": 1797336200243,
       "tag": "0017_account_onboarding",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797347747346,
+      "tag": "0018_finding_reported_for",
+      "breakpoints": true
     }
   ]
 }

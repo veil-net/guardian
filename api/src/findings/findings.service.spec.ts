@@ -53,6 +53,8 @@ const USER: GuardianPrincipal = {
 /** A finding about the caller's own nodes alone, and about one at least. */
 const OWNED_ONLY =
   /cardinality\("findings"\."node_ids"\) > 0 and "findings"\."node_ids" <@ array\(select "nodes"\."id" from "nodes" where "nodes"\."owner_subject" = \$\d+\)/;
+/** A finding a person's own agent reported, kept on the finding. */
+const REPORTED_FOR = /"findings"."reported_for" = \$\d+/;
 const DEFAULT_LIMIT = 50;
 const NOW = Date.UTC(2026, 11, 13, 12);
 const DAY = 86_400_000;
@@ -79,6 +81,7 @@ function findingRow(over: Partial<schema.FindingRow> = {}): unknown[] {
     actions: [],
     queries: [],
     reportedBy: 'guardian-sa-ai-agent',
+    reportedFor: null,
     previousId: null,
     firstSeen: new Date(NOW - DAY),
     lastSeen: new Date(NOW - DAY / 2),
@@ -416,14 +419,13 @@ describe('FindingsService', () => {
         service().update(REALM, BOUND, FINDING, { note: 'x' }),
       ).rejects.toThrow(NotFoundException);
       expect(read(/from "findings"/).text).toMatch(OWNED_ONLY);
-      // Only one it reported itself: never another agent's about its owner (S12).
-      const REPORTED_HERE =
-        /exists \(select 1 from "finding_events" where "finding_events"."finding_id" = "findings"."id" and "finding_events"."action" = 'reported' and "finding_events"."actor_subject" = \$\d+\)/;
-      expect(read(/from "findings"/).text).toMatch(REPORTED_HERE);
-      expect(read(/from "findings"/).values).toContain(BOUND.subject);
+      // Only one its owner's agent reported: never another agent's about
+      // its owner (S12), whichever account their agent is now (R2E-3).
+      expect(read(/from "findings"/).text).toMatch(REPORTED_FOR);
+      expect(read(/from "findings"/).text).not.toMatch(/finding_events/);
     });
 
-    it('adds a bound agent’s report only to a finding of the key it reported itself (S12)', async () => {
+    it('adds a bound agent’s report only to a finding its owner’s agent reported (S12, R2E-3)', async () => {
       const BOUND: GuardianPrincipal = {
         ...AGENT,
         realmScope: 'owned-nodes',
@@ -431,10 +433,23 @@ describe('FindingsService', () => {
       };
       realmHas(null);
       await service().report(REALM, BOUND, REPORT);
-      expect(keyedSelect().text).toMatch(
-        /"finding_events"."actor_subject" = \$\d+/,
-      );
-      expect(keyedSelect().values).toContain(BOUND.subject);
+      // Kept on the finding, not on its timeline: a pruned "reported" entry
+      // or an agent made again leaves it theirs.
+      expect(keyedSelect().text).toMatch(REPORTED_FOR);
+      expect(keyedSelect().text).not.toMatch(/finding_events/);
+      expect(keyedSelect().values).toContain(USER.subject);
+      const [made] = writes('findings');
+      expect(made.text).toMatch(/"reported_for"/);
+      expect(made.values).toContain(USER.subject);
+    });
+
+    it('never adds an unbounded agent’s report to one a person’s agent reported (R2E-3)', async () => {
+      realmHas(null);
+      await service().report(REALM, AGENT, REPORT);
+      expect(keyedSelect().text).toMatch(/"findings"."reported_for" is null/);
+      const [made] = writes('findings');
+      expect(made.text).toMatch(/"reported_for"/);
+      expect(made.values).not.toContain(USER.subject);
     });
 
     it('keeps what each report said on the timeline', async () => {

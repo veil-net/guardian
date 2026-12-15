@@ -18,6 +18,7 @@ import {
   getTableColumns,
   gte,
   inArray,
+  isNull,
   lt,
   notExists,
   sql,
@@ -286,8 +287,11 @@ export class FindingsService
                 eq(findings.key, dto.key),
                 // Its owner's findings alone: another of the key is not its own.
                 owner ? aboutOwnedOnly(owner) : undefined,
-                // A person's agent adds only to what it reported itself.
-                owner ? reportedBy(who.subject) : undefined,
+                // A person's agent adds only to what their agent reported, and
+                // an agent no owner bounds never to that.
+                owner
+                  ? eq(findings.reportedFor, owner)
+                  : isNull(findings.reportedFor),
               ),
             )
             // The open finding with the key first, should a person have opened
@@ -343,6 +347,7 @@ export class FindingsService
             actions: mergeActions([], dto.actions),
             queries: mergeQueries([], queries),
             reportedBy: actor.name,
+            reportedFor: owner,
             previousId: place.previousId ?? null,
             firstSeen: span.first,
             lastSeen: span.last,
@@ -437,16 +442,9 @@ export class FindingsService
     const now = new Date();
 
     return this.db.transaction(async (tx) => {
-      // A person's agent bounded to their nodes changes only what it
-      // reported itself: never a finding another agent raised about them.
-      const had = await this.one(
-        tx,
-        realmId,
-        id,
-        true,
-        owner,
-        owner ? who.subject : null,
-      );
+      // A person's agent bounded to their nodes changes only what their
+      // agent reported: never a finding another agent raised about them.
+      const had = await this.one(tx, realmId, id, true, owner, !!owner);
       if (dto.close && had.statusBy === 'person') {
         throw new ConflictException(
           `A person marked this finding ${had.status}; the agent leaves a person's decision as it is. Add a note instead.`,
@@ -916,8 +914,8 @@ export class FindingsService
     id: string,
     lock = true,
     owner: string | null = null,
-    /** Only a finding this agent (a service account's subject) reported. */
-    reporter: string | null = null,
+    /** Only a finding `owner`'s own agent reported. */
+    theirAgents = false,
   ): Promise<FindingRow> {
     const query = q
       .select()
@@ -927,7 +925,7 @@ export class FindingsService
           eq(findings.id, id),
           eq(findings.realmId, realmId),
           owner ? aboutOwnedOnly(owner) : undefined,
-          reporter ? reportedBy(reporter) : undefined,
+          owner && theirAgents ? eq(findings.reportedFor, owner) : undefined,
         ),
       )
       .limit(1);
@@ -1125,11 +1123,6 @@ function savedQueries(queries: SavedQueryDto[]) {
  */
 function aboutOwnedOnly(owner: string): SQL {
   return sql`cardinality(${findings.nodeIds}) > 0 and ${findings.nodeIds} <@ array(${ownedNodeIds(owner)})`;
-}
-
-/** Findings the agent with this subject reported. */
-function reportedBy(subject: string): SQL {
-  return sql`exists (select 1 from ${findingEvents} where ${findingEvents.findingId} = ${findings.id} and ${findingEvents.action} = 'reported' and ${findingEvents.actorSubject} = ${subject})`;
 }
 
 /** Findings of realms still active: an archived realm's are read by naming it. */
