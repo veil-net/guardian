@@ -116,13 +116,23 @@ function Overview() {
 /** Within a level, the fleet first: a node is what an operator acts on soonest. */
 const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Discover: 1, Manage: 2, Audit: 3 }
 
-/** A fleet item as a console with no Protect says it: an observer, opened in place or from Discover's list. */
-const observed = (x: AttentionItem): AttentionItem =>
-  x.area !== "Protect"
-    ? x
-    : x.onOpen
-      ? { ...x, area: "Discover", action: "Open observer" }
-      : { ...x, area: "Discover", action: "View observers", href: "/discover/observers" }
+/**
+ * A fleet item as a console with no Protect says it: a machine is an observer, opened in place or from Discover's
+ * list; a sub-realm's delegation leads to the observers it carries; the stack's own credential to Settings, an
+ * admin's; refused renewals, whose record is Protect's, are read, not opened.
+ */
+const observed =
+  (admin: boolean) =>
+  (x: AttentionItem): AttentionItem => {
+    if (x.area !== "Protect") return x
+    if (x.onOpen) return { ...x, area: "Discover", action: "Open observer" }
+    if (x.key === "credential")
+      return admin ? { ...x, area: "Settings", action: "Open settings", href: "/settings" } : { ...x, area: "Settings", action: undefined, href: undefined }
+    if (x.key === "refused") return { ...x, area: "Discover", sub: undefined, action: undefined, href: undefined }
+    if (x.key.startsWith("realm:"))
+      return { ...x, area: "Discover", action: "View observers", href: `/discover/observers?realm=${encodeURIComponent(x.key.slice("realm:".length))}` }
+    return { ...x, area: "Discover", action: "View observers", href: "/discover/observers" }
+  }
 
 /** A clock's level on the severity scale: expired, within 7 days, else Medium. */
 const clockLevel = (days: number): AttentionLevel => (days < 0 ? "critical" : days <= 7 ? "high" : "medium")
@@ -509,6 +519,6 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
   // Grouped by level in the list; within one, the fleet first. The sort is stable, so each product's own order stays.
   attention.sort((a, b) => PRODUCT_ORDER[a.area] - PRODUCT_ORDER[b.area])
   // With Protect off, the fleet's machines are observers, and lead to Discover's list of them.
-  if (!g.products.protect) return { tiles, attention: attention.map(observed) }
+  if (!g.products.protect) return { tiles, attention: attention.map(observed(g.can.realm)) }
   return { tiles, attention }
 }

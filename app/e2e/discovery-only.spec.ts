@@ -28,6 +28,16 @@ test("with Protect off, the console shows no Protect, and its addresses answer n
   for (const path of ["/protect", "/protect/nodes", "/protect/realms", "/protect/agent"]) await notFound(page, path)
 })
 
+test("with Protect off, the Overview's items say what they are: a realm's delegation leads to its observers (U5)", async ({ page }) => {
+  await productsOff(page, "protect")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  // lab's delegation runs out within 7 days: the item leads to lab's observers, not to every one.
+  await expect(page.locator('a[href="/discover/observers?realm=lab"]').filter({ visible: true })).toHaveCount(1)
+  for (const name of [/^Open realm/, /^View renewals/]) await expect(page.getByRole("link", { name })).toHaveCount(0)
+  await expect(page.getByText("Reasons are in the renewal record.")).toHaveCount(0)
+})
+
 test("with Protect off, the jump list offers observers, not nodes or realms", async ({ page }) => {
   await productsOff(page, "protect")
   await page.goto("/discover")
