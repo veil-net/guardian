@@ -1134,14 +1134,17 @@ prompt_brokered_settings() {
   done
 }
 
-# prompt_product <GUARDIAN_PROTECT|GUARDIAN_AUDIT> -- asks whether the console
-# shows that product, on or off, until it is one of them.
+# prompt_product <GUARDIAN_PROTECT|GUARDIAN_AUDIT> [new] -- asks whether the
+# console shows that product, on or off, until it is one of them; `new` says
+# first that an update found it unset.
 prompt_product() {
-  local key="$1" label val
+  local key="$1" name label val
   case "$key" in
-    GUARDIAN_PROTECT) label="Protect in the console: the overlay, its nodes, realms and access (on | off)" ;;
-    GUARDIAN_AUDIT) label="Audit in the console: compliance tests, evidence and outside audits (on | off)" ;;
+    GUARDIAN_PROTECT) name=Protect label="the overlay, its nodes, realms and access" ;;
+    GUARDIAN_AUDIT) name=Audit label="compliance tests, evidence and outside audits" ;;
   esac
+  [ "${2:-}" != new ] || info "new setting: whether the console shows ${name}"
+  label="${name} in the console: ${label} (on | off)"
   while true; do
     prompt_line val "$label" "${CONF[$key]:-on}"
     case "$val" in
@@ -1630,10 +1633,7 @@ wizard_update() {
   for key in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
     if [ -z "${CONF[$key]:-}" ]; then
       prompted=1
-      local product="${key#GUARDIAN_}"
-      product="${product,,}"
-      info "new setting: whether the console shows ${product^}"
-      prompt_product "$key"
+      prompt_product "$key" new
       UPDATED_KEYS+=("$key")
     fi
   done
@@ -1942,7 +1942,7 @@ case "$INGRESS" in
     fi
     # The tunnel routes a hostname in a Cloudflare zone, and nothing else.
     [ "$HOST_KIND" != ip ] && [ "$HOST_KIND" != local ] \
-      || problem "GUARDIAN_INGRESS=cloudflare wants GUARDIAN_HOST to be the tunnel's public DNS name; ${HOST} is not a name Cloudflare can route. This host's IP goes in GUARDIAN_HOST_IP."
+      || problem "GUARDIAN_INGRESS=cloudflare wants GUARDIAN_HOST to be the tunnel's public DNS name; ${HOST} is not a name Cloudflare can route."
     # TLS-ALPN is answered by whoever terminates TLS for the name, and behind the
     # tunnel that is Cloudflare's edge, never caddy: every attempt would fail.
     [ "$TLS_MODE" != acme ] \
@@ -3035,11 +3035,18 @@ copy_ca "${TLS}/ca-public/ca.crt"
 chmod 444 "${TLS}/ca-public/ca.crt"
 if [ "$INSTALL_EDGE_CA" -eq 1 ]; then
   if ! cmp -s "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"; then
-    [ -f "${TLS}/ca-public/edge-ca.crt" ] && TLS_RELOAD+=(api)
-    # The tunnel's CA Pool names this file: cloudflared reads it again.
-    [ "$INGRESS" != cloudflare ] || TLS_RELOAD+=(cloudflared)
+    # A running service holds only a file that existed before this run: the
+    # API for OTLP export, and cloudflared, whose CA Pool names it.
+    if [ -f "${TLS}/ca-public/edge-ca.crt" ]; then
+      TLS_RELOAD+=(api)
+      [ "$INGRESS" != cloudflare ] || TLS_RELOAD+=(cloudflared)
+    fi
     install -m 444 "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"
-    info "installed edge CA certificate for OTLP export and the tunnel's CA Pool (edge-ca.crt)"
+    if [ "$INGRESS" = cloudflare ]; then
+      info "installed edge CA certificate for OTLP export and the tunnel's CA Pool (edge-ca.crt)"
+    else
+      info "installed edge CA certificate for OTLP export (edge-ca.crt)"
+    fi
   fi
 elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
   rm -f "${TLS}/ca-public/edge-ca.crt"
