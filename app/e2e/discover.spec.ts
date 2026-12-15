@@ -134,7 +134,7 @@ test("a realm nothing has been seen in says how to start", async ({ page }) => {
 test("a phone lists Discover's pages at the top of its overview", async ({ page }) => {
   test.skip(!isMobile(page), "a wide screen has the sidebar")
   await page.goto("/discover")
-  await expect(productPages(page, "Discover").getByRole("link")).toHaveText(["Inventory", "Migration plan", "TLS endpoints", "Reports"])
+  await expect(productPages(page, "Discover").getByRole("link")).toHaveText(["Inventory", "Migration plan", "TLS endpoints", "Reports", "Observers"])
 })
 
 test("a user is told it is not theirs, and nothing is asked", async ({ page }) => {
