@@ -363,7 +363,7 @@ ANSWERS
 # Case 4: Cloudflare IP->invalid->DNS recovery + tunnel token, the stack's own
 # CA behind it, and the dashboard steps on this run and every later one
 # ---------------------------------------------------------------------------
-test_cloudflare_recovery_and_own_tls() {
+test_cloudflare_recovery_and_stack_ca() {
   local dir="$WORK/cf-own" out=""
   rm -rf "$dir"
   mkdir -p "$dir"
@@ -389,7 +389,7 @@ off
 
 n
 ANSWERS
-    fail "cloudflare + own TLS wizard failed; output: $(tail -n 30 <<<"$out")"
+    fail "cloudflare with the stack's own CA failed; output: $(tail -n 30 <<<"$out")"
     return
   fi
 
@@ -857,10 +857,192 @@ ANSWERS
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Case 16: an install from before the console's products asks for Protect and
+# Audit by name, as the first install does, and asks again on a wrong answer
+# ---------------------------------------------------------------------------
+test_update_asks_missing_products() {
+  local dir="$WORK/upd-products" out=""
+  run_first_install "$dir" "products.example.gov" || return
+  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d' "$dir/secrets/.env"
+
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<'ANSWERS'; then
+maybe
+off
+
+ANSWERS
+    fail "update mode did not ask for the missing Protect and Audit; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if grep -qF "Protect in the console" <<<"$out" && grep -qF "Audit in the console" <<<"$out" \
+     && grep -qF "GUARDIAN_PROTECT must be on or off" <<<"$out" \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)" = off ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)" = on ]; then
+    ok "update mode asks a missing Protect and Audit by name, on or off only"
+  else
+    fail "update mode wrote GUARDIAN_PROTECT='$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)' GUARDIAN_AUDIT='$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)'; output: $(tail -n 25 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 17: a later switch to Cloudflare prints the dashboard steps before it
+# asks for the token the steps say where to find
+# ---------------------------------------------------------------------------
+test_update_cloudflare_steps_before_token() {
+  local dir="$WORK/upd-cf" out=""
+  run_first_install "$dir" "updcf.example.gov" || return
+  sed -i 's/^GUARDIAN_INGRESS=.*/GUARDIAN_INGRESS=cloudflare/' "$dir/secrets/.env"
+
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<ANSWERS; then
+$VALID_CF_TOKEN
+ANSWERS
+    fail "update mode switched to Cloudflare failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  local steps_at token_at
+  steps_at="$(grep -nF "In the Cloudflare dashboard" <<<"$out" | head -n1 | cut -d: -f1)"
+  token_at="$(grep -nF "Cloudflare tunnel token" <<<"$out" | head -n1 | cut -d: -f1)"
+  if cloudflare_steps_named "$out" updcf.example.gov \
+     && [ -n "$steps_at" ] && [ -n "$token_at" ] && [ "$steps_at" -lt "$token_at" ] \
+     && [ "$(grep -c 'In the Cloudflare dashboard' <<<"$out")" = 1 ]; then
+    ok "a switch to Cloudflare in update mode prints the dashboard steps once, before the token"
+  else
+    fail "the dashboard steps (line ${steps_at:-none}) did not come before the token prompt (line ${token_at:-none}); output: $(tail -n 40 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 18: behind a tunnel, a certificate from a private CA names that CA as
+# the CA Pool, the one setup puts beside the stack's own
+# ---------------------------------------------------------------------------
+test_cloudflare_steps_name_private_ca() {
+  local dir="$WORK/cf-ownca" out=""
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+  if ! run_setup_expect_99 out "$dir" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<ANSWERS; then
+wizard.example.gov
+3
+
+0.0.0.0
+$WORK/certs/server.crt
+$WORK/certs/server.key
+$WORK/certs/ca.crt
+us-dod
+
+standalone
+off
+
+
+n
+ANSWERS
+    fail "own TLS install for the tunnel failed; output: $(tail -n 20 <<<"$out")"
+    return
+  fi
+  sed -i 's/^GUARDIAN_INGRESS=.*/GUARDIAN_INGRESS=cloudflare/' "$dir/secrets/.env"
+  printf '%s\n' "$VALID_CF_TOKEN" > "$dir/secrets/cloudflared_token"
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive </dev/null; then
+    fail "own TLS behind a tunnel failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if grep -qF "CA Pool             /etc/cloudflared/ca/edge-ca.crt" <<<"$out"; then
+    ok "behind a tunnel, a certificate from a private CA names that CA as the CA Pool"
+  else
+    fail "the CA Pool line does not name the private CA; output: $(grep -F 'CA Pool' <<<"$out" || true)"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 19: choosing Let's Encrypt says that the second IPv4 it cannot name is
+# dropped, rather than dropping it unsaid
+# ---------------------------------------------------------------------------
+test_acme_says_host_ip_dropped() {
+  local dir="$WORK/acme-hostip" out=""
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+  if ! run_setup_expect_99 out "$dir" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<'ANSWERS'; then
+hostip.example.gov
+4
+10.0.0.9
+0.0.0.0
+us-dod
+
+standalone
+off
+
+
+n
+ANSWERS
+    fail "install with a second IPv4 failed; output: $(tail -n 20 <<<"$out")"
+    return
+  fi
+  sed -i 's/^GUARDIAN_TLS=.*/GUARDIAN_TLS=bogus/' "$dir/secrets/.env"
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<'ANSWERS'; then
+2
+ops@example.gov
+
+ANSWERS
+    fail "switch to Let's Encrypt failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = acme ] \
+     && [ -z "$(env_val "$dir/secrets/.env" GUARDIAN_HOST_IP)" ] \
+     && grep -qF "10.0.0.9" <<<"$out"; then
+    ok "choosing Let's Encrypt says the second IPv4 is dropped"
+  else
+    fail "choosing Let's Encrypt dropped GUARDIAN_HOST_IP unsaid; output: $(tail -n 25 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 20: without a terminal, an install from before the console's products
+# keeps both on, and a value other than on or off stops preflight
+# ---------------------------------------------------------------------------
+test_non_interactive_products() {
+  local dir="$WORK/nonint-products" out="" rc=0
+  run_first_install "$dir" "nonintprod.example.gov" || return
+  sed -i '/^GUARDIAN_PROTECT=/d; /^GUARDIAN_AUDIT=/d' "$dir/secrets/.env"
+  if ! run_setup_expect_99 out "$dir" --no-start --non-interactive; then
+    fail "a non-interactive update without Protect and Audit failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  local protect audit
+  protect="$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)"
+  audit="$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)"
+  if [ "${protect:-on}" = on ] && [ "${audit:-on}" = on ]; then
+    ok "a non-interactive update keeps a missing Protect and Audit on"
+  else
+    fail "a non-interactive update wrote GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit'"
+  fi
+
+  sed -i 's/^GUARDIAN_PROTECT=.*//' "$dir/secrets/.env"
+  printf 'GUARDIAN_PROTECT=maybe\n' >> "$dir/secrets/.env"
+  out="$(PATH="$WORK/bin:$PATH" bash "$dir/setup.sh" --no-start --non-interactive 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 99 ] && grep -qF "GUARDIAN_PROTECT=maybe must be on or off" <<<"$out"; then
+    ok "preflight refuses a Protect other than on or off"
+  else
+    fail "preflight let GUARDIAN_PROTECT=maybe through (rc=$rc): $(tail -n 15 <<<"$out")"
+  fi
+}
+
+if [ "$#" -gt 0 ]; then
+  for t in "$@"; do "$t"; done
+  [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
+  echo "setup-wizard: ${*} passed"
+  exit 0
+fi
+
 test_standalone_first_install
 test_reprompt_on_invalid
 test_brokered_and_env_quoting
-test_cloudflare_recovery_and_own_tls
+test_cloudflare_recovery_and_stack_ca
 test_acme_and_advanced_lifetimes
 test_cli_and_standalone_guards
 test_preflight_failure_leaves_secrets_untouched
@@ -872,6 +1054,11 @@ test_channel_and_tag_precedence
 test_standalone_skip_build
 test_non_interactive_fails_fast
 test_update_own_tls_mismatch_prompts
+test_update_asks_missing_products
+test_update_cloudflare_steps_before_token
+test_cloudflare_steps_name_private_ca
+test_acme_says_host_ip_dropped
+test_non_interactive_products
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
 echo "setup-wizard: all standalone installer, wizard, and update-mode checks passed"

@@ -199,7 +199,7 @@ Cloudflare dashboard (Zero Trust, Networks, Tunnels):
    | Setting | Value | Purpose |
    |---|---|---|
    | Origin Server Name | `GUARDIAN_HOST` | Matches Caddy's TLS certificate SAN |
-   | CA Pool | `/etc/cloudflared/ca/ca.crt` | The stack's own CA, which issues Caddy's certificate (`GUARDIAN_TLS=internal`; leave it empty only for a publicly trusted `own` certificate set by hand) |
+   | CA Pool | `/etc/cloudflared/ca/ca.crt` | The CA that issued Caddy's certificate: the stack's own under `GUARDIAN_TLS=internal`. For an `own` certificate set by hand, `/etc/cloudflared/ca/edge-ca.crt` when `GUARDIAN_TLS_CA` names its private CA, or empty when it is publicly trusted |
    | HTTP2 connection | **On** (`http2Origin: true`) | Required for OTLP/gRPC over HTTP/2 to Caddy's `:8444` listener |
    | No TLS Verify | **Off** | Cloudflare verifies Caddy |
 

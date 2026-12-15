@@ -980,8 +980,17 @@ prompt_own_tls() {
 # tunnel, filled in for HOST. Printed when Cloudflare is chosen, and again by
 # every later run in Cloudflare mode.
 cloudflare_steps() {
+  # The CA that issued caddy's certificate, from the volume cloudflared mounts:
+  # the stack's own, or the private CA named for your own certificate (setup
+  # puts it beside as edge-ca.crt); none for a publicly trusted one.
   local pool="/etc/cloudflared/ca/ca.crt"
-  [ "${CONF[GUARDIAN_TLS]:-internal}" = internal ] || pool="empty, if your certificate is publicly trusted"
+  if [ "${CONF[GUARDIAN_TLS]:-internal}" != internal ]; then
+    if [ -n "${CONF[GUARDIAN_TLS_CA]:-}" ]; then
+      pool="/etc/cloudflared/ca/edge-ca.crt"
+    else
+      pool="empty, if your certificate is publicly trusted"
+    fi
+  fi
   cat <<EOF
     In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
       1. Create a tunnel of type cloudflared and name it.
@@ -1044,6 +1053,7 @@ choose_reach() {
       INGRESS=cloudflare
       CONF[GUARDIAN_INGRESS]=cloudflare
       CONF[GUARDIAN_TLS]=internal
+      [ -z "${CONF[GUARDIAN_HOST_IP]:-}" ] || info "GUARDIAN_HOST_IP ${CONF[GUARDIAN_HOST_IP]} is dropped: everything travels the tunnel, as ${HOST:-the DNS name}"
       CONF[GUARDIAN_HOST_IP]=""
       require_dns_host "a Cloudflare tunnel"
       cloudflare_steps
@@ -1057,6 +1067,7 @@ choose_reach() {
       INGRESS=direct
       CONF[GUARDIAN_INGRESS]=direct
       CONF[GUARDIAN_TLS]=acme
+      [ -z "${CONF[GUARDIAN_HOST_IP]:-}" ] || info "GUARDIAN_HOST_IP ${CONF[GUARDIAN_HOST_IP]} is dropped: a Let's Encrypt certificate names ${HOST:-the DNS name} alone"
       CONF[GUARDIAN_HOST_IP]=""
       require_dns_host "a Let's Encrypt certificate"
       info "Point ${HOST}'s DNS at this host and let port 443 in from the internet:"
@@ -1120,6 +1131,23 @@ prompt_brokered_settings() {
       [ -n "$val" ] && { CONF[$k]="$val"; break; }
       warn "${k} is required in brokered mode"
     done
+  done
+}
+
+# prompt_product <GUARDIAN_PROTECT|GUARDIAN_AUDIT> -- asks whether the console
+# shows that product, on or off, until it is one of them.
+prompt_product() {
+  local key="$1" label val
+  case "$key" in
+    GUARDIAN_PROTECT) label="Protect in the console: the overlay, its nodes, realms and access (on | off)" ;;
+    GUARDIAN_AUDIT) label="Audit in the console: compliance tests, evidence and outside audits (on | off)" ;;
+  esac
+  while true; do
+    prompt_line val "$label" "${CONF[$key]:-on}"
+    case "$val" in
+      on|off) CONF[$key]="$val"; break ;;
+      *) warn "${key} must be on or off" ;;
+    esac
   done
 }
 
@@ -1232,19 +1260,9 @@ wizard_first_install() {
   # 6b. What the console shows. Discover is always there; Protect and Audit are
   # on unless turned off, for a stack that only discovers. Off hides the screens
   # alone: the API answers the same either way.
-  local product label
+  local product
   for product in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
-    case "$product" in
-      GUARDIAN_PROTECT) label="Protect in the console: the overlay, its nodes, realms and access (on | off)" ;;
-      GUARDIAN_AUDIT) label="Audit in the console: compliance tests, evidence and outside audits (on | off)" ;;
-    esac
-    while true; do
-      prompt_line val "$label" "${CONF[$product]:-on}"
-      case "$val" in
-        on|off) CONF[$product]="$val"; break ;;
-        *) warn "${product} must be on or off" ;;
-      esac
-    done
+    prompt_product "$product"
   done
 
   # 7. Optional advanced settings
@@ -1387,6 +1405,7 @@ wizard_update() {
     if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
       prompted=1
       warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
+      [ "$CF_STEPS_SHOWN" -eq 1 ] || { cloudflare_steps; CF_STEPS_SHOWN=1; }
       prompt_cf_token
     fi
   fi
@@ -1605,6 +1624,16 @@ wizard_update() {
       warn "must be a whole number between 5 and 3600"
     done
   fi
+  # An install from before the console's products has neither: ask them by
+  # name, as the first install does.
+  for key in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+    if [ -z "${CONF[$key]:-}" ]; then
+      prompted=1
+      info "new setting: whether the console shows ${key#GUARDIAN_}"
+      prompt_product "$key"
+      UPDATED_KEYS+=("$key")
+    fi
+  done
   for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_PROTECT GUARDIAN_AUDIT; do
     if [ -n "${CONF[$key]:-}" ]; then
       case "${CONF[$key]}" in
