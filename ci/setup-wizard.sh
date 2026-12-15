@@ -153,10 +153,9 @@ run_first_install() {
     --credential "$ROOT/ci/tree/guardian.credentials" \
     "$@" <<ANSWERS; then
 $host
-direct
+4
 
 0.0.0.0
-internal
 $prof
 
 standalone
@@ -182,10 +181,9 @@ test_standalone_first_install() {
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 guardian.example.gov
-direct
+4
 
 0.0.0.0
-internal
 au-ism
 OFFICIAL: Sensitive
 standalone
@@ -253,12 +251,11 @@ $WORK/bad.cred
 $ROOT/ci/tree/guardian.credentials
 https://bad/host
 reprompt.example.gov
-invalid-ingress
 direct
+5
+4
 
 0.0.0.0
-invalid-tls
-internal
 bad-profile
 uk-mod
 
@@ -272,7 +269,7 @@ ANSWERS
 
   if [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "reprompt.example.gov" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_PROFILE)" = "uk-mod" ]; then
-    ok "wizard re-prompts cleanly on directory path, bad credential, host, ingress, TLS, and profile"
+    ok "wizard re-prompts cleanly on directory path, bad credential, host, how it is reached, and profile"
   else
     fail "wizard wrote unexpected values after re-prompting"
   fi
@@ -292,10 +289,9 @@ test_brokered_and_env_quoting() {
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 broker.example.gov
-direct
+4
 
 0.0.0.0
-internal
 us-dod
 #1 OFFICIAL $TEAM
 brokered
@@ -336,7 +332,8 @@ ANSWERS
 }
 
 # ---------------------------------------------------------------------------
-# Case 4: Cloudflare IP->invalid->DNS recovery + tunnel token + own TLS
+# Case 4: Cloudflare IP->invalid->DNS recovery + tunnel token, the stack's own
+# CA behind it
 # ---------------------------------------------------------------------------
 test_cloudflare_recovery_and_own_tls() {
   local dir="$WORK/cf-own" out=""
@@ -349,17 +346,13 @@ test_cloudflare_recovery_and_own_tls() {
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<ANSWERS; then
 10.0.0.5
-cloudflare
+1
 https://bad/host
 10.0.0.6
 wizard.example.gov
 not-a-valid-token
 $VALID_CF_TOKEN
 127.0.0.1
-own
-$WORK/certs/server.crt
-$WORK/certs/server.key
-$WORK/certs/ca.crt
 us-dod
 
 standalone
@@ -372,13 +365,13 @@ ANSWERS
 
   if [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "wizard.example.gov" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_INGRESS)" = "cloudflare" ] \
-     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = "own" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = "internal" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_BIND_ADDR)" = "127.0.0.1" ] \
      && [ "$(stat -c '%a' "$dir/secrets/cloudflared_token")" = "444" ] \
      && [ "$(cat "$dir/secrets/cloudflared_token")" = "$VALID_CF_TOKEN" ]; then
-    ok "cloudflare IP->bad->DNS re-prompt loop, tunnel token (0444), and own TLS cert/key/CA verified"
+    ok "cloudflare IP->bad->DNS re-prompt loop, tunnel token (0444), the stack's own CA without asking"
   else
-    fail "cloudflare + own TLS wrote wrong settings"
+    fail "cloudflare wrote wrong settings"
   fi
 }
 
@@ -395,12 +388,12 @@ test_acme_and_advanced_lifetimes() {
     --no-start --interactive \
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
+192.0.2.7
+2
 acme.example.gov
-direct
 
-0.0.0.0
-acme
 ops@example.gov
+0.0.0.0
 us-dod
 
 standalone
@@ -419,13 +412,15 @@ ANSWERS
   fi
 
   if [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = "acme" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_INGRESS)" = "direct" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_HOST)" = "acme.example.gov" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_ACME_EMAIL)" = "ops@example.gov" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_NODE_CREDENTIAL_DAYS)" = "1" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_DELEGATION_DAYS)" = "2" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_RENEWAL_LEAD_DAYS)" = "1" ] \
      && [ "$(env_val "$dir/secrets/.env" GUARDIAN_CONSOLE_CONTROL)" = "off" ] \
      && [ "$(env_val "$dir/secrets/.env" KC_BOOTSTRAP_ADMIN_USERNAME)" = "custom-bootstrap" ]; then
-    ok "ACME TLS and advanced settings (including node=1, delegation=2, lead=1 boundary) verified"
+    ok "Let's Encrypt asks a DNS name for an IP host and the expiry email; ACME TLS and advanced settings (including node=1, delegation=2, lead=1 boundary) verified"
   else
     fail "ACME/advanced settings mismatch"
   fi
@@ -501,10 +496,9 @@ test_repo_leaves_env_example_clean() {
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<'ANSWERS'; then
 repo.example.gov
-direct
+4
 
 0.0.0.0
-internal
 us-dod
 
 standalone
@@ -767,10 +761,9 @@ test_update_own_tls_mismatch_prompts() {
     --credential "$ROOT/ci/tree/guardian.credentials" \
     <<ANSWERS; then
 wizard.example.gov
-direct
+3
 
 0.0.0.0
-own
 $WORK/certs/server.crt
 $WORK/certs/server.key
 $WORK/certs/ca.crt
@@ -782,6 +775,13 @@ n
 ANSWERS
     fail "own TLS initial install failed; output: $(tail -n 20 <<<"$out")"
     return
+  fi
+  if [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS)" = "own" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_INGRESS)" = "direct" ] \
+     && [ "$(env_val "$dir/secrets/.env" GUARDIAN_TLS_CERT)" = "$WORK/certs/server.crt" ]; then
+    ok "choosing your own certificate asks for its certificate and key"
+  else
+    fail "choosing your own certificate wrote GUARDIAN_TLS='$(env_val "$dir/secrets/.env" GUARDIAN_TLS)'"
   fi
 
   # Corrupt GUARDIAN_TLS_KEY to point at the CA key (mismatched with server.crt)

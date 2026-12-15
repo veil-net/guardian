@@ -975,6 +975,98 @@ prompt_own_tls() {
   prompt_own_tls_ca
 }
 
+# require_dns_host <why> -- re-asks GUARDIAN_HOST until it is a DNS name.
+require_dns_host() {
+  local val next_kind
+  while [ "$HOST_KIND" != dns ]; do
+    warn "$1 needs a public DNS name (not ${HOST:-<empty>})"
+    prompt_line val "Guardian DNS name" ""
+    if next_kind="$(classify_host "$val")"; then
+      HOST_KIND="$next_kind"
+      HOST="$val"
+      CONF[GUARDIAN_HOST]="$HOST"
+      UPDATED_KEYS+=(GUARDIAN_HOST)
+    fi
+  done
+}
+
+# choose_reach -- asks how browsers and nodes reach this guardian, one of four
+# ways, and sets GUARDIAN_INGRESS, GUARDIAN_TLS and what that way needs:
+#   1 Cloudflare Tunnel (cloudflare, the stack's own CA behind it, the token)
+#   2 direct with Let's Encrypt (acme, a DNS name, the expiry email)
+#   3 direct with the operator's own certificate (own, its cert and key)
+#   4 direct with the stack's own CA (internal: what an offline install uses)
+choose_reach() {
+  local val choice def=4
+  case "${CONF[GUARDIAN_INGRESS]:-direct}:${CONF[GUARDIAN_TLS]:-internal}" in
+    cloudflare:*) def=1 ;;
+    direct:acme) def=2 ;;
+    direct:own) def=3 ;;
+  esac
+  printf '\n  How will browsers and nodes reach this guardian?\n'
+  printf '    1  Cloudflare Tunnel: no inbound port, Cloudflare'"'"'s certificate\n'
+  printf '    2  Direct, with a Let'"'"'s Encrypt certificate (port 443 open to the internet)\n'
+  printf '    3  Direct, with your own TLS certificate\n'
+  printf '    4  Direct, with this stack'"'"'s own CA (offline or private network)\n'
+  while true; do
+    prompt_line choice "Choose 1-4" "$def"
+    case "$choice" in 1|2|3|4) break ;; *) warn "choose 1, 2, 3 or 4" ;; esac
+  done
+  UPDATED_KEYS+=(GUARDIAN_INGRESS GUARDIAN_TLS GUARDIAN_HOST_IP GUARDIAN_BIND_ADDR
+    GUARDIAN_TLS_CERT GUARDIAN_TLS_KEY GUARDIAN_TLS_CA GUARDIAN_ACME_EMAIL)
+  [ "$choice" = 3 ] || { CONF[GUARDIAN_TLS_CERT]=""; CONF[GUARDIAN_TLS_KEY]=""; CONF[GUARDIAN_TLS_CA]=""; }
+  [ "$choice" = 2 ] || CONF[GUARDIAN_ACME_EMAIL]=""
+  EDGE_IP=""
+  case "$choice" in
+    1)
+      INGRESS=cloudflare
+      CONF[GUARDIAN_INGRESS]=cloudflare
+      CONF[GUARDIAN_TLS]=internal
+      CONF[GUARDIAN_HOST_IP]=""
+      require_dns_host "a Cloudflare tunnel"
+      if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
+        prompt_cf_token
+      fi
+      prompt_line val "Local bind address for port 443" "127.0.0.1"
+      CONF[GUARDIAN_BIND_ADDR]="$val" ;;
+    2)
+      INGRESS=direct
+      CONF[GUARDIAN_INGRESS]=direct
+      CONF[GUARDIAN_TLS]=acme
+      CONF[GUARDIAN_HOST_IP]=""
+      require_dns_host "a Let's Encrypt certificate"
+      info "Point ${HOST}'s DNS at this host and let port 443 in from the internet:"
+      info "Caddy proves the name to Let's Encrypt on it, and renews the certificate itself."
+      while true; do
+        prompt_line val "Email for certificate expiry notices" "${CONF[GUARDIAN_ACME_EMAIL]:-}"
+        [ -n "$val" ] && { CONF[GUARDIAN_ACME_EMAIL]="$val"; break; }
+        warn "Let's Encrypt needs an email for expiry notices"
+      done
+      prompt_line val "Bind address for port 443" "0.0.0.0"
+      CONF[GUARDIAN_BIND_ADDR]="$val" ;;
+    3|4)
+      INGRESS=direct
+      CONF[GUARDIAN_INGRESS]=direct
+      while true; do
+        prompt_line val "Optional second IPv4 address (Enter to skip)" "${CONF[GUARDIAN_HOST_IP]:-}"
+        if validate_host_ip_val "$val" "$HOST"; then
+          CONF[GUARDIAN_HOST_IP]="$val"
+          EDGE_IP="$val"
+          break
+        fi
+      done
+      prompt_line val "Bind address for port 443" "${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
+      CONF[GUARDIAN_BIND_ADDR]="$val"
+      if [ "$choice" = 3 ]; then
+        CONF[GUARDIAN_TLS]=own
+        prompt_own_tls
+      else
+        CONF[GUARDIAN_TLS]=internal
+        info "Browsers and nodes trust secrets/tls/ca-public/ca.crt, this stack's own CA."
+      fi ;;
+  esac
+}
+
 # prompt_brokered_settings [missing_only=0] -- collects required brokered IdP
 # and group mappings. When missing_only=1, skips keys already set in CONF.
 prompt_brokered_settings() {
@@ -1049,92 +1141,11 @@ wizard_first_install() {
     fi
   done
 
-  # 3. Ingress mode (+ Cloudflare tunnel token or optional host IP + bind addr)
-  while true; do
-    prompt_line val "Ingress mode (direct | cloudflare)" "${CONF[GUARDIAN_INGRESS]:-direct}"
-    case "$val" in
-      direct|cloudflare)
-        CONF[GUARDIAN_INGRESS]="$val"
-        INGRESS="$val"
-        break ;;
-      *) warn "GUARDIAN_INGRESS must be direct or cloudflare" ;;
-    esac
-  done
+  # 3. How browsers and nodes reach it: the ingress, the edge certificate, and
+  # what each of the four ways needs
+  choose_reach
 
-  EDGE_IP=""
-  if [ "$INGRESS" = cloudflare ]; then
-    while [ "$HOST_KIND" != dns ]; do
-      warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST:-<empty>})"
-      prompt_line val "Guardian DNS name for Cloudflare tunnel" ""
-      if next_kind="$(classify_host "$val")"; then
-        HOST_KIND="$next_kind"
-        HOST="$val"
-        CONF[GUARDIAN_HOST]="$HOST"
-      fi
-    done
-    if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
-      prompt_cf_token
-    fi
-    prompt_line val "Local bind address for port 443" "127.0.0.1"
-    CONF[GUARDIAN_BIND_ADDR]="$val"
-    CONF[GUARDIAN_HOST_IP]=""
-  else
-    while true; do
-      prompt_line val "Optional second IPv4 address (Enter to skip)" "${CONF[GUARDIAN_HOST_IP]:-}"
-      if validate_host_ip_val "$val" "$HOST"; then
-        CONF[GUARDIAN_HOST_IP]="$val"
-        EDGE_IP="$val"
-        break
-      fi
-    done
-    prompt_line val "Bind address for port 443" "${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
-    CONF[GUARDIAN_BIND_ADDR]="$val"
-  fi
-
-  # 4. Edge TLS certificate
-  local tls_opts="internal | own | acme"
-  if [ "$INGRESS" = cloudflare ] || [ "$HOST_KIND" != dns ] || [ -n "$EDGE_IP" ]; then
-    tls_opts="internal | own"
-  fi
-  while true; do
-    prompt_line val "Edge TLS mode (${tls_opts})" "${CONF[GUARDIAN_TLS]:-internal}"
-    case "$val" in
-      internal)
-        CONF[GUARDIAN_TLS]="internal"
-        CONF[GUARDIAN_TLS_CERT]=""
-        CONF[GUARDIAN_TLS_KEY]=""
-        CONF[GUARDIAN_TLS_CA]=""
-        CONF[GUARDIAN_ACME_EMAIL]=""
-        break ;;
-      own)
-        CONF[GUARDIAN_TLS]="own"
-        CONF[GUARDIAN_ACME_EMAIL]=""
-        prompt_own_tls
-        break ;;
-      acme)
-        if [ "$INGRESS" = cloudflare ]; then
-          warn "acme cannot validate behind a Cloudflare tunnel; choose internal or own"
-        elif [ "$HOST_KIND" != dns ]; then
-          warn "acme requires a public DNS name in GUARDIAN_HOST; choose internal or own"
-        elif [ -n "$EDGE_IP" ]; then
-          warn "acme cannot be combined with GUARDIAN_HOST_IP; choose internal or own"
-        else
-          CONF[GUARDIAN_TLS]="acme"
-          CONF[GUARDIAN_TLS_CERT]=""
-          CONF[GUARDIAN_TLS_KEY]=""
-          CONF[GUARDIAN_TLS_CA]=""
-          while true; do
-            prompt_line val "ACME expiry notice email" "${CONF[GUARDIAN_ACME_EMAIL]:-}"
-            [ -n "$val" ] && { CONF[GUARDIAN_ACME_EMAIL]="$val"; break; }
-            warn "GUARDIAN_ACME_EMAIL is required for acme TLS"
-          done
-          break
-        fi ;;
-      *) warn "GUARDIAN_TLS must be one of: ${tls_opts}" ;;
-    esac
-  done
-
-  # 5. Compliance profile & optional report marking
+  # 4. Compliance profile & optional report marking
   local prof_list
   prof_list="$(available_profiles)"
   while true; do
@@ -1155,7 +1166,7 @@ wizard_first_install() {
     warn "GUARDIAN_REPORT_MARKING wants at most 64 printable characters, none of <, \" or \\"
   done
 
-  # 6. Operator identity mode (+ brokered fields or optional first admin)
+  # 5. Operator identity mode (+ brokered fields or optional first admin)
   while true; do
     prompt_line val "Identity mode (standalone | brokered)" "${CONF[GUARDIAN_MODE]:-standalone}"
     case "$val" in
@@ -1183,7 +1194,7 @@ wizard_first_install() {
     esac
   done
 
-  # 7. Conflux automatic hourly updates (default off for offline credentials)
+  # 6. Conflux automatic hourly updates (default off for offline credentials)
   local def_updates="on"
   [ "$cred_renewal" = offline ] && def_updates="off"
   while true; do
@@ -1194,7 +1205,7 @@ wizard_first_install() {
     esac
   done
 
-  # 8. Optional advanced settings
+  # 7. Optional advanced settings
   local adv="" min_deleg max_lead def_deleg def_lead
   prompt_line adv "Configure advanced settings (lifetimes, console control, bootstrap user)? (y/N)" "n"
   case "$adv" in
@@ -1293,50 +1304,7 @@ wizard_update() {
     done
   fi
 
-  # 3. Ingress mode & Cloudflare tunnel token
-  if [ -z "${CONF[GUARDIAN_INGRESS]:-}" ]; then
-    CONF[GUARDIAN_INGRESS]="direct"
-  fi
-  INGRESS="${CONF[GUARDIAN_INGRESS]}"
-  case "$INGRESS" in
-    direct|cloudflare) ;;
-    *)
-      prompted=1
-      warn "GUARDIAN_INGRESS=${INGRESS} is invalid"
-      while true; do
-        prompt_line val "Ingress mode (direct | cloudflare)" "direct"
-        case "$val" in
-          direct|cloudflare)
-            INGRESS="$val"
-            CONF[GUARDIAN_INGRESS]="$val"
-            UPDATED_KEYS+=(GUARDIAN_INGRESS)
-            break ;;
-          *) warn "GUARDIAN_INGRESS must be direct or cloudflare" ;;
-        esac
-      done ;;
-  esac
-  if [ "$INGRESS" = cloudflare ]; then
-    if [ "$HOST_KIND" != dns ]; then
-      prompted=1
-      while [ "$HOST_KIND" != dns ]; do
-        warn "GUARDIAN_INGRESS=cloudflare requires a public DNS name (not ${HOST:-<empty>})"
-        prompt_line val "Guardian DNS name for Cloudflare tunnel" ""
-        if next_kind="$(classify_host "$val")"; then
-          HOST_KIND="$next_kind"
-          HOST="$val"
-          CONF[GUARDIAN_HOST]="$HOST"
-          UPDATED_KEYS+=(GUARDIAN_HOST)
-        fi
-      done
-    fi
-    if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
-      prompted=1
-      warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
-      prompt_cf_token
-    fi
-  fi
-
-  # 4. Optional second IP (only prompt if currently set to an invalid value)
+  # 3. Optional second IP (only prompt if currently set to an invalid value)
   EDGE_IP="${CONF[GUARDIAN_HOST_IP]:-}"
   if [ -n "$EDGE_IP" ] && ! validate_host_ip_val "$EDGE_IP" "$HOST" 2>/dev/null; then
     prompted=1
@@ -1352,43 +1320,36 @@ wizard_update() {
     done
   fi
 
-  # 5. Edge TLS mode and required cert/key/CA/ACME inputs
-  local tls="${CONF[GUARDIAN_TLS]:-}" tls_bad=0
+  # 4. How browsers and nodes reach it. An ingress or edge certificate that is
+  # missing, invalid or no longer fits the host asks the four ways again.
+  [ -n "${CONF[GUARDIAN_INGRESS]:-}" ] || CONF[GUARDIAN_INGRESS]="direct"
+  INGRESS="${CONF[GUARDIAN_INGRESS]}"
+  local tls="${CONF[GUARDIAN_TLS]:-}" reach_bad=0
+  case "$INGRESS" in direct|cloudflare) ;; *) reach_bad=1 ;; esac
   case "$tls" in
     internal|own) ;;
-    acme)
-      if [ "$INGRESS" = cloudflare ] || [ "$HOST_KIND" != dns ] || [ -n "$EDGE_IP" ]; then
-        tls_bad=1
-      fi ;;
-    *) tls_bad=1 ;;
+    acme) [ "$INGRESS" = direct ] && [ "$HOST_KIND" = dns ] && [ -z "$EDGE_IP" ] || reach_bad=1 ;;
+    *) reach_bad=1 ;;
   esac
-  if [ "$tls_bad" -eq 1 ]; then
+  if [ "$reach_bad" -eq 1 ]; then
     prompted=1
-    warn "GUARDIAN_TLS=${tls:-<empty>} is missing or incompatible with current host/ingress"
-    local tls_opts="internal | own | acme"
-    if [ "$INGRESS" = cloudflare ] || [ "$HOST_KIND" != dns ] || [ -n "$EDGE_IP" ]; then
-      tls_opts="internal | own"
-    fi
-    while true; do
-      prompt_line val "Edge TLS mode (${tls_opts})" "internal"
-      case "$val" in
-        internal|own)
-          tls="$val"
-          CONF[GUARDIAN_TLS]="$val"
-          UPDATED_KEYS+=(GUARDIAN_TLS)
-          break ;;
-        acme)
-          if [ "$INGRESS" != cloudflare ] && [ "$HOST_KIND" = dns ] && [ -z "$EDGE_IP" ]; then
-            tls="acme"
-            CONF[GUARDIAN_TLS]="acme"
-            UPDATED_KEYS+=(GUARDIAN_TLS)
-            break
-          fi
-          warn "acme is not compatible with current host/ingress; choose internal or own" ;;
-        *) warn "GUARDIAN_TLS must be one of: ${tls_opts}" ;;
-      esac
-    done
+    warn "GUARDIAN_INGRESS=${INGRESS:-<empty>} with GUARDIAN_TLS=${tls:-<empty>} is invalid or no longer fits ${HOST}"
+    choose_reach
+    tls="${CONF[GUARDIAN_TLS]}"
   fi
+  if [ "$INGRESS" = cloudflare ]; then
+    if [ "$HOST_KIND" != dns ]; then
+      prompted=1
+      require_dns_host "a Cloudflare tunnel"
+    fi
+    if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
+      prompted=1
+      warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
+      prompt_cf_token
+    fi
+  fi
+
+  # 5. What the edge certificate needs
   if [ "$tls" = own ]; then
     local c_path="${CONF[GUARDIAN_TLS_CERT]:-}" k_path="${CONF[GUARDIAN_TLS_KEY]:-}" own_ok=0
     case "$c_path" in ""|/*) ;; *) c_path="${ROOT}/${c_path}" ;; esac
