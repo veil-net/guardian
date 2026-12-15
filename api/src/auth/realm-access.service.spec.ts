@@ -221,6 +221,19 @@ describe('RealmAccessService', () => {
     expect(none(sa('all', []))).toBe(false);
   });
 
+  it('lets every person who reads the Audit product read it whole, a scoped manager too; a service account needs every realm', async () => {
+    const svc = new RealmAccessService(fakeDb([]) as never);
+    await expect(svc.assertStackReader(manager)).resolves.toBeUndefined();
+    await expect(svc.assertStackReader(auditor)).resolves.toBeUndefined();
+    await expect(svc.assertStackReader(nodeUser)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertStackReader(saAll)).resolves.toBeUndefined();
+    await expect(
+      svc.assertStackReader({ ...saAll, realmScope: 'specific' }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
   it('enforces viewer vs operator access for a scoped manager', async () => {
     const svc = new RealmAccessService(
       fakeDb([

@@ -262,21 +262,20 @@ export class PkiController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<PkiEventView>> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'PKI events require access to all realms.',
-    );
-    return this.pki.events(toRange(query));
+    return this.pki.events(toRange(query), await this.mine(user));
   }
 
   /** The record over a period as CSV, whole: `?from&to`. */
   @Get('events.csv')
   @RequirePermission('audit-logs:read')
   @HumanOnly()
-  eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
+  async eventsCsv(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
     const range = toRange(query);
     return streamedAttachment(
-      this.pki.eventsCsv(range),
+      this.pki.eventsCsv(range, await this.mine(user)),
       'text/csv; charset=utf-8',
       rangeFilename('certificate-events', range.from, range.to, 'csv'),
     );

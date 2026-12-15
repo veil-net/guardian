@@ -124,6 +124,23 @@ export class RealmAccessService {
    * global accounts) are reachable only by principals with all-realms access
    * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
    */
+  /**
+   * What describes the whole stack, the Audit product's records and reports,
+   * read by whoever's role reads it: every manager (Q5), an auditor, an
+   * admin. A service account still needs every realm; anyone else, none.
+   */
+  assertStackReader(
+    user: GuardianPrincipal,
+    message = 'Deployment-wide records require access to all realms.',
+  ): Promise<void> {
+    const reads = this.isServiceAccount(user)
+      ? user.realmScope === 'all'
+      : onTheLadder(user.roles) && !this.isUserOnly(user);
+    return reads
+      ? Promise.resolve()
+      : Promise.reject(new ForbiddenException(message));
+  }
+
   async assertAllRealms(
     user: GuardianPrincipal,
     message = 'Deployment-wide access requires access to all realms.',

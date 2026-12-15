@@ -79,6 +79,7 @@ describe('AccountsController, for a manager', () => {
       resetPassword: jest.fn().mockResolvedValue({ temporaryPassword: 'x' }),
       signOut: jest.fn().mockResolvedValue(undefined),
       remove: jest.fn().mockResolvedValue(undefined),
+      events: jest.fn().mockResolvedValue({ items: [], next: null }),
     };
     const realmAccess = {
       isServiceAccount: () => false,
@@ -95,6 +96,17 @@ describe('AccountsController, for a manager', () => {
     );
     return { controller, accounts, realmAccess };
   };
+
+  it('reads the account record of the people they answer for, and of what they did, only', async () => {
+    const { controller, accounts } = setup();
+    await controller.events({}, MANAGER);
+    expect(accounts.events).toHaveBeenCalledWith(expect.anything(), {
+      subjects: MANAGED,
+      actor: MANAGER.subject,
+    });
+    await controller.events({}, ADMIN);
+    expect(accounts.events).toHaveBeenLastCalledWith(expect.anything(), null);
+  });
 
   it('lists only the users who own a node in a realm they operate', async () => {
     const { controller } = setup();

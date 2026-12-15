@@ -28,7 +28,7 @@ import {
   type CreatedAccountView,
   type OwnerDirectoryEntry,
 } from './accounts.dto';
-import { AccountsService } from './accounts.service';
+import { AccountsService, type RecordScope } from './accounts.service';
 
 /**
  * The people who may sign in to this console, and what each may do.
@@ -95,6 +95,15 @@ export class AccountsController {
   }
 
   /**
+   * Whose account record a person reads: everyone's (`null`), or a
+   * manager's, the people they answer for and what they did themselves.
+   */
+  private async recordOf(user: GuardianPrincipal): Promise<RecordScope | null> {
+    const managed = await this.managed(user);
+    return managed ? { subjects: [...managed], actor: user.subject } : null;
+  }
+
+  /**
    * Refuses a change by a manager to anyone but a user they answer for, as not
    * found: their list never showed them.
    */
@@ -133,18 +142,24 @@ export class AccountsController {
   @Get('events')
   @RequirePermission('audit-logs:read')
   @HumanOnly()
-  events(@Query() query: RangeQueryDto): Promise<Page<AccountEventView>> {
-    return this.accounts.events(toRange(query));
+  async events(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<Page<AccountEventView>> {
+    return this.accounts.events(toRange(query), await this.recordOf(user));
   }
 
   /** The record over a period as CSV, whole: `?from&to`. */
   @Get('events.csv')
   @RequirePermission('audit-logs:read')
   @HumanOnly()
-  eventsCsv(@Query() query: RangeQueryDto): StreamableFile {
+  async eventsCsv(
+    @Query() query: RangeQueryDto,
+    @CurrentUser() user: GuardianPrincipal,
+  ): Promise<StreamableFile> {
     const range = toRange(query);
     return streamedAttachment(
-      this.accounts.eventsCsv(range),
+      this.accounts.eventsCsv(range, await this.recordOf(user)),
       'text/csv; charset=utf-8',
       rangeFilename('account-events', range.from, range.to, 'csv'),
     );

@@ -50,6 +50,7 @@ describe('PkiController, for a manager', () => {
       download: jest.fn(() =>
         Promise.resolve({ body: '', type: 'text/plain', name: 'x' }),
       ),
+      events: jest.fn(() => Promise.resolve({ items: [], next: null })),
       authorityMaker: jest.fn((id: string) =>
         Promise.resolve(owners[id] ?? null),
       ),
@@ -141,6 +142,12 @@ describe('PkiController, for a manager', () => {
     ]) {
       expect(fn).not.toHaveBeenCalled();
     }
+  });
+
+  it('reads the certificate record of what they made and did only', async () => {
+    const { c, pki } = controller();
+    await c.events({}, MANAGER);
+    expect(pki.events).toHaveBeenCalledWith(expect.anything(), 'm-sub');
   });
 
   it('acts on what they made: issues from their authority, revokes their certificate', async () => {

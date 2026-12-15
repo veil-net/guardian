@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import type { Actor } from '../common/actor';
@@ -172,17 +172,23 @@ export class ControlEventsService {
    * page's cursor is the record's own `(at, id)`, whichever realm its last
    * row is in.
    */
-  async listAll(range: Range): Promise<Page<RealmControlEventView>> {
-    const rows = await this.readAll(this.db, range, range.limit + 1);
+  async listAll(
+    range: Range,
+    realmIds: readonly string[] | null = null,
+  ): Promise<Page<RealmControlEventView>> {
+    const rows = await this.readAll(this.db, range, range.limit + 1, realmIds);
     return toPage(rows, range.limit, toRealmControlEventView);
   }
 
   /** Every realm's record over a period as CSV, each row's realm named; see `streamCsv`. */
-  csvAll(range: Pick<Range, 'from' | 'to'>): Readable {
+  csvAll(
+    range: Pick<Range, 'from' | 'to'>,
+    realmIds: readonly string[] | null = null,
+  ): Readable {
     return streamCsv(this.db, {
       ...REALM_CONTROL_CSV,
       read: (tx, cursor, limit) =>
-        this.readAll(tx, { ...range, cursor }, limit),
+        this.readAll(tx, { ...range, cursor }, limit, realmIds),
     });
   }
 
@@ -195,6 +201,8 @@ export class ControlEventsService {
     db: Database | Transaction,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    /** Only these realms' record (a scoped manager's); every realm's when null. */
+    realmIds: readonly string[] | null = null,
   ) {
     const recent = db
       .select()
@@ -226,6 +234,13 @@ export class ControlEventsService {
       })
       .from(realms)
       .crossJoinLateral(recent)
+      .where(
+        realmIds === null
+          ? undefined
+          : realmIds.length > 0
+            ? inArray(realms.id, [...realmIds])
+            : sql`false`,
+      )
       .orderBy(desc(recent.at), desc(recent.id))
       .limit(limit);
   }

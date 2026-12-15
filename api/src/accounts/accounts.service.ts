@@ -11,7 +11,7 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { Turns } from '../common/turns';
@@ -89,6 +89,12 @@ interface Inspected {
   protected: string | null;
   /** Holds guardian-external-auditor, which guardian neither grants nor takes away. */
   externalAuditor: boolean;
+}
+
+/** A manager's account record: what was done to the people they answer for, and what they did. */
+export interface RecordScope {
+  subjects: string[];
+  actor: string;
 }
 
 /**
@@ -760,13 +766,19 @@ export class AccountsService
   }
 
   /** The record over a period, a page at a time, newest first. */
-  async events(range: Range): Promise<Page<AccountEventView>> {
-    const rows = await this.readEvents(this.db, range, range.limit + 1);
+  async events(
+    range: Range,
+    scope: RecordScope | null = null,
+  ): Promise<Page<AccountEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1, scope);
     return toPage(rows, range.limit, toAccountEventView);
   }
 
   /** The record over a period as CSV, however long; see `streamCsv`. */
-  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+  eventsCsv(
+    range: Pick<Range, 'from' | 'to'>,
+    scope: RecordScope | null = null,
+  ): Readable {
     return streamCsv(this.db, {
       header: [
         'at',
@@ -778,7 +790,7 @@ export class AccountsService
         'source_addr',
       ],
       read: (tx, cursor, limit) =>
-        this.readEvents(tx, { ...range, cursor }, limit),
+        this.readEvents(tx, { ...range, cursor }, limit, scope),
       cells: (row) => {
         const e = toAccountEventView(row);
         return [
@@ -798,11 +810,24 @@ export class AccountsService
     db: Database | Transaction,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    scope: RecordScope | null = null,
   ) {
     return db
       .select()
       .from(accountEvents)
-      .where(and(...rangeWhere(accountEvents.at, accountEvents.id, range)))
+      .where(
+        and(
+          ...rangeWhere(accountEvents.at, accountEvents.id, range),
+          scope
+            ? or(
+                eq(accountEvents.actorSubject, scope.actor),
+                scope.subjects.length > 0
+                  ? inArray(accountEvents.targetSubject, scope.subjects)
+                  : undefined,
+              )
+            : undefined,
+        ),
+      )
       .orderBy(...newestFirst(accountEvents.at, accountEvents.id))
       .limit(limit);
   }

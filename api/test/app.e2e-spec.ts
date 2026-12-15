@@ -1531,7 +1531,10 @@ describe('Guardian (e2e)', () => {
       expect(
         body<unknown[]>(await as('admin').get('/agents').expect(200)),
       ).toEqual([]);
-      await as('manager').get('/agents').expect(403);
+      // A manager reads the agents of the accounts they manage: none here yet.
+      expect(
+        body<unknown[]>(await as('manager').get('/agents').expect(200)),
+      ).toEqual([]);
       // Discover's plan and blocking are an admin's, so a manager's agent holds neither.
       expect(
         JSON.stringify(
@@ -1915,7 +1918,7 @@ describe('Guardian (e2e)', () => {
       ).toMatchObject({ available: true, reason: null });
     });
 
-    it('makes a two-tier ML-DSA authority, for an admin alone', async () => {
+    it('makes a two-tier ML-DSA authority, for a manager or an admin', async () => {
       const ask = {
         name: 'Northern Command',
         organization: 'Example',
@@ -1923,9 +1926,9 @@ describe('Guardian (e2e)', () => {
         leafDays: 90,
         crlDays: 7,
       };
-      await as('manager').post('/pki/authorities').send(ask).expect(403);
+      await as('auditor').post('/pki/authorities').send(ask).expect(403);
       authority = body<AuthorityView>(
-        await as('admin').post('/pki/authorities').send(ask).expect(201),
+        await as('manager').post('/pki/authorities').send(ask).expect(201),
       );
       expect(authority).toMatchObject({
         slug: 'northern-command',
@@ -2079,12 +2082,12 @@ describe('Guardian (e2e)', () => {
       );
     });
 
-    it('revokes for an admin alone, once, and the list it publishes says so', async () => {
+    it('revokes for its issuer or an admin, once, and the list it publishes says so', async () => {
       const path = `/pki/certificates/${requested.serial}/revoke`;
-      await as('manager').post(path).send({ reason: 'superseded' }).expect(403);
+      await as('auditor').post(path).send({ reason: 'superseded' }).expect(403);
       expect(
         body<CertificateView>(
-          await as('admin')
+          await as('manager')
             .post(path)
             .send({ reason: 'superseded' })
             .expect(200),

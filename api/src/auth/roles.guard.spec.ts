@@ -123,7 +123,7 @@ describe('RolesGuard', () => {
       ),
     ).toThrow(ForbiddenException);
 
-    // Manager writes nodes, cannot read global audit-logs or service-accounts.
+    // Manager writes nodes, cannot write compliance or reach the stack.
     expect(
       guard.canActivate(
         context({ permissions: ['nodes:write'] }, { roles: manager }),
@@ -131,7 +131,7 @@ describe('RolesGuard', () => {
     ).toBe(true);
     expect(() =>
       guard.canActivate(
-        context({ permissions: ['audit-logs:read'] }, { roles: manager }),
+        context({ permissions: ['compliance:write'] }, { roles: manager }),
       ),
     ).toThrow(ForbiddenException);
     expect(() =>

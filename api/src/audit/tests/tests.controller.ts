@@ -68,7 +68,7 @@ export class TestsController {
   async catalogue(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Catalogue & { frameworks: { controls: ControlWithStatus[] }[] }> {
-    await this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertStackReader(
       user,
       'Compliance catalogue requires access to all realms.',
     );
@@ -88,7 +88,7 @@ export class TestsController {
   @Get('tests')
   @RequirePermission('compliance:read')
   async list(@CurrentUser() user: GuardianPrincipal): Promise<TestView[]> {
-    await this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertStackReader(
       user,
       'Compliance test list requires access to all realms.',
     );
@@ -114,7 +114,7 @@ export class TestsController {
     @Param('id') id: string,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<TestDetail> {
-    await this.realmAccess.assertAllRealms(
+    await this.realmAccess.assertStackReader(
       user,
       'Compliance test details require access to all realms.',
     );

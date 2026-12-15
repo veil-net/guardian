@@ -126,7 +126,12 @@ describe('RBAC resource catalogue', () => {
     expect(managerPerms).toContain('service-accounts:write');
     // Certificates: the authorities, certificates and endpoints they made (PkiController).
     expect(managerPerms).toContain('pki-authorities:write');
-    expect(managerPerms).not.toContain('audit-logs:read');
+    // Activity in their scope, and the Audit product read whole (Q5 B).
+    expect(managerPerms).toContain('audit-logs:read');
+    expect(managerPerms).toContain('compliance:read');
+    expect(managerPerms).toContain('audit-workspaces:read');
+    expect(managerPerms).not.toContain('compliance:write');
+    expect(managerPerms).not.toContain('stack:read');
 
     // User reads realms, nodes, and telemetry (blocks are allowed explicitly).
     expect(ROLE_PERMISSIONS[GuardianRole.User]).toEqual([

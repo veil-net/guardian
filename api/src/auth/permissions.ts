@@ -358,6 +358,9 @@ export const ROLE_PERMISSIONS: Readonly<
     'pki-authorities:write',
     'pki-certificates:read',
     'pki-certificates:write',
+    'audit-logs:read',
+    'compliance:read',
+    'audit-workspaces:read',
   ],
   'guardian-auditor': [
     'realms:read',

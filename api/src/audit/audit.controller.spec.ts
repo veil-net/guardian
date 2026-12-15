@@ -37,6 +37,7 @@ describe('the audit routes', () => {
           useValue: {
             assertGlobalAccess: jest.fn(),
             assertAllRealms: jest.fn(),
+            assertStackReader: jest.fn(),
             assertRealmAccess: jest.fn(),
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),
@@ -73,11 +74,23 @@ describe('the audit routes', () => {
     '/audit/keycloak-changes.csv',
   ];
 
-  it('is auditor and above, and 403 to a user', async () => {
+  it('is a manager’s, auditor’s and admin’s, and 403 to a user', async () => {
+    const manager = as([GuardianRole.Manager, GuardianRole.User]);
     for (const url of routes) {
       await user(url).expect(403);
       await auditor(url).expect(200);
+      await manager(url).expect(200);
     }
+  });
+
+  it('is read whole by whoever reads the Audit product, a manager of some realms too', async () => {
+    const realmAccess = app.get<{
+      assertStackReader: jest.Mock;
+      assertAllRealms: jest.Mock;
+    }>(RealmAccessService);
+    await auditor('/audit/sign-ins').expect(200);
+    expect(realmAccess.assertStackReader).toHaveBeenCalled();
+    expect(realmAccess.assertAllRealms).not.toHaveBeenCalled();
   });
 
   it("filters sign-ins by one of Keycloak's types, and refuses anything else", async () => {

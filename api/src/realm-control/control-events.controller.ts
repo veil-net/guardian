@@ -11,7 +11,8 @@ import type { RealmControlEventView } from './realm-control.dto';
 /**
  * The control record across every realm, archived realms' included: what
  * Manage's Activity and Protect's overview read in one request rather than one
- * a realm. Auditor, as each realm's own record is.
+ * a realm. Auditor, as each realm's own record is; a manager of some realms
+ * reads theirs.
  *
  * No prefix: `control-events.csv` sits beside `control-events`, not under it,
  * as every record's file does.
@@ -30,11 +31,7 @@ export class ControlEventsController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<RealmControlEventView>> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'Cross-realm control events require access to all realms.',
-    );
-    return this.events.listAll(toRange(query));
+    return this.events.listAll(toRange(query), await this.realmsOf(user));
   }
 
   /** The record over a period as CSV, whole, each row's realm by name: `?from&to`. */
@@ -44,15 +41,26 @@ export class ControlEventsController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.realmAccess.assertAllRealms(
-      user,
-      'Cross-realm control events require access to all realms.',
-    );
     const range = toRange(query);
     return streamedAttachment(
-      this.events.csvAll(range),
+      this.events.csvAll(range, await this.realmsOf(user)),
       'text/csv; charset=utf-8',
       rangeFilename('control-events', range.from, range.to, 'csv'),
     );
+  }
+
+  /**
+   * Whose record a person reads: every realm's (`null`), or a manager of some
+   * realms' own. A service account still needs every realm.
+   */
+  private async realmsOf(user: GuardianPrincipal): Promise<string[] | null> {
+    if (this.realmAccess.isServiceAccount(user)) {
+      await this.realmAccess.assertAllRealms(
+        user,
+        'Cross-realm control events require access to all realms.',
+      );
+      return null;
+    }
+    return this.realmAccess.readableRealmIds(user);
   }
 }

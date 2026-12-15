@@ -12,7 +12,7 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AnchorBinary } from '../anchor/anchor.binary';
@@ -733,13 +733,20 @@ export class PkiService
   }
 
   /** The record over a period, a page at a time, newest first. */
-  async events(range: Range): Promise<Page<PkiEventView>> {
-    const rows = await this.readEvents(this.db, range, range.limit + 1);
+  /** `by`: only a manager's record, of what they made and did; everyone's when null. */
+  async events(
+    range: Range,
+    by: string | null = null,
+  ): Promise<Page<PkiEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1, by);
     return toPage(rows, range.limit, eventView);
   }
 
   /** The record over a period as CSV, however long; see `streamCsv`. */
-  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+  eventsCsv(
+    range: Pick<Range, 'from' | 'to'>,
+    by: string | null = null,
+  ): Readable {
     return streamCsv(this.db, {
       header: [
         'at',
@@ -753,7 +760,7 @@ export class PkiService
         'source_addr',
       ],
       read: (tx, cursor, limit) =>
-        this.readEvents(tx, { ...range, cursor }, limit),
+        this.readEvents(tx, { ...range, cursor }, limit, by),
       cells: (row) => {
         const e = eventView(row);
         return [
@@ -775,11 +782,35 @@ export class PkiService
     db: Database | Transaction,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    by: string | null = null,
   ) {
     return db
       .select()
       .from(pkiEvents)
-      .where(and(...rangeWhere(pkiEvents.at, pkiEvents.id, range)))
+      .where(
+        and(
+          ...rangeWhere(pkiEvents.at, pkiEvents.id, range),
+          by
+            ? or(
+                eq(pkiEvents.actorSubject, by),
+                inArray(
+                  pkiEvents.authorityId,
+                  db
+                    .select({ id: certAuthorities.id })
+                    .from(certAuthorities)
+                    .where(eq(certAuthorities.createdBySubject, by)),
+                ),
+                inArray(
+                  pkiEvents.serial,
+                  db
+                    .select({ serial: certificates.serial })
+                    .from(certificates)
+                    .where(eq(certificates.issuedBySubject, by)),
+                ),
+              )
+            : undefined,
+        ),
+      )
       .orderBy(...newestFirst(pkiEvents.at, pkiEvents.id))
       .limit(limit);
   }
