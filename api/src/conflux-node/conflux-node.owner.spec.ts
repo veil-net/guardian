@@ -176,6 +176,20 @@ describe('a node’s owner', () => {
       'account:sub-commissioner',
       'account:sub-zed',
     ]);
+    // And to one that sorts before it: the new owner's first (R4 A-1).
+    const other = setup();
+    await other.service.updateNode(
+      'realm-1',
+      NODE.id,
+      { owner: { subject: 'sub-abc', username: 'abc' } },
+      ACTOR,
+      () => Promise.resolve(),
+    );
+    expect(other.locks).toEqual([
+      'update',
+      'account:sub-abc',
+      'account:sub-commissioner',
+    ]);
   });
 
   it('says a revoked node keeps its owner before the caller’s check judges it (R3 F-2)', async () => {
