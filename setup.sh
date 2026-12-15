@@ -1734,6 +1734,10 @@ step "Settings, from ${SRC}"
 declare -A CONF=()
 load_conf "$SOURCE" CONF
 UPDATED_KEYS=()
+# Whether the stack this run updates was already behind the tunnel: only then
+# is a cloudflared running that holds what this run changes (TLS_RELOAD).
+WAS_TUNNEL=0
+[ "$FIRST_INSTALL" -eq 1 ] || [ "${CONF[GUARDIAN_INGRESS]:-direct}" != cloudflare ] || WAS_TUNNEL=1
 
 # Explicit --credential PATH is validated and staged before settings checks so
 # both interactive and unattended runs can point straight at a credential while
@@ -3036,14 +3040,16 @@ chmod 444 "${TLS}/ca-public/ca.crt"
 if [ "$INSTALL_EDGE_CA" -eq 1 ]; then
   if ! cmp -s "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"; then
     # A running service holds only a file that existed before this run: the
-    # API for OTLP export, and cloudflared, whose CA Pool names it.
+    # API when its OTLP export verifies with it (direct ingress alone), and
+    # cloudflared, whose CA Pool names it, when the stack was already behind
+    # the tunnel.
     if [ -f "${TLS}/ca-public/edge-ca.crt" ]; then
-      TLS_RELOAD+=(api)
-      [ "$INGRESS" != cloudflare ] || TLS_RELOAD+=(cloudflared)
+      [ "$OTLP_CA_FILE" != /srv/app/tls/edge-ca.crt ] || TLS_RELOAD+=(api)
+      [ "$INGRESS" != cloudflare ] || [ "$WAS_TUNNEL" -eq 0 ] || TLS_RELOAD+=(cloudflared)
     fi
     install -m 444 "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"
     if [ "$INGRESS" = cloudflare ]; then
-      info "installed edge CA certificate for OTLP export and the tunnel's CA Pool (edge-ca.crt)"
+      info "installed edge CA certificate for the tunnel's CA Pool (edge-ca.crt)"
     else
       info "installed edge CA certificate for OTLP export (edge-ca.crt)"
     fi
