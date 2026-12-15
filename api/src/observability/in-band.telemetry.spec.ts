@@ -41,6 +41,13 @@ describe('InBandTelemetry.tick', () => {
                 { id: 'n1', anchorId: 'silent', status: 'active' },
                 { id: 'n2', anchorId: 'quick', status: 'active' },
                 { id: 'n3', anchorId: 'gone', status: 'revoked' },
+                // An observer runs no anchor: there is nothing to ask (S18).
+                {
+                  id: 'n5',
+                  anchorId: 'observer',
+                  status: 'active',
+                  observer: true,
+                },
               ]
             : [{ id: 'n4', anchorId: 'quick', status: 'active' }],
         ),

@@ -286,6 +286,8 @@ export class FindingsService
                 eq(findings.key, dto.key),
                 // Its owner's findings alone: another of the key is not its own.
                 owner ? aboutOwnedOnly(owner) : undefined,
+                // A person's agent adds only to what it reported itself.
+                owner ? reportedBy(who.subject) : undefined,
               ),
             )
             // The open finding with the key first, should a person have opened
@@ -435,7 +437,16 @@ export class FindingsService
     const now = new Date();
 
     return this.db.transaction(async (tx) => {
-      const had = await this.one(tx, realmId, id, true, owner);
+      // A person's agent bounded to their nodes changes only what it
+      // reported itself: never a finding another agent raised about them.
+      const had = await this.one(
+        tx,
+        realmId,
+        id,
+        true,
+        owner,
+        owner ? who.subject : null,
+      );
       if (dto.close && had.statusBy === 'person') {
         throw new ConflictException(
           `A person marked this finding ${had.status}; the agent leaves a person's decision as it is. Add a note instead.`,
@@ -609,10 +620,19 @@ export class FindingsService
     const limit = q.limit ?? DEFAULT_PAGE;
     // A select of one table names its columns bare, so the count is a
     // subquery of its own, which names the finding it counts for in full.
+    // A user's count is of what their own nodes recorded, as they read it.
+    const owner = nodeOwnerOf(who);
     const evidenceCount = this.db
       .select({ n: count() })
       .from(findingEvidence)
-      .where(eq(findingEvidence.findingId, F.id));
+      .where(
+        and(
+          eq(findingEvidence.findingId, F.id),
+          owner
+            ? sql`(${findingEvidence.record}->>'nodeId')::uuid in (${ownedNodeIds(owner)})`
+            : undefined,
+        ),
+      );
     const rows = await this.db
       .select({
         ...getTableColumns(F),
@@ -896,6 +916,8 @@ export class FindingsService
     id: string,
     lock = true,
     owner: string | null = null,
+    /** Only a finding this agent (a service account's subject) reported. */
+    reporter: string | null = null,
   ): Promise<FindingRow> {
     const query = q
       .select()
@@ -905,6 +927,7 @@ export class FindingsService
           eq(findings.id, id),
           eq(findings.realmId, realmId),
           owner ? aboutOwnedOnly(owner) : undefined,
+          reporter ? reportedBy(reporter) : undefined,
         ),
       )
       .limit(1);
@@ -1102,6 +1125,11 @@ function savedQueries(queries: SavedQueryDto[]) {
  */
 function aboutOwnedOnly(owner: string): SQL {
   return sql`cardinality(${findings.nodeIds}) > 0 and ${findings.nodeIds} <@ array(${ownedNodeIds(owner)})`;
+}
+
+/** Findings the agent with this subject reported. */
+function reportedBy(subject: string): SQL {
+  return sql`exists (select 1 from ${findingEvents} where ${findingEvents.findingId} = ${findings.id} and ${findingEvents.action} = 'reported' and ${findingEvents.actorSubject} = ${subject})`;
 }
 
 /** Findings of realms still active: an archived realm's are read by naming it. */

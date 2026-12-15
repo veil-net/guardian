@@ -527,6 +527,28 @@ describe('AgentRunsService', () => {
       expect(query.values).toEqual(expect.arrayContaining([[OTHER]]));
     });
 
+    it('counts for an agent bounded to its owner’s nodes only the realms they run in (S17)', async () => {
+      people[0] = {
+        ...people[0],
+        account: {
+          realmScope: 'owned-nodes',
+          realmIds: [],
+        } as unknown as Agent['account'],
+      };
+      activeRealms([REALM, LONG_AGO], [OTHER, LONG_AGO]);
+      answers.push([/select distinct .*from "nodes"/, [[OTHER]]]);
+      perRealm([OTHER, NOW - 10 * MINUTE]);
+      answers.push([
+        /from "agent_runs"/,
+        [runRow(NOW - 10 * MINUTE, { id: RUN_OTHER, realmIds: [OTHER] })],
+      ]);
+      await expect(service().last(ADMIN, 'hunt')).resolves.toMatchObject({
+        behind: OTHER,
+      });
+      const query = statements.find((s) => /from unnest/i.test(s.text))!;
+      expect(query.values).toEqual(expect.arrayContaining([[OTHER]]));
+    });
+
     it('is none with no agent, or no realm it covers that the caller sees', async () => {
       await expect(service().last(AUDITOR, 'hunt')).resolves.toBeNull();
       scopedTo([OTHER]);

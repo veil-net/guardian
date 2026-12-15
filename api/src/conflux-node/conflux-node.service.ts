@@ -78,7 +78,7 @@ import {
 /** Who a node is, as `ConfluxNodeService.roster` reads it. */
 export type NodeRosterRow = Pick<
   NodeRow,
-  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'flows'
+  'id' | 'realmId' | 'name' | 'anchorId' | 'status' | 'flows' | 'observer'
 >;
 
 /** Where a node sits, sealed as stored: what `compartmentsOf` opens. */
@@ -179,6 +179,7 @@ export class ConfluxNodeService {
         anchorId: nodes.anchorId,
         status: nodes.status,
         flows: nodes.flows,
+        observer: nodes.observer,
       })
       .from(nodes)
       .where(

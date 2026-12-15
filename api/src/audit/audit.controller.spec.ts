@@ -42,6 +42,12 @@ describe('the audit routes', () => {
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),
             isRealmMember: jest.fn().mockReturnValue(false),
+            readsEveryone: jest.fn(
+              (u: { roles: string[] }) =>
+                u.roles.includes(GuardianRole.Admin) ||
+                u.roles.includes(GuardianRole.Auditor),
+            ),
+            managedPeople: jest.fn().mockResolvedValue(['u-theirs']),
           },
         },
         { provide: APP_GUARD, useClass: RolesGuard },
@@ -118,6 +124,20 @@ describe('the audit routes', () => {
     await auditor('/audit/sign-ins.csv?user=bob').expect(400);
     await auditor(`/audit/keycloak-changes?user=${sub}`).expect(400);
     expect(audit.signIns).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a manager the sign-ins of the people in their realms and their own alone (S14)', async () => {
+    const manager = as([GuardianRole.Manager, GuardianRole.User]);
+    await manager('/audit/sign-ins').expect(200);
+    expect(audit.signIns).toHaveBeenLastCalledWith(expect.anything(), {
+      users: ['u-theirs', 'someone'],
+    });
+    await manager('/audit/sign-ins.csv').expect(200);
+    expect(audit.signInsCsv).toHaveBeenLastCalledWith(expect.anything(), {
+      users: ['u-theirs', 'someone'],
+    });
+    await auditor('/audit/sign-ins').expect(200);
+    expect(audit.signIns).toHaveBeenLastCalledWith(expect.anything(), {});
   });
 
   it('names each file for what and when', async () => {

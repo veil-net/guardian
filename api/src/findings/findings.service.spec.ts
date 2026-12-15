@@ -416,6 +416,25 @@ describe('FindingsService', () => {
         service().update(REALM, BOUND, FINDING, { note: 'x' }),
       ).rejects.toThrow(NotFoundException);
       expect(read(/from "findings"/).text).toMatch(OWNED_ONLY);
+      // Only one it reported itself: never another agent's about its owner (S12).
+      const REPORTED_HERE =
+        /exists \(select 1 from "finding_events" where "finding_events"."finding_id" = "findings"."id" and "finding_events"."action" = 'reported' and "finding_events"."actor_subject" = \$\d+\)/;
+      expect(read(/from "findings"/).text).toMatch(REPORTED_HERE);
+      expect(read(/from "findings"/).values).toContain(BOUND.subject);
+    });
+
+    it('adds a bound agent’s report only to a finding of the key it reported itself (S12)', async () => {
+      const BOUND: GuardianPrincipal = {
+        ...AGENT,
+        realmScope: 'owned-nodes',
+        nodeOwner: USER.subject,
+      };
+      realmHas(null);
+      await service().report(REALM, BOUND, REPORT);
+      expect(keyedSelect().text).toMatch(
+        /"finding_events"."actor_subject" = \$\d+/,
+      );
+      expect(keyedSelect().values).toContain(BOUND.subject);
     });
 
     it('keeps what each report said on the timeline', async () => {
@@ -958,6 +977,10 @@ describe('FindingsService', () => {
         expect(text).toMatch(OWNED_ONLY);
         expect(values).toContain('carol-sub');
       }
+      // The list counts only the evidence their own nodes recorded (S12).
+      expect(reads[0].text).toMatch(
+        /count\(\*\).*"finding_evidence"."record"->>'nodeId'/,
+      );
 
       statements.length = 0;
       await service().list(MANAGER, {});

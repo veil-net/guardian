@@ -104,6 +104,7 @@ export class ReportService {
           : [],
       endpoints,
       certificates,
+      madeByOnly: madeBy !== null,
       narrative: narrative && withoutRealm(narrative),
     });
   }

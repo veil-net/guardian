@@ -21,7 +21,8 @@ function signInFilter({ type, user }: SignInQueryDto): SignInFilter {
 /**
  * Keycloak's own records of who signed in and what was changed in it, kept by
  * guardian for as long as its database is. Reading is the Audit product's:
- * an auditor's, and every manager's whole (Q5).
+ * an auditor's, and every manager's (Q5), the sign-ins of the people in their
+ * realms and their own alone (3.5).
  */
 @Controller('audit')
 export class AuditController {
@@ -29,6 +30,29 @@ export class AuditController {
     private readonly audit: AuditService,
     private readonly realmAccess: RealmAccessService,
   ) {}
+
+  /**
+   * Whose sign-ins a reader sees: everyone's to an admin, an auditor or a
+   * service account of every realm; a manager's, those of the people who own
+   * a node in a realm they operate, and their own.
+   */
+  private async signInScope(
+    user: GuardianPrincipal,
+    query: SignInQueryDto,
+  ): Promise<SignInFilter> {
+    const filter = signInFilter(query);
+    if (
+      this.realmAccess.isServiceAccount(user) ||
+      this.realmAccess.readsEveryone(user)
+    ) {
+      return filter;
+    }
+    const people = (await this.realmAccess.managedPeople(user)) ?? [];
+    return {
+      ...filter,
+      users: [...people.filter((p) => p !== user.subject), user.subject],
+    };
+  }
 
   private assertReader(user: GuardianPrincipal): Promise<void> {
     return this.realmAccess.assertStackReader(
@@ -55,7 +79,10 @@ export class AuditController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<SignInView>> {
     await this.assertReader(user);
-    return this.audit.signIns(toRange(query), signInFilter(query));
+    return this.audit.signIns(
+      toRange(query),
+      await this.signInScope(user, query),
+    );
   }
 
   @Get('sign-ins.csv')
@@ -67,7 +94,7 @@ export class AuditController {
     await this.assertReader(user);
     const range = toRange(query);
     return streamedAttachment(
-      await this.audit.signInsCsv(range, signInFilter(query)),
+      await this.audit.signInsCsv(range, await this.signInScope(user, query)),
       'text/csv; charset=utf-8',
       rangeFilename('sign-ins', range.from, range.to, 'csv'),
     );

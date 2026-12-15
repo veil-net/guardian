@@ -269,4 +269,6 @@ export const LEFT_OUT = {
     "Left out by the report's network filter, which reads one network.",
   otherRealms: 'Outside the selected scope: this report covers one realm.',
   noHandshake: 'No handshake completed, so there was nothing to assess.',
+  othersMade:
+    'Not yours: this report lists only the TLS endpoints and certificates you made.',
 };

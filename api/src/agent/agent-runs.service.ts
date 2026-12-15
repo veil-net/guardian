@@ -39,6 +39,7 @@ import {
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   agentRuns,
+  nodes,
   realms,
   type AgentRunRow,
   type AgentTask,
@@ -296,9 +297,9 @@ export class AgentRunsService
       throw new ForbiddenException(`Realm ${realm} is not one you may see.`);
     }
     if (!agent) return null;
-    const realmsOf = covered(agent, readable, await this.activeRealms()).filter(
-      (r) => !realm || r.id === realm,
-    );
+    const realmsOf = (
+      await this.covering(agent, readable, await this.activeRealms())
+    ).filter((r) => !realm || r.id === realm);
     if (realmsOf.length === 0) return null;
     const standing = furthestBehind(
       realmsOf,
@@ -394,7 +395,11 @@ export class AgentRunsService
       let due: number | null = null;
       let behind: string | null = null;
       if (agent && lastCheckIn && enabled) {
-        const realmsOf = covered(agent, readable, await activeRealms());
+        const realmsOf = await this.covering(
+          agent,
+          readable,
+          await activeRealms(),
+        );
         let since = Date.parse(lastCheckIn.at);
         if (realmsOf.length > 0) {
           const standing = furthestBehind(
@@ -423,6 +428,33 @@ export class AgentRunsService
       });
     }
     return out;
+  }
+
+  /**
+   * `covered`, and for an agent bounded to its owner's nodes, only the realms
+   * those nodes run in: it reaches no other, so is behind in none.
+   */
+  private async covering(
+    agent: Agent,
+    readable: string[] | null,
+    active: readonly ActiveRealm[],
+  ): Promise<ActiveRealm[]> {
+    const realmsOf = covered(agent, readable, active);
+    if (agent.account?.realmScope !== 'owned-nodes') return realmsOf;
+    const owned = new Set(
+      (
+        await this.db
+          .selectDistinct({ realmId: nodes.realmId })
+          .from(nodes)
+          .where(
+            and(
+              eq(nodes.ownerSubject, agent.ownerSubject),
+              eq(nodes.status, 'active'),
+            ),
+          )
+      ).map((r) => r.realmId),
+    );
+    return realmsOf.filter((r) => owned.has(r.id));
   }
 
   /** Every active realm and when it was made. */

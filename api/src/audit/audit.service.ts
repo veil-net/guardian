@@ -37,6 +37,8 @@ export interface SignInFilter {
   type?: string;
   /** One person's, by Keycloak `sub`: `keycloak_events_user_at` serves it. */
   user?: string;
+  /** Only these people's: a manager's, those in their realms and their own. */
+  users?: readonly string[];
 }
 
 /**
@@ -194,6 +196,9 @@ export class AuditService {
           : ne(keycloakEvents.type, 'CLIENT_LOGIN'),
       );
       if (filter.user) where.push(eq(keycloakEvents.userSubject, filter.user));
+      if (filter.users) {
+        where.push(inArray(keycloakEvents.userSubject, [...filter.users]));
+      }
     }
     const rows = await db
       .select()
