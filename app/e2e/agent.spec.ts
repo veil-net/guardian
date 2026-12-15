@@ -803,6 +803,25 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(panel.getByRole("button", { name: "Disable" })).toBeVisible()
   })
 
+  test("an agent revoked on Service accounts is gone from its owner's Setup, without a reload (U14)", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    await expect(page.getByRole("list", { name: "Setup" })).toContainText("agent-r.okafor")
+    // In the page, as a person moves about the console: what the Agent page read stays cached.
+    await page.getByRole("button", { name: "Search or jump to" }).click()
+    await dialog(page, "Search or jump to").getByRole("combobox", { name: "Search or jump to" }).fill("Service accounts")
+    await dialog(page, "Search or jump to").getByRole("option", { name: /^Service accounts/ }).first().click()
+    await expect(page.getByRole("heading", { name: "Service accounts", level: 1 })).toBeVisible()
+    await page.getByRole("button", { name: /agent-r\.okafor/ }).first().click()
+    const sheet = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
+    await sheet.getByRole("button", { name: "Revoke" }).click()
+    await dialog(page, /Revoke agent-r\.okafor/).getByRole("button", { name: "Revoke service account" }).click()
+    await expect(toast(page, /Revoked/)).toBeVisible()
+    await page.keyboard.press("Escape")
+    await page.goBack()
+    await expect(page).toHaveURL(/\/protect\/agent/)
+    await expect(page.getByRole("button", { name: "Turn on the agent" }).first()).toBeVisible()
+  })
+
   test("its owner revokes the agent's account, asked first; its tasks go off with it", async ({ page }) => {
     await page.goto("/protect/agent?tab=setup")
     await page.getByRole("button", { name: "Manage account" }).click()

@@ -80,8 +80,16 @@ function useCreateServiceAccount() {
   })
 }
 
-/** A person's own agent's key, `use-agent.ts`'s `agentKeys.account`: that file reads this one, so it is not imported. */
-const AGENT_ACCOUNT = ["agent", "account"] as const
+/**
+ * A person's own agent's keys, `use-agent.ts`'s `agentKeys` (that file reads this one, so it is not imported): its
+ * account, links and tasks under `["agent"]`, and every person's agent (`["agents"]`). An agent is a service account,
+ * so a change made to one here is the agent's too.
+ */
+const AGENT = ["agent"] as const
+const AGENTS = ["agents"] as const
+
+const invalidateAgents = (client: QueryClient) =>
+  Promise.all([client.invalidateQueries({ queryKey: AGENT }), client.invalidateQueries({ queryKey: AGENTS, exact: true })])
 
 function useUpdateServiceAccount() {
   return useMutation({
@@ -91,8 +99,8 @@ function useUpdateServiceAccount() {
     onSettled: (_res, _err, _vars, _result, { client }) =>
       Promise.all([
         client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
-        // The account may be the admin's own agent's (`use-agent.ts`): what it says an admin took off changes with it.
-        client.invalidateQueries({ queryKey: AGENT_ACCOUNT, exact: true }),
+        // The account may be an agent (`use-agent.ts`): what it says an admin took off, and its tasks, change with it.
+        invalidateAgents(client),
       ]),
   })
 }
@@ -106,6 +114,7 @@ function useRotateServiceAccountSecret() {
       Promise.all([
         client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true }),
         client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+        invalidateAgents(client),
       ]),
   })
 }
@@ -132,6 +141,8 @@ function useDeleteServiceAccount() {
       Promise.all([
         client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true }),
         client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+        // A revoked agent's owner sees it gone, and every task off.
+        invalidateAgents(client),
       ]),
   })
 }

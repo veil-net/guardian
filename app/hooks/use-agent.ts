@@ -229,6 +229,8 @@ function useChangeAgentAccount() {
     onSuccess: (account, _vars, _result, { client }) => putAccount(client, account),
     onSettled: (_data, _error, _vars, _result, { client }) => {
       void client.invalidateQueries({ queryKey: agentKeys.everyone, exact: true })
+      // A privilege taken off can stop a task: their states are the API's to say.
+      void client.invalidateQueries({ queryKey: agentKeys.tasks, exact: true })
       invalidateEvents(client)
     },
   })
@@ -243,6 +245,8 @@ function useRevokeAgentAccount() {
       void client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true })
       void client.invalidateQueries({ queryKey: agentKeys.everyone, exact: true })
       void client.invalidateQueries({ queryKey: agentKeys.tasks, exact: true })
+      // The clients linked to it are cut off with it.
+      void client.invalidateQueries({ queryKey: agentKeys.links, exact: true })
       invalidateEvents(client)
     },
   })

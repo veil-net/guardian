@@ -53,6 +53,9 @@ function useAnswerOnboarding() {
       read<{ onboarding: ApiOnboarding }>(
         await fetch("/api/guardian/auth/me/onboarding", { method: "PUT", ...jsonBody({ outcome }) })
       ),
+    // The answer is what /auth/me now says of it: written in, and read again in case it settled otherwise.
+    onSuccess: ({ onboarding }, _outcome, _result, { client }) =>
+      client.setQueryData<ApiMe>(meKeys.me, (me) => (me ? { ...me, onboarding } : me)),
     onSettled: (_data, _error, _outcome, _result, { client }) =>
       client.invalidateQueries({ queryKey: meKeys.me, exact: true }),
   })
