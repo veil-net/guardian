@@ -85,6 +85,7 @@ export class ConfluxNodeController {
       flows: body.flows,
       gateway: body.gateway,
       exit: body.exit,
+      observer: body.observer,
       fallback: body.fallback,
       issuedBy: actor,
     });

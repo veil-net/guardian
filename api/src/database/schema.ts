@@ -494,6 +494,13 @@ export const nodes = pgTable(
     exit: boolean('exit').notNull().default(false),
 
     /**
+     * Whether this member was commissioned observer only: it runs `conflux
+     * observe`, the observer and no anchor, so it holds no overlay IPv4 and is
+     * no gateway. Its manifest is a member's; only its commands differ.
+     */
+    observer: boolean('observer').notNull().default(false),
+
+    /**
      * Stream-fallback listener settings. Genesis nodes only (non-null on genesis,
      * null on member). Editable in place via `PATCH /realms/:realmId/nodes/:id`.
      */
@@ -695,6 +702,11 @@ export const nodes = pgTable(
     check(
       'nodes_gateway_no_address',
       sql`NOT ${table.gateway} OR ${table.address} IS NULL`,
+    ),
+    // An observer is a member with no anchor: no overlay address, no gateway.
+    check(
+      'nodes_observer_member_only',
+      sql`NOT ${table.observer} OR (${table.role} = 'member' AND ${table.address} IS NULL AND NOT ${table.gateway})`,
     ),
 
     // Only genesis nodes host a stream-fallback listener; member nodes dial

@@ -357,6 +357,8 @@ export class ConfluxNodeService {
     gateway?: boolean;
     /** Internet exit hint (member gateway nodes only; requires `gateway`). */
     exit?: boolean;
+    /** Observer only (member nodes only): `conflux observe`, no anchor, no overlay IPv4. */
+    observer?: boolean;
     /** Stream-fallback listener settings (genesis nodes only). */
     fallback?: CommissionNodeFallbackDto;
     /** The commissioner, who owns the machine until a manager hands it on. */
@@ -390,6 +392,34 @@ export class ConfluxNodeService {
     let gateway = false;
     let exit = false;
     let fallback: NodeFallback | null = null;
+    const observer = options.observer === true;
+
+    if (observer) {
+      if (role === 'genesis') {
+        throw new BadRequestException(
+          'A genesis node seeds the tree and runs an anchor; an observer is commissioned in a sub-realm.',
+        );
+      }
+      if (options.gateway || options.exit || options.address) {
+        throw new BadRequestException(
+          'An observer runs no anchor: it takes no gateway, exit or overlay IPv4 address.',
+        );
+      }
+      if (options.flows === false) {
+        throw new BadRequestException(
+          'An observer records flows: they cannot be turned off for one.',
+        );
+      }
+      if (
+        !this.config.getOrThrow<GuardianConfig['otlpEndpoint']>(
+          'guardian.otlpEndpoint',
+        )
+      ) {
+        throw new BadRequestException(
+          'An observer records flows for this guardian, which has no collector configured.',
+        );
+      }
+    }
 
     if (role === 'genesis') {
       if (options.gateway || options.exit) {
@@ -471,7 +501,7 @@ export class ConfluxNodeService {
       await holdOwner(tx, options.issuedBy);
       const locked = await this.realms.lockForAllocation(tx, options.realm.id);
       const address =
-        role === 'genesis' || gateway
+        role === 'genesis' || gateway || observer
           ? null
           : options.address
             ? await this.claimAddress(
@@ -498,6 +528,7 @@ export class ConfluxNodeService {
             address,
             gateway,
             exit,
+            observer,
             fallback,
             chain: credential.chain,
             notAfter: new Date(credential.notAfter),

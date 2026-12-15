@@ -38,7 +38,7 @@ Unrecognised fields are preserved verbatim across renewals: `enrol.Manifest` sto
 | `bootstrap` | Yes | This Guardian's genesis nodes (`host:port`), followed by upstream issuer bootstrap entries (which may include `anchorId@host:port`) |
 | `fallbackPeers` | When non-empty | Stream-fallback endpoints (`<AnchorID>@(tls\|https)://...`) from active genesis nodes, followed by valid upstream entries |
 | `taints` | Yes | Compartment labels (may be `[]` for the realm default); committed in `chain`, see §4 |
-| `ipv4` | Standard members only | Overlay IPv4 CIDR; omitted on genesis nodes (`conflux seed`) and forward-only gateways (`gateway: true`) |
+| `ipv4` | Standard members only | Overlay IPv4 CIDR; omitted on genesis nodes (`conflux seed`), forward-only gateways (`gateway: true`) and observers (`conflux observe`, no anchor) |
 | `export` | Optional | OTLP export configuration; see §5 |
 | `useExit` | Yes | Always `false`; `conflux` only enables exit routing via explicit CLI flags |
 | `relay` | Genesis (`true`) / CLI control (`false`) | `true` on genesis nodes (`conflux seed`), `false` on CLI control manifests |

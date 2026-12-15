@@ -219,6 +219,10 @@ POST /realms/<office-realm-id>/nodes
 
 POST /realms/<office-realm-id>/nodes
      { "name": "gateway-2", "taints": ["office"], "address": "10.20.0.50" }
+
+# 5. Or commission an observer: a member that runs no anchor and records flows only:
+POST /realms/<office-realm-id>/nodes
+     { "name": "scan-01", "observer": true }
 ```
 
 Install the matching `conflux` binary (`GET /conflux` lists the release pinned by this Guardian) on each target machine and enrol its manifest:
@@ -240,6 +244,7 @@ Omit `--observe` if the node was commissioned with `"flows": false` ([observabil
 | Internet exit node / client | `--serve-exit` / `--use-exit` (explicit CLI flags only; never inherited from manifest) |
 | Unprivileged userspace proxy | `sudo conflux proxy 8080=127.0.0.1:3000` (also supports `--subnet` and exit flags) |
 | Genesis relay node | `sudo conflux seed` (or `conflux up`) on the host matching `publicAddr` |
+| Observer (commissioned with `"observer": true`) | `sudo conflux observe`: records flows for this Guardian with no anchor, no TUN device and no overlay address |
 | Serial / radio uplink | Add `--uplink /dev/ttyUSB0:115200` |
 
 Remember: a subnet gateway and every peer accessing its advertised subnet must reside in the same sub-realm.

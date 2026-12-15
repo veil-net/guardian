@@ -231,6 +231,7 @@ describe('node fallback DTOs and PATCH updates', () => {
     address: null,
     gateway: false,
     exit: false,
+    observer: false,
     fallback: DEFAULT_GENESIS_FALLBACK,
     status: 'active',
     ownerSubject: 'sub-mgr',
