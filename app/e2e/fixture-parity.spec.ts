@@ -211,3 +211,14 @@ test("a manager watching an endpoint someone else watches is told so, and reads 
   expect(said(MANAGER)).toBeGreaterThan(0)
   expect(said(SCOPED)).toBe(0)
 })
+
+test("whoever reads everyone's certificates may still change only what the API lets them (R4 D-1)", () => {
+  const api = backend()
+  const may = (caller: Caller, cn: string) =>
+    (api("GET", "/pki/certificates", undefined, caller).body as { commonName: string; mayChange: boolean }[]).find((c) => c.commonName === cn)!
+      .mayChange
+  // m.hale issued bench-1 from Lab, which they made: an admin changes it; an auditor, who reads every one, does not,
+  // as the API judges the writer.
+  expect(may(ADMIN, "bench-1.lab.example.gov")).toBe(true)
+  expect(may({ role: "auditor" }, "bench-1.lab.example.gov")).toBe(false)
+})

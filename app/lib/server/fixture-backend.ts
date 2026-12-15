@@ -514,7 +514,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     const manager = caller.role === "scoped-manager" || fixtureRole(caller.role) === "manager"
     const by = caller.role === "scoped-manager" ? SCOPED_MANAGER_SESSION.username : me.username
     const list = (what: "endpoints" | "certificates") =>
-      pki("GET", ["pki", what], new URLSearchParams(), undefined, { name: by, mine: manager })
+      pki("GET", ["pki", what], new URLSearchParams(), undefined, { name: by, mine: manager, writesAll: !manager })
     return fixtureReport({
       nodes,
       realms: inScope.map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
@@ -939,7 +939,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         sa.scopes.every((x) => MANAGER_DELEGATES.has(x)) &&
         (reach.operated === null ||
           (sa.realmScope === "specific" && sa.realmIds.length > 0 && sa.realmIds.every((r) => reach.operated!.includes(r)))))
-    const pkiWho = { name: person, mine: !!reach }
+    // `writesAll`: whose renewals and revocations the API takes, everyone's for an admin alone (`PkiController.mine`).
+    const pkiWho = { name: person, mine: !!reach, writesAll: !scoped && fixtureRole(caller.role) === "admin" }
 
     if (a === "audit") {
       // Whose sign-ins a manager reads: the users of their realms, and their own (the API's `signInScope`).

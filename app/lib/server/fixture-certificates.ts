@@ -305,8 +305,9 @@ export function createFixturePki() {
     servedOn: endpoints
       .filter((e) => e.served?.serial === c.serial)
       .map((e) => ({ id: e.id, host: e.host, port: e.port, serverName: e.serverName })),
-    // As the API's: either signs with its authority's key, so a manager may only for one they issued from an authority they made.
-    mayChange: mineC(c) && mineA(authorityOf(c.authorityId)),
+    // As the API's: either signs with its authority's key, so anyone but an admin may only for one they issued from an
+    // authority they made; judged as the writer, so an auditor, who reads every one, may change none.
+    mayChange: changer === null || (c.issuedBy === changer && authorityOf(c.authorityId).createdBy === changer),
   })
   /** Every certificate as `GET /pki/certificates` lists it: the soonest to end first. */
   const listed = () => [...certs].sort((x, y) => x.notAfter.localeCompare(y.notAfter)).map(certificateView)
@@ -331,6 +332,8 @@ export function createFixturePki() {
   /** Who asks: the name a change is recorded under, and a manager's name when they reach only what they made. */
   let actor = "r.okafor"
   let only: string | null = null
+  /** Whose renewals and revocations are taken: everyone's (null) for an admin, else the caller's own. */
+  let changer: string | null = null
   const mineA = (a: { createdBy: string }) => only === null || a.createdBy === only
   const mineC = (c: { issuedBy: string }) => only === null || c.issuedBy === only
   const mineE = (e: { addedBy: string }) => only === null || e.addedBy === only
@@ -484,11 +487,12 @@ export function createFixturePki() {
     parts: string[],
     query: URLSearchParams,
     body: unknown,
-    who: { name: string; mine: boolean } = { name: "r.okafor", mine: false }
+    who: { name: string; mine: boolean; writesAll: boolean } = { name: "r.okafor", mine: false, writesAll: true }
   ): unknown {
     const [, a, id, b, c] = parts
     actor = who.name
     only = who.mine ? who.name : null
+    changer = who.writesAll ? null : who.name
 
     if (a === "toolkit" && method === "GET") return { available: true, reason: null, conflux: "1.1.0" }
 
