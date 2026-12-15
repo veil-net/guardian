@@ -1,9 +1,9 @@
 "use client"
 
-import { queryOptions, useQuery } from "@tanstack/react-query"
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query"
 
-import type { ApiMe } from "@/lib/guardian/api-types"
-import { read, retryUnlessAnswered } from "@/lib/query"
+import type { ApiMe, ApiOnboarding } from "@/lib/guardian/api-types"
+import { jsonBody, read, retryUnlessAnswered } from "@/lib/query"
 
 /**
  * Who the signed-in operator is now, as the API reads their token — not as the
@@ -43,4 +43,19 @@ function useMe(live: boolean, { poll }: { poll: boolean }) {
   })
 }
 
-export { meKeys, meQuery, useMe }
+/**
+ * `PUT /auth/me/onboarding`: the person's answer to "Connect your AI", kept with
+ * their account, so the step never comes back on any browser.
+ */
+function useAnswerOnboarding() {
+  return useMutation({
+    mutationFn: async (outcome: Exclude<ApiOnboarding, "due" | "none">) =>
+      read<{ onboarding: ApiOnboarding }>(
+        await fetch("/api/guardian/auth/me/onboarding", { method: "PUT", ...jsonBody({ outcome }) })
+      ),
+    onSettled: (_data, _error, _outcome, _result, { client }) =>
+      client.invalidateQueries({ queryKey: meKeys.me, exact: true }),
+  })
+}
+
+export { meKeys, meQuery, useAnswerOnboarding, useMe }

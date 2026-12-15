@@ -43,6 +43,16 @@ export async function productsOff(page: Page, ...off: ("protect" | "audit")[]) {
 }
 
 /**
+ * The fixture console as a new account sees it at its first sign-in: no AI
+ * agent yet, and "Connect your AI" not answered. The `guardian_fixture_fresh`
+ * cookie, which only the fixture mode reads; call it before the first navigation.
+ */
+export async function freshAccount(page: Page) {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_fresh", value: "1", url }])
+}
+
+/**
  * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
  * fixture deployment acts from the console, so `/guardian` is answered with
  * `control: "cli"`; call it before the first navigation.

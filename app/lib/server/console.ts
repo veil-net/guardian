@@ -6,8 +6,10 @@ import type { SessionInit } from "@/components/console/session-hydrator"
 import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
 import { highestRole } from "@/lib/guardian/map"
 import { EXTERNAL_AUDITOR, type Products } from "@/lib/guardian/types"
-import { currentSession, KeycloakUnreachable } from "./api"
+import type { ApiMe } from "@/lib/guardian/api-types"
+import { apiFetch, currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
+import { fixtureBackendFor } from "./fixture-backend"
 import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
 
 const FIXTURE_ROLE = "guardian_fixture_role"
@@ -20,6 +22,13 @@ const FIXTURE_SCOPED_MANAGER = "scoped-manager"
  * would: `protect`, `audit`, or both, comma-separated. Never read live.
  */
 const FIXTURE_OFF = "guardian_fixture_off"
+/** The fixture console's own backend, one per browser (`app/api/guardian/[...path]/route.ts`). */
+const FIXTURE_COOKIE = "guardian_fixture"
+/**
+ * The fixture console as a new account's first sign-in: no AI agent yet, and
+ * "Connect your AI" unanswered (`lib/server/fixture-backend.ts`). Never read live.
+ */
+const FIXTURE_FRESH = "guardian_fixture_fresh"
 
 /** Which products the console shows: the environment's, or with fixtures the cookie's. */
 export async function consoleProducts(): Promise<Products> {
@@ -140,5 +149,39 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
       ingress: c.ingress,
       products: c.products,
     },
+  }
+}
+
+/**
+ * Whether the signed-in person is still to answer "Connect your AI": `GET
+ * /auth/me`'s `onboarding`, asked at each full load, since the session keeps
+ * what `/auth/me` said at its last refresh. Only for a role with an Agent page
+ * to come back to: an auditor has none, and a user's is under Protect, so with
+ * Protect off neither is asked. Anything that stops the read leaves the console
+ * as it is: the step is an offer, never a gate.
+ */
+export async function onboardingDue(init: SessionInit): Promise<boolean> {
+  const { session, settings } = init
+  if (session.externalAuditor || !session.role || session.role === "auditor") return false
+  if (session.role === "user" && !settings.products.protect) return false
+  if (init.mode === "fixtures") {
+    const jar = await cookies()
+    const id = jar.get(FIXTURE_COOKIE)?.value
+    const fresh = jar.has(FIXTURE_FRESH)
+    // No backend yet: nothing has been answered in this browser.
+    if (!id) return fresh
+    const me = fixtureBackendFor(id, { fresh })("GET", "/auth/me", new URLSearchParams(), undefined, {
+      role: jar.get(FIXTURE_ROLE)?.value,
+    })
+    return (me.body as ApiMe).onboarding === "due"
+  }
+  try {
+    const current = await currentSession()
+    if (!current) return false
+    const res = await apiFetch(current.session, "/auth/me", { signal: AbortSignal.timeout(10_000) })
+    if (!res.ok) return false
+    return ((await res.json()) as ApiMe).onboarding === "due"
+  } catch {
+    return false
   }
 }

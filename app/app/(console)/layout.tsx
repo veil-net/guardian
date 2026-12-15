@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation"
+
 import { AppSidebar } from "@/components/app-sidebar"
 import { ConsoleHeader } from "@/components/console-header"
 import { ConsoleBannerSlot } from "@/components/console/banners"
@@ -11,11 +13,13 @@ import { SessionHydrator } from "@/components/console/session-hydrator"
 import { OutsideShell } from "@/components/outside-shell"
 import { TabBar } from "@/components/tab-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
-import { consoleInit } from "@/lib/server/console"
+import { consoleInit, onboardingDue } from "@/lib/server/console"
 
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
   const init = await consoleInit()
   if ("noRole" in init) return <NoRole username={init.noRole.username} />
+  // A new account's first sign-in ends at "Connect your AI", once: answered, it never comes back.
+  if (await onboardingDue(init)) redirect("/welcome")
   // An outside auditor's console is its audits alone: nothing of the fleet, which it may not read.
   if (init.session.externalAuditor)
     return (

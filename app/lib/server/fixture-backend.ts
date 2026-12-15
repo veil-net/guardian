@@ -48,6 +48,7 @@ import {
   CONFLUX,
   CONTROL_EVENTS,
   DEPLOYMENT,
+  FIXTURE_AGENT_ID,
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureControlManifest,
   fixtureManifest,
@@ -412,7 +413,17 @@ function serve(name: string, entries: string[], lan: string | null, taints: stri
   return { offered: [...new Set(offered)], withheld: [] }
 }
 
-function createFixtureBackend(): FixtureBackend {
+/** How a fixture backend starts. */
+interface FixtureStart {
+  /**
+   * A new account's first sign-in (`guardian_fixture_fresh`): no AI agent of
+   * its own yet, and "Connect your AI" not answered. Without it the fixture's
+   * person answered long ago, as every other spec expects.
+   */
+  fresh?: boolean
+}
+
+function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBackend {
   // A tier whose chain buys no level (DEPLOYMENT.pathLen 0) never had a
   // sub-realm, so the fixture fleet is its guardian realm alone, as a real one
   // is. A downgrade -- sub-realms still there over pathLen 0 -- is the e2e
@@ -424,7 +435,7 @@ function createFixtureBackend(): FixtureBackend {
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
   const accountEvents: ApiAccountEvent[] = ACCOUNT_EVENTS.map((e) => ({ ...e }))
-  let serviceAccounts: ApiServiceAccount[] = SERVICE_ACCOUNTS.map((s) => ({
+  let serviceAccounts: ApiServiceAccount[] = SERVICE_ACCOUNTS.filter((s) => !fresh || s.id !== FIXTURE_AGENT_ID).map((s) => ({
     ...s,
     scopes: [...s.scopes],
     realmIds: [...s.realmIds],
@@ -619,7 +630,35 @@ function createFixtureBackend(): FixtureBackend {
     realms: () => realms.filter((r) => r.status === "active").map((r) => ({ id: r.id, createdAt: r.createdAt })),
     me: { username: me.username, subject: me.id },
     now: getNow(),
+    fresh,
   })
+  /**
+   * "Connect your AI", answered: by the person each role stands for, as the API keeps it per account
+   * (`OnboardingService`). Unanswered, it is due for a new account with no agent, as the API's is.
+   */
+  const onboarding = new Map<string, "connected" | "skipped">()
+  /** Whom the fixture's role stands for, as the agents key them: a user's agent is kept apart. */
+  const personOf = (role: string | undefined) =>
+    role === "scoped-manager"
+      ? { person: SCOPED_MANAGER_SESSION.username, user: false }
+      : { person: me.username, user: fixtureRole(role) === "user" }
+  /** `GET /auth/me`'s `onboarding`: none for a role with no agent of its own (an auditor's), as the API's. */
+  const onboardingOf = (role: string | undefined) => {
+    const tier = role === "scoped-manager" ? "manager" : fixtureRole(role)
+    if (role === "external-auditor" || !tier || tier === "auditor") return "none"
+    const { person, user } = personOf(role)
+    return onboarding.get(`${person}${user ? " (user)" : ""}`) ?? (!fresh || agents.made(person, user) ? "connected" : "due")
+  }
+  /** `PUT /auth/me/onboarding`, as the API's DTO and `OnboardingService.record` take it. */
+  const answerOnboarding = (role: string | undefined, body: unknown) => {
+    const outcome = (body as { outcome?: unknown } | undefined)?.outcome
+    if (outcome !== "connected" && outcome !== "skipped") throw new Refusal(400, "outcome must be one of the following values: connected, skipped")
+    if (onboardingOf(role) === "none")
+      throw new Refusal(403, "Only an admin, manager or user connects an AI agent of their own.")
+    const { person, user } = personOf(role)
+    onboarding.set(`${person}${user ? " (user)" : ""}`, outcome)
+    return { onboarding: outcome }
+  }
   /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
   const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
     const raw = (body ?? {}) as Record<string, unknown>
@@ -716,6 +755,7 @@ function createFixtureBackend(): FixtureBackend {
           roles: ["guardian-external-auditor"],
           kind: "human",
           realmScope: "none",
+          onboarding: "none",
         }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
     } else if (myMemberships) {
@@ -731,8 +771,10 @@ function createFixtureBackend(): FixtureBackend {
             realmName: realms.find((r) => r.id === m.realmId)?.name ?? m.realmId,
             access: m.access,
           })),
+          onboarding: onboardingOf(caller.role),
         }
       }
+      if (method === "PUT" && path === "/auth/me/onboarding") return answerOnboarding(caller.role, body)
       const allowedGlobal =
         (a === "health" && id === "ready") ||
         (a === "guardian" && !id && method === "GET") ||
@@ -1034,8 +1076,10 @@ function createFixtureBackend(): FixtureBackend {
         roles: effective.map((r) => ROLE_LADDER.find((x) => x.role === r)!.id),
         kind: "human",
         realmScope: role === "user" ? "owned-nodes" : role ? "all" : "none",
+        onboarding: onboardingOf(caller.role),
       }
     }
+    if (method === "PUT" && path === "/auth/me/onboarding") return answerOnboarding(caller.role, body)
 
     if (a === "accounts") return accountsRoute(method, id, b, query, body, reach && { person, people: reach.people })
 
@@ -1992,11 +2036,11 @@ const g = globalThis as unknown as { __guardianFixtures?: Map<string, FixtureBac
 const backends = (g.__guardianFixtures ??= new Map())
 
 /** The fixture backend for one browser session, made on first use. The oldest go first past 200. */
-export function fixtureBackendFor(sessionId: string): FixtureBackend {
+export function fixtureBackendFor(sessionId: string, start: FixtureStart = {}): FixtureBackend {
   let backend = backends.get(sessionId)
   if (!backend) {
     if (backends.size >= 200) backends.delete(backends.keys().next().value!)
-    backend = createFixtureBackend()
+    backend = createFixtureBackend(start)
     backends.set(sessionId, backend)
   }
   return backend

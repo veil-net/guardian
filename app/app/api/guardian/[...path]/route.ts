@@ -35,6 +35,8 @@ const ALLOWED = new Set([
 const FIXTURE_COOKIE = "guardian_fixture"
 /** The tier a fixture session is tried as (`lib/server/console.ts`): the fixtures' audit area answers by it. */
 const FIXTURE_ROLE = "guardian_fixture_role"
+/** A fixture session as a new account's first sign-in (`lib/server/console.ts`). */
+const FIXTURE_FRESH = "guardian_fixture_fresh"
 
 /**
  * The largest body forwarded, in bytes: the API's own limit (Nest's default
@@ -112,7 +114,7 @@ async function forward(request: NextRequest, ctx: { params: Promise<{ path: stri
       return NextResponse.json({ message: "The request body is not JSON." }, { status: 400 })
     }
     const id = request.cookies.get(FIXTURE_COOKIE)?.value ?? randomToken()
-    const answer = fixtureBackendFor(id)(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {
+    const answer = fixtureBackendFor(id, { fresh: request.cookies.has(FIXTURE_FRESH) })(request.method, `/${path.join("/")}`, request.nextUrl.searchParams, parsed, {
       role: request.cookies.get(FIXTURE_ROLE)?.value,
     })
     // A file — an export, a conflux build — arrives as the API sends one: its own type and name.

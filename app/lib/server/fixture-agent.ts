@@ -290,9 +290,11 @@ export function createFixtureAgents(opts: {
   now: number
   /** The fixture console's own person's agent's runs: the seed's (`seedRuns`), unless a spec gives its own. */
   runs?: ApiAgentRun[]
+  /** A new account's console (`guardian_fixture_fresh`): the fixture's person has no agent yet. */
+  fresh?: boolean
 }) {
   const own = opts.accounts().find((s) => s.id === FIXTURE_AGENT_ID)
-  const states = new Map<string, AgentState>([
+  const states = new Map<string, AgentState>(opts.fresh ? [] : [
     [
       opts.me.username,
       {
@@ -872,5 +874,10 @@ export function createFixtureAgents(opts: {
           tasks: taskStates(s, caller.readable),
         }
       })
-  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminScopes, everyone })
+  /** Whether a person has a live agent: the person as `stateOf` keys them, a user's apart. Makes no state. */
+  const made = (person: string, user: boolean) => {
+    const s = states.get(user ? `${person} (user)` : person)
+    return !!s && accountOf(s) !== null
+  }
+  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminScopes, everyone, made })
 }

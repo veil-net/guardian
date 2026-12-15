@@ -71,7 +71,15 @@ export interface ApiMe {
   realmScope?: HumanRealmScope | RealmScope
   memberships?: ApiRealmMembership[]
   expiresAt?: string
+  /**
+   * A person's answer to the console's "Connect your AI" step: `due` until
+   * they connect an agent or skip it, `none` for a role with no agent of its own.
+   */
+  onboarding?: ApiOnboarding
 }
+
+/** `GET /auth/me`'s `onboarding`. */
+export type ApiOnboarding = "due" | "connected" | "skipped" | "none"
 
 /** Minimal user directory entry returned by `GET /accounts/owners` for node ownership assignment. */
 export interface ApiOwnerEntry {
