@@ -18,6 +18,11 @@ import {
 import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import {
+  hasPermission,
+  resolveHumanPermissions,
+  type Permission,
+} from '../auth/permissions';
+import {
   RealmAccessService,
   type BoundedServiceAccount,
 } from '../auth/realm-access.service';
@@ -64,9 +69,16 @@ export class ServiceAccountsController {
       this.serviceAccounts.list(),
       this.realmAccess.serviceAccountBound(user),
     ]);
-    return bound
-      ? { ...list, serviceAccounts: list.serviceAccounts.filter(bound) }
-      : list;
+    if (!bound) return list;
+    // A manager is offered only the privileges they hold to give.
+    const held = resolveHumanPermissions(user.roles);
+    return {
+      ...list,
+      availableScopes: list.availableScopes.filter((s) =>
+        hasPermission(held, s as Permission),
+      ),
+      serviceAccounts: list.serviceAccounts.filter(bound),
+    };
   }
 
   @Get('events')

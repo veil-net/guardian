@@ -101,7 +101,11 @@ describe('ServiceAccountsController, for a manager', () => {
   function controller(over: Partial<Record<string, jest.Mock>> = {}) {
     const service = {
       list: jest.fn(() =>
-        Promise.resolve({ catalogue: [], serviceAccounts: accounts }),
+        Promise.resolve({
+          catalogue: [],
+          availableScopes: ['nodes:read', 'nodes:write', 'inventory:write'],
+          serviceAccounts: accounts,
+        }),
       ),
       findOne: jest.fn((id: string) =>
         Promise.resolve(accounts.find((a) => a.id === id)),
@@ -131,6 +135,14 @@ describe('ServiceAccountsController, for a manager', () => {
     const { c } = controller();
     const list = await c.list(MANAGER);
     expect(list.serviceAccounts.map((s) => s.id)).toEqual([IN]);
+  });
+
+  it('offers only the privileges they hold to give', async () => {
+    const { c } = controller();
+    expect((await c.list(MANAGER)).availableScopes).toEqual([
+      'nodes:read',
+      'nodes:write',
+    ]);
   });
 
   it('answers one outside what they hold as not found, and changes, rotates or revokes none', async () => {
