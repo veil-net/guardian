@@ -28,6 +28,13 @@ test.describe("overlays @a11y", () => {
     await expectAccessible("[data-slot=sheet-content]")
   })
 
+  test("commissioning an observer, from Discover", async ({ page, expectAccessible }) => {
+    await page.goto("/discover/observers")
+    await page.getByRole("button", { name: "Commission observer" }).click()
+    await expect(dialog(page, "Commission observer")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
+  })
+
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Commission node" }).click()

@@ -1,4 +1,4 @@
-import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, tabsThatScrollVertically, test } from "./fixtures"
+import { asRole, expect, expectRefusal, freshAccount, horizontalOverflow, notWhiteOnAccent, tabsThatScrollVertically, test } from "./fixtures"
 
 /**
  * Every route: its heading, its tab title, no sideways scroll, no row of tabs
@@ -16,6 +16,8 @@ const ROUTES = [
   { path: "/discover/inventory?tab=algorithms", heading: "Inventory", title: "Inventory · Guardian" },
   { path: "/discover/inventory?tab=observers", heading: "Inventory", title: "Inventory · Guardian" },
   { path: "/discover/inventory?realm=lab", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/observers", heading: "Observers", title: "Observers · Guardian" },
+  { path: "/discover/observers?realm=office", heading: "Observers", title: "Observers · Guardian" },
   { path: "/discover/plan", heading: "Migration plan", title: "Migration plan · Guardian" },
   { path: "/discover/plan?realm=office&policy=cnsa", heading: "Migration plan", title: "Migration plan · Guardian" },
   { path: "/discover/endpoints", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
@@ -86,6 +88,17 @@ test.describe("every route @sweep", () => {
       expect(await tabsThatScrollVertically(page), "tab lists that scroll up and down").toEqual([])
     })
   }
+})
+
+/** "Connect your AI", the full-screen step a new account is shown before the console. */
+test("/welcome @sweep", async ({ page, expectAccessible }) => {
+  await freshAccount(page)
+  await page.goto("/welcome")
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible()
+  await expect(page).toHaveTitle("Connect your AI · Guardian")
+  expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
+  expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
+  await expectAccessible()
 })
 
 /** The outside auditor's console: its audits, and each one; any other address leads to them. */
