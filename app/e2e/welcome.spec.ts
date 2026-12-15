@@ -62,7 +62,9 @@ test("skipping is kept: the step never comes back, and Agent still has its steps
   await asRole(page, "manager")
   await freshAccount(page)
   await expectSentToWelcome(page, "/discover")
+  const kept = page.waitForResponse((r) => r.url().endsWith("/api/guardian/auth/me/onboarding") && r.request().method() === "PUT")
   await page.getByRole("button", { name: "Skip for now" }).click()
+  expect((await kept).ok()).toBe(true)
   await expect(page).toHaveURL(/\/overview$/)
   // Another tab of the same browser: the answer is the account's, not the page's.
   const other = await context.newPage()
@@ -120,8 +122,11 @@ test("once an AI is chosen the agent is made and the answer kept: no Skip, and c
 }) => {
   await freshAccount(page)
   await expectSentToWelcome(page, "/overview")
+  // The answer is kept by its own request after the agent is made: the other tab looks once it has landed.
+  const kept = page.waitForResponse((r) => r.url().endsWith("/api/guardian/auth/me/onboarding") && r.request().method() === "PUT")
   await page.getByRole("button", { name: /^Claude Code/ }).click()
   await expect(page.getByRole("region", { name: "Set up Claude Code" }).getByRole("button", { name: "Copy the secret" })).toBeVisible()
+  expect((await kept).ok()).toBe(true)
   // Skipping now would say no agent was made, when one was.
   await expect(page.getByRole("button", { name: "Skip for now" })).toHaveCount(0)
   const other = await context.newPage()

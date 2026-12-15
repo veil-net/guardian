@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, dialog, expect, isMobile, tableRows, productsOff, rail, tabBar, test } from "./fixtures"
+import { asRole, dialog, expect, guardianAs, isMobile, tableRows, productsOff, rail, tabBar, test } from "./fixtures"
 
 /** The products the console offers: the rail on a wide screen, the tab bar on a phone. */
 const products = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
@@ -28,13 +28,33 @@ test("with Protect off, the console shows no Protect, and its addresses answer n
   for (const path of ["/protect", "/protect/nodes", "/protect/realms", "/protect/agent"]) await notFound(page, path)
 })
 
-test("with Protect off, the Overview's items say what they are: a realm's delegation leads to its observers (U5)", async ({ page }) => {
+test("with Protect off, the Overview's items say what they are: a realm's delegation leads to its observers, the stack's credential to Settings (U5)", async ({
+  page,
+}) => {
+  // The stack's own credential runs out in its last fortnight (the fixtures' clock is 23 Sep 2026), so the Overview lists it.
+  await guardianAs(page, { notAfter: "2026-09-28T12:00:00Z" })
+  /** An item's link, by where it leads: its action on a wide screen, the whole row on a phone. */
+  const item = (href: string, words: RegExp) => page.locator(`a[href="${href}"]`).filter({ visible: true }).filter({ hasText: words })
+  const expiring = page.getByText(/^Guardian realm credential expires in \d+ days?/).filter({ visible: true })
+
+  // With Protect on (control): lab's delegation opens lab in Protect, the credential is listed, and refusals lead to their record.
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expect(page.locator('a[href="/protect/realms/lab"]').filter({ visible: true })).toHaveCount(1)
+  await expect(expiring).toBeVisible()
+  await expect(page.locator('a[href="/protect/renewals?outcome=refused"]').filter({ visible: true })).toHaveCount(1)
+
   await productsOff(page, "protect")
   await page.goto("/overview")
   await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
   // lab's delegation runs out within 7 days: the item leads to lab's observers, not to every one.
   await expect(page.locator('a[href="/discover/observers?realm=lab"]').filter({ visible: true })).toHaveCount(1)
-  for (const name of [/^Open realm/, /^View renewals/]) await expect(page.getByRole("link", { name })).toHaveCount(0)
+  await expect(page.locator('a[href^="/protect"]')).toHaveCount(0)
+  // The stack's own credential is an admin's, in Settings.
+  await expect(expiring).toBeVisible()
+  await expect(item("/settings", /^(Open settings$|Guardian realm credential expires)/)).toHaveCount(1)
+  // Refusals are read, not opened: their record is Protect's.
+  await expect(page.getByText(/refused in the last 24 h$/).filter({ visible: true })).toHaveCount(1)
   await expect(page.getByText("Reasons are in the renewal record.")).toHaveCount(0)
 })
 
@@ -54,13 +74,17 @@ test("with Protect off, a new stack's admin makes the genesis node and the first
   })
   await page.goto("/deployment")
   await page.getByRole("button", { name: "Commission genesis node" }).click()
-  await expect(dialog(page, /^Commission/)).toBeVisible()
+  // Protect's own dialog, not Discover's observer one, on the guardian realm: a genesis node.
+  const form = dialog(page, "Commission node")
+  await expect(form).toBeVisible()
+  await expect(form.getByRole("radio", { name: /^guardian/ })).toBeChecked()
+  await expect(dialog(page, "Commission observer")).toHaveCount(0)
   await page.keyboard.press("Escape")
 
   await page.goto("/discover/observers")
   await expect(page.getByRole("button", { name: "Commission observer" })).toHaveCount(0)
   await page.getByRole("button", { name: "New sub-realm" }).click()
-  await expect(dialog(page, /sub-realm/i)).toBeVisible()
+  await expect(dialog(page, "New sub-realm")).toBeVisible()
 })
 
 test("with Protect off, a manager's new user gets an observer (U9)", async ({ page }) => {
