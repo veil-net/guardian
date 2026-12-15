@@ -1270,8 +1270,9 @@ export class ConfluxNodeService {
     /**
      * The caller's check of the node as it stands, run in the transaction
      * with the row locked and, on a hand-over, its present owner's account
-     * held (`holdAccount`): two hand-overs of one person's nodes check one
-     * after the other, each seeing what the first wrote.
+     * held with the new one's (`holdOwner`): two hand-overs of one person's
+     * nodes check one after the other, each seeing what the first wrote. A
+     * revoked node is refused before it is asked.
      */
     guard?: (row: NodeRow) => Promise<void>,
   ): Promise<NodeRow> {
@@ -1292,7 +1293,9 @@ export class ConfluxNodeService {
     }
 
     return this.db.transaction(async (tx) => {
-      if (nextOwner) await holdOwner(tx, nextOwner);
+      // The row first, then the accounts in one order (`holdOwner`), as a
+      // deletion of a revoked node takes them: no two changes wait on each
+      // other.
       const [row] = await tx
         .select()
         .from(nodes)
@@ -1301,12 +1304,6 @@ export class ConfluxNodeService {
         .for('update');
 
       if (!row) throw new NotFoundException('Node not found');
-      if (guard) {
-        if (nextOwner && row.ownerSubject !== nextOwner.subject) {
-          await holdAccount(tx, row.ownerSubject);
-        }
-        await guard(row);
-      }
       if (nextFallback && row.role !== 'genesis') {
         throw new BadRequestException(
           'Only genesis nodes host a stream-fallback listener.',
@@ -1321,6 +1318,15 @@ export class ConfluxNodeService {
               : 'its stream-fallback settings cannot be changed.';
         throw new ConflictException(`Node is revoked; ${what}`);
       }
+      if (nextOwner) {
+        const handedOn = row.ownerSubject !== nextOwner.subject;
+        await holdOwner(
+          tx,
+          nextOwner,
+          guard && handedOn ? row.ownerSubject : undefined,
+        );
+      }
+      if (guard) await guard(row);
 
       const ownerChanged =
         nextOwner !== undefined && row.ownerSubject !== nextOwner.subject;

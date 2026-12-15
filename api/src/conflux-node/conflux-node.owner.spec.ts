@@ -112,8 +112,8 @@ describe('a node’s owner', () => {
 
     const row = await service.setOwner('realm-1', NODE.id, NEW_OWNER, ACTOR);
 
-    // The new owner's account first, so a deletion of it waits or is seen.
-    expect(locks).toEqual(['account:sub-ops', 'update']);
+    // The row, then the new owner's account, so a deletion of it waits or is seen.
+    expect(locks).toEqual(['update', 'account:sub-ops']);
     expect(written).toEqual([
       { ownerSubject: 'sub-ops', ownerUsername: 'ops-lead' },
     ]);
@@ -151,13 +151,55 @@ describe('a node’s owner', () => {
     );
     expect(seen).toEqual(['sub-commissioner']);
     expect(locks).toEqual([
-      'account:sub-ops',
       'update',
       'account:sub-commissioner',
+      'account:sub-ops',
       'checked',
     ]);
     expect(written).toHaveLength(1);
     expect(recorded).toHaveLength(1);
+  });
+
+  it('holds both owners’ accounts in one order whichever way a node goes, so two swaps at once never wait on each other (R3 A-1)', async () => {
+    // X from sub-commissioner to sub-zed, and Y the other way, both lock
+    // sub-commissioner first: neither holds what the other waits for.
+    const { service, locks } = setup();
+    await service.updateNode(
+      'realm-1',
+      NODE.id,
+      { owner: { subject: 'sub-zed', username: 'zed' } },
+      ACTOR,
+      () => Promise.resolve(),
+    );
+    expect(locks).toEqual([
+      'update',
+      'account:sub-commissioner',
+      'account:sub-zed',
+    ]);
+  });
+
+  it('says a revoked node keeps its owner before the caller’s check judges it (R3 F-2)', async () => {
+    const { service, written, recorded } = setup({
+      ...NODE,
+      status: 'revoked',
+    });
+    const guard = jest.fn(() => Promise.reject(new Error('last node')));
+    await expect(
+      service.updateNode(
+        'realm-1',
+        NODE.id,
+        { owner: NEW_OWNER },
+        ACTOR,
+        guard,
+      ),
+    ).rejects.toThrow(
+      new ConflictException(
+        'Node is revoked; its owner remains as recorded at revocation.',
+      ),
+    );
+    expect(guard).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+    expect(recorded).toEqual([]);
   });
 
   it('writes and records nothing when the caller’s check refuses (S20)', async () => {
@@ -182,7 +224,7 @@ describe('a node’s owner', () => {
           'ops-lead is being deleted, or was. Choose another account.',
         ),
       );
-      expect(locks).toEqual(['account:sub-ops']);
+      expect(locks).toEqual(['update', 'account:sub-ops']);
       expect(written).toEqual([]);
       expect(recorded).toEqual([]);
     }

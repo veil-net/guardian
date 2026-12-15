@@ -1288,8 +1288,15 @@ export const DELETION_UNDER_WAY_MS = CALL_MS + 20_000;
 export async function holdOwner(
   tx: Pick<Transaction, 'execute' | 'select'>,
   owner: { subject: string; username: string | null },
+  /**
+   * Another account to hold with it (a node's present owner): both are
+   * taken in one order, by subject, so two hand-overs the opposite ways
+   * never each hold what the other waits for.
+   */
+  also?: string,
 ): Promise<void> {
-  await lockAccount(tx, owner.subject);
+  const held = [...new Set([owner.subject, ...(also ? [also] : [])])].sort();
+  for (const subject of held) await lockAccount(tx, subject);
   const deletions = await tx
     .select({
       outcome: sql<string>`${accountEvents.details}->>'outcome'`,
