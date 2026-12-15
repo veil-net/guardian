@@ -141,6 +141,30 @@ describe('AccountsController, for a manager', () => {
     expect((await controller.list(ADMIN)).accounts).toEqual(EVERYONE);
   });
 
+  it('lists them from the list’s own roles, asking Keycloak nothing more (R2A-4)', async () => {
+    const { controller, accounts } = setup();
+    expect((await controller.list(MANAGER)).accounts).toEqual([THEIRS]);
+    expect(accounts.usersAmong).not.toHaveBeenCalled();
+    // One whose roles name an external auditor is no user of theirs.
+    accounts.list.mockResolvedValueOnce({
+      mode: 'standalone',
+      accounts: [{ ...THEIRS, externalAuditor: true }],
+    });
+    expect((await controller.list(MANAGER)).accounts).toEqual([]);
+  });
+
+  it('asks Keycloak about the one account a change names, not every one they answer for (R2A-4)', async () => {
+    const { controller, accounts } = setup();
+    await controller.unlock(THEIRS.id, MANAGER, ACTOR);
+    expect(accounts.usersAmong).toHaveBeenCalledTimes(1);
+    expect(accounts.usersAmong).toHaveBeenCalledWith([THEIRS.id]);
+    // One they don't answer for is refused without asking.
+    await expect(
+      controller.unlock(ELSEWHERE.id, MANAGER, ACTOR),
+    ).rejects.toThrow(NotFoundException);
+    expect(accounts.usersAmong).toHaveBeenCalledTimes(1);
+  });
+
   it('offers as a node’s owner only those users, and themselves', async () => {
     const { controller } = setup();
     expect((await controller.owners(MANAGER)).map((o) => o.id)).toEqual([

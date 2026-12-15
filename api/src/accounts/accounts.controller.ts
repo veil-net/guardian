@@ -18,7 +18,7 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
 import { rangeFilename, streamedAttachment } from '../common/files';
 import { RangeQueryDto, toRange, type Page } from '../common/paging';
-import { type GuardianPrincipal } from '../auth/roles';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import {
   CreateAccountDto,
   UpdateAccountDto,
@@ -70,11 +70,17 @@ export class AccountsController {
       );
     }
     const view = await this.accounts.list(user.subject);
-    const managed = await this.managed(user, 'read');
-    if (!managed) return view;
+    const owners = await this.nodeOwners(user, 'read');
+    if (!owners) return view;
+    // Users alone, by the roles the list already read (as `usersAmong` judges).
     return {
       ...view,
-      accounts: view.accounts.filter((a) => managed.has(a.id)),
+      accounts: view.accounts.filter(
+        (a) =>
+          owners.has(a.id) &&
+          a.role === GuardianRole.User &&
+          !a.externalAuditor,
+      ),
     };
   }
 
@@ -89,6 +95,20 @@ export class AccountsController {
     user: GuardianPrincipal,
     purpose: 'read' | 'write' = 'write',
   ): Promise<Set<string> | null> {
+    const owners = await this.nodeOwners(user, purpose);
+    // Users alone: never another manager, an admin or an auditor who owns a
+    // node there.
+    return owners && this.accounts.usersAmong([...owners]);
+  }
+
+  /**
+   * Whoever owns a node in a realm the manager operates, whatever their role
+   * (`managed` keeps the users among them); null as for `managed`.
+   */
+  private async nodeOwners(
+    user: GuardianPrincipal,
+    purpose: 'read' | 'write',
+  ): Promise<Set<string> | null> {
     if (
       this.realmAccess.isAdmin(user) ||
       this.realmAccess.isAuditorOnly(user) ||
@@ -97,11 +117,7 @@ export class AccountsController {
     ) {
       return null;
     }
-    // Users alone: never another manager, an admin or an auditor who owns a
-    // node there.
-    return this.accounts.usersAmong(
-      (await this.realmAccess.managedPeople(user)) ?? [],
-    );
+    return new Set((await this.realmAccess.managedPeople(user)) ?? []);
   }
 
   /**
@@ -120,8 +136,10 @@ export class AccountsController {
    */
   private manages(user: GuardianPrincipal, id: string) {
     return async () => {
-      const managed = await this.managed(user);
-      if (managed && !managed.has(id)) {
+      const owners = await this.nodeOwners(user, 'write');
+      if (!owners) return;
+      // Keycloak asked about this one account alone.
+      if (!owners.has(id) || !(await this.accounts.usersAmong([id])).has(id)) {
         throw new NotFoundException('Account not found.');
       }
     };
