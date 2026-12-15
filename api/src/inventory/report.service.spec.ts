@@ -157,9 +157,17 @@ describe('ReportService', () => {
 
   it('lists every TLS endpoint and certificate, or only those of who made them', async () => {
     const all = harness();
-    await all.service.report(OFFICE, Q, actor, GuardianRole.Auditor);
+    await all.service.report(OFFICE, Q, actor, GuardianRole.Auditor, {
+      pki: 'all',
+    });
     expect(all.endpoints.list).toHaveBeenCalledWith(null);
     expect(all.pki.certificates).toHaveBeenCalledWith(null);
+
+    // A caller that names nothing shows nobody's (R3 B-4).
+    const unnamed = harness();
+    await unnamed.service.report(OFFICE, Q, actor, GuardianRole.Auditor);
+    expect(unnamed.endpoints.list).not.toHaveBeenCalled();
+    expect(unnamed.pki.certificates).not.toHaveBeenCalled();
 
     // A manager's, whatever their realms: what they made, and nothing else.
     const mine = harness();
