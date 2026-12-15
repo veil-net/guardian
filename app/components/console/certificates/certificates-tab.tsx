@@ -286,7 +286,7 @@ const revokedWhy = (c: ApiCertificate) =>
 /** The row's menu: open it, take a copy, renew or revoke it, as the role may. */
 function CertificateActions({ c }: { c: ApiCertificate }) {
   const g = useConsole()
-  const live = c.status !== "revoked"
+  const changeable = c.status !== "revoked" && c.mayChange
   return (
     <DropdownMenu>
       <Tooltip>
@@ -305,13 +305,13 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
         <DropdownMenuItem onClick={() => g.openCertificate(c.serial)}>Open</DropdownMenuItem>
         <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "pem")} download />}>Download PEM</DropdownMenuItem>
         <DropdownMenuItem render={<a href={certificateFileHref(c.serial, "chain")} download />}>Download PEM with chain</DropdownMenuItem>
-        {g.can.pkiManage && live && (
+        {g.can.pkiManage && changeable && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>Renew…</DropdownMenuItem>
           </>
         )}
-        {g.can.pkiManage && live && (
+        {g.can.pkiManage && changeable && (
           <DropdownMenuItem variant="destructive" onClick={() => g.openModal({ kind: "revoke-certificate", serial: c.serial })}>
             Revoke…
           </DropdownMenuItem>

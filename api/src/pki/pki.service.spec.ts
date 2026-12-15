@@ -400,6 +400,77 @@ describe('the certificate service’s rules', () => {
 });
 
 /**
+ * Whether its reader may renew or revoke a certificate (R2D-3): either signs
+ * with its authority's key, which is its maker's, so a manager may only for a
+ * certificate of an authority they made; an admin for any.
+ */
+describe('a certificate’s renew and revoke, as its reader may', () => {
+  const at = new Date('2030-01-01T00:00:00Z');
+  const cert = (serial: string, authorityId: string) => ({
+    serial,
+    authorityId,
+    commonName: `${serial}.example.gov`,
+    subject: `CN=${serial}.example.gov`,
+    names: [],
+    profile: 'server',
+    notBefore: at,
+    notAfter: new Date('2031-01-01T00:00:00Z'),
+    revokedAt: null,
+    issuedAt: at,
+    issuedBySubject: 'sub-mgr',
+    replaces: null,
+  });
+  const pki = () =>
+    new PkiService(
+      {
+        select: () => ({
+          from: (table: unknown) => {
+            const rows =
+              table === schema.certificates
+                ? [cert('0a', 'ca-mine'), cert('0b', 'ca-theirs')]
+                : table === schema.certAuthorities
+                  ? [
+                      {
+                        id: 'ca-mine',
+                        name: 'Mine',
+                        intermediate: true,
+                        by: 'sub-mgr',
+                      },
+                      {
+                        id: 'ca-theirs',
+                        name: 'Theirs',
+                        intermediate: true,
+                        by: 'sub-admin',
+                      },
+                    ]
+                  : [];
+            const done = Promise.resolve(rows);
+            return Object.assign(done, {
+              where: () =>
+                Object.assign(Promise.resolve(rows), { orderBy: () => done }),
+            });
+          },
+        }),
+      } as unknown as Database,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+
+  it('says a manager may change only one of an authority they made, and an admin any', async () => {
+    const mine = await pki().certificates('sub-mgr');
+    expect(mine.map((c) => [c.serial, c.mayChange])).toEqual([
+      ['0a', true],
+      ['0b', false],
+    ]);
+    const all = await pki().certificates(null);
+    expect(all.every((c) => c.mayChange)).toBe(true);
+  });
+});
+
+/**
  * A manager's record (R2D-2): what they did, what their authorities and the
  * certificates they issued saw, and what the endpoints they watched said,
  * read from each entry rather than from whoever watches the address now.

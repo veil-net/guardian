@@ -260,6 +260,16 @@ test.describe("who sees what", () => {
     await expect(sheet(page).getByRole("button", { name: "Revoke" })).toBeVisible()
   })
 
+  test("a manager renews and revokes no certificate of an authority someone else made (R2D-3)", async ({ page }) => {
+    // r.okafor issued bench-2 from m.hale's Lab: the API refuses them its renewal and revocation as a manager.
+    await asRole(page, "manager")
+    await page.goto("/manage/certificates")
+    await open(page, "bench-2.lab.example.gov")
+    await expect(sheet(page).getByRole("button", { name: "Download" })).toBeVisible()
+    await expect(sheet(page).getByRole("button", { name: "Renew" })).toHaveCount(0)
+    await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
+  })
+
   test("a user is told it is not theirs", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("/manage/certificates")

@@ -67,7 +67,7 @@ test("a person's account, their nodes, their certificates and what they did", as
   await page.keyboard.press("Escape")
 
   const certificates = region(page, "Certificates")
-  await expect(certificates).toContainText("8 issued")
+  await expect(certificates).toContainText("7 issued")
   await opener(certificates, "git.office.example.gov").click()
   await expect(page.locator("[data-slot=sheet-content]")).toContainText("git.office.example.gov")
   await page.keyboard.press("Escape")

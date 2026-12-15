@@ -472,6 +472,7 @@ export class PkiService
           id: certAuthorities.id,
           name: certAuthorities.name,
           intermediate: certAuthorities.intermediate,
+          by: certAuthorities.createdBySubject,
         })
         .from(certAuthorities),
       this.db
@@ -480,6 +481,7 @@ export class PkiService
         .where(isNotNull(certEndpoints.servedSerial)),
     ]);
     const issuers = new Map(authorities.map((a) => [a.id, issuerName(a)]));
+    const makers = new Map(authorities.map((a) => [a.id, a.by]));
     const replacedBy = new Map(
       rows
         .filter((r) => r.replaces)
@@ -496,6 +498,7 @@ export class PkiService
         replacedBy: replacedBy.get(row.serial) ?? null,
         servedOn: servedOn.get(row.serial) ?? [],
         now,
+        mayChange: !by || makers.get(row.authorityId) === by,
       }),
     );
   }
@@ -593,6 +596,7 @@ export class PkiService
       replacedBy: successor?.serial ?? null,
       servedOn: endpoints.map(endpointRef),
       now: Date.now(),
+      mayChange: !by || authority.createdBySubject === by,
     });
     return { row, authority, endpoints, view };
   }
@@ -1076,7 +1080,12 @@ export class PkiService
             }
           }
         }
-        return { inserted, pkcs12, issuer: issuerName(authority) };
+        return {
+          inserted,
+          pkcs12,
+          issuer: issuerName(authority),
+          mayChange: !by || authority.createdBySubject === by,
+        };
       },
     );
 
@@ -1088,6 +1097,7 @@ export class PkiService
         replacedBy: null,
         servedOn: [],
         now: Date.now(),
+        mayChange: issued.mayChange,
       }),
       pkcs12: issued.pkcs12,
       watching,
@@ -1497,6 +1507,7 @@ export function certificateView(
     replacedBy: string | null;
     servedOn: EndpointRef[];
     now: number;
+    mayChange: boolean;
   },
 ): CertificateView {
   return {
@@ -1522,6 +1533,7 @@ export function certificateView(
     replaces: row.replaces,
     replacedBy: ctx.replacedBy,
     servedOn: ctx.servedOn,
+    mayChange: ctx.mayChange,
   };
 }
 

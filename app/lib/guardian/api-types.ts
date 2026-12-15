@@ -1109,6 +1109,8 @@ export interface ApiCertificate {
   replaces: string | null
   replacedBy: string | null
   servedOn: ApiEndpointRef[]
+  /** Whether its reader may renew or revoke it: a manager only for an authority they made. */
+  mayChange: boolean
 }
 
 export interface ApiPkiEvent {

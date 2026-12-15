@@ -175,7 +175,7 @@ const SEEDS: Seed[] = [
   { cn: "vpn.office.example.gov", profile: "server", alg: "ecdsa-p256", ca: 0, issued: -90, days: 365, revoked: { days: -45, reason: "keyCompromise" } },
   { cn: "staging.office.example.gov", profile: "server", alg: "ml-dsa-65", ca: 0, issued: -100, days: 90 },
   { cn: "bench-1.lab.example.gov", profile: "server", alg: "ml-dsa-65", ca: 1, issued: -33, days: 30, by: "m.hale" },
-  { cn: "bench-2.lab.example.gov", profile: "server", alg: "ml-dsa-65", ca: 1, issued: -4, days: 60, by: "m.hale" },
+  { cn: "bench-2.lab.example.gov", profile: "server", alg: "ml-dsa-65", ca: 1, issued: -4, days: 60, by: "r.okafor" },
 ]
 
 const statusOf = (c: Pick<ApiCertificate, "revokedAt" | "notAfter">): CertStatus => {
@@ -223,6 +223,7 @@ export function createFixturePki() {
       replaces: null,
       replacedBy: null,
       servedOn: [],
+      mayChange: true,
     }
     cert.status = statusOf(cert)
     details.set(cert.serial, { sha256: colonHex(`${s.cn}:sha256`, 32), spkiSha256: colonHex(`${s.cn}:spki`, 32), sourceAddr: "10.4.0.12" })
@@ -302,6 +303,8 @@ export function createFixturePki() {
     servedOn: endpoints
       .filter((e) => e.served?.serial === c.serial)
       .map((e) => ({ id: e.id, host: e.host, port: e.port, serverName: e.serverName })),
+    // As the API's: either signs with its authority's key, so a manager may only for an authority they made.
+    mayChange: mineA(authorityOf(c.authorityId)),
   })
   /** Every certificate as `GET /pki/certificates` lists it: the soonest to end first. */
   const listed = () => [...certs].sort((x, y) => x.notAfter.localeCompare(y.notAfter)).map(certificateView)
@@ -428,6 +431,7 @@ export function createFixturePki() {
       replaces: ask.replaces,
       replacedBy: null,
       servedOn: [],
+      mayChange: true,
     }
     certs.push(cert)
     details.set(serial, { sha256: colonHex(`${serial}:sha256`, 32), spkiSha256: colonHex(`${serial}:spki`, 32), sourceAddr: "10.4.0.12" })
@@ -618,6 +622,9 @@ export function createFixturePki() {
         if (c === "der") return new PkiFile({ type: "application/pkix-cert", filename: `${base}.der`, text: h32(cert.serial, 64) })
         if (c === "ca") return new PkiFile({ type: "application/x-pem-file", filename: `${a.slug}-ca.pem`, text: a.tiers.map((t) => pem("CERTIFICATE", t.subject)).reverse().join("") })
       }
+      // As the API's `fromOwnAuthority`: either signs with its authority's key, which is its maker's.
+      if (cert && (b === "renew" || b === "revoke") && method === "POST" && !mineA(authorityOf(cert.authorityId)))
+        throw new FixtureRefusal(403, "Only whoever made its authority, or an admin, renews or revokes this certificate.")
       if (cert && b === "renew" && method === "POST") {
         const ask = body as { passphrase?: string; days?: number }
         if (cert.revokedAt) throw new FixtureRefusal(409, `${cert.serial} is revoked. Issue a new certificate instead of renewing it.`)

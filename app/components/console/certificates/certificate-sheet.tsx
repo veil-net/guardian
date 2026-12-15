@@ -169,14 +169,14 @@ function CertificateBody({ c, tabRef }: { c: ApiCertificateDetail; tabRef: React
       />
 
       <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3 sm:px-5">
-        {g.can.pkiManage && !revoked && (
+        {g.can.pkiManage && !revoked && c.mayChange && (
           <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke-certificate", serial: c.serial })}>
             Revoke certificate
           </Button>
         )}
         <span className="ml-auto flex flex-wrap gap-2">
           <DownloadMenu serial={c.serial} />
-          {g.can.pkiManage && !revoked && (
+          {g.can.pkiManage && !revoked && c.mayChange && (
             <Button onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>
               <RotateCwIcon data-icon="inline-start" />
               Renew

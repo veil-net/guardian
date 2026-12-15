@@ -320,6 +320,11 @@ export interface CertificateView {
   replaces: string | null;
   replacedBy: string | null;
   servedOn: EndpointRef[];
+  /**
+   * Whether its reader may renew or revoke it: either signs with its
+   * authority's key, so a manager may only for an authority they made.
+   */
+  mayChange: boolean;
 }
 
 export interface PkiEventView {
