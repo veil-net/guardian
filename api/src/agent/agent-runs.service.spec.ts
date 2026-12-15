@@ -89,7 +89,12 @@ describe('AgentRunsService', () => {
   const { client, statements, answers, reset } = pgStandIn();
   const readableRealmIds = jest.fn(() => Promise.resolve(readable));
   /** Which accounts the caller sees on Service accounts: every one unless a spec bounds it, as a manager's. */
-  let bound: ((sa: { scopes: readonly string[] }) => boolean) | null;
+  let bound:
+    | ((sa: {
+        scopes: readonly string[];
+        agentOwner?: string | null;
+      }) => boolean)
+    | null;
   const realmAccess = {
     readableRealmIds,
     serviceAccountBound: jest.fn(() => Promise.resolve(bound)),
@@ -249,13 +254,11 @@ describe('AgentRunsService', () => {
       await service().runs(AUDITOR, { task: 'hunt', owner: 'alice-sub' });
       const select = statements.find((s) => /from "agent_runs"/.test(s.text))!;
       expect(select.values[0]).toBe('alice-sub');
-      // A manager names only the agents of the accounts they manage.
+      // A manager names only their own agent.
       bound = () => false;
       await expect(
         service().runs(MANAGER, { task: 'hunt', owner: 'root-sub' }),
-      ).rejects.toThrow(
-        'A manager reads the agents only of the service accounts they manage.',
-      );
+      ).rejects.toThrow('A manager reads only their own agent.');
       await expect(
         service().runs(HUNTER, { task: 'hunt', owner: 'alice-sub' }),
       ).rejects.toThrow(/only its own/);
@@ -754,30 +757,28 @@ describe('AgentRunsService', () => {
       );
     });
 
-    it('shows a manager only their own agent and those whose account is within what they hold', async () => {
+    it('shows a manager only their own agent, asking whose each is', async () => {
       const within = {
         id: 'sa-in',
         realmScope: 'specific',
         realmIds: [REALM],
         scopes: ['nodes:read'],
       };
-      const beyond = { ...within, id: 'sa-out', scopes: ['inventory:write'] };
       people = [
         agentOf('root-sub'),
         agentOf('alice-sub', 30),
         { ...agentOf('bob-sub'), account: within as never },
-        { ...agentOf('carol-sub'), account: beyond as never },
       ];
-      bound = (sa) => sa.scopes.every((p) => p !== 'inventory:write');
+      // As `RealmAccessService.serviceAccountBound` answers: another
+      // person's agent is its owner's or an admin's.
+      bound = (sa) => (sa.agentOwner ?? 'alice-sub') === 'alice-sub';
       const seen = await service().everyone(MANAGER);
-      expect(seen.map((a) => a.owner)).toEqual(['alice-sub', 'bob-sub']);
-      await expect(service().state(MANAGER, 'bob-sub')).resolves.toBeDefined();
-      await expect(service().state(MANAGER, 'carol-sub')).rejects.toThrow(
-        'A manager reads the agents only of the service accounts they manage.',
-      );
-      await expect(service().state(MANAGER, 'root-sub')).rejects.toThrow(
-        'A manager reads the agents only of the service accounts they manage.',
-      );
+      expect(seen.map((a) => a.owner)).toEqual(['alice-sub']);
+      for (const owner of ['bob-sub', 'root-sub']) {
+        await expect(service().state(MANAGER, owner)).rejects.toThrow(
+          'A manager reads only their own agent.',
+        );
+      }
     });
 
     it('works out the caller’s realms once for every agent', async () => {

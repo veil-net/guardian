@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -13,13 +14,16 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
 import {
+  delegablePermissions,
   hasPermission,
-  resolveHumanPermissions,
   serviceAccountCatalogue,
+  type Permission,
 } from '../auth/permissions';
-import { RealmAccessService } from '../auth/realm-access.service';
 import {
-  GuardianRole,
+  RealmAccessService,
+  type BoundedServiceAccount,
+} from '../auth/realm-access.service';
+import {
   SERVICE_ACCOUNT_SCOPES,
   isUserOnlyRole,
   type PrincipalRole,
@@ -76,14 +80,30 @@ export interface AdminChoices {
 
 const NO_CHOICES: AdminChoices = { withheld: [], granted: [] };
 
-/** How an admin's change of an account is checked, where it needs more than the store. */
-export interface AdminChangeOptions {
+/** How a person's change of an account is checked, where it needs more than the store. */
+export interface AdminChangeOptions extends Within {
   /**
    * The roles a person's agent's owner holds now, as Keycloak has them: a
    * privilege an admin gives the agent must be one they hold.
    */
   ownerRoles?: (subject: string) => Promise<readonly PrincipalRole[]>;
 }
+
+/** What a person may reach (`RealmAccessService.serviceAccountBound`), checked in the change's own turn. */
+export interface Within {
+  /**
+   * Whether the account is within what the person changing it may reach:
+   * as it stands (not found otherwise) and, for a change, as it would be
+   * (refused otherwise). Absent: every account (an admin's, or guardian's).
+   */
+  within?: ((sa: BoundedServiceAccount) => boolean) | null;
+}
+
+/** A manager's change that would take an account beyond what they may hand on. */
+export const beyondManager = () =>
+  new ForbiddenException(
+    'A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give.',
+  );
 
 @Injectable()
 export class ServiceAccountsService {
@@ -377,6 +397,11 @@ export class ServiceAccountsService {
 
       const currentRealms =
         (await this.loadRealmIds([existing.id])).get(existing.id) ?? [];
+      const agentOwner = await this.assertWithin(
+        existing,
+        currentRealms,
+        options,
+      );
       const record =
         typeof change === 'function' && from === 'agent'
           ? await this.agentRecord(existing.id)
@@ -388,8 +413,8 @@ export class ServiceAccountsService {
               record?.pausedByTasks ?? false,
               record
                 ? {
-                    withheld: record.withheldScopes ?? [],
-                    granted: record.grantedScopes ?? [],
+                    withheld: record.withheldScopes,
+                    granted: record.grantedScopes,
                   }
                 : NO_CHOICES,
             )
@@ -407,6 +432,17 @@ export class ServiceAccountsService {
       this.validateRealmScope(nextRealmScope, nextRealmIds);
       if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
+      }
+      if (
+        options.within &&
+        !options.within({
+          realmScope: nextRealmScope,
+          realmIds: nextRealmIds,
+          scopes: body.scopes ?? existing.scopes,
+          agentOwner,
+        })
+      ) {
+        throw beyondManager();
       }
       if (
         nextRealmScope === 'owned-nodes' &&
@@ -583,13 +619,15 @@ export class ServiceAccountsService {
   /**
    * Whose agent an account a person (an admin, or its owner) is changing is,
    * when that matters. An agent is a service account made for its owner, and
-   * either may change it as any other, within what its owner holds: a
-   * privilege their role does not hold is refused, naming it, and what they
-   * took off or gave is kept (`choices`), so its tasks and the hourly follow
-   * leave it so. A change of its realms that adds one its owner, a manager of
-   * some realms, does not operate is refused (realms it holds already, sent
-   * back unchanged, are no change). Enabling, disabling or revoking it is
-   * theirs, whatever its tasks.
+   * either may change it as any other, within what its owner holds now: a
+   * privilege or realm it is given must be one its owner's role delegates
+   * (`delegablePermissions`) or one they operate, their own nodes alone for
+   * a user's; enabling it judges the whole of it so, an owner who holds
+   * nothing now included. Refused otherwise, naming what is beyond; what only
+   * narrows it never is (a realm it still holds that its owner no longer
+   * operates is the hourly follow's). Bounded to its owner's nodes it is a
+   * user's alone. What they took off or
+   * gave is kept (`choices`), so its tasks and the hourly follow leave it so.
    */
   private async agentOf(
     existing: ServiceAccountRow,
@@ -608,7 +646,12 @@ export class ServiceAccountsService {
     const on = next ? next.filter((s) => !existing.scopes.includes(s)) : [];
     const scopes = off.length > 0 || on.length > 0;
     const adds = added(existing, currentRealms, realmScope, realmIds);
-    if (!scopes && !adds && body.enabled === undefined) return null;
+    const toOwnedNodes =
+      realmScope === 'owned-nodes' && existing.realmScope !== 'owned-nodes';
+    const enables = body.enabled === true && !existing.enabled;
+    if (!scopes && !adds && !toOwnedNodes && body.enabled === undefined) {
+      return null;
+    }
     const [agent] = await this.db
       .select({
         ownerSubject: agentAccounts.ownerSubject,
@@ -620,31 +663,61 @@ export class ServiceAccountsService {
       .where(eq(agentAccounts.serviceAccountId, existing.id))
       .limit(1);
     if (!agent) return null;
-    let choices:
-      { withheldScopes: string[]; grantedScopes: string[] } | undefined;
-    if (scopes) {
-      if (on.length > 0) {
-        if (!options.ownerRoles) {
-          throw new ServiceUnavailableException(
-            `Could not check what ${agent.ownerName} holds, so ${existing.name} was not changed.`,
-          );
-        }
-        const held = resolveHumanPermissions(
-          await options.ownerRoles(agent.ownerSubject),
+    if (toOwnedNodes || enables || on.length > 0 || adds) {
+      const roles = await this.ownerRolesOf(agent, existing, options);
+      const refuse = (what: string) =>
+        new ConflictException(
+          `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: ${what}.`,
         );
-        const beyond = on.filter((s) => !hasPermission(held, s));
-        if (beyond.length > 0) {
-          throw new ConflictException(
-            `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: ${agent.ownerName} does not hold ${beyond.join(', ')}.`,
-          );
+      const user = isUserOnlyRole(roles);
+      if (realmScope === 'owned-nodes' && !user && (toOwnedNodes || enables)) {
+        throw refuse(
+          `only a user's agent is bounded to their own nodes, and ${agent.ownerName} is not a user alone`,
+        );
+      }
+      // Enabled, the whole of it is judged; otherwise what is given.
+      const result: readonly string[] = next ?? existing.scopes;
+      const held = delegablePermissions(roles);
+      const beyond = (enables ? result : on).filter(
+        (s) => !hasPermission(held, s as Permission),
+      );
+      if (beyond.length > 0) {
+        throw refuse(`${agent.ownerName} does not hold ${beyond.join(', ')}`);
+      }
+      if (enables || adds) {
+        if (user) {
+          if (realmScope !== 'owned-nodes') {
+            throw refuse(`it may see only ${agent.ownerName}'s own nodes`);
+          }
+        } else {
+          const operated = await this.realmAccess.operatedRealmIds({
+            subject: agent.ownerSubject,
+            roles: [...roles],
+          });
+          const judged = enables ? whole(realmScope, realmIds) : adds;
+          const outside =
+            operated === null || judged === null
+              ? undefined
+              : typeof judged === 'string'
+                ? judged
+                : judged.find((id) => !operated.includes(id));
+          if (outside) {
+            throw refuse(
+              `it may see only the realms ${agent.ownerName} operates, and not ${outside}`,
+            );
+          }
         }
       }
-      const withheld = agent.withheldScopes ?? [];
-      const granted = agent.grantedScopes ?? [];
-      // One put back that an admin took off is as it was before; any other
-      // one given is the admin's, and stays when a task goes off.
-      const given: readonly string[] = on;
-      choices = {
+    }
+    if (!scopes) return { ownerName: agent.ownerName };
+    const withheld = agent.withheldScopes;
+    const granted = agent.grantedScopes;
+    const given: readonly string[] = on;
+    // One put back that was taken off is as it was before, its tasks' to
+    // decide; any other one given stays when a task goes off.
+    return {
+      ownerName: agent.ownerName,
+      choices: {
         withheldScopes: [
           ...withheld.filter((s) => !given.includes(s)),
           ...off.filter((s) => !withheld.includes(s)),
@@ -653,59 +726,40 @@ export class ServiceAccountsService {
           ...granted.filter((s) => !off.includes(s)),
           ...on.filter((s) => !withheld.includes(s) && !granted.includes(s)),
         ],
-      };
-    }
-    if (adds) {
-      // A user's agent, bounded to their nodes, sees no realm beyond them.
-      if (existing.realmScope === 'owned-nodes') {
-        if (!options.ownerRoles) {
-          throw new ServiceUnavailableException(
-            `Could not check what ${agent.ownerName} holds, so ${existing.name} was not changed.`,
-          );
-        }
-        if (isUserOnlyRole(await options.ownerRoles(agent.ownerSubject))) {
-          throw new ConflictException(
-            `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only ${agent.ownerName}'s own nodes.`,
-          );
-        }
-      }
-      const operated = await this.operatedBy(agent.ownerSubject);
-      const outside =
-        operated === null
-          ? undefined
-          : adds === 'every realm' || adds === 'the realms it creates'
-            ? adds
-            : adds.find((id) => !operated.includes(id));
-      if (outside) {
-        throw new ConflictException(
-          `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only the realms ${agent.ownerName} operates, and not ${outside}.`,
-        );
-      }
-    }
-    return { ownerName: agent.ownerName, ...(choices ? { choices } : {}) };
+      },
+    };
   }
 
-  /**
-   * The realms an agent's owner operates when they are a manager of some
-   * realms; null when they may give it every realm. Read from their realm
-   * scope: a manager limited to some realms, or an admin whose scope the
-   * agency IdP left behind, is held to the realms they operate (a refusal,
-   * never a widening, on that guess; their own task turned on re-scopes it).
-   */
-  private async operatedBy(ownerSubject: string): Promise<string[] | null> {
-    const scope = await this.realmAccess.managerRealmScope({
-      subject: ownerSubject,
-      roles: [GuardianRole.Manager],
-    });
-    if (scope === 'all') return null;
-    return (await this.realmAccess.membershipsForSubject(ownerSubject))
-      .filter((m) => m.access === 'operator')
-      .map((m) => m.realmId);
+  /** The roles an agent's owner holds now; unavailable (503) when they cannot be read. */
+  private async ownerRolesOf(
+    agent: { ownerSubject: string; ownerName: string },
+    existing: ServiceAccountRow,
+    { ownerRoles }: AdminChangeOptions,
+  ): Promise<readonly PrincipalRole[]> {
+    const unavailable = () =>
+      new ServiceUnavailableException(
+        `Could not check what ${agent.ownerName} holds, so ${existing.name} was not changed.`,
+      );
+    if (!ownerRoles) throw unavailable();
+    try {
+      return await ownerRoles(agent.ownerSubject);
+    } catch (error) {
+      if (error instanceof NotFoundException) return [];
+      this.logger.warn(
+        `Could not read ${agent.ownerName}'s roles: ${String(error)}`,
+      );
+      throw unavailable();
+    }
   }
 
-  async rotate(id: string, actor: Actor): Promise<RotatedServiceAccountView> {
+  async rotate(
+    id: string,
+    actor: Actor,
+    options: Within = {},
+  ): Promise<RotatedServiceAccountView> {
     return this.changes.run(async () => {
       const existing = await this.requireRow(id);
+      await this.assertWithin(existing, null, options);
       if (existing.revokedAt !== null) {
         throw new ConflictException(
           'Cannot rotate secret for a revoked service account.',
@@ -739,9 +793,10 @@ export class ServiceAccountsService {
     });
   }
 
-  async revoke(id: string, actor: Actor): Promise<void> {
+  async revoke(id: string, actor: Actor, options: Within = {}): Promise<void> {
     await this.changes.run(async () => {
       const existing = await this.requireRow(id);
+      await this.assertWithin(existing, null, options);
       if (existing.revokedAt !== null) {
         throw new ConflictException('Service account is already revoked.');
       }
@@ -784,6 +839,55 @@ export class ServiceAccountsService {
         throw error;
       }
     });
+  }
+
+  /**
+   * Whose agent each account named is: the owner, or none for an account
+   * that is no person's agent.
+   */
+  async agentOwners(ids: readonly string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db
+      .select({
+        serviceAccountId: agentAccounts.serviceAccountId,
+        ownerSubject: agentAccounts.ownerSubject,
+      })
+      .from(agentAccounts)
+      .where(inArray(agentAccounts.serviceAccountId, [...ids]));
+    return new Map(
+      rows.flatMap((r) =>
+        r.serviceAccountId ? [[r.serviceAccountId, r.ownerSubject]] : [],
+      ),
+    );
+  }
+
+  /**
+   * Refuses, as not found, an account beyond what the person changing it
+   * may reach (`within`), as this turn finds it. Answers whose agent it is.
+   */
+  private async assertWithin(
+    existing: ServiceAccountRow,
+    currentRealms: readonly string[] | null,
+    { within }: Within,
+  ): Promise<string | null> {
+    if (!within) return null;
+    const realmIds =
+      currentRealms ??
+      (await this.loadRealmIds([existing.id])).get(existing.id) ??
+      [];
+    const agentOwner =
+      (await this.agentOwners([existing.id])).get(existing.id) ?? null;
+    if (
+      !within({
+        realmScope: existing.realmScope,
+        realmIds,
+        scopes: existing.scopes,
+        agentOwner,
+      })
+    ) {
+      throw new NotFoundException('Service account not found');
+    }
+    return agentOwner;
   }
 
   private validateRealmScope(
@@ -979,13 +1083,24 @@ function assertSomeChange(body: UpdateServiceAccountDto): void {
  * named that it does not hold; nothing for the same realms sent back, or for
  * fewer than every realm.
  */
+/** Every realm an account sees, as `added` names them: for an enable, judged whole. */
+function whole(
+  realmScope: ServiceAccountRealmScope,
+  realmIds: readonly string[],
+): 'every realm' | 'the realms it creates' | readonly string[] | null {
+  if (realmScope === 'all') return 'every realm';
+  if (realmScope === 'own-created') return 'the realms it creates';
+  if (realmScope === 'owned-nodes') return null;
+  return realmIds;
+}
+
 function added(
   existing: Pick<ServiceAccountRow, 'realmScope'>,
   currentRealms: readonly string[],
   realmScope: ServiceAccountRealmScope,
   realmIds: readonly string[],
 ): 'every realm' | 'the realms it creates' | string[] | null {
-  // Its owner's nodes are the narrowest any agent sees.
+  // Its owner's nodes: a user's agent's alone (`agentOf`), never a realm.
   if (realmScope === 'owned-nodes') return null;
   if (realmScope !== 'specific') {
     if (realmScope === existing.realmScope) return null;

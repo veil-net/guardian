@@ -8,8 +8,8 @@ import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
+  delegablePermissions,
   hasPermission,
-  resolveHumanPermissions,
   type Permission,
 } from './permissions';
 import { nodeOwnerOf } from './node-owner';
@@ -25,6 +25,7 @@ import {
 } from '../database/schema';
 import {
   isAdminRole,
+  GuardianRole,
   isAuditorOnlyRole,
   isManagerRole,
   isUserOnlyRole,
@@ -32,11 +33,13 @@ import {
   type GuardianPrincipal,
 } from './roles';
 
-/** What bounds a service account: its realms and its privileges. */
+/** What bounds a service account: its realms, its privileges, and whose AI agent it is, if anyone's. */
 export interface BoundedServiceAccount {
   realmScope: string;
   realmIds: readonly string[];
   scopes: readonly string[];
+  /** The person whose agent it is: theirs or an admin's alone to manage. */
+  agentOwner?: string | null;
 }
 
 export interface UserRealmMembership {
@@ -88,6 +91,18 @@ export class RealmAccessService {
   }
 
   /**
+   * Whether a person reads everyone's records whole: an admin, or anyone
+   * holding the auditor role, a manager who is an auditor too included (what
+   * they change is still a manager's). Never a service account.
+   */
+  readsEveryone(user: GuardianPrincipal): boolean {
+    return (
+      !this.isServiceAccount(user) &&
+      (isAdminRole(user.roles) || user.roles.includes(GuardianRole.Auditor))
+    );
+  }
+
+  /**
    * Returns `'specific'` when a non-admin `guardian-manager` has been explicitly
    * locked to allocated sub-realms in `account_realm_scopes`; `'all'` otherwise.
    */
@@ -124,11 +139,6 @@ export class RealmAccessService {
   }
 
   /**
-   * Ensures deployment-wide routes (PKI, global audit, cross-realm reports,
-   * global accounts) are reachable only by principals with all-realms access
-   * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
-   */
-  /**
    * What describes the whole stack, the Audit product's records and reports,
    * read by whoever's role reads it: every manager (Q5), an auditor, an
    * admin. A service account still needs every realm; anyone else, none.
@@ -145,18 +155,17 @@ export class RealmAccessService {
       : Promise.reject(new ForbiddenException(message));
   }
 
+  /**
+   * Ensures deployment-wide routes (cross-realm reports, the compliance
+   * writes) are reachable only by principals with all-realms access
+   * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
+   */
   async assertAllRealms(
     user: GuardianPrincipal,
     message = 'Deployment-wide access requires access to all realms.',
   ): Promise<void> {
-    if (this.isServiceAccount(user)) {
-      if (user.realmScope !== 'all') throw new ForbiddenException(message);
-      return;
-    }
-    if (!onTheLadder(user.roles) || this.isUserOnly(user)) {
-      throw new ForbiddenException(message);
-    }
-    if (await this.isScopedManager(user)) {
+    await this.assertStackReader(user, message);
+    if (!this.isServiceAccount(user) && (await this.isScopedManager(user))) {
       throw new ForbiddenException(message);
     }
   }
@@ -411,23 +420,27 @@ export class RealmAccessService {
   }
 
   /**
-   * Which service accounts a person sees and changes: `null` for an admin or
-   * an auditor (every one; what they may do with it is their permissions'),
-   * and for a manager only those within what they hold, the realms they
-   * operate (any realm boundary, for a manager of every realm; specific sub-
-   * realms they operate otherwise) and the privileges their role holds. No
-   * one else sees any.
+   * Which service accounts a person sees and changes: `null` for an admin,
+   * and for reading, anyone who reads everyone (`readsEveryone`); for a
+   * manager only those within what they may hand on: the realms they operate
+   * (any realm boundary, for a manager of every realm; specific sub-realms
+   * they operate otherwise), the privileges their role delegates
+   * (`delegablePermissions`), and no other person's AI agent, which is its
+   * owner's or an admin's. No one else sees any.
    */
   async serviceAccountBound(
     user: GuardianPrincipal,
+    purpose: 'read' | 'write' = 'write',
   ): Promise<((sa: BoundedServiceAccount) => boolean) | null> {
-    if (this.isAdmin(user) || this.isAuditorOnly(user)) return null;
+    if (this.isAdmin(user)) return null;
+    if (purpose === 'read' && this.readsEveryone(user)) return null;
     if (this.isServiceAccount(user) || !isManagerRole(user.roles)) {
       return () => false;
     }
     const operated = await this.operatedRealmIds(user);
-    const held = resolveHumanPermissions(user.roles);
+    const held = delegablePermissions(user.roles);
     return (sa) =>
+      (sa.agentOwner == null || sa.agentOwner === user.subject) &&
       sa.scopes.every((s) => hasPermission(held, s as Permission)) &&
       (operated === null ||
         (sa.realmScope === 'specific' &&

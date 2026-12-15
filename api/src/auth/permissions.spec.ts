@@ -6,6 +6,7 @@ import {
   hasPermission,
   isPermission,
   isServiceAccountPermission,
+  delegablePermissions,
   resolveHumanPermissions,
   resolvePrincipalPermissions,
   type Permission,
@@ -104,34 +105,52 @@ describe('RBAC resource catalogue', () => {
     // Admin holds every permission in the catalogue.
     expect(ROLE_PERMISSIONS[GuardianRole.Admin]).toEqual(ALL_PERMISSIONS);
 
-    // Auditor holds read-only permissions (no write, no stack).
-    const auditorPerms = ROLE_PERMISSIONS[GuardianRole.Auditor];
-    expect(auditorPerms.every((p) => p.endsWith(':read'))).toBe(true);
-    expect(auditorPerms).not.toContain('stack:read');
-    expect(auditorPerms).toContain('service-accounts:read');
-    expect(auditorPerms).toContain('audit-logs:read');
-    expect(auditorPerms).toContain('compliance:read');
-
-    // Manager operates fleet, endpoints, and certificates, without global audit logs or admin-only writes.
-    const managerPerms = ROLE_PERMISSIONS[GuardianRole.Manager];
-    expect(managerPerms).toContain('nodes:write');
-    expect(managerPerms).toContain('endpoints:write');
-    expect(managerPerms).toContain('pki-certificates:write');
-    expect(managerPerms).not.toContain('realms:write');
-    expect(managerPerms).not.toContain('node-control:write');
-    // People: the users of their realms (AccountsController), never a role.
-    expect(managerPerms).toContain('accounts:write');
-    // Service accounts: those within their realms and privileges (ServiceAccountsController).
-    expect(managerPerms).toContain('service-accounts:read');
-    expect(managerPerms).toContain('service-accounts:write');
-    // Certificates: the authorities, certificates and endpoints they made (PkiController).
-    expect(managerPerms).toContain('pki-authorities:write');
-    // Activity in their scope, and the Audit product read whole (Q5 B).
-    expect(managerPerms).toContain('audit-logs:read');
-    expect(managerPerms).toContain('compliance:read');
-    expect(managerPerms).toContain('audit-workspaces:read');
-    expect(managerPerms).not.toContain('compliance:write');
-    expect(managerPerms).not.toContain('stack:read');
+    // Auditor and manager, pinned whole: anything added or taken off is
+    // a decision, not drift.
+    expect(ROLE_PERMISSIONS[GuardianRole.Auditor]).toEqual([
+      'realms:read',
+      'nodes:read',
+      'node-control:read',
+      'realm-members:read',
+      'flow-records:read',
+      'findings:read',
+      'telemetry:read',
+      'inventory:read',
+      'endpoints:read',
+      'accounts:read',
+      'service-accounts:read',
+      'pki-authorities:read',
+      'pki-certificates:read',
+      'audit-logs:read',
+      'compliance:read',
+      'audit-workspaces:read',
+    ]);
+    // A manager: fleet operations, the people and service accounts of their
+    // realms, the PKI they made, Activity in scope and the Audit product
+    // read whole (Q5 B); never a realm's making or its members (L2).
+    expect(ROLE_PERMISSIONS[GuardianRole.Manager]).toEqual([
+      'realms:read',
+      'nodes:read',
+      'nodes:write',
+      'node-control:read',
+      'flow-records:read',
+      'findings:write',
+      'telemetry:read',
+      'inventory:read',
+      'endpoints:read',
+      'endpoints:write',
+      'accounts:read',
+      'accounts:write',
+      'service-accounts:read',
+      'service-accounts:write',
+      'pki-authorities:read',
+      'pki-authorities:write',
+      'pki-certificates:read',
+      'pki-certificates:write',
+      'audit-logs:read',
+      'compliance:read',
+      'audit-workspaces:read',
+    ]);
 
     // User reads realms, nodes, and telemetry (blocks are allowed explicitly),
     // and their own nodes' flow records and findings (Q8 A): the findings
@@ -149,9 +168,30 @@ describe('RBAC resource catalogue', () => {
     expect(resolveHumanPermissions([EXTERNAL_AUDITOR])).toEqual([]);
   });
 
+  it('leaves what a manager reaches only in part to an admin to delegate', () => {
+    // An account of every realm holding one would reach all of it: every
+    // authority, certificate and endpoint, and the stack's records.
+    const manager = delegablePermissions([GuardianRole.Manager]);
+    for (const p of [
+      'pki-authorities:read',
+      'pki-certificates:write',
+      'endpoints:read',
+      'audit-logs:read',
+    ] as Permission[]) {
+      expect(manager).not.toContain(p);
+    }
+    expect(manager).toContain('nodes:write');
+    expect(manager).toContain('findings:write');
+    expect(delegablePermissions([GuardianRole.Admin])).toEqual(ALL_PERMISSIONS);
+    expect(delegablePermissions([GuardianRole.User])).toEqual(
+      resolveHumanPermissions([GuardianRole.User]),
+    );
+  });
+
   it('grants the flow store and findings as the agent design gives them', () => {
-    // flow-records: read only, by an auditor, a manager and an admin.
-    // findings: read by those three, written by a manager and an admin.
+    // flow-records: read only, by every role (a user, their own nodes').
+    // findings: read by every role, written by a manager and an admin, and
+    // a user's agent (a person's own change needs a realm's operator).
     // inventory: written by an admin, or an agent's service account alone.
     const holds = (role: GuardianRole) => resolveHumanPermissions([role]);
     expect(holds(GuardianRole.Admin)).toEqual(

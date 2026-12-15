@@ -207,7 +207,7 @@ describe('RealmAccessService', () => {
       scopes: string[] = ['nodes:read'],
     ) => ({ realmScope, realmIds, scopes });
     await expect(svc.serviceAccountBound(admin)).resolves.toBeNull();
-    await expect(svc.serviceAccountBound(auditor)).resolves.toBeNull();
+    await expect(svc.serviceAccountBound(auditor, 'read')).resolves.toBeNull();
     const everyRealm = (await svc.serviceAccountBound(manager))!;
     expect(everyRealm(sa('all', []))).toBe(true);
     expect(everyRealm(sa('all', [], ['inventory:write']))).toBe(false);
@@ -220,6 +220,47 @@ describe('RealmAccessService', () => {
     expect(scoped(sa('specific', ['sub-1'], ['realms:write']))).toBe(false);
     const none = (await svc.serviceAccountBound(nodeUser))!;
     expect(none(sa('all', []))).toBe(false);
+  });
+
+  it('never lets a manager reach PKI, endpoints or the records through a service account, nor another person’s agent', async () => {
+    const svc = new RealmAccessService(fakeDb([[], []]) as never);
+    const everyRealm = (await svc.serviceAccountBound(manager))!;
+    // What a manager reaches only by who made it, or a part of: an account
+    // of every realm holding it would reach every admin's.
+    for (const scope of [
+      'pki-authorities:write',
+      'pki-certificates:read',
+      'endpoints:write',
+      'audit-logs:read',
+    ]) {
+      expect(
+        everyRealm({ realmScope: 'all', realmIds: [], scopes: [scope] }),
+      ).toBe(false);
+    }
+    // An agent is its owner's or an admin's to manage: a manager's own.
+    const agent = (agentOwner: string) => ({
+      realmScope: 'all',
+      realmIds: [],
+      scopes: ['nodes:read'],
+      agentOwner,
+    });
+    expect(everyRealm(agent('u-manager'))).toBe(true);
+    expect(everyRealm(agent('u-admin'))).toBe(false);
+    expect(everyRealm(agent('u-other-manager'))).toBe(false);
+  });
+
+  it('reads as an auditor for one who is a manager and an auditor both (L4)', async () => {
+    const svc = new RealmAccessService(fakeDb([]) as never);
+    const both: GuardianPrincipal = {
+      subject: 'u-both',
+      roles: [GuardianRole.Manager, GuardianRole.Auditor, GuardianRole.User],
+    };
+    expect(svc.readsEveryone(both)).toBe(true);
+    expect(svc.readsEveryone(auditor)).toBe(true);
+    expect(svc.readsEveryone(admin)).toBe(true);
+    expect(svc.readsEveryone(manager)).toBe(false);
+    expect(svc.readsEveryone(saAll)).toBe(false);
+    await expect(svc.serviceAccountBound(both, 'read')).resolves.toBeNull();
   });
 
   it('lets every person who reads the Audit product read it whole, a scoped manager too; a service account needs every realm', async () => {

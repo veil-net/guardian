@@ -456,7 +456,7 @@ describe('ServiceAccountsService & prefix fence', () => {
             'realms:read',
             'flow-records:read',
             'findings:write',
-            'endpoints:read',
+            'telemetry:read',
           ],
         },
         actor,
@@ -465,7 +465,7 @@ describe('ServiceAccountsService & prefix fence', () => {
       );
       expect(sets).toContainEqual({
         withheldScopes: [],
-        grantedScopes: ['endpoints:read'],
+        grantedScopes: ['telemetry:read'],
       });
       expect(ownerRoles).toHaveBeenCalledWith('alice-sub');
 
@@ -559,12 +559,8 @@ describe('ServiceAccountsService & prefix fence', () => {
       agent = true,
     ) => {
       const realmAccess = {
-        managerRealmScope: jest.fn(() => Promise.resolve(scope)),
-        membershipsForSubject: jest.fn(() =>
-          Promise.resolve([
-            { realmId: OPERATED, realmName: 'a', access: 'operator' },
-            { realmId: VIEWED, realmName: 'b', access: 'viewer' },
-          ]),
+        operatedRealmIds: jest.fn(() =>
+          Promise.resolve(scope === 'all' ? null : [OPERATED]),
         ),
       };
       let named: string[] = [];
@@ -610,7 +606,9 @@ describe('ServiceAccountsService & prefix fence', () => {
       );
       const update = (
         body: Record<string, unknown>,
-        options: Parameters<ServiceAccountsService['update']>[4] = {},
+        options: Parameters<ServiceAccountsService['update']>[4] = {
+          ownerRoles: () => Promise.resolve([GuardianRole.Manager]),
+        },
       ) => {
         named = (body.realmIds as string[] | undefined) ?? [];
         return service.update('sa-uuid-1', body, actor, 'admin', options);
@@ -637,7 +635,7 @@ describe('ServiceAccountsService & prefix fence', () => {
       await expect(
         within.update({ realmScope: 'specific', realmIds: [OPERATED] }),
       ).resolves.toBeDefined();
-      expect(within.realmAccess.managerRealmScope).toHaveBeenCalledWith(
+      expect(within.realmAccess.operatedRealmIds).toHaveBeenCalledWith(
         expect.objectContaining({ subject: 'alice-sub' }),
       );
 
@@ -660,7 +658,7 @@ describe('ServiceAccountsService & prefix fence', () => {
           expiresInDays: 30,
         }),
       ).resolves.toBeDefined();
-      expect(all.realmAccess.managerRealmScope).not.toHaveBeenCalled();
+      expect(all.realmAccess.operatedRealmIds).not.toHaveBeenCalled();
 
       // A realm it still holds that its owner no longer operates (a follow
       // that failed) is not the admin's to untick before saving.
@@ -742,29 +740,217 @@ describe('ServiceAccountsService & prefix fence', () => {
     });
   });
 
-  it('enables a person’s agent whatever its tasks, as any service account', async () => {
-    const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
-    const { db, sets } = tableDb(
-      {
-        service_accounts: [[saRow(['realms:read'], { enabled: false })]],
-        agent_accounts: [[agentRow]],
-        // Every task off.
-        agent_tasks: [[]],
-      },
-      [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
-    );
-    const service = new ServiceAccountsService(
-      db as never,
-      { setEnabled: jest.fn() } as never,
-      { revoke: jest.fn() } as never,
-      { get: () => 'https://guardian.example' } as never,
-      noRealms,
-    );
-    await expect(
-      service.update('sa-uuid-1', { enabled: true }, actor),
-    ).resolves.toBeDefined();
-    // The person's enable is theirs: no longer one its tasks paused.
-    expect(sets).toContainEqual({ pausedByTasks: false });
+  describe('enabling a person’s agent', () => {
+    const agentRow = {
+      ownerSubject: 'alice-sub',
+      ownerName: 'alice',
+      withheldScopes: [],
+      grantedScopes: [],
+    };
+    const svc = (
+      scopes: string[],
+      over: Record<string, unknown> = {},
+      operated: string[] | null = null,
+    ) => {
+      const { db, sets } = tableDb(
+        {
+          service_accounts: [[saRow(scopes, { enabled: false, ...over })]],
+          agent_accounts: [[agentRow], [agentRow]],
+          // Every task off.
+          agent_tasks: [[]],
+        },
+        [[{ id: 'evt-1' }], [saRow(scopes)], []],
+      );
+      const setEnabled = jest.fn();
+      const service = new ServiceAccountsService(
+        db as never,
+        { setEnabled } as never,
+        { revoke: jest.fn() } as never,
+        { get: () => 'https://guardian.example' } as never,
+        { operatedRealmIds: () => Promise.resolve(operated) } as never,
+      );
+      return { service, sets, setEnabled };
+    };
+    const roles = (r: GuardianRole[]) => ({
+      ownerRoles: () => Promise.resolve(r),
+    });
+
+    it('enables it whatever its tasks, as any service account, within what its owner holds', async () => {
+      const { service, sets } = svc(['realms:read']);
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { enabled: true },
+          actor,
+          'admin',
+          roles([GuardianRole.Manager]),
+        ),
+      ).resolves.toBeDefined();
+      // The person's enable is theirs: no longer one its tasks paused.
+      expect(sets).toContainEqual({ pausedByTasks: false });
+    });
+
+    it('refuses to enable one whose owner now holds nothing, or less than it, and writes nothing', async () => {
+      // Disabled, deleted or stripped of their role: the hourly follow paused
+      // it, and an enable would leave it reading for no one.
+      for (const [owner, scopes, named] of [
+        [[], ['realms:read'], 'realms:read'],
+        [
+          [GuardianRole.User],
+          ['realms:read', 'inventory:read'],
+          'inventory:read',
+        ],
+      ] as const) {
+        const { service, sets, setEnabled } = svc([...scopes], {
+          realmScope: owner.length ? 'owned-nodes' : 'all',
+        });
+        await expect(
+          service.update(
+            'sa-uuid-1',
+            { enabled: true },
+            actor,
+            'admin',
+            roles([...owner]),
+          ),
+        ).rejects.toThrow(
+          `agent-root is alice's AI agent, which never holds more than its owner: alice does not hold ${named}.`,
+        );
+        expect(sets).toEqual([]);
+        expect(setEnabled).not.toHaveBeenCalled();
+      }
+    });
+
+    it('refuses to enable one seeing realms its owner no longer operates', async () => {
+      const { service } = svc(['realms:read'], {}, ['lab']);
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { enabled: true },
+          actor,
+          'owner',
+          roles([GuardianRole.Manager]),
+        ),
+      ).rejects.toThrow(/only the realms alice operates, and not every realm/);
+    });
+
+    it('never gives anyone’s agent but a user’s their own nodes alone', async () => {
+      const { service } = svc(['realms:read'], { enabled: true });
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { realmScope: 'owned-nodes' },
+          actor,
+          'owner',
+          roles([GuardianRole.Manager]),
+        ),
+      ).rejects.toThrow(/only a user's agent is bounded to their own nodes/);
+    });
+
+    it('never gives a manager’s agent what a manager reaches only in part', async () => {
+      const { service } = svc(['realms:read'], { enabled: true });
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { scopes: ['realms:read', 'pki-certificates:write'] },
+          actor,
+          'owner',
+          roles([GuardianRole.Manager]),
+        ),
+      ).rejects.toThrow(/alice does not hold pki-certificates:write/);
+    });
+
+    it('answers 503, writing nothing, when its owner’s roles cannot be read', async () => {
+      const { service, sets } = svc(['realms:read']);
+      await expect(
+        service.update('sa-uuid-1', { enabled: true }, actor, 'admin', {
+          ownerRoles: () => Promise.reject(new Error('keycloak down')),
+        }),
+      ).rejects.toThrow(
+        'Could not check what alice holds, so agent-root was not changed.',
+      );
+      expect(sets).toEqual([]);
+    });
+  });
+
+  describe('what a manager reaches, checked in the change’s own turn', () => {
+    const svc = (over: Record<string, unknown> = {}, agentOwner?: string) => {
+      const { db, sets } = tableDb(
+        {
+          service_accounts: [[saRow(['nodes:read'], over)]],
+          service_account_realms: [[]],
+          agent_accounts: [
+            agentOwner
+              ? [{ serviceAccountId: 'sa-uuid-1', ownerSubject: agentOwner }]
+              : [],
+          ],
+        },
+        [[{ id: 'evt-1' }], [saRow(['nodes:read'])], []],
+      );
+      const keycloak = {
+        setEnabled: jest.fn(),
+        rotateSecret: jest.fn(),
+        deleteServiceAccountClient: jest.fn(),
+      };
+      return {
+        service: new ServiceAccountsService(
+          db as never,
+          keycloak as never,
+          { revoke: jest.fn() } as never,
+          { get: () => 'https://guardian.example' } as never,
+          noRealms,
+        ),
+        sets,
+        keycloak,
+      };
+    };
+    // What a manager of every realm reaches: no other person's agent, and
+    // nothing beyond nodes:read here.
+    const within = (sa: {
+      scopes: readonly string[];
+      agentOwner?: string | null;
+    }) =>
+      (sa.agentOwner ?? 'm-sub') === 'm-sub' &&
+      sa.scopes.every((s) => s === 'nodes:read');
+
+    it('answers an account beyond them as not found, as it stands then, and changes nothing', async () => {
+      for (const act of [
+        (x: ServiceAccountsService) =>
+          x.update('sa-uuid-1', { enabled: false }, actor, 'owner', { within }),
+        (x: ServiceAccountsService) => x.rotate('sa-uuid-1', actor, { within }),
+        (x: ServiceAccountsService) => x.revoke('sa-uuid-1', actor, { within }),
+      ]) {
+        const { service, sets, keycloak } = svc({}, 'admin-sub');
+        await expect(act(service)).rejects.toThrow(NotFoundException);
+        expect(sets).toEqual([]);
+        expect(keycloak.setEnabled).not.toHaveBeenCalled();
+        expect(keycloak.rotateSecret).not.toHaveBeenCalled();
+        expect(keycloak.deleteServiceAccountClient).not.toHaveBeenCalled();
+      }
+    });
+
+    it('refuses a change taking it beyond them, worked out as the service does', async () => {
+      const { service, sets } = svc();
+      await expect(
+        service.update(
+          'sa-uuid-1',
+          { scopes: ['nodes:read', 'nodes:write'] },
+          actor,
+          'owner',
+          { within },
+        ),
+      ).rejects.toThrow(/A manager gives a service account only/);
+      expect(sets).toEqual([]);
+      // Their own agent is theirs to change.
+      await expect(
+        svc({}, 'm-sub').service.update(
+          'sa-uuid-1',
+          { description: 'x' },
+          actor,
+          'owner',
+          { within },
+        ),
+      ).resolves.toBeDefined();
+    });
   });
 
   it('takes its owner’s change as an admin’s, its end kept as theirs', async () => {

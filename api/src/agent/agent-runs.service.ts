@@ -336,7 +336,7 @@ export class AgentRunsService
 
   /**
    * Every person's agent, with its tasks' state: an admin's or an auditor's
-   * view, and a manager's of their own and those whose account they manage.
+   * view, and a manager's of their own alone.
    */
   async everyone(who: GuardianPrincipal): Promise<AgentSummary[]> {
     // The route holds this too; kept because the answer names every person.
@@ -346,7 +346,7 @@ export class AgentRunsService
       );
     }
     const readable = await this.realmAccess.readableRealmIds(who);
-    const bound = await this.realmAccess.serviceAccountBound(who);
+    const bound = await this.realmAccess.serviceAccountBound(who, 'read');
     const tasks = readableTasks(who);
     let active: Promise<ActiveRealm[]> | undefined;
     const realmsOnce = () => (active ??= this.activeRealms());
@@ -537,11 +537,9 @@ export class AgentRunsService
     }
     const agent = await this.agents.find(owner ?? who.subject);
     if (owner && owner !== who.subject) {
-      const bound = await this.realmAccess.serviceAccountBound(who);
+      const bound = await this.realmAccess.serviceAccountBound(who, 'read');
       if (bound && !(agent && seesAgent(who, agent, bound))) {
-        throw new ForbiddenException(
-          'A manager reads the agents only of the service accounts they manage.',
-        );
+        throw new ForbiddenException('A manager reads only their own agent.');
       }
     }
     return agent;
@@ -667,7 +665,7 @@ function toView(row: AgentRunRow, readable: string[] | null = null): RunView {
   };
 }
 
-/** A manager sees their own agent, and another's whose live account is within what they hold. */
+/** A manager sees their own agent alone: another's is its owner's or an admin's (`serviceAccountBound`). */
 function seesAgent(
   who: GuardianPrincipal,
   agent: Agent,
@@ -675,6 +673,7 @@ function seesAgent(
 ): boolean {
   return (
     agent.ownerSubject === who.subject ||
-    (agent.account !== null && bound(agent.account))
+    (agent.account !== null &&
+      bound({ ...agent.account, agentOwner: agent.ownerSubject }))
   );
 }

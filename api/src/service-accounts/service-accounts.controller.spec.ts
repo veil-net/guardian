@@ -19,6 +19,7 @@ const ADMIN = {
 } as GuardianPrincipal;
 const EVERY = {
   serviceAccountBound: () => Promise.resolve(null),
+  isAdmin: () => true,
 } as unknown as RealmAccessService;
 
 describe('ServiceAccountsController', () => {
@@ -91,10 +92,16 @@ describe('ServiceAccountsController, for a manager', () => {
     scopes: ['nodes:read'],
   });
   const accounts = [view(IN, ['lab']), view(OUT, ['office'])];
+  /** A scoped manager of lab, as `RealmAccessService.serviceAccountBound` answers for them. */
   const bound = (sa: {
+    realmScope: string;
     realmIds: readonly string[];
     scopes: readonly string[];
+    agentOwner?: string | null;
   }) =>
+    (sa.agentOwner ?? 'm-sub') === 'm-sub' &&
+    sa.realmScope === 'specific' &&
+    sa.realmIds.length > 0 &&
     sa.realmIds.every((r) => r === 'lab') &&
     sa.scopes.every((s) => s !== 'inventory:write');
 
@@ -111,6 +118,7 @@ describe('ServiceAccountsController, for a manager', () => {
         Promise.resolve(accounts.find((a) => a.id === id)),
       ),
       findMany: jest.fn(() => Promise.resolve(accounts)),
+      agentOwners: jest.fn(() => Promise.resolve(new Map<string, string>())),
       events: jest.fn(() => Promise.resolve({ items: [], nextCursor: null })),
       create: jest.fn(() => Promise.resolve({})),
       update: jest.fn(() => Promise.resolve({})),
@@ -120,6 +128,7 @@ describe('ServiceAccountsController, for a manager', () => {
     };
     const realmAccess = {
       serviceAccountBound: jest.fn(() => Promise.resolve(bound)),
+      isAdmin: () => false,
     };
     return {
       service,
@@ -145,52 +154,61 @@ describe('ServiceAccountsController, for a manager', () => {
     ]);
   });
 
-  it('answers one outside what they hold as not found, and changes, rotates or revokes none', async () => {
+  it('answers one outside what they hold as not found, and has the service check each change in its own turn', async () => {
     const { c, service } = controller();
     await expect(c.findOne(OUT, MANAGER)).rejects.toThrow(NotFoundException);
-    await expect(
-      c.update(OUT, { enabled: false }, ACTOR, MANAGER),
-    ).rejects.toThrow(NotFoundException);
-    await expect(c.rotate(OUT, ACTOR, MANAGER)).rejects.toThrow(
-      NotFoundException,
+    await expect(c.findOne(IN, MANAGER)).resolves.toMatchObject({ id: IN });
+    // What they reach is checked as the account stands in the change's own
+    // turn (`ServiceAccountsService`), never on a read made before it.
+    await c.update(OUT, { enabled: false }, ACTOR, MANAGER);
+    await c.rotate(OUT, ACTOR, MANAGER);
+    await c.revoke(OUT, ACTOR, MANAGER);
+    const within = { within: bound };
+    expect(service.update).toHaveBeenCalledWith(
+      OUT,
+      { enabled: false },
+      ACTOR,
+      // A manager reaches no other person's agent: their change of their
+      // own is its owner's.
+      'owner',
+      expect.objectContaining(within),
     );
-    await expect(c.revoke(OUT, ACTOR, MANAGER)).rejects.toThrow(
-      NotFoundException,
-    );
-    expect(service.update).not.toHaveBeenCalled();
-    expect(service.rotate).not.toHaveBeenCalled();
-    expect(service.revoke).not.toHaveBeenCalled();
-    await expect(c.rotate(IN, ACTOR, MANAGER)).resolves.toBeDefined();
+    expect(service.rotate).toHaveBeenCalledWith(OUT, ACTOR, within);
+    expect(service.revoke).toHaveBeenCalledWith(OUT, ACTOR, within);
   });
 
-  it('refuses one made or changed beyond what they hold', async () => {
+  it('refuses one made beyond what they hold', async () => {
     const { c, service } = controller();
-    const message =
-      'A manager gives a service account only the realms they operate and the privileges they hold.';
-    await expect(
-      c.create(
-        {
-          name: 'x',
-          scopes: ['inventory:write'],
-          realmScope: 'specific',
-          realmIds: ['lab'],
-        } as never,
-        ACTOR,
-        MANAGER,
-      ),
-    ).rejects.toThrow(new ForbiddenException(message));
-    await expect(
-      c.update(
-        IN,
-        { realmScope: 'specific', realmIds: ['office'] } as never,
-        ACTOR,
-        MANAGER,
-      ),
-    ).rejects.toThrow(new ForbiddenException(message));
+    for (const body of [
+      {
+        scopes: ['inventory:write'],
+        realmScope: 'specific',
+        realmIds: ['lab'],
+      },
+      { scopes: ['nodes:read'], realmScope: 'specific', realmIds: ['office'] },
+      { scopes: ['nodes:read'], realmScope: 'all' },
+    ]) {
+      await expect(
+        c.create({ name: 'x', ...body } as never, ACTOR, MANAGER),
+      ).rejects.toThrow(
+        new ForbiddenException(
+          'A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give.',
+        ),
+      );
+    }
     expect(service.create).not.toHaveBeenCalled();
-    expect(service.update).not.toHaveBeenCalled();
-    await c.update(IN, { enabled: false }, ACTOR, MANAGER);
-    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides another person’s agent from them, whoever it is', async () => {
+    const { c, service } = controller();
+    service.agentOwners.mockResolvedValue(new Map([[IN, 'admin-sub']]));
+    expect((await c.list(MANAGER)).serviceAccounts).toEqual([]);
+    await expect(c.findOne(IN, MANAGER)).rejects.toThrow(NotFoundException);
+    await c.events({}, MANAGER);
+    expect(service.events).toHaveBeenCalledWith(expect.anything(), []);
+    // Their own agent they see.
+    service.agentOwners.mockResolvedValue(new Map([[IN, 'm-sub']]));
+    await expect(c.findOne(IN, MANAGER)).resolves.toMatchObject({ id: IN });
   });
 
   it('reads only the events of the service accounts within what they hold', async () => {
