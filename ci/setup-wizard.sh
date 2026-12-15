@@ -948,6 +948,13 @@ ANSWERS
     fail "own TLS install for the tunnel failed; output: $(tail -n 20 <<<"$out")"
     return
   fi
+  # On direct ingress the file is for OTLP export alone: there is no tunnel.
+  if grep -qF "installed edge CA certificate for OTLP export (edge-ca.crt)" <<<"$out" \
+     && ! grep -qF "CA Pool (edge-ca.crt)" <<<"$out"; then
+    ok "on direct ingress, the edge CA is said to be for OTLP export alone"
+  else
+    fail "the edge CA's install line names a tunnel on direct ingress; output: $(grep -F 'edge CA' <<<"$out" || true)"
+  fi
   sed -i 's/^GUARDIAN_INGRESS=.*/GUARDIAN_INGRESS=cloudflare/' "$dir/secrets/.env"
   printf '%s\n' "$VALID_CF_TOKEN" > "$dir/secrets/cloudflared_token"
   if ! run_setup_expect_99 out "$dir" --no-start --interactive </dev/null; then
