@@ -27,12 +27,27 @@ const OFFERED: { id: ClientId; name: string; where: string; icon: React.ReactNod
   { id: "other", name: "Other MCP client", where: "Streamable HTTP", icon: <PlugIcon aria-hidden className="size-4" /> },
 ]
 
-/** The account setup a person has been through by now: Keycloak asked the first two before the console. */
-const SETUP = [
-  { name: "Password", done: true },
-  { name: "Two-factor", done: true },
-  { name: "Connect your AI", done: false },
-]
+/**
+ * The account setup a person has been through by now: Keycloak asked the first two before the console, or, on a
+ * brokered stack, the agency's own identity provider signed them in, its steps its own.
+ */
+const SETUP = {
+  standalone: [
+    { name: "Password", done: true },
+    { name: "Two-factor", done: true },
+    { name: "Connect your AI", done: false },
+  ],
+  brokered: [
+    { name: "Signed in", done: true },
+    { name: "Connect your AI", done: false },
+  ],
+}
+
+/**
+ * Kept for this browser session when the answer could not be: the console opens all the same, and the step is
+ * offered again at the next sign-in (`ONBOARDING_LATER` in `lib/server/console.ts`).
+ */
+const LATER_COOKIE = "guardian_onboarding_later=1; path=/; SameSite=Lax"
 
 /** The agent's account, once made: its secret only the time it is made, as the API answers it once. */
 interface Made {
@@ -64,6 +79,7 @@ function Welcome() {
   const { session } = useOperator()
   const guardian = useGuardian({ poll: false })
   const apiUrl = useSessionStore((s) => s.settings.apiUrl)
+  const steps = SETUP[useSessionStore((s) => s.settings.identityMode) === "brokered" ? "brokered" : "standalone"]
   const mcpUrl = `${apiUrl.replace(/\/+$/, "")}/mcp`
   const turnOn = useTurnOnTask()
   const answer = useAnswerOnboarding()
@@ -84,6 +100,8 @@ function Welcome() {
       if (!change.account) throw new Error("Couldn't make your agent's account. Try again from Agent.")
       setMade({ clientId: change.account.clientId, secret: change.clientSecret ?? null })
       turnOn.reset()
+      // The agent is made: that is the answer, kept now, so a tab closed before Finish is not asked again.
+      answer.mutate("connected")
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -93,11 +111,12 @@ function Welcome() {
     setError("")
     try {
       await answer.mutateAsync(outcome)
-      // A load of its own: the console's layout reads the session afresh, and none of this step stays mounted.
-      window.location.replace("/overview")
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+    } catch {
+      // Not kept: the console opens all the same, and the step comes back at the next sign-in.
+      document.cookie = LATER_COOKIE
     }
+    // A load of its own: the console's layout reads the session afresh, and none of this step stays mounted.
+    window.location.replace("/overview")
   }
 
   const busy = turnOn.isPending || answer.isPending
@@ -114,8 +133,8 @@ function Welcome() {
       </header>
 
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-8 px-6 pt-6 pb-12 sm:pt-12">
-        <ol aria-label="Account setup" className="grid grid-cols-3 gap-2 text-xs">
-          {SETUP.map((s) => (
+        <ol aria-label="Account setup" className={cn("grid gap-2 text-xs", steps.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
+          {steps.map((s) => (
             <li key={s.name} className="flex flex-col gap-2" aria-current={s.done ? undefined : "step"}>
               <span aria-hidden className={cn("h-1", s.done ? "bg-primary" : "bg-primary/35")} />
               <span
@@ -228,9 +247,12 @@ function Welcome() {
         {error && <ProblemText>{error}</ProblemText>}
 
         <div className="flex items-center justify-end gap-2">
-          <Button variant="outline" disabled={busy} onClick={() => void done("skipped")}>
-            Skip for now
-          </Button>
+          {/* Once the agent is made, skipping would say it was not: Finish is the way on. */}
+          {!made && (
+            <Button variant="outline" disabled={busy} onClick={() => void done("skipped")}>
+              Skip for now
+            </Button>
+          )}
           <Button disabled={busy || !made} onClick={() => void done("connected")}>
             {answer.isPending && answer.variables === "connected" && <Spinner data-icon="inline-start" aria-hidden />}
             Finish

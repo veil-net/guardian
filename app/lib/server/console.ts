@@ -10,7 +10,7 @@ import type { ApiMe } from "@/lib/guardian/api-types"
 import { apiFetch, currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
 import { fixtureBackendFor } from "./fixture-backend"
-import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
+import { readSession, SESSION_COOKIE, updateSession, type SessionUser } from "./session"
 
 const FIXTURE_ROLE = "guardian_fixture_role"
 /** The fixture console as an outside auditor sees it: its audits, and nothing else. */
@@ -29,6 +29,14 @@ const FIXTURE_COOKIE = "guardian_fixture"
  * "Connect your AI" unanswered (`lib/server/fixture-backend.ts`). Never read live.
  */
 const FIXTURE_FRESH = "guardian_fixture_fresh"
+/** A fixture session as a brokered stack's (`e2e/fixtures.ts`, `brokered`). Never read live. */
+const FIXTURE_BROKERED = "guardian_fixture_brokered"
+/**
+ * Set by "Connect your AI" when its answer could not be kept: the console opens
+ * all the same for the rest of this browser session, and the step is offered
+ * again at the next sign-in. The step is an offer, never a gate.
+ */
+export const ONBOARDING_LATER = "guardian_onboarding_later"
 
 /** Which products the console shows: the environment's, or with fixtures the cookie's. */
 export async function consoleProducts(): Promise<Products> {
@@ -76,7 +84,7 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
         appUrl: DEPLOYMENT.appUrl,
         apiUrl: DEPLOYMENT.apiUrl,
         host: DEPLOYMENT.host,
-        identityMode: DEPLOYMENT.identityMode,
+        identityMode: (await cookies()).has(FIXTURE_BROKERED) ? "brokered" : DEPLOYMENT.identityMode,
         profile: DEPLOYMENT.profile,
         keycloakUrl: DEPLOYMENT.keycloakUrl,
         otlpEndpoint: DEPLOYMENT.otlpEndpoint,
@@ -154,18 +162,20 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
 
 /**
  * Whether the signed-in person is still to answer "Connect your AI": `GET
- * /auth/me`'s `onboarding`, asked at each full load, since the session keeps
- * what `/auth/me` said at its last refresh. Only for a role with an Agent page
- * to come back to: an auditor has none, and a user's is under Protect, so with
- * Protect off neither is asked. Anything that stops the read leaves the console
- * as it is: the step is an offer, never a gate.
+ * /auth/me`'s `onboarding`, asked at each full load until it says the person
+ * answered, which the session then keeps for the rest of the sign-in. Only for
+ * a role with an Agent page to come back to: an auditor has none, and a user's
+ * is under Protect, so with Protect off neither is asked. Anything that stops
+ * the read, or an answer the welcome step could not keep (`ONBOARDING_LATER`),
+ * leaves the console as it is: the step is an offer, never a gate.
  */
 export async function onboardingDue(init: SessionInit): Promise<boolean> {
   const { session, settings } = init
   if (session.externalAuditor || !session.role || session.role === "auditor") return false
   if (session.role === "user" && !settings.products.protect) return false
+  const jar = await cookies()
+  if (jar.has(ONBOARDING_LATER)) return false
   if (init.mode === "fixtures") {
-    const jar = await cookies()
     const id = jar.get(FIXTURE_COOKIE)?.value
     const fresh = jar.has(FIXTURE_FRESH)
     // No backend yet: nothing has been answered in this browser.
@@ -178,9 +188,14 @@ export async function onboardingDue(init: SessionInit): Promise<boolean> {
   try {
     const current = await currentSession()
     if (!current) return false
+    if (current.session.onboarded) return false
     const res = await apiFetch(current.session, "/auth/me", { signal: AbortSignal.timeout(10_000) })
     if (!res.ok) return false
-    return ((await res.json()) as ApiMe).onboarding === "due"
+    const { onboarding } = (await res.json()) as ApiMe
+    // Answered: kept with the sign-in, so later loads ask nothing. A role that has no step ("none") may gain one.
+    const now = readSession(current.id)
+    if ((onboarding === "connected" || onboarding === "skipped") && now) updateSession(current.id, { ...now, onboarded: true })
+    return onboarding === "due"
   } catch {
     return false
   }

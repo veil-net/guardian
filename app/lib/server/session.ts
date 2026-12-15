@@ -40,6 +40,11 @@ export interface Session {
    * the operator leave.
    */
   idleSeconds: number
+  /**
+   * Whether `/auth/me` has said this person answered "Connect your AI": once it
+   * has, no full load of the console asks it again for this sign-in.
+   */
+  onboarded?: true
 }
 
 interface PendingLogin {

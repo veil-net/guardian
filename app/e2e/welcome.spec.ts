@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 
-import { asRole, expect, freshAccount, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
+import { asRole, brokered, expect, expectRefusal, freshAccount, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
 
 /** The console's shell: the rail on a wide screen, the tab bar on a phone. */
 const shell = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
@@ -112,4 +112,39 @@ test("an account that already answered is never asked (control)", async ({ page 
   await expectNotAsked(page, "/overview")
   await page.goto("/welcome")
   await expect(page).not.toHaveURL(/\/welcome/)
+})
+
+test("once an AI is chosen the agent is made and the answer kept: no Skip, and closing the tab asks nothing again (U12)", async ({
+  page,
+  context,
+}) => {
+  await freshAccount(page)
+  await expectSentToWelcome(page, "/overview")
+  await page.getByRole("button", { name: /^Claude Code/ }).click()
+  await expect(page.getByRole("region", { name: "Set up Claude Code" }).getByRole("button", { name: "Copy the secret" })).toBeVisible()
+  // Skipping now would say no agent was made, when one was.
+  await expect(page.getByRole("button", { name: "Skip for now" })).toHaveCount(0)
+  const other = await context.newPage()
+  await expectNotAsked(other, "/overview")
+  await other.close()
+})
+
+test("Skip for now never traps: if the answer can't be kept, the console opens all the same (U12)", async ({ page }) => {
+  await freshAccount(page)
+  await expectSentToWelcome(page, "/overview")
+  expectRefusal(page, 503)
+  await page.route("**/api/guardian/auth/me/onboarding", (route) =>
+    route.fulfill({ status: 503, json: { message: "The API is not reachable." } })
+  )
+  await page.getByRole("button", { name: "Skip for now" }).click()
+  await expect(page).toHaveURL(/\/overview$/)
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expectNotAsked(page, "/discover")
+})
+
+test("on a brokered stack the person signed in at their own provider: the steps say so (U12)", async ({ page }) => {
+  await brokered(page)
+  await freshAccount(page)
+  await expectSentToWelcome(page, "/overview")
+  await expect(page.getByRole("list", { name: "Account setup" }).getByRole("listitem")).toHaveText(["Signed in", "Connect your AI"])
 })
