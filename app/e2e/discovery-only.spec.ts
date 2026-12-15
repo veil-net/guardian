@@ -121,6 +121,19 @@ test("with Protect off, a user has no agent in Discover (U13)", async ({ page })
   await expect(page.getByRole("tab", { name: "Setup" })).toHaveCount(0)
 })
 
+test("with Protect off, a user's console asks for no agent findings, as it has no Agent page (U8)", async ({ page }) => {
+  await productsOff(page, "protect")
+  await asRole(page, "user")
+  const asked: string[] = []
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/guardian/findings/summary") asked.push(r.url())
+  })
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  expect(asked).toEqual([])
+})
+
 test("with both off, an auditor lands in Discover, and Discover and Manage are all there is", async ({ page }) => {
   await productsOff(page, "protect", "audit")
   await asRole(page, "auditor")

@@ -71,7 +71,7 @@ export function useNavPages(): {
   const g = useConsole()
   // Open critical and high findings in every realm the person sees: the entry the Agent page reads while it shows every
   // realm, polled from `useFleetPolling`.
-  const agent = g.isManager || g.isUserOnly
+  const agent = g.can.agent
   const findings = useAgentSummary("", agent).read.data
   const urgent = findings ? findings.open.critical + findings.open.high : 0
   const agentPage = (href: string) => ({

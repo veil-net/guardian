@@ -159,6 +159,8 @@ export function useOperator() {
       audit: products.audit && (isAdmin || isAuditorOnly || role === "manager"),
       /** Manage's record (activity, a person's, an account's or a certificate's history; Admin + Auditor + every Manager, in their reach), whether the Audit product is shown or not. */
       records: isAdmin || isAuditorOnly || role === "manager",
+      /** An AI agent of their own, on Protect's Agent page or, with Protect off, Discover's (Admin + Manager); a user's, bounded to their nodes, only where Protect is. */
+      agent: isManager || (isUserOnly && products.protect),
       /** Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). */
       manage: isAdmin || isAuditorOnly || role === "manager",
       /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
@@ -517,8 +519,8 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
   // The nav's badge: an admin's, manager's or user's open findings in every realm they see (a user's: about their own
-  // nodes), the same entry the Agent page reads.
-  useAgentSummary("", op.role === "admin" || op.role === "manager" || op.role === "user", live)
+  // nodes), the same entry the Agent page reads; none where there is no Agent page for them.
+  useAgentSummary("", op.can.agent, live)
 }
 
 /**
