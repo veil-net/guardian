@@ -168,8 +168,8 @@ export async function onboardingDue(init: SessionInit): Promise<boolean> {
   if (session.externalAuditor || !session.role || session.role === "auditor") return false
   if (session.role === "user" && !settings.products.protect) return false
   const jar = await cookies()
-  // Theirs alone: another account's, left in this browser, hides nothing.
-  if (jar.get(ONBOARDING_LATER)?.value === encodeURIComponent(session.subject)) return false
+  // Theirs alone: another account's, left in this browser, hides nothing. Next hands the value back decoded.
+  if (jar.get(ONBOARDING_LATER)?.value === session.subject) return false
   if (init.mode === "fixtures") {
     const id = jar.get(FIXTURE_COOKIE)?.value
     const fresh = jar.has(FIXTURE_FRESH)
