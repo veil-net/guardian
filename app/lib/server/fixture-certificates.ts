@@ -305,8 +305,8 @@ export function createFixturePki() {
     servedOn: endpoints
       .filter((e) => e.served?.serial === c.serial)
       .map((e) => ({ id: e.id, host: e.host, port: e.port, serverName: e.serverName })),
-    // As the API's: either signs with its authority's key, so a manager may only for an authority they made.
-    mayChange: mineA(authorityOf(c.authorityId)),
+    // As the API's: either signs with its authority's key, so a manager may only for one they issued from an authority they made.
+    mayChange: mineC(c) && mineA(authorityOf(c.authorityId)),
   })
   /** Every certificate as `GET /pki/certificates` lists it: the soonest to end first. */
   const listed = () => [...certs].sort((x, y) => x.notAfter.localeCompare(y.notAfter)).map(certificateView)

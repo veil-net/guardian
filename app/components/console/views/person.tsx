@@ -293,7 +293,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
       sub: `${PROFILE_LABEL[c.profile]} · ${c.issuer} · ${d < 0 ? "ended" : "ends"} ${fdate(c.notAfter)}`,
       due: d < 0 ? "Expired" : `${d} d`,
       open: { onOpen: () => g.openCertificate(c.serial) },
-      ...(g.can.pkiManage
+      ...(g.can.pkiManage && c.mayChange
         ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
         : { action: "Open certificate", name: c.commonName, onOpen: () => g.openCertificate(c.serial) }),
     })
@@ -652,7 +652,7 @@ function Certificates({ a }: { a: ApiAccount }) {
   const rows = all.filter((c) => !q || `${c.commonName} ${c.names.join(" ")} ${c.issuer}`.toLowerCase().includes(q))
   const { pageRows, pager } = usePager(rows, PAGE, q)
   const paged = all.length > PAGE
-  const renews = (c: ApiCertificate) => g.can.pkiManage && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
+  const renews = (c: ApiCertificate) => g.can.pkiManage && c.mayChange && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
 
   return (
     <Card role="region" aria-label="Certificates" className={cn("min-w-0 gap-0 py-0", paged && dataPanel)}>

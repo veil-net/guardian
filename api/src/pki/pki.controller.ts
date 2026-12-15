@@ -162,7 +162,10 @@ export class PkiController {
   async certificates(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateView[]> {
-    return this.pki.certificates(await this.mine(user, 'read'));
+    return this.pki.certificates(
+      await this.mine(user, 'read'),
+      await this.mine(user),
+    );
   }
 
   @Get('certificates/export.csv')
@@ -208,7 +211,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<CertificateDetail> {
     const by = await this.ownCertificate(user, serialOf(serial), 'read');
-    return this.pki.certificate(serialOf(serial), by);
+    return this.pki.certificate(serialOf(serial), by, await this.mine(user));
   }
 
   /** `pem`, `chain` (as a server presents it), `der`, or `ca` (the authority's chain). */

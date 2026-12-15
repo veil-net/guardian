@@ -459,8 +459,15 @@ export class PkiService
 
   // --- certificates ---------------------------------------------------------
 
-  /** Every certificate, or only those `by` issued (a manager's). */
-  async certificates(by: string | null = null): Promise<CertificateView[]> {
+  /**
+   * Every certificate, or only those `by` issued (a manager's). `changer`:
+   * whose renewals and revocations the API takes (`by` unless the reader reads
+   * more than they may change: a manager who is an auditor too).
+   */
+  async certificates(
+    by: string | null = null,
+    changer: string | null = by,
+  ): Promise<CertificateView[]> {
     const [rows, authorities, served] = await Promise.all([
       this.db
         .select()
@@ -498,7 +505,11 @@ export class PkiService
         replacedBy: replacedBy.get(row.serial) ?? null,
         servedOn: servedOn.get(row.serial) ?? [],
         now,
-        mayChange: !by || makers.get(row.authorityId) === by,
+        mayChange: mayChange(
+          changer,
+          row.issuedBySubject,
+          makers.get(row.authorityId),
+        ),
       }),
     );
   }
@@ -533,9 +544,10 @@ export class PkiService
   async certificate(
     serial: string,
     by: string | null = null,
+    changer: string | null = by,
   ): Promise<CertificateDetail> {
     const [{ row, authority, endpoints, view }, events] = await Promise.all([
-      this.oneCertificate(serial, by),
+      this.oneCertificate(serial, by, changer),
       this.db
         .select()
         .from(pkiEvents)
@@ -566,6 +578,7 @@ export class PkiService
   private async oneCertificate(
     serial: string,
     by: string | null = null,
+    changer: string | null = by,
   ): Promise<{
     row: CertificateRow;
     authority: CertAuthorityRow;
@@ -596,7 +609,11 @@ export class PkiService
       replacedBy: successor?.serial ?? null,
       servedOn: endpoints.map(endpointRef),
       now: Date.now(),
-      mayChange: !by || authority.createdBySubject === by,
+      mayChange: mayChange(
+        changer,
+        row.issuedBySubject,
+        authority.createdBySubject,
+      ),
     });
     return { row, authority, endpoints, view };
   }
@@ -1498,6 +1515,18 @@ export function commonNameOf(subject: string): string {
   const parts = subject.match(/(?:[^,\\]|\\.)+/g) ?? [];
   const cn = parts.find((p) => p.startsWith('CN='));
   return cn ? cn.slice(3).replace(/\\(.)/g, '$1') : '';
+}
+
+/**
+ * Whether `changer` may renew or revoke a certificate: anyone who works with
+ * everyone's (`null`), or whoever issued it from an authority they made.
+ */
+function mayChange(
+  changer: string | null,
+  issuedBy: string,
+  authorityMaker: string | undefined,
+): boolean {
+  return !changer || (issuedBy === changer && authorityMaker === changer);
 }
 
 export function certificateView(

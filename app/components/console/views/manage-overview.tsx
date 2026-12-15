@@ -462,7 +462,7 @@ function CertificatesToRenew({ certs, pending, error, className }: { certs: ApiC
         </span>,
       ],
       open: { onOpen: () => g.openCertificate(c.serial) },
-      ...(g.can.pkiManage
+      ...(g.can.pkiManage && c.mayChange
         ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
         : {}),
     }))

@@ -270,6 +270,37 @@ test.describe("who sees what", () => {
     await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
   })
 
+  test("a manager's row menu offers no renewal or revocation of a certificate of an authority someone else made (R3 E-3)", async ({ page, isMobile }) => {
+    test.skip(isMobile, "the row menu is the wide table's")
+    await asRole(page, "manager")
+    await page.goto("/manage/certificates")
+    await page.getByRole("button", { name: "More for bench-2.lab.example.gov" }).click()
+    await expect(page.getByRole("menuitem", { name: "Open" })).toBeVisible()
+    await expect(page.getByRole("menuitem", { name: "Renew…" })).toHaveCount(0)
+    await expect(page.getByRole("menuitem", { name: "Revoke…" })).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    // A control: one they issued from their own authority offers both.
+    await page.getByRole("button", { name: "More for intranet.office.example.gov" }).click()
+    await expect(page.getByRole("menuitem", { name: "Renew…" })).toBeVisible()
+  })
+
+  test("Manage's renewals offer a manager no renewal of a certificate of an authority someone else made (R3 D-1)", async ({ page }) => {
+    // bench-2, ending within the month: r.okafor issued it from m.hale's Lab.
+    await page.route("**/api/guardian/pki/certificates", async (route) => {
+      const response = await route.fetch()
+      const body = (await response.json()) as { commonName: string; notAfter: string; status: string }[]
+      await route.fulfill({
+        response,
+        json: body.map((c) => (c.commonName === "bench-2.lab.example.gov" ? { ...c, notAfter: "2026-10-01T00:00:00Z", status: "expiring" } : c)),
+      })
+    })
+    await asRole(page, "manager")
+    await page.goto("/manage")
+    const renewals = page.getByRole("region", { name: "Certificates to renew" })
+    await expect(renewals.getByText("bench-2.lab.example.gov").filter({ visible: true }).first()).toBeVisible()
+    await expect(renewals.getByRole("button", { name: /^Renew\b.*bench-2/ })).toHaveCount(0)
+  })
+
   test("a user is told it is not theirs", async ({ page }) => {
     await asRole(page, "user")
     await page.goto("/manage/certificates")

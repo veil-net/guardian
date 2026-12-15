@@ -103,7 +103,7 @@ describe('PkiController, for a manager', () => {
     await c.endpointList(MANAGER);
     await c.probeAll(MANAGER);
     expect(pki.authorities).toHaveBeenCalledWith('m-sub');
-    expect(pki.certificates).toHaveBeenCalledWith('m-sub');
+    expect(pki.certificates).toHaveBeenCalledWith('m-sub', 'm-sub');
     expect(endpoints.list).toHaveBeenCalledWith('m-sub');
     expect(endpoints.probeAll).toHaveBeenCalledWith('m-sub');
     await c.authorities(ADMIN);
@@ -182,6 +182,11 @@ describe('PkiController, for a manager', () => {
     };
     await c.authorities(both);
     expect(pki.authorities).toHaveBeenLastCalledWith(null);
+    // What they may change is still only their own (B-1).
+    await c.certificates(both);
+    expect(pki.certificates).toHaveBeenLastCalledWith(null, 'm-sub');
+    await c.certificate(THEIR_CERT, both);
+    expect(pki.certificate).toHaveBeenLastCalledWith(THEIR_CERT, null, 'm-sub');
     await expect(
       c.revoke(THEIR_CERT, { reason: 'superseded' } as never, both, ACTOR),
     ).rejects.toThrow(NotFoundException);
@@ -220,7 +225,7 @@ describe('PkiController, for a manager', () => {
   it('asks for a certificate, an issue and a revocation as theirs alone, so nobody else’s endpoint shows (S13)', async () => {
     const { c, pki } = controller();
     await c.certificate(MY_CERT, MANAGER);
-    expect(pki.certificate).toHaveBeenLastCalledWith(MY_CERT, 'm-sub');
+    expect(pki.certificate).toHaveBeenLastCalledWith(MY_CERT, 'm-sub', 'm-sub');
     await c.issue({ authorityId: MINE } as never, MANAGER, ACTOR);
     expect(pki.issue).toHaveBeenLastCalledWith(
       { authorityId: MINE },
@@ -235,6 +240,6 @@ describe('PkiController, for a manager', () => {
       'm-sub',
     );
     await c.certificate(MY_CERT, ADMIN);
-    expect(pki.certificate).toHaveBeenLastCalledWith(MY_CERT, null);
+    expect(pki.certificate).toHaveBeenLastCalledWith(MY_CERT, null, null);
   });
 });

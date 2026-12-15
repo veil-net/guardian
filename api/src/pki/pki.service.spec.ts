@@ -406,7 +406,7 @@ describe('the certificate service’s rules', () => {
  */
 describe('a certificate’s renew and revoke, as its reader may', () => {
   const at = new Date('2030-01-01T00:00:00Z');
-  const cert = (serial: string, authorityId: string) => ({
+  const cert = (serial: string, authorityId: string, by = 'sub-mgr') => ({
     serial,
     authorityId,
     commonName: `${serial}.example.gov`,
@@ -417,7 +417,7 @@ describe('a certificate’s renew and revoke, as its reader may', () => {
     notAfter: new Date('2031-01-01T00:00:00Z'),
     revokedAt: null,
     issuedAt: at,
-    issuedBySubject: 'sub-mgr',
+    issuedBySubject: by,
     replaces: null,
   });
   const pki = () =>
@@ -427,7 +427,11 @@ describe('a certificate’s renew and revoke, as its reader may', () => {
           from: (table: unknown) => {
             const rows =
               table === schema.certificates
-                ? [cert('0a', 'ca-mine'), cert('0b', 'ca-theirs')]
+                ? [
+                    cert('0a', 'ca-mine'),
+                    cert('0b', 'ca-theirs'),
+                    cert('0c', 'ca-mine', 'sub-other'),
+                  ]
                 : table === schema.certAuthorities
                   ? [
                       {
@@ -461,12 +465,23 @@ describe('a certificate’s renew and revoke, as its reader may', () => {
 
   it('says a manager may change only one of an authority they made, and an admin any', async () => {
     const mine = await pki().certificates('sub-mgr');
-    expect(mine.map((c) => [c.serial, c.mayChange])).toEqual([
+    expect(
+      mine.filter((c) => c.serial !== '0c').map((c) => [c.serial, c.mayChange]),
+    ).toEqual([
       ['0a', true],
       ['0b', false],
     ]);
     const all = await pki().certificates(null);
     expect(all.every((c) => c.mayChange)).toBe(true);
+  });
+
+  it('says a manager who reads everyone’s, an auditor too, may change only what they issued from an authority they made (B-1)', async () => {
+    const all = await pki().certificates(null, 'sub-mgr');
+    expect(all.map((c) => [c.serial, c.mayChange])).toEqual([
+      ['0a', true],
+      ['0b', false],
+      ['0c', false],
+    ]);
   });
 });
 
