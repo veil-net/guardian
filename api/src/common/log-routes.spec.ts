@@ -88,6 +88,12 @@ describe('the paged records', () => {
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),
             isRealmMember: jest.fn().mockReturnValue(false),
+            // Every record here is read whole: an auditor's, or an admin's.
+            isAdmin: (u: { roles: string[] }) =>
+              u.roles.includes(GuardianRole.Admin),
+            isAuditorOnly: (u: { roles: string[] }) =>
+              u.roles.includes(GuardianRole.Auditor),
+            readableRealmIds: jest.fn().mockResolvedValue(null),
           },
         },
         { provide: APP_GUARD, useClass: RolesGuard },
@@ -151,12 +157,16 @@ describe('the paged records', () => {
     await auditor(
       `/accounts/events?from=2026-07-01T00:00:00Z&to=2027-07-01T00:00:00Z&limit=250&cursor=${cursor}`,
     ).expect(200);
-    expect(accounts.events).toHaveBeenCalledWith({
-      from: new Date('2026-07-01T00:00:00Z'),
-      to: new Date('2027-07-01T00:00:00Z'),
-      limit: 250,
-      cursor: decodeCursor(cursor),
-    });
+    // An auditor's record is everyone's: no scope (null).
+    expect(accounts.events).toHaveBeenCalledWith(
+      {
+        from: new Date('2026-07-01T00:00:00Z'),
+        to: new Date('2027-07-01T00:00:00Z'),
+        limit: 250,
+        cursor: decodeCursor(cursor),
+      },
+      null,
+    );
   });
 
   it('reads every realm’s control record at once, the range and the cursor handed on', async () => {
@@ -165,12 +175,15 @@ describe('the paged records', () => {
       id: ROW,
     });
     await auditor(`/control-events?limit=5&cursor=${cursor}`).expect(200);
-    expect(events.listAll).toHaveBeenCalledWith({
-      from: undefined,
-      to: undefined,
-      limit: 5,
-      cursor: decodeCursor(cursor),
-    });
+    expect(events.listAll).toHaveBeenCalledWith(
+      {
+        from: undefined,
+        to: undefined,
+        limit: 5,
+        cursor: decodeCursor(cursor),
+      },
+      null,
+    );
 
     const file = await auditor(
       '/control-events.csv?from=2026-07-01T00:00:00Z&to=2027-07-01T00:00:00Z',
@@ -183,6 +196,7 @@ describe('the paged records', () => {
         from: new Date('2026-07-01T00:00:00Z'),
         to: new Date('2027-07-01T00:00:00Z'),
       }),
+      null,
     );
     // No realm is named, so none is looked up: an archived one's actions are read too.
     expect(realms.findOne).not.toHaveBeenCalled();
