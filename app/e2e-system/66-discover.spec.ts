@@ -33,14 +33,17 @@ test("a machine is its commissioner's, and a manager hands it on with a record",
   const people = Object.values(load().people)
   expect(people.map((p) => p.id), "the commissioner is one of the people made").toContain(commissioner.subject)
 
-  const aud = person("aud")
-  const handed = await call(mgr, "PATCH", path, { owner: aud.id })
+  // A manager hands a machine only to a user who owns a node in a realm they operate (usr owns
+  // client since 60), or keeps it: never to an auditor, an admin or another manager.
+  expect((await call(mgr, "PATCH", path, { owner: person("aud").id })).status).toBe(403)
+  const usr = person("usr")
+  const handed = await call(mgr, "PATCH", path, { owner: usr.id })
   expect(handed.status).toBe(200)
-  expect(handed.body.owner).toEqual({ subject: aud.id, username: aud.username })
+  expect(handed.body.owner).toEqual({ subject: usr.id, username: usr.username })
 
-  const mine = await call(mgr, "GET", `/realms/${office}/nodes?owner=${aud.id}`)
+  const mine = await call(mgr, "GET", `/realms/${office}/nodes?owner=${usr.id}`)
   expect(mine.status).toBe(200)
-  expect((mine.body as { id: string }[]).map((n) => n.id)).toEqual([web.id])
+  expect((mine.body as { id: string }[]).map((n) => n.id).sort()).toEqual([node("client").id, web.id].sort())
 
   // Recorded as a control event, from and to.
   const events = await call(await as("aud"), "GET", `/realms/${office}/control-events?limit=5`)
@@ -49,18 +52,19 @@ test("a machine is its commissioner's, and a manager hands it on with a record",
   )
   expect(record?.details).toEqual({
     from: commissioner,
-    to: { subject: aud.id, username: aud.username },
+    to: { subject: usr.id, username: usr.username },
   })
 
   // The console lists it under its new owner, from the address.
-  await mgr.goto(`/protect/nodes?owner=${aud.id}`)
-  await expect(mgr.getByRole("combobox", { name: "Owner" })).toHaveValue(aud.id!)
-  await expect(mgr.locator("table tbody tr")).toHaveCount(1)
-  await expect(mgr.locator("table tbody tr")).toContainText("web")
+  await mgr.goto(`/protect/nodes?owner=${usr.id}`)
+  await expect(mgr.getByRole("combobox", { name: "Owner" })).toHaveValue(usr.id!)
+  await expect(mgr.locator("table tbody tr")).toHaveCount(2)
+  await expect(mgr.locator("table tbody tr").filter({ hasText: "web" })).toHaveCount(1)
   await evidence(mgr, "66-machines-by-owner")
 
-  // Nobody who is not an account answers for a machine.
-  expect((await call(mgr, "PATCH", path, { owner: "00000000-0000-4000-8000-000000000000" })).status).toBe(404)
+  // Nobody who is not an account answers for a machine: not one of the manager's, and not there for the admin.
+  expect((await call(mgr, "PATCH", path, { owner: "00000000-0000-4000-8000-000000000000" })).status).toBe(403)
+  expect((await call(await as("sysadmin"), "PATCH", path, { owner: "00000000-0000-4000-8000-000000000000" })).status).toBe(404)
 
   // And back, as the commissioner left it.
   const back = await call(mgr, "PATCH", path, { owner: commissioner.subject })

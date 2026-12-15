@@ -116,14 +116,25 @@ test("creates a live service account in Keycloak, authenticates to MCP, rotates,
   as,
   request,
 }) => {
-  const mgr = await as("mgr")
-  const denied = await call(mgr, "POST", "/service-accounts", {
+  // An auditor makes none; a manager makes one only within the realms they operate and the
+  // privileges they hold, so not one that reshapes realms.
+  const auditor = await as("aud")
+  const refused = await call(auditor, "POST", "/service-accounts", {
     name: "sys-mcp-denied",
     scopes: ["realms:read"],
     realmScope: "all",
     expiresInDays: 7,
   })
-  expect(denied.status, "non-admins cannot create service accounts").toBe(403)
+  expect(refused.status, "an auditor cannot create service accounts").toBe(403)
+  const mgr = await as("mgr")
+  const denied = await call(mgr, "POST", "/service-accounts", {
+    name: "sys-mcp-denied",
+    scopes: ["realms:write"],
+    realmScope: "all",
+    expiresInDays: 7,
+  })
+  expect(denied.status, "a manager cannot give a privilege they do not hold").toBe(403)
+  expect(JSON.stringify(denied.body)).toMatch(/the privileges they hold/)
 
   const admin = await as("sysadmin")
   const createdRes = await call(admin, "POST", "/service-accounts", {
