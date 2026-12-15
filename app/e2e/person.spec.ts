@@ -44,7 +44,7 @@ test("a person's account, their nodes, their certificates and what they did", as
 
   const profile = region(page, "Profile")
   await expect(profile).toContainText("Manager")
-  await expect(profile).toContainText("Operates all realms or allocated sub-realms, commissions nodes and assigns owners.")
+  await expect(profile).toContainText("Runs all realms or allocated sub-realms: their nodes, users, service accounts and the certificates they made.")
   await expect(profile).toContainText("Local (Keycloak)")
   await profile.getByRole("button", { name: "About the Manager role" }).click()
   await expect(
@@ -108,7 +108,7 @@ test("an admin changes the person where each value shows", async ({ page }) => {
   // The role in place says what the role chosen may do before Save.
   await profile.getByRole("button", { name: "Edit s.ibarra’s role" }).click()
   await profile.getByLabel("Role for s.ibarra").selectOption("guardian-manager")
-  await expect(profile.getByRole("form", { name: "Edit s.ibarra’s role" })).toContainText("Operates all realms or allocated sub-realms, commissions nodes and assigns owners.")
+  await expect(profile.getByRole("form", { name: "Edit s.ibarra’s role" })).toContainText("Runs all realms or allocated sub-realms: their nodes, users, service accounts and the certificates they made.")
   await profile.getByRole("button", { name: "Save" }).click()
   await expect(toast(page, "s.ibarra is now a manager. Takes effect on their next request.")).toBeVisible()
   await expect(profile.getByRole("button", { name: "About the Manager role" })).toBeVisible()

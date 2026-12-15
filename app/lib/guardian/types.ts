@@ -21,9 +21,9 @@
  */
 export const ROLE_LADDER = [
   { role: "admin", id: "guardian-admin", word: "Admin", what: "Manages realms, accounts, stack settings and compliance." },
-  { role: "manager", id: "guardian-manager", word: "Manager", what: "Operates all realms or allocated sub-realms, commissions nodes and assigns owners." },
+  { role: "manager", id: "guardian-manager", word: "Manager", what: "Runs all realms or allocated sub-realms: their nodes, users, service accounts and the certificates they made." },
   { role: "auditor", id: "guardian-auditor", word: "Auditor", what: "Internal auditing, compliance evidence, discovery and read-only records." },
-  { role: "user", id: "guardian-user", word: "User", what: "Read-only access to assigned nodes and enrolment manifest download." },
+  { role: "user", id: "guardian-user", word: "User", what: "Sees their own nodes and downloads their manifests, with an AI agent bounded to those nodes." },
 ] as const
 
 /** A role of the ladder, as the console names it. */
