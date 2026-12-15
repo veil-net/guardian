@@ -531,22 +531,15 @@ export class PkiService
     serial: string,
     by: string | null = null,
   ): Promise<CertificateDetail> {
-    const [{ row, authority, endpoints, view }, events, theirs] =
-      await Promise.all([
-        this.oneCertificate(serial, by),
-        this.db
-          .select()
-          .from(pkiEvents)
-          .where(eq(pkiEvents.serial, serial))
-          .orderBy(desc(pkiEvents.at))
-          .limit(100),
-        by
-          ? this.db
-              .select({ host: certEndpoints.host, port: certEndpoints.port })
-              .from(certEndpoints)
-              .where(eq(certEndpoints.addedBySubject, by))
-          : null,
-      ]);
+    const [{ row, authority, endpoints, view }, events] = await Promise.all([
+      this.oneCertificate(serial, by),
+      this.db
+        .select()
+        .from(pkiEvents)
+        .where(eq(pkiEvents.serial, serial))
+        .orderBy(desc(pkiEvents.at))
+        .limit(100),
+    ]);
     return {
       ...view,
       sha256: row.sha256,
@@ -559,10 +552,7 @@ export class PkiService
       endpoints: endpoints.map((e) =>
         endpointView(e, { serial: row.serial, commonName: row.commonName }),
       ),
-      events: (theirs
-        ? events.filter((e) => endpointEventSeen(e, by, theirs))
-        : events
-      ).map(eventView),
+      events: events.filter((e) => endpointEventSeen(e, by)).map(eventView),
     };
   }
 
@@ -857,10 +847,11 @@ export class PkiService
           by
             ? or(
                 eq(pkiEvents.actorSubject, by),
-                // What the probes found and served, of their endpoints alone.
+                // What the probes found and served, of the endpoints they
+                // watched when it was said.
                 and(
                   inArray(pkiEvents.action, ENDPOINT_ACTIONS),
-                  sql`exists (select 1 from ${certEndpoints} where ${certEndpoints.addedBySubject} = ${by} and ${certEndpoints.host} = ${pkiEvents.details}->>'host' and ${certEndpoints.port}::text = ${pkiEvents.details}->>'port')`,
+                  sql`${pkiEvents.details}->>'watchedBy' = ${by}`,
                 ),
                 inArray(
                   pkiEvents.authorityId,
@@ -1068,7 +1059,12 @@ export class PkiService
             await tx.insert(pkiEvents).values(
               event('endpoint-added', actor, {
                 serial: inserted.serial,
-                details: { host, port: 443, origin: 'issued' },
+                details: {
+                  host,
+                  port: 443,
+                  origin: 'issued',
+                  watchedBy: actor.subject,
+                },
               }),
             );
           }
@@ -1578,17 +1574,16 @@ const ENDPOINT_ACTIONS: PkiAction[] = [
 
 /**
  * Whether a manager (`by`) sees an event of a certificate's record: one they
- * did, or anything but what an endpoint someone else watches said.
+ * did, or anything but what an endpoint someone else watched said
+ * (`details.watchedBy`, kept on each entry when it was written).
  */
 export function endpointEventSeen(
   event: { action: PkiAction; actorSubject: string | null; details: unknown },
   by: string | null,
-  theirs: readonly { host: string; port: number }[],
 ): boolean {
   if (!by || event.actorSubject === by) return true;
   if (!ENDPOINT_ACTIONS.includes(event.action)) return true;
-  const at = (event.details ?? {}) as { host?: unknown; port?: unknown };
-  return theirs.some((e) => e.host === at.host && e.port === at.port);
+  return (event.details as { watchedBy?: unknown } | null)?.watchedBy === by;
 }
 
 function groupServed(rows: CertEndpointRow[]): Map<string, EndpointRef[]> {

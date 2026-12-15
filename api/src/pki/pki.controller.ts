@@ -302,8 +302,7 @@ export class PkiController {
     @CurrentUser() user: GuardianPrincipal,
     @CurrentActor() actor: Actor,
   ): Promise<EndpointView> {
-    await this.mine(user);
-    return this.endpoints.watch(body, actor);
+    return this.endpoints.watch(body, actor, await this.mine(user));
   }
 
   @Post('endpoints/probe')

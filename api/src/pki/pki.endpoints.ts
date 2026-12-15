@@ -122,7 +122,12 @@ export class EndpointsService
     return row?.by ?? null;
   }
 
-  async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
+  /** `by`: a manager's subject, told only that another person watches it; null for an admin. */
+  async watch(
+    dto: WatchEndpointDto,
+    actor: Actor,
+    by: string | null,
+  ): Promise<EndpointView> {
     const host = dto.host.toLowerCase();
     const rawSni = dto.serverName?.toLowerCase();
     const serverName = rawSni && rawSni !== host ? rawSni : '';
@@ -151,7 +156,7 @@ export class EndpointsService
           ),
         );
       throw new ConflictException(
-        existing && existing.by !== actor.subject
+        by && existing && existing.by !== by
           ? `${host}:${dto.port} is already watched by someone else; an admin sees what it serves.`
           : `${host}:${dto.port} is already watched.`,
       );
@@ -353,6 +358,8 @@ export class EndpointsService
         host: row.host,
         port: row.port,
         ...(row.serverName ? { serverName: row.serverName } : {}),
+        // Whose endpoint it was then: a manager reads their own by this.
+        watchedBy: row.addedBySubject,
         ...details,
       },
     });

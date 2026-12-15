@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { AnchorBinary } from '../anchor/anchor.binary';
 import type { SealService } from '../crypto/seal.service';
@@ -23,6 +24,7 @@ import {
   watchable,
 } from './pki.service';
 import type { CertTool } from './pki.tool';
+import { pgStandIn } from '../testing/pg-stand-in';
 
 /**
  * What a revocation answers: the certificate as the table lists it, read
@@ -197,26 +199,21 @@ describe('a certificate, as its manager sees it (S13)', () => {
   });
 
   it('keeps of its record only what their own endpoints said', () => {
-    const theirs = [{ host: 'mine.example.gov', port: 443 }];
-    const probe = (host: string, actorSubject: string | null = null) => ({
+    const probe = (watchedBy: string, actorSubject: string | null = null) => ({
       action: 'served' as const,
       actorSubject,
-      details: { host, port: 443 },
+      details: { host: 'intranet.example.gov', port: 443, watchedBy },
     });
-    expect(
-      endpointEventSeen(probe('mine.example.gov'), 'sub-mgr', theirs),
-    ).toBe(true);
-    expect(
-      endpointEventSeen(probe('theirs.example.gov'), 'sub-mgr', theirs),
-    ).toBe(false);
+    expect(endpointEventSeen(probe('sub-mgr'), 'sub-mgr')).toBe(true);
+    // The same address, watched by someone else at the time (R2D-1).
+    expect(endpointEventSeen(probe('sub-admin'), 'sub-mgr')).toBe(false);
     expect(
       endpointEventSeen(
         { action: 'revoked', actorSubject: 'sub-admin', details: {} },
         'sub-mgr',
-        theirs,
       ),
     ).toBe(true);
-    expect(endpointEventSeen(probe('theirs.example.gov'), null, [])).toBe(true);
+    expect(endpointEventSeen(probe('sub-admin'), null)).toBe(true);
   });
 });
 
@@ -399,5 +396,50 @@ describe('the certificate service’s rules', () => {
     expect(header.split(',')).toContain('served_on');
     expect(line).toContain("'=cmd");
     expect(line).toContain('a.example:443');
+  });
+});
+
+/**
+ * A manager's record (R2D-2): what they did, what their authorities and the
+ * certificates they issued saw, and what the endpoints they watched said,
+ * read from each entry rather than from whoever watches the address now.
+ */
+describe('a manager’s record of certificates', () => {
+  const pg = pgStandIn();
+  const pki = () =>
+    new PkiService(
+      drizzle({ client: pg.client, schema } as never) as unknown as Database,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+  const range = {
+    from: new Date('2030-01-01T00:00:00Z'),
+    to: new Date('2030-01-02T00:00:00Z'),
+    limit: 50,
+  };
+  beforeEach(() => pg.reset());
+
+  it('reads an endpoint’s entries by who watched it then (R2D-1)', async () => {
+    await pki().events(range, 'sub-mgr');
+    const [read] = pg.statements;
+    expect(read.text).toMatch(/"pki_events"."details"->>'watchedBy' = \$\d+/);
+    expect(read.text).not.toMatch(/"cert_endpoints"/);
+    expect(read.text).toMatch(/"pki_events"."actor_subject" = \$\d+/);
+    expect(read.text).toMatch(
+      /"cert_authorities"."created_by_subject" = \$\d+/,
+    );
+    expect(read.text).toMatch(/"certificates"."issued_by_subject" = \$\d+/);
+    expect(read.values.filter((v) => v === 'sub-mgr')).toHaveLength(4);
+  });
+
+  it('reads everyone’s for an admin or an auditor', async () => {
+    await pki().events(range, null);
+    const [read] = pg.statements;
+    expect(read.text).not.toMatch(
+      /watchedBy|created_by_subject|issued_by_subject/,
+    );
   });
 });
