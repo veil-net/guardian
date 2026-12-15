@@ -93,6 +93,9 @@ describe('the paged records', () => {
               u.roles.includes(GuardianRole.Admin),
             isAuditorOnly: (u: { roles: string[] }) =>
               u.roles.includes(GuardianRole.Auditor),
+            readsEveryone: (u: { roles: string[] }) =>
+              u.roles.includes(GuardianRole.Admin) ||
+              u.roles.includes(GuardianRole.Auditor),
             readableRealmIds: jest.fn().mockResolvedValue(null),
           },
         },
