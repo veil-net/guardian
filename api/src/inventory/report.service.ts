@@ -30,6 +30,9 @@ import {
  * record names them; asked for the computed report alone (`narrative`
  * false), it carries none and its record names none.
  */
+/** A report's TLS endpoints and certificates: everyone's, none, or a manager's own. */
+export type ReportPki = 'all' | 'none' | { madeBy: string };
+
 @Injectable()
 export class ReportService {
   constructor(
@@ -49,15 +52,18 @@ export class ReportService {
     role: GuardianRole | null,
     options: {
       includeGlobal?: boolean;
-      /** A manager's subject: only the TLS endpoints and certificates they made. */
-      madeBy?: string | null;
+      /**
+       * Which TLS endpoints and certificates it lists: everyone's, none, or
+       * only those a manager made, whatever its realms (`ReportPki`).
+       */
+      pki?: ReportPki;
       narrative?: boolean;
     } = {},
   ): Promise<ReadinessReport> {
     const includeGlobal = options.includeGlobal ?? true;
-    const madeBy = options.madeBy ?? null;
-    // Every one to whoever reads the whole stack's; a manager's own to them, whatever their realms.
-    const pkiShown = includeGlobal || madeBy !== null;
+    const pki = options.pki ?? 'all';
+    const pkiShown = pki !== 'none';
+    const madeBy = typeof pki === 'object' ? pki.madeBy : null;
     const withNarrative = options.narrative ?? true;
     const [asked, active] = await Promise.all([
       realmId ? this.realms.findOne(realmId).then((r) => [r]) : null,

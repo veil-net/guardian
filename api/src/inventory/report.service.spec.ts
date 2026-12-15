@@ -165,15 +165,25 @@ describe('ReportService', () => {
     const mine = harness();
     await mine.service.report(OFFICE, Q, actor, GuardianRole.Manager, {
       includeGlobal: false,
-      madeBy: 'sub-1',
+      pki: { madeBy: 'sub-1' },
     });
     expect(mine.endpoints.list).toHaveBeenCalledWith('sub-1');
     expect(mine.pki.certificates).toHaveBeenCalledWith('sub-1');
+
+    // A scoped manager who is an auditor too: everyone's, beside their realms (R2E-5).
+    const audits = harness();
+    await audits.service.report(OFFICE, Q, actor, GuardianRole.Manager, {
+      includeGlobal: false,
+      pki: 'all',
+    });
+    expect(audits.endpoints.list).toHaveBeenCalledWith(null);
+    expect(audits.pki.certificates).toHaveBeenCalledWith(null);
 
     // A service account bound to some realms reads neither.
     const bound = harness();
     await bound.service.report(OFFICE, Q, actor, null, {
       includeGlobal: false,
+      pki: 'none',
     });
     expect(bound.endpoints.list).not.toHaveBeenCalled();
     expect(bound.pki.certificates).not.toHaveBeenCalled();
