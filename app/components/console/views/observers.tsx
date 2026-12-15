@@ -28,7 +28,14 @@ import {
   tableHeadRow,
 } from "@/components/console/primitives"
 import { usePeople } from "@/components/console/protect/owner"
-import { CredentialMeter, observerOf, ownerName, reachedText, StateMark } from "@/components/console/protect/vocabulary"
+import {
+  CredentialMeter,
+  observerOf,
+  ownerName,
+  reachedText,
+  StateMark,
+  type MachineState,
+} from "@/components/console/protect/vocabulary"
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { EmptyState, RoleRequired } from "@/components/console/states"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
@@ -43,6 +50,11 @@ const COVERAGE_WORD = { observing: "Observing", silent: "Not reporting", off: "O
 
 /** Its state, from its flow records where the coverage has it (an observer alone sends no in-band telemetry), else its telemetry. */
 const stateOf = ({ n, t, cov }: Row) => (n.revoked ? null : cov ? COVERAGE_WORD[cov.state] : observerOf(n, t))
+/** A row's state as its dot and word, wide or on a phone. */
+const markOf = (r: Row): MachineState => {
+  const word = stateOf(r)
+  return word === null ? { tone: "muted", word: "Revoked" } : { tone: word === "Observing" ? "ok" : "muted", word }
+}
 type Filter = "all" | "observing" | "silent" | "only" | "revoked"
 
 const FILTERS: { value: Filter; label: string; test: (r: Row) => boolean }[] = [
@@ -168,7 +180,7 @@ function Observers() {
           <ul aria-label="Observers" className="divide-y md:hidden">
             {pageRows.map((row) => (
               <li key={row.n.id}>
-                <NodeListItem n={row.n} observed={stateOf(row)} onOpen={() => g.openNode(row.n.id)} />
+                <NodeListItem n={row.n} observed={markOf(row)} onOpen={() => g.openNode(row.n.id)} />
               </li>
             ))}
           </ul>
@@ -191,7 +203,6 @@ function Observers() {
                 const { n, t, cov } = row
                 const openIt = () => g.openNode(n.id)
                 const open = rowOpenProps(openIt)
-                const state = stateOf(row)
                 return (
                   <TableRow key={n.id} {...open} className={cn(open.className, n.revoked && "text-muted-foreground")}>
                     <TableCell className={cell}>
@@ -213,13 +224,7 @@ function Observers() {
                       )}
                     </TableCell>
                     <TableCell className={cn(cell, "text-xs")}>
-                      <StateMark
-                        state={
-                          state === null
-                            ? { tone: "muted", word: "Revoked" }
-                            : { tone: state === "Observing" ? "ok" : "muted", word: state }
-                        }
-                      />
+                      <StateMark state={markOf(row)} />
                     </TableCell>
                     <TableCell className={cn(cell, "text-xs text-foreground/60")}>{cov ? ago(cov.lastRecordAt) : reachedText(t)}</TableCell>
                     <TableCell className={cell}>

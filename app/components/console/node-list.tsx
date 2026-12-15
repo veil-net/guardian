@@ -9,7 +9,6 @@ import { credShort, machineState, observerOf, type MachineState } from "@/compon
 import { useConsole, type NodeView } from "@/hooks/use-console"
 import { meterTone, toneBadge } from "@/lib/guardian/tone"
 
-type ObserverWord = NonNullable<ReturnType<typeof observerOf>>
 
 /** What its observer says, in a phone row's words. */
 const OBSERVER_SAID = { Observing: "Observing", "Not reporting": "Observer not reporting", Off: "Observer off" } as const
@@ -30,14 +29,11 @@ export function NodeListItem({
    * On the Observers page, its state is what its flow records say (an observer
    * alone sends no in-band telemetry), as the wide table's Status reads it.
    */
-  observed?: ObserverWord | null
+  observed?: MachineState
 }) {
   const g = useConsole()
   const t = g.telemetryOf(n)
-  const state: MachineState =
-    observed === undefined || observed === null
-      ? machineState(n, t)
-      : { tone: observed === "Observing" ? "ok" : "muted", word: observed }
+  const state = observed ?? machineState(n, t)
   const observer = observed === undefined ? observerOf(n, t) : null
   return (
     <button
