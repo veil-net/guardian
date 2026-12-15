@@ -10,6 +10,7 @@ import { requestPipe } from '../common/dto';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
+import { AccountsService } from '../accounts/accounts.service';
 import { AuditController } from './audit.controller';
 import { AuditService } from './audit.service';
 
@@ -47,7 +48,19 @@ describe('the audit routes', () => {
                 u.roles.includes(GuardianRole.Admin) ||
                 u.roles.includes(GuardianRole.Auditor),
             ),
-            managedPeople: jest.fn().mockResolvedValue(['u-theirs']),
+            // An admin who owns a node in the manager's realm is among the
+            // owners, and is no user of theirs.
+            managedPeople: jest
+              .fn()
+              .mockResolvedValue(['u-theirs', 'admin-owner']),
+          },
+        },
+        {
+          provide: AccountsService,
+          useValue: {
+            usersAmong: jest.fn((ids: string[]) =>
+              Promise.resolve(new Set(ids.filter((i) => i !== 'admin-owner'))),
+            ),
           },
         },
         { provide: APP_GUARD, useClass: RolesGuard },
@@ -126,7 +139,7 @@ describe('the audit routes', () => {
     expect(audit.signIns).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a manager the sign-ins of the people in their realms and their own alone (S14)', async () => {
+  it('shows a manager the sign-ins of the users in their realms and their own alone, no other role’s (S14, R2E-1)', async () => {
     const manager = as([GuardianRole.Manager, GuardianRole.User]);
     await manager('/audit/sign-ins').expect(200);
     expect(audit.signIns).toHaveBeenLastCalledWith(expect.anything(), {

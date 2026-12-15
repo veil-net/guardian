@@ -135,9 +135,11 @@ Keycloak records login events and admin API events for the profile's `eventsExpi
 
 | Route | Role |
 |---|---|
-| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` (`?type=LOGIN_ERROR`, `?user=<sub>`) | auditor / admin |
-| `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor / admin |
-| `GET /audit/keycloak` (sync watermark and last-poll status) | auditor / admin |
+| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` (`?type=LOGIN_ERROR`, `?user=<sub>`) | auditor / admin; a manager, their own and those of the users who own a node in a realm they operate |
+| `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor / admin / manager |
+| `GET /audit/keycloak` (sync watermark and last-poll status) | auditor / admin / manager |
+
+A manager's sign-ins list is narrowed for Manage's Activity and a person's record. It is not a boundary: a manager reads the Audit product whole, as an auditor does, and its evidence packs (`/audit/evidence/sign-ins`) carry everyone's sign-ins.
 
 Pagination and CSV exports follow the standard snapshot contract ([architecture.md](architecture.md#records-any-period-a-page-at-a-time)). `CLIENT_LOGIN` events are stored but excluded from default sign-in listings unless `?type=CLIENT_LOGIN` is passed. Admin event payloads omit Keycloak's raw `representation` blob to avoid storing sensitive field values.
 

@@ -1,5 +1,13 @@
-import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
+import {
+  Controller,
+  forwardRef,
+  Get,
+  Inject,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 
+import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
@@ -29,12 +37,17 @@ export class AuditController {
   constructor(
     private readonly audit: AuditService,
     private readonly realmAccess: RealmAccessService,
+    // Accounts reads these records too (last sign-in, lockout): the modules
+    // need each other.
+    @Inject(forwardRef(() => AccountsService))
+    private readonly accounts: AccountsService,
   ) {}
 
   /**
    * Whose sign-ins a reader sees: everyone's to an admin, an auditor or a
-   * service account of every realm; a manager's, those of the people who own
-   * a node in a realm they operate, and their own.
+   * service account of every realm; a manager's, those of the users who own
+   * a node in a realm they operate (no other role's, as their People list),
+   * and their own.
    */
   private async signInScope(
     user: GuardianPrincipal,
@@ -47,11 +60,11 @@ export class AuditController {
     ) {
       return filter;
     }
-    const people = (await this.realmAccess.managedPeople(user)) ?? [];
-    return {
-      ...filter,
-      users: [...people.filter((p) => p !== user.subject), user.subject],
-    };
+    const owners = (await this.realmAccess.managedPeople(user)) ?? [];
+    const users = await this.accounts.usersAmong(
+      owners.filter((p) => p !== user.subject),
+    );
+    return { ...filter, users: [...users, user.subject] };
   }
 
   private assertReader(user: GuardianPrincipal): Promise<void> {
