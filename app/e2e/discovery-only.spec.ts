@@ -192,3 +192,10 @@ test("with both off, the API answers as it always does: screens are hidden, noth
     expect(answer.status(), path).toBe(200)
   }
 })
+
+test("with Audit off, an outside auditor is told the audits are not open here, not shown a blank (U17)", async ({ page }) => {
+  await productsOff(page, "audit")
+  await asRole(page, "external-auditor")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { level: 1, name: "Audits are not available" })).toBeVisible()
+})

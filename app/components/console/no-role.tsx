@@ -32,3 +32,27 @@ export function NoRole({ username }: { username: string }) {
     </div>
   )
 }
+
+/**
+ * An outside auditor on a guardian whose console shows no Audit (GUARDIAN_AUDIT
+ * off): their console is their audits alone, so there is nothing to show. Says
+ * so, and offers the way out, rather than a page that cannot be found.
+ */
+export function NoAudits() {
+  return (
+    <div className="flex min-h-svh items-center justify-center bg-muted p-6">
+      <Card className="w-full max-w-lg gap-4 p-6">
+        <h1 className="text-xl font-semibold tracking-tight">Audits are not available</h1>
+        <p className="text-sm/relaxed text-muted-foreground">
+          This guardian runs without its Audit product, so there are no audits to take part in. Ask the guardian’s
+          administrator if you expected one.
+        </p>
+        <form action="/api/auth/logout" method="post">
+          <button type="submit" className={buttonVariants({ variant: "outline" })}>
+            Sign out
+          </button>
+        </form>
+      </Card>
+    </div>
+  )
+}

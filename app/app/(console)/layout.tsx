@@ -7,7 +7,7 @@ import { ConsoleGate } from "@/components/console/console-gate"
 import { FleetPoller } from "@/components/console/fleet-poller"
 import { IdleSignOut } from "@/components/console/idle-sign-out"
 import { ConsoleMotion } from "@/components/console/motion"
-import { NoRole } from "@/components/console/no-role"
+import { NoAudits, NoRole } from "@/components/console/no-role"
 import { ConsoleOverlays } from "@/components/console/overlays"
 import { SessionHydrator } from "@/components/console/session-hydrator"
 import { OutsideShell } from "@/components/outside-shell"
@@ -20,7 +20,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   if ("noRole" in init) return <NoRole username={init.noRole.username} />
   // A new account's first sign-in ends at "Connect your AI", once: answered, it never comes back.
   if (await onboardingDue(init)) redirect("/welcome")
-  // An outside auditor's console is its audits alone: nothing of the fleet, which it may not read.
+  // An outside auditor's console is its audits alone: nothing of the fleet, which it may not read, and nothing at all
+  // where the console shows no Audit.
+  if (init.session.externalAuditor && !init.settings.products.audit) return <NoAudits />
   if (init.session.externalAuditor)
     return (
       <SessionHydrator init={init}>
