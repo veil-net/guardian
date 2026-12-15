@@ -584,7 +584,8 @@ function RealmStep({
       choices={realms.map((r) => {
         const count = g.nodeCount(r.id)
         // The guardian realm's genesis nodes renew under the realm credential; a sub-realm's under its delegation.
-        const days = r.depth === 0 ? g.credential.days : daysLeft(r.notAfter)
+        // A manager is not told the guardian realm's credential: its row says no time then.
+        const days = r.depth === 0 ? (g.credential.notAfter ? g.credential.days : null) : daysLeft(r.notAfter)
         return {
           value: r.id,
           title: label(r),
@@ -604,10 +605,12 @@ function RealmStep({
                   Member
                 </Badge>
               )}
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                <StatusDot tone={timeLeftTone(days)} className="size-2" />
-                {r.depth === 0 ? "Credential" : "Delegation"} {days < 0 ? "expired" : `${days} d`}
-              </span>
+              {days !== null && (
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                  <StatusDot tone={timeLeftTone(days)} className="size-2" />
+                  {r.depth === 0 ? "Credential" : "Delegation"} {days < 0 ? "expired" : `${days} d`}
+                </span>
+              )}
             </span>
           ),
         }

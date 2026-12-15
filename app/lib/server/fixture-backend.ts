@@ -906,7 +906,8 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (method === "GET" && a === "guardian" && !id) {
-      const scoped = isUserOnly || caller.role === "scoped-manager"
+      // The delegation above is an admin's to run and an auditor's to read: every manager gets the summary.
+      const scoped = isUserOnly || caller.role === "scoped-manager" || caller.role === "manager"
       if (scoped) {
         if (DEPLOYMENT.credential !== "adopted") {
           return {
