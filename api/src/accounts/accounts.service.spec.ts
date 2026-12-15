@@ -223,6 +223,8 @@ function setup(
   const transactions: string[][] = [];
   /** Each table a row was deleted from, in order. */
   const deletes: string[] = [];
+  /** A table whose delete fails, as if the database went away. */
+  const deleteFails: { table: string | null } = { table: null };
   const dialect = new PgDialect();
   const db = {
     transaction: (run: (tx: unknown) => Promise<unknown>) => {
@@ -277,6 +279,9 @@ function setup(
     }),
     delete: (table: PgTable) => ({
       where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+        if (deleteFails.table === getTableName(table)) {
+          return Promise.reject(new Error('database is down'));
+        }
         deletes.push(getTableName(table));
         for (const p of dialect.sqlToQuery(cond).params) {
           if (typeof p === 'string') realmScopesStore.delete(p);
@@ -406,6 +411,7 @@ function setup(
     machines,
     transactions,
     deletes,
+    deleteFails,
     disableReads,
     store,
     revocations,
@@ -524,6 +530,16 @@ describe('AccountsService', () => {
       );
       await expect(refused).rejects.toThrow(/within the hour/);
       await expect(refused).rejects.not.toThrow(/make the change again/);
+    });
+
+    it('forgets a deleted account’s answer to "Connect your AI" when its agent could not follow (R2A-5)', async () => {
+      const { agents, keycloak, service, actor, deletes } = setup();
+      const id = keycloak.add('gone', { realm: [GuardianRole.User] });
+      agents.followOwner.mockRejectedValueOnce(new Error('database is down'));
+      await expect(service.remove(id, actor)).rejects.toThrow(
+        /could not follow/,
+      );
+      expect(deletes).toContain('account_onboarding');
     });
   });
 
@@ -1209,6 +1225,18 @@ describe('AccountsService', () => {
       const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
       await service.remove(usr, actor);
       expect(deletes).toContain('account_onboarding');
+    });
+
+    it('has the agent follow a deleted account even when its answer to "Connect your AI" cannot be forgotten (R2A-5)', async () => {
+      const { agents, keycloak, service, actor, deleteFails } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+      deleteFails.table = 'account_onboarding';
+      await service.remove(usr, actor);
+      expect(keycloak.users.has(usr)).toBe(false);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        expect.objectContaining({ subject: usr }),
+        expect.anything(),
+      );
     });
 
     it('refuses to delete an account that still owns an active node, until it is handed on', async () => {

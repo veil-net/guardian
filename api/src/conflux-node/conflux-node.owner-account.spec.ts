@@ -248,6 +248,25 @@ describe('a node’s owner, as a manager gives it', () => {
     delete ROLES['sub-admin'];
   });
 
+  it('says a service account whose maker is gone hands a node to no one, in its own words (R2A-6)', async () => {
+    const { controller, nodes, realmAccess } = setup();
+    realmAccess.serviceAccountCreator.mockResolvedValue(null);
+    const SA: GuardianPrincipal = {
+      subject: 'sa-sub',
+      roles: [],
+      kind: 'service',
+      serviceAccountId: 'sa-1',
+      realmScope: 'all',
+      scopes: ['nodes:write'],
+    };
+    await expect(
+      controller.update(REALM, NODE_ID, { owner: 'sub-user-1' }, SA, ACTOR),
+    ).rejects.toThrow(
+      'The person who made this service account no longer has an account, so it hands nodes on to no one: an admin does.',
+    );
+    expect(nodes.updateNode).not.toHaveBeenCalled();
+  });
+
   it('never hands away the last node that keeps a user among the manager’s people (S20)', async () => {
     const { controller, nodes, realmAccess } = setup();
     nodes.findOne.mockResolvedValue({

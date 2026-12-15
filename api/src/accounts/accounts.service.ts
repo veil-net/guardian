@@ -712,11 +712,21 @@ export class AccountsService
         },
       );
       await this.clearManagerScope(id, actor);
-      // Its answer to "Connect your AI" goes with it: a subject is never reused.
-      await this.db
-        .delete(accountOnboarding)
-        .where(eq(accountOnboarding.subject, id));
-      await this.follow(id, user.username, [], actor, 'account was deleted');
+      try {
+        await this.follow(id, user.username, [], actor, 'account was deleted');
+      } finally {
+        // Its answer to "Connect your AI" goes with it, whatever the agent
+        // did. A subject is never reused, so a row left behind asks no one
+        // anything: logged, not thrown over what the agent's follow says.
+        await this.db
+          .delete(accountOnboarding)
+          .where(eq(accountOnboarding.subject, id))
+          .catch((error: unknown) =>
+            this.logger.warn(
+              `Could not forget ${user.username}'s answer to "Connect your AI": ${String(error)}`,
+            ),
+          );
+      }
     });
   }
 

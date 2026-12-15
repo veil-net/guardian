@@ -259,6 +259,11 @@ export class ConfluxNodeController {
     const who = this.realmAccess.isServiceAccount(user)
       ? await this.creatorOf(user)
       : user;
+    if (!who) {
+      throw new ForbiddenException(
+        'The person who made this service account no longer has an account, so it hands nodes on to no one: an admin does.',
+      );
+    }
     if (owner === who.subject) return who;
     const managed = await this.realmAccess.managedPeople(who);
     if (managed === null) return who;
@@ -301,10 +306,15 @@ export class ConfluxNodeController {
     );
   }
 
-  /** The person whose rule a service account's hand-over follows: who made it, as they now are. */
-  private async creatorOf(user: GuardianPrincipal): Promise<GuardianPrincipal> {
+  /**
+   * The person whose rule a service account's hand-over follows: who made it,
+   * as they now are; null once their account is gone.
+   */
+  private async creatorOf(
+    user: GuardianPrincipal,
+  ): Promise<GuardianPrincipal | null> {
     const subject = await this.realmAccess.serviceAccountCreator(user);
-    if (!subject) return { subject: user.subject, roles: [] };
+    if (!subject) return null;
     return { subject, roles: await this.accounts.rolesOf(subject) };
   }
 
@@ -375,8 +385,9 @@ export class ConfluxNodeController {
     @CurrentActor() actor: Actor,
   ): Promise<void> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    // One whose maker is gone answers for no one's people.
     const who = this.realmAccess.isServiceAccount(user)
-      ? await this.creatorOf(user)
+      ? ((await this.creatorOf(user)) ?? { subject: user.subject, roles: [] })
       : user;
     await this.nodes.remove(realmId, id, actor, (row) =>
       this.assertKeepsOwner(who, row, null, true),
