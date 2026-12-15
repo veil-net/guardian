@@ -147,8 +147,9 @@ export class AccountsController {
 
   /**
    * Minimal user directory (`id`, `username`, `firstName`, `lastName`, `enabled`)
-   * so any manager — including sub-realm-scoped managers — can assign node
-   * ownership to any enabled user without reading global audit/role metadata.
+   * so a manager -- of every realm or of some -- can hand a node to an
+   * enabled user they answer for, or back to themselves, without reading
+   * global audit/role metadata. An admin's lists every enabled account.
    */
   @Get('owners')
   @RequirePermission('nodes:write')
