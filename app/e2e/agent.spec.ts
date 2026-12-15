@@ -256,7 +256,10 @@ test.describe("the Agent page", () => {
     await expectAccessible()
   })
 
-  test("setup reads in the order a person does it: how often, then the AI schedules it at that", async ({ page }) => {
+  test("setup reads in the order a person does it: how often, then the AI schedules it at that", async ({
+    page,
+    isMobile,
+  }) => {
     await page.goto("/protect/agent?tab=setup")
     const setup = page.getByRole("list", { name: "Setup" })
     await expect(setup.getByRole("heading", { level: 2 })).toHaveText([
@@ -282,7 +285,10 @@ test.describe("the Agent page", () => {
     await expect(schedule.getByRole("button", { name: "Copy the intrusion hunting setup prompt" })).toBeVisible()
     await expect(schedule).toContainText("Set up a scheduled task for me that runs on its own, with nobody watching.")
     // Claude Code's cloud tasks take claude.ai's connectors, never a server added in its CLI.
-    await schedule.getByRole("button", { name: "About scheduled tasks" }).click()
+    // A phone taps the mark. A click's mouse hovers it first, which opens the tip, whose arrow can
+    // then sit over the mark's centre and take the click (about 1 run in 40 on a phone's layout).
+    const about = schedule.getByRole("button", { name: "About scheduled tasks" })
+    await (isMobile ? about.tap() : about.click())
     await expect(page.locator("[data-slot=tooltip-content]")).toContainText("not one added with claude mcp add")
     await expect(schedule).toContainText("How often: every hour")
     await page.getByRole("combobox", { name: "Intrusion hunting" }).selectOption({ label: "Every day" })
