@@ -177,7 +177,8 @@ export class AccountsService
     for (const subject of owners) {
       let owner: { subject: string; username?: string; roles: GuardianRole[] };
       try {
-        owner = { subject, ...(await this.holds(subject)) };
+        const { username, roles } = await this.holds(subject);
+        owner = { subject, username, roles };
       } catch (error) {
         this.logger.warn(
           `Could not ask Keycloak about ${subject}, whose AI agent waits for the next hour: ${String(error)}`,
@@ -205,13 +206,22 @@ export class AccountsService
   }
 
   /**
+   * As `rolesOf`, but null once Keycloak no longer has the person at all:
+   * a disabled account is still there, and holds nothing.
+   */
+  async rolesIfThere(subject: string): Promise<GuardianRole[] | null> {
+    const held = await this.holds(subject);
+    return held.gone ? null : held.roles;
+  }
+
+  /**
    * What a person holds now, as Keycloak has it: their role, or nothing once
    * they are disabled or Keycloak no longer has them. Any other failure is
    * thrown: nobody is narrowed on a guess.
    */
   private async holds(
     subject: string,
-  ): Promise<{ username?: string; roles: GuardianRole[] }> {
+  ): Promise<{ username?: string; roles: GuardianRole[]; gone?: true }> {
     try {
       const user = await this.keycloak.getUser(subject);
       const { role } = await this.inspect(user);
@@ -220,7 +230,7 @@ export class AccountsService
         roles: user.enabled && role ? [role] : [],
       };
     } catch (error) {
-      if (error instanceof NotFoundException) return { roles: [] };
+      if (error instanceof NotFoundException) return { roles: [], gone: true };
       throw error;
     }
   }

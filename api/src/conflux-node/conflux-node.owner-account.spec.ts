@@ -92,6 +92,10 @@ describe('a node’s owner, as a manager gives it', () => {
         Promise.resolve({ subject: id, username: id }),
       ),
       rolesOf: jest.fn((id: string) => Promise.resolve(ROLES[id] ?? [])),
+      // Keycloak no longer has `sub-gone`.
+      rolesIfThere: jest.fn((id: string) =>
+        Promise.resolve(id === 'sub-gone' ? null : (ROLES[id] ?? [])),
+      ),
       usersAmong: jest.fn((ids: string[]) =>
         Promise.resolve(
           new Set(
@@ -250,7 +254,8 @@ describe('a node’s owner, as a manager gives it', () => {
 
   it('says a service account whose maker is gone hands a node to no one, in its own words (R2A-6)', async () => {
     const { controller, nodes, realmAccess } = setup();
-    realmAccess.serviceAccountCreator.mockResolvedValue(null);
+    // Its row names its maker still; Keycloak no longer has them (R3 L-1).
+    realmAccess.serviceAccountCreator.mockResolvedValue('sub-gone');
     const SA: GuardianPrincipal = {
       subject: 'sa-sub',
       roles: [],

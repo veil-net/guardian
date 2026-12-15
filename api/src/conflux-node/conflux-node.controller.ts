@@ -314,8 +314,8 @@ export class ConfluxNodeController {
     user: GuardianPrincipal,
   ): Promise<GuardianPrincipal | null> {
     const subject = await this.realmAccess.serviceAccountCreator(user);
-    if (!subject) return null;
-    return { subject, roles: await this.accounts.rolesOf(subject) };
+    const roles = subject ? await this.accounts.rolesIfThere(subject) : null;
+    return subject && roles ? { subject, roles } : null;
   }
 
   /**
