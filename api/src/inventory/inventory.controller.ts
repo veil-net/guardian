@@ -188,7 +188,11 @@ export class InventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
-      { includeGlobal, narrative: query.narrative !== 'none' },
+      {
+        includeGlobal,
+        madeBy: madeBy(this.realmAccess, user),
+        narrative: query.narrative !== 'none',
+      },
     );
   }
 
@@ -295,7 +299,10 @@ export class AllRealmsInventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
-      { narrative: query.narrative !== 'none' },
+      {
+        madeBy: madeBy(this.realmAccess, user),
+        narrative: query.narrative !== 'none',
+      },
     );
   }
 
@@ -316,4 +323,20 @@ export class AllRealmsInventoryController {
       name: `${exportName('all realms', new Date())}-cbom.json`,
     });
   }
+}
+
+/**
+ * Whose TLS endpoints and certificates a report lists: a manager's own, as
+ * their PKI pages do; everyone's (null) to an admin, an auditor or a service
+ * account, which reads them only with every realm.
+ */
+function madeBy(
+  realmAccess: RealmAccessService,
+  user: GuardianPrincipal,
+): string | null {
+  return realmAccess.isServiceAccount(user) ||
+    realmAccess.isAdmin(user) ||
+    realmAccess.isAuditorOnly(user)
+    ? null
+    : user.subject;
 }

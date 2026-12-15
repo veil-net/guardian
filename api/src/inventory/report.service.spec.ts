@@ -96,7 +96,7 @@ function harness({ recordFails = false } = {}) {
     }),
     agentPlans as unknown as AgentPlanService,
   );
-  return { service, order, recorded, inventory, agentPlans };
+  return { service, order, recorded, inventory, agentPlans, endpoints, pki };
 }
 
 describe('ReportService', () => {
@@ -153,6 +153,30 @@ describe('ReportService', () => {
     expect(recorded[0]).toMatchObject({ realmId: null });
     expect(report.scope).toMatchObject({ all: true });
     expect(report.scope.realms.map((r) => r.name)).toEqual(['office', 'field']);
+  });
+
+  it('lists every TLS endpoint and certificate, or only those of who made them', async () => {
+    const all = harness();
+    await all.service.report(OFFICE, Q, actor, GuardianRole.Auditor);
+    expect(all.endpoints.list).toHaveBeenCalledWith(null);
+    expect(all.pki.certificates).toHaveBeenCalledWith(null);
+
+    // A manager's, whatever their realms: what they made, and nothing else.
+    const mine = harness();
+    await mine.service.report(OFFICE, Q, actor, GuardianRole.Manager, {
+      includeGlobal: false,
+      madeBy: 'sub-1',
+    });
+    expect(mine.endpoints.list).toHaveBeenCalledWith('sub-1');
+    expect(mine.pki.certificates).toHaveBeenCalledWith('sub-1');
+
+    // A service account bound to some realms reads neither.
+    const bound = harness();
+    await bound.service.report(OFFICE, Q, actor, null, {
+      includeGlobal: false,
+    });
+    expect(bound.endpoints.list).not.toHaveBeenCalled();
+    expect(bound.pki.certificates).not.toHaveBeenCalled();
   });
 
   it('carries the AI agent’s newest sections for the same report, and its record names them', async () => {

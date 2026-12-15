@@ -61,6 +61,14 @@ describe('InventoryController', () => {
     allowedRealmIds: jest.fn().mockResolvedValue(null),
     isServiceAccount: jest.fn().mockReturnValue(false),
     isScopedManager: jest.fn().mockResolvedValue(false),
+    isAdmin: jest.fn((u: { roles: string[] }) =>
+      u.roles.includes(GuardianRole.Admin),
+    ),
+    isAuditorOnly: jest.fn(
+      (u: { roles: string[] }) =>
+        u.roles.includes(GuardianRole.Auditor) &&
+        !u.roles.includes(GuardianRole.Manager),
+    ),
   };
 
   beforeAll(async () => {
@@ -179,7 +187,7 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
-      { includeGlobal: true, narrative: true },
+      { includeGlobal: true, madeBy: 'someone', narrative: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);
@@ -194,7 +202,21 @@ describe('InventoryController', () => {
       { window: '7d', source: 'interfaces', policy: 'cnsa' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
-      { narrative: true },
+      { madeBy: null, narrative: true },
+    );
+  });
+
+  it('lists a manager only the TLS endpoints and certificates they made, in every realm’s report too', async () => {
+    await supertest(app.getHttpServer())
+      .get('/inventory/report')
+      .set('x-roles', GuardianRole.Manager)
+      .expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      null,
+      expect.anything(),
+      expect.anything(),
+      GuardianRole.Manager,
+      { madeBy: 'someone', narrative: true },
     );
   });
 
@@ -205,7 +227,7 @@ describe('InventoryController', () => {
       { window: '24h', source: 'interfaces', policy: 'nist' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
-      { includeGlobal: true, narrative: false },
+      { includeGlobal: true, madeBy: null, narrative: false },
     );
     await auditor('/inventory/report?narrative=none').expect(200);
     expect(reports.report).toHaveBeenLastCalledWith(
@@ -213,7 +235,7 @@ describe('InventoryController', () => {
       { window: '7d', source: 'interfaces', policy: 'nist' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
-      { narrative: false },
+      { madeBy: null, narrative: false },
     );
 
     await auditor(`${base}/report?narrative=all`).expect(400);
