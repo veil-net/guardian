@@ -260,6 +260,17 @@ function useFlowCoverage(realmIds: string[]) {
   return useQueries({ queries: realmIds.map(coverageQuery), combine: combineCoverage })
 }
 
+/**
+ * Each realm's coverage, by node: what its flow records say of it, the one
+ * word on an observer that runs no anchor and so sends no in-band telemetry.
+ */
+function useCoverageByNode(realmIds: string[]) {
+  return useQueries({
+    queries: realmIds.map(coverageQuery),
+    combine: (reads) => new Map(reads.flatMap((r) => r.data?.nodes ?? []).map((c) => [c.nodeId, c] as const)),
+  })
+}
+
 const QUERY_ROUTE: Record<ApiSavedQuery["tool"], string> = {
   search_flow_records: "search",
   summarize_flow_records: "summarize",
@@ -366,6 +377,7 @@ export {
   OPEN_FINDINGS,
   SUMMARY_DAYS,
   useAgentSummary,
+  useCoverageByNode,
   useFinding,
   useFindingActionDone,
   useFindings,

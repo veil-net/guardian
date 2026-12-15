@@ -86,6 +86,22 @@ test("with Protect off, a manager's new user gets an observer (U9)", async ({ pa
   expect(bodies).toEqual([{ name: "probe-9", observer: true, flows: true }])
 })
 
+test("an observer's state comes from its flow records, which an observer alone still sends (U10)", async ({ page }) => {
+  await productsOff(page, "protect")
+  // ws-ops-03 sends no telemetry, but its flow records still come in.
+  await page.route("**/api/guardian/realms/office/flow-records/coverage", async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { nodes: { name: string; state: string; lastRecordAt: string | null }[] }
+    for (const n of body.nodes)
+      if (n.name === "ws-ops-03") Object.assign(n, { state: "observing", lastRecordAt: new Date(Date.now() - 120_000).toISOString() })
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto("/discover/observers?realm=office&filter=silent")
+  await expect(page.getByRole("button", { name: /^Open ws-ops-03/ }).filter({ visible: true })).toHaveCount(0)
+  await page.goto("/discover/observers?realm=office&filter=observing")
+  await expect(page.getByRole("button", { name: /^Open ws-ops-03/ }).filter({ visible: true })).toHaveCount(1)
+})
+
 test("with Protect off, the jump list offers observers, not nodes or realms", async ({ page }) => {
   await productsOff(page, "protect")
   await page.goto("/discover")

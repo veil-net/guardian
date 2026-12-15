@@ -32,15 +32,23 @@ import { CredentialMeter, observerOf, ownerName, reachedText, StateMark } from "
 import { RealmScope, useScopedParams } from "@/components/console/realm-scope"
 import { EmptyState, RoleRequired } from "@/components/console/states"
 import { useConsole, useRefreshFleet, type NodeView } from "@/hooks/use-console"
+import { useCoverageByNode } from "@/hooks/use-findings"
+import type { ApiFlowCoverage } from "@/lib/guardian/api-types"
+import { ago } from "@/lib/guardian/format"
 import type { NodeTelemetry } from "@/lib/guardian/types"
 
-type Row = { n: NodeView; t: NodeTelemetry }
+type Row = { n: NodeView; t: NodeTelemetry; cov?: ApiFlowCoverage["nodes"][number] }
+
+const COVERAGE_WORD = { observing: "Observing", silent: "Not reporting", off: "Off" } as const
+
+/** Its state, from its flow records where the coverage has it (an observer alone sends no in-band telemetry), else its telemetry. */
+const stateOf = ({ n, t, cov }: Row) => (n.revoked ? null : cov ? COVERAGE_WORD[cov.state] : observerOf(n, t))
 type Filter = "all" | "observing" | "silent" | "only" | "revoked"
 
 const FILTERS: { value: Filter; label: string; test: (r: Row) => boolean }[] = [
   { value: "all", label: "All", test: () => true },
-  { value: "observing", label: "Observing", test: ({ n, t }) => observerOf(n, t) === "Observing" },
-  { value: "silent", label: "Not reporting", test: ({ n, t }) => observerOf(n, t) === "Not reporting" },
+  { value: "observing", label: "Observing", test: (r) => stateOf(r) === "Observing" },
+  { value: "silent", label: "Not reporting", test: (r) => stateOf(r) === "Not reporting" },
   { value: "only", label: "Observer only", test: ({ n }) => n.observer },
   { value: "revoked", label: "Revoked", test: ({ n }) => n.revoked },
 ]
@@ -90,10 +98,11 @@ function Observers() {
 
   // An observer is any node that records flows, or was one: an overlay node observing beside its
   // anchor, or one commissioned to observe alone.
+  const coverage = useCoverageByNode(realm ? [realm] : g.realms.filter((r) => r.status === "active").map((r) => r.id))
   const all: Row[] = g.nodes
     .map(g.nodeView)
     .filter((n) => (n.observer || n.flows) && (!realm || n.realm === realm))
-    .map((n) => ({ n, t: g.telemetryOf(n) }))
+    .map((n) => ({ n, t: g.telemetryOf(n), cov: coverage.get(n.id) }))
   const test = (FILTERS.find((f) => f.value === filter) ?? FILTERS[0]).test
   const q = query.trim().toLowerCase()
   const rows = all
@@ -174,10 +183,11 @@ function Observers() {
               </TableRow>
             </TableHeader>
             <TableRows animateKey={`${filter}|${realm}|${pager.page}|${pager.size}`}>
-              {pageRows.map(({ n, t }) => {
+              {pageRows.map((row) => {
+                const { n, t, cov } = row
                 const openIt = () => g.openNode(n.id)
                 const open = rowOpenProps(openIt)
-                const state = observerOf(n, t)
+                const state = stateOf(row)
                 return (
                   <TableRow key={n.id} {...open} className={cn(open.className, n.revoked && "text-muted-foreground")}>
                     <TableCell className={cell}>
@@ -207,7 +217,7 @@ function Observers() {
                         }
                       />
                     </TableCell>
-                    <TableCell className={cn(cell, "text-xs text-foreground/60")}>{reachedText(t)}</TableCell>
+                    <TableCell className={cn(cell, "text-xs text-foreground/60")}>{cov ? ago(cov.lastRecordAt) : reachedText(t)}</TableCell>
                     <TableCell className={cell}>
                       <CredentialMeter n={n} />
                     </TableCell>
