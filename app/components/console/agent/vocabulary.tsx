@@ -14,8 +14,10 @@ import type {
   FindingSeverity,
   FindingStatus,
 } from "@/lib/guardian/api-types"
-import { cadenceOf } from "@/lib/guardian/agent-clients"
-import { ago, ftime, plural } from "@/lib/guardian/format"
+import { cadenceOf, TASK_WORD } from "@/lib/guardian/agent-clients"
+import { AGENT_BLOCK_SCOPE, agentNeeds } from "@/lib/guardian/agent-link"
+import { ago, ftime, listWords, plural } from "@/lib/guardian/format"
+import { SERVICE_ACCOUNT_RESOURCE_CATALOGUE } from "@/lib/guardian/types"
 import { riskTone, type Tone } from "@/lib/guardian/tone"
 
 type Console = ReturnType<typeof useConsole>
@@ -320,3 +322,29 @@ export function nodeStep(g: Console, a: ApiSuggestedAction, realmId: string) {
 
 /** Deciding a finding, and ticking its steps done, is for an operator of its realm (an admin, or a manager there). */
 export const DECIDER = "Deciding a finding is for an operator of its realm."
+
+/** A catalogue label as a sentence takes it: "Flow records" reads "flow records", "PQC inventory" stays. */
+const inSentence = (label: string) => (/^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label)
+
+/**
+ * What an admin took off a person's agent on Service accounts, as its owner's
+ * Setup says it: what it no longer does, which of its tasks (and its blocking)
+ * that stops, and that turning a task on will not give it back. Null with
+ * nothing taken off.
+ */
+export function withheldWords(withheld: readonly string[], on: readonly AgentTask[], block: boolean): string | null {
+  const doing: string[] = []
+  for (const r of SERVICE_ACCOUNT_RESOURCE_CATALOGUE) {
+    if (withheld.includes(`${r.id}:read`)) doing.push(`reading ${inSentence(r.label)}`)
+    if (withheld.includes(`${r.id}:write`)) doing.push(`writing ${inSentence(r.label)}`)
+  }
+  if (doing.length === 0) return null
+  const stops = (needs: readonly string[]) => needs.some((s) => withheld.includes(s))
+  const stopped = [
+    ...on.filter((t) => stops(agentNeeds([t], false))).map((t) => inSentence(TASK_WORD[t])),
+    ...(block && stops([AGENT_BLOCK_SCOPE]) ? ["blocking nodes"] : []),
+  ]
+  return stopped.length > 0
+    ? `An admin stopped your agent ${listWords(doing)}, so ${listWords(stopped)} can't run. Turning a task on won't give that back: ask an admin if it needs it.`
+    : `An admin stopped your agent ${listWords(doing)}. Turning a task on won't give that back.`
+}

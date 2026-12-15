@@ -5,6 +5,7 @@ import type {
   ApiAgentLink,
   ApiAgentNextRun,
   ApiAgentRun,
+  ApiAgentSummary,
   ApiAgentTask,
   ApiAuthorizeRequest,
   ApiLinkPreview,
@@ -39,6 +40,24 @@ const MAX_REDIRECT_LENGTH = 2000
 const DEFAULT_CADENCE: Record<AgentTask, number> = { hunt: 60, "quantum-safety": 7 * 24 * 60 }
 /** What a manager's role does not hold of what an agent may: `ROLE_PERMISSIONS['guardian-manager']`. */
 const NOT_A_MANAGERS: ReadonlySet<ServiceAccountScope> = new Set(["inventory:write", "node-control:write"])
+/** What a manager's role holds of what a service account may: `ROLE_PERMISSIONS['guardian-manager']`, a write with its read. */
+const MANAGER_HOLDS: ReadonlySet<string> = new Set([
+  "realms:read",
+  "nodes:read",
+  "nodes:write",
+  "node-control:read",
+  "flow-records:read",
+  "findings:read",
+  "findings:write",
+  "telemetry:read",
+  "inventory:read",
+  "endpoints:read",
+  "endpoints:write",
+  "accounts:read",
+  "pki-authorities:read",
+  "pki-certificates:read",
+  "pki-certificates:write",
+])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUR = 3_600_000
 const MINUTE = 60_000
@@ -142,6 +161,11 @@ interface AgentState {
   links: ApiAgentLink[]
   /** Newest first, ties to the larger id; `gapBefore` worked out when the runs list is read. */
   runs: ApiAgentRun[]
+  /** What an admin took off it, and gave it, on Service accounts: no task's turn undoes either (`agent_accounts`). */
+  withheld: string[]
+  granted: string[]
+  /** Its owner holds every permission: what an admin gives it is capped by `MANAGER_HOLDS` otherwise. */
+  ownerAdmin: boolean
 }
 
 const noTasks = (): AgentState["tasks"] => ({
@@ -271,6 +295,9 @@ export function createFixtureAgents(opts: {
           },
         ],
         runs: opts.runs ? newestFirst(opts.runs) : seedRuns(opts.now, own?.name ?? FIXTURE_AGENT_NAME),
+        withheld: [],
+        granted: [],
+        ownerAdmin: true,
       },
     ],
   ])
@@ -289,6 +316,9 @@ export function createFixtureAgents(opts: {
         expiresAt: null,
         links: [],
         runs: [],
+        withheld: [],
+        granted: [],
+        ownerAdmin: caller.admin,
       }
       states.set(caller.person, s)
     }
@@ -308,6 +338,7 @@ export function createFixtureAgents(opts: {
       pausedByTasks: !!account && !account.enabled && s.pausedByTasks,
       redirectUris: s.redirectUris,
       expiryByAdmin: !!account && !endIsGuardians(s, account),
+      withheld: account ? [...s.withheld] : [],
     }
   }
   /** Whose agent the caller means: their own, or with `owner` another's, for one who reads every service account. */
@@ -479,11 +510,15 @@ export function createFixtureAgents(opts: {
     before: { tasks: readonly AgentTask[]; block: boolean },
     after: { tasks: readonly AgentTask[]; block: boolean },
     extra: Partial<Pick<ApiServiceAccount, "realmScope" | "realmIds" | "enabled" | "expiresAt" | "expired">> = {}
-  ) =>
-    opts.update(account.id, {
-      scopes: agentScopesAfter(account.scopes, before, after),
+  ) => {
+    const s = [...states.values()].find((x) => x.saId === account.id)
+    return opts.update(account.id, {
+      scopes: agentScopesAfter(account.scopes, before, after, s ? ownerMay(s) : undefined, s),
       ...extra,
     })
+  }
+  /** Whether the agent's owner holds a scope: what an admin gave it goes back on only then (the API's `ownerMay`). */
+  const ownerMay = (s: AgentState) => (scope: ServiceAccountScope) => s.ownerAdmin || MANAGER_HOLDS.has(scope)
   /** A path's task (`ParseEnumPipe`), or a query's (`@IsIn`). */
   const taskOf = (t: string | undefined, from: "path" | "query"): AgentTask => {
     if (t === "hunt" || t === "quantum-safety") return t
@@ -695,6 +730,10 @@ export function createFixtureAgents(opts: {
             caller.person
           )
           s.saId = made.serviceAccount.id
+          // A new account starts afresh: no admin's choice about the revoked one carries over.
+          s.withheld = []
+          s.granted = []
+          s.ownerAdmin = caller.admin
           s.expiresAt = made.serviceAccount.expiresAt
           s.tasks = Object.fromEntries(
             AGENT_TASKS.map((t) => [t, { ...s.tasks[t], enabled: false }])
@@ -755,5 +794,41 @@ export function createFixtureAgents(opts: {
     if (!s || enabledTasks(s).length > 0) return null
     return `${account.name} is ${s.ownerName}'s AI agent, and every task of it is off, so it would serve none: ask ${s.ownerName} to turn a task on from their Agent page first.`
   }
-  return Object.assign(route, { followOwner, adminSet, enableRefused })
+  /**
+   * An admin's change of an account's scopes on Service accounts, as the API's
+   * `agentOf` takes it for a person's agent: refused where it would hold more
+   * than its owner may, and kept, so no task turned on or off undoes it. Null
+   * for an account that is no agent's, and for one it allows.
+   */
+  const adminScopes = (account: ApiServiceAccount, scopes: readonly string[]): string | null => {
+    const s = [...states.values()].find((x) => x.saId === account.id)
+    if (!s) return null
+    const had: readonly string[] = account.scopes
+    const off = had.filter((p) => !scopes.includes(p))
+    const on = scopes.filter((p) => !had.includes(p))
+    const may = ownerMay(s)
+    const beyond = on.filter((p) => !may(p as ServiceAccountScope))
+    if (beyond.length > 0)
+      return `${account.name} is ${s.ownerName}'s AI agent, which never holds more than its owner: ${s.ownerName} does not hold ${beyond.join(", ")}.`
+    // One put back that an admin took off is as it was before; any other one given is the admin's.
+    const { withheld, granted } = s
+    s.withheld = [...withheld.filter((p) => !on.includes(p)), ...off.filter((p) => !withheld.includes(p))]
+    s.granted = [...granted.filter((p) => !off.includes(p)), ...on.filter((p) => !withheld.includes(p) && !granted.includes(p))]
+    return null
+  }
+  /** `GET /agents`: every person's agent, for one who reads every service account (the API's `everyone`). */
+  const everyone = (caller: AgentCaller): ApiAgentSummary[] =>
+    [...states.values()]
+      .filter((s) => s.saId !== null)
+      .map((s) => {
+        const account = accountOf(s)
+        return {
+          owner: s.ownerSubject,
+          ownerName: s.ownerName,
+          account,
+          blockNodes: account ? s.blockNodes : false,
+          tasks: taskStates(s, caller.readable),
+        }
+      })
+  return Object.assign(route, { followOwner, adminSet, enableRefused, adminScopes, everyone })
 }

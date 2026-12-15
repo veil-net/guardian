@@ -80,13 +80,20 @@ function useCreateServiceAccount() {
   })
 }
 
+/** A person's own agent's key, `use-agent.ts`'s `agentKeys.account`: that file reads this one, so it is not imported. */
+const AGENT_ACCOUNT = ["agent", "account"] as const
+
 function useUpdateServiceAccount() {
   return useMutation({
     mutationFn: async ({ id, ...body }: { id: string } & UpdateServiceAccountBody) =>
       read<ApiServiceAccount>(await fetch(`/api/guardian/service-accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(body) })),
     onSuccess: (updated, _vars, _result, { client }) => putServiceAccount(client, updated),
     onSettled: (_res, _err, _vars, _result, { client }) =>
-      client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+      Promise.all([
+        client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+        // The account may be the admin's own agent's (`use-agent.ts`): what it says an admin took off changes with it.
+        client.invalidateQueries({ queryKey: AGENT_ACCOUNT, exact: true }),
+      ]),
   })
 }
 

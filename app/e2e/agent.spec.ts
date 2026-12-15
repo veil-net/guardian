@@ -666,6 +666,36 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(setup).toContainText("agent-r.okafor · lab")
   })
 
+  test("a privilege an admin took off the agent is named on Setup, with the task it stops", async ({ page }) => {
+    // An admin changes a person's agent on Service accounts, where it says whose agent it is.
+    await page.goto("/manage/service-accounts")
+    await page.getByRole("button", { name: /agent-r\.okafor/ }).first().click()
+    const sheet = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
+    await expect(sheet.getByText("AI agent of", { exact: true })).toBeVisible()
+    await expect(sheet.getByRole("button", { name: "How an agent's privileges change" })).toBeVisible()
+    await sheet.getByRole("switch", { name: "Flow records read" }).click()
+    const saved = page.waitForResponse(
+      (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname.startsWith("/api/guardian/service-accounts/")
+    )
+    await sheet.getByRole("button", { name: "Save changes" }).click()
+    expect((await saved).status()).toBe(200)
+
+    // Its owner is told what it no longer does, and that turning a task on will not give it back.
+    await page.goto("/protect/agent?tab=setup")
+    const notice = page.getByRole("status").filter({ hasText: "An admin stopped your agent" })
+    await expect(notice).toHaveText(
+      "An admin stopped your agent reading flow records, so intrusion hunting can't run. Turning a task on won't give that back: ask an admin if it needs it."
+    )
+  })
+
+  test("a privilege an admin took off that no task needs is named without a task", async ({ page }) => {
+    await accountIs(page, {}, { withheld: ["audit-logs:read"] })
+    await page.goto("/protect/agent?tab=setup")
+    await expect(page.getByRole("status").filter({ hasText: "An admin stopped your agent" })).toHaveText(
+      "An admin stopped your agent reading audit logs. Turning a task on won't give that back."
+    )
+  })
+
   test("an expired account says so, and is renewed from Setup by turning its task on again", async ({ page }) => {
     await accountIs(page, { expired: true, expiresAt: "2026-01-01T00:00:00Z" })
     await page.goto("/protect/agent?tab=setup")
@@ -842,6 +872,8 @@ test.describe("the Agent page's setup, changed", () => {
               blockNodes: false,
               redirectUris: ["http://localhost:33418/callback"],
               pausedByTasks: false,
+              expiryByAdmin: false,
+              withheld: [],
             },
           })
     )

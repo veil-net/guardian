@@ -1745,6 +1745,17 @@ export interface ApiAgentAccount {
   redirectUris: string[]
   /** An admin set the account's end on Service accounts: turning a task on never renews it. */
   expiryByAdmin: boolean
+  /** What an admin took off the agent on Service accounts: no task turned on gives it back. Empty with no live account. */
+  withheld: string[]
+}
+
+/** `GET /agents`: one person's agent, for those who read every service account, matching `AgentSummary`. */
+export interface ApiAgentSummary {
+  owner: string
+  ownerName: string
+  account: ApiServiceAccount | null
+  blockNodes: boolean
+  tasks: ApiAgentTask[]
 }
 
 /** `POST /agent/tasks/:task/on`: the same, with the secret when this turn made the account. */

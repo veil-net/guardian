@@ -299,6 +299,7 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("realms/:id/flow-records/(search|summarize|compare)"), ["auditor", "manager"]],
 
   ["GET", pathOf("agent/(account|account/links|tasks|runs|runs/last)"), ["auditor", "manager"]],
+  ["GET", pathOf("agents"), ["auditor"]],
   // findings:write or inventory:write: checking in is the agent's; a person is refused below.
   ["POST", pathOf("agent/check-ins"), ["manager"]],
   ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["manager"]],
@@ -751,16 +752,20 @@ function createFixtureBackend(): FixtureBackend {
     const scoped = caller.role === "scoped-manager"
     const person = scoped ? SCOPED_MANAGER_SESSION.username : me.username
 
-    if (a === "agent") {
+    const agentCaller = () => {
       const tier = fixtureRole(caller.role)
-      const answer = agents(method, path.split("/").filter(Boolean), query, body, {
+      return {
         person,
         subject: scoped ? SCOPED_MANAGER_SESSION.subject : me.id,
         admin: !scoped && tier === "admin",
         readsEveryone: !scoped && (tier === "admin" || tier === "auditor"),
         operates: myMemberships?.filter((m) => m.access === "operator").map((m) => m.realmId) ?? null,
         readable: scopedRealms,
-      })
+      }
+    }
+    if (a === "agents" && !id && method === "GET") return agents.everyone(agentCaller())
+    if (a === "agent") {
+      const answer = agents(method, path.split("/").filter(Boolean), query, body, agentCaller())
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer === NO_CONTENT ? new Answer(204, null) : answer
     }
@@ -965,7 +970,9 @@ function createFixtureBackend(): FixtureBackend {
         }
         const updated = updateServiceAccount(id, (existing) => {
           // A person's agent with every task off would serve none (the API's `agentOf`), after the revoked 409.
-          const refused = input.enabled === true && !existing.enabled ? agents.enableRefused(existing) : null
+          const refused =
+            (input.enabled === true && !existing.enabled ? agents.enableRefused(existing) : null) ??
+            (input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null)
           if (refused) throw new Refusal(409, refused)
           return {
             description: input.description !== undefined ? input.description.trim() : existing.description,

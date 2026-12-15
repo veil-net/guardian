@@ -7,6 +7,7 @@ import type {
   ApiAgentAccount,
   ApiAgentAccountChange,
   ApiAgentLink,
+  ApiAgentSummary,
   ApiAgentRun,
   ApiAgentTask,
   ApiAuthorizeRequest,
@@ -31,6 +32,7 @@ import { putServiceAccount, serviceAccountKeys } from "@/hooks/use-service-accou
  *     ["agent", "tasks"]                       each task's schedule and check-in state
  *     ["agent", "runs", { task }]              a task's runs, newest first, 200 a page
  *     ["agent", "oauth", "preview", request]   what the approval page shows, read once
+ *     ["agents"]                               every person's agent, for one who reads every service account
  */
 const agentKeys = {
   account: ["agent", "account"] as const,
@@ -38,6 +40,7 @@ const agentKeys = {
   tasks: ["agent", "tasks"] as const,
   runs: (task: AgentTask) => ["agent", "runs", { task }] as const,
   linkPreview: (request: ApiAuthorizeRequest) => ["agent", "oauth", "preview", request] as const,
+  everyone: ["agents"] as const,
 }
 
 const POLL = 60_000
@@ -48,6 +51,18 @@ function useAgentAccount(enabled: boolean) {
     queryOptions({
       queryKey: agentKeys.account,
       queryFn: async () => read<ApiAgentAccount>(await fetch("/api/guardian/agent/account")),
+      retry: retryUnlessAnswered,
+      enabled,
+    })
+  )
+}
+
+/** `GET /agents`: every person's agent, whose it is and its account; for one who reads every service account. */
+function useAgents(enabled: boolean) {
+  return useQuery(
+    queryOptions({
+      queryKey: agentKeys.everyone,
+      queryFn: async () => read<ApiAgentSummary[]>(await fetch("/api/guardian/agents")),
       retry: retryUnlessAnswered,
       enabled,
     })
@@ -92,7 +107,7 @@ function useAgentLinks(enabled: boolean) {
  * loaded, made or replaced by id.
  */
 function putAccount(client: QueryClient, change: ApiAgentAccountChange) {
-  const { account, tasks, blockNodes, redirectUris, pausedByTasks, expiryByAdmin } = change
+  const { account, tasks, blockNodes, redirectUris, pausedByTasks, expiryByAdmin, withheld } = change
   client.setQueryData<ApiAgentAccount>(agentKeys.account, {
     account,
     tasks,
@@ -100,6 +115,7 @@ function putAccount(client: QueryClient, change: ApiAgentAccountChange) {
     redirectUris,
     pausedByTasks,
     expiryByAdmin,
+    withheld,
   })
   if (account) putServiceAccount(client, account)
 }
@@ -270,6 +286,7 @@ function useAnswerLink() {
 
 export {
   useAgentAccount,
+  useAgents,
   useAgentLinks,
   useAgentRuns,
   useAgentTasks,

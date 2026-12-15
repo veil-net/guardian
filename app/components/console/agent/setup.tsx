@@ -21,6 +21,7 @@ import {
   NO_SUB_REALM,
   roleMayTurnOn,
   TASK_LINE,
+  withheldWords,
 } from "@/components/console/agent/vocabulary"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
@@ -194,6 +195,11 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
   const state = serviceAccountStatus(sa)
   // A task already on that this role may turn on: turning it on again is how the API re-scopes and renews the account.
   const again = AGENT_TASKS.find((t) => a.tasks[t] && roleMayTurnOn(g.isAdmin, t))
+  const withheld = withheldWords(
+    a.withheld,
+    AGENT_TASKS.filter((t) => a.tasks[t]),
+    a.blockNodes
+  )
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
@@ -209,6 +215,11 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
       </div>
       {(!state.active || endsSoon(sa)) && (
         <AccountNotice sa={sa} label={state.label} paused={a.pausedByTasks} byAdmin={a.expiryByAdmin} task={again} />
+      )}
+      {withheld && (
+        <div role="status" className="bg-muted/50 px-3 py-2 text-xs">
+          {withheld}
+        </div>
       )}
       {asked && !a.tasks[task] && roleMayTurnOn(g.isAdmin, task) && <AddTask task={task} />}
       <ul aria-label="What it does" className="flex flex-col divide-y border">

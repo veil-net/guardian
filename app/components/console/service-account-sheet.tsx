@@ -10,10 +10,12 @@ import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/com
 import { Spinner } from "@/components/ui/spinner"
 import { ChoiceList } from "@/components/console/choice-list"
 import { CopyButton } from "@/components/console/copy-button"
+import { InfoTip } from "@/components/console/info-tip"
 import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { PermissionCataloguePicker } from "@/components/console/permission-catalogue-picker"
 import { Eyebrow, FactList, SheetSection, StatusDot } from "@/components/console/primitives"
 import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
+import { useAgents } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -38,6 +40,7 @@ export function ServiceAccountSheet() {
   const g = useConsole()
   const [shownId, forget] = useLatest(g.state.serviceAccount)
   const list = useServiceAccounts(g.can.audit && shownId !== null)
+  const agents = useAgents(g.can.audit && shownId !== null)
   const sa = shownId ? (list.data?.serviceAccounts.find((s) => s.id === shownId) ?? null) : null
   const phone = useIsMobile()
   const derivedMcpUrl = useMcpUrl()
@@ -57,6 +60,7 @@ export function ServiceAccountSheet() {
           <ServiceAccountSheetBody
             key={`${sa.id}:${sa.updatedAt}`}
             sa={sa}
+            agentOf={agents.data?.find((a) => a.account?.id === sa.id)?.ownerName ?? null}
             catalogue={list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE}
             mcpUrl={list.data?.mcpUrl ?? derivedMcpUrl}
             tokenUrl={list.data?.tokenUrl ?? `${g.deployment.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`}
@@ -69,11 +73,14 @@ export function ServiceAccountSheet() {
 
 function ServiceAccountSheetBody({
   sa,
+  agentOf,
   catalogue,
   mcpUrl,
   tokenUrl,
 }: {
   sa: ApiServiceAccount
+  /** The person whose AI agent it is; null for an account that is no agent's. */
+  agentOf: string | null
   catalogue: readonly ResourceCatalogueEntry[]
   mcpUrl: string
   tokenUrl: string
@@ -192,7 +199,20 @@ function ServiceAccountSheetBody({
                 ),
               },
               { k: "Last used", v: <span className="font-mono tabular-nums">{sa.lastUsedAt ? ago(sa.lastUsedAt) : "Never"}</span> },
-              { k: "Created by", v: <span className="font-mono">{sa.createdBy}</span> },
+              agentOf
+                ? {
+                    k: "AI agent of",
+                    v: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="font-mono">{agentOf}</span>
+                        <InfoTip label="How an agent's privileges change">
+                          Its owner&apos;s tasks add what each task needs. A privilege you take off here stays off until
+                          an admin gives it back, and it never holds more than its owner may do.
+                        </InfoTip>
+                      </span>
+                    ),
+                  }
+                : { k: "Created by", v: <span className="font-mono">{sa.createdBy}</span> },
               {
                 k: "MCP endpoint",
                 v: (

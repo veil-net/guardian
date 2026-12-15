@@ -272,6 +272,33 @@ test.describe("the agent's account", () => {
     expect(on.account!.id).toBe(account.id)
   })
 
+  test("a privilege an admin takes off stays off when its task is turned on again, and is named to its owner", () => {
+    const api = backend()
+    const account = accountNamed(api, "agent-r.okafor")
+    const without = account.scopes.filter((s) => s !== "flow-records:read")
+    expect(api("PATCH", `/service-accounts/${account.id}`, { scopes: without }).status).toBe(200)
+    expect(api("GET", "/agent/account").body.withheld).toEqual(["flow-records:read"])
+    api("POST", "/agent/tasks/hunt/off", {})
+    const on = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
+    expect(on.account!.scopes).not.toContain("flow-records:read")
+    expect(on.account!.scopes).toContain("findings:write")
+    expect(on.withheld).toEqual(["flow-records:read"])
+    // Given back by an admin, it is the agent's again, and no longer named.
+    expect(api("PATCH", `/service-accounts/${account.id}`, { scopes: account.scopes }).status).toBe(200)
+    expect(api("GET", "/agent/account").body.withheld).toEqual([])
+  })
+
+  test("an admin may not give a person's agent more than its owner may do", () => {
+    const api = backend()
+    expect(api("POST", "/agent/tasks/hunt/on", {}, SCOPED).status).toBe(200)
+    const account = accountNamed(api, agentAccountName(SCOPED_MANAGER_SESSION.username))
+    const refused = api("PATCH", `/service-accounts/${account.id}`, { scopes: [...account.scopes, "inventory:write"] })
+    expect(refused.status).toBe(409)
+    expect(refused.body.message).toBe(
+      `${account.name} is ${SCOPED_MANAGER_SESSION.username}'s AI agent, which never holds more than its owner: ${SCOPED_MANAGER_SESSION.username} does not hold inventory:write.`
+    )
+  })
+
   test("a task turned on renews an end guardian gave within a month of it, and never an end an admin set", () => {
     const api = backend()
     const account = accountNamed(api, "agent-r.okafor")
