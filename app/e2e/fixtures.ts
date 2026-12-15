@@ -33,6 +33,16 @@ export async function asRole(
 }
 
 /**
+ * The fixture console with products turned off, as GUARDIAN_PROTECT=off and
+ * GUARDIAN_AUDIT=off turn them off: the `guardian_fixture_off` cookie, which
+ * only the fixture mode reads. Call it before the first navigation.
+ */
+export async function productsOff(page: Page, ...off: ("protect" | "audit")[]) {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_off", value: off.join(","), url }])
+}
+
+/**
  * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
  * fixture deployment acts from the console, so `/guardian` is answered with
  * `control: "cli"`; call it before the first navigation.

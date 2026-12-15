@@ -5,7 +5,7 @@ import { connection } from "next/server"
 import type { SessionInit } from "@/components/console/session-hydrator"
 import { DEPLOYMENT, fixtureRole, OUTSIDE_AUDITOR, SCOPED_MANAGER_SESSION, SESSION } from "@/lib/guardian/fixtures"
 import { highestRole } from "@/lib/guardian/map"
-import { EXTERNAL_AUDITOR } from "@/lib/guardian/types"
+import { EXTERNAL_AUDITOR, type Products } from "@/lib/guardian/types"
 import { currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
 import { readSession, SESSION_COOKIE, type SessionUser } from "./session"
@@ -15,6 +15,19 @@ const FIXTURE_ROLE = "guardian_fixture_role"
 const FIXTURE_OUTSIDER = "external-auditor"
 /** The fixture console as a sub-realm-scoped manager sees it: allocated sub-realms alone. */
 const FIXTURE_SCOPED_MANAGER = "scoped-manager"
+/**
+ * The products a fixture console turns off, as GUARDIAN_PROTECT and GUARDIAN_AUDIT
+ * would: `protect`, `audit`, or both, comma-separated. Never read live.
+ */
+const FIXTURE_OFF = "guardian_fixture_off"
+
+/** Which products the console shows: the environment's, or with fixtures the cookie's. */
+export async function consoleProducts(): Promise<Products> {
+  await connection()
+  if (dataMode() === "live") return liveConfig().products
+  const off = ((await cookies()).get(FIXTURE_OFF)?.value ?? "").split(",")
+  return { protect: !off.includes("protect"), audit: !off.includes("audit") }
+}
 
 const initials = (name: string) =>
   name
@@ -61,6 +74,8 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
         bindAddr: DEPLOYMENT.bindAddr,
         tls: DEPLOYMENT.tls,
         nodeBase: DEPLOYMENT.nodeBase,
+        ingress: DEPLOYMENT.ingress,
+        products: await consoleProducts(),
       },
     }
   }
@@ -122,6 +137,8 @@ export async function consoleInit(): Promise<SessionInit | { noRole: SessionUser
       bindAddr: c.bindAddr,
       tls: c.tls,
       nodeBase: c.nodeBase,
+      ingress: c.ingress,
+      products: c.products,
     },
   }
 }

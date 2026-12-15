@@ -1,0 +1,88 @@
+import type { Page } from "@playwright/test"
+
+import { asRole, dialog, expect, isMobile, productsOff, rail, tabBar, test } from "./fixtures"
+
+/** The products the console offers: the rail on a wide screen, the tab bar on a phone. */
+const products = (page: Page) => (isMobile(page) ? tabBar(page) : rail(page))
+
+/** The page streams behind the console's shell, so not found is what it says, not its status. */
+async function notFound(page: Page, path: string) {
+  await page.goto(path)
+  await expect(page.getByText("This page could not be found."), path).toBeVisible()
+}
+
+test("with Protect off, the console shows no Protect, and its addresses answer not found", async ({ page }) => {
+  await productsOff(page, "protect")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expect(products(page).getByRole("link", { name: "Protect", exact: true })).toHaveCount(0)
+  await expect(products(page).getByRole("link", { name: "Discover", exact: true })).toBeVisible()
+  await expect(products(page).getByRole("link", { name: "Audit", exact: true })).toBeVisible()
+  // Nothing on the Overview leads into Protect: the fleet's items lead to Discover's observers.
+  await expect(page.locator('a[href^="/protect"]')).toHaveCount(0)
+  // A machine joins as an observer, from the Overview's one action.
+  await page.getByRole("button", { name: "Commission observer" }).click()
+  await expect(dialog(page, "Commission observer")).toBeVisible()
+  await page.keyboard.press("Escape")
+
+  for (const path of ["/protect", "/protect/nodes", "/protect/realms", "/protect/agent"]) await notFound(page, path)
+})
+
+test("with Protect off, the jump list offers observers, not nodes or realms", async ({ page }) => {
+  await productsOff(page, "protect")
+  await page.goto("/discover")
+  await page.getByRole("button", { name: "Search or jump to" }).click()
+  const palette = dialog(page, "Search or jump to")
+  await palette.getByRole("combobox", { name: "Search or jump to" }).fill("commission")
+  await expect(palette.getByRole("option", { name: /Commission observer/ })).toBeVisible()
+  await expect(palette.getByRole("option", { name: /Commission node/ })).toHaveCount(0)
+  await palette.getByRole("combobox", { name: "Search or jump to" }).fill("ws-ops-03")
+  await expect(palette.getByRole("option", { name: /ws-ops-03/ })).toHaveCount(0)
+})
+
+test("with Protect off, the agent comes to Discover, and its links follow it", async ({ page }) => {
+  await productsOff(page, "protect")
+  await page.goto("/discover")
+  if (isMobile(page)) {
+    await page.getByRole("navigation", { name: "Discover pages", exact: true }).getByRole("link", { name: /^Agent/ }).click()
+  } else {
+    await page.locator("[data-slot=sidebar-container]").getByRole("navigation", { name: "Discover", exact: true }).getByRole("link", { name: /^Agent/ }).click()
+  }
+  await expect(page).toHaveURL(/\/discover\/agent/)
+  await expect(page.getByRole("heading", { name: "Agent", level: 1 })).toBeVisible()
+  await expect(page.locator('a[href^="/protect"]')).toHaveCount(0)
+})
+
+test("with Protect on, Discover has no Agent page of its own (a control)", async ({ page }) => {
+  await notFound(page, "/discover/agent")
+})
+
+test("with Audit off, the console shows no Audit, and its addresses answer not found", async ({ page }) => {
+  await productsOff(page, "audit")
+  await page.goto("/overview")
+  await expect(page.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible()
+  await expect(products(page).getByRole("link", { name: "Audit", exact: true })).toHaveCount(0)
+  await expect(products(page).getByRole("link", { name: "Protect", exact: true })).toBeVisible()
+  await expect(page.locator('a[href^="/audit"]')).toHaveCount(0)
+  for (const path of ["/audit", "/audit/tests", "/audit/audits"]) await notFound(page, path)
+})
+
+test("with both off, an auditor lands in Discover, and Discover and Manage are all there is", async ({ page }) => {
+  await productsOff(page, "protect", "audit")
+  await asRole(page, "auditor")
+  await page.goto("/overview")
+  await expect(page).toHaveURL(/\/discover$/)
+  await expect(products(page).getByRole("link", { name: "Discover", exact: true })).toBeVisible()
+  await expect(products(page).getByRole("link", { name: "Manage", exact: true })).toBeVisible()
+  await expect(products(page).getByRole("link", { name: "Audit", exact: true })).toHaveCount(0)
+  await expect(products(page).getByRole("link", { name: "Protect", exact: true })).toHaveCount(0)
+})
+
+test("with both off, the API answers as it always does: screens are hidden, nothing is refused (a control)", async ({ page }) => {
+  await productsOff(page, "protect", "audit")
+  await page.goto("/discover")
+  for (const path of ["/api/guardian/realms/office/nodes", "/api/guardian/audit/tests"]) {
+    const answer = await page.request.get(path)
+    expect(answer.status(), path).toBe(200)
+  }
+})

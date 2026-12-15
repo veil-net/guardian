@@ -74,6 +74,11 @@ export function useNavPages(): {
   const agent = g.isManager || g.isUserOnly
   const findings = useAgentSummary("", agent).read.data
   const urgent = findings ? findings.open.critical + findings.open.high : 0
+  const agentPage = (href: string) => ({
+    title: "Agent",
+    href,
+    badge: urgent ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" } : undefined,
+  })
   const overview: NavProduct = {
     id: "overview",
     title: "Overview",
@@ -96,6 +101,8 @@ export function useNavPages(): {
       { title: "Reports", href: "/discover/reports" },
       // Discover commissions its own machines: observers, whatever else this guardian runs.
       ...(g.can.commission ? [{ title: "Observers", href: "/discover/observers" }] : []),
+      // With Protect off, the agent comes to Discover, where its quantum-safety work is.
+      ...(!g.products.protect && g.isManager ? [agentPage("/discover/agent")] : []),
     ],
   }
   const protect: NavProduct = {
@@ -120,15 +127,7 @@ export function useNavPages(): {
         badge: g.can.realmAudit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
       // A user's agent hunts on their own nodes.
-      ...(agent
-        ? [
-            {
-              title: "Agent",
-              href: "/protect/agent",
-              badge: urgent ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" } : undefined,
-            },
-          ]
-        : []),
+      ...(agent ? [agentPage("/protect/agent")] : []),
     ],
   }
   const manage: NavProduct = {
@@ -179,6 +178,7 @@ export function useNavPages(): {
   // - Manager (any realms): Overview, Discover, Protect, Manage (for the realms they operate), Audit (read-only)
   // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
   // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals; their agent)
+  // With GUARDIAN_PROTECT or GUARDIAN_AUDIT off, that product is absent for every role (`can`).
   const discoverForRole: NavProduct = g.can.endpoints
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
@@ -189,7 +189,7 @@ export function useNavPages(): {
     : { ...protect, pages: protect.pages.filter((p) => !(g.isUserOnly ? hiddenFromUser : ["/protect/renewals"]).includes(p.href)) }
 
   const products: NavProduct[] = g.isAuditorOnly
-    ? [audit, discoverForRole, manage]
+    ? [...(g.can.audit ? [audit] : []), discoverForRole, manage]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),

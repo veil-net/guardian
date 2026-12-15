@@ -128,7 +128,8 @@ function NewRealmForm() {
       const realm = await mint.mutateAsync({ name, cidr, description: f.desc.trim() || undefined })
       // Taken to it only from the dialog that created it: an answer that lands
       // after that was closed leaves the operator where they went since.
-      if (g.closeModalIf(asked)) router.push(`/protect/realms/${encodeURIComponent(realm.id)}`)
+      // With no Protect in this console, there is no realm page to go to.
+      if (g.closeModalIf(asked) && g.can.protect) router.push(`/protect/realms/${encodeURIComponent(realm.id)}`)
       g.flash(`Sub-realm ${name} created.`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))

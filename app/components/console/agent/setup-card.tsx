@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card"
 import { agentHref } from "@/components/console/agent/params"
 
 /** The Agent page's Setup, open at the plan and report's task. */
-export const PLAN_TASK_SETUP = agentHref({ tab: "setup", task: "quantum-safety" })
+export const planTaskSetup = () => agentHref({ tab: "setup", task: "quantum-safety" })
 
 /**
  * A way to set the agent up where it would add something: a title, one line
@@ -17,7 +17,7 @@ export const PLAN_TASK_SETUP = agentHref({ tab: "setup", task: "quantum-safety" 
 export function AgentSetupCard({
   title,
   text,
-  href = PLAN_TASK_SETUP,
+  href,
   primary = false,
   inset = false,
   heading = inset ? "h3" : "h2",
@@ -36,7 +36,7 @@ export function AgentSetupCard({
         <Heading className="text-sm font-semibold">{title}</Heading>
         <p className="text-sm text-muted-foreground">{text}</p>
       </div>
-      <Link href={href} className={cn(buttonVariants({ variant: primary ? "default" : "outline" }), "max-sm:w-full")}>
+      <Link href={href ?? planTaskSetup()} className={cn(buttonVariants({ variant: primary ? "default" : "outline" }), "max-sm:w-full")}>
         Set up the agent
       </Link>
     </>

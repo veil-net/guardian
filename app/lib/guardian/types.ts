@@ -390,6 +390,10 @@ export interface Deployment {
   tls: "internal" | "own" | "acme"
   /** `NODE_BASE`: the Node image the API and the console run on. */
   nodeBase: string
+  /** `GUARDIAN_INGRESS`: whether browsers and nodes reach the stack directly or through a Cloudflare tunnel. */
+  ingress: "direct" | "cloudflare"
+  /** `GUARDIAN_PROTECT` and `GUARDIAN_AUDIT`: which products the console shows beside Discover and Manage. */
+  products: Products
   /** `GUARDIAN_CONSOLE_CONTROL`: whether operators act on nodes from the console or with the CLI. */
   control: "console" | "cli"
   /** What this guardian's own delegation grants; null when it could not be read. */
@@ -451,6 +455,15 @@ export interface NodeFallback {
   tls: FallbackTls
   domain?: string
   path: string
+}
+
+/**
+ * The products this deployment's console shows beside Discover and Manage, which
+ * are always there. Off hides a product's screens alone: the API answers the same.
+ */
+export interface Products {
+  protect: boolean
+  audit: boolean
 }
 
 /** A commissioned machine. Its role follows from the overlay realm it sits in. */

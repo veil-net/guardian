@@ -468,6 +468,22 @@ node blocks, compartment moves, and subnet updates:
 All actions and issued control credentials are logged in `control_events`. Edit
 `secrets/.env` and re-run `./setup.sh` to toggle this setting.
 
+### A stack that only discovers: Protect and Audit
+
+The console always shows Discover and Manage. `GUARDIAN_PROTECT` and
+`GUARDIAN_AUDIT` (each `on` by default, asked by the wizard) show or hide the
+other two:
+
+- **`GUARDIAN_PROTECT=off`:** no Protect in the rail, sidebar, tab bar, jump list
+  or Overview, and its addresses answer not found. Machines are commissioned as
+  observers from Discover's Observers page (`conflux observe`: no anchor, no
+  overlay address), and the Agent page sits under Discover.
+- **`GUARDIAN_AUDIT=off`:** no Audit, the same way. An auditor lands in Discover.
+
+They hide screens alone: the app reads them, the API never does, and every route
+answers as it would with both on. Settings shows which are on. Edit
+`secrets/.env` and re-run `./setup.sh` to change them.
+
 ## After first run
 
 1. **First admin:** in standalone mode, run `./setup.sh --first-admin <name>`

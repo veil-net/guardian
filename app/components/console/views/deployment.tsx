@@ -130,7 +130,7 @@ function DeploymentAdminView() {
       note: "Publicly reachable nodes in the guardian realm, listed as bootstrap peers in every manifest.",
       done: g.adopted && genesisUp,
       by: "api",
-      ...(g.rootRealm ? { link: { label: "Open guardian realm", href: `/protect/realms/${encodeURIComponent(g.rootRealm.id)}` } } : {}),
+      ...(g.rootRealm && g.can.protect ? { link: { label: "Open guardian realm", href: `/protect/realms/${encodeURIComponent(g.rootRealm.id)}` } } : {}),
     },
     {
       title: "Collect telemetry",

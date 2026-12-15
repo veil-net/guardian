@@ -75,6 +75,8 @@ export const DEPLOYMENT: Deployment = {
   bindAddr: "0.0.0.0",
   tls: "internal",
   nodeBase: "node:26-trixie-slim",
+  ingress: "direct",
+  products: { protect: true, audit: true },
   control: "console",
   powers: { telemetry: true, block: true, taint: true, subnets: true },
 }

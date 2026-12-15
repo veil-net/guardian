@@ -107,8 +107,12 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
     close()
     fn()
   }
+  // With Protect off, a machine joins as an observer, in a sub-realm, from Discover's dialog.
+  const observing = !g.products.protect
   const commissionRealm = (
-    g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
+    observing
+      ? g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
+      : (g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id)))
   )?.id
   const scope = useScopeStore((s) => s.realm)
 
@@ -177,7 +181,14 @@ function Palette({ input, close }: { input: React.Ref<HTMLInputElement>; close: 
       run: go(auditHref(a.id)),
     })),
     ...(g.can.commission && commissionRealm
-      ? [{ id: "commission", title: "Commission node", group: "Actions" as const, run: then(() => g.openModal({ kind: "commission", realmId: commissionRealm })) }]
+      ? [
+          {
+            id: "commission",
+            title: observing ? "Commission observer" : "Commission node",
+            group: "Actions" as const,
+            run: then(() => g.openModal({ kind: observing ? "commission-observer" : "commission", realmId: commissionRealm })),
+          },
+        ]
       : []),
     ...(g.can.realm && g.adopted && g.pathLen > 0
       ? [{ id: "new-realm", title: "New sub-realm", group: "Actions" as const, run: then(() => g.openModal({ kind: "new-realm" })) }]

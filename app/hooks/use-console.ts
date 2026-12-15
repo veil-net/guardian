@@ -117,7 +117,9 @@ const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !=
  * else -- is asked nothing else of.
  */
 export function useOperator() {
-  const { mode, session } = useSessionStore(useShallow((s) => ({ mode: s.mode, session: s.session })))
+  const { mode, session, products } = useSessionStore(
+    useShallow((s) => ({ mode: s.mode, session: s.session, products: s.settings.products }))
+  )
   const live = mode === "live"
   const me = useMe(!session.externalAuditor && (live || session.role === "manager"), { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
@@ -153,8 +155,8 @@ export function useOperator() {
     isUserOnly,
     scopedManager,
     can: {
-      /** Internal auditing & compliance product (Admin; Auditor and every Manager read it). */
-      audit: isAdmin || isAuditorOnly || role === "manager",
+      /** Internal auditing & compliance product (Admin; Auditor and every Manager read it), unless GUARDIAN_AUDIT is off. */
+      audit: products.audit && (isAdmin || isAuditorOnly || role === "manager"),
       /** Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). */
       manage: isAdmin || isAuditorOnly || role === "manager",
       /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
@@ -167,8 +169,8 @@ export function useOperator() {
       endpoints: isAdmin || isAuditorOnly || role === "manager",
       /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
       discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
-      /** Protect fleet operations product (Admin + Manager + node-scoped User). Hidden from Auditor. */
-      protect: isAdmin || isManager || isUserOnly,
+      /** Protect fleet operations product (Admin + Manager + node-scoped User), unless GUARDIAN_PROTECT is off. Hidden from Auditor. */
+      protect: products.protect && (isAdmin || isManager || isUserOnly),
       /** Per-realm renewals, flows, and per-realm control events (Admin + Auditor + Manager). Hidden from User. */
       realmAudit: isAdmin || isAuditorOnly || isManager,
       /** May commission/revoke/delete nodes and assign node owners in at least one accessible realm. */
@@ -178,6 +180,8 @@ export function useOperator() {
       /** Deployment-wide admin access (realms, compartments, blocks, Stack & Settings). */
       realm: isAdmin,
     },
+    /** Which products this deployment's console shows beside Discover and Manage. */
+    products,
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
     /** Active sub-realm allocations from `/auth/me` for scoped managers. */
@@ -231,6 +235,7 @@ export function useConsole() {
     isUserOnly,
     scopedManager,
     can,
+    products,
     externalAuditor,
     memberships,
     canOperateRealm,
@@ -352,6 +357,7 @@ export function useConsole() {
     isUserOnly,
     scopedManager,
     can,
+    products,
     roleId: ROLE_LADDER.find((r) => r.role === role)?.id ?? "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,

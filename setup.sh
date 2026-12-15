@@ -1229,6 +1229,24 @@ wizard_first_install() {
     esac
   done
 
+  # 6b. What the console shows. Discover is always there; Protect and Audit are
+  # on unless turned off, for a stack that only discovers. Off hides the screens
+  # alone: the API answers the same either way.
+  local product label
+  for product in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+    case "$product" in
+      GUARDIAN_PROTECT) label="Protect in the console: the overlay, its nodes, realms and access (on | off)" ;;
+      GUARDIAN_AUDIT) label="Audit in the console: compliance tests, evidence and outside audits (on | off)" ;;
+    esac
+    while true; do
+      prompt_line val "$label" "${CONF[$product]:-on}"
+      case "$val" in
+        on|off) CONF[$product]="$val"; break ;;
+        *) warn "${product} must be on or off" ;;
+      esac
+    done
+  done
+
   # 7. Optional advanced settings
   local adv="" min_deleg max_lead def_deleg def_lead
   prompt_line adv "Configure advanced settings (lifetimes, console control, bootstrap user)? (y/N)" "n"
@@ -1587,7 +1605,7 @@ wizard_update() {
       warn "must be a whole number between 5 and 3600"
     done
   fi
-  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES; do
+  for key in GUARDIAN_CONSOLE_CONTROL GUARDIAN_CONFLUX_UPDATES GUARDIAN_PROTECT GUARDIAN_AUDIT; do
     if [ -n "${CONF[$key]:-}" ]; then
       case "${CONF[$key]}" in
         on|off) ;;
@@ -1971,6 +1989,15 @@ case "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" in
   on | off) ;;
   *) problem "GUARDIAN_CONFLUX_UPDATES=${CONF[GUARDIAN_CONFLUX_UPDATES]} must be on or off" ;;
 esac
+
+# Whether the console shows Protect and Audit, each on unless turned off. The
+# app reads them; the API never does.
+for key in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
+  case "${CONF[$key]:-on}" in
+    on | off) ;;
+    *) problem "${key}=${CONF[$key]} must be on or off" ;;
+  esac
+done
 
 # Optional readiness-report marking, validated against the API's boot rule
 # (/^[^\p{C}<"\\]{1,64}$/u after trimming).
@@ -4340,6 +4367,7 @@ ${B}$([ "$START" -eq 1 ] && echo "Guardian is running." || echo "Setup complete.
   certificate ${TLS_MODE}
   conflux     $([ "$CONFLUX_CHANNEL" = local ] && echo "local, the one given; never replaced" || echo "${CONFLUX_CHANNEL}, $([ "${CONF[GUARDIAN_CONFLUX_UPDATES]:-on}" = on ] && echo "kept current hourly" || echo "the image's; updates off")"), pinned to ${GUARDIAN_PIN}
   telemetry   ${OTLP_ENDPOINT}, flows on unless turned off per node
+  console     Discover$([ "${CONF[GUARDIAN_PROTECT]:-on}" = on ] && echo ", Protect")$([ "${CONF[GUARDIAN_AUDIT]:-on}" = on ] && echo ", Audit"), Manage
   secrets     ./secrets/ -- the settings (secrets/.env), the credential, every
               generated secret and the PKI. Back it up, apart from the database.
   operators   ${OPERATORS}

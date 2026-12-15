@@ -171,6 +171,8 @@ $prof
 
 standalone
 off
+
+
 n
 ANSWERS
     fail "helper run_first_install failed in $dir; output: $(tail -n 25 <<<"$out")"
@@ -199,6 +201,8 @@ au-ism
 OFFICIAL: Sensitive
 standalone
 off
+off
+on
 n
 ANSWERS
     fail "standalone first install did not reach volume boundary (expected rc=99); output: $(tail -n 25 <<<"$out")"
@@ -242,6 +246,15 @@ ANSWERS
   else
     fail "standalone first install wrote wrong settings: host='$host' prof='$prof' mode='$mode' tls='$tls' upd='$upd' mark='$mark'"
   fi
+  # Protect off and Audit on, as answered: a stack that discovers, with its audits.
+  local protect audit
+  protect="$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)"
+  audit="$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)"
+  if [ "$protect" = off ] && [ "$audit" = on ]; then
+    ok "the wizard asks whether the console shows Protect and Audit, and writes the answers"
+  else
+    fail "the console's products were not written as answered: GUARDIAN_PROTECT='$protect' GUARDIAN_AUDIT='$audit'"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -272,6 +285,8 @@ uk-mod
 
 standalone
 off
+
+
 n
 ANSWERS
     fail "wizard did not recover from invalid inputs; output: $(tail -n 30 <<<"$out")"
@@ -318,6 +333,8 @@ MANAGERS
 USERS
 AUDITORS
 off
+
+
 n
 ANSWERS
     fail "brokered wizard failed; output: $(tail -n 30 <<<"$out")"
@@ -368,6 +385,8 @@ us-dod
 
 standalone
 off
+
+
 n
 ANSWERS
     fail "cloudflare + own TLS wizard failed; output: $(tail -n 30 <<<"$out")"
@@ -425,6 +444,8 @@ us-dod
 
 standalone
 off
+
+
 y
 1
 1
@@ -530,6 +551,8 @@ us-dod
 
 standalone
 off
+
+
 n
 ANSWERS
     fail "repo checkout first install failed; output: $(tail -n 25 <<<"$out")"
@@ -798,6 +821,8 @@ us-dod
 
 standalone
 off
+
+
 n
 ANSWERS
     fail "own TLS initial install failed; output: $(tail -n 20 <<<"$out")"

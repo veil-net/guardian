@@ -29,6 +29,8 @@ export interface DeploymentSettings {
   bindAddr: string
   tls: Deployment["tls"]
   nodeBase: string
+  ingress: Deployment["ingress"]
+  products: Deployment["products"]
 }
 
 /** The highest Keycloak realm role a token carries; the roles are cumulative. */
