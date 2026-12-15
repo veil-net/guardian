@@ -1220,6 +1220,29 @@ describe('AccountsService', () => {
       expect(recorded).toHaveLength(0);
     });
 
+    it('holds the turn through its caller’s check, so no other change runs between the check and its own (S8, R2A-7)', async () => {
+      const { keycloak, service, actor } = setup();
+      const a = keycloak.add('a', { realm: [GuardianRole.User] });
+      const b = keycloak.add('b', { realm: [GuardianRole.User] });
+      const order: string[] = [];
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const first = service.unlock(a, actor, async () => {
+        order.push('first checks');
+        await gate;
+        order.push('first checked');
+      });
+      const second = service.signOut(b, actor, () => {
+        order.push('second checks');
+        return Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(order).toEqual(['first checks']);
+      release();
+      await Promise.all([first, second]);
+      expect(order).toEqual(['first checks', 'first checked', 'second checks']);
+    });
+
     it('forgets whether a deleted account answered "Connect your AI" (S19)', async () => {
       const { keycloak, service, actor, deletes } = setup();
       const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
