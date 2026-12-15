@@ -132,7 +132,7 @@ and all nodes must resolve and reach it on port 443:
 | Mode | Behaviour |
 |---|---|
 | `internal` | Choices 1 and 4. Issued by Guardian's internal CA for `GUARDIAN_HOST` (and `GUARDIAN_HOST_IP`). Works offline. Trust `secrets/tls/ca-public/ca.crt` on operator workstations and nodes; node manifests automatically embed it as `caCert` for OTLP telemetry. |
-| `own` | Choice 3. Uses your PEM certificate (`GUARDIAN_TLS_CERT`, with chain) and key (`GUARDIAN_TLS_KEY`). `setup.sh` verifies key matching and SAN coverage and copies both into `secrets/tls/edge/` whenever updated. For private enterprise CAs on direct ingress, set `GUARDIAN_TLS_CA` (validated for `CA:TRUE`) so manifests embed it for OTLP export. |
+| `own` | Choice 3. Uses your PEM certificate (`GUARDIAN_TLS_CERT`, with chain) and key (`GUARDIAN_TLS_KEY`). `setup.sh` verifies key matching and SAN coverage and copies both into `secrets/tls/edge/` whenever updated. For a private enterprise CA, set `GUARDIAN_TLS_CA` (validated for `CA:TRUE`): on direct ingress manifests embed it for OTLP export, and behind a Cloudflare tunnel it is the route's CA Pool (`/etc/cloudflared/ca/edge-ca.crt`, cloudflared restarted when it changes). |
 | `acme` | Choice 2. Automated TLS-ALPN on port 443 via Caddy, which renews it. Requires public DNS for `GUARDIAN_HOST` pointing at this host, port 443 open to the internet, and `GUARDIAN_ACME_EMAIL`. Incompatible with `GUARDIAN_HOST_IP` and `GUARDIAN_INGRESS=cloudflare`. |
 
 To change `GUARDIAN_HOST`, update `secrets/.env` and re-run `./setup.sh`. It

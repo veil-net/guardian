@@ -920,7 +920,7 @@ prompt_own_tls_ca() {
     fi
   fi
   while true; do
-    prompt_line ca_in "Optional enterprise CA PEM for direct OTLP (Enter to skip)" "$def_ca"
+    prompt_line ca_in "Optional enterprise CA PEM that issued it: nodes trust it for OTLP, and a tunnel's CA Pool names it (Enter to skip)" "$def_ca"
     if [ -z "$ca_in" ]; then
       CONF[GUARDIAN_TLS_CA]=""
       return 0
@@ -1053,9 +1053,9 @@ choose_reach() {
       INGRESS=cloudflare
       CONF[GUARDIAN_INGRESS]=cloudflare
       CONF[GUARDIAN_TLS]=internal
-      [ -z "${CONF[GUARDIAN_HOST_IP]:-}" ] || info "GUARDIAN_HOST_IP ${CONF[GUARDIAN_HOST_IP]} is dropped: everything travels the tunnel, as ${HOST:-the DNS name}"
-      CONF[GUARDIAN_HOST_IP]=""
       require_dns_host "a Cloudflare tunnel"
+      [ -z "${CONF[GUARDIAN_HOST_IP]:-}" ] || info "GUARDIAN_HOST_IP ${CONF[GUARDIAN_HOST_IP]} is dropped: everything travels the tunnel, as ${HOST}"
+      CONF[GUARDIAN_HOST_IP]=""
       cloudflare_steps
       CF_STEPS_SHOWN=1
       if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
@@ -1067,9 +1067,9 @@ choose_reach() {
       INGRESS=direct
       CONF[GUARDIAN_INGRESS]=direct
       CONF[GUARDIAN_TLS]=acme
-      [ -z "${CONF[GUARDIAN_HOST_IP]:-}" ] || info "GUARDIAN_HOST_IP ${CONF[GUARDIAN_HOST_IP]} is dropped: a Let's Encrypt certificate names ${HOST:-the DNS name} alone"
-      CONF[GUARDIAN_HOST_IP]=""
       require_dns_host "a Let's Encrypt certificate"
+      [ -z "${CONF[GUARDIAN_HOST_IP]:-}" ] || info "GUARDIAN_HOST_IP ${CONF[GUARDIAN_HOST_IP]} is dropped: a Let's Encrypt certificate names ${HOST} alone"
+      CONF[GUARDIAN_HOST_IP]=""
       info "Point ${HOST}'s DNS at this host and let port 443 in from the internet:"
       info "Caddy proves the name to Let's Encrypt on it, and renews the certificate itself."
       while true; do
@@ -1397,17 +1397,9 @@ wizard_update() {
     choose_reach
     tls="${CONF[GUARDIAN_TLS]}"
   fi
-  if [ "$INGRESS" = cloudflare ]; then
-    if [ "$HOST_KIND" != dns ]; then
-      prompted=1
-      require_dns_host "a Cloudflare tunnel"
-    fi
-    if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
-      prompted=1
-      warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
-      [ "$CF_STEPS_SHOWN" -eq 1 ] || { cloudflare_steps; CF_STEPS_SHOWN=1; }
-      prompt_cf_token
-    fi
+  if [ "$INGRESS" = cloudflare ] && [ "$HOST_KIND" != dns ]; then
+    prompted=1
+    require_dns_host "a Cloudflare tunnel"
   fi
 
   # 5. What the edge certificate needs
@@ -1456,6 +1448,15 @@ wizard_update() {
       [ -n "$val" ] && { CONF[GUARDIAN_ACME_EMAIL]="$val"; UPDATED_KEYS+=(GUARDIAN_ACME_EMAIL); break; }
       warn "GUARDIAN_ACME_EMAIL is required"
     done
+  fi
+
+  # The tunnel's token, once the edge certificate's CA is settled: the
+  # dashboard steps printed before it name that CA as the CA Pool.
+  if [ "$INGRESS" = cloudflare ] && [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
+    prompted=1
+    warn "GUARDIAN_INGRESS=cloudflare requires a valid tunnel token at secrets/cloudflared_token"
+    [ "$CF_STEPS_SHOWN" -eq 1 ] || { cloudflare_steps; CF_STEPS_SHOWN=1; }
+    prompt_cf_token
   fi
 
   # 6. Compliance profile & optional report marking
@@ -1629,7 +1630,9 @@ wizard_update() {
   for key in GUARDIAN_PROTECT GUARDIAN_AUDIT; do
     if [ -z "${CONF[$key]:-}" ]; then
       prompted=1
-      info "new setting: whether the console shows ${key#GUARDIAN_}"
+      local product="${key#GUARDIAN_}"
+      product="${product,,}"
+      info "new setting: whether the console shows ${product^}"
       prompt_product "$key"
       UPDATED_KEYS+=("$key")
     fi
@@ -3033,8 +3036,10 @@ chmod 444 "${TLS}/ca-public/ca.crt"
 if [ "$INSTALL_EDGE_CA" -eq 1 ]; then
   if ! cmp -s "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"; then
     [ -f "${TLS}/ca-public/edge-ca.crt" ] && TLS_RELOAD+=(api)
+    # The tunnel's CA Pool names this file: cloudflared reads it again.
+    [ "$INGRESS" != cloudflare ] || TLS_RELOAD+=(cloudflared)
     install -m 444 "$TLS_CA" "${TLS}/ca-public/edge-ca.crt"
-    info "installed edge CA certificate for OTLP export (edge-ca.crt)"
+    info "installed edge CA certificate for OTLP export and the tunnel's CA Pool (edge-ca.crt)"
   fi
 elif [ "$HAVE_EDGE_CA" -eq 0 ]; then
   rm -f "${TLS}/ca-public/edge-ca.crt"

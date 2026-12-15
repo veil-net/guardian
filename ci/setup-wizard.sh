@@ -882,6 +882,12 @@ ANSWERS
   else
     fail "update mode wrote GUARDIAN_PROTECT='$(env_val "$dir/secrets/.env" GUARDIAN_PROTECT)' GUARDIAN_AUDIT='$(env_val "$dir/secrets/.env" GUARDIAN_AUDIT)'; output: $(tail -n 25 <<<"$out")"
   fi
+  if grep -qF "whether the console shows Protect" <<<"$out" \
+     && ! grep -qF "shows PROTECT" <<<"$out"; then
+    ok "update mode names the new setting as the console does"
+  else
+    fail "update mode named the new setting '$(grep -F 'new setting' <<<"$out" | head -n1)'"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -948,8 +954,9 @@ ANSWERS
     fail "own TLS behind a tunnel failed; output: $(tail -n 25 <<<"$out")"
     return
   fi
-  if grep -qF "CA Pool             /etc/cloudflared/ca/edge-ca.crt" <<<"$out"; then
-    ok "behind a tunnel, a certificate from a private CA names that CA as the CA Pool"
+  if grep -qF "CA Pool             /etc/cloudflared/ca/edge-ca.crt" <<<"$out" \
+     && cmp -s "$WORK/certs/ca.crt" "$dir/secrets/tls/ca-public/edge-ca.crt"; then
+    ok "behind a tunnel, a certificate from a private CA names that CA as the CA Pool, installed where it says"
   else
     fail "the CA Pool line does not name the private CA; output: $(grep -F 'CA Pool' <<<"$out" || true)"
   fi
@@ -998,6 +1005,86 @@ ANSWERS
     ok "choosing Let's Encrypt says the second IPv4 is dropped"
   else
     fail "choosing Let's Encrypt dropped GUARDIAN_HOST_IP unsaid; output: $(tail -n 25 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 21: behind a tunnel, update mode repairs the edge certificate's CA
+# before it prints the dashboard steps, so their CA Pool is the one kept
+# ---------------------------------------------------------------------------
+test_update_cloudflare_steps_after_tls_repair() {
+  local dir="$WORK/upd-cf-tls" out=""
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cp "$ROOT/setup.sh" "$dir/"
+  if ! run_setup_expect_99 out "$dir" \
+    --no-start --interactive \
+    --credential "$ROOT/ci/tree/guardian.credentials" \
+    <<ANSWERS; then
+wizard.example.gov
+3
+
+0.0.0.0
+$WORK/certs/server.crt
+$WORK/certs/server.key
+$WORK/certs/ca.crt
+us-dod
+
+standalone
+off
+
+
+n
+ANSWERS
+    fail "own TLS install for the tunnel failed; output: $(tail -n 20 <<<"$out")"
+    return
+  fi
+  sed -i "s|^GUARDIAN_INGRESS=.*|GUARDIAN_INGRESS=cloudflare|; s|^GUARDIAN_TLS_CA=.*|GUARDIAN_TLS_CA=$WORK/certs/gone-ca.crt|" "$dir/secrets/.env"
+  # Nor the copy an earlier run installed: nothing left to keep.
+  rm -f "$dir/secrets/tls/ca-public/edge-ca.crt"
+  # The CA is skipped (a publicly trusted certificate), then the token.
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<ANSWERS; then
+
+$VALID_CF_TOKEN
+ANSWERS
+    fail "update behind a tunnel with a missing CA failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  local ca_at steps_at
+  ca_at="$( (grep -nF "enterprise CA PEM" <<<"$out" || true) | head -n1 | cut -d: -f1)"
+  steps_at="$( (grep -nF "In the Cloudflare dashboard" <<<"$out" || true) | head -n1 | cut -d: -f1)"
+  if [ -n "$ca_at" ] && [ -n "$steps_at" ] && [ "$ca_at" -lt "$steps_at" ] \
+     && grep -qF "CA Pool             empty, if your certificate is publicly trusted" <<<"$out" \
+     && ! grep -qF "CA Pool             /etc/cloudflared/ca/edge-ca.crt" <<<"$out" \
+     && [ -z "$(env_val "$dir/secrets/.env" GUARDIAN_TLS_CA)" ]; then
+    ok "behind a tunnel, update mode repairs the certificate's CA before the dashboard steps name it"
+  else
+    fail "the CA prompt (line ${ca_at:-none}) did not come before the steps (line ${steps_at:-none}), or they name the CA dropped; output: $(tail -n 40 <<<"$out")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Case 22: the second IPv4 dropped is said with the DNS name asked for, not
+# the address it replaces
+# ---------------------------------------------------------------------------
+test_host_ip_dropped_names_dns_host() {
+  local dir="$WORK/hostip-dns" out=""
+  run_first_install "$dir" "hostipdns.example.gov" || return
+  sed -i 's/^GUARDIAN_HOST=.*/GUARDIAN_HOST=10.0.0.5/; s/^GUARDIAN_HOST_IP=.*/GUARDIAN_HOST_IP=10.0.0.9/; s/^GUARDIAN_TLS=.*/GUARDIAN_TLS=bogus/' "$dir/secrets/.env"
+  if ! run_setup_expect_99 out "$dir" --no-start --interactive <<'ANSWERS'; then
+2
+named.example.gov
+ops@example.gov
+
+ANSWERS
+    fail "switch to Let's Encrypt from an address failed; output: $(tail -n 25 <<<"$out")"
+    return
+  fi
+  if grep -qF "names named.example.gov alone" <<<"$out" \
+     && ! grep -qF "names 10.0.0.5 alone" <<<"$out"; then
+    ok "the second IPv4 dropped is said with the DNS name asked for"
+  else
+    fail "the dropped IPv4 was said with the old address; output: $(grep -F 'is dropped' <<<"$out" || tail -n 25 <<<"$out")"
   fi
 }
 
@@ -1059,6 +1146,8 @@ test_update_cloudflare_steps_before_token
 test_cloudflare_steps_name_private_ca
 test_acme_says_host_ip_dropped
 test_non_interactive_products
+test_update_cloudflare_steps_after_tls_repair
+test_host_ip_dropped_names_dns_host
 
 [ "$failed" -eq 0 ] || { echo "setup-wizard: FAILED" >&2; exit 1; }
 echo "setup-wizard: all standalone installer, wizard, and update-mode checks passed"
