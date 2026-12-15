@@ -26,12 +26,12 @@ const DESCRIPTION = "Your AI agent hunts the flow records for intrusions and rep
 
 export function AgentView() {
   const g = useConsole()
-  if (!g.isManager)
+  if (!g.isManager && !g.isUserOnly)
     return (
       <Page>
         <PageHeader title={TITLE} description={DESCRIPTION} />
-        <RoleRequired title="Manager role required">
-          Each admin and manager links an AI agent of their own; its findings are theirs to decide.
+        <RoleRequired title="Manager or User role required">
+          Each admin, manager and user links an AI agent of their own.
         </RoleRequired>
       </Page>
     )

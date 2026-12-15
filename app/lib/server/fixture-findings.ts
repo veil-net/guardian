@@ -1157,10 +1157,18 @@ export function createFixtureFindings(
 ) {
   const now = getNow()
   let findings: Stored[] = seeds(now).map((s) => seed(s, now))
+  /**
+   * The nodes the caller of the request in hand owns, for a user (the API's `nodeOwnerOf`): they read only the
+   * findings about their own nodes and the records those nodes made. Null for anyone else. Set as each request starts.
+   */
+  let owns: ((nodeId: string) => boolean) | null = null
+  /** A finding the caller reads: any, or for a user one about their own nodes alone (the API's `aboutOwnedOnly`). */
+  const about = (f: Stored) => !owns || (f.nodeIds.length > 0 && f.nodeIds.every(owns))
+  const ownRecord = (r: ApiFlowRecord) => !owns || owns(String(r.nodeId))
 
   const one = (readable: (realmId: string) => boolean, realmId: string, id: string) => {
     if (!readable(realmId)) throw new FixtureRefusal(404, "Realm not found.")
-    const f = findings.find((x) => x.id === id && x.realmId === realmId)
+    const f = findings.find((x) => x.id === id && x.realmId === realmId && about(x))
     if (!f) throw new FixtureRefusal(404, `No finding ${id} in this realm.`)
     return f
   }
@@ -1188,7 +1196,7 @@ export function createFixtureFindings(
     const until = bounds[days]
     const weekStart = tz ? zonedDay(start, days - 7, tz) : until - 7 * DAY
     const realm = query.get("realm")
-    const mine = findings.filter((f) => readable(f.realmId) && (!realm || f.realmId === realm))
+    const mine = findings.filter((f) => readable(f.realmId) && about(f) && (!realm || f.realmId === realm))
     const counts = () => Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<FindingSeverity, number>
     const out: ApiFindingSummary = {
       from: new Date(start).toISOString(),
@@ -1240,7 +1248,7 @@ export function createFixtureFindings(
   /** Each node's observer: off when not asked to, silent when asked and quiet, observing otherwise; by name. */
   const coverage = (realmId: string): ApiFlowCoverage => {
     const own = nodes()
-      .filter((n) => n.realmId === realmId && n.status === "active")
+      .filter((n) => n.realmId === realmId && n.status === "active" && (!owns || owns(n.id)))
       .sort((x, y) => x.name.localeCompare(y.name))
     const rows = own.map((n) => {
       // Asked to export flow records only where it exports at all.
@@ -1276,7 +1284,10 @@ export function createFixtureFindings(
 
   /** The records the realm's findings cite: the fixture store, which holds nothing else. */
   const cited = (realmId: string) =>
-    findings.filter((f) => f.realmId === realmId).flatMap((f) => (f.evidence ?? []).map((e) => e.record))
+    findings
+      .filter((f) => f.realmId === realmId)
+      .flatMap((f) => (f.evidence ?? []).map((e) => e.record))
+      .filter(ownRecord)
 
   /** A flow query's name filters, each a list as the API takes it, or its 400. */
   const matches = (q: Record<string, unknown>) => {
@@ -1373,6 +1384,7 @@ export function createFixtureFindings(
     const to = typeof q.to === "string" ? Date.parse(q.to) : getNow()
     const from = typeof q.from === "string" ? Date.parse(q.from) : to - HOUR
     return (kind === "probes" ? probeSummaries(realmId) : refusals(realmId))
+      .filter(ownRecord)
       .filter((r) => Date.parse(r.endTime) >= from && Date.parse(r.endTime) < to)
       .filter((r) => !nodeIds.length || nodeIds.includes(String(r.nodeId)))
       .filter((r) =>
@@ -1576,10 +1588,11 @@ export function createFixtureFindings(
     parts: string[],
     query: URLSearchParams,
     body: unknown,
-    caller: { readable: (realmId: string) => boolean; person: string }
+    caller: { readable: (realmId: string) => boolean; person: string; owns?: (nodeId: string) => boolean }
   ): unknown => {
     check(method, parts, body)
     const { readable } = caller
+    owns = caller.owns ?? null
     // GET /findings, /findings/summary
     if (parts[0] === "findings" && method === "GET") {
       if (parts[1] === "summary" && parts.length === 2) return summary(readable, query)
@@ -1605,7 +1618,7 @@ export function createFixtureFindings(
           throw new FixtureRefusal(400, "The cursor is invalid.")
       }
       const rows = findings
-        .filter((f) => readable(f.realmId))
+        .filter((f) => readable(f.realmId) && about(f))
         // An archived realm's findings are read by naming it, not among the rest.
         .filter((f) => (realm ? f.realmId === realm : active(f.realmId)))
         .filter((f) => !node || f.nodeIds.includes(node))
@@ -1686,6 +1699,8 @@ export function createFixtureFindings(
     if (method === "GET" && !sub) {
       const detail: ApiFindingDetail = {
         ...f,
+        // A user's: the evidence their own nodes recorded, as the API's `get` filters it.
+        ...(f.evidence ? { evidence: f.evidence.filter((e) => ownRecord(e.record)) } : {}),
         timeline: f.timeline.slice(-MAX_TIMELINE),
         timelineTotal: f.timeline.length,
       }

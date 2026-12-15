@@ -76,9 +76,11 @@ import { ago, DAY, fdate, fday, ftime, getNow, listWords, ms } from "@/lib/guard
  */
 export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask; asked?: boolean }) {
   const g = useConsole()
-  const account = useAgentAccount(g.isManager)
-  const tasks = useAgentTasks(g.isManager)
-  const links = useAgentLinks(g.isManager && !!account.data?.account)
+  // An admin's, a manager's, or a user's, bounded to their own nodes.
+  const may = g.isManager || g.isUserOnly
+  const account = useAgentAccount(may)
+  const tasks = useAgentTasks(may)
+  const links = useAgentLinks(may && !!account.data?.account)
 
   if (account.isPending)
     return <Loading label="Loading your agent…" lines={6} className="bg-card p-4 ring-1 ring-foreground/10" />
@@ -336,6 +338,8 @@ function AccountNotice({
 function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | undefined }) {
   const g = useConsole()
   const { editing, pencil, open, close } = useEditing()
+  // A user's agent sees their own nodes, which nothing here changes.
+  if (sa.realmScope === "owned-nodes") return <span>your own nodes</span>
   const words = sa.realmScope === "all" ? "all realms" : listWords(sa.realmIds.map((id) => g.realmById(id)?.name ?? id))
   return (
     <AnimatePresence mode="wait" initial={false}>

@@ -37,6 +37,12 @@ const ALICE: GuardianPrincipal = {
   username: 'Alice',
   roles: [GuardianRole.Manager],
 };
+/** A person whose role is user alone: their agent reads only their nodes. */
+const CAROL: GuardianPrincipal = {
+  subject: 'carol-sub',
+  username: 'carol',
+  roles: [GuardianRole.User],
+};
 const actorOf = (who: GuardianPrincipal): Actor => ({
   subject: who.subject,
   username: who.username ?? null,
@@ -456,6 +462,40 @@ describe('AgentAccountService', () => {
     ).rejects.toThrow(ForbiddenException);
     expect(accounts.create).not.toHaveBeenCalled();
     expect(accounts.update).not.toHaveBeenCalled();
+  });
+
+  it('gives a user an agent that hunts on their own nodes alone, and nothing more', async () => {
+    linked(CAROL, null, []);
+    made([...BASE, ...HUNT_SCOPES]);
+    await service().turnOn(CAROL, 'hunt', {}, actorOf(CAROL));
+    expect(createdWith(0)).toMatchObject({
+      realmScope: 'owned-nodes',
+      realmIds: [],
+    });
+    // The base reads its owner holds: no inventory, which is not a user's.
+    expect(sorted(createdWith(0).scopes as string[])).toEqual(
+      sorted([...BASE, ...HUNT_SCOPES]),
+    );
+
+    // No plan, no blocking, no realm of its own.
+    linked(CAROL, null, []);
+    await expect(
+      service().turnOn(CAROL, 'quantum-safety', {}, actorOf(CAROL)),
+    ).rejects.toThrow(/does not hold inventory:write/);
+    linked(CAROL, null, []);
+    await expect(
+      service().turnOn(CAROL, 'hunt', { blockNodes: true }, actorOf(CAROL)),
+    ).rejects.toThrow(/does not hold node-control:write/);
+    for (const dto of [
+      { realmScope: 'all' as const },
+      { realmScope: 'specific' as const, realmIds: [REALM] },
+    ]) {
+      linked(CAROL, null, []);
+      await expect(
+        service().turnOn(CAROL, 'hunt', dto, actorOf(CAROL)),
+      ).rejects.toThrow(/only your own nodes/);
+    }
+    expect(accounts.create).toHaveBeenCalledTimes(1);
   });
 
   it('sees only the realms a manager of some realms operates', async () => {
@@ -1395,6 +1435,40 @@ describe('AgentAccountService.followOwner', () => {
     );
   });
 
+  it('brings a manager made a user down to their own nodes, still hunting', async () => {
+    agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.User] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({
+      realmScope: 'owned-nodes',
+      realmIds: [],
+    });
+    expect(sorted(applied[0].scopes as string[])).toEqual(
+      sorted([...BASE, ...HUNT]),
+    );
+    expect(applied[0].enabled).toBeUndefined();
+    expect(taskWrites()).toEqual([]);
+
+    // Hour after hour, a user's agent so bounded is left alone.
+    applied = [];
+    agent(['hunt'], [...BASE, ...HUNT], { realmScope: 'owned-nodes' });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.User] },
+      ADMIN_ACTOR,
+    );
+    expect(applied).toEqual([]);
+
+    // Made a manager again, it is never widened past its owner's nodes.
+    agent(['hunt'], [...BASE, ...HUNT], { realmScope: 'owned-nodes' });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied).toEqual([]);
+  });
+
   it('disables the agent of a person left with no role, disabled or deleted, and turns its tasks off', async () => {
     agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
     await service().followOwner(
@@ -1527,13 +1601,17 @@ describe('AgentAccountService.followOwner', () => {
     expect(sorted(applied[0].scopes as string[])).toEqual(
       sorted([...BASE, 'inventory:read']),
     );
-    // A user keeps only the reads their role holds.
+    // A user keeps only the reads their role holds, and the hunt, which is
+    // theirs on their own nodes (Q8 A).
     agent(['hunt'], [...BASE, 'inventory:read', ...HUNT]);
     await service().followOwner(
       { subject: ALICE.subject, roles: [GuardianRole.User] },
       ADMIN_ACTOR,
     );
-    expect(sorted(applied[1].scopes as string[])).toEqual(sorted(BASE));
+    expect(sorted(applied[1].scopes as string[])).toEqual(
+      sorted([...BASE, ...HUNT]),
+    );
+    expect(applied[1].enabled).toBeUndefined();
   });
 
   it('changes nothing, hour after hour, of an agent already brought down', async () => {

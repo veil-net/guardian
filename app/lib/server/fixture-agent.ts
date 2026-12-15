@@ -65,6 +65,15 @@ export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "compliance:read",
   "audit-workspaces:read",
 ])
+/** What a user's role holds of what an agent may: `ROLE_PERMISSIONS['guardian-user']`, a write with its read. */
+const USER_HOLDS: ReadonlySet<string> = new Set([
+  "realms:read",
+  "nodes:read",
+  "flow-records:read",
+  "findings:read",
+  "findings:write",
+  "telemetry:read",
+])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUR = 3_600_000
 const MINUTE = 60_000
@@ -173,6 +182,8 @@ interface AgentState {
   granted: string[]
   /** Its owner holds every permission: what an admin gives it is capped by `MANAGER_HOLDS` otherwise. */
   ownerAdmin: boolean
+  /** Its owner is a user: it sees their own nodes, and holds no more than `USER_HOLDS`. */
+  ownerUser?: boolean
 }
 
 const noTasks = (): AgentState["tasks"] => ({
@@ -245,6 +256,8 @@ export interface AgentCaller {
   operates: string[] | null
   /** The realms they may read (the API's `readableRealmIds`): null for every realm. */
   readable: string[] | null
+  /** A user: their agent sees their own nodes alone (`owned-nodes`), and only hunts. */
+  user?: boolean
 }
 
 /**
@@ -310,7 +323,9 @@ export function createFixtureAgents(opts: {
   ])
   /** A person's agent, as the store holds it before their first task: nothing yet. */
   const stateOf = (caller: AgentCaller) => {
-    let s = states.get(caller.person)
+    // The fixture's one person stands for each role in turn: as a user, their agent is kept apart, as another's is.
+    const key = caller.user ? `${caller.person} (user)` : caller.person
+    let s = states.get(key)
     if (!s) {
       s = {
         ownerSubject: caller.subject,
@@ -326,8 +341,9 @@ export function createFixtureAgents(opts: {
         withheld: [],
         granted: [],
         ownerAdmin: caller.admin,
+        ownerUser: !!caller.user,
       }
-      states.set(caller.person, s)
+      states.set(key, s)
     }
     return s
   }
@@ -461,7 +477,9 @@ export function createFixtureAgents(opts: {
   /** Refuses an agent holding anything its owner's role does not (the API's `capped`). */
   const capped = (caller: AgentCaller, tasks: readonly AgentTask[], block: boolean) => {
     if (caller.admin) return
-    const missing = agentNeeds(tasks, block).find((s) => NOT_A_MANAGERS.has(s))
+    const missing = caller.user
+      ? agentNeeds(tasks, block, true).find((s) => !USER_HOLDS.has(s))
+      : agentNeeds(tasks, block).find((s) => NOT_A_MANAGERS.has(s))
     if (missing)
       throw new FixtureRefusal(403, `Your agent can hold only what you hold, and your role does not hold ${missing}.`)
   }
@@ -469,7 +487,12 @@ export function createFixtureAgents(opts: {
   const realmsFor = (
     caller: AgentCaller,
     dto: { realmScope?: "all" | "specific"; realmIds?: string[] }
-  ): { realmScope: "all" | "specific"; realmIds: string[] } => {
+  ): { realmScope: "all" | "specific" | "owned-nodes"; realmIds: string[] } => {
+    // A user's agent sees their own nodes: no realm is theirs to give it.
+    if (caller.user) {
+      if (dto.realmScope !== undefined) throw new FixtureRefusal(403, "Your agent can see only your own nodes, not realms.")
+      return { realmScope: "owned-nodes", realmIds: [] }
+    }
     if (caller.operates === null) {
       const realmScope = dto.realmScope ?? "all"
       return { realmScope, realmIds: realmScope === "specific" ? (dto.realmIds ?? []) : [] }
@@ -502,6 +525,11 @@ export function createFixtureAgents(opts: {
     if (account.realmScope === "specific" && kept.length === account.realmIds.length) return null
     return { realmScope: "specific", realmIds: kept }
   }
+  /** The name asked for, or with four hex digits when an active account has it (the API's `make`). */
+  const freeName = (name: string) =>
+    opts.accounts().some((a) => a.name === name && !a.revoked)
+      ? `${name.slice(0, 58).replace(/[._-]+$/, "")}-${Math.floor(Math.random() * 0x10000).toString(16).padStart(4, "0")}`
+      : name
   const noAgent = () => new FixtureRefusal(404, "You have no agent linked yet: turn on a task first.")
   const live = (s: AgentState) => {
     const account = accountOf(s)
@@ -526,7 +554,8 @@ export function createFixtureAgents(opts: {
     })
   }
   /** Whether the agent's owner holds a scope: what an admin gave it goes back on only then (the API's `ownerMay`). */
-  const ownerMay = (s: AgentState) => (scope: ServiceAccountScope) => s.ownerAdmin || MANAGER_HOLDS.has(scope)
+  const ownerMay = (s: AgentState) => (scope: ServiceAccountScope) =>
+    s.ownerAdmin || (s.ownerUser ? USER_HOLDS : MANAGER_HOLDS).has(scope)
   /** A path's task (`ParseEnumPipe`), or a query's (`@IsIn`). */
   const taskOf = (t: string | undefined, from: "path" | "query"): AgentTask => {
     if (t === "hunt" || t === "quantum-safety") return t
@@ -728,9 +757,10 @@ export function createFixtureAgents(opts: {
           const realms = realmsFor(caller, dto)
           const made = opts.create(
             {
-              name: dto.name ?? agentAccountName(caller.person),
+              name: dto.name ?? freeName(agentAccountName(caller.person)),
               description: `${caller.person}'s AI agent, linked to guardian over MCP: its tasks set what it holds.`,
-              scopes: agentScopesAfter([], { tasks: [], block: false }, after),
+              // A user's holds only what they do: no inventory to read.
+              scopes: agentScopesAfter([], { tasks: [], block: false }, after, (x) => !caller.user || USER_HOLDS.has(x)),
               realmScope: realms.realmScope,
               realmIds: realms.realmIds,
               expiresInDays: 365,
@@ -742,6 +772,7 @@ export function createFixtureAgents(opts: {
           s.withheld = []
           s.granted = []
           s.ownerAdmin = caller.admin
+          s.ownerUser = !!caller.user
           s.expiresAt = made.serviceAccount.expiresAt
           s.tasks = Object.fromEntries(
             AGENT_TASKS.map((t) => [t, { ...s.tasks[t], enabled: false }])

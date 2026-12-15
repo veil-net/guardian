@@ -294,23 +294,25 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   // Every manager reads the Audit product whole; only an admin changes it.
   ["GET", pathOf("audit/.+"), ["auditor", "manager"]],
 
-  ["GET", pathOf("findings(/summary)?"), ["auditor", "manager"]],
-  ["GET", pathOf("realms/:id/findings/:id"), ["auditor", "manager"]],
+  // A user reads the findings about their own nodes, and the records those nodes made, as their agent reports them.
+  ["GET", pathOf("findings(/summary)?"), ["user", "auditor"]],
+  ["GET", pathOf("realms/:id/findings/:id"), ["user", "auditor"]],
   // findings:write: a manager holds it, but reporting and updating are the agent's; a person is refused below.
   ["POST", pathOf("realms/:id/findings(/:id/updates)?"), ["manager"]],
   ["POST", pathOf("realms/:id/findings/:id/(status|actions/:id/done)"), ["manager"]],
-  ["GET", pathOf("realms/:id/flow-records/(coverage|:id)"), ["auditor", "manager"]],
-  ["POST", pathOf("realms/:id/flow-records/(search|summarize|compare)"), ["auditor", "manager"]],
+  ["GET", pathOf("realms/:id/flow-records/(coverage|:id)"), ["user", "auditor"]],
+  ["POST", pathOf("realms/:id/flow-records/(search|summarize|compare)"), ["user", "auditor"]],
 
-  ["GET", pathOf("agent/(account|account/links|tasks|runs|runs/last)"), ["auditor", "manager"]],
+  // A user has an agent of their own, which hunts on their nodes; an auditor reads every agent's runs.
+  ["GET", pathOf("agent/(account|account/links|tasks|runs|runs/last)"), ["user", "auditor"]],
   ["GET", pathOf("agents"), ["auditor", "manager"]],
   // findings:write or inventory:write: checking in is the agent's; a person is refused below.
-  ["POST", pathOf("agent/check-ins"), ["manager"]],
-  ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["manager"]],
-  ["PUT", pathOf("agent/(tasks/:id|account/block|account/redirects)"), ["manager"]],
-  ["PATCH", pathOf("agent/account"), ["manager"]],
-  ["DELETE", pathOf("agent/(account|account/links/:id)"), ["manager"]],
-  ["POST", pathOf("agent/oauth/(preview|approve)"), ["manager"]],
+  ["POST", pathOf("agent/check-ins"), ["user"]],
+  ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["user"]],
+  ["PUT", pathOf("agent/(tasks/:id|account/block|account/redirects)"), ["user"]],
+  ["PATCH", pathOf("agent/account"), ["user"]],
+  ["DELETE", pathOf("agent/(account|account/links/:id)"), ["user"]],
+  ["POST", pathOf("agent/oauth/(preview|approve)"), ["user"]],
 ]
 
 const allowedRoles = (method: string, path: string) => ALLOWED.find(([m, p]) => m === method && p.test(path))?.[2]
@@ -838,6 +840,7 @@ function createFixtureBackend(): FixtureBackend {
         readsEveryone: !scoped && (tier === "admin" || tier === "auditor"),
         operates: myMemberships?.filter((m) => m.access === "operator").map((m) => m.realmId) ?? null,
         readable: scopedRealms,
+        user: tier === "user",
       }
     }
     // A manager's reach, as the API's `RealmAccessService` draws it: the realms they operate (null: every one), and
@@ -886,6 +889,8 @@ function createFixtureBackend(): FixtureBackend {
       const answer = findingsOf(method, path.split("/").filter(Boolean), query, body, {
         readable: (realmId) => !scopedRealms || scopedRealms.includes(realmId),
         person,
+        // A user reads what concerns their own nodes alone, as the API's `nodeOwnerOf` holds them.
+        ...(isUserOnly ? { owns: (nodeId: string) => nodes.some((n) => n.id === nodeId && userOwnsNode(n)) } : {}),
       })
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer

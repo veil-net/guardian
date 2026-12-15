@@ -58,6 +58,7 @@ export const REALM_SCOPE_LABEL: Record<RealmScope, string> = {
   all: "All realms",
   specific: "Specific sub-realms",
   "own-created": "Own created sub-realms",
+  "owned-nodes": "Its owner's own nodes",
 }
 
 export function serviceAccountStatus(sa: ApiServiceAccount): { label: string; tone: Tone; active: boolean } {

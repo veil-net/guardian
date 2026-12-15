@@ -369,13 +369,78 @@ test.describe("the Agent page", () => {
     await expect(page.getByRole("switch", { name: /^Let it block/ })).toHaveCount(0)
   })
 
-  test("a user has no agent, and Protect does not list it", async ({ page }) => {
+  test("a user turns on an agent that hunts on their own nodes, and nothing more", async ({ page }) => {
     await asRole(page, "user")
-    await page.goto("/protect/agent")
-    await expect(page.getByText("Manager role required")).toBeVisible()
     await page.goto("/protect")
-    await expect(productPages(page, "Protect").getByRole("link", { name: /^Nodes/ })).toBeVisible()
-    await expect(productPages(page, "Protect").getByRole("link", { name: /^Agent/ })).toHaveCount(0)
+    await productPages(page, "Protect").getByRole("link", { name: /^Agent/ }).click()
+    await expect(page.getByRole("tab", { name: "Setup" })).toHaveAttribute("aria-selected", "true")
+    await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
+    const wizard = dialog(page, "Turn on the AI agent")
+    // A user's hunts; Discover's plan and blocking are an admin's.
+    await expect(wizard.getByRole("checkbox", { name: /^Quantum-safety/ })).toBeDisabled()
+    await expect(wizard.getByRole("checkbox", { name: /^Let it block/ })).toBeDisabled()
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    // Its own nodes, which is no choice: no realm is offered.
+    await expect(wizard).toContainText("Your own nodes, and no others.")
+    await expect(wizard.getByRole("radio")).toHaveCount(0)
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    const review = wizard.getByLabel("The agent's account")
+    await expect(review).toContainText("Your own nodes")
+    // It reads no more than its owner: no inventory.
+    await expect(review).not.toContainText(/inventory/i)
+    await wizard.getByRole("button", { name: "Make the account" }).click()
+
+    const secret = dialog(page, /agent-r\.okafor(-[0-9a-f]{4})? created/)
+    await expect(secret).toContainText("Shown once")
+    await secret.getByRole("button", { name: "Done" }).click()
+    await expect(page.getByRole("switch", { name: /^Intrusion hunting/ })).toBeChecked()
+    await expect(page.getByRole("switch", { name: /^Quantum-safety/ })).toHaveCount(0)
+    await expect(page.getByRole("switch", { name: /^Let it block/ })).toHaveCount(0)
+    await expect(page.getByText("your own nodes", { exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Edit the agent's realms" })).toHaveCount(0)
+  })
+
+  test("a user's agent account is theirs to manage, and its boundary is their own nodes", async ({ page }) => {
+    await asRole(page, "user")
+    await page.goto("/protect/agent?tab=setup")
+    await page.getByRole("list", { name: "Setup" }).getByRole("button", { name: "Turn on the agent" }).click()
+    const wizard = dialog(page, "Turn on the AI agent")
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    await wizard.getByRole("button", { name: "Next", exact: true }).click()
+    await wizard.getByRole("button", { name: "Make the account" }).click()
+    await dialog(page, /created/).getByRole("button", { name: "Done" }).click()
+    await page.getByRole("button", { name: "Manage account" }).click()
+    const sheet = page.getByRole("dialog", { name: /agent-r\.okafor/ })
+    await expect(sheet.getByRole("region", { name: "Realm boundary" })).toContainText("Your own nodes")
+    await expect(sheet.getByRole("radio")).toHaveCount(0)
+  })
+
+  test("a user reads only the findings about their own nodes, and decides none", async ({ page, baseURL }) => {
+    await page.goto("/protect/agent")
+    const every = (await (await page.request.get("/api/guardian/findings?limit=200")).json()) as {
+      items: { id: string; realmId: string; nodeIds: string[] }[]
+    }
+    // Leave the admin's page, so nothing it polls is asked as the user.
+    await page.goto("about:blank")
+    await asRole(page, "user")
+    const realms = (await (await page.request.get("/api/guardian/realms")).json()) as { id: string }[]
+    const owned = new Set<string>()
+    for (const r of realms) {
+      const nodes = (await (await page.request.get(`/api/guardian/realms/${r.id}/nodes`)).json()) as { id: string }[]
+      for (const n of nodes) owned.add(n.id)
+    }
+    const res = await page.request.get("/api/guardian/findings?limit=200")
+    expect(res.status()).toBe(200)
+    const theirs = ((await res.json()) as { items: { nodeIds: string[] }[] }).items
+    expect(theirs.every((f) => f.nodeIds.length > 0 && f.nodeIds.every((id) => owned.has(id)))).toBe(true)
+    expect(theirs.length).toBeLessThan(every.items.length)
+    // Their agent reports; a person who decides is their realm's operator.
+    const f = every.items[0]
+    const decided = await page.request.post(`/api/guardian/realms/${f.realmId}/findings/${f.id}/status`, {
+      headers: { origin: new URL(baseURL!).origin },
+      data: { status: "acknowledged" },
+    })
+    expect(decided.status()).toBe(403)
   })
 
   test("@desktop Protect lists the page with its open critical and high findings", async ({ page }) => {
@@ -1140,7 +1205,9 @@ test.describe("Protect's overview", () => {
     await expect(page).toHaveURL(/\/protect\/agent\?.*tab=setup/)
   })
 
-  test("a user sees the secure network alone, and asks for no finding", async ({ page }) => {
+  test("a user sees the secure network alone, and asks only for their agent's open findings, for the nav", async ({
+    page,
+  }) => {
     await asRole(page, "user")
     await page.goto("about:blank")
     const asked: string[] = []
@@ -1150,7 +1217,8 @@ test.describe("Protect's overview", () => {
     await expect(page.getByRole("heading", { name: "Network map" })).toBeVisible()
     await expect(section(page, "Agent")).toHaveCount(0)
     await expect(section(page, "Secure network")).toHaveCount(0)
-    expect(asked.filter((p) => /\/(findings|agent)\b/.test(p))).toEqual([])
+    // The nav's badge: the open findings about their own nodes, and nothing else of the agent's.
+    expect(asked.filter((p) => /\/(findings|agent)\b/.test(p) && !p.endsWith("/findings/summary"))).toEqual([])
   })
 
   test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {

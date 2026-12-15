@@ -47,6 +47,8 @@ const STEPS: Step[] = [
   { id: "realms", label: "Realms" },
   { id: "review", label: "Review" },
 ]
+/** A user's: their agent sees their own nodes, which is no choice to make, but said. */
+const USER_STEPS: Step[] = STEPS.map((x) => (x.id === "realms" ? { ...x, label: "Nodes" } : x))
 
 /**
  * Turning the person's agent on the first time: what it does, which realms it
@@ -85,28 +87,34 @@ function TurnOnForm({ first }: { first: AgentTask }) {
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
   const [pending, setPending] = React.useState(false)
 
-  // A manager scoped to some realms has the ones they operate, and no choice; anyone else chooses sub-realms.
+  // A manager scoped to some realms has the ones they operate, and no choice; a user has their own nodes, and no
+  // choice; anyone else chooses sub-realms.
   const options = agentRealmOptions(g)
+  const fixed = g.scopedManager || g.isUserOnly
   // Only what the role may turn on counts, whatever was ticked or asked for: a role can change while this is open.
   const chosen = AGENT_TASKS.filter((t) => tasks[t] && roleMayTurnOn(g.isAdmin, t))
   const blocks = block && g.isAdmin
   const name = agentAccountName(g.session.username)
   // What the account will hold, said from the scopes the API gives the chosen tasks, as the approval page says it.
-  const scopes = agentNeeds(chosen, blocks)
+  const scopes = agentNeeds(chosen, blocks, g.isUserOnly)
   const holds = mayDo(scopes)
-  const realmWords = g.scopedManager
-    ? listWords(options.map((o) => o.name))
-    : scope === "all"
-      ? "All realms, and realms made later"
-      : listWords(realmIds.map((id) => options.find((r) => r.id === id)?.name ?? id))
+  const realmWords = g.isUserOnly
+    ? "Your own nodes"
+    : g.scopedManager
+      ? listWords(options.map((o) => o.name))
+      : scope === "all"
+        ? "All realms, and realms made later"
+        : listWords(realmIds.map((id) => options.find((r) => r.id === id)?.name ?? id))
 
   const doesProblem = (): string | null => (chosen.length ? null : "Choose at least one thing for it to do.")
   const realmsProblem = (): FieldProblem | null =>
-    g.scopedManager && options.length === 0
-      ? { field: "agent-realms", message: NO_OPERATED_REALM }
-      : !g.scopedManager && scope === "specific" && realmIds.length === 0
-        ? { field: "agent-realms", message: "Choose at least one realm." }
-        : null
+    g.isUserOnly
+      ? null
+      : g.scopedManager && options.length === 0
+        ? { field: "agent-realms", message: NO_OPERATED_REALM }
+        : !g.scopedManager && scope === "specific" && realmIds.length === 0
+          ? { field: "agent-realms", message: "Choose at least one realm." }
+          : null
 
   async function submit() {
     const asked = g.state.modal
@@ -125,7 +133,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
       const [head, ...rest] = chosen
       const made = await turnOn.mutateAsync({
         task: head,
-        ...(g.scopedManager ? {} : { realmScope: scope, ...(scope === "specific" ? { realmIds } : {}) }),
+        ...(fixed ? {} : { realmScope: scope, ...(scope === "specific" ? { realmIds } : {}) }),
         blockNodes: blocks,
       })
       // The secret is answered once: a later task that fails must not lose it. It is said, and Setup's switch turns it on.
@@ -167,7 +175,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
     <StepsForm
       title="Turn on the AI agent"
       description="One account for every task, so your AI client links once."
-      steps={STEPS}
+      steps={g.isUserOnly ? USER_STEPS : STEPS}
       flow={steps}
       check={(at) => (at === 0 ? doesProblem() : at === 1 ? realmsProblem() : null)}
       onSubmit={() => void submit()}
@@ -208,7 +216,12 @@ function TurnOnForm({ first }: { first: AgentTask }) {
       )}
 
       {steps.at === 1 &&
-        (g.scopedManager ? (
+        (g.isUserOnly ? (
+          <div className="flex flex-col gap-2 text-sm">
+            <p className="font-medium">Which nodes may it see?</p>
+            <p className="text-muted-foreground">Your own nodes, and no others. It sees no more than you do.</p>
+          </div>
+        ) : g.scopedManager ? (
           <div className="flex flex-col gap-2 text-sm">
             <p className="font-medium">Which realms may it see?</p>
             <p className="text-muted-foreground">
@@ -257,7 +270,7 @@ function TurnOnForm({ first }: { first: AgentTask }) {
             // The API adds four hex digits to a name another account already has.
             ["Account", `${name}, new (four hex digits are added if the name is taken)`, 0],
             ["Does", listWords(chosen.map((t) => TASK_WORD[t])), 0],
-            ["Realms", realmWords, 1],
+            [g.isUserOnly ? "Nodes" : "Realms", realmWords, 1],
             ["It may read", listWords(holds.read), 0],
             ["It may write", listWords(holds.write), 0],
             ["It may not", listWords(mayNotDo(scopes)), 0],

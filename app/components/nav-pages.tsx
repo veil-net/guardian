@@ -71,7 +71,8 @@ export function useNavPages(): {
   const g = useConsole()
   // Open critical and high findings in every realm the person sees: the entry the Agent page reads while it shows every
   // realm, polled from `useFleetPolling`.
-  const findings = useAgentSummary("", g.isManager).read.data
+  const agent = g.isManager || g.isUserOnly
+  const findings = useAgentSummary("", agent).read.data
   const urgent = findings ? findings.open.critical + findings.open.high : 0
   const overview: NavProduct = {
     id: "overview",
@@ -116,7 +117,8 @@ export function useNavPages(): {
         href: "/protect/renewals",
         badge: g.can.realmAudit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
-      ...(g.isManager
+      // A user's agent hunts on their own nodes.
+      ...(agent
         ? [
             {
               title: "Agent",
@@ -174,11 +176,11 @@ export function useNavPages(): {
   // - Admin: Overview, Discover, Protect, Manage, Audit + Stack & compliance / Settings
   // - Manager (any realms): Overview, Discover, Protect, Manage (for the realms they operate), Audit (read-only)
   // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
-  // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals)
+  // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals; their agent)
   const discoverForRole: NavProduct = g.can.endpoints
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
-  // A user sees what their nodes need: their nodes, their telemetry, and no realm's renewals, rules or tree.
+  // A user sees what their nodes need: their nodes, their telemetry, their agent, and no realm's renewals, rules or tree.
   const hiddenFromUser = ["/protect/renewals", "/protect/realms", "/protect/access"]
   const protectForRole: NavProduct = g.can.realmAudit
     ? protect

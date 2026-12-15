@@ -571,10 +571,10 @@ test.describe("the agent's account", () => {
     const checkIn = api("POST", "/agent/check-ins", {})
     expect(checkIn.status).toBe(403)
     expect(checkIn.body.message).toBe("A run is checked in by the agent's service account.")
-    // A user is stopped at the role gate, before the route's own refusal.
+    // A user holds findings:write for their own agent, so passes the role gate, and the route refuses them as a person.
     const user = api("POST", "/agent/check-ins", {}, { role: "user" })
     expect(user.status).toBe(403)
-    expect(user.body.message).toBe("Forbidden resource")
+    expect(user.body.message).toBe("A run is checked in by the agent's service account.")
   })
 })
 

@@ -93,7 +93,8 @@ export type Permission =
   | "stack:read"
   | "stack:write"
 
-export type RealmScope = "all" | "specific" | "own-created"
+/** A service account's realm boundary; `owned-nodes` is a user's AI agent's, which sees only its owner's nodes. */
+export type RealmScope = "all" | "specific" | "own-created" | "owned-nodes"
 
 /** One resource entry from the API's authoritative RBAC resource catalogue. */
 export interface ResourceCatalogueEntry {

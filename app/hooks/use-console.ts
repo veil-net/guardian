@@ -506,8 +506,9 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
-  // The nav's badge: an admin's or manager's open findings in every realm, the same entry the Agent page reads.
-  useAgentSummary("", op.role === "admin" || op.role === "manager", live)
+  // The nav's badge: an admin's, manager's or user's open findings in every realm they see (a user's: about their own
+  // nodes), the same entry the Agent page reads.
+  useAgentSummary("", op.role === "admin" || op.role === "manager" || op.role === "user", live)
 }
 
 /**

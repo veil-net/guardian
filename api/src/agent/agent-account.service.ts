@@ -18,7 +18,11 @@ import {
   type ServiceAccountPermission,
 } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
-import { type GuardianPrincipal, type PrincipalRole } from '../auth/roles';
+import {
+  isUserOnlyRole,
+  type GuardianPrincipal,
+  type PrincipalRole,
+} from '../auth/roles';
 import type { Actor } from '../common/actor';
 import { SLUG_ID } from '../common/dto';
 import { KeyedTurns } from '../common/turns';
@@ -117,6 +121,18 @@ function needs(w: Wants): Set<ServiceAccountPermission> {
   for (const t of w.tasks) for (const s of TASK_SCOPES[t]) out.add(s);
   if (w.block) out.add(BLOCK_SCOPE);
   return out;
+}
+
+/**
+ * What `w` needs of an owner holding `held`: every task's and blocking's
+ * scope, and those of the base reads they hold (a user reads no inventory,
+ * so their agent reads none).
+ */
+function ownerNeeds(
+  w: Wants,
+  held: (s: ServiceAccountPermission) => boolean,
+): ServiceAccountPermission[] {
+  return [...needs(w)].filter((s) => !BASE_SCOPES.includes(s) || held(s));
 }
 
 /**
@@ -257,7 +273,13 @@ const NOTHING: Wants = { tasks: [], block: false };
 const EVERY_TASK: Wants = { tasks: TASKS, block: true };
 
 /** What an agent's realms come to: unchanged, these, or none left. */
-type Narrowed = null | 'none' | { realmScope: 'specific'; realmIds: string[] };
+type Narrowed =
+  | null
+  | 'none'
+  | { realmScope: 'specific' | 'owned-nodes'; realmIds: string[] };
+
+/** A user's agent's boundary: their own nodes, wherever they are. */
+const OWNED_NODES = { realmScope: 'owned-nodes' as const, realmIds: [] };
 
 /**
  * Each person's AI agent: one service account per person (an admin or a
@@ -665,7 +687,7 @@ export class AgentAccountService {
       const before = wants(now);
       const held = resolveHumanPermissions(roles);
       const allowed = (s: ServiceAccountPermission) => hasPermission(held, s);
-      const holds = (w: Wants) => [...needs(w)].every(allowed);
+      const holds = (w: Wants) => ownerNeeds(w, allowed).every(allowed);
       let after: Wants = {
         tasks: before.tasks.filter((t) => holds({ tasks: [t], block: false })),
         block: before.block && holds({ tasks: [], block: true }),
@@ -711,6 +733,8 @@ export class AgentAccountService {
             );
         if (kept.length > 0) return kept;
         const base = BASE_SCOPES.filter((s) => !admin.withheld.includes(s));
+        const theirs = base.filter(allowed);
+        if (theirs.length > 0) return theirs;
         return base.length > 0 ? base : [...BASE_SCOPES];
       };
       const off = before.tasks.filter((t) => !after.tasks.includes(t));
@@ -773,7 +797,7 @@ export class AgentAccountService {
         {
           name,
           description: `${who.username ?? who.subject}'s AI agent, linked to guardian over MCP: its tasks set what it holds.`,
-          scopes: scopesAfter([], NOTHING, after),
+          scopes: scopesAfter([], NOTHING, after, ownerMay(who)),
           realmScope: realms.realmScope,
           realmIds: realms.realmIds,
           expiresInDays: EXPIRES_IN_DAYS,
@@ -820,6 +844,13 @@ export class AgentAccountService {
     owner: GuardianPrincipal,
     account: ServiceAccountView,
   ): Promise<Narrowed> {
+    // A user's: their own nodes. Bounded so, it is never widened.
+    if (isUserOnlyRole(owner.roles)) {
+      return account.realmScope === 'owned-nodes'
+        ? null
+        : { ...OWNED_NODES, realmIds: [] };
+    }
+    if (account.realmScope === 'owned-nodes') return null;
     const operated = await this.operatedOnly(owner);
     if (operated === null) return null;
     const kept =
@@ -855,7 +886,18 @@ export class AgentAccountService {
   private async realms(
     who: GuardianPrincipal,
     dto: TurnOnDto,
-  ): Promise<{ realmScope: 'all' | 'specific'; realmIds: string[] }> {
+  ): Promise<{
+    realmScope: 'all' | 'specific' | 'owned-nodes';
+    realmIds: string[];
+  }> {
+    if (isUserOnlyRole(who.roles)) {
+      if (dto.realmScope !== undefined) {
+        throw new ForbiddenException(
+          'Your agent can see only your own nodes, not realms.',
+        );
+      }
+      return { ...OWNED_NODES, realmIds: [] };
+    }
     const operated = await this.operatedOnly(who);
     if (operated === null) {
       const realmScope = dto.realmScope ?? 'all';
@@ -976,7 +1018,7 @@ const ownerMay =
 /** Refuses an agent holding anything its owner's role does not. */
 function capped(who: GuardianPrincipal, w: Wants) {
   const held = resolveHumanPermissions(who.roles);
-  for (const scope of needs(w)) {
+  for (const scope of ownerNeeds(w, ownerMay(who))) {
     if (!hasPermission(held, scope)) {
       throw new ForbiddenException(
         `Your agent can hold only what you hold, and your role does not hold ${scope}.`,

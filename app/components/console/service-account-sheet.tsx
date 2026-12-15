@@ -176,8 +176,10 @@ function ServiceAccountSheetBody({
     const body = {
       description: description.trim(),
       scopes,
-      realmScope,
-      ...(realmScope === "specific" ? { realmIds: activeSelected } : { realmIds: [] }),
+      // A user's agent is bounded to its owner's nodes, which no one changes here.
+      ...(realmScope === "owned-nodes"
+        ? {}
+        : { realmScope, ...(realmScope === "specific" ? { realmIds: activeSelected } : { realmIds: [] }) }),
       ...(parsedDays !== undefined ? { expiresInDays: parsedDays } : {}),
     }
     try {
@@ -332,31 +334,35 @@ function ServiceAccountSheetBody({
         </SheetSection>
 
         <SheetSection id="sa-realm-boundary" title="Realm boundary" className="border-t pt-4">
-          <div className="flex flex-col gap-3">
-            <ChoiceList
-              name="sa-sheet-realm-scope"
-              legend="Realm boundary"
-              value={realmScope}
-              onChange={(v) => {
-                if (!editable) return
-                setRealmScope(v as RealmScope)
-                setError("")
-              }}
-              choices={realmScopeChoices(limited && g.scopedManager)}
-            />
-            {realmScope === "specific" && (
-              <SubRealmMultiSelect
-                id="sa-sheet-realms"
-                options={subRealms}
-                selectedIds={realmIds}
-                disabled={!editable}
-                onChange={(next) => {
-                  setRealmIds(next)
+          {realmScope === "owned-nodes" ? (
+            <p className="text-sm">{own ? "Your own nodes" : "Its owner's own nodes"}</p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <ChoiceList
+                name="sa-sheet-realm-scope"
+                legend="Realm boundary"
+                value={realmScope}
+                onChange={(v) => {
+                  if (!editable) return
+                  setRealmScope(v as RealmScope)
                   setError("")
                 }}
+                choices={realmScopeChoices(limited && g.scopedManager)}
               />
-            )}
-          </div>
+              {realmScope === "specific" && (
+                <SubRealmMultiSelect
+                  id="sa-sheet-realms"
+                  options={subRealms}
+                  selectedIds={realmIds}
+                  disabled={!editable}
+                  onChange={(next) => {
+                    setRealmIds(next)
+                    setError("")
+                  }}
+                />
+              )}
+            </div>
+          )}
         </SheetSection>
 
         {error && <ProblemText>{error}</ProblemText>}

@@ -25,9 +25,16 @@ export const AGENT_TASK_SCOPES: Record<AgentTask, readonly ServiceAccountScope[]
 /** "Let the agent block nodes itself": the API's `BLOCK_SCOPE`. */
 export const AGENT_BLOCK_SCOPE: ServiceAccountScope = "node-control:write"
 
-/** What an agent's tasks and its block switch need, as the API's `needs` counts it. */
-export function agentNeeds(tasks: readonly AgentTask[], block: boolean): ServiceAccountScope[] {
+/** What a user reads of the base: no inventory, as their role holds none (the API's `ownerNeeds`). */
+const USER_READS_NOT: readonly ServiceAccountScope[] = ["inventory:read"]
+
+/**
+ * What an agent's tasks and its block switch need, as the API's `needs` counts
+ * it; for a user's agent (`user`), less the base reads its owner does not hold.
+ */
+export function agentNeeds(tasks: readonly AgentTask[], block: boolean, user = false): ServiceAccountScope[] {
   const out = new Set<ServiceAccountScope>(AGENT_BASE_SCOPES)
+  if (user) for (const s of USER_READS_NOT) out.delete(s)
   for (const t of tasks) for (const s of AGENT_TASK_SCOPES[t]) out.add(s)
   if (block) out.add(AGENT_BLOCK_SCOPE)
   return [...out]
