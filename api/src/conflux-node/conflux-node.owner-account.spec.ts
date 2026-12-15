@@ -57,13 +57,11 @@ describe('a node’s owner, as a manager gives it', () => {
   const setup = () => {
     const nodes = {
       findOne: jest.fn().mockResolvedValue(NODE),
-      updateNode: jest
-        .fn()
-        .mockResolvedValue({
-          ...NODE,
-          ownerSubject: 'sub-new',
-          ownerUsername: 'j.okafor',
-        }),
+      updateNode: jest.fn().mockResolvedValue({
+        ...NODE,
+        ownerSubject: 'sub-new',
+        ownerUsername: 'j.okafor',
+      }),
     };
     const accounts = {
       create: jest.fn().mockResolvedValue(MADE),
@@ -146,7 +144,10 @@ describe('a node’s owner, as a manager gives it', () => {
   });
 
   it('is a people write, for people only', () => {
-    const handler = ConfluxNodeController.prototype.ownerAccount;
+    const handler = Object.getOwnPropertyDescriptor(
+      ConfluxNodeController.prototype,
+      'ownerAccount',
+    )?.value as object;
     expect(Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, handler)).toEqual([
       'accounts:write',
     ]);
