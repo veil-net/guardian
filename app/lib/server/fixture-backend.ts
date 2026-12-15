@@ -893,7 +893,12 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       scoped || fixtureRole(caller.role) === "manager"
         ? (() => {
             const operated = scoped ? (myMemberships ?? []).filter((m) => m.access === "operator").map((m) => m.realmId) : null
-            const owners = new Set(nodes.filter((n) => operated === null || operated.includes(n.realmId)).map((n) => n.owner.subject))
+            // `managedPeople`: who owns an active node there, or only revoked ones there and no active one anywhere.
+            const there = nodes.filter((n) => operated === null || operated.includes(n.realmId))
+            const runs = new Set(nodes.filter((n) => n.status === "active").map((n) => n.owner.subject))
+            const owners = new Set(
+              there.filter((n) => n.status === "active" || !runs.has(n.owner.subject)).map((n) => n.owner.subject)
+            )
             return { operated, people: accounts.filter((x) => owners.has(x.id) && x.role === "guardian-user") }
           })()
         : null
@@ -930,6 +935,8 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       // realm up (404 for none), every other route reads a finding of the realm, which answers 404 for none.
       findingsOf.check(method, path.split("/").filter(Boolean), body)
       if (a === "realms" && (b === "flow-records" || (b === "findings" && method === "POST" && !nodeId))) realmOf(id)
+      // A user reaches only the realms their nodes are in, as the API's realm scope holds them: another is not found.
+      if (a === "realms") assertUserRealm(id)
       const answer = findingsOf(method, path.split("/").filter(Boolean), query, body, {
         readable: (realmId) => !scopedRealms || scopedRealms.includes(realmId),
         person,
@@ -1759,6 +1766,9 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
       }
       // A user made together with the node they own: how a manager makes one (the API's `ownerAccount`).
       if (c === "owner-account" && method === "POST") {
+        // A revoked node keeps its last owner as a record: it is never handed on.
+        if (node.status !== "active")
+          throw new Refusal(409, `${node.name} is revoked, so it is not handed to anyone: make the user with a running node.`)
         const made = accountsRoute("POST", undefined, undefined, query, { ...(body as object), role: "guardian-user" }, null) as {
           account: ApiAccount
           temporaryPassword: string
