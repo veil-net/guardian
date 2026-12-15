@@ -198,7 +198,8 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
   const withheld = withheldWords(
     a.withheld,
     AGENT_TASKS.filter((t) => a.tasks[t]),
-    a.blockNodes
+    a.blockNodes,
+    a.mayHold
   )
   return (
     <div className="flex flex-col gap-3">
@@ -228,7 +229,10 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
         ))}
         <BlockSwitch on={a.blockNodes} />
       </ul>
-      <div>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" onClick={() => g.openServiceAccount(sa.id, true)}>
+          Manage account
+        </Button>
         <Button variant="outline" size="sm" onClick={() => g.openModal({ kind: "agent-rotate" })}>
           Rotate secret
         </Button>
@@ -248,10 +252,11 @@ const endsSoon = (sa: ApiServiceAccount) =>
  * Why no AI client can reach guardian as the agent, or soon will not, and how
  * that ends. An account expired or within a month of an end guardian gave is
  * renewed for a year by turning a task on, the one it already does when it
- * does one, an expired one with a new secret; an end an admin set is theirs,
- * and only they move it; one guardian paused because every task went off (the
- * API's `pausedByTasks`) is enabled by turning one on; one an admin disabled
- * stays so until an admin enables it on Service accounts, whatever its tasks.
+ * does one, an expired one with a new secret; an end an admin set is never
+ * renewed so, and its owner moves it under Manage account; one guardian paused
+ * because every task went off (the API's `pausedByTasks`) is enabled by
+ * turning one on; one its owner or an admin disabled stays so, whatever its
+ * tasks, until one of them enables it.
  */
 function AccountNotice({
   sa,
@@ -286,7 +291,7 @@ function AccountNotice({
     }
   }
   const renewal = byAdmin
-    ? `An admin set its end: ${g.isAdmin ? "extend it" : "ask one to extend it"} on Service accounts.`
+    ? "An admin set its end: extend it under Manage account."
     : task
       ? sa.expired
         ? "Renew it for another year, with a new secret for your AI clients."
@@ -296,7 +301,7 @@ function AccountNotice({
     label === "Disabled"
       ? paused
         ? "Its account is paused while every task is off: turn one on to enable it again."
-        : `Its account is disabled: no AI client can reach guardian as it. ${g.isAdmin ? "An admin disabled it: enable it again on Service accounts." : "An admin disabled it: ask one to enable it again on Service accounts."}`
+        : "Its account is disabled: no AI client can reach guardian as it. Enable it again under Manage account."
       : label === "Expired"
         ? `Its account has expired: no AI client can reach guardian as it. ${renewal}`
         : `Its account expires on ${sa.expiresAt ? fdate(sa.expiresAt) : "soon"}, and its AI clients stop with it. ${renewal}`

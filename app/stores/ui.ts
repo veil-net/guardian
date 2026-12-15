@@ -34,9 +34,10 @@ type Overlay =
   | { kind: "start-review" }
   | { kind: "new-audit" }
   | { kind: "new-service-account" }
-  | { kind: "toggle-service-account"; serviceAccountId: string }
+  /** `own`: the person's own agent's account, changed as its owner (`/agent/account`). */
+  | { kind: "toggle-service-account"; serviceAccountId: string; own?: true }
   | { kind: "rotate-service-account"; serviceAccountId: string }
-  | { kind: "delete-service-account"; serviceAccountId: string }
+  | { kind: "delete-service-account"; serviceAccountId: string; own?: true }
   /** `next`: the step after it, where it is the result of a flow ("connect your AI client on Setup's step 2"). */
   | { kind: "service-account-secret"; name: string; clientId: string; clientSecret: string; rotated: boolean; mcpUrl?: string; next?: string }
   /** The person's own agent: turning a task on (the first makes the account), a new secret, an AI client unlinked. */
@@ -61,7 +62,9 @@ interface UiState {
   closeCertificate: () => void
   /** The service account whose sheet is open, by id. */
   serviceAccount: string | null
-  openServiceAccount: (id: string) => void
+  /** It is the person's own agent's, opened from their Agent page: changed as its owner. */
+  serviceAccountOwn: boolean
+  openServiceAccount: (id: string, own?: boolean) => void
   closeServiceAccount: () => void
   openNode: (nodeId: string, tab?: NodeTab) => void
   setDrawerTab: (tab: NodeTab) => void
@@ -93,7 +96,8 @@ const useUiStore = create<UiState>()((set, get) => ({
   openCertificate: (serial) => set({ certificate: serial }),
   closeCertificate: () => set({ certificate: null }),
   serviceAccount: null,
-  openServiceAccount: (id) => set({ serviceAccount: id }),
+  serviceAccountOwn: false,
+  openServiceAccount: (id, own = false) => set({ serviceAccount: id, serviceAccountOwn: own }),
   closeServiceAccount: () => set({ serviceAccount: null }),
   openNode: (nodeId, tab = "overview") => set({ drawer: nodeId, drawerTab: tab }),
   setDrawerTab: (drawerTab) => set({ drawerTab }),
@@ -119,6 +123,7 @@ const useUiStore = create<UiState>()((set, get) => ({
       bannerDismissed: false,
       certificate: null,
       serviceAccount: null,
+      serviceAccountOwn: false,
     }),
 }))
 

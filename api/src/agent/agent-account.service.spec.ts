@@ -10,7 +10,10 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
-import type { ServiceAccountPermission } from '../auth/permissions';
+import {
+  SERVICE_ACCOUNT_PERMISSIONS,
+  type ServiceAccountPermission,
+} from '../auth/permissions';
 import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
@@ -533,6 +536,18 @@ describe('AgentAccountService', () => {
       withheld: ['findings:write'],
     });
     expect((await service().view(ROOT)).withheld).toEqual(['findings:write']);
+  });
+
+  it('tells its owner which privileges they may give their agent: what their role holds', async () => {
+    linked(ALICE, BASE, ['hunt']);
+    const mayHold = (await service().view(ALICE)).mayHold;
+    expect(mayHold).toContain('flow-records:read');
+    expect(mayHold).toContain('findings:write');
+    expect(mayHold).not.toContain('inventory:write');
+    expect(mayHold).not.toContain('node-control:write');
+    expect((await service().view(ROOT)).mayHold).toContain(
+      'node-control:write',
+    );
   });
 
   it('writes the task off before the account change, so an admin’s enable reads it off', async () => {
@@ -1142,6 +1157,7 @@ describe('AgentAccountService', () => {
       pausedByTasks: false,
       redirectUris: [...schema.DEFAULT_AGENT_REDIRECTS],
       withheld: [],
+      mayHold: [...SERVICE_ACCOUNT_PERMISSIONS],
     });
   });
 

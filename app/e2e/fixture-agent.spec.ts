@@ -372,29 +372,54 @@ test.describe("the agent's account", () => {
     expect(expired.change.expiryByAdmin).toBe(false)
   })
 
-  test("an admin may not enable a person's agent while every task of it is off, and may with one on", () => {
+  test("an admin or its owner enables a person's agent whatever its tasks, and disables it", () => {
     const api = backend()
     const account = accountNamed(api, "agent-r.okafor")
     api("POST", "/agent/tasks/hunt/off", {})
-    const refused = api("PATCH", `/service-accounts/${account.id}`, { enabled: true })
+    // Every task off paused it; an admin may enable it all the same, and the pause is theirs now.
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true }).body.enabled).toBe(true)
+    expect(api("GET", "/agent/account").body).toMatchObject({ account: { enabled: true }, pausedByTasks: false })
+    // Its owner, on their Agent page, the same.
+    expect(api("PATCH", "/agent/account", { enabled: false }).body).toMatchObject({
+      account: { enabled: false },
+      pausedByTasks: false,
+    })
+    expect(api("PATCH", "/agent/account", { enabled: true }).body.account.enabled).toBe(true)
+    // A body the API's pipe refuses is a 400 first.
+    expect(api("PATCH", "/agent/account", { enabled: true, name: "x" }).status).toBe(400)
+    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true, name: "x" }).status).toBe(400)
+  })
+
+  test("its owner changes its privileges within what they hold, and one they take off stays off", () => {
+    const api = backend()
+    expect(api("POST", "/agent/tasks/hunt/on", {}, SCOPED).status).toBe(200)
+    const view = api("GET", "/agent/account", undefined, SCOPED).body
+    expect(view.mayHold).toContain("findings:write")
+    expect(view.mayHold).not.toContain("inventory:write")
+    const name = SCOPED_MANAGER_SESSION.username
+    const refused = api("PATCH", "/agent/account", { scopes: [...view.account.scopes, "inventory:write"] }, SCOPED)
     expect(refused.status).toBe(409)
     expect(refused.body.message).toBe(
-      "agent-r.okafor is r.okafor's AI agent, and every task of it is off, so it would serve none: ask r.okafor to turn a task on from their Agent page first."
+      `${view.account.name} is ${name}'s AI agent, which never holds more than its owner: ${name} does not hold inventory:write.`
     )
-    // Still guardian's pause: the next task turned on enables it.
-    expect(api("GET", "/agent/account").body).toMatchObject({ account: { enabled: false }, pausedByTasks: true })
-    // A body the API's pipe refuses is a 400 first.
-    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true, name: "x" }).status).toBe(400)
-    // With a task on, an admin's disable and enable are theirs.
-    api("POST", "/agent/tasks/hunt/on", {})
-    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: false }).status).toBe(200)
-    expect(api("PATCH", `/service-accounts/${account.id}`, { enabled: true }).body.enabled).toBe(true)
-    // An account that is no agent's is enabled as ever.
-    const other = (api("GET", "/service-accounts").body.serviceAccounts as ApiServiceAccount[]).find(
-      (s) => !s.revoked && s.id !== account.id && !s.name.startsWith("agent-")
-    )!
-    api("PATCH", `/service-accounts/${other.id}`, { enabled: false })
-    expect(api("PATCH", `/service-accounts/${other.id}`, { enabled: true }).status).toBe(200)
+    const without = (view.account.scopes as string[]).filter((s) => s !== "flow-records:read")
+    expect(api("PATCH", "/agent/account", { scopes: without }, SCOPED).body.withheld).toEqual(["flow-records:read"])
+    api("POST", "/agent/tasks/hunt/off", {}, SCOPED)
+    expect(api("POST", "/agent/tasks/hunt/on", {}, SCOPED).body.account.scopes).not.toContain("flow-records:read")
+    // An end its owner sets is theirs as guardian's is: turning a task on renews it as ever.
+    expect(api("PATCH", "/agent/account", { expiresInDays: 30 }, SCOPED).body.expiryByAdmin).toBe(false)
+  })
+
+  test("its owner revokes it, and the next task turned on makes a new one", () => {
+    const api = backend()
+    const account = accountNamed(api, "agent-r.okafor")
+    const revoked = api("DELETE", "/agent/account").body
+    expect(revoked.account).toBeNull()
+    expect(revoked.tasks).toEqual({ hunt: false, "quantum-safety": false })
+    expect(api("DELETE", "/agent/account").status).toBe(404)
+    expect(api("PATCH", "/agent/account", { enabled: true }).status).toBe(404)
+    const again = api("POST", "/agent/tasks/hunt/on", {}).body as ApiAgentAccountChange
+    expect(again.account!.id).not.toBe(account.id)
   })
 
   test("a revoked account shows every task off, and turning one off needs no live account", () => {
@@ -541,7 +566,7 @@ test.describe("the agent's account", () => {
 
   test("routes the API lacks are 404, and what is only the agent's is refused a person", () => {
     const api = backend()
-    expect(api("DELETE", "/agent/account").status).toBe(404)
+    expect(api("PUT", "/agent/account").status).toBe(404)
     expect(api("DELETE", "/agent/tasks/hunt").status).toBe(404)
     const checkIn = api("POST", "/agent/check-ins", {})
     expect(checkIn.status).toBe(403)

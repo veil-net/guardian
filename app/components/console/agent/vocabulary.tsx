@@ -327,16 +327,22 @@ export const DECIDER = "Deciding a finding is for an operator of its realm."
 const inSentence = (label: string) => (/^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label)
 
 /**
- * What an admin took off a person's agent on Service accounts, as its owner's
- * Setup says it: what it no longer does, which of its tasks (and its blocking)
- * that stops, and that turning a task on will not give it back. Null with
- * nothing taken off.
+ * What its owner or an admin took off a person's agent, as its owner's Setup
+ * says it: what it no longer does, which of its tasks (and its blocking) that
+ * stops, that turning a task on will not give it back, and, where a stopped
+ * task needs one its owner may give back, where they do. Null with nothing
+ * taken off.
  */
-export function withheldWords(withheld: readonly string[], on: readonly AgentTask[], block: boolean): string | null {
+export function withheldWords(
+  withheld: readonly string[],
+  on: readonly AgentTask[],
+  block: boolean,
+  mayHold: readonly string[]
+): string | null {
   const doing: string[] = []
   for (const r of SERVICE_ACCOUNT_RESOURCE_CATALOGUE) {
-    if (withheld.includes(`${r.id}:read`)) doing.push(`reading ${inSentence(r.label)}`)
-    if (withheld.includes(`${r.id}:write`)) doing.push(`writing ${inSentence(r.label)}`)
+    if (withheld.includes(`${r.id}:read`)) doing.push(`reads ${inSentence(r.label)}`)
+    if (withheld.includes(`${r.id}:write`)) doing.push(`writes ${inSentence(r.label)}`)
   }
   if (doing.length === 0) return null
   const stops = (needs: readonly string[]) => needs.some((s) => withheld.includes(s))
@@ -344,7 +350,8 @@ export function withheldWords(withheld: readonly string[], on: readonly AgentTas
     ...on.filter((t) => stops(agentNeeds([t], false))).map((t) => inSentence(TASK_WORD[t])),
     ...(block && stops([AGENT_BLOCK_SCOPE]) ? ["blocking nodes"] : []),
   ]
+  const back = withheld.some((s) => mayHold.includes(s)) ? ": change its privileges under Manage account." : "."
   return stopped.length > 0
-    ? `An admin stopped your agent ${listWords(doing)}, so ${listWords(stopped)} can't run. Turning a task on won't give that back: ask an admin if it needs it.`
-    : `An admin stopped your agent ${listWords(doing)}. Turning a task on won't give that back.`
+    ? `Your agent no longer ${listWords(doing)}, so ${listWords(stopped)} can't run. Turning a task on won't give that back${back}`
+    : `Your agent no longer ${listWords(doing)}. Turning a task on won't give that back.`
 }

@@ -231,10 +231,12 @@ export interface AgentAccountView {
    */
   expiryByAdmin: boolean;
   /**
-   * Privileges an admin took off the agent on Service accounts: a task that
-   * needs one runs without it, since turning it on never puts it back.
+   * Privileges its owner or an admin took off the agent's account: a task
+   * that needs one runs without it, since turning it on never puts it back.
    */
   withheld: string[];
+  /** What its owner may give it: the service-account privileges their role holds. */
+  mayHold: ServiceAccountPermission[];
 }
 
 export interface AgentAccountChange extends AgentAccountView {
@@ -333,7 +335,7 @@ export class AgentAccountService {
   }
 
   async view(who: GuardianPrincipal): Promise<AgentAccountView> {
-    return toView(await this.find(who.subject));
+    return toView(await this.find(who.subject), who);
   }
 
   /**
@@ -450,7 +452,7 @@ export class AgentAccountService {
         expiryByAdmin = !renewed && !endIsGuardians(given, account);
       }
       return {
-        ...toView(now),
+        ...toView(now, who),
         account,
         tasks: tasksOn(after),
         blockNodes: after.block,
@@ -509,7 +511,7 @@ export class AgentAccountService {
             'agent',
           )
         : null;
-      const view = toView(now);
+      const view = toView(now, who);
       return {
         ...view,
         account,
@@ -552,7 +554,7 @@ export class AgentAccountService {
         'agent',
       );
       await this.link(this.db, who, live.id, blockNodes);
-      return { ...toView(now), account, blockNodes };
+      return { ...toView(now, who), account, blockNodes };
     });
   }
 
@@ -1022,7 +1024,7 @@ function toAgent(
 }
 
 /** A revoked agent shows every task off and blocking off: the next starts from nothing. */
-function toView(agent: Agent | null): AgentAccountView {
+function toView(agent: Agent | null, who: GuardianPrincipal): AgentAccountView {
   return {
     account: agent?.account ?? null,
     tasks: tasksOn(agent?.account ? wants(agent) : NOTHING),
@@ -1033,6 +1035,7 @@ function toView(agent: Agent | null): AgentAccountView {
       ? !endIsGuardians(agent, agent.account)
       : false,
     withheld: agent?.account ? [...agent.admin.withheld] : [],
+    mayHold: SERVICE_ACCOUNT_PERMISSIONS.filter(ownerMay(who)),
   };
 }
 

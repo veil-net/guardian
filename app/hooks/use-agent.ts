@@ -14,6 +14,7 @@ import type {
   ApiLinkPreview,
   ApiLinkRefusal,
   ApiRotatedServiceAccount,
+  UpdateServiceAccountBody,
 } from "@/lib/guardian/api-types"
 import type { AccountRealmScope } from "@/lib/guardian/types"
 import { jsonBody, read, readOnce, recordQuery, retryUnlessAnswered } from "@/lib/query"
@@ -107,7 +108,7 @@ function useAgentLinks(enabled: boolean) {
  * loaded, made or replaced by id.
  */
 function putAccount(client: QueryClient, change: ApiAgentAccountChange) {
-  const { account, tasks, blockNodes, redirectUris, pausedByTasks, expiryByAdmin, withheld } = change
+  const { account, tasks, blockNodes, redirectUris, pausedByTasks, expiryByAdmin, withheld, mayHold } = change
   client.setQueryData<ApiAgentAccount>(agentKeys.account, {
     account,
     tasks,
@@ -116,6 +117,7 @@ function putAccount(client: QueryClient, change: ApiAgentAccountChange) {
     pausedByTasks,
     expiryByAdmin,
     withheld,
+    mayHold,
   })
   if (account) putServiceAccount(client, account)
 }
@@ -215,6 +217,37 @@ function useSetAgentRedirects() {
   })
 }
 
+/**
+ * `PATCH /agent/account`: its owner changes their agent's account as an admin
+ * would on Service accounts (privileges, realms, enabled, expiry,
+ * description), never beyond what they hold.
+ */
+function useChangeAgentAccount() {
+  return useMutation({
+    mutationFn: async (body: UpdateServiceAccountBody) =>
+      read<ApiAgentAccount>(await fetch("/api/guardian/agent/account", { method: "PATCH", ...jsonBody(body) })),
+    onSuccess: (account, _vars, _result, { client }) => putAccount(client, account),
+    onSettled: (_data, _error, _vars, _result, { client }) => {
+      void client.invalidateQueries({ queryKey: agentKeys.everyone, exact: true })
+      invalidateEvents(client)
+    },
+  })
+}
+
+/** `DELETE /agent/account`: its owner revokes it; every task shows off, and the next turned on makes a new one. */
+function useRevokeAgentAccount() {
+  return useMutation({
+    mutationFn: async () => read<ApiAgentAccount>(await fetch("/api/guardian/agent/account", { method: "DELETE" })),
+    onSuccess: (account, _vars, _result, { client }) => putAccount(client, account),
+    onSettled: (_data, _error, _vars, _result, { client }) => {
+      void client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true })
+      void client.invalidateQueries({ queryKey: agentKeys.everyone, exact: true })
+      void client.invalidateQueries({ queryKey: agentKeys.tasks, exact: true })
+      invalidateEvents(client)
+    },
+  })
+}
+
 /** `POST /agent/account/rotate`: a new secret, shown once; the old one stops working. */
 function useRotateAgentSecret() {
   return useMutation({
@@ -291,8 +324,10 @@ export {
   useAgentRuns,
   useAgentTasks,
   useAnswerLink,
+  useChangeAgentAccount,
   useLinkPreview,
   useRefreshRuns,
+  useRevokeAgentAccount,
   useRotateAgentSecret,
   useSetAgentCadence,
   useSetAgentRedirects,

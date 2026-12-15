@@ -304,7 +304,8 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("agent/check-ins"), ["manager"]],
   ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["manager"]],
   ["PUT", pathOf("agent/(tasks/:id|account/block|account/redirects)"), ["manager"]],
-  ["DELETE", pathOf("agent/account/links/:id"), ["manager"]],
+  ["PATCH", pathOf("agent/account"), ["manager"]],
+  ["DELETE", pathOf("agent/(account|account/links/:id)"), ["manager"]],
   ["POST", pathOf("agent/oauth/(preview|approve)"), ["manager"]],
 ]
 
@@ -607,6 +608,64 @@ function createFixtureBackend(): FixtureBackend {
     me: { username: me.username, subject: me.id },
     now: getNow(),
   })
+  /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
+  const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
+    const raw = (body ?? {}) as Record<string, unknown>
+    if ("name" in raw) throw new Refusal(400, "property name should not exist")
+    const input = raw as UpdateServiceAccountBody
+    if (
+      input.expiresInDays !== undefined &&
+      (!Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365)
+    ) {
+      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
+    }
+    return input
+  }
+  /**
+   * A service account changed by an admin on Service accounts, or a person's
+   * agent's by its owner on their Agent page (the API's `update`, `from`):
+   * either never gives an agent more than its owner may hold, and what either
+   * took off stays off. An end its owner sets is theirs as guardian's is.
+   */
+  const changeServiceAccount = (id: string, input: UpdateServiceAccountBody, from: "admin" | "owner") => {
+    const updated = updateServiceAccount(id, (existing) => {
+      const refused = input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null
+      if (refused) throw new Refusal(409, refused)
+      return {
+        description: input.description !== undefined ? input.description.trim() : existing.description,
+        scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
+        realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
+        realmIds:
+          input.realmScope !== undefined
+            ? input.realmScope === "specific"
+              ? [...(input.realmIds ?? [])]
+              : []
+            : input.realmIds !== undefined
+              ? [...input.realmIds]
+              : existing.realmIds,
+        enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+        expiresAt:
+          input.expiresInDays !== undefined
+            ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
+            : existing.expiresAt,
+        expired: input.expiresInDays !== undefined ? false : existing.expired,
+      }
+    })
+    // An enable or disable is the person's who made it: an agent's account is no longer one its tasks paused.
+    if (input.enabled !== undefined) agents.adminSet(id)
+    if (from === "owner" && input.expiresInDays !== undefined) agents.ownerEnd(id, updated.expiresAt)
+    return updated
+  }
+  /** Revoked by an admin, or by its owner: every token it holds is refused from now. */
+  const revokeServiceAccount = (existing: ApiServiceAccount) => {
+    if (existing.revoked) throw new Refusal(409, "Service account is already revoked.")
+    const now = stamp()
+    serviceAccounts = serviceAccounts.map((s) =>
+      s.id === existing.id
+        ? { ...s, enabled: false, revoked: true, revokedAt: now, revokedBy: me.username, updatedAt: now }
+        : s
+    )
+  }
   /** The active sub-realms a person operates, as the API's `followOwner` reads them after their access changed. */
   const operatedBy = (subject: string) =>
     realmMembers
@@ -764,6 +823,16 @@ function createFixtureBackend(): FixtureBackend {
       }
     }
     if (a === "agents" && !id && method === "GET") return agents.everyone(agentCaller())
+    // Its owner manages their agent's account as an admin does a service account (the API's `PATCH`/`DELETE
+    // /agent/account`): the body first, as the API's pipe refuses it, then their agent, then the account.
+    if (a === "agent" && id === "account" && !b && (method === "PATCH" || method === "DELETE")) {
+      const input = method === "PATCH" ? serviceAccountChange(body) : null
+      const caller = agentCaller()
+      const own = agents.liveAccount(caller)
+      if (input) changeServiceAccount(own.id, input, "owner")
+      else revokeServiceAccount(own)
+      return agents.viewFor(caller)
+    }
     if (a === "agent") {
       const answer = agents(method, path.split("/").filter(Boolean), query, body, agentCaller())
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
@@ -960,54 +1029,13 @@ function createFixtureBackend(): FixtureBackend {
         const made = createServiceAccount(body as CreateServiceAccountBody, me.username)
         return new Answer(201, { ...made, mcpUrl, tokenUrl })
       }
-      if (id && !b && method === "PATCH") {
-        // The body first, as the API's pipe refuses it before the account is looked up.
-        const raw = body as Record<string, unknown>
-        if ("name" in raw) throw new Refusal(400, "property name should not exist")
-        const input = body as UpdateServiceAccountBody
-        if (input.expiresInDays !== undefined && (!Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365)) {
-          throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-        }
-        const updated = updateServiceAccount(id, (existing) => {
-          // A person's agent with every task off would serve none (the API's `agentOf`), after the revoked 409.
-          const refused =
-            (input.enabled === true && !existing.enabled ? agents.enableRefused(existing) : null) ??
-            (input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null)
-          if (refused) throw new Refusal(409, refused)
-          return {
-            description: input.description !== undefined ? input.description.trim() : existing.description,
-            scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
-            realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
-            realmIds:
-              input.realmScope !== undefined
-                ? input.realmScope === "specific"
-                  ? [...(input.realmIds ?? [])]
-                  : []
-                : input.realmIds !== undefined
-                  ? [...input.realmIds]
-                  : existing.realmIds,
-            enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
-            expiresAt:
-              input.expiresInDays !== undefined
-                ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
-                : existing.expiresAt,
-            expired: input.expiresInDays !== undefined ? false : existing.expired,
-          }
-        })
-        // An admin's enable or disable is theirs: an agent's account is no longer one its tasks paused.
-        if (input.enabled !== undefined) agents.adminSet(id)
-        return updated
-      }
+      if (id && !b && method === "PATCH") return changeServiceAccount(id, serviceAccountChange(body), "admin")
       const existing = serviceAccounts.find((s) => s.id === id)
       if (!existing) throw new Refusal(404, "Service account not found")
       if (id && !b && method === "GET") return existing
       if (id && b === "rotate" && method === "POST") return rotateServiceAccount(id)
       if (id && !b && method === "DELETE") {
-        if (existing.revoked) throw new Refusal(409, "Service account is already revoked.")
-        const now = stamp()
-        serviceAccounts = serviceAccounts.map((s) =>
-          s.id === id ? { ...s, enabled: false, revoked: true, revokedAt: now, revokedBy: me.username, updatedAt: now } : s
-        )
+        revokeServiceAccount(existing)
         return new Answer(204, null)
       }
       throw new Refusal(404, `No fixture for ${method} /service-accounts.`)

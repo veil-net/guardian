@@ -682,18 +682,74 @@ test.describe("the Agent page's setup, changed", () => {
 
     // Its owner is told what it no longer does, and that turning a task on will not give it back.
     await page.goto("/protect/agent?tab=setup")
-    const notice = page.getByRole("status").filter({ hasText: "An admin stopped your agent" })
+    const notice = page.getByRole("status").filter({ hasText: "Your agent no longer" })
     await expect(notice).toHaveText(
-      "An admin stopped your agent reading flow records, so intrusion hunting can't run. Turning a task on won't give that back: ask an admin if it needs it."
+      "Your agent no longer reads flow records, so intrusion hunting can't run. Turning a task on won't give that back: change its privileges under Manage account."
     )
   })
 
   test("a privilege an admin took off that no task needs is named without a task", async ({ page }) => {
     await accountIs(page, {}, { withheld: ["audit-logs:read"] })
     await page.goto("/protect/agent?tab=setup")
-    await expect(page.getByRole("status").filter({ hasText: "An admin stopped your agent" })).toHaveText(
-      "An admin stopped your agent reading audit logs. Turning a task on won't give that back."
+    await expect(page.getByRole("status").filter({ hasText: "Your agent no longer" })).toHaveText(
+      "Your agent no longer reads audit logs. Turning a task on won't give that back."
     )
+  })
+
+  test("its owner manages the agent's account from Setup in a side panel, offered only what they hold", async ({
+    page,
+  }) => {
+    await page.goto("/protect/agent?tab=setup")
+    await page.getByRole("button", { name: "Manage account" }).click()
+    const panel = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
+    await expect(panel.getByRole("button", { name: "Disable" })).toBeVisible()
+    await expect(panel.getByRole("button", { name: "Revoke" })).toBeVisible()
+    await panel.getByRole("switch", { name: "Flow records read" }).click()
+    const saved = page.waitForResponse(
+      (r) => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api/guardian/agent/account"
+    )
+    await panel.getByRole("button", { name: "Save changes" }).click()
+    expect((await saved).status()).toBe(200)
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("status").filter({ hasText: "Your agent no longer" })).toContainText(
+      "Your agent no longer reads flow records, so intrusion hunting can't run."
+    )
+  })
+
+  test("a manager's agent offers only what a manager holds", async ({ page }) => {
+    await accountIs(page, {}, { mayHold: ["realms:read", "nodes:read", "telemetry:read", "flow-records:read", "findings:read", "findings:write"] })
+    await page.goto("/protect/agent?tab=setup")
+    await page.getByRole("button", { name: "Manage account" }).click()
+    const panel = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
+    await expect(panel.getByRole("switch", { name: "Flow records read" })).toBeVisible()
+    await expect(panel.getByRole("switch", { name: "Agent findings write" })).toBeVisible()
+    await expect(panel.getByRole("switch", { name: "Node control write" })).toHaveCount(0)
+    await expect(panel.getByRole("switch", { name: "Audit logs read" })).toHaveCount(0)
+  })
+
+  test("its owner disables the agent with every task on or off, and enables it again", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    await page.getByRole("switch", { name: /^Intrusion hunting/ }).click()
+    await page.getByRole("button", { name: "Manage account" }).click()
+    const panel = page.getByRole("dialog", { name: "agent-r.okafor", exact: true })
+    await panel.getByRole("button", { name: "Enable" }).click()
+    await dialog(page, "Enable agent-r.okafor?").getByRole("button", { name: "Enable" }).click()
+    await expect(toast(page, "agent-r.okafor enabled.")).toBeVisible()
+    await expect(panel.getByRole("button", { name: "Disable" })).toBeVisible()
+  })
+
+  test("its owner revokes the agent's account, asked first; its tasks go off with it", async ({ page }) => {
+    await page.goto("/protect/agent?tab=setup")
+    await page.getByRole("button", { name: "Manage account" }).click()
+    await page.getByRole("dialog", { name: "agent-r.okafor", exact: true }).getByRole("button", { name: "Revoke" }).click()
+    const ask = dialog(page, "Revoke agent-r.okafor?")
+    const gone = page.waitForResponse(
+      (r) => r.request().method() === "DELETE" && new URL(r.url()).pathname === "/api/guardian/agent/account"
+    )
+    await ask.getByRole("button", { name: "Revoke service account" }).click()
+    expect((await gone).status()).toBe(200)
+    await expect(toast(page, "Revoked service account agent-r.okafor.")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Turn on the agent" })).toBeVisible()
   })
 
   test("an expired account says so, and is renewed from Setup by turning its task on again", async ({ page }) => {
@@ -729,7 +785,7 @@ test.describe("the Agent page's setup, changed", () => {
     await accountIs(page, { expiresAt: "2026-10-03T00:00:00Z" }, { expiryByAdmin: true })
     await page.goto("/protect/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
-    await expect(notice).toContainText("An admin set its end: extend it on Service accounts.")
+    await expect(notice).toContainText("An admin set its end: extend it under Manage account.")
     await expect(notice.getByRole("button", { name: "Renew" })).toHaveCount(0)
     await expect(notice).not.toContainText("Renew it for another year.")
   })
@@ -769,7 +825,7 @@ test.describe("the Agent page's setup, changed", () => {
     await page.goto("/protect/agent?tab=setup")
     const notice = page.getByRole("status").filter({ hasText: "expires on 3 Oct 2026" })
     await notice.getByRole("button", { name: "Renew" }).click()
-    await expect(notice).toContainText("An admin set its end: extend it on Service accounts.")
+    await expect(notice).toContainText("An admin set its end: extend it under Manage account.")
     await expect(notice).not.toContainText("Its account was not renewed")
     await expect(notice.getByRole("button", { name: "Renew" })).toHaveCount(0)
   })
@@ -783,11 +839,11 @@ test.describe("the Agent page's setup, changed", () => {
     await expect(notice.getByRole("button", { name: "Renew" })).toBeVisible()
   })
 
-  test("an account an admin disabled says who enables it again", async ({ page }) => {
+  test("a disabled account says where its owner enables it again", async ({ page }) => {
     await accountIs(page, { enabled: false })
     await page.goto("/protect/agent?tab=setup")
-    await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toContainText(
-      "An admin disabled it: enable it again on Service accounts."
+    await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toHaveText(
+      "Its account is disabled: no AI client can reach guardian as it. Enable it again under Manage account."
     )
   })
 
@@ -796,7 +852,7 @@ test.describe("the Agent page's setup, changed", () => {
     // task turned on leaves it disabled is the fixture's, held in fixture-agent.spec.ts.
     await accountIs(page, { enabled: false }, { tasks: { hunt: false, "quantum-safety": false }, pausedByTasks: false })
     await page.goto("/protect/agent?tab=setup")
-    await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toContainText("An admin disabled it")
+    await expect(page.getByRole("status").filter({ hasText: "is disabled" })).toContainText("Enable it again under Manage account.")
     await expect(page.getByText("paused while every task is off")).toHaveCount(0)
   })
 

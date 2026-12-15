@@ -17,7 +17,7 @@ import { AGENT_TASKS, agentNeeds, agentScopesAfter } from "@/lib/guardian/agent-
 import { agentAccountName } from "@/components/console/agent/account-name"
 import { DEPLOYMENT, FIXTURE_AGENT_ID, FIXTURE_AGENT_NAME } from "@/lib/guardian/fixtures"
 import { getNow } from "@/lib/guardian/format"
-import type { ServiceAccountScope } from "@/lib/guardian/types"
+import { SERVICE_ACCOUNT_SCOPES, type ServiceAccountScope } from "@/lib/guardian/types"
 import { fixturePage } from "@/lib/server/fixture-paging"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
 
@@ -339,6 +339,7 @@ export function createFixtureAgents(opts: {
       redirectUris: s.redirectUris,
       expiryByAdmin: !!account && !endIsGuardians(s, account),
       withheld: account ? [...s.withheld] : [],
+      mayHold: SERVICE_ACCOUNT_SCOPES.filter(ownerMay(s)),
     }
   }
   /** Whose agent the caller means: their own, or with `owner` another's, for one who reads every service account. */
@@ -780,23 +781,26 @@ export function createFixtureAgents(opts: {
     }
     return undefined
   }
-  /** An admin enabled or disabled the account on Service accounts: it is theirs now, not paused by its tasks. */
+  /** Its owner or an admin enabled or disabled the account: it is theirs now, not paused by its tasks. */
   const adminSet = (serviceAccountId: string) => {
     for (const s of states.values()) if (s.saId === serviceAccountId) s.pausedByTasks = false
   }
-  /**
-   * Why an admin may not enable this account, as the API's `agentOf` refuses
-   * it: a person's agent with every task off would serve none. Null for one
-   * with a task on, and for an account that is no agent's.
-   */
-  const enableRefused = (account: ApiServiceAccount): string | null => {
-    const s = [...states.values()].find((x) => x.saId === account.id)
-    if (!s || enabledTasks(s).length > 0) return null
-    return `${account.name} is ${s.ownerName}'s AI agent, and every task of it is off, so it would serve none: ask ${s.ownerName} to turn a task on from their Agent page first.`
+  /** An end its owner set on their Agent page: theirs, as guardian's is, so turning a task on renews it as ever. */
+  const ownerEnd = (serviceAccountId: string, expiresAt: string) => {
+    for (const s of states.values()) if (s.saId === serviceAccountId) s.expiresAt = expiresAt
   }
+  /** The caller's own agent's live account: none, revoked or never made, is the API's 404. */
+  const liveAccount = (caller: AgentCaller): ApiServiceAccount => {
+    const account = accountOf(stateOf(caller))
+    if (!account) throw noAgent()
+    return account
+  }
+  /** The caller's own agent, as `GET /agent/account` answers it. */
+  const viewFor = (caller: AgentCaller): ApiAgentAccount => viewOf(stateOf(caller))
   /**
-   * An admin's change of an account's scopes on Service accounts, as the API's
-   * `agentOf` takes it for a person's agent: refused where it would hold more
+   * An admin's change of an account's scopes on Service accounts, or its
+   * owner's on their Agent page, as the API's `agentOf` takes it for a
+   * person's agent: refused where it would hold more
    * than its owner may, and kept, so no task turned on or off undoes it. Null
    * for an account that is no agent's, and for one it allows.
    */
@@ -830,5 +834,5 @@ export function createFixtureAgents(opts: {
           tasks: taskStates(s, caller.readable),
         }
       })
-  return Object.assign(route, { followOwner, adminSet, enableRefused, adminScopes, everyone })
+  return Object.assign(route, { followOwner, adminSet, ownerEnd, liveAccount, viewFor, adminScopes, everyone })
 }
