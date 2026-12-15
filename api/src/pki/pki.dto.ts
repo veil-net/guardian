@@ -321,8 +321,10 @@ export interface CertificateView {
   replacedBy: string | null;
   servedOn: EndpointRef[];
   /**
-   * Whether its reader may renew or revoke it: either signs with its
-   * authority's key, so a manager may only for an authority they made.
+   * Whether the caller may renew or revoke it: an admin (or a service account
+   * of every realm) any; anyone else only one they issued from an authority
+   * they made, as either signs with its key. Judged as the writer, so an
+   * auditor, who reads everyone's, may change none.
    */
   mayChange: boolean;
 }

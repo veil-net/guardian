@@ -1268,7 +1268,8 @@ function lockAccount(
 
 /**
  * Holds a node's present owner until the transaction ends (`lockAccount`), so
- * a check of what a hand-over or deletion leaves them runs one at a time.
+ * a check of what a node's deletion leaves them runs one at a time. A
+ * hand-over holds them through `holdOwner`'s `also`, in order with the new one.
  */
 export function holdAccount(
   tx: Pick<Transaction, 'execute'>,

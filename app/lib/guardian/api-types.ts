@@ -1109,7 +1109,7 @@ export interface ApiCertificate {
   replaces: string | null
   replacedBy: string | null
   servedOn: ApiEndpointRef[]
-  /** Whether its reader may renew or revoke it: a manager only for an authority they made. */
+  /** Whether the caller may renew or revoke it: an admin any; anyone else only one they issued from an authority they made. */
   mayChange: boolean
 }
 

@@ -461,8 +461,9 @@ export class PkiService
 
   /**
    * Every certificate, or only those `by` issued (a manager's). `changer`:
-   * whose renewals and revocations the API takes (`by` unless the reader reads
-   * more than they may change: a manager who is an auditor too).
+   * whose renewals and revocations the API takes (`PkiController.mine` for
+   * writing: anyone but an admin or a service account of every realm, so an
+   * auditor, and a manager who is one too, read more than they may change).
    */
   async certificates(
     by: string | null = null,
@@ -1101,7 +1102,7 @@ export class PkiService
           inserted,
           pkcs12,
           issuer: issuerName(authority),
-          mayChange: !by || authority.createdBySubject === by,
+          mayChange: mayChange(by, actor.subject, authority.createdBySubject),
         };
       },
     );
