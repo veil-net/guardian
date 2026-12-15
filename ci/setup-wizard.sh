@@ -140,6 +140,17 @@ run_setup_expect_99() {
   return 1
 }
 
+# cloudflare_steps_named OUTPUT HOST -- the dashboard steps name every value
+# the tunnel's public hostname needs, filled in for HOST.
+cloudflare_steps_named() {
+  local out="$1" host="$2" want
+  for want in "In the Cloudflare dashboard" "Add a public hostname: ${host}" \
+      "HTTPS  caddy:8444" "Origin Server Name  ${host}" "CA Pool             /etc/cloudflared/ca/ca.crt" \
+      "HTTP2 connection    On" "No TLS Verify       Off" "Network: turn gRPC on"; do
+    grep -qF -- "$want" <<<"$out" || { echo "missing: $want" >&2; return 1; }
+  done
+}
+
 # run_first_install DIR HOST [PROFILE=us-dod] [EXTRA_ARGS...]
 run_first_install() {
   local dir="$1" host="$2" prof="${3:-us-dod}"
@@ -333,7 +344,7 @@ ANSWERS
 
 # ---------------------------------------------------------------------------
 # Case 4: Cloudflare IP->invalid->DNS recovery + tunnel token, the stack's own
-# CA behind it
+# CA behind it, and the dashboard steps on this run and every later one
 # ---------------------------------------------------------------------------
 test_cloudflare_recovery_and_own_tls() {
   local dir="$WORK/cf-own" out=""
@@ -372,6 +383,22 @@ ANSWERS
     ok "cloudflare IP->bad->DNS re-prompt loop, tunnel token (0444), the stack's own CA without asking"
   else
     fail "cloudflare wrote wrong settings"
+    return
+  fi
+  if cloudflare_steps_named "$out" wizard.example.gov \
+     && [ "$(grep -c 'In the Cloudflare dashboard' <<<"$out")" = 1 ]; then
+    ok "choosing Cloudflare prints the dashboard steps, filled in for the host, once"
+  else
+    fail "the Cloudflare dashboard steps are missing a value; output: $(tail -n 40 <<<"$out")"
+  fi
+
+  # Every later run in Cloudflare mode prints them again, and asks nothing.
+  local upd=""
+  if run_setup_expect_99 upd "$dir" --no-start --interactive </dev/null \
+     && cloudflare_steps_named "$upd" wizard.example.gov; then
+    ok "a later run in Cloudflare mode prints the dashboard steps again"
+  else
+    fail "a later run in Cloudflare mode did not print the dashboard steps; output: $(tail -n 40 <<<"$upd")"
   fi
 }
 

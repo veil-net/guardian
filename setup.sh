@@ -62,6 +62,7 @@ SEED_TEST_USERS=0
 FIRST_ADMIN=""
 PENDING_CREDENTIAL_SRC=""
 PENDING_CF_TOKEN=""
+CF_STEPS_SHOWN=0
 
 CLEANUP_PATHS=()
 CLEANUP_CIDS=()
@@ -975,6 +976,27 @@ prompt_own_tls() {
   prompt_own_tls_ca
 }
 
+# cloudflare_steps -- what the Cloudflare dashboard needs for this guardian's
+# tunnel, filled in for HOST. Printed when Cloudflare is chosen, and again by
+# every later run in Cloudflare mode.
+cloudflare_steps() {
+  local pool="/etc/cloudflared/ca/ca.crt"
+  [ "${CONF[GUARDIAN_TLS]:-internal}" = internal ] || pool="empty, if your certificate is publicly trusted"
+  cat <<EOF
+    In the Cloudflare dashboard (Zero Trust, Networks, Tunnels):
+      1. Create a tunnel of type cloudflared and name it.
+      2. On its install page, copy the token: the long string after --token.
+      3. Add a public hostname: ${HOST}
+           Service             HTTPS  caddy:8444
+           Origin Server Name  ${HOST}
+           CA Pool             ${pool}
+           HTTP2 connection    On
+           No TLS Verify       Off
+      4. On the zone, Network: turn gRPC on. Without it, Cloudflare's edge
+         refuses every node's telemetry.
+EOF
+}
+
 # require_dns_host <why> -- re-asks GUARDIAN_HOST until it is a DNS name.
 require_dns_host() {
   local val next_kind
@@ -1024,6 +1046,8 @@ choose_reach() {
       CONF[GUARDIAN_TLS]=internal
       CONF[GUARDIAN_HOST_IP]=""
       require_dns_host "a Cloudflare tunnel"
+      cloudflare_steps
+      CF_STEPS_SHOWN=1
       if [ -z "$PENDING_CF_TOKEN" ] && { [ ! -f "${SECRETS}/cloudflared_token" ] || [ ! -s "${SECRETS}/cloudflared_token" ] || ! validate_cf_token_str "$(tr -d '\r\n' < "${SECRETS}/cloudflared_token")"; }; then
         prompt_cf_token
       fi
@@ -2135,7 +2159,8 @@ info "address      https://${HOST} -- the app, sign-in at /auth, node renewal"
 [ -z "$HOST_IP" ] || info "also at      ${HOST_IP}:443 -- named on caddy's certificate beside ${HOST}"
 info "certificate  ${TLS_MODE}"
 if [ "$INGRESS" = cloudflare ]; then
-  info "ingress      a Cloudflare tunnel to caddy:8444, as ${HOST} (enable Zone gRPC + HTTP/2 origin in the dashboard); local 443 on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
+  info "ingress      a Cloudflare tunnel to caddy:8444, as ${HOST}; local 443 on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
+  [ "$CF_STEPS_SHOWN" -eq 1 ] || cloudflare_steps
 else
   info "ingress      direct, 443 published on ${CONF[GUARDIAN_BIND_ADDR]:-0.0.0.0}"
 fi
