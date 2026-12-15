@@ -205,7 +205,8 @@ function ProtectOverview() {
 
         <div className="flex flex-wrap items-start gap-4">
           <NodesNeedingAttention className="min-w-0 grow-999 basis-140" findings={marks} />
-          {!g.scopedManager && !g.isUserOnly && <CredentialCard className="min-w-0 grow basis-80" />}
+          {/* Only the stack's full status carries the delegation's dates: an admin's (an auditor has no Protect). */}
+          {g.can.readsEveryone && <CredentialCard className="min-w-0 grow basis-80" />}
         </div>
 
         <div className="flex flex-wrap items-stretch gap-4">

@@ -100,10 +100,11 @@ function Overview() {
 
       <div className="flex flex-wrap items-start gap-4">
         <AttentionList items={attention} className="min-w-0 grow-999 basis-140" />
-        {/* A user sees what their nodes need: the platform and the realm credential are managers' and admins'. */}
+        {/* A user sees what their nodes need: the platform is managers' and admins'; the realm credential, whose
+            dates only the stack's full status carries, an admin's and an auditor's. */}
         {!g.isUserOnly && (
           <div className="flex min-w-0 grow basis-80 flex-col gap-4">
-            {!g.scopedManager && <CredentialCard />}
+            {g.can.readsEveryone && <CredentialCard />}
             <PlatformCard />
           </div>
         )}

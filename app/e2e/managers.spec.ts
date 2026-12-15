@@ -153,3 +153,12 @@ test("a user sees their own nodes, with no owner to choose and no realm's pages"
     await expect(page.getByText("Manager role required")).toBeVisible()
   }
 })
+
+test("a manager of every realm has no realm credential card: the delegation is the stack's (U3)", async ({ page }) => {
+  await asRole(page, "manager")
+  for (const path of ["/overview", "/protect"]) {
+    await page.goto(path)
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
+    await expect(page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Realm credential/ }) }), path).toHaveCount(0)
+  }
+})
