@@ -110,6 +110,7 @@ function Observers() {
   const commissionRealm =
     g.realms.find((r) => r.id === realm && r.depth > 0 && g.canOperateRealm(r.id)) ??
     g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
+  const firstRealm = g.can.realm && g.adopted && g.pathLen > 0 && !g.realms.some((r) => r.depth > 0 && r.status === "active")
 
   return (
     <Page className="flex-1">
@@ -122,11 +123,19 @@ function Observers() {
           text: "An observer records the cryptography of its host's traffic, never the content. One commissioned here runs conflux observe: no anchor and no overlay address.",
         }}
       >
-        {commissionRealm && (
+        {commissionRealm ? (
           <Button onClick={() => g.openModal({ kind: "commission-observer", realmId: commissionRealm.id })}>
             <PlusIcon data-icon="inline-start" />
             Commission observer
           </Button>
+        ) : (
+          // An observer joins a sub-realm: an admin makes the first here, where Protect's Realms page may not be.
+          firstRealm && (
+            <Button onClick={() => g.openModal({ kind: "new-realm" })}>
+              <PlusIcon data-icon="inline-start" />
+              New sub-realm
+            </Button>
+          )
         )}
       </PageHeader>
 

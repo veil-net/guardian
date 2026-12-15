@@ -38,6 +38,31 @@ test("with Protect off, the Overview's items say what they are: a realm's delega
   await expect(page.getByText("Reasons are in the renewal record.")).toHaveCount(0)
 })
 
+test("with Protect off, a new stack's admin makes the genesis node and the first sub-realm outside Protect (U6)", async ({ page }) => {
+  await productsOff(page, "protect")
+  // A stack with no sub-realm and no genesis node yet.
+  await page.route("**/api/guardian/realms", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    const response = await route.fetch()
+    const realms = (await response.json()) as { depth: number }[]
+    await route.fulfill({ response, json: realms.filter((r) => r.depth === 0) })
+  })
+  await page.route("**/api/guardian/realms/*/nodes", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    const response = await route.fetch()
+    await route.fulfill({ response, json: [] })
+  })
+  await page.goto("/deployment")
+  await page.getByRole("button", { name: "Commission genesis node" }).click()
+  await expect(dialog(page, /^Commission/)).toBeVisible()
+  await page.keyboard.press("Escape")
+
+  await page.goto("/discover/observers")
+  await expect(page.getByRole("button", { name: "Commission observer" })).toHaveCount(0)
+  await page.getByRole("button", { name: "New sub-realm" }).click()
+  await expect(dialog(page, /sub-realm/i)).toBeVisible()
+})
+
 test("with Protect off, the jump list offers observers, not nodes or realms", async ({ page }) => {
   await productsOff(page, "protect")
   await page.goto("/discover")

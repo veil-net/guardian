@@ -109,6 +109,7 @@ function DeploymentAdminView() {
   const [outageOpen, setOutageOpen] = React.useState(false)
 
   const genesisUp = g.active.some(g.isGenesis)
+  const root = g.rootRealm
   const fips = /node-fips/.test(deployment.nodeBase)
   const exporting = g.active.filter((n) => n.exports)
   const exportOff = g.active.filter((n) => !n.exports)
@@ -130,7 +131,12 @@ function DeploymentAdminView() {
       note: "Publicly reachable nodes in the guardian realm, listed as bootstrap peers in every manifest.",
       done: g.adopted && genesisUp,
       by: "api",
-      ...(g.rootRealm && g.can.protect ? { link: { label: "Open guardian realm", href: `/protect/realms/${encodeURIComponent(g.rootRealm.id)}` } } : {}),
+      ...(g.rootRealm && g.can.protect
+        ? { link: { label: "Open guardian realm", href: `/protect/realms/${encodeURIComponent(g.rootRealm.id)}` } }
+        : // With Protect off, its realm page is not there: the genesis node is commissioned from here.
+          root && g.adopted && !genesisUp && g.can.commission
+          ? { action: { label: "Commission genesis node", onClick: () => g.openModal({ kind: "commission", realmId: root.id }) } }
+          : {}),
     },
     {
       title: "Collect telemetry",
