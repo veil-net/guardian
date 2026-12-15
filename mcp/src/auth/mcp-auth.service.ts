@@ -15,7 +15,8 @@ import {
   readBoundedText,
 } from '../guardian/guardian-api.client';
 
-export type RealmScope = 'all' | 'specific' | 'own-created';
+/** A service account's realm boundary; `owned-nodes`: a user's agent, which sees only its owner's nodes. */
+export type RealmScope = 'all' | 'specific' | 'own-created' | 'owned-nodes';
 
 export interface AuthenticatedCaller {
   accessToken: string;

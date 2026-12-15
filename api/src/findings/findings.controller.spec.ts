@@ -195,7 +195,7 @@ describe('FindingsController', () => {
       expect.anything(),
       expect.objectContaining({ tz: 'Europe/London' }),
     );
-    await as(GuardianRole.User).get('/findings/summary').expect(403);
+    await as(GuardianRole.User).get('/findings/summary').expect(200);
   });
 
   it('holds each route to its level of the realm: a viewer reads, an operator decides', async () => {
@@ -312,10 +312,11 @@ describe('FindingsController', () => {
     );
   });
 
-  it('shows a user no findings', async () => {
-    await as(GuardianRole.User).get('/findings').expect(403);
-    await as(GuardianRole.User).get(`${base}/${FINDING}`).expect(403);
-    expect(service.list).not.toHaveBeenCalled();
+  it('lets a user read findings, which the service holds to their own nodes', async () => {
+    await as(GuardianRole.User).get('/findings').expect(200);
+    await as(GuardianRole.User).get(`${base}/${FINDING}`).expect(200);
+    expect(service.list).toHaveBeenCalled();
+    expect(service.get).toHaveBeenCalled();
   });
 
   it('answers 404 for a realm outside the caller’s scope', async () => {

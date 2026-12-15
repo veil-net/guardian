@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { drizzle } from 'drizzle-orm/node-postgres';
 
-import type { GuardianPrincipal } from '../auth/roles';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
 import {
@@ -34,6 +34,15 @@ const AGENT: GuardianPrincipal = {
   serviceAccountId: '9c1b2a5e-0000-4000-8000-0000000000aa',
 };
 const PERSON: GuardianPrincipal = { subject: 'alice', roles: [] };
+/** A person whose role is user alone: they read their own nodes' records. */
+const USER: GuardianPrincipal = {
+  subject: 'carol-sub',
+  username: 'carol',
+  roles: [GuardianRole.User],
+};
+/** What holds a read to the nodes `owner` owns: a subquery, named in full. */
+const OWNED =
+  /"node_id" in \(select "nodes"\."id" from "nodes" where "nodes"\."owner_subject" = \$\d+\)/;
 const OTHER_AGENT: GuardianPrincipal = {
   ...AGENT,
   subject: 'service-account-guardian-sa-bob',
@@ -1189,6 +1198,39 @@ describe('FlowQueryService', () => {
           groupBy: ['process'],
         }),
       ).rejects.toThrow(/baseline spans at most 7 days/);
+    });
+  });
+
+  describe('a user', () => {
+    it('reads only the records of the nodes they own, whatever they ask', async () => {
+      await service().search(REALM, USER, { nodes: [NODE] });
+      await service().summarize(REALM, USER, { groupBy: ['process'] });
+      await service().search(REALM, USER, { kind: 'probes' });
+      await service().compare(REALM, USER, {
+        groupBy: ['process'],
+        baselineFrom: iso(NOW - 3 * HOUR),
+        baselineTo: iso(NOW - HOUR),
+        from: iso(NOW - HOUR),
+        to: iso(NOW),
+      });
+      await expect(service().get(REALM, USER, 42)).rejects.toThrow(
+        NotFoundException,
+      );
+      await service().coverage(REALM, USER);
+      const all = selects();
+      expect(all.length).toBeGreaterThanOrEqual(6);
+      for (const { text, values } of all) {
+        expect(text).toMatch(/"owner_subject" = \$\d+/);
+        expect(values).toContain('carol-sub');
+      }
+      expect(all[0].text).toMatch(OWNED);
+    });
+
+    it('holds no one else to their nodes', async () => {
+      await service().search(REALM, AGENT, {});
+      await service().coverage(REALM, PERSON);
+      for (const { text } of selects())
+        expect(text).not.toMatch(/owner_subject/);
     });
   });
 

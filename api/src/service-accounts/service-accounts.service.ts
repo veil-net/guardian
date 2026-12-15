@@ -21,6 +21,7 @@ import { RealmAccessService } from '../auth/realm-access.service';
 import {
   GuardianRole,
   SERVICE_ACCOUNT_SCOPES,
+  isUserOnlyRole,
   type PrincipalRole,
 } from '../auth/roles';
 import { TokenRevocations } from '../auth/token-revocations';
@@ -407,6 +408,15 @@ export class ServiceAccountsService {
       if (body.realmIds !== undefined && nextRealmIds.length > 0) {
         await this.assertSubRealmsExist(nextRealmIds);
       }
+      if (
+        nextRealmScope === 'owned-nodes' &&
+        existing.realmScope !== 'owned-nodes' &&
+        !(await this.agentRecord(existing.id))
+      ) {
+        throw new BadRequestException(
+          'Only a person’s AI agent is bounded to its owner’s nodes.',
+        );
+      }
       const agent =
         from !== 'agent'
           ? await this.agentOf(
@@ -646,6 +656,19 @@ export class ServiceAccountsService {
       };
     }
     if (adds) {
+      // A user's agent, bounded to their nodes, sees no realm beyond them.
+      if (existing.realmScope === 'owned-nodes') {
+        if (!options.ownerRoles) {
+          throw new ServiceUnavailableException(
+            `Could not check what ${agent.ownerName} holds, so ${existing.name} was not changed.`,
+          );
+        }
+        if (isUserOnlyRole(await options.ownerRoles(agent.ownerSubject))) {
+          throw new ConflictException(
+            `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only ${agent.ownerName}'s own nodes.`,
+          );
+        }
+      }
       const operated = await this.operatedBy(agent.ownerSubject);
       const outside =
         operated === null
@@ -962,6 +985,8 @@ function added(
   realmScope: ServiceAccountRealmScope,
   realmIds: readonly string[],
 ): 'every realm' | 'the realms it creates' | string[] | null {
+  // Its owner's nodes are the narrowest any agent sees.
+  if (realmScope === 'owned-nodes') return null;
   if (realmScope !== 'specific') {
     if (realmScope === existing.realmScope) return null;
     return realmScope === 'all' ? 'every realm' : 'the realms it creates';

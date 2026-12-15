@@ -72,13 +72,11 @@ describe('AgentOAuthController', () => {
         .send({ ...AUTHORIZE, approve: true })
         .expect(200);
     }
-    for (const role of [GuardianRole.Auditor, GuardianRole.User]) {
-      await http()
-        .post('/agent/oauth/approve')
-        .set('x-roles', role)
-        .send({ ...AUTHORIZE, approve: true })
-        .expect(403);
-    }
+    await http()
+      .post('/agent/oauth/approve')
+      .set('x-roles', GuardianRole.Auditor)
+      .send({ ...AUTHORIZE, approve: true })
+      .expect(403);
     await http()
       .post('/agent/oauth/approve')
       .set('x-scopes', 'findings:write')

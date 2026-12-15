@@ -116,8 +116,10 @@ forks, and no paid tier anywhere.
     it made, reads Activity in that reach and the Audit product whole, and is
     never told the delegation above (`GET /guardian`'s summary); `auditor` is standalone read-only
     across the catalogue except `stack`; `user` is strictly scoped to owned
-    nodes with read + enrolment manifest download; `user` holds no
-    `flow-records` or `findings`, and `inventory:write`, an agent's published
+    nodes with read + enrolment manifest download, and reads the flow records
+    those nodes made and the findings about them alone (`nodeOwnerOf`); its
+    `findings:write` is its agent's, never a person's change; `user` holds no
+    `inventory`, and `inventory:write`, an agent's published
     plan and narrative, is an admin's or a service account's alone) resolve
     deterministically through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
     `guardian-external-auditor` (invited audit workspaces) and

@@ -137,6 +137,11 @@ export interface GuardianPrincipal {
   scopes?: ServiceAccountScope[];
   /** Active realm boundary loaded from `service_accounts` for service accounts. */
   realmScope?: ServiceAccountRealmScope;
+  /**
+   * For a person's agent bounded to its owner's nodes (`realmScope ===
+   * 'owned-nodes'`): that owner's subject, whose nodes alone it reads.
+   */
+  nodeOwner?: string;
   /** Session id, for correlating audit records with a Keycloak session. */
   sessionId?: string;
   issuedAt?: Date;

@@ -36,7 +36,9 @@ import {
  * decisions about them.
  *
  * **`findings:read`** lists and reads them: an auditor, a manager in their
- * realms, an admin, and a service account granted it. Never a `user`.
+ * realms, an admin, and a service account granted it; a `user` only those
+ * about their own nodes (`nodeOwnerOf`), and decides none, since that needs
+ * a realm's operator.
  * **`findings:write`** reports and updates (the agent's service account) or
  * acknowledges, marks not a threat, resolves and ticks steps done (a manager
  * operating the realm, or an admin): `FindingsService` holds each to its side.

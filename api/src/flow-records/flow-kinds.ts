@@ -8,6 +8,7 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 
+import { ownedNodeIds } from '../auth/node-owner';
 import { probeRecords, refusalRecords } from '../database/schema';
 import {
   BUCKETS,
@@ -227,12 +228,13 @@ export const REFUSALS: KindSpec = {
   totals: () => ({ refusals: sql<number>`sum(${R.count})` }),
 };
 
-/** A kind's records of the realm in the window, its own filters and the nodes named. */
+/** A kind's records of the realm in the window, its own filters and the nodes named; only those of `owner`'s nodes, when given. */
 export function kindConditions(
   spec: KindSpec,
   realmId: string,
   f: Filters,
   window: { from: Date; to: Date },
+  owner: string | null,
 ): SQL[] {
   const t = spec.table;
   const where: SQL[] = [
@@ -240,6 +242,7 @@ export function kindConditions(
     gte(t.endTime, window.from),
     lt(t.endTime, window.to),
   ];
+  if (owner) where.push(sql`${t.nodeId} in (${ownedNodeIds(owner)})`);
   any(where, t.nodeId, f.nodes);
   return [...where, ...spec.where(f)];
 }

@@ -556,6 +556,7 @@ describe('ServiceAccountsService & prefix fence', () => {
       scope: 'all' | 'specific',
       held: { realmScope: string; realmIds?: string[] },
       exist: string[] = [OPERATED, VIEWED, OTHER],
+      agent = true,
     ) => {
       const realmAccess = {
         managerRealmScope: jest.fn(() => Promise.resolve(scope)),
@@ -578,7 +579,7 @@ describe('ServiceAccountsService & prefix fence', () => {
               realmId,
             })),
           ],
-          agent_accounts: [[agentRow]],
+          agent_accounts: [agent ? [agentRow] : []],
         },
         [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
       );
@@ -607,9 +608,12 @@ describe('ServiceAccountsService & prefix fence', () => {
         { get: () => 'https://guardian.example' } as never,
         realmAccess as never,
       );
-      const update = (body: Record<string, unknown>) => {
+      const update = (
+        body: Record<string, unknown>,
+        options: Parameters<ServiceAccountsService['update']>[4] = {},
+      ) => {
         named = (body.realmIds as string[] | undefined) ?? [];
-        return service.update('sa-uuid-1', body, actor);
+        return service.update('sa-uuid-1', body, actor, 'admin', options);
       };
       return { realmAccess, update };
     };
@@ -682,6 +686,43 @@ describe('ServiceAccountsService & prefix fence', () => {
           realmIds: [VIEWED],
         }),
       ).resolves.toBeDefined();
+    });
+
+    it('keeps a user’s agent to its owner’s nodes, and bounds no other account so', async () => {
+      const bound = { realmScope: 'owned-nodes' };
+      const ownerRoles = jest.fn(() => Promise.resolve([GuardianRole.User]));
+      for (const body of [
+        { realmScope: 'specific', realmIds: [OPERATED] },
+        { realmScope: 'all', realmIds: [] },
+      ]) {
+        await expect(
+          svc('all', bound).update(body, { ownerRoles }),
+        ).rejects.toThrow(/alice's AI agent.*only alice's own nodes/);
+      }
+      // Sent back unchanged with a save, it is no change.
+      await expect(
+        svc('all', bound).update(
+          { description: 'x', realmScope: 'owned-nodes', realmIds: [] },
+          { ownerRoles },
+        ),
+      ).resolves.toBeDefined();
+      // Once she manages every realm, an admin may widen it.
+      await expect(
+        svc('all', bound).update(
+          { realmScope: 'all', realmIds: [] },
+          {
+            ownerRoles: () =>
+              Promise.resolve([GuardianRole.Manager, GuardianRole.User]),
+          },
+        ),
+      ).resolves.toBeDefined();
+      // An account no person's agent is never bounded to an owner's nodes.
+      await expect(
+        svc('all', { realmScope: 'all' }, undefined, false).update({
+          realmScope: 'owned-nodes',
+          realmIds: [],
+        }),
+      ).rejects.toThrow(/only a person’s AI agent/i);
     });
 
     it('answers a body that is not valid, or names no realm, before refusing it as the agent’s', async () => {

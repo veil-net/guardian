@@ -380,7 +380,16 @@ export const ROLE_PERMISSIONS: Readonly<
     'compliance:read',
     'audit-workspaces:read',
   ],
-  'guardian-user': ['realms:read', 'nodes:read', 'telemetry:read'],
+  // A user's own nodes' flow records and findings alone (`nodeOwnerOf`): the
+  // findings write is their agent's, reporting on those nodes; a person's
+  // change of a finding needs a realm's operator, which a user never is.
+  'guardian-user': [
+    'realms:read',
+    'nodes:read',
+    'flow-records:read',
+    'findings:write',
+    'telemetry:read',
+  ],
 };
 
 /** Resolves all effective catalogue permissions for a human's Keycloak roles. */

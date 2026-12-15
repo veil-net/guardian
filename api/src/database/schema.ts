@@ -2976,6 +2976,14 @@ export const realmMembers = pgTable(
 );
 
 /**
+ * A service account's realm boundary: every realm, the sub-realms named, those
+ * it created, or (`owned-nodes`, a person's agent alone) the nodes its owner
+ * owns, wherever they are.
+ */
+export type ServiceAccountRealmScope =
+  'all' | 'specific' | 'own-created' | 'owned-nodes';
+
+/**
  * Policy & lifecycle registry for confidential Keycloak `client_credentials`
  * service accounts used by MCP and external automation.
  *
@@ -2984,8 +2992,6 @@ export const realmMembers = pgTable(
  * mandatory expiry, and instant revocation state Guardian enforces on every
  * request.
  */
-export type ServiceAccountRealmScope = 'all' | 'specific' | 'own-created';
-
 export const serviceAccounts = pgTable(
   'service_accounts',
   {
@@ -3021,7 +3027,7 @@ export const serviceAccounts = pgTable(
   (table) => [
     check(
       'service_accounts_realm_scope_valid',
-      sql`${table.realmScope} IN ('all', 'specific', 'own-created')`,
+      sql`${table.realmScope} IN ('all', 'specific', 'own-created', 'owned-nodes')`,
     ),
     uniqueIndex('service_accounts_client_id').on(table.clientId),
     uniqueIndex('service_accounts_subject').on(table.subject),

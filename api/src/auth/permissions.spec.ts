@@ -133,10 +133,15 @@ describe('RBAC resource catalogue', () => {
     expect(managerPerms).not.toContain('compliance:write');
     expect(managerPerms).not.toContain('stack:read');
 
-    // User reads realms, nodes, and telemetry (blocks are allowed explicitly).
+    // User reads realms, nodes, and telemetry (blocks are allowed explicitly),
+    // and their own nodes' flow records and findings (Q8 A): the findings
+    // write is their agent's to report, a person's change of one needing a
+    // realm's operator.
     expect(ROLE_PERMISSIONS[GuardianRole.User]).toEqual([
       'realms:read',
       'nodes:read',
+      'flow-records:read',
+      'findings:write',
       'telemetry:read',
     ]);
 
@@ -170,15 +175,17 @@ describe('RBAC resource catalogue', () => {
     );
     expect(holds(GuardianRole.Auditor)).not.toContain('findings:write');
     expect(holds(GuardianRole.Auditor)).not.toContain('inventory:write');
-    // A user sees no flow records, no findings, and writes no inventory.
-    for (const p of [
-      'flow-records:read',
-      'findings:read',
-      'findings:write',
-      'inventory:write',
-    ] as const) {
-      expect(holds(GuardianRole.User)).not.toContain(p);
-    }
+    // A user reads their own nodes' flow records and findings, their agent
+    // reports findings on them (Q8 A), and nothing writes inventory.
+    expect(holds(GuardianRole.User)).toEqual(
+      expect.arrayContaining([
+        'flow-records:read',
+        'findings:read',
+        'findings:write',
+      ]),
+    );
+    expect(holds(GuardianRole.User)).not.toContain('inventory:read');
+    expect(holds(GuardianRole.User)).not.toContain('inventory:write');
 
     // There is no flow-records:write: the store is the observers' alone.
     expect(isPermission('flow-records:write')).toBe(false);

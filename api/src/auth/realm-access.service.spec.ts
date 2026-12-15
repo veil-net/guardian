@@ -5,6 +5,7 @@ import {
   SERVICE_ACCOUNT_ROLE,
   type GuardianPrincipal,
 } from './roles';
+import { nodeOwnerOf } from './node-owner';
 import { RealmAccessService } from './realm-access.service';
 
 /**
@@ -291,6 +292,51 @@ describe('RealmAccessService', () => {
     await expect(
       svc.assertNodeAccess('sub-a', 'n-theirs', nodeUser),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('holds a person’s agent bounded to its owner’s nodes to those nodes, as the owner is held', async () => {
+    const agent: GuardianPrincipal = {
+      subject: 'sa-sub-agent',
+      username: 'sa:agent-alice',
+      roles: [SERVICE_ACCOUNT_ROLE],
+      kind: 'service',
+      serviceAccountId: 'sa-4',
+      scopes: ['realms:read', 'nodes:read', 'findings:write'],
+      realmScope: 'owned-nodes',
+      nodeOwner: nodeUser.subject,
+    };
+    const svc = new RealmAccessService(
+      fakeDb([
+        [{ realmId: 'sub-a' }], // the realms of the owner's nodes
+        [{ id: 'node-1' }], // the owner has a node in sub-a
+        [], // and none in sub-other
+        [{ id: 'n-mine' }], // the owner's node
+        [], // another person's node
+      ]) as never,
+    );
+    expect(svc.ownedNodeFilter(agent)).toBe(nodeUser.subject);
+    expect(nodeOwnerOf(agent)).toBe(nodeUser.subject);
+    expect(nodeOwnerOf(saAll)).toBeNull();
+    await expect(svc.readableRealmIds(agent)).resolves.toEqual(['sub-a']);
+    // Its own report is a realm operator's route: an agent reports there.
+    await expect(
+      svc.assertRealmAccess('sub-a', agent, 'operator'),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertRealmAccess('sub-other', agent, 'viewer'),
+    ).rejects.toThrow(NotFoundException);
+    await expect(
+      svc.assertNodeAccess('sub-a', 'n-mine', agent),
+    ).resolves.toBeUndefined();
+    await expect(
+      svc.assertNodeAccess('sub-a', 'n-theirs', agent),
+    ).rejects.toThrow(NotFoundException);
+    await expect(svc.assertAllRealms(agent)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(svc.assertStackReader(agent)).rejects.toThrow(
+      ForbiddenException,
+    );
   });
 
   it('restricts specific-scope service accounts to service_account_realms rows (404 outside)', async () => {

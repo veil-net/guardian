@@ -12,6 +12,7 @@ import {
   resolveHumanPermissions,
   type Permission,
 } from './permissions';
+import { nodeOwnerOf } from './node-owner';
 import { isServiceAccount } from './principal-kind';
 import {
   accountRealmScopes,
@@ -59,9 +60,11 @@ export type HumanRealmScope = 'all' | 'specific' | 'owned-nodes' | 'none';
  *       (`nodes.owner_subject = subject`) (404 outside)
  *     - `service-account (specific | own-created)` -> active sub-realms in
  *       `service_account_realms` or minted by `subject` (404 outside)
+ *     - `service-account (owned-nodes)`, a person's agent -> the active realms
+ *       where its owner owns a node (404 outside)
  *   - **Node scope**:
  *     - `guardian-user` -> strictly `nodes.owner_subject = subject` (404 on
- *       unowned nodes)
+ *       unowned nodes), and so its agent bounded to its nodes, by its owner's
  *     - all other authorized principals -> all nodes in their accessible realms
  */
 @Injectable()
@@ -112,11 +115,12 @@ export class RealmAccessService {
   }
 
   /**
-   * Returns `user.subject` when the caller is a `guardian-user` restricted to
-   * owned nodes only, or `null` when all nodes in accessible realms are visible.
+   * Whose nodes alone the caller reads (`nodeOwnerOf`): a `guardian-user`'s
+   * own, or the owner's for their agent bounded to them; `null` when all
+   * nodes in accessible realms are visible.
    */
   ownedNodeFilter(user: GuardianPrincipal): string | null {
-    return this.isUserOnly(user) ? user.subject : null;
+    return nodeOwnerOf(user);
   }
 
   /**
@@ -192,6 +196,9 @@ export class RealmAccessService {
           );
         return rows.map((r) => r.id);
       }
+      if (user.realmScope === 'owned-nodes') {
+        return this.realmsOfNodesOwnedBy(nodeOwnerOf(user)!);
+      }
       return [];
     }
 
@@ -214,21 +221,41 @@ export class RealmAccessService {
       return rows.map((r) => r.realmId);
     }
 
-    if (this.isUserOnly(user)) {
-      const rows = await this.db
-        .selectDistinct({ realmId: nodes.realmId })
-        .from(nodes)
-        .innerJoin(realms, eq(realms.id, nodes.realmId))
-        .where(
-          and(
-            eq(nodes.ownerSubject, user.subject),
-            eq(realms.status, 'active'),
-          ),
-        );
-      return rows.map((r) => r.realmId);
-    }
+    if (this.isUserOnly(user)) return this.realmsOfNodesOwnedBy(user.subject);
 
     return [];
+  }
+
+  /** The active realms where `owner` owns a node. */
+  private async realmsOfNodesOwnedBy(owner: string): Promise<string[]> {
+    const rows = await this.db
+      .selectDistinct({ realmId: nodes.realmId })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(and(eq(nodes.ownerSubject, owner), eq(realms.status, 'active')));
+    return rows.map((r) => r.realmId);
+  }
+
+  /** One of `owner`'s nodes in `realmId`, or none: `nodeId` that one, when given. */
+  private async ownsNodeIn(
+    realmId: string,
+    owner: string,
+    nodeId?: string,
+  ): Promise<boolean> {
+    const [owned] = await this.db
+      .select({ id: nodes.id })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          nodeId ? eq(nodes.id, nodeId) : undefined,
+          eq(nodes.realmId, realmId),
+          eq(nodes.ownerSubject, owner),
+          eq(realms.status, 'active'),
+        ),
+      )
+      .limit(1);
+    return !!owned;
   }
 
   /**
@@ -280,6 +307,15 @@ export class RealmAccessService {
         if (!row) throw new NotFoundException('Realm not found.');
         return;
       }
+      // A person's agent bounded to its owner's nodes reaches the realms they
+      // are in, its own report an operator's route there; its privileges,
+      // never more than its owner's, decide the rest.
+      if (user.realmScope === 'owned-nodes') {
+        if (!(await this.ownsNodeIn(realmId, nodeOwnerOf(user)!))) {
+          throw new NotFoundException('Realm not found.');
+        }
+        return;
+      }
       throw new NotFoundException('Realm not found.');
     }
 
@@ -323,19 +359,9 @@ export class RealmAccessService {
           'Manager access is required for this action.',
         );
       }
-      const [owned] = await this.db
-        .select({ id: nodes.id })
-        .from(nodes)
-        .innerJoin(realms, eq(realms.id, nodes.realmId))
-        .where(
-          and(
-            eq(nodes.realmId, realmId),
-            eq(nodes.ownerSubject, user.subject),
-            eq(realms.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (!owned) throw new NotFoundException('Realm not found.');
+      if (!(await this.ownsNodeIn(realmId, user.subject))) {
+        throw new NotFoundException('Realm not found.');
+      }
       return;
     }
 
@@ -344,8 +370,9 @@ export class RealmAccessService {
 
   /**
    * Verifies `user` may read `nodeId` in `realmId`.
-   * For `guardian-user`, enforces `nodes.owner_subject = user.subject` (404
-   * otherwise); for all other roles, delegates to `assertRealmAccess`.
+   * For `guardian-user`, and their agent bounded to their nodes, enforces
+   * `nodes.owner_subject` = the owner (404 otherwise; a user is refused an
+   * operator's action); for all other roles, delegates to `assertRealmAccess`.
    */
   async assertNodeAccess(
     realmId: string,
@@ -353,26 +380,16 @@ export class RealmAccessService {
     user: GuardianPrincipal,
     requiredAccess: RealmMemberAccess = 'viewer',
   ): Promise<void> {
-    if (this.isUserOnly(user)) {
-      if (requiredAccess === 'operator') {
+    const owner = nodeOwnerOf(user);
+    if (owner) {
+      if (this.isUserOnly(user) && requiredAccess === 'operator') {
         throw new ForbiddenException(
           'Manager access is required for this action.',
         );
       }
-      const [owned] = await this.db
-        .select({ id: nodes.id })
-        .from(nodes)
-        .innerJoin(realms, eq(realms.id, nodes.realmId))
-        .where(
-          and(
-            eq(nodes.id, nodeId),
-            eq(nodes.realmId, realmId),
-            eq(nodes.ownerSubject, user.subject),
-            eq(realms.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (!owned) throw new NotFoundException('Node not found.');
+      if (!(await this.ownsNodeIn(realmId, owner, nodeId))) {
+        throw new NotFoundException('Node not found.');
+      }
       return;
     }
     await this.assertRealmAccess(realmId, user, requiredAccess);

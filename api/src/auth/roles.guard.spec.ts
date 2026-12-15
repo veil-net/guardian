@@ -188,6 +188,35 @@ describe('RolesGuard', () => {
     ).toThrow(ForbiddenException);
   });
 
+  it('refuses a person’s agent bounded to its owner’s nodes where a user is refused', () => {
+    const agent: GuardianPrincipal = {
+      subject: 'sa-agent',
+      roles: [SERVICE_ACCOUNT_ROLE],
+      kind: 'service',
+      clientId: 'guardian-sa-agent-alice',
+      scopes: ['telemetry:read'],
+      realmScope: 'owned-nodes',
+      nodeOwner: 'u-alice',
+    };
+    expect(() =>
+      guard.canActivate(
+        context({ permissions: ['telemetry:read'], denyUserOnly: true }, agent),
+      ),
+    ).toThrow(ForbiddenException);
+    expect(
+      guard.canActivate(context({ permissions: ['telemetry:read'] }, agent)),
+    ).toBe(true);
+    // Any other service account is not a user.
+    expect(
+      guard.canActivate(
+        context(
+          { permissions: ['telemetry:read'], denyUserOnly: true },
+          { ...agent, realmScope: 'all', nodeOwner: undefined },
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it('authorises service accounts strictly via grantable catalogue permissions (write implies read)', () => {
     const sa: GuardianPrincipal = {
       subject: 'sa-1',

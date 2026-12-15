@@ -1,0 +1,2 @@
+ALTER TABLE "service_accounts" DROP CONSTRAINT "service_accounts_realm_scope_valid";--> statement-breakpoint
+ALTER TABLE "service_accounts" ADD CONSTRAINT "service_accounts_realm_scope_valid" CHECK ("service_accounts"."realm_scope" IN ('all', 'specific', 'own-created', 'owned-nodes'));

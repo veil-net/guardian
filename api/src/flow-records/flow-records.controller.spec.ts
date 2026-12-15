@@ -153,10 +153,10 @@ describe('FlowRecordsController', () => {
     }
   });
 
-  it('refuses a user, who sees no flow records', async () => {
-    await as(GuardianRole.User).post(`${base}/search`).send({}).expect(403);
-    await as(GuardianRole.User).get(`${base}/coverage`).expect(403);
-    expect(queries.search).not.toHaveBeenCalled();
+  it('lets a user query, the store holding them to their own nodes', async () => {
+    await as(GuardianRole.User).post(`${base}/search`).send({}).expect(200);
+    await as(GuardianRole.User).get(`${base}/coverage`).expect(200);
+    expect(queries.search).toHaveBeenCalled();
   });
 
   it('answers another realm’s records, and a realm that is not there, as no realm at all, on every route', async () => {

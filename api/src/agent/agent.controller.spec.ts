@@ -105,10 +105,11 @@ describe('AgentController', () => {
       expect.anything(),
       expect.objectContaining({ task: 'hunt', limit: 10 }),
     );
+    // A user's agent hunts on their own nodes (Q8 A): they read its runs too.
     await http()
       .get('/agent/tasks')
       .set('x-roles', GuardianRole.User)
-      .expect(403);
+      .expect(200);
     await http()
       .get('/agent/runs?task=nap')
       .set('x-roles', GuardianRole.Admin)
@@ -221,9 +222,11 @@ describe('AgentController', () => {
       .get('/agent/account')
       .set('x-roles', GuardianRole.Auditor)
       .expect(200);
-    for (const role of [GuardianRole.User]) {
-      await http().get('/agent/account').set('x-roles', role).expect(403);
-    }
+    // A user has an agent of their own, bounded to their nodes.
+    await http()
+      .get('/agent/account')
+      .set('x-roles', GuardianRole.User)
+      .expect(200);
     // The agent cannot widen itself, change its own schedule or return
     // addresses, nor read its account here: each body is one that would pass.
     for (const [method, path, body] of [

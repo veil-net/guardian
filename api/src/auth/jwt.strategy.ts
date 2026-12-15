@@ -15,7 +15,7 @@ import {
 import { passportJwtSecret } from 'jwks-rsa';
 import { ConfigService } from '@nestjs/config';
 import { DRIZZLE, type Database } from '../database/database.module';
-import { serviceAccounts } from '../database/schema';
+import { agentAccounts, serviceAccounts } from '../database/schema';
 import {
   EXTERNAL_AUDITOR,
   GuardianRole,
@@ -149,8 +149,14 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
           enabled: serviceAccounts.enabled,
           expiresAt: serviceAccounts.expiresAt,
           revokedAt: serviceAccounts.revokedAt,
+          // Whose agent it is, for one bounded to its owner's nodes.
+          nodeOwner: agentAccounts.ownerSubject,
         })
         .from(serviceAccounts)
+        .leftJoin(
+          agentAccounts,
+          eq(agentAccounts.serviceAccountId, serviceAccounts.id),
+        )
         .where(eq(serviceAccounts.subject, claims.sub))
         .limit(1);
 
@@ -165,6 +171,13 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         );
       }
 
+      // Bounded to an owner's nodes, it reads nothing without one: never as
+      // though it were bounded by nothing.
+      if (sa.realmScope === 'owned-nodes' && !sa.nodeOwner) {
+        throw new UnauthorizedException(
+          'Service account is bounded to its owner’s nodes but is no person’s agent',
+        );
+      }
       const scopes = sa.scopes.filter((s): s is ServiceAccountScope =>
         isServiceAccountPermission(s),
       );
@@ -179,6 +192,9 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         serviceAccountId: sa.id,
         scopes,
         realmScope: sa.realmScope,
+        ...(sa.realmScope === 'owned-nodes' && sa.nodeOwner
+          ? { nodeOwner: sa.nodeOwner }
+          : {}),
         issuedAt: claims.iat ? new Date(claims.iat * 1000) : undefined,
         expiresAt: claims.exp ? new Date(claims.exp * 1000) : undefined,
       };
