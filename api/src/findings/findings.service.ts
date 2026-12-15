@@ -626,9 +626,7 @@ export class FindingsService
       .where(
         and(
           eq(findingEvidence.findingId, F.id),
-          owner
-            ? sql`(${findingEvidence.record}->>'nodeId')::uuid in (${ownedNodeIds(owner)})`
-            : undefined,
+          owner ? evidenceOfOwned(owner) : undefined,
         ),
       );
     const rows = await this.db
@@ -783,9 +781,7 @@ export class FindingsService
               and(
                 eq(findingEvidence.findingId, id),
                 // A user's: what their own nodes recorded, never a peer's.
-                owner
-                  ? sql`(${findingEvidence.record}->>'nodeId')::uuid in (${ownedNodeIds(owner)})`
-                  : undefined,
+                owner ? evidenceOfOwned(owner) : undefined,
               ),
             )
             .orderBy(
@@ -1123,6 +1119,11 @@ function savedQueries(queries: SavedQueryDto[]) {
  */
 function aboutOwnedOnly(owner: string): SQL {
   return sql`cardinality(${findings.nodeIds}) > 0 and ${findings.nodeIds} <@ array(${ownedNodeIds(owner)})`;
+}
+
+/** Evidence a node of `owner`'s made: all a person whose role is user alone reads. */
+function evidenceOfOwned(owner: string): SQL {
+  return sql`(${findingEvidence.record}->>'nodeId')::uuid in (${ownedNodeIds(owner)})`;
 }
 
 /** Findings of realms still active: an archived realm's are read by naming it. */
