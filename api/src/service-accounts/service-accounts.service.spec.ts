@@ -701,54 +701,68 @@ describe('ServiceAccountsService & prefix fence', () => {
     });
   });
 
-  it('refuses an admin’s enable of a person’s agent while every task is off, and allows it with one on', async () => {
+  it('enables a person’s agent whatever its tasks, as any service account', async () => {
     const agentRow = { ownerSubject: 'alice-sub', ownerName: 'alice' };
-    const enable = (tasksOn: unknown[]) => {
-      const { db, sets, wheres } = tableDb(
-        {
-          service_accounts: [[saRow(['realms:read'], { enabled: false })]],
-          agent_accounts: [[agentRow]],
-          agent_tasks: [tasksOn],
-        },
-        [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
-      );
-      const service = new ServiceAccountsService(
-        db as never,
-        { setEnabled: jest.fn() } as never,
-        { revoke: jest.fn() } as never,
-        { get: () => 'https://guardian.example' } as never,
-        noRealms,
-      );
-      return {
-        sets,
-        wheres,
-        result: service.update('sa-uuid-1', { enabled: true }, actor),
-      };
-    };
-    const off = enable([]);
-    await expect(off.result).rejects.toThrow(ConflictException);
-    // Whose step it is: the admin cannot turn alice's tasks on.
-    await expect(off.result).rejects.toThrow(
-      "alice's AI agent, and every task of it is off, so it would serve none: ask alice to turn a task on from their Agent page first.",
+    const { db, sets } = tableDb(
+      {
+        service_accounts: [[saRow(['realms:read'], { enabled: false })]],
+        agent_accounts: [[agentRow]],
+        // Every task off.
+        agent_tasks: [[]],
+      },
+      [[{ id: 'evt-1' }], [saRow(['realms:read'])], []],
     );
-    expect(off.sets).toEqual([]);
-    // Her tasks that are on: one turned off keeps its row.
-    const tasks = off.wheres.filter((w) => w.table === 'agent_tasks');
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0].sql).toMatch(/"agent_tasks"\."owner_subject" = \$(\d)/);
-    expect(tasks[0].sql).toMatch(/"agent_tasks"\."enabled" = \$(\d)/);
-    const at = (column: string) =>
-      Number(
-        new RegExp(`"agent_tasks"\\."${column}" = \\$(\\d)`).exec(
-          tasks[0].sql,
-        )![1],
-      ) - 1;
-    expect(tasks[0].params[at('owner_subject')]).toBe('alice-sub');
-    expect(tasks[0].params[at('enabled')]).toBe(true);
+    const service = new ServiceAccountsService(
+      db as never,
+      { setEnabled: jest.fn() } as never,
+      { revoke: jest.fn() } as never,
+      { get: () => 'https://guardian.example' } as never,
+      noRealms,
+    );
+    await expect(
+      service.update('sa-uuid-1', { enabled: true }, actor),
+    ).resolves.toBeDefined();
+    // The person's enable is theirs: no longer one its tasks paused.
+    expect(sets).toContainEqual({ pausedByTasks: false });
+  });
 
-    const on = enable([{ task: 'hunt' }]);
-    await expect(on.result).resolves.toBeDefined();
-    expect(on.sets).toContainEqual({ pausedByTasks: false });
+  it('takes its owner’s change as an admin’s, its end kept as theirs', async () => {
+    const agentRow = {
+      ownerSubject: 'alice-sub',
+      ownerName: 'alice',
+      withheldScopes: [],
+      grantedScopes: [],
+    };
+    const { db, sets } = tableDb(
+      {
+        service_accounts: [
+          [saRow(['realms:read', 'flow-records:read', 'findings:write'])],
+        ],
+        agent_accounts: [[agentRow]],
+      },
+      [[{ id: 'evt-1' }], [saRow(['realms:read', 'findings:write'])], []],
+    );
+    const service = new ServiceAccountsService(
+      db as never,
+      { setEnabled: jest.fn() } as never,
+      { revoke: jest.fn() } as never,
+      { get: () => 'https://guardian.example' } as never,
+      noRealms,
+    );
+    await service.update(
+      'sa-uuid-1',
+      { scopes: ['realms:read', 'findings:write'], expiresInDays: 30 },
+      actor,
+      'owner',
+      { ownerRoles: () => Promise.resolve([GuardianRole.Manager]) },
+    );
+    const record = sets.find((x) => 'withheldScopes' in x) as Record<
+      string,
+      unknown
+    >;
+    expect(record.withheldScopes).toEqual(['flow-records:read']);
+    // Its end is its owner's, as guardian's is: turning a task on near it still renews it.
+    expect(record.expiresAt).toBeInstanceOf(Date);
   });
 
   it('lets a person’s agent change its own scopes', async () => {

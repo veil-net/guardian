@@ -566,6 +566,37 @@ export class AgentAccountService {
     );
   }
 
+  /**
+   * Its owner's change of their agent's account, as an admin's on Service
+   * accounts (`ServiceAccountsService.update`, `owner`): its privileges and
+   * realms within what they hold, whether it is enabled, its end and its
+   * description. What they take off stays off, as an admin's does.
+   */
+  change(
+    who: GuardianPrincipal,
+    body: UpdateServiceAccountDto,
+    actor: Actor,
+  ): Promise<AgentAccountView> {
+    return this.turns.run(who.subject, async () => {
+      const id = linked(await this.find(who.subject)).id;
+      await this.accounts.update(id, body, actor, 'owner', {
+        ownerRoles: () => Promise.resolve(who.roles),
+      });
+      return this.view(who);
+    });
+  }
+
+  /** Its owner revokes their agent's account; the next task turned on makes a new one. */
+  revoke(who: GuardianPrincipal, actor: Actor): Promise<AgentAccountView> {
+    return this.turns.run(who.subject, async () => {
+      await this.accounts.revoke(
+        linked(await this.find(who.subject)).id,
+        actor,
+      );
+      return this.view(who);
+    });
+  }
+
   /** How often the person's agent is expected to run a task; recorded in its account's events. */
   async setCadence(
     who: GuardianPrincipal,
@@ -615,8 +646,9 @@ export class AgentAccountService {
    * asks), and every hour: a task their role no longer allows goes off, and
    * blocking when they may not block; a scope their role lacks goes, and one
    * only a task now off needs; its realms narrow to those they still operate.
-   * With no realm left, nothing their role lets it read, or no task on, it is
-   * disabled, every task off, holding what an agent with no task holds. It
+   * With no realm left, nothing their role lets it read, or no task their
+   * role may turn on, it is disabled, every task off; with no task on it holds what an agent with no task
+   * holds, and stays enabled or not as its owner or an admin left it. It
    * never widens anything, a scope its tasks need that it lacks included (a
    * base read aside, which a write made for another reason may put back), and
    * an agent already brought down is left alone.
@@ -640,12 +672,17 @@ export class AgentAccountService {
         { subject: owner.subject, roles: [...roles] },
         live,
       );
-      // Every task off is off: an admin may not enable an agent with none on
-      // (`ServiceAccountsService`), so one enabled is a turn-on that failed
-      // half way.
+      // An owner left no realm, nothing to read, or no task their role may
+      // turn on (no longer one who may have an agent) brings it down. One
+      // with every task off holds what an agent with none holds, but stays as
+      // its owner or an admin left it, enabled or not: either may enable it
+      // whatever its tasks (`ServiceAccountsService`).
       const none =
-        realms === 'none' || !holds(NOTHING) || after.tasks.length === 0;
+        realms === 'none' ||
+        !holds(NOTHING) ||
+        !TASKS.some((t) => holds({ tasks: [t], block: false }));
       if (none) after = { ...after, tasks: [] };
+      const idle = after.tasks.length === 0;
       // Never more than its owner, a scope its tasks do not explain included,
       // nor a task's or blocking's scope its tasks now on do not need (one
       // whose task went off while the account change after it failed); with
@@ -661,7 +698,7 @@ export class AgentAccountService {
       ) => {
         const held = heldOrBase(current);
         const within = (s: ServiceAccountPermission) => allowed(s) && held(s);
-        const kept = none
+        const kept = idle
           ? scopesAfter([], NOTHING, after, within, admin)
           : scopesAfter(
               current.filter(allowed),

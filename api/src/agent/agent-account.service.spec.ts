@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { ServiceAccountPermission } from '../auth/permissions';
 import type { Actor } from '../common/actor';
 import type { Database } from '../database/database.module';
 import * as schema from '../database/schema';
@@ -1081,6 +1082,51 @@ describe('AgentAccountService', () => {
     expect(accounts.rotate).toHaveBeenCalledWith(SA, actorOf(ROOT));
   });
 
+  it('lets its owner change their own agent’s account as an admin would, within what they hold', async () => {
+    linked(ROOT, null, []);
+    await expect(
+      service().change(ROOT, { enabled: false }, actorOf(ROOT)),
+    ).rejects.toThrow(NotFoundException);
+    linked(ROOT, [...BASE, 'flow-records:read', 'findings:write'], ['hunt']);
+    linked(ROOT, [...BASE, 'flow-records:read', 'findings:write'], ['hunt']);
+    await service().change(
+      ROOT,
+      {
+        scopes: [...BASE, 'findings:write'] as ServiceAccountPermission[],
+        description: 'mine',
+      },
+      actorOf(ROOT),
+    );
+    const [id, body, actor, from, options] = accounts.update.mock.calls.at(
+      -1,
+    )! as unknown as [
+      string,
+      unknown,
+      unknown,
+      string,
+      { ownerRoles: (s: string) => Promise<string[]> },
+    ];
+    expect([id, body, actor, from]).toEqual([
+      SA,
+      { scopes: [...BASE, 'findings:write'], description: 'mine' },
+      actorOf(ROOT),
+      'owner',
+    ]);
+    // Capped by what they hold: their own roles, from their token.
+    await expect(options.ownerRoles(ROOT.subject)).resolves.toEqual(ROOT.roles);
+  });
+
+  it('lets its owner revoke their own agent’s account', async () => {
+    linked(ROOT, null, []);
+    await expect(service().revoke(ROOT, actorOf(ROOT))).rejects.toThrow(
+      NotFoundException,
+    );
+    linked(ROOT, [...BASE], ['hunt']);
+    linked(ROOT, [...BASE], ['hunt'], { revoked: true });
+    await service().revoke(ROOT, actorOf(ROOT));
+    expect(accounts.revoke).toHaveBeenCalledWith(SA, actorOf(ROOT));
+  });
+
   it('shows the person where their agent’s AI clients may return, the defaults before it is made', async () => {
     linked(ALICE, [...BASE], ['hunt']);
     await expect(service().view(ALICE)).resolves.toMatchObject({
@@ -1433,21 +1479,20 @@ describe('AgentAccountService.followOwner', () => {
     expect(taskWrites()).toEqual([]);
   });
 
-  it('disables an agent left enabled with every task off, a turn-on that failed half way, taking back what no task explains', async () => {
-    // The account was enabled and given the hunt's scopes; its task was
-    // never saved. An admin may not enable an agent with every task off
-    // (`ServiceAccountsService`), so this is the only way here.
+  it('takes back what no task explains from an agent left enabled with every task off, and leaves it enabled', async () => {
+    // A turn-on that failed half way, or its owner's or an admin's enable:
+    // either may enable it whatever its tasks (`ServiceAccountsService`).
     agent([], [...BASE, 'inventory:read', ...HUNT], { enabled: true });
     await service().followOwner(
       { subject: ALICE.subject, roles: [GuardianRole.Manager] },
       ADMIN_ACTOR,
     );
-    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(applied[0].enabled).toBeUndefined();
     expect(sorted(applied[0].scopes as string[])).toEqual(
       sorted([...BASE, 'inventory:read']),
     );
 
-    // Its owner left nothing: disabled all the same.
+    // Its owner left nothing: disabled.
     agent([], [...BASE, 'inventory:read'], { enabled: true });
     await service().followOwner(
       { subject: ALICE.subject, roles: [] },

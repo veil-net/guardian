@@ -37,7 +37,6 @@ import { Turns } from '../common/turns';
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   agentAccounts,
-  agentTasks,
   realms,
   serviceAccountEvents,
   serviceAccountRealms,
@@ -341,8 +340,13 @@ export class ServiceAccountsService {
           admin: AdminChoices,
         ) => UpdateServiceAccountDto),
     actor: Actor,
-    /** `agent`: a person's agent's own change (`AgentAccountService`), worked out from its tasks. */
-    from: 'admin' | 'agent' = 'admin',
+    /**
+     * `agent`: a person's agent's own change (`AgentAccountService`), worked
+     * out from its tasks. `owner`: its owner's change of it from their Agent
+     * page, taken as an admin's, but for its end, which stays theirs as
+     * guardian's does.
+     */
+    from: 'admin' | 'owner' | 'agent' = 'admin',
     options: AdminChangeOptions = {},
   ): Promise<ServiceAccountView> {
     if (typeof change !== 'function') assertSomeChange(change);
@@ -389,7 +393,7 @@ export class ServiceAccountsService {
         await this.assertSubRealmsExist(nextRealmIds);
       }
       const agent =
-        from === 'admin'
+        from !== 'agent'
           ? await this.agentOf(
               existing,
               currentRealms,
@@ -476,7 +480,7 @@ export class ServiceAccountsService {
             // The end guardian gives its agent, kept with the account's in
             // this turn: one written apart could be lost, and its own end
             // then read as an admin's for good.
-            ...(from === 'agent' && body.expiresInDays !== undefined
+            ...(from !== 'admin' && body.expiresInDays !== undefined
               ? { expiresAt: nextExpiresAt }
               : {}),
             // What the admin took off or gave it, kept so its tasks and the
@@ -552,15 +556,15 @@ export class ServiceAccountsService {
   }
 
   /**
-   * Whose agent an account an admin is changing is, when that matters. A
-   * change of its privileges is the admin's, within what its owner holds: one
-   * their role does not hold is refused, naming it, and what the admin took
-   * off or gave is kept (`choices`), so its tasks and the hourly follow leave
-   * it so. A change of its realms that adds one its owner, a manager of some
-   * realms, does not operate is refused (realms it holds already, sent back
-   * unchanged, are no change), and so is its enable while every task is off,
-   * since it would serve none. Disabling or revoking it, or its realms within
-   * theirs, is the admin's to do.
+   * Whose agent an account a person (an admin, or its owner) is changing is,
+   * when that matters. An agent is a service account made for its owner, and
+   * either may change it as any other, within what its owner holds: a
+   * privilege their role does not hold is refused, naming it, and what they
+   * took off or gave is kept (`choices`), so its tasks and the hourly follow
+   * leave it so. A change of its realms that adds one its owner, a manager of
+   * some realms, does not operate is refused (realms it holds already, sent
+   * back unchanged, are no change). Enabling, disabling or revoking it is
+   * theirs, whatever its tasks.
    */
   private async agentOf(
     existing: ServiceAccountRow,
@@ -579,7 +583,6 @@ export class ServiceAccountsService {
     const on = next ? next.filter((s) => !existing.scopes.includes(s)) : [];
     const scopes = off.length > 0 || on.length > 0;
     const adds = added(existing, currentRealms, realmScope, realmIds);
-    const enables = body.enabled === true && !existing.enabled;
     if (!scopes && !adds && body.enabled === undefined) return null;
     const [agent] = await this.db
       .select({
@@ -638,23 +641,6 @@ export class ServiceAccountsService {
       if (outside) {
         throw new ConflictException(
           `${existing.name} is ${agent.ownerName}'s AI agent, which never holds more than its owner: it may see only the realms ${agent.ownerName} operates, and not ${outside}.`,
-        );
-      }
-    }
-    if (enables) {
-      const [on] = await this.db
-        .select({ task: agentTasks.task })
-        .from(agentTasks)
-        .where(
-          and(
-            eq(agentTasks.ownerSubject, agent.ownerSubject),
-            eq(agentTasks.enabled, true),
-          ),
-        )
-        .limit(1);
-      if (!on) {
-        throw new ConflictException(
-          `${existing.name} is ${agent.ownerName}'s AI agent, and every task of it is off, so it would serve none: ask ${agent.ownerName} to turn a task on from their Agent page first.`,
         );
       }
     }
