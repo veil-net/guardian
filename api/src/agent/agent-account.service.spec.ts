@@ -558,6 +558,26 @@ describe('AgentAccountService', () => {
     expect(accounts.create).not.toHaveBeenCalled();
   });
 
+  it('turns back on no agent, nor blocking, for one who is an auditor and a user both (R2B-1)', async () => {
+    const both: GuardianPrincipal = {
+      ...CAROL,
+      roles: [GuardianRole.User, GuardianRole.Auditor],
+    };
+    // The agent they had as a user alone, since disabled by followOwner.
+    linked(both, [...BASE, 'flow-records:read', 'findings:write'], [], {
+      realmScope: 'owned-nodes' as ServiceAccountView['realmScope'],
+      enabled: false,
+      paused: true,
+    });
+    await expect(
+      service().turnOn(both, 'hunt', {}, actorOf(both)),
+    ).rejects.toThrow(ForbiddenException);
+    await expect(service().setBlock(both, true, actorOf(both))).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(accounts.update).not.toHaveBeenCalled();
+  });
+
   it('sees only the realms a manager of some realms operates', async () => {
     managerScope = 'specific';
     memberships = [

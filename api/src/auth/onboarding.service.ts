@@ -52,7 +52,7 @@ export class OnboardingService {
   ): Promise<{ onboarding: OnboardingOutcome }> {
     if (!mayHaveAgent(who)) {
       throw new ForbiddenException(
-        'Only an admin, manager or user connects an AI agent of their own.',
+        'Only an admin, a manager, or a user who is no auditor connects an AI agent of their own.',
       );
     }
     await this.db

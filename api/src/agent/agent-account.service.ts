@@ -258,7 +258,7 @@ export interface AgentAccountView {
    * that needs one runs without it, since turning it on never puts it back.
    */
   withheld: string[];
-  /** What its owner may give it: the service-account privileges their role holds. */
+  /** What its owner may give it: the service-account privileges their role hands on (`delegablePermissions`). */
   mayHold: ServiceAccountPermission[];
 }
 
@@ -289,14 +289,14 @@ type Narrowed =
 const OWNED_NODES = { realmScope: 'owned-nodes' as const, realmIds: [] };
 
 /**
- * Each person's AI agent: one service account per person (an admin or a
- * manager), because AI clients such as Claude and ChatGPT link one account per
+ * Each person's AI agent: one service account per person (an admin, a
+ * manager or a user), because AI clients such as Claude and ChatGPT link one account per
  * server address. It is made the first time its owner turns a task on (from
  * Discover or from Protect), widened when they turn the other on, narrowed
  * when they turn one off.
  *
  * **Never more than its owner.** Each scope it would hold is one its owner's
- * role holds, and a manager limited to some realms gives it only the realms
+ * role hands on (`delegablePermissions`), and a manager limited to some realms gives it only the realms
  * they operate. That holds after a change of the owner too: `AccountsService`
  * calls {@link followOwner} when a person's role, realms (for
  * `RealmMembersService`) or account change, and the agent comes down to what
@@ -379,6 +379,8 @@ export class AgentAccountService {
     actor: Actor,
   ): Promise<AgentAccountChange> {
     return this.turns.run(who.subject, async () => {
+      // Whether they have an agent at all, before what an existing one keeps.
+      refuseNoAgentRole(who);
       if (dto.realmIds !== undefined && dto.realmScope !== 'specific') {
         throw new BadRequestException(
           'realmIds may be given only with realmScope "specific".',
@@ -558,6 +560,8 @@ export class AgentAccountService {
     actor: Actor,
   ): Promise<AgentAccountView> {
     return this.turns.run(who.subject, async () => {
+      // Taking blocking away is anyone's; turning it on needs an agent role.
+      if (blockNodes) refuseNoAgentRole(who);
       const now = await this.find(who.subject);
       const live = linked(now);
       const before = wants(now);
@@ -706,9 +710,10 @@ export class AgentAccountService {
       );
       // An owner left no realm, nothing to read, or no task their role may
       // turn on (no longer one who may have an agent) brings it down. One
-      // with every task off holds what an agent with none holds, but stays as
-      // its owner or an admin left it, enabled or not: either may enable it
-      // whatever its tasks (`ServiceAccountsService`).
+      // with every task off holds what an agent with none holds and, its
+      // owner still holding something of its own, stays as its owner or an
+      // admin left it, enabled or not: either may enable it whatever its
+      // tasks (`ServiceAccountsService`).
       const none =
         realms === 'none' ||
         !mayHaveAgentRole(roles) ||
@@ -724,7 +729,7 @@ export class AgentAccountService {
       // whose account change landed and task write did not), the base reads
       // aside. An owner left none of the base reads leaves them on the
       // disabled account, since a service account holds at least one scope:
-      // nothing enables it again but a task its owner may turn on.
+      // an enable, by a task, its owner or an admin, checks them again.
       // Left nothing of theirs (`left`), it is disabled whatever else, so
       // what it keeps is never used until an enable checks it again
       // (`ServiceAccountsService`).
@@ -775,6 +780,7 @@ export class AgentAccountService {
             .where(eq(agentAccounts.ownerSubject, owner.subject));
         }
       });
+      let disabled = false;
       await this.accounts.update(
         live.id,
         (current, _paused, admin) => {
@@ -782,14 +788,15 @@ export class AgentAccountService {
           const change: UpdateServiceAccountDto = { scopes };
           if (realms && realms !== 'none') Object.assign(change, realms);
           // Guardian's pause, recorded with the disable in the same turn.
-          if ((none || !left) && current.enabled) change.enabled = false;
+          disabled = none || !left;
+          if (disabled && current.enabled) change.enabled = false;
           return change;
         },
         actor,
         'agent',
       );
       this.logger.log(
-        `${owner.username ?? owner.subject}'s agent followed them down: ${none ? 'disabled' : 'narrowed'} by ${actor.username ?? actor.subject}`,
+        `${owner.username ?? owner.subject}'s agent followed them down: ${disabled ? 'disabled' : 'narrowed'} by ${actor.username ?? actor.subject}`,
       );
     });
   }
@@ -893,11 +900,7 @@ export class AgentAccountService {
     realmScope: 'all' | 'specific' | 'owned-nodes';
     realmIds: string[];
   }> {
-    if (!mayHaveAgentRole(who.roles)) {
-      throw new ForbiddenException(
-        'An auditor has no AI agent of their own: it would read as an auditor does.',
-      );
-    }
+    refuseNoAgentRole(who);
     if (isUserOnlyRole(who.roles)) {
       if (dto.realmScope !== undefined) {
         throw new ForbiddenException(
@@ -1109,4 +1112,16 @@ function defaultName(who: GuardianPrincipal): string {
     .replace(/^[^a-z0-9]+/, '');
   const name = `agent-${base}`.slice(0, 63).replace(/[._-]+$/, '');
   return SLUG_ID.test(name) ? name : 'agent';
+}
+
+/**
+ * One whose roles have no agent of their own (an auditor, a user who is one
+ * too) neither makes one nor turns an existing one back on.
+ */
+function refuseNoAgentRole(who: GuardianPrincipal): void {
+  if (!mayHaveAgentRole(who.roles)) {
+    throw new ForbiddenException(
+      'An auditor has no AI agent of their own: it would read as an auditor does.',
+    );
+  }
 }
