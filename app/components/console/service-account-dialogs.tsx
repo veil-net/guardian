@@ -38,6 +38,7 @@ import {
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import type { Tone } from "@/lib/guardian/tone"
 import {
+  heldCatalogue,
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   SLUG_ID,
   summarizeCapabilities,
@@ -98,20 +99,24 @@ function NewServiceAccountForm() {
   const g = useConsole()
   const steps = useSteps(NEW_SA_STEPS.length)
   const create = useCreateServiceAccount()
-  const list = useServiceAccounts(g.can.audit)
-  const catalogue = list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE
+  const list = useServiceAccounts(g.can.manage)
+  // A manager gives only what they hold, and only realms they operate; a manager of some realms, only those.
+  const catalogue = g.can.readsEveryone
+    ? (list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE)
+    : heldCatalogue(list.data?.availableScopes ?? [], [])
+  const { realms, isAdmin, canOperateRealm, scopedManager } = g
   const subRealms: SubRealmOption[] = React.useMemo(
     () =>
-      g.realms
-        .filter((r) => r.depth > 0 && r.status !== "archived")
+      realms
+        .filter((r) => r.depth > 0 && r.status !== "archived" && (isAdmin || canOperateRealm(r.id)))
         .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
-    [g.realms]
+    [realms, isAdmin, canOperateRealm]
   )
   const [name, setName] = React.useState("")
   const [description, setDescription] = React.useState("")
   const [expiresInDays, setExpiresInDays] = React.useState("90")
   const [scopes, setScopes] = React.useState<ServiceAccountScope[]>(["realms:read", "telemetry:read"])
-  const [realmScope, setRealmScope] = React.useState<RealmScope>("all")
+  const [realmScope, setRealmScope] = React.useState<RealmScope>(scopedManager ? "specific" : "all")
   const [realmIds, setRealmIds] = React.useState<string[]>([])
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
@@ -315,7 +320,7 @@ function NewServiceAccountForm() {
                 title: "Specific sub-realms",
                 detail: "Restricted strictly to the selected sub-realms below; returns 404 on any other realm.",
               },
-            ]}
+            ].filter((c) => !scopedManager || c.value === "specific")}
           />
           {realmScope === "specific" && (
             <div className="flex flex-col gap-2">

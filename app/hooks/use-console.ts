@@ -153,13 +153,19 @@ export function useOperator() {
     isUserOnly,
     scopedManager,
     can: {
-      /** Internal auditing & compliance product (Admin + Auditor). */
-      audit: isAdmin || isAuditorOnly,
-      /** Manage product (Admin + Auditor read-only + all-realms Manager). */
-      manage: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
+      /** Internal auditing & compliance product (Admin; Auditor and every Manager read it). */
+      audit: isAdmin || isAuditorOnly || role === "manager",
+      /** Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). */
+      manage: isAdmin || isAuditorOnly || role === "manager",
+      /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
+      readsEveryone: isAdmin || isAuditorOnly,
+      /** Creates and changes people and service accounts: Admin everywhere, a Manager in the realms they operate. */
+      people: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Discover product (Admin + Auditor + Manager). */
       discover: isAdmin || isAuditorOnly || isManager,
-      /** Global Discover TLS endpoints & cross-realm reports (Admin + Auditor + all-realms Manager). */
+      /** Discover's TLS endpoints: every one to Admin and Auditor, a Manager's own to them. */
+      endpoints: isAdmin || isAuditorOnly || role === "manager",
+      /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
       discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
       /** Protect fleet operations product (Admin + Manager + node-scoped User). Hidden from Auditor. */
       protect: isAdmin || isManager || isUserOnly,
@@ -167,9 +173,9 @@ export function useOperator() {
       realmAudit: isAdmin || isAuditorOnly || isManager,
       /** May commission/revoke/delete nodes and assign node owners in at least one accessible realm. */
       commission: canOperateAnyRealm,
-      /** Issue/renew certificates and watch/probe TLS endpoints (Admin + all-realms Manager). */
-      pkiManage: isAdmin || (role === "manager" && !scopedManager),
-      /** Deployment-wide admin access (realms, compartments, blocks, people write, service accounts write, Stack & Settings). */
+      /** Make authorities, issue, renew and revoke certificates, watch and probe TLS endpoints (Admin; a Manager, their own). */
+      pkiManage: isAdmin || role === "manager",
+      /** Deployment-wide admin access (realms, compartments, blocks, Stack & Settings). */
       realm: isAdmin,
     },
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */

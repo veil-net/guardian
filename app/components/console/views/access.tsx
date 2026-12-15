@@ -40,6 +40,13 @@ export function AccessView() {
         </RoleRequired>
       </Page>
     )
+  if (g.isUserOnly)
+    return (
+      <Page>
+        <PageHeader title="Access" description="Compartments, blocks and control orders." />
+        <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Access />

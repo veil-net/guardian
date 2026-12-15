@@ -167,15 +167,13 @@ test("an admin closes an audit after a confirm that says what it means; from the
   } else await expect(page.getByRole("list", { name: "Audits" }).getByRole("link").last()).toContainText(/SOC 2 Type II · FY2026.*Closed/)
 })
 
-test("an auditor closes no audit, and a manager has no Audit access", async ({ page }) => {
-  await asRole(page, "auditor")
-  await page.goto(`/audit/audits/${C001}`)
-  await expect(page.getByRole("heading", { level: 1, name: SOC2, exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Close audit" })).toHaveCount(0)
-
-  await asRole(page, "manager")
-  await page.goto(`/audit/audits/${C001}`)
-  await expect(page.getByText("Auditor role required")).toBeVisible()
+test("an auditor or a manager reads an audit and closes none", async ({ page }) => {
+  for (const role of ["auditor", "manager"] as const) {
+    await asRole(page, role)
+    await page.goto(`/audit/audits/${C001}`)
+    await expect(page.getByRole("heading", { level: 1, name: SOC2, exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Close audit" })).toHaveCount(0)
+  }
 })
 
 test("an admin answers a request, pointing at evidence, and comments; an auditor reads", async ({ page }) => {

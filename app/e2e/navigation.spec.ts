@@ -122,9 +122,9 @@ test("a role sees only the products it may use", async ({ page }) => {
 
   await asRole(page, "manager")
   await page.goto("/overview")
-  for (const name of ["Overview", "Discover", "Protect", "Manage"])
+  for (const name of ["Overview", "Discover", "Protect", "Manage", "Audit"])
     await expect(products.getByRole("link", { name, exact: true })).toBeVisible()
-  for (const name of ["Audit", "Stack & compliance", "Settings"])
+  for (const name of ["Stack & compliance", "Settings"])
     await expect(products.getByRole("link", { name, exact: true })).toHaveCount(0)
 })
 

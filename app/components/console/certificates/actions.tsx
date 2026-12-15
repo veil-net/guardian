@@ -46,7 +46,7 @@ export function IssueCertificateButton({ variant = "default" }: { variant?: "def
 export function NewAuthorityButton({ variant = "default" }: { variant?: "default" | "outline" }) {
   const g = useConsole()
   const block = useCertBlock()
-  if (!g.can.realm) return null
+  if (!g.can.pkiManage) return null
   return (
     <Blocked reason={block.unavailable}>
       <Button variant={variant} disabled={!!block.unavailable} onClick={() => g.openModal({ kind: "new-authority" })}>

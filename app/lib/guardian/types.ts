@@ -259,6 +259,19 @@ export const SERVICE_ACCOUNT_SCOPES: readonly ServiceAccountScope[] = SERVICE_AC
   r.serviceAccount.map((a) => `${r.id}:${a}` as ServiceAccountScope)
 )
 
+/**
+ * The catalogue an owner chooses their agent's privileges from, or a manager a
+ * service account's: what their role holds, and what it holds already (so
+ * nothing it has is hidden).
+ */
+export function heldCatalogue(mayHold: readonly string[], holds: readonly string[]): ResourceCatalogueEntry[] {
+  const offered = (id: string, a: "read" | "write") => mayHold.includes(`${id}:${a}`) || holds.includes(`${id}:${a}`)
+  return SERVICE_ACCOUNT_RESOURCE_CATALOGUE.filter((r) => offered(r.id, "read") || offered(r.id, "write")).map((r) => ({
+    ...r,
+    serviceAccount: r.serviceAccount.filter((a) => a === "read" || offered(r.id, a)),
+  }))
+}
+
 export interface ResourceCapabilitySummary {
   id: string
   label: string

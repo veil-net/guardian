@@ -311,7 +311,7 @@ function CertificateActions({ c }: { c: ApiCertificate }) {
             <DropdownMenuItem onClick={() => g.openModal({ kind: "renew-certificate", serial: c.serial })}>Renew…</DropdownMenuItem>
           </>
         )}
-        {g.can.realm && live && (
+        {g.can.pkiManage && live && (
           <DropdownMenuItem variant="destructive" onClick={() => g.openModal({ kind: "revoke-certificate", serial: c.serial })}>
             Revoke…
           </DropdownMenuItem>

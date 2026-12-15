@@ -272,12 +272,13 @@ test.describe("who sees what", () => {
     await expect(page.getByRole("main").getByRole("button", { name: /^(Edit|More for|Disable|Enable|Unlock)/ })).toHaveCount(0)
   })
 
-  test("a manager reads them too, and changes nothing @desktop", async ({ page }) => {
+  test("a manager sees only the users who own a node in their realms, and makes users, never accounts @desktop", async ({ page }) => {
     await asRole(page, "manager")
     await page.goto("/manage/people")
-    await expect(row(page, "m.hale")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Create user" })).toBeVisible()
+    await expect(row(page, "m.hale")).toHaveCount(0)
+    await expect(row(page, "s.ibarra")).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0)
-    await expect(page.getByRole("main").getByRole("button", { name: /^(Edit|More for|Disable|Enable|Unlock)/ })).toHaveCount(0)
   })
 
   test("a user is told the people are not theirs", async ({ page }) => {

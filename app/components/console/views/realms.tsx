@@ -47,6 +47,13 @@ export function RealmsView() {
         </RoleRequired>
       </Page>
     )
+  if (g.isUserOnly)
+    return (
+      <Page>
+        <PageHeader title="Realms" description="Overlay realms and delegated sub-realms." />
+        <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Realms />

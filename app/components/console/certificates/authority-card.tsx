@@ -45,10 +45,10 @@ export function AuthorityCards({ authorities }: { authorities: ApiAuthority[] })
 /**
  * One certificate authority as a card: its name and whether it is
  * post-quantum from root to leaf, how it was made, its files; what it is for
- * and its default lifetimes, each edited in place by an admin; its hierarchy
+ * and its default lifetimes, each edited in place by whoever may run it; its hierarchy
  * as a chain of trust, every key sealed here, down to the certificates it
  * issued; and its revocation list, its number and next update as figures, with
- * Publish revocation list for an admin.
+ * Publish revocation list for an admin, or for the manager who made it.
  */
 export function AuthorityCard({ a }: { a: ApiAuthority }) {
   const g = useConsole()
@@ -95,7 +95,7 @@ export function AuthorityCard({ a }: { a: ApiAuthority }) {
             <InlineEdit
               label="purpose"
               value={a.purpose ?? ""}
-              canEdit={g.can.realm}
+              canEdit={g.can.pkiManage}
               maxLength={120}
               onSave={(purpose) => update.mutateAsync({ id: a.id, purpose: purpose.trim() || null })}
             >
@@ -190,7 +190,7 @@ function RevocationList({ a }: { a: ApiAuthority }) {
         <h3 id={`${id}-crl`} className="text-xs font-semibold">
           Revocation list
         </h3>
-        {g.can.realm && (
+        {g.can.pkiManage && (
           <Button
             size="sm"
             variant="outline"
@@ -314,7 +314,7 @@ function Lifetimes({ a }: { a: ApiAuthority }) {
           <span className="tabular-nums">
             Certificates {a.leafDays} days · revocation lists {plural(a.crlDays, "day")}
           </span>
-          {g.can.realm && (
+          {g.can.pkiManage && (
             <EditButton
               ref={pencil}
               label="validity"

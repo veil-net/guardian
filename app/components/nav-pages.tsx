@@ -172,32 +172,25 @@ export function useNavPages(): {
   const every = [overview, discover, protect, manage, audit, deployment]
   // Each role sees ONLY the products and pages it may access — absent, never disabled:
   // - Admin: Overview, Discover, Protect, Manage, Audit + Stack & compliance / Settings
-  // - Manager (all realms): Overview, Discover, Protect, Manage
-  // - Manager (allocated sub-realms): Overview, Discover (per-realm only), Protect
+  // - Manager (any realms): Overview, Discover, Protect, Manage (for the realms they operate), Audit (read-only)
   // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
-  // - User: Overview, Protect (owned nodes only, without Renewals)
-  const discoverForRole: NavProduct = g.can.discoverGlobal
+  // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals)
+  const discoverForRole: NavProduct = g.can.endpoints
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
+  // A user sees what their nodes need: their nodes, their telemetry, and no realm's renewals, rules or tree.
+  const hiddenFromUser = ["/protect/renewals", "/protect/realms", "/protect/access"]
   const protectForRole: NavProduct = g.can.realmAudit
     ? protect
-    : { ...protect, pages: protect.pages.filter((p) => p.href !== "/protect/renewals") }
-  const manageForRole: NavProduct = g.can.audit
-    ? manage
-    : {
-        ...manage,
-        pages: manage.pages.filter(
-          (p) => p.href !== "/manage/service-accounts" && p.href !== "/manage/activity"
-        ),
-      }
+    : { ...protect, pages: protect.pages.filter((p) => !(g.isUserOnly ? hiddenFromUser : ["/protect/renewals"]).includes(p.href)) }
 
   const products: NavProduct[] = g.isAuditorOnly
-    ? [audit, discoverForRole, manageForRole]
+    ? [audit, discoverForRole, manage]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),
         ...(g.can.protect ? [protectForRole] : []),
-        ...(g.can.manage ? [manageForRole] : []),
+        ...(g.can.manage ? [manage] : []),
         ...(g.can.audit ? [audit] : []),
       ]
   const adminDeployment = g.can.realm ? deployment : null

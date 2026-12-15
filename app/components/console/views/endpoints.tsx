@@ -40,9 +40,9 @@ export function EndpointsView() {
   // A link may open it narrowed: the certificates' "Endpoints failing post-quantum" does.
   const [{ filter }, setParams] = useAddressParams(parseEndpointParams, endpointsHref)
   const setFilter = (next: EndpointFilter) => setParams({ filter: next })
-  const toolkit = useCertToolkit({ enabled: g.can.discoverGlobal })
-  const endpoints = useEndpoints({ enabled: g.can.discoverGlobal, poll: g.live })
-  const certificates = useCertificates({ enabled: g.can.discoverGlobal, poll: false })
+  const toolkit = useCertToolkit({ enabled: g.can.endpoints })
+  const endpoints = useEndpoints({ enabled: g.can.endpoints, poll: g.live })
+  const certificates = useCertificates({ enabled: g.can.endpoints, poll: false })
   const people = usePeople()
   const probeAll = useProbeAll()
   const list = Object.values(endpoints.data ?? {})
@@ -80,12 +80,12 @@ export function EndpointsView() {
     </PageHeader>
   )
 
-  if (!g.can.discoverGlobal)
+  if (!g.can.endpoints)
     return (
       <NeedsAuditor
         header={header}
         title="Auditor or Manager role required"
-        text="TLS endpoints are available to the Auditor, Manager (all realms) and Admin roles."
+        text="TLS endpoints are available to the Auditor, Manager and Admin roles."
       />
     )
 

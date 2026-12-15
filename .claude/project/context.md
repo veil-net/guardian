@@ -109,7 +109,12 @@ forks, and no paid tier anywhere.
     implies `read`). Four human roles in a two-branch hierarchy under
     `guardian-admin` (`admin ⊃ manager ⊃ user` and `admin ⊃ auditor`; `manager`
     is scoped to `all` realms or `specific` active allocated sub-realms in
-    `account_realm_scopes` + `realm_members`; `auditor` is standalone read-only
+    `account_realm_scopes` + `realm_members`, and is an admin of the realms it
+    operates but for the realms themselves: it runs the users owning a node
+    there (making one only with a node), the service accounts within its
+    realms and privileges, and the authorities, certificates and TLS endpoints
+    it made, reads Activity in that reach and the Audit product whole, and is
+    never told the delegation above (`GET /guardian`'s summary); `auditor` is standalone read-only
     across the catalogue except `stack`; `user` is strictly scoped to owned
     nodes with read + enrolment manifest download; `user` holds no
     `flow-records` or `findings`, and `inventory:write`, an agent's published

@@ -67,9 +67,11 @@ function Overview() {
       <PageHeader
         title="Overview"
         description={
-          realms === 0
-            ? "Security posture for your account."
-            : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
+          g.isUserOnly
+            ? "Your nodes, and what needs your attention."
+            : realms === 0
+              ? "Security posture for your account."
+              : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
         }
       >
         {g.can.discoverGlobal && (
@@ -91,10 +93,13 @@ function Overview() {
 
       <div className="flex flex-wrap items-start gap-4">
         <AttentionList items={attention} className="min-w-0 grow-999 basis-140" />
-        <div className="flex min-w-0 grow basis-80 flex-col gap-4">
-          {!g.scopedManager && !g.isUserOnly && <CredentialCard />}
-          <PlatformCard />
-        </div>
+        {/* A user sees what their nodes need: the platform and the realm credential are managers' and admins'. */}
+        {!g.isUserOnly && (
+          <div className="flex min-w-0 grow basis-80 flex-col gap-4">
+            {!g.scopedManager && <CredentialCard />}
+            <PlatformCard />
+          </div>
+        )}
       </div>
     </Page>
   )
@@ -282,7 +287,8 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       action: "Open Protect",
       href: "/protect",
     })
-  for (const r of g.realms) {
+  // A realm's delegation is its managers' to watch: a user's overview has their nodes alone.
+  for (const r of g.isUserOnly ? [] : g.realms) {
     if (r.depth === 0) continue
     const v = g.realmView(r)
     if (v.tone === "default") continue

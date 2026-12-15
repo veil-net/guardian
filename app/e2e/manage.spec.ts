@@ -161,8 +161,10 @@ test("certificates to renew: expired, within 30 days, or on a classical key, soo
 test("a manager renews from the overview; an auditor reads it @desktop", async ({ page }) => {
   await asRole(page, "manager")
   await page.goto("/manage")
-  await card(page, "Certificates to renew").getByRole("button", { name: "Renew git.office.example.gov" }).click()
-  await expect(dialog(page, "Renew git.office.example.gov?")).toBeVisible()
+  // A manager runs the certificates they made: git.office is m.hale's.
+  await expect(card(page, "Certificates to renew").getByRole("button", { name: "Renew git.office.example.gov" })).toHaveCount(0)
+  await card(page, "Certificates to renew").getByRole("button", { name: "Renew nexus.office.example.gov" }).click()
+  await expect(dialog(page, "Renew nexus.office.example.gov?")).toBeVisible()
 
   await asRole(page, "auditor")
   await page.goto("/manage")

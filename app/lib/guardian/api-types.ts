@@ -142,6 +142,14 @@ export interface ApiCreatedAccount {
   temporaryPassword: string
 }
 
+/** `POST /realms/:id/nodes/:id/owner-account`: a user made together with the node they own. */
+export interface ApiCreatedOwner extends ApiCreatedAccount {
+  node: ApiNode
+}
+
+/** Who a manager makes with a node: a user, so no role is asked. */
+export type OwnerAccountBody = Omit<CreateAccountBody, "role">
+
 export type ApiAccountAction =
   | "created"
   | "role-changed"

@@ -65,7 +65,7 @@ export function ServiceAccountsView() {
         text: "Each service account is a confidential Keycloak client with RBAC resource privileges and a realm boundary. Select any row to inspect or configure it in the side panel.",
       }}
     >
-      {g.can.realm && (
+      {g.can.people && (
         <Button onClick={() => g.openModal({ kind: "new-service-account" })}>
           <PlusIcon data-icon="inline-start" />
           Create service account
@@ -74,12 +74,12 @@ export function ServiceAccountsView() {
     </PageHeader>
   )
 
-  if (!g.can.audit) {
+  if (!g.can.manage) {
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
-        text="Service accounts are visible to the Auditor and Admin roles. Admins can create, configure, rotate, and revoke them."
+        title="Auditor or Manager role required"
+        text="Service accounts are visible to the Auditor, Manager and Admin roles. Admins, and managers within their realms, create, configure, rotate and revoke them."
       />
     )
   }
@@ -139,7 +139,7 @@ function CapabilityBadges({
 
 function ServiceAccountsPanel() {
   const g = useConsole()
-  const list = useServiceAccounts(g.can.audit)
+  const list = useServiceAccounts(g.can.manage)
   const refresh = useRefreshServiceAccounts()
   const derivedMcpUrl = useMcpUrl()
   const [params, setParams] = useAddressParams(parse, href)
@@ -227,7 +227,7 @@ function ServiceAccountsPanel() {
             icon={<BotIcon />}
             title="No service accounts"
             action={
-              g.can.realm && (
+              g.can.people && (
                 <Button onClick={() => g.openModal({ kind: "new-service-account" })}>
                   <PlusIcon data-icon="inline-start" />
                   Create service account

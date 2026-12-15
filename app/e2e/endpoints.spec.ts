@@ -119,7 +119,7 @@ test("a user is told they are not theirs", async ({ page }) => {
   })
   await page.goto("/discover/endpoints")
   await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
-  await expect(page.getByText("TLS endpoints are available to the Auditor, Manager (all realms) and Admin roles.")).toBeVisible()
+  await expect(page.getByText("TLS endpoints are available to the Auditor, Manager and Admin roles.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Watch endpoint" })).toHaveCount(0)
   expect(asked).toEqual([])
 })

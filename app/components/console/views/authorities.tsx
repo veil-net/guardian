@@ -45,7 +45,7 @@ export function AuthoritiesView() {
         text: "CA private keys are sealed in guardian's database, like a realm's root key, and are never exported. Keys are generated, and certificates signed and verified, by conflux cert in FIPS 140-3 mode.",
       }}
     >
-      {g.can.realm && <NewAuthorityButton />}
+      {g.can.pkiManage && <NewAuthorityButton />}
     </PageHeader>
   )
   if (!g.can.manage)
@@ -74,9 +74,9 @@ function Authorities({ header, list, pending, error, retry }: { header: React.Re
     if (list.length === 0)
       return (
         <EmptyState icon={<FileBadgeIcon />} title="No certificate authority" className={emptyCard}>
-          {g.can.realm
+          {g.can.pkiManage
             ? "Create one to issue certificates: a root CA and an issuing CA beneath it."
-            : "An admin must create a certificate authority before certificates can be issued."}
+            : "An admin or a manager must create a certificate authority before certificates can be issued."}
         </EmptyState>
       )
     return <AuthorityCards authorities={list} />

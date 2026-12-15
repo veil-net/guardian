@@ -84,16 +84,20 @@ export function PeopleView() {
   const header = (
     <PageHeader
       title="People"
-      description="Console accounts, their roles and sign-in state, and the nodes each owns."
+      description={
+        g.can.readsEveryone
+          ? "Console accounts, their roles and sign-in state, and the nodes each owns."
+          : "Users who own a node in your realms, and their sign-in state."
+      }
       info={{
         label: "About people",
         text: "Accounts are held in Keycloak. Auditors can view them; admins manage them here.",
       }}
     >
-      {g.can.realm && !brokered && (
+      {g.can.people && !brokered && (
         <Button onClick={() => g.openModal({ kind: "new-account" })}>
           <PlusIcon data-icon="inline-start" />
-          Create account
+          {g.isAdmin ? "Create account" : "Create user"}
         </Button>
       )}
     </PageHeader>
@@ -103,7 +107,7 @@ export function PeopleView() {
       <NeedsAuditor
         header={header}
         title="Auditor or Manager role required"
-        text="People and their roles are available to the Auditor, Manager (all realms) and Admin roles."
+        text="People and their roles are available to the Auditor, Manager and Admin roles."
       />
     )
   return (
@@ -125,6 +129,8 @@ function People() {
   const { filter, role } = params
 
   const nodes = g.nodes.filter((n) => n.status === "active")
+  // A manager's list holds only users, those who own a node in a realm they operate: their nodes say more than a role.
+  const managerView = !g.can.readsEveryone
   const all = Object.values(accounts.data ?? {}).sort((a, b) => personName(a).localeCompare(personName(b)))
   const ofRole = all.filter((a) => !role || (a.role ?? NO_ROLE) === role)
   const test = (FILTERS.find((x) => x.value === filter) ?? FILTERS[0]).test
@@ -160,14 +166,16 @@ function People() {
           onValueChange={(f) => set({ filter: f })}
           items={FILTERS.map((x) => ({ value: x.value, label: x.label, count: ofRole.filter(x.test).length }))}
         />
-        <NativeSelect size="sm" aria-label="Role" className="max-sm:w-full" value={role} onChange={(e) => set({ role: e.target.value })}>
-          <NativeSelectOption value="">Any role · {all.length}</NativeSelectOption>
-          {ROLES.map((r) => (
-            <NativeSelectOption key={r} value={r}>
-              {roleWord(r)} · {ofRoleCount(r)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+        {!managerView && (
+          <NativeSelect size="sm" aria-label="Role" className="max-sm:w-full" value={role} onChange={(e) => set({ role: e.target.value })}>
+            <NativeSelectOption value="">Any role · {all.length}</NativeSelectOption>
+            {ROLES.map((r) => (
+              <NativeSelectOption key={r} value={r}>
+                {roleWord(r)} · {ofRoleCount(r)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        )}
         {narrowed && rows.length > 0 && (
           <Button variant="ghost" size="sm" onClick={clear}>
             Clear filters
@@ -190,10 +198,10 @@ function People() {
           <TableHeader>
             <TableRow className={tableHeadRow}>
               <TableHead className={head}>Person</TableHead>
-              <TableHead className={cn(head, "w-58")}>Role</TableHead>
+              <TableHead className={cn(head, "w-58")}>{managerView ? "Nodes" : "Role"}</TableHead>
               <TableHead className={cn(head, "w-64")}>State</TableHead>
               <TableHead className={cn(head, "w-30")}>Last sign-in</TableHead>
-              <TableHead className={cn(head, "w-24 text-right")}>Nodes owned</TableHead>
+              {!managerView && <TableHead className={cn(head, "w-24 text-right")}>Nodes owned</TableHead>}
               <TableHead className={cn(head, "w-14")}>
                 <span className="sr-only">Actions</span>
               </TableHead>
@@ -201,7 +209,7 @@ function People() {
           </TableHeader>
           <TableRows animateKey={`${filter}|${role}|${pager.page}|${pager.size}`}>
             {pageRows.map((a) => {
-              const may = changeable(a, g.can.realm, brokered)
+              const may = changeable(a, g.can.people, brokered, g.isAdmin)
               const href = personHref(a.id)
               const open = rowOpenProps(() => router.push(href))
               const machines = ownedBy(nodes, a).length
@@ -229,14 +237,22 @@ function People() {
                     </div>
                   </TableCell>
                   <TableCell className={cell}>
-                    <div className="flex flex-col gap-0.5">
-                      <RoleEdit account={a} editable={may.role} />
-                      {a.role === "guardian-manager" && (
-                        <span className="text-xs text-muted-foreground">
-                          {a.realmScope === "specific" ? "Allocated sub-realms" : "All realms"}
-                        </span>
-                      )}
-                    </div>
+                    {managerView ? (
+                      <span className="font-mono text-xs">
+                        {ownedBy(nodes, a)
+                          .map((n) => n.name)
+                          .join(", ")}
+                      </span>
+                    ) : (
+                      <div className="flex flex-col gap-0.5">
+                        <RoleEdit account={a} editable={may.role} />
+                        {a.role === "guardian-manager" && (
+                          <span className="text-xs text-muted-foreground">
+                            {a.realmScope === "specific" ? "Allocated sub-realms" : "All realms"}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className={cell}>
                     <span className="flex min-h-7 items-center gap-2">
@@ -253,7 +269,9 @@ function People() {
                   <TableCell className={cn(cell, "text-xs", a.lastSignInAt ? "font-mono" : "text-muted-foreground")}>
                     {lastSignInDate(a) ?? (a.lockedOut === null ? "Unknown" : "None recorded")}
                   </TableCell>
-                  <TableCell className={cn(cell, "text-right tabular-nums", !machines && "text-muted-foreground")}>{machines}</TableCell>
+                  {!managerView && (
+                    <TableCell className={cn(cell, "text-right tabular-nums", !machines && "text-muted-foreground")}>{machines}</TableCell>
+                  )}
                   <TableCell className={cell}>
                     {may.any ? (
                       <AccountActions account={a} may={may} />

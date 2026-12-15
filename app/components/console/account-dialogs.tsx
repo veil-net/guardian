@@ -1,10 +1,11 @@
 "use client"
 
 /**
- * Creating and changing the people who sign in to this console. Every one of
- * these is an admin's, against Keycloak through the API; the API refuses an
- * admin's own account, a protected one, and anything that would leave no
- * enabled admin, in its own words, which are shown as they come.
+ * Creating and changing the people who sign in to this console, against
+ * Keycloak through the API: an admin's for anyone, a manager's for the users
+ * who own a node in a realm they operate. The API refuses an admin's own
+ * account, a protected one, and anything that would leave no enabled admin, in
+ * its own words, which are shown as they come.
  */
 import * as React from "react"
 
@@ -38,6 +39,7 @@ import {
   useUpdateAccount,
 } from "@/hooks/use-accounts"
 import { useConsole } from "@/hooks/use-console"
+import { useCommissionNode, useCreateOwnerAccount } from "@/hooks/use-nodes"
 import type { ApiAccount } from "@/lib/guardian/api-types"
 import { SLUG_ID } from "@/lib/guardian/types"
 import type { Overlay } from "@/stores/ui"
@@ -83,13 +85,20 @@ const NEW_ACCOUNT_STEPS: Step[] = [
   { id: "review", label: "Review" },
 ]
 
+const NEW_USER_STEPS: Step[] = [
+  { id: "person", label: "Person" },
+  { id: "node", label: "Node" },
+  { id: "review", label: "Review" },
+]
+
+/** A node's name, as the API takes it. */
+const NODE_NAME = /^[A-Za-z0-9 _-]{1,64}$/
+
 export function NewAccountDialog() {
   const g = useConsole()
   return (
     <Dialog open={g.state.modal?.kind === "new-account"} onOpenChange={(o) => !o && g.closeModal()}>
-      <DialogContent className={stepsDialog}>
-        <NewAccountForm />
-      </DialogContent>
+      <DialogContent className={stepsDialog}>{g.isAdmin ? <NewAccountForm /> : <NewUserForm />}</DialogContent>
     </Dialog>
   )
 }
@@ -99,7 +108,7 @@ function NewAccountForm() {
   const g = useConsole()
   const steps = useSteps(NEW_ACCOUNT_STEPS.length)
   const create = useCreateAccount()
-  const accounts = useAccounts(g.can.audit)
+  const accounts = useAccounts(g.can.manage)
   const [f, setF] = React.useState({ username: "", firstName: "", lastName: "", email: "", role: "guardian-user" })
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
@@ -222,6 +231,233 @@ function NewAccountForm() {
             ["Name", `${f.firstName.trim()} ${f.lastName.trim()}`, 0],
             ["Email", f.email.trim() || "—", 0],
             ["Role", roleWord(f.role), 1],
+          ]}
+        >
+          <p className="bg-muted px-3 py-2.5 text-xs/relaxed text-foreground/60">
+            The temporary password is shown once, on the next screen. At first sign-in,{" "}
+            <span className="font-mono">{username}</span> must set up a one-time code and choose a new password.
+          </p>
+        </StepsReview>
+      )}
+    </StepsForm>
+  )
+}
+
+/**
+ * A manager makes a user together with the node they will own, in a realm the
+ * manager operates: a node commissioned now, or one already there handed to
+ * them. Every user owns at least one node, so none they make is one their
+ * People list would not show.
+ */
+function NewUserForm() {
+  const g = useConsole()
+  const steps = useSteps(NEW_USER_STEPS.length)
+  const commission = useCommissionNode()
+  const create = useCreateOwnerAccount()
+  const realms = g.realms.filter((r) => r.depth > 0 && r.status !== "archived" && g.canOperateRealm(r.id))
+  const [f, setF] = React.useState({
+    username: "",
+    firstName: "",
+    lastName: "",
+    email: "",
+    realm: realms[0]?.id ?? "",
+    how: "new",
+    node: "",
+    existing: "",
+  })
+  // A node commissioned on an earlier try that the account then failed on: the next try hands over that one.
+  const [made, setMade] = React.useState<{ id: string; realm: string; name: string } | null>(null)
+  const [error, setError] = React.useState("")
+  const [problem, setProblem] = React.useState<FieldProblem | null>(null)
+  const set = (k: keyof typeof f) => (value: string) => {
+    setF((s) => ({ ...s, [k]: value }))
+    setError("")
+    setProblem(null)
+  }
+  const username = f.username.trim().toLowerCase()
+  const nodeName = f.node.trim()
+  const realm = g.realmById(f.realm)
+  const inRealm = g.nodes.filter((n) => n.realm === f.realm && n.status === "active")
+  const existing = inRealm.find((n) => n.id === f.existing)
+
+  function personProblem(): FieldProblem | null {
+    if (!SLUG_ID.test(username) || username.startsWith("service-account-"))
+      return {
+        field: "u-username",
+        message: "Usernames are 2–63 lowercase letters, digits, dots, hyphens or underscores, starting with a letter or digit.",
+      }
+    if (!f.firstName.trim()) return { field: "u-first", message: "Enter a first and last name." }
+    if (!f.lastName.trim()) return { field: "u-last", message: "Enter a first and last name." }
+    return null
+  }
+
+  function nodeProblem(): FieldProblem | null {
+    if (!realm) return { field: "u-realm", message: "Choose a realm you operate." }
+    if (f.how === "existing") return existing ? null : { field: "u-existing", message: "Choose the node they will own." }
+    if (made && made.realm === f.realm && made.name === nodeName) return null
+    if (!nodeName) return { field: "u-node", message: "Enter a name for the node." }
+    if (!NODE_NAME.test(nodeName))
+      return { field: "u-node", message: "Use letters, numbers, spaces, hyphens and underscores (up to 64 characters)." }
+    if (inRealm.some((n) => n.name.toLowerCase() === nodeName.toLowerCase()))
+      return { field: "u-node", message: `An active node named ${nodeName} already exists in this realm.` }
+    return null
+  }
+
+  async function submit() {
+    const found = personProblem() ?? nodeProblem()
+    if (found) {
+      steps.go(found.field === "u-username" || found.field === "u-first" || found.field === "u-last" ? 0 : 1)
+      return setProblem(found)
+    }
+    const asked = g.state.modal
+    try {
+      let node: { id: string; realm: string } | undefined = f.how === "existing" ? existing : undefined
+      if (!node && made && made.realm === f.realm && made.name === nodeName) node = made
+      if (!node) {
+        const res = await commission.mutateAsync({ realmId: f.realm, body: { name: nodeName } })
+        setMade({ id: res.node.id, realm: res.node.realm, name: nodeName })
+        node = res.node
+      }
+      const { account, temporaryPassword } = await create.mutateAsync({
+        node,
+        body: {
+          username,
+          firstName: f.firstName.trim(),
+          lastName: f.lastName.trim(),
+          ...(f.email.trim() ? { email: f.email.trim() } : {}),
+        },
+      })
+      if (!g.replaceModalIf(asked, { kind: "account-password", username: account.username, password: temporaryPassword, created: true }))
+        g.flash(`${account.username} created. The temporary password was not shown; reset the password to issue a new one.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <StepsForm
+      title="Create user"
+      description="Creates a user who owns a node in your realms, with a temporary password."
+      steps={NEW_USER_STEPS}
+      flow={steps}
+      check={(at) => (at === 0 ? personProblem() : at === 1 ? nodeProblem() : null)}
+      onSubmit={() => void submit()}
+      submitLabel="Create user"
+      pendingLabel="Creating…"
+      pending={commission.isPending || create.isPending}
+      error={error}
+      setError={setError}
+      setProblem={setProblem}
+    >
+      {steps.at === 0 && (
+        <FieldGroup>
+          <FormField id="u-username" label="Username" hint="Lowercase. Used to sign in." problem={problemOf(problem, "u-username")}>
+            {(aria) => (
+              <Input
+                {...aria}
+                className="font-mono"
+                value={f.username}
+                onChange={(e) => set("username")(e.target.value)}
+                placeholder="j.okafor"
+                autoComplete="off"
+                autoFocus
+              />
+            )}
+          </FormField>
+          <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
+            <FormField id="u-first" label="First name" problem={problemOf(problem, "u-first")}>
+              {(aria) => <Input {...aria} value={f.firstName} onChange={(e) => set("firstName")(e.target.value)} autoComplete="off" />}
+            </FormField>
+            <FormField id="u-last" label="Last name" problem={problemOf(problem, "u-last")}>
+              {(aria) => <Input {...aria} value={f.lastName} onChange={(e) => set("lastName")(e.target.value)} autoComplete="off" />}
+            </FormField>
+          </div>
+          <FormField id="u-email" label="Email" optional>
+            {(aria) => <Input {...aria} type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} autoComplete="off" />}
+          </FormField>
+        </FieldGroup>
+      )}
+
+      {steps.at === 1 && (
+        <FieldGroup>
+          <FormField id="u-realm" label="Realm" problem={problemOf(problem, "u-realm")}>
+            {(aria) => (
+              <NativeSelect
+                {...aria}
+                className="w-full"
+                value={f.realm}
+                onChange={(e) => {
+                  set("realm")(e.target.value)
+                  setF((s) => ({ ...s, existing: "" }))
+                }}
+              >
+                {realms.map((r) => (
+                  <NativeSelectOption key={r.id} value={r.id}>
+                    {g.realmLabel(r)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </FormField>
+          <ChoiceList
+            name="u-how"
+            legend="Their node"
+            info={{ label: "About a user's node", text: "A user sees only the nodes they own, so every user owns at least one." }}
+            value={f.how}
+            onChange={set("how")}
+            choices={[
+              { value: "new", title: "Commission a new node", detail: "Signed now. They download its manifest when they sign in." },
+              {
+                value: "existing",
+                title: "Give them a node in this realm",
+                detail: `${inRealm.length} active ${inRealm.length === 1 ? "node" : "nodes"} in ${realm?.name ?? "the realm"}.`,
+              },
+            ]}
+          />
+          {f.how === "new" ? (
+            <FormField id="u-node" label="Node name" hint="Letters, numbers, spaces, - and _." problem={problemOf(problem, "u-node")}>
+              {(aria) => (
+                <Input {...aria} value={f.node} onChange={(e) => set("node")(e.target.value)} placeholder="bench-4" autoComplete="off" />
+              )}
+            </FormField>
+          ) : (
+            <FormField id="u-existing" label="Node" problem={problemOf(problem, "u-existing")}>
+              {(aria) => (
+                <NativeSelect {...aria} className="w-full" value={f.existing} onChange={(e) => set("existing")(e.target.value)}>
+                  <NativeSelectOption value="">Choose a node</NativeSelectOption>
+                  {inRealm.map((n) => (
+                    <NativeSelectOption key={n.id} value={n.id}>
+                      {n.name} · {n.owner.username}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </FormField>
+          )}
+        </FieldGroup>
+      )}
+
+      {steps.at === 2 && (
+        <StepsReview
+          label="What will be created"
+          onEdit={(i) => {
+            setError("")
+            setProblem(null)
+            steps.go(i)
+          }}
+          rows={[
+            ["Username", username, 0],
+            ["Name", `${f.firstName.trim()} ${f.lastName.trim()}`, 0],
+            ["Email", f.email.trim() || "—", 0],
+            ["Role", "User", 0],
+            ["Realm", realm ? g.realmLabel(realm) : "—", 1],
+            [
+              "Node",
+              f.how === "new"
+                ? `${nodeName}, commissioned now`
+                : `${existing?.name ?? "—"}, taken from ${existing?.owner.username ?? "—"}`,
+              1,
+            ],
           ]}
         >
           <p className="bg-muted px-3 py-2.5 text-xs/relaxed text-foreground/60">

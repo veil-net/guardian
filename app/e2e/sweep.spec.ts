@@ -149,7 +149,9 @@ test("the fixtures refuse a role below the least its route asks, as the API does
   await asRole(page, "manager")
   expect((await page.request.get("/api/guardian/realms/office/compartments")).status()).toBe(403)
   expect((await page.request.post("/api/guardian/realms", { headers: origin, data: {} })).status()).toBe(403)
-  expect((await page.request.post("/api/guardian/pki/authorities", { headers: origin, data: {} })).status()).toBe(403)
+  expect((await page.request.post("/api/guardian/audit/audits", { headers: origin, data: {} })).status()).toBe(403)
+  // A manager makes authorities now: an empty one is the pipe's to refuse.
+  expect((await page.request.post("/api/guardian/pki/authorities", { headers: origin, data: {} })).status()).toBe(400)
 })
 
 test("no page can be framed, sniffed or name itself to the sites it links", async ({ page }) => {

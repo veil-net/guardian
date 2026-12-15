@@ -62,6 +62,13 @@ export function RealmView({ realmId }: { realmId: string }) {
         </RoleRequired>
       </Page>
     )
+  if (g.isUserOnly)
+    return (
+      <Page>
+        <PageHeader title="Realm" description="Overlay realm details and nodes." />
+        <RoleRequired title="Manager role required">Your nodes are under Nodes.</RoleRequired>
+      </Page>
+    )
   return (
     <RequireCredential>
       <Realm realmId={realmId} />

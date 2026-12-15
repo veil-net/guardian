@@ -10,10 +10,11 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query"
 
-import type { ApiNode, CommissionBody, UpdateNodeBody } from "@/lib/guardian/api-types"
+import type { ApiCreatedOwner, ApiNode, CommissionBody, OwnerAccountBody, UpdateNodeBody } from "@/lib/guardian/api-types"
 import { nodeFromApi } from "@/lib/guardian/map"
 import type { ConfluxNode, NodeFallback } from "@/lib/guardian/types"
 import { byId, type ById, jsonBody, putEntry, read, readOnce, retryUnlessAnswered } from "@/lib/query"
+import { accountKeys } from "@/hooks/use-accounts"
 import { realmKeys } from "@/hooks/use-realms"
 import { telemetryKeys } from "@/hooks/use-telemetry"
 
@@ -154,6 +155,30 @@ function useSetNodeOwner() {
 }
 
 /**
+ * Makes a user who owns a node: `POST /realms/:id/nodes/:id/owner-account`,
+ * how a manager makes one, in a realm they operate. The answer carries the
+ * temporary password, shown once; the hand-over is a control event.
+ */
+function useCreateOwnerAccount() {
+  return useMutation({
+    mutationFn: async ({ node, body }: { node: Pick<ConfluxNode, "id" | "realm">; body: OwnerAccountBody }) => {
+      const res = await read<ApiCreatedOwner>(
+        await fetch(`${nodesPath(node.realm)}/${enc(node.id)}/owner-account`, { method: "POST", ...jsonBody(body) })
+      )
+      return { account: res.account, temporaryPassword: res.temporaryPassword, node: nodeFromApi(res.node) }
+    },
+    gcTime: 0,
+    onSuccess: ({ account, node }, _vars, _result, { client }) => {
+      putEntry(client, accountKeys.accounts, accountKeys.account(account.id), account)
+      putEntry(client, nodeKeys.nodes(node.realm), nodeKeys.node(node.realm, node.id), node)
+      void client.invalidateQueries({ queryKey: accountKeys.owners, exact: true })
+      void client.invalidateQueries({ queryKey: accountKeys.events, exact: true })
+    },
+    onSettled: (_res, _error, { node }, _result, { client }) => settleControl(client, node.realm),
+  })
+}
+
+/**
  * Updates a genesis node's stream-fallback listener settings:
  * `PATCH /realms/:id/nodes/:id { fallback }`. Requires manager; recorded as a
  * `fallback-changed` control event.
@@ -198,6 +223,7 @@ function useDeleteNode() {
 }
 
 export {
+  useCreateOwnerAccount,
   nodeKeys,
   nodesQuery,
   useCommissionNode,

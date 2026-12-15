@@ -103,16 +103,12 @@ test("a manager sees no compartments: they are an admin's to read", async ({ pag
   await expect(card(page, "Control activity")).toBeVisible()
 })
 
-test("a user sees the blocks in force, and nothing an auditor's", async ({ page }) => {
+test("a user has no Access page: its blocks and controls are their realm operator's", async ({ page }) => {
   const asked: string[] = []
   page.on("request", (r) => asked.push(new URL(r.url()).pathname))
   await asRole(page, "user")
   await page.goto("/protect/access?realm=field")
-  const blocks = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: /^Blocks( in force)?$/ }) })
-  await expect(blocks).toContainText("rugged-05")
-  await expect(blocks.getByRole("button", { name: "Unblock" })).toHaveCount(0)
-  await expect(card(page, "Control activity")).toHaveCount(0)
-  await expect(card(page, "Networks served")).toHaveCount(0)
+  await expect(page.getByText("Manager role required")).toBeVisible()
   expect(asked.filter((p) => p.startsWith("/api/guardian/") && /\/(control-events|compartments)$/.test(p))).toEqual([])
 })
 

@@ -111,17 +111,24 @@ test("a name whose address is taken is served at the next free one, as the API s
 })
 
 test.describe("who sees what", () => {
-  test("a manager and an auditor read the authorities and change nothing", async ({ page }) => {
-    for (const role of ["manager", "auditor"] as const) {
-      await asRole(page, role)
-      await page.goto("/manage/authorities")
-      await expect(page.getByRole("region", { name: "Northern Command" })).toBeVisible()
-      await expect(page.getByRole("button", { name: "New authority" })).toHaveCount(0)
-      await expect(page.getByRole("button", { name: "Publish revocation list" })).toHaveCount(0)
-      await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0)
-      // A file is anyone's who reads.
-      await expect(page.getByRole("region", { name: "Lab", exact: true }).getByRole("button", { name: "Download" })).toBeVisible()
-    }
+  test("an auditor reads the authorities and changes nothing", async ({ page }) => {
+    await asRole(page, "auditor")
+    await page.goto("/manage/authorities")
+    await expect(page.getByRole("region", { name: "Northern Command" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "New authority" })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Publish revocation list" })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0)
+    // A file is anyone's who reads.
+    await expect(page.getByRole("region", { name: "Lab", exact: true }).getByRole("button", { name: "Download" })).toBeVisible()
+  })
+
+  test("a manager runs the authorities they made, and sees no other", async ({ page }) => {
+    await asRole(page, "manager")
+    await page.goto("/manage/authorities")
+    const mine = page.getByRole("region", { name: "Northern Command" })
+    await expect(mine.getByRole("button", { name: "Publish revocation list" })).toBeVisible()
+    await expect(page.getByRole("region", { name: "Lab", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "New authority" })).toBeVisible()
   })
 
   test("a user is told they are not theirs", async ({ page }) => {

@@ -251,18 +251,13 @@ test.describe("who sees what", () => {
     await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
   })
 
-  test("a manager issues and renews, and leaves revoking and authorities to an admin", async ({ page }) => {
+  test("a manager issues, renews and revokes the certificates they made", async ({ page }) => {
     await asRole(page, "manager")
     await page.goto("/manage/certificates")
     await expect(page.getByRole("button", { name: "Issue certificate" })).toBeVisible()
     await open(page, "intranet.office.example.gov")
     await expect(sheet(page).getByRole("button", { name: "Renew" })).toBeVisible()
-    await expect(sheet(page).getByRole("button", { name: "Revoke" })).toHaveCount(0)
-    await page.keyboard.press("Escape")
-    // The authorities are an admin's to make and publish (authorities.spec.ts).
-    await page.goto("/manage/authorities")
-    await expect(page.getByRole("button", { name: "New authority" })).toHaveCount(0)
-    await expect(page.getByRole("button", { name: "Publish revocation list" })).toHaveCount(0)
+    await expect(sheet(page).getByRole("button", { name: "Revoke" })).toBeVisible()
   })
 
   test("a user is told it is not theirs", async ({ page }) => {

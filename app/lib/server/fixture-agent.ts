@@ -41,7 +41,7 @@ const DEFAULT_CADENCE: Record<AgentTask, number> = { hunt: 60, "quantum-safety":
 /** What a manager's role does not hold of what an agent may: `ROLE_PERMISSIONS['guardian-manager']`. */
 const NOT_A_MANAGERS: ReadonlySet<ServiceAccountScope> = new Set(["inventory:write", "node-control:write"])
 /** What a manager's role holds of what a service account may: `ROLE_PERMISSIONS['guardian-manager']`, a write with its read. */
-const MANAGER_HOLDS: ReadonlySet<string> = new Set([
+export const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "realms:read",
   "nodes:read",
   "nodes:write",
@@ -54,9 +54,16 @@ const MANAGER_HOLDS: ReadonlySet<string> = new Set([
   "endpoints:read",
   "endpoints:write",
   "accounts:read",
+  "accounts:write",
+  "service-accounts:read",
+  "service-accounts:write",
   "pki-authorities:read",
+  "pki-authorities:write",
   "pki-certificates:read",
   "pki-certificates:write",
+  "audit-logs:read",
+  "compliance:read",
+  "audit-workspaces:read",
 ])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUR = 3_600_000

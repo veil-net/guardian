@@ -174,7 +174,7 @@ const whenFrom = (s: ApiSignIn) => `${ftime(s.at)} UTC${s.ipAddress ? ` from ${s
 function PersonPage({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const brokered = g.deployment.identityMode === "brokered"
-  const may = changeable(a, g.can.realm, brokered)
+  const may = changeable(a, g.can.people, brokered, g.isAdmin)
   const state = personState(a)
   const last = lastSignInTime(a)
 

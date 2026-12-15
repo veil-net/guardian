@@ -24,6 +24,7 @@ import { parseExpiryDays, serviceAccountStatus, useMcpUrl } from "@/components/c
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import { ago, fdate } from "@/lib/guardian/format"
 import {
+  heldCatalogue,
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   type RealmScope,
   type ResourceCatalogueEntry,
@@ -74,8 +75,10 @@ export function ServiceAccountSheet() {
             agentOf={own ? null : (agents.data?.find((a) => a.account?.id === sa.id)?.ownerName ?? null)}
             catalogue={
               own
-                ? ownerCatalogue(mine.data?.mayHold ?? [], sa.scopes)
-                : (list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE)
+                ? heldCatalogue(mine.data?.mayHold ?? [], sa.scopes)
+                : g.can.readsEveryone
+                  ? (list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE)
+                  : heldCatalogue(list.data?.availableScopes ?? [], sa.scopes)
             }
             mcpUrl={list.data?.mcpUrl ?? derivedMcpUrl}
             tokenUrl={list.data?.tokenUrl ?? `${g.deployment.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`}
@@ -86,17 +89,6 @@ export function ServiceAccountSheet() {
   )
 }
 
-/**
- * The catalogue an owner chooses their agent's privileges from: what their
- * role holds, and what it holds already (so nothing it has is hidden).
- */
-function ownerCatalogue(mayHold: readonly string[], holds: readonly string[]): ResourceCatalogueEntry[] {
-  const offered = (id: string, a: "read" | "write") => mayHold.includes(`${id}:${a}`) || holds.includes(`${id}:${a}`)
-  return SERVICE_ACCOUNT_RESOURCE_CATALOGUE.filter((r) => offered(r.id, "read") || offered(r.id, "write")).map((r) => ({
-    ...r,
-    serviceAccount: r.serviceAccount.filter((a) => a === "read" || offered(r.id, a)),
-  }))
-}
 
 function ServiceAccountSheetBody({
   sa,
@@ -119,7 +111,9 @@ function ServiceAccountSheetBody({
   const update = useUpdateServiceAccount()
   const change = useChangeAgentAccount()
   const pending = own ? change.isPending : update.isPending
-  const editable = (own || g.can.realm) && !sa.revoked
+  const editable = (own || g.can.people) && !sa.revoked
+  // An owner, or a manager, gives only realms they operate; a manager of some realms, only those.
+  const limited = own || !g.isAdmin
   const st = serviceAccountStatus(sa)
   const { allRealms, canOperateRealm } = g
 
@@ -131,10 +125,10 @@ function ServiceAccountSheetBody({
           (r) =>
             r.depth > 0 &&
             (r.status !== "archived" || sa.realmIds.includes(r.id)) &&
-            (!own || canOperateRealm(r.id) || sa.realmIds.includes(r.id))
+            (!limited || canOperateRealm(r.id) || sa.realmIds.includes(r.id))
         )
         .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr, archived: r.status === "archived" })),
-    [allRealms, canOperateRealm, own, sa.realmIds]
+    [allRealms, canOperateRealm, limited, sa.realmIds]
   )
   const activeSubRealmIds = React.useMemo(
     () => new Set(subRealms.filter((r) => !r.archived).map((r) => r.id)),
@@ -348,23 +342,7 @@ function ServiceAccountSheetBody({
                 setRealmScope(v as RealmScope)
                 setError("")
               }}
-              choices={[
-                {
-                  value: "all",
-                  title: "All realms",
-                  detail: "Accesses all realms and global endpoints permitted by its privileges.",
-                },
-                {
-                  value: "own-created",
-                  title: "Own created sub-realms",
-                  detail: "Restricted to sub-realms minted by this service account.",
-                },
-                {
-                  value: "specific",
-                  title: "Specific sub-realms",
-                  detail: "Restricted strictly to the selected sub-realms below.",
-                },
-              ]}
+              choices={realmScopeChoices(limited && g.scopedManager)}
             />
             {realmScope === "specific" && (
               <SubRealmMultiSelect
@@ -429,4 +407,26 @@ function ServiceAccountSheetBody({
       )}
     </form>
   )
+}
+
+/** The realm boundaries a service account may be given: a manager of some realms gives only specific ones. */
+export function realmScopeChoices(specificOnly: boolean) {
+  const all = [
+    {
+      value: "all",
+      title: "All realms",
+      detail: "Accesses all realms and global endpoints permitted by its privileges.",
+    },
+    {
+      value: "own-created",
+      title: "Own created sub-realms",
+      detail: "Restricted to sub-realms minted by this service account.",
+    },
+    {
+      value: "specific",
+      title: "Specific sub-realms",
+      detail: "Restricted strictly to the selected sub-realms below.",
+    },
+  ]
+  return specificOnly ? all.filter((c) => c.value === "specific") : all
 }

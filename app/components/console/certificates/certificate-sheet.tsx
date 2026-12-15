@@ -169,7 +169,7 @@ function CertificateBody({ c, tabRef }: { c: ApiCertificateDetail; tabRef: React
       />
 
       <SheetFooter className="mt-0 flex-row flex-wrap border-t bg-muted/50 px-4 py-3 sm:px-5">
-        {g.can.realm && !revoked && (
+        {g.can.pkiManage && !revoked && (
           <Button variant="destructive" onClick={() => g.openModal({ kind: "revoke-certificate", serial: c.serial })}>
             Revoke certificate
           </Button>

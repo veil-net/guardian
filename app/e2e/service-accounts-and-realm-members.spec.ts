@@ -110,12 +110,14 @@ test.describe("service accounts", () => {
     await expectAccessible()
   })
 
-  test("enforces auditor read-only and blocks user and manager roles", async ({ page }) => {
-    for (const denied of ["user", "manager"] as const) {
-      await asRole(page, denied)
-      await page.goto("/manage/service-accounts")
-      await expect(page.getByText("Auditor role required")).toBeVisible()
-    }
+  test("enforces auditor read-only, lets a manager make them, and blocks a user", async ({ page }) => {
+    await asRole(page, "user")
+    await page.goto("/manage/service-accounts")
+    await expect(page.getByText("Auditor or Manager role required")).toBeVisible()
+
+    await asRole(page, "manager")
+    await page.goto("/manage/service-accounts")
+    await expect(page.getByRole("button", { name: "Create service account" }).first()).toBeVisible()
 
     await asRole(page, "auditor")
     await page.goto("/manage/service-accounts")
@@ -176,8 +178,8 @@ test.describe("unified resource scoping", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible()
     await expect(page.getByText("Security posture across 1 realm.")).toBeVisible()
 
-    // Manage, Audit, Stack & compliance, and Settings are absent from navigation.
-    for (const forbidden of ["Manage", "Audit", "Stack & compliance", "Settings"]) {
+    // Manage and Audit are theirs too (managers.spec.ts); Stack & compliance and Settings are absent.
+    for (const forbidden of ["Stack & compliance", "Settings"]) {
       await expect(page.getByRole("link", { name: forbidden, exact: true })).toHaveCount(0)
     }
 
@@ -217,23 +219,22 @@ test.describe("unified resource scoping", () => {
     await m.getByRole("button", { name: "Done" }).click()
     await expect(page.getByRole("button", { name: "Open student-box-01" })).toBeVisible()
 
-    // Scoped manager can transfer node ownership to any enabled user via GET /accounts/owners.
+    // A scoped manager hands a node only to a user they answer for, or keeps it: nobody else is offered.
     await page.getByRole("button", { name: "Open student-box-01" }).click()
     await page.getByRole("button", { name: "Edit owner of student-box-01" }).click()
-    await expect(page.getByRole("combobox", { name: "Owner" })).toBeVisible()
-    await page.getByRole("combobox", { name: "Owner" }).selectOption("0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0004")
-    await page.getByRole("button", { name: "Transfer" }).click()
-    await expect(page.getByText(/Thi Nguyen|t\.nguyen/).first()).toBeVisible()
+    const owner = page.getByRole("combobox", { name: "Owner" })
+    await expect(owner).toBeVisible()
+    // Only the owner it has: no user owns a node in lab yet, and nobody else is theirs to hand it to.
+    await expect(owner.getByRole("option")).toHaveCount(1)
+    await expect(owner.getByRole("option", { name: /Thi Nguyen/ })).toHaveCount(0)
+    await page.getByRole("button", { name: "Cancel" }).click()
 
-    // Discover works for allocated sub-realm without global PKI/endpoints.
+    // Discover works for the allocated sub-realm, with the TLS endpoints they made.
     await page.goto("/discover")
     await expect(page.getByRole("heading", { level: 1, name: "Discover" })).toBeVisible()
-    await expect(page.getByText("TLS endpoints")).toHaveCount(0)
     await expectAccessible()
 
-    // Global Manage/Audit/Stack routes refuse access.
-    await page.goto("/manage/service-accounts")
-    await expect(page.getByText(/Auditor role required/i)).toBeVisible()
+    // Stack refuses access.
     await page.goto("/deployment")
     await expect(page.getByText("Admin role required")).toBeVisible()
   })
@@ -266,8 +267,8 @@ test.describe("unified resource scoping", () => {
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     await expect(page.getByRole("button", { name: "Download manifest" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Revoke node" })).toHaveCount(0)
-    // Unowned realm is absent.
+    // Realms are not a user's: their nodes are under Nodes.
     await page.goto("/protect/realms/lab")
-    await expect(page.getByText("Realm not found")).toBeVisible()
+    await expect(page.getByText("Manager role required")).toBeVisible()
   })
 })

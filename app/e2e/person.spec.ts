@@ -150,23 +150,13 @@ test("an account that still owns active nodes is not deleted, and says why", asy
   await expect(page).toHaveURL(new RegExp(`/manage/people/${HALE}$`))
 })
 
-test("a manager hands one of the person's nodes on, from their page @desktop", async ({ page }) => {
+test("a manager reaches only the users they answer for: another manager is not found @desktop", async ({ page }) => {
+  // m.hale is a manager, not a user owning a node in Rhea's realms; handing a
+  // user a node from their page is managers.spec.ts's.
   await asRole(page, "manager")
   await page.goto(`/manage/people/${HALE}`)
-  const machines = region(page, "Nodes")
-  await machines.getByRole("button", { name: "Edit owner of gateway-2" }).click()
-  const form = machines.getByRole("form", { name: "Edit owner of gateway-2" })
-  await form.getByRole("combobox", { name: "Owner" }).selectOption({ label: "Rhea Okafor · r.okafor" })
-  await form.getByRole("button", { name: "Transfer" }).click()
-  await expect(toast(page, "Ownership of gateway-2 transferred to Rhea Okafor.")).toBeVisible()
-  // Rhea commissioned it, so it leaves their list altogether.
-  await expect(machines).toContainText("3 owned · 3 commissioned")
-  await expect(opener(machines, "gateway-2")).toHaveCount(0)
-  // A manager changes nodes, not people: renews their certificates, but no account action is theirs.
-  await expect(region(page, "Profile").getByRole("button", { name: /^(Edit|Reset|Sign out|Delete)/ })).toHaveCount(0)
-  await expect(region(page, "Account actions")).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Disable", exact: true })).toHaveCount(0)
-  await expect(region(page, "Certificates").getByRole("button", { name: "Renew git.office.example.gov" })).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1, name: "Person not found" })).toBeVisible()
+  await expect(region(page, "Nodes")).toHaveCount(0)
 })
 
 test("an auditor reads a person and changes nothing", async ({ page }) => {
