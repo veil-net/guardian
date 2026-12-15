@@ -162,7 +162,7 @@ function Person({ id }: { id: string }) {
  */
 function useTheirSignIns(a: ApiAccount) {
   const g = useConsole()
-  const signIns = useSignIns({ user: a.id }, g.can.audit)
+  const signIns = useSignIns({ user: a.id }, g.can.records)
   const theirs = signIns.data ?? []
   const refused = theirs.filter((s) => s.type.endsWith("_ERROR") || !!s.error)
   return { theirs, refused, more: signIns.hasNextPage, pending: signIns.isPending, read: signIns }
@@ -217,7 +217,7 @@ function PersonPage({ a }: { a: ApiAccount }) {
         <div className="contents lg:flex lg:min-w-0 lg:flex-1 lg:flex-col lg:gap-4">
           <Machines a={a} />
           <Certificates a={a} />
-          {g.can.audit && <Activity a={a} />}
+          {g.can.records && <Activity a={a} />}
         </div>
       </div>
     </Page>
@@ -326,7 +326,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
 /** Who they are, as Keycloak holds them, with the role's change beside it. */
 function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
   const g = useConsole()
-  const events = useAccountEvents(g.can.audit)
+  const events = useAccountEvents(g.can.records)
   const accounts = useAccounts(g.can.manage)
   const created = (events.data ?? []).find((e) => e.action === "created" && e.target === a.username)
   const by = created ? Object.values(accounts.data ?? {}).find((p) => p.username === created.actor) : undefined
@@ -412,7 +412,7 @@ function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
               <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "Not locked out"}</span>
             ),
           },
-          ...(g.can.audit
+          ...(g.can.records
             ? [
                 {
                   k: "Refused sign-ins",
@@ -783,10 +783,10 @@ const ACTIVITY_SHOWN = 12
 function Activity({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const ctx = useActivityContext()
-  const accountEvents = useAccountEvents(g.can.audit)
-  const pkiEvents = usePkiEvents(g.can.audit)
+  const accountEvents = useAccountEvents(g.can.records)
+  const pkiEvents = usePkiEvents(g.can.records)
   const { theirs, read: signIns } = useTheirSignIns(a)
-  const changes = useKeycloakChanges({}, g.can.audit)
+  const changes = useKeycloakChanges({}, g.can.records)
   const nodes = g.nodes.map(g.nodeView)
   const logs = [accountEvents, pkiEvents, signIns, changes]
   const record = mergedRecord(logs)

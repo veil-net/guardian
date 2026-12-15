@@ -589,7 +589,7 @@ function History({ c }: { c: ApiCertificateDetail }) {
       title="History"
       meta="Newest first"
       action={
-        g.can.audit ? (
+        g.can.records ? (
           <Link href="/manage/activity?record=certificates" onClick={() => g.closeCertificate()} className={cn(linkText, "text-xs font-medium")}>
             All activity
           </Link>

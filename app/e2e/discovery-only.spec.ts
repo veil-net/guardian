@@ -67,6 +67,25 @@ test("with Audit off, the console shows no Audit, and its addresses answer not f
   for (const path of ["/audit", "/audit/tests", "/audit/audits"]) await notFound(page, path)
 })
 
+test("with Audit off, Manage still keeps its record of activity (U1)", async ({ page }) => {
+  await productsOff(page, "audit")
+  for (const role of ["admin", "scoped-manager"] as const) {
+    await asRole(page, role)
+    await page.goto("/manage/activity")
+    await expect(page.getByRole("heading", { name: "Activity", level: 1 })).toBeVisible()
+    await expect(page.getByText("Auditor or Manager role required")).toHaveCount(0)
+    await expect(page.getByLabel("Search activity")).toBeVisible()
+  }
+})
+
+test("with Protect off, a user has no agent in Discover (U13)", async ({ page }) => {
+  await productsOff(page, "protect")
+  await asRole(page, "user")
+  await page.goto("/discover/agent")
+  await expect(page.getByText("Admin or Manager role required")).toBeVisible()
+  await expect(page.getByRole("tab", { name: "Setup" })).toHaveCount(0)
+})
+
 test("with both off, an auditor lands in Discover, and Discover and Manage are all there is", async ({ page }) => {
   await productsOff(page, "protect", "audit")
   await asRole(page, "auditor")

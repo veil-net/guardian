@@ -24,8 +24,18 @@ import { listWords } from "@/lib/guardian/format"
 const TITLE = "Agent"
 const DESCRIPTION = "Your AI agent hunts the flow records for intrusions and reports what it finds here."
 
-export function AgentView() {
+/** The agent's page: Protect's, or Discover's while Protect is off, where a user, who has no Discover, has none. */
+export function AgentView({ inDiscover = false }: { inDiscover?: boolean }) {
   const g = useConsole()
+  if (inDiscover && !g.isManager)
+    return (
+      <Page>
+        <PageHeader title={TITLE} description={DESCRIPTION} />
+        <RoleRequired title="Admin or Manager role required">
+          In Discover, each admin and manager links an AI agent of their own.
+        </RoleRequired>
+      </Page>
+    )
   if (!g.isManager && !g.isUserOnly)
     return (
       <Page>

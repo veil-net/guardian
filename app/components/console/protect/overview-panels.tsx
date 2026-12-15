@@ -496,7 +496,7 @@ const ACTION_TONE: Record<ApiControlEvent["action"], Tone> = {
 /** The latest actions taken on nodes, every realm's, newest first, and who acts on them. An auditor's and up. */
 export function LatestControlCard({ className }: { className?: string }) {
   const g = useConsole()
-  const events = useLatestControlEvents(g.can.audit)
+  const events = useLatestControlEvents(g.can.records)
   const latest = events.data ?? []
   return (
     <Card className={cn("min-w-0 gap-0 py-0", className)}>

@@ -126,11 +126,12 @@ function People() {
   const brokered = g.deployment.identityMode === "brokered"
   const [params, set] = useAddressParams(parse, peopleHref)
   const [query, setQuery] = React.useState("")
-  const { filter, role } = params
-
   const nodes = g.nodes.filter((n) => n.status === "active")
-  // A manager's list holds only users, those who own a node in a realm they operate: their nodes say more than a role.
+  // A manager's list holds only users, those who own a node in a realm they operate: their nodes say more than a role,
+  // and it has no role to choose, so one the address names is not applied.
   const managerView = !g.can.readsEveryone
+  const { filter } = params
+  const role = managerView ? "" : params.role
   const all = Object.values(accounts.data ?? {}).sort((a, b) => personName(a).localeCompare(personName(b)))
   const ofRole = all.filter((a) => !role || (a.role ?? NO_ROLE) === role)
   const test = (FILTERS.find((x) => x.value === filter) ?? FILTERS[0]).test

@@ -78,6 +78,10 @@ test("a manager makes a user with a new node in their realm, and then sees only 
   await expect(people(page)).toHaveCount(1)
   await expect(people(page).first()).toContainText("a.kim")
   await expect(people(page).first()).toContainText(isMobile(page) ? "1 node" : "bench-4")
+
+  // A manager's list has no role to choose, so an address that names one changes nothing (U16).
+  await page.goto("/manage/people?role=guardian-admin")
+  await expect(people(page)).toHaveCount(1)
 })
 
 test("a manager gives a user an existing node in their realm instead", async ({ page }) => {

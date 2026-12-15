@@ -157,6 +157,8 @@ export function useOperator() {
     can: {
       /** Internal auditing & compliance product (Admin; Auditor and every Manager read it), unless GUARDIAN_AUDIT is off. */
       audit: products.audit && (isAdmin || isAuditorOnly || role === "manager"),
+      /** Manage's record (activity, a person's, an account's or a certificate's history; Admin + Auditor + every Manager, in their reach), whether the Audit product is shown or not. */
+      records: isAdmin || isAuditorOnly || role === "manager",
       /** Manage product (Admin + Auditor read-only + every Manager, for the realms they operate). */
       manage: isAdmin || isAuditorOnly || role === "manager",
       /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
