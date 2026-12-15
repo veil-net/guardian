@@ -10,7 +10,7 @@ import type { ApiMe } from "@/lib/guardian/api-types"
 import { apiFetch, currentSession, KeycloakUnreachable } from "./api"
 import { dataMode, liveConfig } from "./config"
 import { fixtureBackendFor } from "./fixture-backend"
-import { readSession, SESSION_COOKIE, updateSession, type SessionUser } from "./session"
+import { ONBOARDING_LATER, readSession, SESSION_COOKIE, updateSession, type SessionUser } from "./session"
 
 const FIXTURE_ROLE = "guardian_fixture_role"
 /** The fixture console as an outside auditor sees it: its audits, and nothing else. */
@@ -31,12 +31,6 @@ const FIXTURE_COOKIE = "guardian_fixture"
 const FIXTURE_FRESH = "guardian_fixture_fresh"
 /** A fixture session as a brokered stack's (`e2e/fixtures.ts`, `brokered`). Never read live. */
 const FIXTURE_BROKERED = "guardian_fixture_brokered"
-/**
- * Set by "Connect your AI" when its answer could not be kept: the console opens
- * all the same for the rest of this browser session, and the step is offered
- * again at the next sign-in. The step is an offer, never a gate.
- */
-export const ONBOARDING_LATER = "guardian_onboarding_later"
 
 /** Which products the console shows: the environment's, or with fixtures the cookie's. */
 export async function consoleProducts(): Promise<Products> {
@@ -174,7 +168,8 @@ export async function onboardingDue(init: SessionInit): Promise<boolean> {
   if (session.externalAuditor || !session.role || session.role === "auditor") return false
   if (session.role === "user" && !settings.products.protect) return false
   const jar = await cookies()
-  if (jar.has(ONBOARDING_LATER)) return false
+  // Theirs alone: another account's, left in this browser, hides nothing.
+  if (jar.get(ONBOARDING_LATER)?.value === encodeURIComponent(session.subject)) return false
   if (init.mode === "fixtures") {
     const id = jar.get(FIXTURE_COOKIE)?.value
     const fresh = jar.has(FIXTURE_FRESH)

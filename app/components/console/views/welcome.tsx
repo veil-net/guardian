@@ -44,10 +44,10 @@ const SETUP = {
 }
 
 /**
- * Kept for this browser session when the answer could not be: the console opens all the same, and the step is
- * offered again at the next sign-in (`ONBOARDING_LATER` in `lib/server/console.ts`).
+ * Kept for this browser session, for this account alone, when the answer could not be: the console opens all the
+ * same, and the step is offered again at the next sign-in (`ONBOARDING_LATER` in `lib/server/session.ts`).
  */
-const LATER_COOKIE = "guardian_onboarding_later=1; path=/; SameSite=Lax"
+const laterCookie = (subject: string) => `guardian_onboarding_later=${encodeURIComponent(subject)}; path=/; SameSite=Lax`
 
 /** The agent's account, once made: its secret only the time it is made, as the API answers it once. */
 interface Made {
@@ -113,7 +113,7 @@ function Welcome() {
       await answer.mutateAsync(outcome)
     } catch {
       // Not kept: the console opens all the same, and the step comes back at the next sign-in.
-      document.cookie = LATER_COOKIE
+      document.cookie = laterCookie(session.subject)
     }
     // A load of its own: the console's layout reads the session afresh, and none of this step stays mounted.
     window.location.replace("/overview")

@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server"
 import { whoAmI } from "@/lib/server/api"
 import { liveConfig } from "@/lib/server/config"
 import { exchangeCode, verifyIdToken } from "@/lib/server/oidc"
-import { cookieOptions, createSession, SESSION_COOKIE, STATE_COOKIE, takePending } from "@/lib/server/session"
+import { cookieOptions, createSession, ONBOARDING_LATER, SESSION_COOKIE, STATE_COOKIE, takePending } from "@/lib/server/session"
 import type { SignInError } from "@/lib/guardian/sign-in"
 
 /** Where Keycloak sends the browser back: `${GUARDIAN_APP_URL}/api/auth/callback/*`. */
@@ -51,6 +51,8 @@ export async function GET(request: NextRequest) {
     // cookie mid-session however busy the operator was.
     res.cookies.set(SESSION_COOKIE, id, cookieOptions())
     res.cookies.delete(STATE_COOKIE)
+    // A new sign-in is asked "Connect your AI" afresh, if it is still due.
+    res.cookies.delete(ONBOARDING_LATER)
     res.headers.set("Cache-Control", "no-store")
     return res
   } catch (e) {

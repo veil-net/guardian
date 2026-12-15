@@ -654,7 +654,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
     const outcome = (body as { outcome?: unknown } | undefined)?.outcome
     if (outcome !== "connected" && outcome !== "skipped") throw new Refusal(400, "outcome must be one of the following values: connected, skipped")
     if (onboardingOf(role) === "none")
-      throw new Refusal(403, "Only an admin, manager or user connects an AI agent of their own.")
+      throw new Refusal(403, "Only an admin, a manager, or a user who is no auditor connects an AI agent of their own.")
     const { person, user } = personOf(role)
     onboarding.set(`${person}${user ? " (user)" : ""}`, outcome)
     return { onboarding: outcome }

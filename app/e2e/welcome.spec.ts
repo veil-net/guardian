@@ -142,6 +142,16 @@ test("Skip for now never traps: if the answer can't be kept, the console opens a
   await expectNotAsked(page, "/discover")
 })
 
+test("one account's answer that couldn't be kept hides the step from no one else on the browser (R2G-1)", async ({
+  page,
+  baseURL,
+}) => {
+  await freshAccount(page)
+  // Left by someone else who signed in here before, and out again.
+  await page.context().addCookies([{ name: "guardian_onboarding_later", value: "someone-else", url: baseURL! }])
+  await expectSentToWelcome(page, "/overview")
+})
+
 test("on a brokered stack the person signed in at their own provider: the steps say so (U12)", async ({ page }) => {
   await brokered(page)
   await freshAccount(page)
