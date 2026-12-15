@@ -95,9 +95,14 @@ describe('AgentRunsService', () => {
         agentOwner?: string | null;
       }) => boolean)
     | null;
+  /** The realms an owner runs a node in, for an agent bounded to them. */
+  const realmsOfNodesOwnedBy = jest.fn<Promise<string[]>, [string, boolean?]>(
+    () => Promise.resolve([]),
+  );
   const realmAccess = {
     readableRealmIds,
     serviceAccountBound: jest.fn(() => Promise.resolve(bound)),
+    realmsOfNodesOwnedBy,
   } as unknown as RealmAccessService;
   /** Root's agent is HUNTER; Alice's has the hunt on a 30-minute cadence. */
   const agentOf = (
@@ -536,7 +541,7 @@ describe('AgentRunsService', () => {
         } as unknown as Agent['account'],
       };
       activeRealms([REALM, LONG_AGO], [OTHER, LONG_AGO]);
-      answers.push([/select distinct .*from "nodes"/, [[OTHER]]]);
+      realmsOfNodesOwnedBy.mockResolvedValueOnce([OTHER]);
       perRealm([OTHER, NOW - 10 * MINUTE]);
       answers.push([
         /from "agent_runs"/,
@@ -547,6 +552,11 @@ describe('AgentRunsService', () => {
       });
       const query = statements.find((s) => /from unnest/i.test(s.text))!;
       expect(query.values).toEqual(expect.arrayContaining([[OTHER]]));
+      // Where its owner runs a node: one they only had once is no realm of its.
+      expect(realmsOfNodesOwnedBy).toHaveBeenCalledWith(
+        people[0].ownerSubject,
+        true,
+      );
     });
 
     it('is none with no agent, or no realm it covers that the caller sees', async () => {

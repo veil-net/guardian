@@ -1,4 +1,8 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { drizzle } from 'drizzle-orm/node-postgres';
+
+import * as schema from '../database/schema';
+import { pgStandIn } from '../testing/pg-stand-in';
 
 import {
   GuardianRole,
@@ -455,5 +459,56 @@ describe('RealmAccessService', () => {
     await expect(svc.assertAllRealms(saOwn)).rejects.toThrow(
       ForbiddenException,
     );
+  });
+});
+
+/**
+ * What a manager's people and a node's owner are read from, in Drizzle's own
+ * SQL (R2C-4): running nodes where it says so, and the node set aside left out.
+ */
+describe('RealmAccessService, its reads of nodes', () => {
+  const pg = pgStandIn();
+  const svc = () =>
+    new RealmAccessService(
+      drizzle({ client: pg.client, schema } as never) as never,
+    );
+  const manager: GuardianPrincipal = {
+    subject: 'u-manager',
+    roles: [GuardianRole.Manager, GuardianRole.User],
+  };
+  const nodesRead = () =>
+    pg.statements.filter((s) => /from "nodes"/.test(s.text));
+  beforeEach(() => pg.reset());
+
+  it('reads a manager’s people without the node a change sets aside', async () => {
+    await svc().managedPeople(manager, 'node-1');
+    const [read] = nodesRead();
+    expect(read.text).toMatch(/^select distinct /);
+    expect(read.text).toMatch(/"nodes"."id" <> \$\d+/);
+    expect(read.values).toContain('node-1');
+    pg.reset();
+    await svc().managedPeople(manager);
+    expect(nodesRead()[0].text).not.toMatch(/"nodes"."id" <>/);
+  });
+
+  it('asks whether someone runs an active node besides one, in any realm', async () => {
+    await svc().runsNodeBesides('u-user-1', 'node-1');
+    const [read] = nodesRead();
+    expect(read.text).toMatch(/"nodes"."owner_subject" = \$\d+/);
+    expect(read.text).toMatch(/"nodes"."status" = \$\d+/);
+    expect(read.text).toMatch(/"nodes"."id" <> \$\d+/);
+    expect(read.text).not.toMatch(/"realms"/);
+    expect(read.values).toEqual(
+      expect.arrayContaining(['u-user-1', 'active', 'node-1']),
+    );
+  });
+
+  it('reads the realms of someone’s running nodes for their agent, and of any for them', async () => {
+    await svc().realmsOfNodesOwnedBy('u-user-1', true);
+    expect(nodesRead()[0].text).toMatch(/"nodes"."status" = \$\d+/);
+    pg.reset();
+    await svc().realmsOfNodesOwnedBy('u-user-1');
+    expect(nodesRead()[0].text).not.toMatch(/"nodes"."status"/);
+    expect(nodesRead()[0].text).toMatch(/"realms"."status" = \$\d+/);
   });
 });

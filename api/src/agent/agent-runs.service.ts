@@ -39,7 +39,6 @@ import {
 import { DRIZZLE, type Database } from '../database/database.module';
 import {
   agentRuns,
-  nodes,
   realms,
   type AgentRunRow,
   type AgentTask,
@@ -383,6 +382,8 @@ export class AgentRunsService
   ): Promise<TaskState[]> {
     const scope = scopeOf(readable);
     const out: TaskState[] = [];
+    // The realms the agent covers, read once for all its tasks.
+    let realmsOfAgent: Promise<ActiveRealm[]> | undefined;
     for (const task of tasks) {
       const { cadenceMinutes, enabled } = agent?.tasks[task] ?? {
         cadenceMinutes: DEFAULT_CADENCE[task],
@@ -395,11 +396,9 @@ export class AgentRunsService
       let due: number | null = null;
       let behind: string | null = null;
       if (agent && lastCheckIn && enabled) {
-        const realmsOf = await this.covering(
-          agent,
-          readable,
-          await activeRealms(),
-        );
+        const realmsOf = await (realmsOfAgent ??= activeRealms().then(
+          (active) => this.covering(agent, readable, active),
+        ));
         let since = Date.parse(lastCheckIn.at);
         if (realmsOf.length > 0) {
           const standing = furthestBehind(
@@ -442,17 +441,7 @@ export class AgentRunsService
     const realmsOf = covered(agent, readable, active);
     if (agent.account?.realmScope !== 'owned-nodes') return realmsOf;
     const owned = new Set(
-      (
-        await this.db
-          .selectDistinct({ realmId: nodes.realmId })
-          .from(nodes)
-          .where(
-            and(
-              eq(nodes.ownerSubject, agent.ownerSubject),
-              eq(nodes.status, 'active'),
-            ),
-          )
-      ).map((r) => r.realmId),
+      await this.realmAccess.realmsOfNodesOwnedBy(agent.ownerSubject, true),
     );
     return realmsOf.filter((r) => owned.has(r.id));
   }

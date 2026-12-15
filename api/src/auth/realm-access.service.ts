@@ -236,13 +236,25 @@ export class RealmAccessService {
     return [];
   }
 
-  /** The active realms where `owner` owns a node. */
-  private async realmsOfNodesOwnedBy(owner: string): Promise<string[]> {
+  /**
+   * The active realms where `owner` owns a node; with `running`, an active
+   * node (where their agent hunts), else any (what they read).
+   */
+  async realmsOfNodesOwnedBy(
+    owner: string,
+    running = false,
+  ): Promise<string[]> {
     const rows = await this.db
       .selectDistinct({ realmId: nodes.realmId })
       .from(nodes)
       .innerJoin(realms, eq(realms.id, nodes.realmId))
-      .where(and(eq(nodes.ownerSubject, owner), eq(realms.status, 'active')));
+      .where(
+        and(
+          eq(nodes.ownerSubject, owner),
+          eq(realms.status, 'active'),
+          running ? eq(nodes.status, 'active') : undefined,
+        ),
+      );
     return rows.map((r) => r.realmId);
   }
 
