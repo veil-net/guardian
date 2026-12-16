@@ -8,7 +8,7 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { eq, inArray, isNull, lt, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, or } from 'drizzle-orm';
 
 import type { Actor } from '../common/actor';
 import { inBatches } from '../common/batches';
@@ -103,15 +103,31 @@ export class EndpointsService
     ]);
   }
 
-  async list(): Promise<EndpointView[]> {
+  /** Every endpoint watched, or only those `by` added (a manager's). */
+  async list(by: string | null = null): Promise<EndpointView[]> {
     const rows = await this.db
       .select()
       .from(certEndpoints)
+      .where(by ? eq(certEndpoints.addedBySubject, by) : undefined)
       .orderBy(certEndpoints.host, certEndpoints.port);
     return this.views(rows);
   }
 
-  async watch(dto: WatchEndpointDto, actor: Actor): Promise<EndpointView> {
+  /** Who added an endpoint; null for none. */
+  async addedBy(id: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certEndpoints.addedBySubject })
+      .from(certEndpoints)
+      .where(eq(certEndpoints.id, id));
+    return row?.by ?? null;
+  }
+
+  /** `by`: a manager's subject, told only that another person watches it; null for an admin. */
+  async watch(
+    dto: WatchEndpointDto,
+    actor: Actor,
+    by: string | null,
+  ): Promise<EndpointView> {
     const host = dto.host.toLowerCase();
     const rawSni = dto.serverName?.toLowerCase();
     const serverName = rawSni && rawSni !== host ? rawSni : '';
@@ -128,7 +144,22 @@ export class EndpointsService
       .onConflictDoNothing()
       .returning();
     if (!row) {
-      throw new ConflictException(`${host}:${dto.port} is already watched.`);
+      // Another person's is not in a manager's list: say why it is refused.
+      const [existing] = await this.db
+        .select({ by: certEndpoints.addedBySubject })
+        .from(certEndpoints)
+        .where(
+          and(
+            eq(certEndpoints.host, host),
+            eq(certEndpoints.port, dto.port),
+            eq(certEndpoints.serverName, serverName),
+          ),
+        );
+      throw new ConflictException(
+        by && existing && existing.by !== by
+          ? `${host}:${dto.port} is already watched by someone else; an admin sees what it serves.`
+          : `${host}:${dto.port} is already watched.`,
+      );
     }
     await this.record('endpoint-added', actor, row, null, {});
     return (await this.tool.unavailable())
@@ -175,13 +206,15 @@ export class EndpointsService
     this.soonTimers.add(t);
   }
 
-  async probeAll(): Promise<EndpointView[]> {
+  /** Probes every endpoint now, or every one `by` added (a manager's). */
+  async probeAll(by: string | null = null): Promise<EndpointView[]> {
     await this.requireToolkit();
     const rows = await this.db
       .select({ id: certEndpoints.id })
-      .from(certEndpoints);
+      .from(certEndpoints)
+      .where(by ? eq(certEndpoints.addedBySubject, by) : undefined);
     await this.inTurn(rows.map((r) => r.id));
-    return this.list();
+    return this.list(by);
   }
 
   /** The endpoints not probed for six hours, probed. */
@@ -325,6 +358,8 @@ export class EndpointsService
         host: row.host,
         port: row.port,
         ...(row.serverName ? { serverName: row.serverName } : {}),
+        // Whose endpoint it was then: a manager reads their own by this.
+        watchedBy: row.addedBySubject,
         ...details,
       },
     });

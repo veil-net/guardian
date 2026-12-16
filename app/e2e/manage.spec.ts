@@ -114,12 +114,12 @@ test("ownership: each person's nodes, those needing attention, and what they iss
   // The most nodes first.
   await expect(rows(who).first()).toContainText("Rhea Okafor")
   if (isMobile(page)) {
-    await expect(rows(who).filter({ hasText: "Morgan Hale" })).toContainText("Manager · 4 nodes · 1 needs attention · 8 certificates")
+    await expect(rows(who).filter({ hasText: "Morgan Hale" })).toContainText("Manager · 4 nodes · 1 needs attention · 7 certificates")
     await who.getByRole("link", { name: /^Open Morgan Hale/ }).click()
   } else {
     const hale = rows(who).filter({ hasText: "Morgan Hale" })
-    await expect(hale.getByRole("cell")).toHaveText([/Morgan Hale\s*Manager\s*1 node needs attention/, "4", "8"])
-    await expect(rows(who).filter({ hasText: "Rhea Okafor" }).getByRole("cell")).toHaveText([/Rhea Okafor\s*Admin · you\s*3 nodes need attention/, "13", "16"])
+    await expect(hale.getByRole("cell")).toHaveText([/Morgan Hale\s*Manager\s*1 node needs attention/, "4", "7"])
+    await expect(rows(who).filter({ hasText: "Rhea Okafor" }).getByRole("cell")).toHaveText([/Rhea Okafor\s*Admin · you\s*3 nodes need attention/, "13", "17"])
     // What needs attention leads to their nodes in Protect.
     await hale.getByRole("link", { name: "1 node needs attention" }).click()
     await expect(page).toHaveURL(/\/protect\/nodes\?owner=0b0f1c55-1a51-4d7e-9a0b-5f3e1d2c0002$/)
@@ -161,8 +161,10 @@ test("certificates to renew: expired, within 30 days, or on a classical key, soo
 test("a manager renews from the overview; an auditor reads it @desktop", async ({ page }) => {
   await asRole(page, "manager")
   await page.goto("/manage")
-  await card(page, "Certificates to renew").getByRole("button", { name: "Renew git.office.example.gov" }).click()
-  await expect(dialog(page, "Renew git.office.example.gov?")).toBeVisible()
+  // A manager runs the certificates they made: git.office is m.hale's.
+  await expect(card(page, "Certificates to renew").getByRole("button", { name: "Renew git.office.example.gov" })).toHaveCount(0)
+  await card(page, "Certificates to renew").getByRole("button", { name: "Renew nexus.office.example.gov" }).click()
+  await expect(dialog(page, "Renew nexus.office.example.gov?")).toBeVisible()
 
   await asRole(page, "auditor")
   await page.goto("/manage")

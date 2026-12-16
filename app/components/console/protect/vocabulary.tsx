@@ -123,6 +123,12 @@ export function observerOf(n: Pick<ConfluxNode, "flows"> & { revoked: boolean },
   return t.silent ? ("Not reporting" as const) : ("Observing" as const)
 }
 
+/** What an observer says as a node's dot and word: observing is good, anything else quiet. */
+export const observerMark = (word: NonNullable<ReturnType<typeof observerOf>>): MachineState => ({
+  tone: word === "Observing" ? "ok" : "muted",
+  word,
+})
+
 /** A person's name as the console shows it: their name, else their username. */
 export const personName = (a: Pick<ApiAccount, "firstName" | "lastName" | "username">) =>
   `${a.firstName} ${a.lastName}`.trim() || a.username

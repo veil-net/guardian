@@ -217,6 +217,16 @@ export class CommissionNodeDto {
   gateway?: boolean;
 
   /**
+   * Observer only (member nodes only): the machine runs `conflux observe`,
+   * conflux's observer and no anchor, so it joins no overlay and takes no
+   * overlay IPv4 address. Its flow records stay on, and it takes no gateway.
+   * The manifest is a member's, unchanged; only the commands to run differ.
+   */
+  @AbsentOrSet()
+  @IsBoolean()
+  observer?: boolean;
+
+  /**
    * Internet exit hint (member gateway nodes only; requires `gateway: true`).
    * Writes `exit: true` into the manifest so `conflux enrol` prints the
    * `--serve-exit --gateway` command.
@@ -318,6 +328,8 @@ export interface NodeView {
   address: string | null;
   gateway: boolean;
   exit: boolean;
+  /** Commissioned observer only: it runs `conflux observe`, with no anchor. */
+  observer: boolean;
   fallback: NodeFallback | null;
   notAfter: string;
   exports: boolean;
@@ -348,6 +360,7 @@ export const nodeViewColumns = {
   address: nodes.address,
   gateway: nodes.gateway,
   exit: nodes.exit,
+  observer: nodes.observer,
   fallback: nodes.fallback,
   notAfter: nodes.notAfter,
   exports: nodes.exports,
@@ -377,6 +390,7 @@ export function toNodeView(row: NodeViewRow): NodeView {
     address: row.address,
     gateway: row.gateway ?? false,
     exit: row.exit ?? false,
+    observer: row.observer ?? false,
     fallback: row.fallback ?? null,
     notAfter: row.notAfter.toISOString(),
     exports: row.exports,

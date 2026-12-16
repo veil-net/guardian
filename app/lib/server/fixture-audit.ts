@@ -131,11 +131,19 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     }
   }
 
-  /** `?type` for one of Keycloak's types, and `?user` for one person's by Keycloak id, as the API filters them. */
-  const filtered = (query: URLSearchParams) => {
+  /**
+   * `?type` for one of Keycloak's types, and `?user` for one person's by Keycloak id, as the API filters them; `only`,
+   * the accounts a manager reads the sign-ins of (null: everyone's).
+   */
+  const filtered = (query: URLSearchParams, only: ReadonlySet<string> | null) => {
     const type = query.get("type")
     const user = query.get("user")
-    return signIns().filter((s) => (type ? s.type === type : s.type !== "CLIENT_LOGIN") && (!user || s.userId === user))
+    return signIns().filter(
+      (s) =>
+        (type ? s.type === type : s.type !== "CLIENT_LOGIN") &&
+        (!user || s.userId === user) &&
+        (!only || (s.userId !== null && only.has(s.userId)))
+    )
   }
 
   // --- tests -------------------------------------------------------------
@@ -222,7 +230,14 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     }
   }
 
-  return (method: string, parts: string[], query: URLSearchParams, body: unknown, caller: FixtureCaller = {}): unknown => {
+  return (
+    method: string,
+    parts: string[],
+    query: URLSearchParams,
+    body: unknown,
+    caller: FixtureCaller = {},
+    signInsOf: ReadonlySet<string> | null = null
+  ): unknown => {
     const [, what, id] = parts
     const outsider = caller.role === "external-auditor"
     // The role policy for each route is the fixture backend's to check
@@ -477,14 +492,14 @@ export function createFixtureAudit(accounts: () => ApiAccount[]) {
     }
     if (what === "catalogue") return catalogue()
     if (what === "keycloak") return records()
-    if (what === "sign-ins") return fixturePage(filtered(query), query)
+    if (what === "sign-ins") return fixturePage(filtered(query, signInsOf), query)
     if (what === "sign-ins.csv") {
       return new AuditFile({
         type: "text/csv; charset=utf-8",
         filename: fixtureCsvName("sign-ins", query),
         text: fixtureCsv(
           ["at", "type", "username", "user_id", "client", "ip_address", "error", "details"],
-          filtered(query),
+          filtered(query, signInsOf),
           query,
           (s) => [s.at, s.type, s.username, s.userId, s.client, s.ipAddress, s.error, JSON.stringify(s.details)]
         ),

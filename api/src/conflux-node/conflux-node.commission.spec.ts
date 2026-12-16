@@ -233,4 +233,45 @@ describe('commissioning a node', () => {
       setup().commission({ fallback: { carriers: 'both' } }),
     ).rejects.toThrow(/member nodes/);
   });
+
+  it('commissions an observer: a member that runs conflux observe, with no overlay IPv4, flows on', async () => {
+    const { row, manifest } = await setup().commission({
+      name: 'scan-01',
+      observer: true,
+    });
+
+    expect(row).toMatchObject({
+      role: 'member',
+      address: null,
+      gateway: false,
+      observer: true,
+      flows: true,
+    });
+    // The manifest is a member's as ever, with no address to hold: its export records flows.
+    expect(manifest).not.toHaveProperty('ipv4');
+    expect(manifest).not.toHaveProperty('gateway');
+    expect(manifest.export).toMatchObject({ flows: true });
+
+    for (const shape of [
+      { gateway: true },
+      { address: '10.20.0.5' },
+      { flows: false },
+    ]) {
+      await expect(
+        setup().commission({ observer: true, ...shape }),
+      ).rejects.toThrow(/observer/);
+    }
+    // A genesis node seeds the tree; it is never an observer alone.
+    await expect(
+      setup().commission({
+        realm: { ...OFFICE, parentRealmId: null } as unknown as RealmRow,
+        publicAddr: 'g.example.gov:4700',
+        observer: true,
+      }),
+    ).rejects.toThrow(/observer/);
+    // Without a collector, an observer would record for no one.
+    await expect(setup('').commission({ observer: true })).rejects.toThrow(
+      /observer/,
+    );
+  });
 });

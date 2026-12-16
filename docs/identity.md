@@ -73,9 +73,9 @@ For local development and testing, `./setup.sh --seed-test-users` (standalone mo
 | Account | Role | Access |
 |---|---|---|
 | `test-admin` | `guardian-admin` | Full access, including Stack & compliance and Settings |
-| `test-manager` | `guardian-manager` | Fleet operations, Discover, and Certificates; no Audit, Stack & compliance, or Settings |
+| `test-manager` | `guardian-manager` | Fleet operations, Discover, Manage for the realms they operate, and Audit to read; no Stack & compliance or Settings |
 | `test-auditor` | `guardian-auditor` | Read-only Audit, Discover, and Manage views; no Protect, Stack & compliance, or Settings |
-| `test-user` | `guardian-user` | Read-only status, telemetry, blocks, and manifest download for owned nodes |
+| `test-user` | `guardian-user` | Read-only status, telemetry, blocks, and manifest download for owned nodes, and an AI agent bounded to them |
 
 Generated passwords are written to `./secrets/test-users.env` (`0400`, gitignored) and reused across subsequent `--seed-test-users` runs unless `--force` is passed.
 
@@ -98,7 +98,7 @@ EOF
 
 ## Accounts in the console
 
-In standalone mode, admins manage operator accounts from **Manage › People**. Auditors have read-only access to the directory and change history for access reviews. All-realm managers can read the full directory (`GET /accounts`), while scoped sub-realm managers can read only the enabled owner list (`GET /accounts/owners`) for node ownership assignment. `guardian-user` cannot access People.
+In standalone mode, admins manage operator accounts from **Manage › People**. Auditors have read-only access to the directory and change history for access reviews. A manager, of every realm or of some, reads and runs only the users who own a node in a realm they operate (`GET /accounts` answers them those alone; anyone else is `404`): they enable, disable, unlock, reset, sign out or delete them, never give a role or a realm scope, and make a user only together with the node they will own (`POST /realms/:realmId/nodes/:id/owner-account`, a node they have just commissioned or one already in the realm). Every manager may still list enabled owners (`GET /accounts/owners`, kept to those users and themselves) to hand a node over, to a user they answer for or back to themselves. A manager never hands away, makes a new owner for, or deletes the last node keeping a user among their people while that user runs no node anywhere else (`409`): they revoke the node and then delete the account (for a permanent delete of a revoked node, delete the account first), or an admin hands it on. `guardian-user` cannot access People.
 
 Create the initial admin account during setup (`./setup.sh --first-admin <name>`, writing a one-time temporary password to `./secrets/first-admin.env`), then manage subsequent users in the Console.
 
@@ -110,6 +110,8 @@ Create the initial admin account during setup (`./setup.sh --first-admin <name>`
 | **Reset password** | Generates a new one-time temporary password, terminates active sessions, and forces password change on next sign-in. |
 | **Delete** | Requires typing the username to confirm. Historical audit entries are retained under the deleted username. |
 | **Unlock** | Clears Keycloak brute-force lockout counters. Logged in `account_events`; available in both standalone and brokered modes. |
+
+**Connect your AI.** After the password and two-factor steps Keycloak asks for at a first sign-in, the console opens one more full-screen step, `/welcome`, for an admin, a manager or a user (never an auditor, and not a user while Protect is off, since a user's agent lives under Protect): which AI they use, and its one-time setup, or **Skip for now**. The answer is kept with the account (`PUT /auth/me/onboarding`, `connected` or `skipped`, in `account_onboarding`), and `GET /auth/me` says whether it is still `due`, so the step never comes back on any browser once answered. Someone who already has an agent counts as connected. Choosing an AI there makes the agent's account and turns on its hunt (an admin's or a manager's over the realms they may read, a user's over their own nodes alone), with its secret shown once. The Agent page keeps the same steps for later.
 
 Each account row displays its last sign-in timestamp and brute-force lockout status derived from synced Keycloak events (see [Keycloak's own records](#keycloaks-own-records)). Lockout status is queried from Keycloak only for accounts whose most recent failed sign-in occurred after their last successful sign-in.
 
@@ -133,9 +135,11 @@ Keycloak records login events and admin API events for the profile's `eventsExpi
 
 | Route | Role |
 |---|---|
-| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` (`?type=LOGIN_ERROR`, `?user=<sub>`) | auditor / admin |
-| `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor / admin |
-| `GET /audit/keycloak` (sync watermark and last-poll status) | auditor / admin |
+| `GET /audit/sign-ins`, `GET /audit/sign-ins.csv` (`?type=LOGIN_ERROR`, `?user=<sub>`) | auditor / admin; a manager, their own and those of the users who own a node in a realm they operate |
+| `GET /audit/keycloak-changes`, `GET /audit/keycloak-changes.csv` | auditor / admin / manager |
+| `GET /audit/keycloak` (sync watermark and last-poll status) | auditor / admin / manager |
+
+A manager's sign-ins list is narrowed for Manage's Activity and a person's record. It is not a boundary: a manager reads the Audit product whole, as an auditor does, and its evidence packs (`/audit/evidence/sign-ins`) carry everyone's sign-ins.
 
 Pagination and CSV exports follow the standard snapshot contract ([architecture.md](architecture.md#records-any-period-a-page-at-a-time)). `CLIENT_LOGIN` events are stored but excluded from default sign-in listings unless `?type=CLIENT_LOGIN` is passed. Admin event payloads omit Keycloak's raw `representation` blob to avoid storing sensitive field values.
 
@@ -158,11 +162,11 @@ Guardian defines four human roles in a two-branch Keycloak composite hierarchy, 
 | Role | Hierarchy & Scope |
 |---|---|
 | `guardian-admin` | Composite of `guardian-manager` and `guardian-auditor` (and transitively `guardian-user`). Full access across all overlay realms, nodes, People, Service accounts, PKI, Audit, **Stack & compliance** (`/deployment`), and **Settings** (`/settings`). |
-| `guardian-manager` | Composite of `guardian-user` (does **not** include `guardian-auditor`). Supports per-manager realm scoping in PostgreSQL (`account_realm_scopes` + `realm_members`):<br>• **All realms** (`realm_scope = 'all'`, default): manages nodes, certificates/TLS endpoints, Discover inventory, and node ownership (`GET /accounts/owners`) across all realms. No access to Audit, Stack & compliance, or Settings.<br>• **Allocated sub-realms** (`realm_scope = 'specific'`): restricted strictly to active assigned sub-realms (`depth > 0`) as `viewer` or `operator` (fail-closed: zero allocations means zero realms). Unassigned realms return `404`; global routes (Manage, Audit, Stack, Settings, global PKI) return `403`. Provisioned via `POST /realms/:realmId/members/provision` or the sub-realm **Members** panel with `UPDATE_PASSWORD` and `CONFIGURE_TOTP` required on first sign-in. |
+| `guardian-manager` | Composite of `guardian-user` (does **not** include `guardian-auditor`). Supports per-manager realm scoping in PostgreSQL (`account_realm_scopes` + `realm_members`):<br>• **All realms** (`realm_scope = 'all'`, default): manages nodes, Discover inventory and node ownership across all realms.<br>• **Allocated sub-realms** (`realm_scope = 'specific'`): restricted strictly to active assigned sub-realms (`depth > 0`) as `viewer` or `operator` (fail-closed: zero allocations means zero realms). Unassigned realms return `404`.<br>Either way a manager acts as an admin of the realms they operate, but for the realms themselves (no minting, renaming, archiving, allocating or making managers, admins or auditors): **Manage** for the users who own a node there, the service accounts within their realms and privileges, and the authorities, certificates and TLS endpoints they made themselves; **Activity** for what they did and what befell what they run; the **Audit** product to read whole, as an auditor does. Stack & compliance and Settings stay an admin's, and `GET /guardian` answers them the operational summary alone. Provisioned via `POST /realms/:realmId/members/provision` or the sub-realm **Members** panel with `UPDATE_PASSWORD` and `CONFIGURE_TOTP` required on first sign-in. |
 | `guardian-auditor` | Standalone branch under `guardian-admin` (does not include `guardian-user`). Read-only access to **Audit**, **Discover**, and **Manage** (People, Service accounts, Certificates, Authorities, Activity). No write operations; Protect, Stack & compliance, and Settings are hidden and blocked. |
-| `guardian-user` | Strictly scoped to nodes where `nodes.owner_subject = user.subject`. Read-only access to status, telemetry, metrics, in-band checks, and blocks for owned nodes, plus manifest download (`GET /realms/:id/nodes/:nodeId/manifest`) for owned active nodes. Unowned nodes and realms return `404`. |
+| `guardian-user` | Strictly scoped to nodes where `nodes.owner_subject = user.subject`. Read-only access to status, telemetry, metrics, in-band checks, and blocks for owned nodes, plus manifest download (`GET /realms/:id/nodes/:nodeId/manifest`) for owned active nodes, and the flow records those nodes made and the findings about them. Their own AI agent, if they make one, is a service account bounded to those nodes (`realmScope` `owned-nodes`) that hunts their traffic and reports findings on them, adding only to those their own agent reported (`findings.reported_for`, so an agent made again keeps them, and a report of the same key from any other agent opens a finding of its own); no inventory. Unowned nodes and realms return `404`. |
 | `guardian-external-auditor` | **Outside the hierarchy.** Assigned only in Keycloak (or via IdP mapper in brokered mode). Grants access solely to `/auth/me` and audit workspaces to which an admin explicitly admits the user ([audit.md](audit.md#the-auditor-workspace)), locked to each audit's date range and frameworks. |
-| `guardian-service-account` | **Outside the hierarchy.** Machine-only role assigned to `guardian-sa-*` OAuth2 `client_credentials` clients created via the API (`guardian-service-accounts` client, prefix-fenced to `guardian-sa-*`). Issues 300-second tokens with explicit resource scopes, realm scope (`all`, `specific`, or `own-created`), and mandatory expiry; the sole principal accepted by `/mcp` ([mcp.md](mcp.md)). |
+| `guardian-service-account` | **Outside the hierarchy.** Machine-only role assigned to `guardian-sa-*` OAuth2 `client_credentials` clients created via the API (`guardian-service-accounts` client, prefix-fenced to `guardian-sa-*`). Issues 300-second tokens with explicit resource scopes, realm scope (`all`, `specific`, `own-created`, or `owned-nodes` for a person's own agent, bounded to that person's nodes), and mandatory expiry; the sole principal accepted by `/mcp` ([mcp.md](mcp.md)). |
 
 Keycloak expands composite roles when issuing tokens; the API does not re-expand them. Assign one role per user (or both `guardian-manager` and `guardian-auditor` only when explicitly required).
 
@@ -170,7 +174,7 @@ Keycloak expands composite roles when issuing tokens; the API does not re-expand
 
 | Action | `admin` | `manager` (all) | `manager` (specific) | `auditor` | `user` |
 |---|---|---|---|---|---|
-| Read deployment status, health, `conflux` | ✓ | ✓ | redacted | ✓ | redacted |
+| Read deployment status, health, `conflux` | ✓ | redacted | redacted | ✓ | redacted |
 | Read overlay realms, nodes, telemetry | all | all | allocated sub-realms | read-only (audit/discover) | owned nodes only |
 | Read renewal history & control events | all | all | allocated sub-realms | all | |
 | Commission or revoke nodes; assign owner | all | all | allocated sub-realms | | |
@@ -178,13 +182,15 @@ Keycloak expands composite roles when issuing tokens; the API does not re-expand
 | Mint, rename, or archive an overlay realm | ✓ | | | | |
 | Block/unblock nodes; view or move compartments | ✓ | | | | |
 | Set advertised subnets; issue CLI control credentials | ✓ | all | allocated sub-realms | | |
-| Read flow records & PQC inventory | all | all | allocated sub-realms | all | |
-| Read People directory (`GET /accounts`) | ✓ | ✓ | owners only | ✓ | |
-| Read account/PKI/control/Keycloak audit logs & Audit | ✓ | | | ✓ | |
-| Read certificates, authorities, TLS endpoints | ✓ | ✓ | | ✓ | |
-| Issue/renew certificates; watch/probe endpoints | ✓ | ✓ | | | |
-| Revoke certificates; manage authorities; publish CRLs | ✓ | | | | |
-| Manage accounts, service accounts, Stack & compliance, Settings | ✓ | | | | |
+| Read flow records & PQC inventory | all | all | allocated sub-realms | all | owned nodes' flow records only |
+| Read People directory (`GET /accounts`) | ✓ | users owning a node in their realms | users owning a node in their realms | ✓ | |
+| Run those users; make a user with a node | ✓ | ✓ | operated sub-realms | | |
+| Read and run service accounts | ✓ | within what they hold | within their privileges and operated sub-realms | read | |
+| Read account/PKI/control logs (Activity) | ✓ | their own reach | their own reach | ✓ | |
+| Read Keycloak's records and the Audit product | ✓ | read | read | ✓ | |
+| Read certificates, authorities, TLS endpoints | ✓ | those they made | those they made | ✓ | |
+| Make authorities; issue, renew, revoke; publish CRLs; watch/probe endpoints | ✓ | their own | their own | | |
+| Give a role or realm scope; Stack & compliance, Settings | ✓ | | | | |
 
 Notes on key boundaries:
 

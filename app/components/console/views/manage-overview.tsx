@@ -50,14 +50,14 @@ import { ReadError } from "@/components/console/states"
 export function ManageOverviewView() {
   const g = useConsole()
   const brokered = g.deployment.identityMode === "brokered"
-  const creates = g.can.realm && !brokered
+  const creates = g.can.people && !brokered
   const header = (
     <PageHeader title="Manage" description="Accounts, roles, node ownership and certificates.">
       {g.can.pkiManage && <IssueCertificateButton variant={creates ? "outline" : "default"} />}
       {g.can.manage && creates && (
         <Button onClick={() => g.openModal({ kind: "new-account" })}>
           <PlusIcon data-icon="inline-start" />
-          Create account
+          {g.isAdmin ? "Create account" : "Create user"}
         </Button>
       )}
     </PageHeader>
@@ -298,7 +298,7 @@ function AccountsNeedingAttention({
     const need = accountNeed(a)
     if (!need) return []
     if (need.level === "high") {
-      const may = changeable(a, g.can.realm, brokered)
+      const may = changeable(a, g.can.people, brokered, g.isAdmin)
       return [
         {
           ...item(a, need.level, need.said, need.why),
@@ -462,7 +462,7 @@ function CertificatesToRenew({ certs, pending, error, className }: { certs: ApiC
         </span>,
       ],
       open: { onOpen: () => g.openCertificate(c.serial) },
-      ...(g.can.pkiManage
+      ...(g.can.pkiManage && c.mayChange
         ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
         : {}),
     }))

@@ -1,5 +1,13 @@
-import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
+import {
+  Controller,
+  forwardRef,
+  Get,
+  Inject,
+  Query,
+  StreamableFile,
+} from '@nestjs/common';
 
+import { AccountsService } from '../accounts/accounts.service';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { RealmAccessService } from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
@@ -20,18 +28,47 @@ function signInFilter({ type, user }: SignInQueryDto): SignInFilter {
 
 /**
  * Keycloak's own records of who signed in and what was changed in it, kept by
- * guardian for as long as its database is. Reading is `auditor`, like every
- * other record.
+ * guardian for as long as its database is. Reading is the Audit product's:
+ * an auditor's, and every manager's (Q5), the sign-ins of the people in their
+ * realms and their own alone (3.5).
  */
 @Controller('audit')
 export class AuditController {
   constructor(
     private readonly audit: AuditService,
     private readonly realmAccess: RealmAccessService,
+    // Accounts reads these records too (last sign-in, lockout): the modules
+    // need each other.
+    @Inject(forwardRef(() => AccountsService))
+    private readonly accounts: AccountsService,
   ) {}
 
-  private assertAllRealms(user: GuardianPrincipal): Promise<void> {
-    return this.realmAccess.assertAllRealms(
+  /**
+   * Whose sign-ins a reader sees: everyone's to an admin, an auditor or a
+   * service account of every realm; a manager's, those of the users who own
+   * a node in a realm they operate (no other role's, as their People list),
+   * and their own.
+   */
+  private async signInScope(
+    user: GuardianPrincipal,
+    query: SignInQueryDto,
+  ): Promise<SignInFilter> {
+    const filter = signInFilter(query);
+    if (
+      this.realmAccess.isServiceAccount(user) ||
+      this.realmAccess.readsEveryone(user)
+    ) {
+      return filter;
+    }
+    const owners = (await this.realmAccess.managedPeople(user)) ?? [];
+    const users = await this.accounts.usersAmong(
+      owners.filter((p) => p !== user.subject),
+    );
+    return { ...filter, users: [...users, user.subject] };
+  }
+
+  private assertReader(user: GuardianPrincipal): Promise<void> {
+    return this.realmAccess.assertStackReader(
       user,
       'Deployment-wide audit logs require access to all realms.',
     );
@@ -43,7 +80,7 @@ export class AuditController {
   async records(
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<KeycloakRecordsView> {
-    await this.assertAllRealms(user);
+    await this.assertReader(user);
     return this.audit.records();
   }
 
@@ -54,8 +91,11 @@ export class AuditController {
     @Query() query: SignInQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<SignInView>> {
-    await this.assertAllRealms(user);
-    return this.audit.signIns(toRange(query), signInFilter(query));
+    await this.assertReader(user);
+    return this.audit.signIns(
+      toRange(query),
+      await this.signInScope(user, query),
+    );
   }
 
   @Get('sign-ins.csv')
@@ -64,10 +104,10 @@ export class AuditController {
     @Query() query: SignInQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.assertAllRealms(user);
+    await this.assertReader(user);
     const range = toRange(query);
     return streamedAttachment(
-      await this.audit.signInsCsv(range, signInFilter(query)),
+      await this.audit.signInsCsv(range, await this.signInScope(user, query)),
       'text/csv; charset=utf-8',
       rangeFilename('sign-ins', range.from, range.to, 'csv'),
     );
@@ -80,7 +120,7 @@ export class AuditController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<Page<KeycloakChangeView>> {
-    await this.assertAllRealms(user);
+    await this.assertReader(user);
     return this.audit.keycloakChanges(toRange(query));
   }
 
@@ -90,7 +130,7 @@ export class AuditController {
     @Query() query: RangeQueryDto,
     @CurrentUser() user: GuardianPrincipal,
   ): Promise<StreamableFile> {
-    await this.assertAllRealms(user);
+    await this.assertReader(user);
     const range = toRange(query);
     return streamedAttachment(
       await this.audit.keycloakChangesCsv(range),

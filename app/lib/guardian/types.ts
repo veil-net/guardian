@@ -21,9 +21,9 @@
  */
 export const ROLE_LADDER = [
   { role: "admin", id: "guardian-admin", word: "Admin", what: "Manages realms, accounts, stack settings and compliance." },
-  { role: "manager", id: "guardian-manager", word: "Manager", what: "Operates all realms or allocated sub-realms, commissions nodes and assigns owners." },
+  { role: "manager", id: "guardian-manager", word: "Manager", what: "Runs all realms or allocated sub-realms: their nodes, users, service accounts and the certificates they made." },
   { role: "auditor", id: "guardian-auditor", word: "Auditor", what: "Internal auditing, compliance evidence, discovery and read-only records." },
-  { role: "user", id: "guardian-user", word: "User", what: "Read-only access to assigned nodes and enrolment manifest download." },
+  { role: "user", id: "guardian-user", word: "User", what: "Sees their own nodes and downloads their manifests, with an AI agent bounded to those nodes." },
 ] as const
 
 /** A role of the ladder, as the console names it. */
@@ -93,7 +93,8 @@ export type Permission =
   | "stack:read"
   | "stack:write"
 
-export type RealmScope = "all" | "specific" | "own-created"
+/** A service account's realm boundary; `owned-nodes` is a user's AI agent's, which sees only its owner's nodes. */
+export type RealmScope = "all" | "specific" | "own-created" | "owned-nodes"
 
 /** One resource entry from the API's authoritative RBAC resource catalogue. */
 export interface ResourceCatalogueEntry {
@@ -259,6 +260,19 @@ export const SERVICE_ACCOUNT_SCOPES: readonly ServiceAccountScope[] = SERVICE_AC
   r.serviceAccount.map((a) => `${r.id}:${a}` as ServiceAccountScope)
 )
 
+/**
+ * The catalogue an owner chooses their agent's privileges from, or a manager a
+ * service account's: what their role holds, and what it holds already (so
+ * nothing it has is hidden).
+ */
+export function heldCatalogue(mayHold: readonly string[], holds: readonly string[]): ResourceCatalogueEntry[] {
+  const offered = (id: string, a: "read" | "write") => mayHold.includes(`${id}:${a}`) || holds.includes(`${id}:${a}`)
+  return SERVICE_ACCOUNT_RESOURCE_CATALOGUE.filter((r) => offered(r.id, "read") || offered(r.id, "write")).map((r) => ({
+    ...r,
+    serviceAccount: r.serviceAccount.filter((a) => a === "read" || offered(r.id, a)),
+  }))
+}
+
 export interface ResourceCapabilitySummary {
   id: string
   label: string
@@ -376,6 +390,10 @@ export interface Deployment {
   tls: "internal" | "own" | "acme"
   /** `NODE_BASE`: the Node image the API and the console run on. */
   nodeBase: string
+  /** `GUARDIAN_INGRESS`: whether browsers and nodes reach the stack directly or through a Cloudflare tunnel. */
+  ingress: "direct" | "cloudflare"
+  /** `GUARDIAN_PROTECT` and `GUARDIAN_AUDIT`: which products the console shows beside Discover and Manage. */
+  products: Products
   /** `GUARDIAN_CONSOLE_CONTROL`: whether operators act on nodes from the console or with the CLI. */
   control: "console" | "cli"
   /** What this guardian's own delegation grants; null when it could not be read. */
@@ -439,6 +457,15 @@ export interface NodeFallback {
   path: string
 }
 
+/**
+ * The products this deployment's console shows beside Discover and Manage, which
+ * are always there. Off hides a product's screens alone: the API answers the same.
+ */
+export interface Products {
+  protect: boolean
+  audit: boolean
+}
+
 /** A commissioned machine. Its role follows from the overlay realm it sits in. */
 export interface ConfluxNode {
   id: string
@@ -450,6 +477,8 @@ export interface ConfluxNode {
   gateway: boolean
   /** Internet exit hint for gateway member nodes. */
   exit: boolean
+  /** An observer: runs `conflux observe`, with no anchor and no overlay address. */
+  observer: boolean
   /** Stream-fallback listener settings (genesis nodes only; null on members). */
   fallback: NodeFallback | null
   /** Null when sealed: the API never returns a node's taints. */

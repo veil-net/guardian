@@ -11,7 +11,7 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { Turns } from '../common/turns';
@@ -53,6 +53,7 @@ import {
 } from '../database/database.module';
 import {
   accountEvents,
+  accountOnboarding,
   accountRealmScopes,
   nodes,
   realmMembers,
@@ -89,6 +90,12 @@ interface Inspected {
   protected: string | null;
   /** Holds guardian-external-auditor, which guardian neither grants nor takes away. */
   externalAuditor: boolean;
+}
+
+/** A manager's account record: what was done to the people they answer for, and what they did. */
+export interface RecordScope {
+  subjects: string[];
+  actor: string;
 }
 
 /**
@@ -170,7 +177,8 @@ export class AccountsService
     for (const subject of owners) {
       let owner: { subject: string; username?: string; roles: GuardianRole[] };
       try {
-        owner = { subject, ...(await this.holds(subject)) };
+        const { username, roles } = await this.holds(subject);
+        owner = { subject, username, roles };
       } catch (error) {
         this.logger.warn(
           `Could not ask Keycloak about ${subject}, whose AI agent waits for the next hour: ${String(error)}`,
@@ -190,13 +198,30 @@ export class AccountsService
   }
 
   /**
+   * The roles a person holds now, as Keycloak has them: none once they are
+   * disabled or gone. Keycloak being unreachable is thrown, never guessed.
+   */
+  async rolesOf(subject: string): Promise<GuardianRole[]> {
+    return (await this.holds(subject)).roles;
+  }
+
+  /**
+   * As `rolesOf`, but null once Keycloak no longer has the person at all:
+   * a disabled account is still there, and holds nothing.
+   */
+  async rolesIfThere(subject: string): Promise<GuardianRole[] | null> {
+    const held = await this.holds(subject);
+    return held.gone ? null : held.roles;
+  }
+
+  /**
    * What a person holds now, as Keycloak has it: their role, or nothing once
    * they are disabled or Keycloak no longer has them. Any other failure is
    * thrown: nobody is narrowed on a guess.
    */
   private async holds(
     subject: string,
-  ): Promise<{ username?: string; roles: GuardianRole[] }> {
+  ): Promise<{ username?: string; roles: GuardianRole[]; gone?: true }> {
     try {
       const user = await this.keycloak.getUser(subject);
       const { role } = await this.inspect(user);
@@ -205,7 +230,7 @@ export class AccountsService
         roles: user.enabled && role ? [role] : [],
       };
     } catch (error) {
-      if (error instanceof NotFoundException) return { roles: [] };
+      if (error instanceof NotFoundException) return { roles: [], gone: true };
       throw error;
     }
   }
@@ -285,7 +310,13 @@ export class AccountsService
    * audit metadata). Excludes service accounts, disabled accounts, and
    * `guardian-external-auditor` accounts.
    */
-  async owners(): Promise<OwnerDirectoryEntry[]> {
+  async owners(
+    /**
+     * Kept to those it names, by each one's highest role: a manager's own
+     * directory, the users they answer for and themselves.
+     */
+    keep: (id: string, role: GuardianRole | null) => boolean = () => true,
+  ): Promise<OwnerDirectoryEntry[]> {
     const users = (await this.keycloak.listUsers()).filter(
       (u) => !isServiceAccount(u) && u.enabled,
     );
@@ -294,7 +325,9 @@ export class AccountsService
     );
     return users
       .filter(
-        (_u, i) => !rolesByUser[i].some((r) => r.name === EXTERNAL_AUDITOR),
+        (u, i) =>
+          !rolesByUser[i].some((r) => r.name === EXTERNAL_AUDITOR) &&
+          keep(u.id, highest(rolesByUser[i].map((r) => r.name))),
       )
       .map((u) => ({
         id: u.id,
@@ -304,6 +337,33 @@ export class AccountsService
         enabled: u.enabled,
       }))
       .sort((a, b) => a.username.localeCompare(b.username));
+  }
+
+  /**
+   * Which of these are users a manager may answer for: whose highest role is
+   * user, and no outside auditor. Asked of Keycloak one by one, so a manager's
+   * own people cost what they number.
+   */
+  async usersAmong(ids: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(ids)];
+    const rolesByUser = await inBatches(unique, CONCURRENCY, (id) =>
+      this.keycloak
+        .effectiveRealmRoles(id)
+        .catch((error: unknown): KeycloakRole[] => {
+          // One deleted since its node was handed on is no one's to answer for.
+          if (error instanceof NotFoundException) return [];
+          throw error;
+        }),
+    );
+    return new Set(
+      unique.filter((_, i) => {
+        const names = rolesByUser[i].map((r) => r.name);
+        return (
+          !names.includes(EXTERNAL_AUDITOR) &&
+          highest(names) === GuardianRole.User
+        );
+      }),
+    );
   }
 
   /** The list's view of each of these accounts: one pipeline for many or one. */
@@ -455,6 +515,8 @@ export class AccountsService
     id: string,
     body: UpdateAccountDto,
     actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
   ): Promise<AccountView> {
     if (
       body.role === undefined &&
@@ -467,6 +529,7 @@ export class AccountsService
     }
 
     return this.changes.run(async () => {
+      await within?.();
       const { user, inspected } = await this.target(id, actor);
 
       const currentRole: AssignableRole | null = inspected.role;
@@ -611,10 +674,13 @@ export class AccountsService
   async resetPassword(
     id: string,
     actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
   ): Promise<{ temporaryPassword: string }> {
     this.standaloneOnly('given new passwords');
 
     return this.changes.run(async () => {
+      await within?.();
       const { user } = await this.target(id, actor);
       const password = temporaryPassword();
 
@@ -629,10 +695,16 @@ export class AccountsService
     });
   }
 
-  async remove(id: string, actor: Actor): Promise<void> {
+  async remove(
+    id: string,
+    actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
+  ): Promise<void> {
     this.standaloneOnly('deleted');
 
     await this.changes.run(async () => {
+      await within?.();
       const { user, inspected } = await this.target(id, actor);
       if (inspected.role === GuardianRole.Admin && user.enabled) {
         await this.assertAnotherAdmin(id);
@@ -653,7 +725,21 @@ export class AccountsService
         },
       );
       await this.clearManagerScope(id, actor);
-      await this.follow(id, user.username, [], actor, 'account was deleted');
+      try {
+        await this.follow(id, user.username, [], actor, 'account was deleted');
+      } finally {
+        // Its answer to "Connect your AI" goes with it, whatever the agent
+        // did. A subject is never reused, so a row left behind asks no one
+        // anything: logged, not thrown over what the agent's follow says.
+        await this.db
+          .delete(accountOnboarding)
+          .where(eq(accountOnboarding.subject, id))
+          .catch((error: unknown) =>
+            this.logger.warn(
+              `Could not forget ${user.username}'s answer to "Connect your AI": ${String(error)}`,
+            ),
+          );
+      }
     });
   }
 
@@ -713,8 +799,14 @@ export class AccountsService
    * it takes nothing away. Allowed in brokered mode too: a lockout is
    * Keycloak's, whoever holds the account.
    */
-  async unlock(id: string, actor: Actor): Promise<AccountView> {
+  async unlock(
+    id: string,
+    actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
+  ): Promise<AccountView> {
     return this.changes.run(async () => {
+      await within?.();
       const { user, inspected } = await this.target(id, actor);
       await this.change(actor, 'unlocked', user, {}, () =>
         this.keycloak.unlock(id),
@@ -736,8 +828,14 @@ export class AccountsService
   }
 
   /** Ends every session the account has; it signs in again to go on. */
-  async signOut(id: string, actor: Actor): Promise<void> {
+  async signOut(
+    id: string,
+    actor: Actor,
+    /** The caller's check, run first inside the change's own turn. */
+    within?: () => Promise<void>,
+  ): Promise<void> {
     await this.changes.run(async () => {
+      await within?.();
       const { user } = await this.target(id, actor);
 
       await this.change(actor, 'signed-out', user, {}, () =>
@@ -747,13 +845,19 @@ export class AccountsService
   }
 
   /** The record over a period, a page at a time, newest first. */
-  async events(range: Range): Promise<Page<AccountEventView>> {
-    const rows = await this.readEvents(this.db, range, range.limit + 1);
+  async events(
+    range: Range,
+    scope: RecordScope | null = null,
+  ): Promise<Page<AccountEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1, scope);
     return toPage(rows, range.limit, toAccountEventView);
   }
 
   /** The record over a period as CSV, however long; see `streamCsv`. */
-  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+  eventsCsv(
+    range: Pick<Range, 'from' | 'to'>,
+    scope: RecordScope | null = null,
+  ): Readable {
     return streamCsv(this.db, {
       header: [
         'at',
@@ -765,7 +869,7 @@ export class AccountsService
         'source_addr',
       ],
       read: (tx, cursor, limit) =>
-        this.readEvents(tx, { ...range, cursor }, limit),
+        this.readEvents(tx, { ...range, cursor }, limit, scope),
       cells: (row) => {
         const e = toAccountEventView(row);
         return [
@@ -785,11 +889,24 @@ export class AccountsService
     db: Database | Transaction,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    scope: RecordScope | null = null,
   ) {
     return db
       .select()
       .from(accountEvents)
-      .where(and(...rangeWhere(accountEvents.at, accountEvents.id, range)))
+      .where(
+        and(
+          ...rangeWhere(accountEvents.at, accountEvents.id, range),
+          scope
+            ? or(
+                eq(accountEvents.actorSubject, scope.actor),
+                scope.subjects.length > 0
+                  ? inArray(accountEvents.targetSubject, scope.subjects)
+                  : undefined,
+              )
+            : undefined,
+        ),
+      )
       .orderBy(...newestFirst(accountEvents.at, accountEvents.id))
       .limit(limit);
   }
@@ -1150,6 +1267,18 @@ function lockAccount(
 }
 
 /**
+ * Holds a node's present owner until the transaction ends (`lockAccount`), so
+ * a check of what a node's deletion leaves them runs one at a time. A
+ * hand-over holds them through `holdOwner`'s `also`, in order with the new one.
+ */
+export function holdAccount(
+  tx: Pick<Transaction, 'execute'>,
+  subject: string,
+): Promise<void> {
+  return lockAccount(tx, subject);
+}
+
+/**
  * How long a deletion recorded `pending` may still be under way: Keycloak's
  * longest answer to the call (`CALL_MS`), and a margin for the record's own
  * writes around it. One older was answered, and its record not settled -- the
@@ -1170,8 +1299,15 @@ export const DELETION_UNDER_WAY_MS = CALL_MS + 20_000;
 export async function holdOwner(
   tx: Pick<Transaction, 'execute' | 'select'>,
   owner: { subject: string; username: string | null },
+  /**
+   * Another account to hold with it (a node's present owner): both are
+   * taken in one order, by subject, so two hand-overs the opposite ways
+   * never each hold what the other waits for.
+   */
+  also?: string,
 ): Promise<void> {
-  await lockAccount(tx, owner.subject);
+  const held = [...new Set([owner.subject, ...(also ? [also] : [])])].sort();
+  for (const subject of held) await lockAccount(tx, subject);
   const deletions = await tx
     .select({
       outcome: sql<string>`${accountEvents.details}->>'outcome'`,

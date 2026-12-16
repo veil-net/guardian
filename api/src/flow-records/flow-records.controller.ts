@@ -79,9 +79,9 @@ export class RecordIdPipe implements PipeTransform<string, number> {
  * observed.
  *
  * **`flow-records:read`**: an auditor, a manager in their realms, an admin,
- * and a service account granted it. Never a `user`: a record names the
- * process, PID, user and client address behind a flow, which no other route
- * shows.
+ * and a service account granted it; a `user` reads only the records of the
+ * nodes they own (`nodeOwnerOf`), since a record names the process, PID,
+ * user and client address behind a flow.
  *
  * **Scoped as every realm route is**: the realm by its id (404 if there is
  * none, or it is not the caller's), and its own nodes' records, not its

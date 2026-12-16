@@ -33,6 +33,36 @@ export async function asRole(
 }
 
 /**
+ * The fixture console with products turned off, as GUARDIAN_PROTECT=off and
+ * GUARDIAN_AUDIT=off turn them off: the `guardian_fixture_off` cookie, which
+ * only the fixture mode reads. Call it before the first navigation.
+ */
+export async function productsOff(page: Page, ...off: ("protect" | "audit")[]) {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_off", value: off.join(","), url }])
+}
+
+/**
+ * The fixture console as a new account sees it at its first sign-in: no AI
+ * agent yet, and "Connect your AI" not answered. The `guardian_fixture_fresh`
+ * cookie, which only the fixture mode reads; call it before the first navigation.
+ */
+export async function freshAccount(page: Page) {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_fresh", value: "1", url }])
+}
+
+/**
+ * The fixture console as a brokered stack's: people sign in at the agency's
+ * identity provider, which Keycloak brokers. The `guardian_fixture_brokered`
+ * cookie, which only the fixture mode reads; call it before the first navigation.
+ */
+export async function brokered(page: Page) {
+  const url = base.info().project.use.baseURL ?? "http://localhost:3210"
+  await page.context().addCookies([{ name: "guardian_fixture_brokered", value: "1", url }])
+}
+
+/**
  * The console as a guardian with GUARDIAN_CONSOLE_CONTROL=off shows it. The
  * fixture deployment acts from the console, so `/guardian` is answered with
  * `control: "cli"`; call it before the first navigation.

@@ -109,10 +109,17 @@ forks, and no paid tier anywhere.
     implies `read`). Four human roles in a two-branch hierarchy under
     `guardian-admin` (`admin ⊃ manager ⊃ user` and `admin ⊃ auditor`; `manager`
     is scoped to `all` realms or `specific` active allocated sub-realms in
-    `account_realm_scopes` + `realm_members`; `auditor` is standalone read-only
+    `account_realm_scopes` + `realm_members`, and is an admin of the realms it
+    operates but for the realms themselves: it runs the users owning a node
+    there (making one only with a node), the service accounts within its
+    realms and privileges, and the authorities, certificates and TLS endpoints
+    it made, reads Activity in that reach and the Audit product whole, and is
+    never told the delegation above (`GET /guardian`'s summary); `auditor` is standalone read-only
     across the catalogue except `stack`; `user` is strictly scoped to owned
-    nodes with read + enrolment manifest download; `user` holds no
-    `flow-records` or `findings`, and `inventory:write`, an agent's published
+    nodes with read + enrolment manifest download, and reads the flow records
+    those nodes made and the findings about them alone (`nodeOwnerOf`); its
+    `findings:write` is its agent's, never a person's change; `user` holds no
+    `inventory`, and `inventory:write`, an agent's published
     plan and narrative, is an admin's or a service account's alone) resolve
     deterministically through `ROLE_PERMISSIONS`, plus two out-of-ladder roles:
     `guardian-external-auditor` (invited audit workspaces) and
@@ -142,11 +149,13 @@ forks, and no paid tier anywhere.
     people decide what happens to them. Nothing in a finding acts on a node: a
     suggested block is a button for a person whose role allows it, and an agent
     blocks only by calling `block_node` itself with `node-control:write`.
-    Each admin or manager may link one agent, a service account of their own
-    that never holds more than they do (a manager's: their realms, no plan, no
-    blocking), and comes down with them when an admin changes their role,
-    realms or account; with every task off it is disabled. Its runs and
-    schedule are its own, findings are shared per realm.
+    Each admin, manager or user may link one agent, a service account of their
+    own that never holds more than they do (a manager's: their realms, no plan,
+    no blocking; a user's: realm boundary `owned-nodes`, their own nodes alone,
+    hunting only, and findings only about those nodes), and comes down with
+    them when an admin changes their role, realms or account; with every task
+    off it is disabled. Its runs and schedule are its own, findings are shared
+    per realm.
     Claude and ChatGPT link it by OAuth (code + PKCE, the agent's own client id
     and secret): the owner alone approves, and the token is the agent's own
     Keycloak token, so guardian's roles decide what it does.

@@ -175,7 +175,7 @@ const SEEDS: Seed[] = [
   { cn: "vpn.office.example.gov", profile: "server", alg: "ecdsa-p256", ca: 0, issued: -90, days: 365, revoked: { days: -45, reason: "keyCompromise" } },
   { cn: "staging.office.example.gov", profile: "server", alg: "ml-dsa-65", ca: 0, issued: -100, days: 90 },
   { cn: "bench-1.lab.example.gov", profile: "server", alg: "ml-dsa-65", ca: 1, issued: -33, days: 30, by: "m.hale" },
-  { cn: "bench-2.lab.example.gov", profile: "server", alg: "ml-dsa-65", ca: 1, issued: -4, days: 60, by: "m.hale" },
+  { cn: "bench-2.lab.example.gov", profile: "server", alg: "ml-dsa-65", ca: 1, issued: -4, days: 60, by: "r.okafor" },
 ]
 
 const statusOf = (c: Pick<ApiCertificate, "revokedAt" | "notAfter">): CertStatus => {
@@ -223,6 +223,7 @@ export function createFixturePki() {
       replaces: null,
       replacedBy: null,
       servedOn: [],
+      mayChange: true,
     }
     cert.status = statusOf(cert)
     details.set(cert.serial, { sha256: colonHex(`${s.cn}:sha256`, 32), spkiSha256: colonHex(`${s.cn}:spki`, 32), sourceAddr: "10.4.0.12" })
@@ -278,8 +279,10 @@ export function createFixturePki() {
       served: served ? { serial: served.serial, commonName: served.commonName } : null,
     }
     if (served) {
-      record("served", served.serial, null, at(-2, 9, 40), { host: e.host, port: e.port, replacing: "ECDSA P-256" })
-      record(e.outcome === "holds" ? "probe-held" : "probe-failed", served.serial, null, at(-1, 9, 42), { host: e.host, port: e.port, group: report.group })
+      // Who watched the endpoint when it was said, as the API keeps it on each entry (`details.watchedBy`).
+      const watchedBy = endpoint.addedBy
+      record("served", served.serial, null, at(-2, 9, 40), { host: e.host, port: e.port, replacing: "ECDSA P-256", watchedBy })
+      record(e.outcome === "holds" ? "probe-held" : "probe-failed", served.serial, null, at(-1, 9, 42), { host: e.host, port: e.port, group: report.group, watchedBy })
     }
     return endpoint
   })
@@ -302,6 +305,9 @@ export function createFixturePki() {
     servedOn: endpoints
       .filter((e) => e.served?.serial === c.serial)
       .map((e) => ({ id: e.id, host: e.host, port: e.port, serverName: e.serverName })),
+    // As the API's: either signs with its authority's key, so anyone but an admin may only for one they issued from an
+    // authority they made, judged as the writer (authorship alone: the routes still need the write privileges).
+    mayChange: changer === null || (c.issuedBy === changer && authorityOf(c.authorityId).createdBy === changer),
   })
   /** Every certificate as `GET /pki/certificates` lists it: the soonest to end first. */
   const listed = () => [...certs].sort((x, y) => x.notAfter.localeCompare(y.notAfter)).map(certificateView)
@@ -320,6 +326,43 @@ export function createFixturePki() {
   const endpointOf = (id: string) => {
     const e = endpoints.find((x) => x.id === id)
     if (!e) throw new FixtureRefusal(404, "Endpoint not found.")
+    return e
+  }
+
+  /** Who asks: the name a change is recorded under, and a manager's name when they reach only what they made. */
+  let actor = "r.okafor"
+  let only: string | null = null
+  /** Whose renewals and revocations are taken: everyone's (null) for an admin, else the caller's own. */
+  let changer: string | null = null
+  const mineA = (a: { createdBy: string }) => only === null || a.createdBy === only
+  const mineC = (c: { issuedBy: string }) => only === null || c.issuedBy === only
+  const mineE = (e: { addedBy: string }) => only === null || e.addedBy === only
+  /** As the API's `PkiController` refuses another person's to a manager: not found, as their list never showed it. */
+  const ownAuthority = (id: string) => {
+    const a = authorityOf(id)
+    if (!mineA(a)) throw new FixtureRefusal(404, "Certificate authority not found.")
+    return a
+  }
+  const ownCert = (serial: string) => {
+    const c = certOf(serial)
+    if (!mineC(c)) throw new FixtureRefusal(404, "No certificate has that serial number.")
+    return c
+  }
+  /** What an endpoint's probe said: a manager reads it of the endpoints they watched when it was said (the API's `ENDPOINT_ACTIONS`). */
+  const ENDPOINT_ACTIONS: ReadonlySet<string> = new Set([
+    "endpoint-added",
+    "endpoint-removed",
+    "served",
+    "probe-held",
+    "probe-failed",
+    "probe-unreachable",
+  ])
+  const watchedBy = (e: ApiPkiEvent) => (e.details as { watchedBy?: unknown } | null)?.watchedBy
+  /** Whether a manager sees an event of a certificate's record: one they did, or anything but what another's endpoint said (`endpointEventSeen`). */
+  const endpointEventSeen = (e: ApiPkiEvent) => only === null || e.actor === only || !ENDPOINT_ACTIONS.has(e.action) || watchedBy(e) === only
+  const ownEndpoint = (id: string) => {
+    const e = endpointOf(id)
+    if (!mineE(e)) throw new FixtureRefusal(404, "Endpoint not found.")
     return e
   }
 
@@ -360,7 +403,7 @@ export function createFixturePki() {
         })),
       },
       endpoints: endpoints.filter((e) => e.served?.serial === c.serial),
-      events: events.filter((e) => e.serial === c.serial).sort((x, y) => y.at.localeCompare(x.at)),
+      events: events.filter((e) => e.serial === c.serial && endpointEventSeen(e)).sort((x, y) => y.at.localeCompare(x.at)),
     }
   }
 
@@ -401,14 +444,15 @@ export function createFixturePki() {
       revocationReason: null,
       keyOrigin: ask.origin,
       issuedAt,
-      issuedBy: "r.okafor",
+      issuedBy: actor,
       replaces: ask.replaces,
       replacedBy: null,
       servedOn: [],
+      mayChange: true,
     }
     certs.push(cert)
     details.set(serial, { sha256: colonHex(`${serial}:sha256`, 32), spkiSha256: colonHex(`${serial}:spki`, 32), sourceAddr: "10.4.0.12" })
-    record(ask.replaces ? "renewed" : "issued", serial, "r.okafor", issuedAt, { keyOrigin: ask.origin, profile: ask.profile })
+    record(ask.replaces ? "renewed" : "issued", serial, actor, issuedAt, { keyOrigin: ask.origin, profile: ask.profile })
     return cert
   }
 
@@ -424,7 +468,7 @@ export function createFixturePki() {
         serverName: null,
         origin: "issued",
         addedAt: c.issuedAt,
-        addedBy: "r.okafor",
+        addedBy: actor,
         probedAt: null,
         outcome: null,
         report: null,
@@ -438,15 +482,25 @@ export function createFixturePki() {
   const p12 = (seed: string) => btoa(h32(seed, 600))
 
   /** `/pki/…`, as the API answers it. */
-  function route(method: string, parts: string[], query: URLSearchParams, body: unknown): unknown {
+  function route(
+    method: string,
+    parts: string[],
+    query: URLSearchParams,
+    body: unknown,
+    who: { name: string; mine: boolean; writesAll: boolean } = { name: "r.okafor", mine: false, writesAll: true }
+  ): unknown {
     const [, a, id, b, c] = parts
+    actor = who.name
+    only = who.mine ? who.name : null
+    changer = who.writesAll ? null : who.name
 
     if (a === "toolkit" && method === "GET") return { available: true, reason: null, conflux: "1.1.0" }
 
     if (a === "authorities") {
-      if (!id && method === "GET") return authorities.map(authorityView)
+      if (!id && method === "GET") return authorities.filter(mineA).map(authorityView)
       if (!id && method === "POST") {
         const ask = body as { name: string; organization?: string; purpose?: string; intermediate: boolean; rootAlgorithm?: KeyAlgorithm; issuingAlgorithm?: KeyAlgorithm; leafDays: number; crlDays: number }
+        if (typeof ask.name !== "string" || !ask.name.trim()) throw new FixtureRefusal(400, "name must be a string")
         if (authorities.some((x) => x.name === ask.name)) throw new FixtureRefusal(409, `A certificate authority named ${ask.name} already exists.`)
         const slug = caSlug(ask.name, authorities.map((x) => x.slug))
         const o = ask.organization ? `,O=${ask.organization}` : ""
@@ -476,13 +530,13 @@ export function createFixturePki() {
           },
           counts: { issued: 0, valid: 0, revoked: 0, expired: 0 },
           createdAt: new Date(getNow()).toISOString(),
-          createdBy: "r.okafor",
+          createdBy: actor,
         }
         made.tiers.forEach((t) => (t.keyClass = t.algorithm.startsWith("ML-DSA") ? "pqc" : "classical"))
         authorities.push(made)
         return authorityView(made)
       }
-      const auth = id ? authorityOf(id) : null
+      const auth = id ? ownAuthority(id) : null
       if (auth && !b && method === "GET") return authorityView(auth)
       if (auth && !b && method === "PATCH") {
         const change = body as { purpose?: string | null; leafDays?: number; crlDays?: number }
@@ -494,7 +548,7 @@ export function createFixturePki() {
       if (auth && b === "crl" && method === "POST") {
         const now = new Date(getNow())
         auth.crl = { ...auth.crl, number: auth.crl.number + 1, publishedAt: now.toISOString(), nextUpdate: new Date(now.getTime() + auth.crlDays * DAY).toISOString() }
-        record("crl-published", null, "r.okafor", now.toISOString(), { number: auth.crl.number })
+        record("crl-published", null, actor, now.toISOString(), { number: auth.crl.number })
         return authorityView(auth)
       }
       if (auth && b === "files" && c && method === "GET") {
@@ -521,10 +575,10 @@ export function createFixturePki() {
     }
 
     if (a === "certificates") {
-      if (!id && method === "GET") return listed()
+      if (!id && method === "GET") return listed().filter(mineC)
       // As the API writes it: a line per certificate in the list's order, every cell escaped.
       if (id === "export.csv" && method === "GET") {
-        const rows = listed().map((x) => [
+        const rows = listed().filter(mineC).map((x) => [
           x.serial,
           x.commonName,
           x.names.join(" "),
@@ -548,7 +602,7 @@ export function createFixturePki() {
       }
       if (!id && method === "POST") {
         const ask = body as { authorityId: string; request?: string; algorithm?: KeyAlgorithm; passphrase?: string; commonName?: string; names?: string[]; profile: CertProfile; days?: number }
-        const a = authorityOf(ask.authorityId)
+        const a = ownAuthority(ask.authorityId)
         const generated = ask.algorithm !== undefined
         if (generated && (!ask.commonName || !ask.passphrase)) {
           throw new FixtureRefusal(400, "A key generated by guardian requires a common name and a passphrase to protect the key file.")
@@ -575,7 +629,7 @@ export function createFixturePki() {
         const out: ApiIssued = { certificate: certificateView(cert), pkcs12: generated ? p12(cert.serial) : null, watching: watchFor(cert) }
         return out
       }
-      const cert = id ? certOf(id) : null
+      const cert = id ? ownCert(id) : null
       if (cert && !b && method === "GET") return detail(cert)
       if (cert && b === "files" && c && method === "GET") {
         const base = cert.commonName.toLowerCase().replace(/[^a-z0-9.-]+/g, "-")
@@ -586,6 +640,9 @@ export function createFixturePki() {
         if (c === "der") return new PkiFile({ type: "application/pkix-cert", filename: `${base}.der`, text: h32(cert.serial, 64) })
         if (c === "ca") return new PkiFile({ type: "application/x-pem-file", filename: `${a.slug}-ca.pem`, text: a.tiers.map((t) => pem("CERTIFICATE", t.subject)).reverse().join("") })
       }
+      // As the API's `fromOwnAuthority`: either signs with its authority's key, which is its maker's.
+      if (cert && (b === "renew" || b === "revoke") && method === "POST" && !mineA(authorityOf(cert.authorityId)))
+        throw new FixtureRefusal(403, "Only whoever made its authority, or an admin, renews or revokes this certificate.")
       if (cert && b === "renew" && method === "POST") {
         const ask = body as { passphrase?: string; days?: number }
         if (cert.revokedAt) throw new FixtureRefusal(409, `${cert.serial} is revoked. Issue a new certificate instead of renewing it.`)
@@ -613,22 +670,29 @@ export function createFixturePki() {
         cert.revocationReason = reason
         const auth = authorityOf(cert.authorityId)
         auth.crl = { ...auth.crl, number: auth.crl.number + 1, publishedAt: cert.revokedAt, nextUpdate: new Date(getNow() + auth.crlDays * DAY).toISOString() }
-        record("revoked", cert.serial, "r.okafor", cert.revokedAt, { reason, crlNumber: auth.crl.number })
+        record("revoked", cert.serial, actor, cert.revokedAt, { reason, crlNumber: auth.crl.number })
         return certificateView(cert)
       }
     }
 
     if (a === "endpoints") {
-      if (!id && method === "GET") return [...endpoints].sort((x, y) => x.host.localeCompare(y.host) || x.port - y.port)
+      const watched = () => endpoints.filter(mineE).sort((x, y) => x.host.localeCompare(y.host) || x.port - y.port)
+      if (!id && method === "GET") return watched()
       if (id === "probe" && !b && method === "POST") {
-        for (const e of endpoints) e.probedAt = new Date(getNow()).toISOString()
-        return [...endpoints].sort((x, y) => x.host.localeCompare(y.host) || x.port - y.port)
+        for (const e of watched()) e.probedAt = new Date(getNow()).toISOString()
+        return watched()
       }
       if (!id && method === "POST") {
         const ask = body as { host: string; port: number; serverName?: string }
         if (!/^[A-Za-z0-9.:-]+$/.test(ask.host ?? "")) throw new FixtureRefusal(400, "host must be a DNS name or an IP address, not a URL")
-        if (endpoints.some((e) => e.host === ask.host.toLowerCase() && e.port === ask.port)) {
-          throw new FixtureRefusal(409, `${ask.host}:${ask.port} is already watched.`)
+        const existing = endpoints.find((e) => e.host === ask.host.toLowerCase() && e.port === ask.port)
+        if (existing) {
+          throw new FixtureRefusal(
+            409,
+            only !== null && existing.addedBy !== only
+              ? `${ask.host}:${ask.port} is already watched by someone else; an admin sees what it serves.`
+              : `${ask.host}:${ask.port} is already watched.`
+          )
         }
         const e: ApiEndpoint = {
           id: `e1f2a3b4-c5d6-4e7f-8a9b-${String(endpoints.length + 100).padStart(12, "0")}`,
@@ -637,7 +701,7 @@ export function createFixturePki() {
           serverName: ask.serverName ?? null,
           origin: "operator",
           addedAt: new Date(getNow()).toISOString(),
-          addedBy: "r.okafor",
+          addedBy: actor,
           probedAt: new Date(getNow()).toISOString(),
           outcome: "unreachable",
           report: { problem: `dial tcp ${ask.host}:${ask.port}: connect: connection refused` },
@@ -646,7 +710,7 @@ export function createFixturePki() {
         endpoints.push(e)
         return e
       }
-      const e = id ? endpointOf(id) : null
+      const e = id ? ownEndpoint(id) : null
       if (e && b === "probe" && method === "POST") {
         e.probedAt = new Date(getNow()).toISOString()
         return e
@@ -657,14 +721,25 @@ export function createFixturePki() {
       }
     }
 
-    if (a === "events" && method === "GET") return fixturePage(events, query)
+    // A manager's: what they did, and what befell the authorities and certificates they made.
+    const recorded = () =>
+      only === null
+        ? events
+        : events.filter(
+            (e) =>
+              e.actor === only ||
+              (ENDPOINT_ACTIONS.has(e.action) && watchedBy(e) === only) ||
+              authorities.some((x) => x.id === e.authorityId && mineA(x)) ||
+              (!ENDPOINT_ACTIONS.has(e.action) && certs.some((x) => x.serial === e.serial && mineC(x)))
+          )
+    if (a === "events" && method === "GET") return fixturePage(recorded(), query)
     if (a === "events.csv" && method === "GET") {
       return new PkiFile({
         type: "text/csv; charset=utf-8",
         filename: fixtureCsvName("certificate-events", query),
         text: fixtureCsv(
           ["at", "actor", "action", "outcome", "authority_id", "serial", "details", "message", "source_addr"],
-          events,
+          recorded(),
           query,
           (e) => [e.at, e.actor, e.action, e.outcome, e.authorityId, e.serial, JSON.stringify(e.details), e.message, e.sourceAddr]
         ),

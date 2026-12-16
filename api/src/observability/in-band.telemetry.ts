@@ -176,7 +176,10 @@ export class InBandTelemetry
       this.adminNodes.observing().map(async ({ realm, client }) => {
         try {
           const nodes = await this.nodes.roster(realm.id);
-          const active = nodes.filter((node) => node.status === 'active');
+          // An observer runs no anchor, so there is nothing to ask it.
+          const active = nodes.filter(
+            (node) => node.status === 'active' && !node.observer,
+          );
           await Promise.all(
             active.map((node) => this.ask(client, node.id, node.anchorId)),
           );

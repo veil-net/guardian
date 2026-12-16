@@ -178,7 +178,8 @@ place. The header row is sentence case, muted, on the card.
   pinned there as the page scrolls; the description folds away once it does.
   Toolbars wrap. Grids fall to one column.
 - The tab bar moves between the products the role may use: Overview,
-  Discover, Protect, Manage and Audit (Overview and Protect for a user). Each
+  Discover, Protect, Manage and Audit (Overview and Protect for a user; less
+  Protect or Audit where `GUARDIAN_PROTECT` or `GUARDIAN_AUDIT` is off). Each
   leads to its product's overview, which lists the product's own pages at its
   top (`ProductPages`); Stack & compliance and Settings are in the account
   menu. Nothing sits under it: the page ends clear of it.

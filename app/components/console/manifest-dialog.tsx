@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { CodeBlock } from "@/components/console/code-block"
-import { defaultBuild, GetConflux, installLines } from "@/components/console/conflux"
+import { defaultBuild, GetConflux, installLines, observingBuilds } from "@/components/console/conflux"
 import { ManifestFile } from "@/components/console/manifest-file"
 import { Eyebrow } from "@/components/console/primitives"
 import { useConflux } from "@/hooks/use-conflux"
@@ -66,8 +66,10 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
   const genesis = realm?.depth === 0
   // The conflux this guardian serves, for the node's platform: the commands follow the build picked.
   const conflux = useConflux()
+  // An observer alone runs where anchor can capture: no BSD build is offered for one.
+  const offered = n.observer ? observingBuilds(conflux.data) : conflux.data
   const [picked, setPicked] = React.useState<string | null>(null)
-  const build = defaultBuild(conflux.data, picked)
+  const build = defaultBuild(offered, picked)
 
   return (
     <>
@@ -81,7 +83,7 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
       </DialogHeader>
 
       <div className="-mx-4 flex flex-col gap-4 overflow-y-auto px-4">
-        <GetConflux conflux={conflux.data} pending={conflux.isPending} platform={build} onPlatform={setPicked} />
+        <GetConflux conflux={offered} pending={conflux.isPending} platform={build} onPlatform={setPicked} />
 
         <section aria-label="Store the manifest" className="flex flex-col gap-2">
           <Eyebrow>2 · Store the manifest</Eyebrow>
@@ -105,15 +107,17 @@ function ManifestBody({ overlay, n }: { overlay: ManifestOverlay; n: ConfluxNode
         <section className="flex flex-col gap-2">
           <Eyebrow>3 · Install on the node</Eyebrow>
           {/* Flow records and the PQC inventory come from conflux's observer, which runs only when asked. */}
-          <CodeBlock prompt lines={installLines(build, file, n.flows, { genesis, gateway: n.gateway, exit: n.exit })} />
+          <CodeBlock prompt lines={installLines(build, file, n.flows, { genesis, gateway: n.gateway, exit: n.exit, observer: n.observer })} />
           <p className="text-xs text-muted-foreground">
-            {genesis
-              ? "The node starts in seed mode, relays for sub-realms, and renews automatically against this guardian."
-              : n.gateway
-                ? n.exit
-                  ? "The node starts in forward-only gateway mode offering internet exit, and renews automatically against this guardian."
-                  : "Replace SUBNET with the CIDR or interface to forward. The node starts in forward-only gateway mode and renews automatically against this guardian."
-                : `The node starts, renews automatically against this guardian, and keeps ${n.address ?? "its overlay address"} across reboots.`}
+            {n.observer
+              ? "The machine observes its own traffic with no anchor and no overlay address, from every boot, and renews automatically against this guardian."
+              : genesis
+                ? "The node starts in seed mode, relays for sub-realms, and renews automatically against this guardian."
+                : n.gateway
+                  ? n.exit
+                    ? "The node starts in forward-only gateway mode offering internet exit, and renews automatically against this guardian."
+                    : "Replace SUBNET with the CIDR or interface to forward. The node starts in forward-only gateway mode and renews automatically against this guardian."
+                  : `The node starts, renews automatically against this guardian, and keeps ${n.address ?? "its overlay address"} across reboots.`}
           </p>
           <div className="flex gap-2.5 text-xs">
             <span className="shrink-0 text-muted-foreground">renewalUrl</span>

@@ -1,0 +1,1 @@
+ALTER TABLE "findings" ADD COLUMN "reported_for" text;

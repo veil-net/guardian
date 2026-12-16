@@ -143,7 +143,7 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
       <SheetHeader className="gap-1 border-b px-4 py-3.5 pr-12 sm:px-5">
         <Eyebrow className="text-foreground/60">
           {n.genesis ? "Genesis node" : "Node"} ·{" "}
-          {g.can.protect ? (
+          {g.can.realmPages ? (
             <Link href={realmHref(n.realm)} onClick={() => g.closeNode()} className={cn(linkText, "text-xs font-medium underline")}>
               {n.realmName}
             </Link>
@@ -162,6 +162,11 @@ function NodeSheetBody({ n, tabRef }: { n: NodeView; tabRef: React.Ref<HTMLButto
           {n.gateway && (
             <Badge variant="secondary" className={softBadge}>
               {n.exit ? "Gateway · Internet exit" : "Gateway"}
+            </Badge>
+          )}
+          {n.observer && (
+            <Badge variant="secondary" className={softBadge}>
+              Observer only
             </Badge>
           )}
           {/* Revoked outranks blocked in the word; a block still in force is said beside it. */}
@@ -322,6 +327,8 @@ function OverviewTab({ n }: { n: NodeView }) {
                 <span className="font-sans text-muted-foreground">None · seed mode</span>
               ) : n.gateway ? (
                 <span className="font-sans text-muted-foreground">None · gateway mode</span>
+              ) : n.observer ? (
+                <span className="font-sans text-muted-foreground">None · observer only</span>
               ) : (
                 "Allocated on first renewal"
               ),

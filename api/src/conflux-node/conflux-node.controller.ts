@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Body,
   Controller,
   Delete,
@@ -14,10 +15,18 @@ import {
   Query,
 } from '@nestjs/common';
 
+import type { CreatedAccountView } from '../accounts/accounts.dto';
 import { AccountsService } from '../accounts/accounts.service';
-import { AllowRoles, CurrentUser, RequirePermission } from '../auth/decorators';
+import {
+  AllowRoles,
+  CurrentUser,
+  HumanOnly,
+  RequirePermission,
+} from '../auth/decorators';
+import { hasPermission, resolveHumanPermissions } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { CurrentActor, type Actor } from '../common/actor';
+import { AccountIdentityDto } from '../common/dto';
 import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
 import { RealmService } from '../realm/realm.service';
 import {
@@ -78,6 +87,7 @@ export class ConfluxNodeController {
       flows: body.flows,
       gateway: body.gateway,
       exit: body.exit,
+      observer: body.observer,
       fallback: body.fallback,
       issuedBy: actor,
     });
@@ -160,8 +170,10 @@ export class ConfluxNodeController {
       );
     }
     // The node's 404 before Keycloak is asked anything about the account.
+    let who: GuardianPrincipal | undefined;
     if (body.owner) {
       await this.nodes.findOne(realmId, id);
+      who = await this.assertMayHandTo(user, body.owner);
     }
     const owner = body.owner
       ? await this.accounts.ownerFor(body.owner)
@@ -173,8 +185,137 @@ export class ConfluxNodeController {
         id,
         { owner, fallback: body.fallback },
         actor,
+        who && owner
+          ? (row) => this.assertKeepsOwner(who, row, owner.subject)
+          : undefined,
       ),
     );
+  }
+
+  /**
+   * A new user who owns this node: made with a temporary password, shown once,
+   * and the node handed to them, together. How a manager makes a user, so
+   * none they make is one their People list would not show
+   * (`AccountsController`). The account is taken back if the node cannot be
+   * handed over.
+   */
+  @Post(':id/owner-account')
+  @RequirePermission('accounts:write')
+  @HumanOnly()
+  async ownerAccount(
+    @Param('realmId', new ParseUUIDPipe({ version: '4' })) realmId: string,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: AccountIdentityDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
+  ): Promise<CreatedAccountView & { node: NodeView }> {
+    await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
+    if (!hasPermission(resolveHumanPermissions(user.roles), 'nodes:write')) {
+      throw new ForbiddenException(
+        'Making a node’s owner hands the node on, which needs nodes:write.',
+      );
+    }
+    const node = await this.nodes.findOne(realmId, id);
+    // A revoked node keeps its last owner as a record: it is never handed on.
+    if (node.status !== 'active') {
+      throw new ConflictException(
+        `${node.name} is revoked, so it is not handed to anyone: make the user with a running node.`,
+      );
+    }
+    // The node's present owner kept among the manager's people, before anyone
+    // is made, and again with their account held as the node is handed on.
+    await this.assertKeepsOwner(user, node, null);
+    const made = await this.accounts.create(
+      { ...body, role: GuardianRole.User },
+      actor,
+    );
+    try {
+      const node = await this.nodes.updateNode(
+        realmId,
+        id,
+        {
+          owner: { subject: made.account.id, username: made.account.username },
+        },
+        actor,
+        (row) => this.assertKeepsOwner(user, row, made.account.id),
+      );
+      return { ...made, node: toNodeView(node) };
+    } catch (error) {
+      await this.accounts.rollbackCreatedUser(made.account.id);
+      throw error;
+    }
+  }
+
+  /**
+   * A manager hands a node only to a user they answer for (one who owns a node
+   * in a realm they operate), or keeps it; an admin, to anyone a node may be
+   * handed to. A service account hands it on as the person who made it may.
+   * Answers whose rule it was, for `assertKeepsOwner`.
+   */
+  private async assertMayHandTo(
+    user: GuardianPrincipal,
+    owner: string,
+  ): Promise<GuardianPrincipal> {
+    const who = this.realmAccess.isServiceAccount(user)
+      ? await this.creatorOf(user)
+      : user;
+    if (!who) {
+      throw new ForbiddenException(
+        'The person who made this service account no longer has an account, so it hands nodes on to no one: an admin does.',
+      );
+    }
+    if (owner === who.subject) return who;
+    const managed = await this.realmAccess.managedPeople(who);
+    if (managed === null) return who;
+    const theirs = managed.includes(owner)
+      ? await this.accounts.usersAmong([owner])
+      : new Set<string>();
+    if (!theirs.has(owner)) {
+      throw new ForbiddenException(
+        'A manager hands a node only to a user who owns a node in a realm they operate, or keeps it.',
+      );
+    }
+    return who;
+  }
+
+  /**
+   * A manager never hands away, or deletes, the node that keeps a user among
+   * their people while that user runs no node anywhere else: they would drop
+   * out of the People list with no one there to delete them but an admin.
+   * One who still runs a node elsewhere is answered for there. `next`: who it
+   * goes to (null before its new owner is made, or when it is deleted).
+   */
+  private async assertKeepsOwner(
+    who: GuardianPrincipal,
+    node: { id: string; ownerSubject: string },
+    next: string | null,
+    deleting = false,
+  ): Promise<void> {
+    const previous = node.ownerSubject;
+    if (previous === next || previous === who.subject) return;
+    const managed = await this.realmAccess.managedPeople(who);
+    if (managed === null || !managed.includes(previous)) return;
+    const still = (await this.realmAccess.managedPeople(who, node.id)) ?? [];
+    if (still.includes(previous)) return;
+    if (await this.realmAccess.runsNodeBesides(previous, node.id)) return;
+    if (!(await this.accounts.usersAmong([previous])).has(previous)) return;
+    throw new ConflictException(
+      deleting
+        ? 'This is the last node keeping its owner among your people: delete their account first.'
+        : 'This is the last node keeping its owner among your people: revoke it instead, then delete their account.',
+    );
+  }
+
+  /**
+   * The person whose rule a service account's hand-over follows: who made it,
+   * as they now are; null once their account is gone.
+   */
+  private async creatorOf(
+    user: GuardianPrincipal,
+  ): Promise<GuardianPrincipal | null> {
+    const subject = await this.realmAccess.serviceAccountCreator(user);
+    const roles = subject ? await this.accounts.rolesIfThere(subject) : null;
+    return subject && roles ? { subject, roles } : null;
   }
 
   /**
@@ -244,6 +385,12 @@ export class ConfluxNodeController {
     @CurrentActor() actor: Actor,
   ): Promise<void> {
     await this.realmAccess.assertRealmAccess(realmId, user, 'operator');
-    await this.nodes.remove(realmId, id, actor);
+    // One whose maker is gone answers for no one's people.
+    const who = this.realmAccess.isServiceAccount(user)
+      ? ((await this.creatorOf(user)) ?? { subject: user.subject, roles: [] })
+      : user;
+    await this.nodes.remove(realmId, id, actor, (row) =>
+      this.assertKeepsOwner(who, row, null, true),
+    );
   }
 }

@@ -1395,10 +1395,12 @@ describe('Guardian (e2e)', () => {
       );
       expect(coverage.nodes.map((n) => n.nodeId)).not.toContain(elsewhere);
 
+      // A user reads only their own nodes' records: owning none here, the
+      // realm is not theirs.
       await as('user')
         .post(`/realms/${realmId}/flow-records/search`)
         .send({})
-        .expect(403);
+        .expect(404);
       await as('auditor')
         .post(`/realms/${realmId}/flow-records/search`)
         .send({ from: new Date(now - 8 * 86_400_000).toISOString() })
@@ -1455,7 +1457,12 @@ describe('Guardian (e2e)', () => {
         })
         .expect(403);
       expect(JSON.stringify(refused.body)).toMatch(/service account/);
-      await as('user').get('/findings').expect(403);
+      // A user reads the findings on their own nodes: none here.
+      expect(
+        body<{ items: unknown[] }>(
+          await as('user').get('/findings').expect(200),
+        ).items,
+      ).toEqual([]);
     });
 
     it('shows each agent task never checked in, before anyone links an agent', async () => {
@@ -1496,7 +1503,8 @@ describe('Guardian (e2e)', () => {
           summary: 'A person trying.',
         })
         .expect(403);
-      await as('user').get('/agent/tasks').expect(403);
+      // A user may have an agent bounded to their own nodes (Q8 A).
+      await as('user').get('/agent/tasks').expect(200);
       // No runs yet, paged as every log; a cursor no page gave is refused.
       expect(
         body<{ items: unknown[]; next: string | null }>(
@@ -1531,7 +1539,10 @@ describe('Guardian (e2e)', () => {
       expect(
         body<unknown[]>(await as('admin').get('/agents').expect(200)),
       ).toEqual([]);
-      await as('manager').get('/agents').expect(403);
+      // A manager reads the agents of the accounts they manage: none here yet.
+      expect(
+        body<unknown[]>(await as('manager').get('/agents').expect(200)),
+      ).toEqual([]);
       // Discover's plan and blocking are an admin's, so a manager's agent holds neither.
       expect(
         JSON.stringify(
@@ -1548,7 +1559,7 @@ describe('Guardian (e2e)', () => {
         .send({ blockNodes: true })
         .expect(403);
       await as('auditor').post('/agent/tasks/hunt/on').send({}).expect(403);
-      await as('user').get('/agent/account').expect(403);
+      await as('user').get('/agent/account').expect(200);
     });
 
     it('reads it back to an auditor: the services, worst first, and who saw them', async () => {
@@ -1915,7 +1926,7 @@ describe('Guardian (e2e)', () => {
       ).toMatchObject({ available: true, reason: null });
     });
 
-    it('makes a two-tier ML-DSA authority, for an admin alone', async () => {
+    it('makes a two-tier ML-DSA authority, for a manager or an admin', async () => {
       const ask = {
         name: 'Northern Command',
         organization: 'Example',
@@ -1923,9 +1934,9 @@ describe('Guardian (e2e)', () => {
         leafDays: 90,
         crlDays: 7,
       };
-      await as('manager').post('/pki/authorities').send(ask).expect(403);
+      await as('auditor').post('/pki/authorities').send(ask).expect(403);
       authority = body<AuthorityView>(
-        await as('admin').post('/pki/authorities').send(ask).expect(201),
+        await as('manager').post('/pki/authorities').send(ask).expect(201),
       );
       expect(authority).toMatchObject({
         slug: 'northern-command',
@@ -2079,12 +2090,12 @@ describe('Guardian (e2e)', () => {
       );
     });
 
-    it('revokes for an admin alone, once, and the list it publishes says so', async () => {
+    it('revokes for its issuer or an admin, once, and the list it publishes says so', async () => {
       const path = `/pki/certificates/${requested.serial}/revoke`;
-      await as('manager').post(path).send({ reason: 'superseded' }).expect(403);
+      await as('auditor').post(path).send({ reason: 'superseded' }).expect(403);
       expect(
         body<CertificateView>(
-          await as('admin')
+          await as('manager')
             .post(path)
             .send({ reason: 'superseded' })
             .expect(200),

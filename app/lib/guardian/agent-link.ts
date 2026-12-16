@@ -25,12 +25,25 @@ export const AGENT_TASK_SCOPES: Record<AgentTask, readonly ServiceAccountScope[]
 /** "Let the agent block nodes itself": the API's `BLOCK_SCOPE`. */
 export const AGENT_BLOCK_SCOPE: ServiceAccountScope = "node-control:write"
 
-/** What an agent's tasks and its block switch need, as the API's `needs` counts it. */
-export function agentNeeds(tasks: readonly AgentTask[], block: boolean): ServiceAccountScope[] {
+/** What a user reads of the base: no inventory, as their role holds none (the API's `ownerNeeds`). */
+const USER_READS_NOT: readonly ServiceAccountScope[] = ["inventory:read"]
+
+/**
+ * What an agent's tasks and its block switch need, as the API's `needs` counts
+ * it; for a user's agent (`user`), less the base reads its owner does not hold.
+ */
+export function agentNeeds(tasks: readonly AgentTask[], block: boolean, user = false): ServiceAccountScope[] {
   const out = new Set<ServiceAccountScope>(AGENT_BASE_SCOPES)
+  if (user) for (const s of USER_READS_NOT) out.delete(s)
   for (const t of tasks) for (const s of AGENT_TASK_SCOPES[t]) out.add(s)
   if (block) out.add(AGENT_BLOCK_SCOPE)
   return [...out]
+}
+
+/** What an admin chose on Service accounts: taken off stays off, given stays given (the API's `AdminChoices`). */
+export interface AgentAdminChoices {
+  withheld: readonly string[]
+  granted: readonly string[]
 }
 
 /**
@@ -38,18 +51,28 @@ export function agentNeeds(tasks: readonly AgentTask[], block: boolean): Service
  * API's `scopesAfter` works them out: what `before` needed comes off, what
  * `after` needs goes on, and anything an admin gave it by hand stays. A write a
  * task needs stands for its read, so that read is not kept beside it; a read an
- * admin gave by hand is, so it stays when the write goes.
+ * admin gave by hand is, so it stays when the write goes. What goes on is only
+ * what its owner may hold (`within`), and what an admin took off never does.
  */
 export function agentScopesAfter(
   current: readonly string[],
   before: { tasks: readonly AgentTask[]; block: boolean },
-  after: { tasks: readonly AgentTask[]; block: boolean }
+  after: { tasks: readonly AgentTask[]; block: boolean },
+  within: (scope: ServiceAccountScope) => boolean = () => true,
+  admin: AgentAdminChoices = { withheld: [], granted: [] }
 ): ServiceAccountScope[] {
   const had = new Set<string>(agentNeeds(before.tasks, before.block))
-  const byHand = new Set(current.filter((s) => !had.has(s)))
-  const held = new Set([...byHand, ...agentNeeds(after.tasks, after.block)])
+  const byHand = new Set(current.filter((s) => !had.has(s) || admin.granted.includes(s)))
+  const held = new Set<string>([
+    ...byHand,
+    ...agentNeeds(after.tasks, after.block).filter(within),
+    ...SERVICE_ACCOUNT_SCOPES.filter((p) => admin.granted.includes(p) && within(p)),
+  ])
   return SERVICE_ACCOUNT_SCOPES.filter(
-    (p) => held.has(p) && (byHand.has(p) || !(p.endsWith(":read") && held.has(`${p.slice(0, -":read".length)}:write`)))
+    (p) =>
+      held.has(p) &&
+      !admin.withheld.includes(p) &&
+      (byHand.has(p) || !(p.endsWith(":read") && held.has(`${p.slice(0, -":read".length)}:write`)))
   )
 }
 

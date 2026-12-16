@@ -43,9 +43,11 @@ const LISTED = 3
 export function OverviewView() {
   const g = useConsole()
   const router = useRouter()
+  // An auditor's home is Audit, or Discover where this console shows no Audit.
+  const home = g.can.audit ? "/audit" : "/discover"
   React.useEffect(() => {
-    if (g.isAuditorOnly) router.replace("/audit")
-  }, [g.isAuditorOnly, router])
+    if (g.isAuditorOnly) router.replace(home)
+  }, [g.isAuditorOnly, home, router])
   if (g.isAuditorOnly) return null
   return (
     <RequireCredential>
@@ -59,17 +61,24 @@ function Overview() {
   const { tiles, attention } = useOverview()
   const realms = g.realms.length
 
-  const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
-  const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
+  // With Protect off, a machine joins as an observer, from a sub-realm: Discover's dialog.
+  const observing = !g.products.protect
+  const commissionRealm = observing
+    ? g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id))
+    : (g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id)))
+  const openCommission = () =>
+    commissionRealm && g.openModal({ kind: observing ? "commission-observer" : "commission", realmId: commissionRealm.id })
 
   return (
     <Page>
       <PageHeader
         title="Overview"
         description={
-          realms === 0
-            ? "Security posture for your account."
-            : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
+          g.isUserOnly
+            ? "Your nodes, and what needs your attention."
+            : realms === 0
+              ? "Security posture for your account."
+              : `Security posture across ${realms === 1 ? "1 realm" : `all ${realms} realms`}.`
         }
       >
         {g.can.discoverGlobal && (
@@ -82,7 +91,7 @@ function Overview() {
         {g.can.commission && commissionRealm && (
           <Button onClick={openCommission}>
             <PlusIcon data-icon="inline-start" />
-            Commission node
+            {observing ? "Commission observer" : "Commission node"}
           </Button>
         )}
       </PageHeader>
@@ -91,10 +100,14 @@ function Overview() {
 
       <div className="flex flex-wrap items-start gap-4">
         <AttentionList items={attention} className="min-w-0 grow-999 basis-140" />
-        <div className="flex min-w-0 grow basis-80 flex-col gap-4">
-          {!g.scopedManager && !g.isUserOnly && <CredentialCard />}
-          <PlatformCard />
-        </div>
+        {/* A user sees what their nodes need: the platform is managers' and admins'; the realm credential, whose
+            dates only the stack's full status carries, an admin's and an auditor's. */}
+        {!g.isUserOnly && (
+          <div className="flex min-w-0 grow basis-80 flex-col gap-4">
+            {g.can.readsEveryone && <CredentialCard />}
+            <PlatformCard />
+          </div>
+        )}
       </div>
     </Page>
   )
@@ -102,6 +115,24 @@ function Overview() {
 
 /** Within a level, the fleet first: a node is what an operator acts on soonest. */
 const PRODUCT_ORDER: Record<string, number> = { Protect: 0, Discover: 1, Manage: 2, Audit: 3 }
+
+/**
+ * A fleet item as a console with no Protect says it: a machine is an observer, opened in place or from Discover's
+ * list; a sub-realm's delegation leads to the observers it carries; the stack's own credential to Settings, an
+ * admin's; refused renewals, whose record is Protect's, are read, not opened.
+ */
+const observed =
+  (admin: boolean) =>
+  (x: AttentionItem): AttentionItem => {
+    if (x.area !== "Protect") return x
+    if (x.onOpen) return { ...x, area: "Discover", action: "Open observer" }
+    if (x.key === "credential")
+      return admin ? { ...x, area: "Settings", action: "Open settings", href: "/settings" } : { ...x, area: "Settings", action: undefined, href: undefined }
+    if (x.key === "refused") return { ...x, area: "Discover", sub: undefined, action: undefined, href: undefined }
+    if (x.key.startsWith("realm:"))
+      return { ...x, area: "Discover", action: "View observers", href: `/discover/observers?realm=${encodeURIComponent(x.key.slice("realm:".length))}` }
+    return { ...x, area: "Discover", action: "View observers", href: "/discover/observers" }
+  }
 
 /** A clock's level on the severity scale: expired, within 7 days, else Medium. */
 const clockLevel = (days: number): AttentionLevel => (days < 0 ? "critical" : days <= 7 ? "high" : "medium")
@@ -282,7 +313,8 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
       action: "Open Protect",
       href: "/protect",
     })
-  for (const r of g.realms) {
+  // A realm's delegation is its managers' to watch: a user's overview has their nodes alone.
+  for (const r of g.isUserOnly ? [] : g.realms) {
     if (r.depth === 0) continue
     const v = g.realmView(r)
     if (v.tone === "default") continue
@@ -486,5 +518,7 @@ function useOverview(): { tiles: Tile[]; attention: AttentionItem[] } {
 
   // Grouped by level in the list; within one, the fleet first. The sort is stable, so each product's own order stays.
   attention.sort((a, b) => PRODUCT_ORDER[a.area] - PRODUCT_ORDER[b.area])
+  // With Protect off, the fleet's machines are observers, and lead to Discover's list of them.
+  if (!g.products.protect) return { tiles, attention: attention.map(observed(g.can.realm)) }
   return { tiles, attention }
 }

@@ -158,11 +158,19 @@ test("a user reads only their owned nodes, can download their manifest, and neve
   const usrMe = (await call(usr, "GET", "/auth/me")).body as { subject: string }
   // Before ownership assignment, usr cannot see client (404).
   expect((await call(usr, "GET", `/realms/${client.realmId}/nodes/${client.id}`)).status).toBe(404)
-  // Manager assigns client to usr via the owner directory.
-  const owners = await call(mgr, "GET", "/accounts/owners")
-  expect(owners.status).toBe(200)
-  expect((owners.body as { id: string }[]).some((o) => o.id === usrMe.subject)).toBe(true)
-  expect((await call(mgr, "PATCH", `/realms/${client.realmId}/nodes/${client.id}`, { owner: usrMe.subject })).status).toBe(200)
+  // A manager answers only for the users who own a node in their realms: usr owns none yet,
+  // so is not in the manager's owner directory. The admin hands client to usr from theirs.
+  const listsUsr = async (page: typeof mgr) => {
+    const owners = await call(page, "GET", "/accounts/owners")
+    expect(owners.status).toBe(200)
+    return (owners.body as { id: string }[]).some((o) => o.id === usrMe.subject)
+  }
+  expect(await listsUsr(mgr)).toBe(false)
+  const admin = await as("sysadmin")
+  expect(await listsUsr(admin)).toBe(true)
+  expect((await call(admin, "PATCH", `/realms/${client.realmId}/nodes/${client.id}`, { owner: usrMe.subject })).status).toBe(200)
+  // From then on usr is the manager's to answer for.
+  expect(await listsUsr(mgr)).toBe(true)
 
   const panel = await openNode(usr, "office", "client")
   await expect(panel.getByText(/^In-band · answered/)).toBeVisible()

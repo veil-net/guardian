@@ -12,7 +12,7 @@ import {
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { ALL_PERMISSIONS } from '../auth/permissions';
 import { RealmAccessService } from '../auth/realm-access.service';
-import type { GuardianPrincipal } from '../auth/roles';
+import { type GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import {
   AttestChecklistDto,
@@ -26,9 +26,9 @@ import { GuardianService, type GuardianStatus } from './guardian.service';
 /**
  * What this deployment was given, and how its one relationship upward is doing.
  *
- * `user` and `auditor`: carries public identifiers, two dates and the reason
+ * `admin` and `auditor`: carries public identifiers, two dates and the reason
  * the last renewal failed, and none of that is a secret. Node-scoped users and
- * sub-realm-scoped managers receive only the non-sensitive operational
+ * managers receive only the non-sensitive operational
  * parameters the console needs (credential windows, control mode, adoption
  * state), with root-realm identifiers and upstream renewal errors omitted.
  * Nothing sealed is reachable from here — the response is built field by field
@@ -58,13 +58,16 @@ export class GuardianController {
       await this.realmAccess.assertAllRealms(user);
     }
     const full = await this.guardian.status();
-    const scoped =
-      this.realmAccess.isUserOnly(user) ||
-      (await this.realmAccess.isScopedManager(user));
-    if (!scoped) return full;
-    // Scoped managers and node-scoped users get operational console settings
-    // only, never root-realm identifiers, parent/genesis details, or upstream
-    // renewal error text.
+    // The delegation above is Stack & compliance's, an admin's to run and an
+    // auditor's to read. Managers, whatever their realms, and node-scoped users
+    // get operational console settings only, never root-realm identifiers,
+    // parent/genesis details, or upstream renewal error text.
+    if (
+      this.realmAccess.isServiceAccount(user) ||
+      this.realmAccess.readsEveryone(user)
+    ) {
+      return full;
+    }
     if (!full.adopted) {
       return {
         adopted: false,

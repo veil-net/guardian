@@ -1,0 +1,78 @@
+import type { RealmAccessService } from '../auth/realm-access.service';
+import { GuardianRole, type GuardianPrincipal } from '../auth/roles';
+import type { GuardianChecklistService } from './guardian-checklist.service';
+import { GuardianController } from './guardian.controller';
+import type { GuardianService, GuardianStatus } from './guardian.service';
+
+const full = {
+  adopted: true,
+  nodeCredentialDays: 90,
+  delegationDays: 365,
+  renewalLeadDays: 30,
+  recordRetentionDays: 400,
+  credentialRefused: null,
+  credentialUnchecked: null,
+  guardianId: 'g-1',
+  guardianName: 'Northern',
+  tier: 'sovereign',
+  realmId: 'root-realm',
+  genesis: 'genesis.example',
+  parent: 'parent.example',
+  pathLen: 2,
+  notAfter: '2027-12-01T00:00:00.000Z',
+  severedAt: null,
+  renewal: 'ok',
+  cut: null,
+  lastRenewalAt: '2026-12-01T00:00:00.000Z',
+  lastRenewalError: 'upstream said no',
+  issuedAt: '2026-01-01T00:00:00.000Z',
+  control: 'active',
+  powers: [],
+} as unknown as GuardianStatus;
+
+/** `GET /guardian`, by who asks. */
+describe('GuardianController.status', () => {
+  const realmAccess = {
+    isServiceAccount: (u: GuardianPrincipal) => u.kind === 'service',
+    isUserOnly: (u: GuardianPrincipal) =>
+      u.roles.length === 1 && u.roles[0] === GuardianRole.User,
+    assertAllRealms: jest.fn(),
+    readsEveryone: (u: GuardianPrincipal) =>
+      u.kind !== 'service' &&
+      (u.roles.includes(GuardianRole.Admin) ||
+        u.roles.includes(GuardianRole.Auditor)),
+  };
+  const controller = new GuardianController(
+    { status: () => Promise.resolve(full) } as unknown as GuardianService,
+    {} as GuardianChecklistService,
+    realmAccess as unknown as RealmAccessService,
+  );
+  const as = (...roles: GuardianRole[]) =>
+    controller.status({ subject: 's', roles });
+
+  it('answers an admin and an auditor the whole status', async () => {
+    expect(await as(GuardianRole.Admin, GuardianRole.Manager)).toEqual(full);
+    expect(await as(GuardianRole.Auditor)).toEqual(full);
+  });
+
+  it('answers a manager of every realm only what the console runs on, as a scoped one', async () => {
+    const seen = await as(GuardianRole.Manager, GuardianRole.User);
+    expect(seen).toMatchObject({
+      adopted: true,
+      guardianName: 'Northern',
+      nodeCredentialDays: 90,
+      guardianId: '',
+      realmId: '',
+      genesis: '',
+      parent: '',
+      lastRenewalError: null,
+    });
+  });
+
+  it('answers a user the same', async () => {
+    expect(await as(GuardianRole.User)).toMatchObject({
+      guardianId: '',
+      realmId: '',
+    });
+  });
+});

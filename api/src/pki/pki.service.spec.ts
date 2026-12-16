@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { drizzle } from 'drizzle-orm/node-postgres';
 
 import type { AnchorBinary } from '../anchor/anchor.binary';
 import type { SealService } from '../crypto/seal.service';
@@ -12,6 +13,7 @@ import {
   algorithmOf,
   commonNameOf,
   crlDue,
+  endpointEventSeen,
   escapeDn,
   EXPIRING_MS,
   issuerName,
@@ -22,6 +24,7 @@ import {
   watchable,
 } from './pki.service';
 import type { CertTool } from './pki.tool';
+import { pgStandIn } from '../testing/pg-stand-in';
 
 /**
  * What a revocation answers: the certificate as the table lists it, read
@@ -114,6 +117,103 @@ describe('a revocation’s answer', () => {
         },
       ],
     });
+  });
+});
+
+/**
+ * A manager's certificate shows only what they made: the endpoints they
+ * watch serving it, a successor they issued, and of its record nothing
+ * another person's endpoint said.
+ */
+describe('a certificate, as its manager sees it (S13)', () => {
+  it('leaves out another person’s endpoint and successor', async () => {
+    const at = new Date('2030-01-01T00:00:00Z');
+    const row = {
+      serial: '0a',
+      authorityId: 'ca-1',
+      commonName: 'intranet.office.example.gov',
+      subject: 'CN=intranet.office.example.gov',
+      names: ['intranet.office.example.gov'],
+      profile: 'server',
+      keyAlgorithm: 'ML-DSA-65',
+      keyClass: 'pqc',
+      signature: 'ML-DSA-65',
+      authentication: 'pqc',
+      notBefore: at,
+      notAfter: new Date('2031-01-01T00:00:00Z'),
+      revokedAt: at,
+      revocationReason: 'superseded',
+      keyOrigin: 'request',
+      issuedAt: at,
+      issuedBySubject: 'sub-mgr',
+      issuedByUsername: 'mo',
+      replaces: null,
+      pem: '',
+    };
+    const endpoint = (id: string, by: string) => ({
+      id,
+      host: `${id}.example.gov`,
+      port: 443,
+      serverName: '',
+      servedSerial: '0a',
+      addedBySubject: by,
+    });
+    const reads = [{ ...row, revokedAt: null, revocationReason: null }, row];
+    const db = {
+      select: (fields?: object) => ({
+        from: (table: unknown) => ({
+          where: () =>
+            Promise.resolve(
+              table === schema.certificates
+                ? fields
+                  ? [{ serial: '0b', by: 'sub-admin' }]
+                  : [reads.shift() ?? row]
+                : table === schema.certAuthorities
+                  ? [{ id: 'ca-1', name: 'Lab', intermediate: true }]
+                  : [
+                      endpoint('mine', 'sub-mgr'),
+                      endpoint('theirs', 'sub-admin'),
+                    ],
+            ),
+        }),
+      }),
+    } as unknown as Database;
+    const pki = new PkiService(
+      db,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+    jest
+      .spyOn(
+        pki as unknown as { withAuthority: () => Promise<void> },
+        'withAuthority',
+      )
+      .mockResolvedValue(undefined);
+    const actor = { subject: 'sub-mgr', username: 'mo', sourceAddr: null };
+    const view = await pki.revoke('0a', 'superseded', actor, 'sub-mgr');
+    expect(view.replacedBy).toBeNull();
+    expect(view.servedOn.map((e) => e.id)).toEqual(['mine']);
+  });
+
+  it('keeps of its record only what their own endpoints said', () => {
+    const probe = (watchedBy: string, actorSubject: string | null = null) => ({
+      action: 'served' as const,
+      actorSubject,
+      details: { host: 'intranet.example.gov', port: 443, watchedBy },
+    });
+    expect(endpointEventSeen(probe('sub-mgr'), 'sub-mgr')).toBe(true);
+    // The same address, watched by someone else at the time (R2D-1).
+    expect(endpointEventSeen(probe('sub-admin'), 'sub-mgr')).toBe(false);
+    expect(
+      endpointEventSeen(
+        { action: 'revoked', actorSubject: 'sub-admin', details: {} },
+        'sub-mgr',
+      ),
+    ).toBe(true);
+    expect(endpointEventSeen(probe('sub-admin'), null)).toBe(true);
   });
 });
 
@@ -296,5 +396,136 @@ describe('the certificate service’s rules', () => {
     expect(header.split(',')).toContain('served_on');
     expect(line).toContain("'=cmd");
     expect(line).toContain('a.example:443');
+  });
+});
+
+/**
+ * Whether the caller may renew or revoke a certificate, judged as the writer (R2D-3): either signs
+ * with its authority's key, which is its maker's, so a manager may only for a
+ * certificate of an authority they made; an admin for any.
+ */
+describe('a certificate’s renew and revoke, as its writer may', () => {
+  const at = new Date('2030-01-01T00:00:00Z');
+  const cert = (serial: string, authorityId: string, by = 'sub-mgr') => ({
+    serial,
+    authorityId,
+    commonName: `${serial}.example.gov`,
+    subject: `CN=${serial}.example.gov`,
+    names: [],
+    profile: 'server',
+    notBefore: at,
+    notAfter: new Date('2031-01-01T00:00:00Z'),
+    revokedAt: null,
+    issuedAt: at,
+    issuedBySubject: by,
+    replaces: null,
+  });
+  const pki = () =>
+    new PkiService(
+      {
+        select: () => ({
+          from: (table: unknown) => {
+            const rows =
+              table === schema.certificates
+                ? [
+                    cert('0a', 'ca-mine'),
+                    cert('0b', 'ca-theirs'),
+                    cert('0c', 'ca-mine', 'sub-other'),
+                  ]
+                : table === schema.certAuthorities
+                  ? [
+                      {
+                        id: 'ca-mine',
+                        name: 'Mine',
+                        intermediate: true,
+                        by: 'sub-mgr',
+                      },
+                      {
+                        id: 'ca-theirs',
+                        name: 'Theirs',
+                        intermediate: true,
+                        by: 'sub-admin',
+                      },
+                    ]
+                  : [];
+            const done = Promise.resolve(rows);
+            return Object.assign(done, {
+              where: () =>
+                Object.assign(Promise.resolve(rows), { orderBy: () => done }),
+            });
+          },
+        }),
+      } as unknown as Database,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+
+  it('says a manager may change only one of an authority they made, and an admin any', async () => {
+    const mine = await pki().certificates('sub-mgr');
+    expect(
+      mine.filter((c) => c.serial !== '0c').map((c) => [c.serial, c.mayChange]),
+    ).toEqual([
+      ['0a', true],
+      ['0b', false],
+    ]);
+    const all = await pki().certificates(null);
+    expect(all.every((c) => c.mayChange)).toBe(true);
+  });
+
+  it('says a manager who reads everyone’s, an auditor too, may change only what they issued from an authority they made (B-1)', async () => {
+    const all = await pki().certificates(null, 'sub-mgr');
+    expect(all.map((c) => [c.serial, c.mayChange])).toEqual([
+      ['0a', true],
+      ['0b', false],
+      ['0c', false],
+    ]);
+  });
+});
+
+/**
+ * A manager's record (R2D-2): what they did, what their authorities and the
+ * certificates they issued saw, and what the endpoints they watched said,
+ * read from each entry rather than from whoever watches the address now.
+ */
+describe('a manager’s record of certificates', () => {
+  const pg = pgStandIn();
+  const pki = () =>
+    new PkiService(
+      drizzle({ client: pg.client, schema } as never) as unknown as Database,
+      {} as SealService,
+      {} as CertTool,
+      {} as ConfigService,
+      {} as AnchorBinary,
+      {} as EndpointsService,
+    );
+  const range = {
+    from: new Date('2030-01-01T00:00:00Z'),
+    to: new Date('2030-01-02T00:00:00Z'),
+    limit: 50,
+  };
+  beforeEach(() => pg.reset());
+
+  it('reads an endpoint’s entries by who watched it then (R2D-1)', async () => {
+    await pki().events(range, 'sub-mgr');
+    const [read] = pg.statements;
+    expect(read.text).toMatch(/"pki_events"."details"->>'watchedBy' = \$\d+/);
+    expect(read.text).not.toMatch(/"cert_endpoints"/);
+    expect(read.text).toMatch(/"pki_events"."actor_subject" = \$\d+/);
+    expect(read.text).toMatch(
+      /"cert_authorities"."created_by_subject" = \$\d+/,
+    );
+    expect(read.text).toMatch(/"certificates"."issued_by_subject" = \$\d+/);
+    expect(read.values.filter((v) => v === 'sub-mgr')).toHaveLength(4);
+  });
+
+  it('reads everyone’s for an admin or an auditor', async () => {
+    await pki().events(range, null);
+    const [read] = pg.statements;
+    expect(read.text).not.toMatch(
+      /watchedBy|created_by_subject|issued_by_subject/,
+    );
   });
 });

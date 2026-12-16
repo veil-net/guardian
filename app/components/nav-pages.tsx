@@ -71,8 +71,14 @@ export function useNavPages(): {
   const g = useConsole()
   // Open critical and high findings in every realm the person sees: the entry the Agent page reads while it shows every
   // realm, polled from `useFleetPolling`.
-  const findings = useAgentSummary("", g.isManager).read.data
+  const agent = g.can.agent
+  const findings = useAgentSummary("", agent).read.data
   const urgent = findings ? findings.open.critical + findings.open.high : 0
+  const agentPage = (href: string) => ({
+    title: "Agent",
+    href,
+    badge: urgent ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" } : undefined,
+  })
   const overview: NavProduct = {
     id: "overview",
     title: "Overview",
@@ -93,6 +99,10 @@ export function useNavPages(): {
       { title: "Migration plan", href: "/discover/plan" },
       { title: "TLS endpoints", href: "/discover/endpoints" },
       { title: "Reports", href: "/discover/reports" },
+      // Discover commissions its own machines: observers, whatever else this guardian runs. An auditor reads them.
+      { title: "Observers", href: "/discover/observers" },
+      // With Protect off, the agent comes to Discover, where its quantum-safety work is.
+      ...(!g.products.protect && g.isManager ? [agentPage("/discover/agent")] : []),
     ],
   }
   const protect: NavProduct = {
@@ -116,15 +126,8 @@ export function useNavPages(): {
         href: "/protect/renewals",
         badge: g.can.realmAudit && g.refused24 ? { text: String(g.refused24), tone: "bad", label: "refused" } : undefined,
       },
-      ...(g.isManager
-        ? [
-            {
-              title: "Agent",
-              href: "/protect/agent",
-              badge: urgent ? { text: String(urgent), tone: "bad" as const, label: "critical or high findings open" } : undefined,
-            },
-          ]
-        : []),
+      // A user's agent hunts on their own nodes.
+      ...(agent ? [agentPage("/protect/agent")] : []),
     ],
   }
   const manage: NavProduct = {
@@ -172,32 +175,26 @@ export function useNavPages(): {
   const every = [overview, discover, protect, manage, audit, deployment]
   // Each role sees ONLY the products and pages it may access — absent, never disabled:
   // - Admin: Overview, Discover, Protect, Manage, Audit + Stack & compliance / Settings
-  // - Manager (all realms): Overview, Discover, Protect, Manage
-  // - Manager (allocated sub-realms): Overview, Discover (per-realm only), Protect
+  // - Manager (any realms): Overview, Discover, Protect, Manage (for the realms they operate), Audit (read-only)
   // - Auditor: Audit (landing), Discover (read-only), Manage (read-only) — no Protect or Stack
-  // - User: Overview, Protect (owned nodes only, without Renewals)
-  const discoverForRole: NavProduct = g.can.discoverGlobal
+  // - User: Overview, Protect (owned nodes only: no Realms, Access or Renewals; their agent)
+  // With GUARDIAN_PROTECT or GUARDIAN_AUDIT off, that product is absent for every role (`can`).
+  const discoverForRole: NavProduct = g.can.manage
     ? discover
     : { ...discover, pages: discover.pages.filter((p) => p.href !== "/discover/endpoints") }
+  // A user sees what their nodes need: their nodes, their telemetry, their agent, and no realm's renewals, rules or tree.
+  const hiddenFromUser = ["/protect/renewals", "/protect/realms", "/protect/access"]
   const protectForRole: NavProduct = g.can.realmAudit
     ? protect
-    : { ...protect, pages: protect.pages.filter((p) => p.href !== "/protect/renewals") }
-  const manageForRole: NavProduct = g.can.audit
-    ? manage
-    : {
-        ...manage,
-        pages: manage.pages.filter(
-          (p) => p.href !== "/manage/service-accounts" && p.href !== "/manage/activity"
-        ),
-      }
+    : { ...protect, pages: protect.pages.filter((p) => !(g.isUserOnly ? hiddenFromUser : ["/protect/renewals"]).includes(p.href)) }
 
   const products: NavProduct[] = g.isAuditorOnly
-    ? [audit, discoverForRole, manageForRole]
+    ? [...(g.can.audit ? [audit] : []), discoverForRole, manage]
     : [
         overview,
         ...(g.can.discover ? [discoverForRole] : []),
         ...(g.can.protect ? [protectForRole] : []),
-        ...(g.can.manage ? [manageForRole] : []),
+        ...(g.can.manage ? [manage] : []),
         ...(g.can.audit ? [audit] : []),
       ]
   const adminDeployment = g.can.realm ? deployment : null

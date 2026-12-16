@@ -10,10 +10,12 @@ import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/com
 import { Spinner } from "@/components/ui/spinner"
 import { ChoiceList } from "@/components/console/choice-list"
 import { CopyButton } from "@/components/console/copy-button"
+import { InfoTip } from "@/components/console/info-tip"
 import { FormField, ProblemText, problemOf, type FieldProblem } from "@/components/console/form-field"
 import { PermissionCataloguePicker } from "@/components/console/permission-catalogue-picker"
 import { Eyebrow, FactList, SheetSection, StatusDot } from "@/components/console/primitives"
 import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
+import { useAgentAccount, useAgents, useChangeAgentAccount } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -22,6 +24,7 @@ import { parseExpiryDays, serviceAccountStatus, useMcpUrl } from "@/components/c
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import { ago, fdate } from "@/lib/guardian/format"
 import {
+  heldCatalogue,
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   type RealmScope,
   type ResourceCatalogueEntry,
@@ -33,12 +36,23 @@ import {
  * inspecting and configuring one service account: overview facts, status
  * toggle, details & expiry, scalable RBAC resource catalogue matrix,
  * searchable multi-select sub-realms, secret rotation, and revocation.
+ * Opened from a person's Agent page, it is their own agent's account, which
+ * they change as its owner (`/agent/account`), offered only what they hold.
  */
 export function ServiceAccountSheet() {
   const g = useConsole()
   const [shownId, forget] = useLatest(g.state.serviceAccount)
-  const list = useServiceAccounts(g.can.audit && shownId !== null)
-  const sa = shownId ? (list.data?.serviceAccounts.find((s) => s.id === shownId) ?? null) : null
+  const own = g.state.serviceAccountOwn
+  const list = useServiceAccounts(g.can.manage && shownId !== null && !own)
+  const agents = useAgents(g.can.manage && shownId !== null && !own)
+  const mine = useAgentAccount(own && shownId !== null)
+  const sa = !shownId
+    ? null
+    : own
+      ? mine.data?.account?.id === shownId
+        ? mine.data.account
+        : null
+      : (list.data?.serviceAccounts.find((s) => s.id === shownId) ?? null)
   const phone = useIsMobile()
   const derivedMcpUrl = useMcpUrl()
 
@@ -55,9 +69,17 @@ export function ServiceAccountSheet() {
         {phone && <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 bg-border" />}
         {sa && (
           <ServiceAccountSheetBody
-            key={`${sa.id}:${sa.updatedAt}`}
+            key={`${sa.id}:${sa.updatedAt}:${own}`}
             sa={sa}
-            catalogue={list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE}
+            own={own}
+            agentOf={own ? null : (agents.data?.find((a) => a.account?.id === sa.id)?.ownerName ?? null)}
+            catalogue={
+              own
+                ? heldCatalogue(mine.data?.mayHold ?? [], sa.scopes)
+                : g.can.readsEveryone
+                  ? (list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE)
+                  : heldCatalogue(list.data?.availableScopes ?? [], sa.scopes)
+            }
             mcpUrl={list.data?.mcpUrl ?? derivedMcpUrl}
             tokenUrl={list.data?.tokenUrl ?? `${g.deployment.keycloakUrl.replace(/\/+$/, "")}/realms/guardian/protocol/openid-connect/token`}
           />
@@ -67,28 +89,46 @@ export function ServiceAccountSheet() {
   )
 }
 
+
 function ServiceAccountSheetBody({
   sa,
+  own,
+  agentOf,
   catalogue,
   mcpUrl,
   tokenUrl,
 }: {
   sa: ApiServiceAccount
+  /** The person's own agent's account, changed as its owner. */
+  own: boolean
+  /** The person whose AI agent it is; null for an account that is no agent's. */
+  agentOf: string | null
   catalogue: readonly ResourceCatalogueEntry[]
   mcpUrl: string
   tokenUrl: string
 }) {
   const g = useConsole()
   const update = useUpdateServiceAccount()
-  const editable = g.can.realm && !sa.revoked
+  const change = useChangeAgentAccount()
+  const pending = own ? change.isPending : update.isPending
+  const editable = (own || g.can.people) && !sa.revoked
+  // An owner, or a manager, gives only realms they operate; a manager of some realms, only those.
+  const limited = own || !g.isAdmin
   const st = serviceAccountStatus(sa)
+  const { allRealms, canOperateRealm } = g
 
+  // An owner gives their agent only realms they operate, beside those it holds already.
   const subRealms: SubRealmOption[] = React.useMemo(
     () =>
-      g.allRealms
-        .filter((r) => r.depth > 0 && (r.status !== "archived" || sa.realmIds.includes(r.id)))
+      allRealms
+        .filter(
+          (r) =>
+            r.depth > 0 &&
+            (r.status !== "archived" || sa.realmIds.includes(r.id)) &&
+            (!limited || canOperateRealm(r.id) || sa.realmIds.includes(r.id))
+        )
         .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr, archived: r.status === "archived" })),
-    [g.allRealms, sa.realmIds]
+    [allRealms, canOperateRealm, limited, sa.realmIds]
   )
   const activeSubRealmIds = React.useMemo(
     () => new Set(subRealms.filter((r) => !r.archived).map((r) => r.id)),
@@ -133,15 +173,18 @@ function ServiceAccountSheetBody({
       return setError("Select at least one active sub-realm.")
     }
 
+    const body = {
+      description: description.trim(),
+      scopes,
+      // A user's agent is bounded to its owner's nodes, which no one changes here.
+      ...(realmScope === "owned-nodes"
+        ? {}
+        : { realmScope, ...(realmScope === "specific" ? { realmIds: activeSelected } : { realmIds: [] }) }),
+      ...(parsedDays !== undefined ? { expiresInDays: parsedDays } : {}),
+    }
     try {
-      await update.mutateAsync({
-        id: sa.id,
-        description: description.trim(),
-        scopes,
-        realmScope,
-        ...(realmScope === "specific" ? { realmIds: activeSelected } : { realmIds: [] }),
-        ...(parsedDays !== undefined ? { expiresInDays: parsedDays } : {}),
-      })
+      if (own) await change.mutateAsync(body)
+      else await update.mutateAsync({ id: sa.id, ...body })
       setExpiresInDays("")
       setError("")
       setProblem(null)
@@ -154,7 +197,9 @@ function ServiceAccountSheetBody({
   return (
     <form onSubmit={(e) => void save(e)} className="contents">
       <SheetHeader className="gap-1 border-b py-3.5 pr-12 pl-4 sm:pr-12 sm:pl-5">
-        <Eyebrow className="text-foreground/60">Service account · client_credentials</Eyebrow>
+        <Eyebrow className="text-foreground/60">
+          {own ? "Your AI agent's account" : "Service account · client_credentials"}
+        </Eyebrow>
         <SheetTitle className="font-mono text-xl font-semibold">{sa.name}</SheetTitle>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm">
           <span className="inline-flex items-center gap-1.5 font-medium">
@@ -166,7 +211,9 @@ function ServiceAccountSheetBody({
               type="button"
               variant={sa.enabled ? "outline" : "default"}
               size="sm"
-              onClick={() => g.openModal({ kind: "toggle-service-account", serviceAccountId: sa.id })}
+              onClick={() =>
+                g.openModal({ kind: "toggle-service-account", serviceAccountId: sa.id, ...(own ? { own: true } : {}) })
+              }
             >
               {sa.enabled ? "Disable" : "Enable"}
             </Button>
@@ -192,7 +239,20 @@ function ServiceAccountSheetBody({
                 ),
               },
               { k: "Last used", v: <span className="font-mono tabular-nums">{sa.lastUsedAt ? ago(sa.lastUsedAt) : "Never"}</span> },
-              { k: "Created by", v: <span className="font-mono">{sa.createdBy}</span> },
+              agentOf
+                ? {
+                    k: "AI agent of",
+                    v: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="font-mono">{agentOf}</span>
+                        <InfoTip label="How an agent's privileges change">
+                          Its owner&apos;s tasks add what each task needs. A privilege you take off here stays off until
+                          an admin gives it back, and it never holds more than its owner may do.
+                        </InfoTip>
+                      </span>
+                    ),
+                  }
+                : { k: "Created by", v: <span className="font-mono">{sa.createdBy}</span> },
               {
                 k: "MCP endpoint",
                 v: (
@@ -274,47 +334,35 @@ function ServiceAccountSheetBody({
         </SheetSection>
 
         <SheetSection id="sa-realm-boundary" title="Realm boundary" className="border-t pt-4">
-          <div className="flex flex-col gap-3">
-            <ChoiceList
-              name="sa-sheet-realm-scope"
-              legend="Realm boundary"
-              value={realmScope}
-              onChange={(v) => {
-                if (!editable) return
-                setRealmScope(v as RealmScope)
-                setError("")
-              }}
-              choices={[
-                {
-                  value: "all",
-                  title: "All realms",
-                  detail: "Accesses all realms and global endpoints permitted by its privileges.",
-                },
-                {
-                  value: "own-created",
-                  title: "Own created sub-realms",
-                  detail: "Restricted to sub-realms minted by this service account.",
-                },
-                {
-                  value: "specific",
-                  title: "Specific sub-realms",
-                  detail: "Restricted strictly to the selected sub-realms below.",
-                },
-              ]}
-            />
-            {realmScope === "specific" && (
-              <SubRealmMultiSelect
-                id="sa-sheet-realms"
-                options={subRealms}
-                selectedIds={realmIds}
-                disabled={!editable}
-                onChange={(next) => {
-                  setRealmIds(next)
+          {realmScope === "owned-nodes" ? (
+            <p className="text-sm">{own ? "Your own nodes" : "Its owner's own nodes"}</p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <ChoiceList
+                name="sa-sheet-realm-scope"
+                legend="Realm boundary"
+                value={realmScope}
+                onChange={(v) => {
+                  if (!editable) return
+                  setRealmScope(v as RealmScope)
                   setError("")
                 }}
+                choices={realmScopeChoices(limited && g.scopedManager)}
               />
-            )}
-          </div>
+              {realmScope === "specific" && (
+                <SubRealmMultiSelect
+                  id="sa-sheet-realms"
+                  options={subRealms}
+                  selectedIds={realmIds}
+                  disabled={!editable}
+                  onChange={(next) => {
+                    setRealmIds(next)
+                    setError("")
+                  }}
+                />
+              )}
+            </div>
+          )}
         </SheetSection>
 
         {error && <ProblemText>{error}</ProblemText>}
@@ -327,7 +375,9 @@ function ServiceAccountSheetBody({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => g.openModal({ kind: "rotate-service-account", serviceAccountId: sa.id })}
+              onClick={() =>
+                g.openModal(own ? { kind: "agent-rotate" } : { kind: "rotate-service-account", serviceAccountId: sa.id })
+              }
             >
               <KeyRoundIcon data-icon="inline-start" />
               Rotate secret
@@ -336,29 +386,53 @@ function ServiceAccountSheetBody({
               type="button"
               variant="destructive"
               size="sm"
-              onClick={() => g.openModal({ kind: "delete-service-account", serviceAccountId: sa.id })}
+              onClick={() =>
+                g.openModal({ kind: "delete-service-account", serviceAccountId: sa.id, ...(own ? { own: true } : {}) })
+              }
             >
               <Trash2Icon data-icon="inline-start" />
               Revoke
             </Button>
           </div>
           <div className="flex items-center gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={resetForm} disabled={update.isPending}>
+            <Button type="button" variant="outline" size="sm" onClick={resetForm} disabled={pending}>
               Reset
             </Button>
             <Button
               type="submit"
               size="sm"
-              disabled={update.isPending}
+              disabled={pending}
               focusableWhenDisabled
               className="data-disabled:opacity-50"
             >
-              {update.isPending && <Spinner data-icon="inline-start" />}
-              {update.isPending ? "Saving…" : "Save changes"}
+              {pending && <Spinner data-icon="inline-start" />}
+              {pending ? "Saving…" : "Save changes"}
             </Button>
           </div>
         </SheetFooter>
       )}
     </form>
   )
+}
+
+/** The realm boundaries a service account may be given: a manager of some realms gives only specific ones. */
+export function realmScopeChoices(specificOnly: boolean) {
+  const all = [
+    {
+      value: "all",
+      title: "All realms",
+      detail: "Accesses all realms and global endpoints permitted by its privileges.",
+    },
+    {
+      value: "own-created",
+      title: "Own created sub-realms",
+      detail: "Restricted to sub-realms minted by this service account.",
+    },
+    {
+      value: "specific",
+      title: "Specific sub-realms",
+      detail: "Restricted strictly to the selected sub-realms below.",
+    },
+  ]
+  return specificOnly ? all.filter((c) => c.value === "specific") : all
 }

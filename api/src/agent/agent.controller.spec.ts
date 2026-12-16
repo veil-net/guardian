@@ -38,6 +38,8 @@ describe('AgentController', () => {
     rotate: jest.fn().mockResolvedValue({ clientSecret: 'x' }),
     setCadence: jest.fn().mockResolvedValue({ task: 'hunt' }),
     setRedirects: jest.fn().mockResolvedValue([]),
+    change: jest.fn().mockResolvedValue({ account: null }),
+    revoke: jest.fn().mockResolvedValue({ account: null }),
   };
 
   beforeAll(async () => {
@@ -89,7 +91,7 @@ describe('AgentController', () => {
     expect(runs.checkIn).toHaveBeenCalledTimes(2);
   });
 
-  it('reads runs, the last and each task’s state to an auditor and a manager, not a user', async () => {
+  it('reads runs, the last and each task’s state to an auditor and a manager, and a user their own agent’s tasks', async () => {
     for (const role of [GuardianRole.Auditor, GuardianRole.Manager]) {
       await http()
         .get('/agent/runs?task=hunt&limit=10')
@@ -105,10 +107,11 @@ describe('AgentController', () => {
       expect.anything(),
       expect.objectContaining({ task: 'hunt', limit: 10 }),
     );
+    // A user's agent hunts on their own nodes (Q8 A): they read its runs too.
     await http()
       .get('/agent/tasks')
       .set('x-roles', GuardianRole.User)
-      .expect(403);
+      .expect(200);
     await http()
       .get('/agent/runs?task=nap')
       .set('x-roles', GuardianRole.Admin)
@@ -131,13 +134,15 @@ describe('AgentController', () => {
       'alice-sub',
       undefined,
     );
-    for (const role of [GuardianRole.Auditor, GuardianRole.Admin]) {
+    // A manager's list is those of the accounts they manage (AgentRunsService).
+    for (const role of [
+      GuardianRole.Auditor,
+      GuardianRole.Admin,
+      GuardianRole.Manager,
+    ]) {
       await http().get('/agents').set('x-roles', role).expect(200);
     }
-    await http()
-      .get('/agents')
-      .set('x-roles', GuardianRole.Manager)
-      .expect(403);
+    await http().get('/agents').set('x-roles', GuardianRole.User).expect(403);
   });
 
   it('lets a person set their own agent’s cadence, within bounds', async () => {
@@ -219,9 +224,25 @@ describe('AgentController', () => {
       .get('/agent/account')
       .set('x-roles', GuardianRole.Auditor)
       .expect(200);
-    for (const role of [GuardianRole.User]) {
-      await http().get('/agent/account').set('x-roles', role).expect(403);
-    }
+    // A user has an agent of their own, bounded to their nodes, and manages
+    // its account as its owner.
+    await http()
+      .get('/agent/account')
+      .set('x-roles', GuardianRole.User)
+      .expect(200);
+    await http()
+      .patch('/agent/account')
+      .set('x-roles', GuardianRole.User)
+      .send({ scopes: ['findings:write'] })
+      .expect(200);
+    await http()
+      .delete('/agent/account')
+      .set('x-roles', GuardianRole.User)
+      .expect(200);
+    expect(account.change).toHaveBeenCalledTimes(1);
+    expect(account.revoke).toHaveBeenCalledTimes(1);
+    account.change.mockClear();
+    account.revoke.mockClear();
     // The agent cannot widen itself, change its own schedule or return
     // addresses, nor read its account here: each body is one that would pass.
     for (const [method, path, body] of [
@@ -236,6 +257,8 @@ describe('AgentController', () => {
       ],
       ['post', '/agent/account/rotate', {}],
       ['get', '/agent/account', {}],
+      ['patch', '/agent/account', { scopes: ['findings:write'] }],
+      ['delete', '/agent/account', {}],
     ] as const) {
       await http()
         [method](path)
@@ -246,6 +269,8 @@ describe('AgentController', () => {
         .send(body)
         .expect(403);
     }
+    expect(account.change).not.toHaveBeenCalled();
+    expect(account.revoke).not.toHaveBeenCalled();
     expect(account.turnOff).toHaveBeenCalledTimes(2);
     expect(account.setRedirects).toHaveBeenCalledTimes(2);
   });

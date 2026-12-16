@@ -26,10 +26,17 @@ import type {
   ServiceAccountRow,
 } from '../database/schema';
 
+/** What a service account is made with: an owner's nodes bound a person's agent alone, which guardian makes. */
 const REALM_SCOPES: readonly ServiceAccountRealmScope[] = [
   'all',
   'specific',
   'own-created',
+];
+
+/** What a change may set: a person's agent may be bounded to its owner's nodes (`ServiceAccountsService` refuses it for any other). */
+const CHANGED_REALM_SCOPES: readonly ServiceAccountRealmScope[] = [
+  ...REALM_SCOPES,
+  'owned-nodes',
 ];
 
 export class CreateServiceAccountDto {
@@ -84,7 +91,7 @@ export class UpdateServiceAccountDto {
   scopes?: ServiceAccountScope[];
 
   @IsOptional()
-  @IsIn(REALM_SCOPES)
+  @IsIn(CHANGED_REALM_SCOPES)
   realmScope?: ServiceAccountRealmScope;
 
   @IsOptional()

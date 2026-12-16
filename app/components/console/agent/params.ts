@@ -3,6 +3,7 @@ import { CATEGORIES, SEVERITIES } from "@/components/console/agent/vocabulary"
 import { ACTIVE } from "@/hooks/use-findings"
 import { AGENT_TASKS } from "@/lib/guardian/agent-link"
 import type { AgentTask, FindingCategory, FindingSeverity, FindingStatus } from "@/lib/guardian/api-types"
+import { useSessionStore } from "@/stores/session"
 
 /** The tabs of the Agent page. */
 export type AgentTab = "findings" | "runs" | "setup"
@@ -61,8 +62,15 @@ export const agentHref = (p: Partial<AgentParams>) => {
   if (p.finding) q.set("finding", p.finding)
   if (p.task) q.set("task", p.task)
   const s = q.toString()
-  return `/protect/agent${s ? `?${s}` : ""}`
+  return `${agentPath()}${s ? `?${s}` : ""}`
 }
+
+/**
+ * Where the Agent page is: in Protect, or in Discover when this deployment's
+ * console shows no Protect. The settings are hydrated before any page draws,
+ * and do not change while it runs.
+ */
+export const agentPath = () => (useSessionStore.getState().settings.products.protect ? "/protect/agent" : "/discover/agent")
 
 /** A finding as the address names it: `realmId:id`. */
 export const findingRef = (realmId: string, id: string) => `${realmId}:${id}`

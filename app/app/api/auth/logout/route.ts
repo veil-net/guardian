@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server"
 
 import { liveConfig } from "@/lib/server/config"
 import { endSessionUrl } from "@/lib/server/oidc"
-import { destroySession, readSession, SESSION_COOKIE } from "@/lib/server/session"
+import { destroySession, ONBOARDING_LATER, readSession, SESSION_COOKIE } from "@/lib/server/session"
 
 /**
  * Ends the console session here and the Keycloak session behind it. A POST from
@@ -21,6 +21,7 @@ export async function POST(request: NextRequest) {
   destroySession(id)
   const res = NextResponse.redirect(endSessionUrl(idToken), 303)
   res.cookies.delete(SESSION_COOKIE)
+  res.cookies.delete(ONBOARDING_LATER)
   res.headers.set("Cache-Control", "no-store")
   return res
 }

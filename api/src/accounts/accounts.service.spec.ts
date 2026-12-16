@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { getTableName } from 'drizzle-orm';
+import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 
 import {
   ConflictException,
@@ -220,6 +221,10 @@ function setup(
   const closedMemberships: string[] = [];
   /** Each transaction's statements, in order: a lock by its SQL. */
   const transactions: string[][] = [];
+  /** Each table a row was deleted from, in order. */
+  const deletes: string[] = [];
+  /** A table whose delete fails, as if the database went away. */
+  const deleteFails: { table: string | null } = { table: null };
   const dialect = new PgDialect();
   const db = {
     transaction: (run: (tx: unknown) => Promise<unknown>) => {
@@ -272,8 +277,12 @@ function setup(
         });
       },
     }),
-    delete: () => ({
+    delete: (table: PgTable) => ({
       where: (cond: Parameters<typeof dialect.sqlToQuery>[0]) => {
+        if (deleteFails.table === getTableName(table)) {
+          return Promise.reject(new Error('database is down'));
+        }
+        deletes.push(getTableName(table));
         for (const p of dialect.sqlToQuery(cond).params) {
           if (typeof p === 'string') realmScopesStore.delete(p);
         }
@@ -401,6 +410,8 @@ function setup(
     askedBefore,
     machines,
     transactions,
+    deletes,
+    deleteFails,
     disableReads,
     store,
     revocations,
@@ -519,6 +530,16 @@ describe('AccountsService', () => {
       );
       await expect(refused).rejects.toThrow(/within the hour/);
       await expect(refused).rejects.not.toThrow(/make the change again/);
+    });
+
+    it('forgets a deleted account’s answer to "Connect your AI" when its agent could not follow (R2A-5)', async () => {
+      const { agents, keycloak, service, actor, deletes } = setup();
+      const id = keycloak.add('gone', { realm: [GuardianRole.User] });
+      agents.followOwner.mockRejectedValueOnce(new Error('database is down'));
+      await expect(service.remove(id, actor)).rejects.toThrow(
+        /could not follow/,
+      );
+      expect(deletes).toContain('account_onboarding');
     });
   });
 
@@ -1179,6 +1200,66 @@ describe('AccountsService', () => {
       await service.remove(other, actor);
       expect(keycloak.users.has(other)).toBe(false);
       expect(keycloak.users.has(adminId)).toBe(true);
+    });
+
+    it('runs its caller’s check inside the change’s own turn, changing nothing when it refuses (S8)', async () => {
+      const { keycloak, service, actor, recorded } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+      const refuse = () => Promise.reject(new Error('not theirs'));
+      for (const change of [
+        () => service.update(usr, { enabled: false }, actor, refuse),
+        () => service.unlock(usr, actor, refuse),
+        () => service.resetPassword(usr, actor, refuse),
+        () => service.signOut(usr, actor, refuse),
+        () => service.remove(usr, actor, refuse),
+      ]) {
+        await expect(change()).rejects.toThrow('not theirs');
+      }
+      expect(keycloak.users.get(usr)!.user.enabled).toBe(true);
+      expect(keycloak.users.has(usr)).toBe(true);
+      expect(recorded).toHaveLength(0);
+    });
+
+    it('holds the turn through its caller’s check, so no other change runs between the check and its own (S8, R2A-7)', async () => {
+      const { keycloak, service, actor } = setup();
+      const a = keycloak.add('a', { realm: [GuardianRole.User] });
+      const b = keycloak.add('b', { realm: [GuardianRole.User] });
+      const order: string[] = [];
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const first = service.unlock(a, actor, async () => {
+        order.push('first checks');
+        await gate;
+        order.push('first checked');
+      });
+      const second = service.signOut(b, actor, () => {
+        order.push('second checks');
+        return Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(order).toEqual(['first checks']);
+      release();
+      await Promise.all([first, second]);
+      expect(order).toEqual(['first checks', 'first checked', 'second checks']);
+    });
+
+    it('forgets whether a deleted account answered "Connect your AI" (S19)', async () => {
+      const { keycloak, service, actor, deletes } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+      await service.remove(usr, actor);
+      expect(deletes).toContain('account_onboarding');
+    });
+
+    it('has the agent follow a deleted account even when its answer to "Connect your AI" cannot be forgotten (R2A-5)', async () => {
+      const { agents, keycloak, service, actor, deleteFails } = setup();
+      const usr = keycloak.add('usr', { realm: [GuardianRole.User] });
+      deleteFails.table = 'account_onboarding';
+      await service.remove(usr, actor);
+      expect(keycloak.users.has(usr)).toBe(false);
+      expect(agents.followOwner).toHaveBeenCalledWith(
+        expect.objectContaining({ subject: usr }),
+        expect.anything(),
+      );
     });
 
     it('refuses to delete an account that still owns an active node, until it is handed on', async () => {

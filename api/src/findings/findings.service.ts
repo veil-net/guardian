@@ -18,6 +18,7 @@ import {
   getTableColumns,
   gte,
   inArray,
+  isNull,
   lt,
   notExists,
   sql,
@@ -85,6 +86,7 @@ import {
   zonedStart,
 } from './findings.rules';
 import { everyHour, type Hourly } from '../common/hourly';
+import { nodeOwnerOf, ownedNodeIds } from '../auth/node-owner';
 import { personOnly, serviceOnly } from '../auth/principal-kind';
 
 /**
@@ -234,8 +236,14 @@ export class FindingsService
     dto: ReportFindingDto,
   ): Promise<ReportOutcome> {
     agentOnly(who);
+    const owner = nodeOwnerOf(who);
     const records = unique(dto.records);
     const queries = dto.queries ?? [];
+    if (owner && unique(dto.nodes).length === 0) {
+      throw new BadRequestException(
+        'Name the nodes it is about: this agent reports only on its owner’s nodes.',
+      );
+    }
     if (records.length === 0 && queries.length === 0) {
       throw new BadRequestException(
         'A finding needs evidence: at least one flow record or saved query it rests on.',
@@ -260,8 +268,8 @@ export class FindingsService
           sql`select pg_advisory_xact_lock(hashtextextended(${`finding:${realmId}:${dto.key}`}, 0))`,
         );
       }
-      await this.realmNodes(tx, realmId, nodeIds);
-      const cited = await this.cited(tx, realmId, records);
+      await this.realmNodes(tx, realmId, nodeIds, owner);
+      const cited = await this.cited(tx, realmId, records, owner);
       const [latest] = dto.key
         ? await tx
             .select({
@@ -274,7 +282,17 @@ export class FindingsService
             })
             .from(findings)
             .where(
-              and(eq(findings.realmId, realmId), eq(findings.key, dto.key)),
+              and(
+                eq(findings.realmId, realmId),
+                eq(findings.key, dto.key),
+                // Its owner's findings alone: another of the key is not its own.
+                owner ? aboutOwnedOnly(owner) : undefined,
+                // A person's agent adds only to what their agent reported, and
+                // an agent no owner bounds never to that.
+                owner
+                  ? eq(findings.reportedFor, owner)
+                  : isNull(findings.reportedFor),
+              ),
             )
             // The open finding with the key first, should a person have opened
             // an older one again after a later one followed it; else the latest.
@@ -329,6 +347,7 @@ export class FindingsService
             actions: mergeActions([], dto.actions),
             queries: mergeQueries([], queries),
             reportedBy: actor.name,
+            reportedFor: owner,
             previousId: place.previousId ?? null,
             firstSeen: span.first,
             lastSeen: span.last,
@@ -405,6 +424,7 @@ export class FindingsService
     dto: UpdateFindingDto,
   ): Promise<Pick<FindingView, 'id' | 'status' | 'severity'>> {
     agentOnly(who);
+    const owner = nodeOwnerOf(who);
     const records = unique(dto.records);
     const queries = dto.queries ?? [];
     if (
@@ -422,7 +442,9 @@ export class FindingsService
     const now = new Date();
 
     return this.db.transaction(async (tx) => {
-      const had = await this.one(tx, realmId, id);
+      // A person's agent bounded to their nodes changes only what their
+      // agent reported: never a finding another agent raised about them.
+      const had = await this.one(tx, realmId, id, true, owner, !!owner);
       if (dto.close && had.statusBy === 'person') {
         throw new ConflictException(
           `A person marked this finding ${had.status}; the agent leaves a person's decision as it is. Add a note instead.`,
@@ -440,7 +462,7 @@ export class FindingsService
           `A person marked this finding not a threat at ${had.severity}; the agent leaves that severity as they decided it. Add a note instead.`,
         );
       }
-      const cited = await this.cited(tx, realmId, records);
+      const cited = await this.cited(tx, realmId, records, owner);
       await this.roomFor(tx, id, cited);
       const span = seenSpan(cited, {}, now);
       const status: FindingStatus = dto.close ? 'not-a-threat' : had.status;
@@ -569,6 +591,8 @@ export class FindingsService
     if (readable !== null && readable.length === 0) return null;
     if (realm && readable !== null && !readable.includes(realm)) return null;
     const out: SQL[] = [];
+    const owner = nodeOwnerOf(who);
+    if (owner) out.push(aboutOwnedOnly(owner));
     if (readable !== null) out.push(inArray(findings.realmId, readable));
     if (realm) out.push(eq(findings.realmId, realm));
     return out;
@@ -594,10 +618,17 @@ export class FindingsService
     const limit = q.limit ?? DEFAULT_PAGE;
     // A select of one table names its columns bare, so the count is a
     // subquery of its own, which names the finding it counts for in full.
+    // A user's count is of what their own nodes recorded, as they read it.
+    const owner = nodeOwnerOf(who);
     const evidenceCount = this.db
       .select({ n: count() })
       .from(findingEvidence)
-      .where(eq(findingEvidence.findingId, F.id));
+      .where(
+        and(
+          eq(findingEvidence.findingId, F.id),
+          owner ? evidenceOfOwned(owner) : undefined,
+        ),
+      );
     const rows = await this.db
       .select({
         ...getTableColumns(F),
@@ -731,7 +762,8 @@ export class FindingsService
     who: GuardianPrincipal,
     id: string,
   ): Promise<FindingDetail> {
-    const row = await this.one(this.db, realmId, id, false);
+    const owner = nodeOwnerOf(who);
+    const row = await this.one(this.db, realmId, id, false, owner);
     const mayRead = hasPermission(
       resolvePrincipalPermissions(who),
       'flow-records:read',
@@ -745,7 +777,13 @@ export class FindingsService
               addedAt: findingEvidence.addedAt,
             })
             .from(findingEvidence)
-            .where(eq(findingEvidence.findingId, id))
+            .where(
+              and(
+                eq(findingEvidence.findingId, id),
+                // A user's: what their own nodes recorded, never a peer's.
+                owner ? evidenceOfOwned(owner) : undefined,
+              ),
+            )
             .orderBy(
               asc(findingEvidence.addedAt),
               asc(findingEvidence.recordId),
@@ -871,24 +909,45 @@ export class FindingsService
     realmId: string,
     id: string,
     lock = true,
+    owner: string | null = null,
+    /** Only a finding `owner`'s own agent reported. */
+    theirAgents = false,
   ): Promise<FindingRow> {
     const query = q
       .select()
       .from(findings)
-      .where(and(eq(findings.id, id), eq(findings.realmId, realmId)))
+      .where(
+        and(
+          eq(findings.id, id),
+          eq(findings.realmId, realmId),
+          owner ? aboutOwnedOnly(owner) : undefined,
+          owner && theirAgents ? eq(findings.reportedFor, owner) : undefined,
+        ),
+      )
       .limit(1);
     const [row] = lock ? await query.for('update') : await query;
     if (!row) throw new NotFoundException(`No finding ${id} in this realm.`);
     return row;
   }
 
-  /** Each node the realm's, or a 400 naming the first that is not. */
-  private async realmNodes(tx: Transaction, realmId: string, ids: string[]) {
+  /** Each node the realm's (and `owner`'s, when given), or a 400 naming the first that is not. */
+  private async realmNodes(
+    tx: Transaction,
+    realmId: string,
+    ids: string[],
+    owner: string | null,
+  ) {
     if (ids.length === 0) return;
     const rows = await tx
       .select({ id: nodes.id })
       .from(nodes)
-      .where(and(eq(nodes.realmId, realmId), inArray(nodes.id, ids)));
+      .where(
+        and(
+          eq(nodes.realmId, realmId),
+          inArray(nodes.id, ids),
+          owner ? eq(nodes.ownerSubject, owner) : undefined,
+        ),
+      );
     const found = new Set(rows.map((r) => r.id));
     const missing = ids.find((n) => !found.has(n));
     if (missing) {
@@ -898,13 +957,14 @@ export class FindingsService
     }
   }
 
-  /** The records cited, each whole, or a 400 naming the first the store lacks. */
+  /** The records cited, each whole (of `owner`'s nodes, when given), or a 400 naming the first the store lacks. */
   private async cited(
     tx: Transaction,
     realmId: string,
     ids: number[],
+    owner: string | null,
   ): Promise<CitedRecord[]> {
-    const rows = await recordsById(tx, realmId, ids);
+    const rows = await recordsById(tx, realmId, ids, owner);
     const found = new Set(rows.map((r) => Number(r.id)));
     const missing = ids.find((n) => !found.has(n));
     if (missing !== undefined) {
@@ -1051,6 +1111,19 @@ function savedQueries(queries: SavedQueryDto[]) {
       );
     }
   });
+}
+
+/**
+ * A finding about `owner`'s nodes alone, and about one at least: what a
+ * person whose role is user alone reads, and their agent reports on.
+ */
+function aboutOwnedOnly(owner: string): SQL {
+  return sql`cardinality(${findings.nodeIds}) > 0 and ${findings.nodeIds} <@ array(${ownedNodeIds(owner)})`;
+}
+
+/** Evidence a node of `owner`'s made: all a person whose role is user alone reads. */
+function evidenceOfOwned(owner: string): SQL {
+  return sql`(${findingEvidence.record}->>'nodeId')::uuid in (${ownedNodeIds(owner)})`;
 }
 
 /** Findings of realms still active: an archived realm's are read by naming it. */

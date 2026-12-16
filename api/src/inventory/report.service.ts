@@ -19,6 +19,9 @@ import {
   type ReportNarrative,
 } from './report';
 
+/** A report's TLS endpoints and certificates: everyone's, none, or a manager's own. */
+export type ReportPki = 'all' | 'none' | { madeBy: string };
+
 /**
  * A readiness report, read once and recorded: one realm's, or every active
  * realm's. Everything it says is read first -- the realms (a realm that is
@@ -47,9 +50,21 @@ export class ReportService {
     q: InventoryQuery,
     actor: Actor,
     role: GuardianRole | null,
-    options: { includeGlobal?: boolean; narrative?: boolean } = {},
+    options: {
+      includeGlobal?: boolean;
+      /**
+       * Which TLS endpoints and certificates it lists: everyone's, none, or
+       * only those a manager made, whatever its realms (`ReportPki`). None
+       * unless asked for: a caller that names nothing shows nobody's.
+       */
+      pki?: ReportPki;
+      narrative?: boolean;
+    } = {},
   ): Promise<ReadinessReport> {
     const includeGlobal = options.includeGlobal ?? true;
+    const pki = options.pki ?? 'none';
+    const pkiShown = pki !== 'none';
+    const madeBy = typeof pki === 'object' ? pki.madeBy : null;
     const withNarrative = options.narrative ?? true;
     const [asked, active] = await Promise.all([
       realmId ? this.realms.findOne(realmId).then((r) => [r]) : null,
@@ -59,8 +74,8 @@ export class ReportService {
     const [scopes, endpoints, certificates, deployment, narrative] =
       await Promise.all([
         Promise.all(inScope.map((r) => this.inventory.scope(r.id, q, true))),
-        includeGlobal ? this.endpoints.list() : Promise.resolve([]),
-        includeGlobal ? this.pki.certificates() : Promise.resolve([]),
+        pkiShown ? this.endpoints.list(madeBy) : Promise.resolve([]),
+        pkiShown ? this.pki.certificates(madeBy) : Promise.resolve([]),
         this.deployment(includeGlobal ? active : inScope),
         // The realm was read above: its 404 is the report's.
         withNarrative ? this.agentPlans.narrative(realmId, true) : null,
@@ -96,6 +111,7 @@ export class ReportService {
           : [],
       endpoints,
       certificates,
+      madeByOnly: madeBy !== null,
       narrative: narrative && withoutRealm(narrative),
     });
   }

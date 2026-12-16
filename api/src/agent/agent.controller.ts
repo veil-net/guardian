@@ -1,11 +1,13 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseEnumPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -15,7 +17,10 @@ import { CurrentUser, HumanOnly, RequirePermission } from '../auth/decorators';
 import type { GuardianPrincipal } from '../auth/roles';
 import { CurrentActor, type Actor } from '../common/actor';
 import type { AgentTask } from '../database/schema';
-import type { RotatedServiceAccountView } from '../service-accounts/service-accounts.dto';
+import {
+  UpdateServiceAccountDto,
+  type RotatedServiceAccountView,
+} from '../service-accounts/service-accounts.dto';
 import {
   TASKS,
   CadenceDto,
@@ -171,6 +176,29 @@ export class AgentController {
     @CurrentActor() actor: Actor,
   ): Promise<string[]> {
     return this.account.setRedirects(user, body.redirectUris, actor);
+  }
+
+  /** Its owner changes their agent's account as an admin would, within what they hold. */
+  @Patch('agent/account')
+  @RequirePermission('findings:write', 'inventory:write')
+  @HumanOnly()
+  change(
+    @Body() body: UpdateServiceAccountDto,
+    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
+  ): Promise<AgentAccountView> {
+    return this.account.change(user, body, actor);
+  }
+
+  /** Its owner revokes their agent's account. */
+  @Delete('agent/account')
+  @RequirePermission('findings:write', 'inventory:write')
+  @HumanOnly()
+  revoke(
+    @CurrentUser() user: GuardianPrincipal,
+    @CurrentActor() actor: Actor,
+  ): Promise<AgentAccountView> {
+    return this.account.revoke(user, actor);
   }
 
   @Post('agent/account/rotate')

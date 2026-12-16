@@ -563,6 +563,17 @@ describe('readinessReport', () => {
     ]);
   });
 
+  it('says a manager’s report leaves out the endpoints and certificates others made (S16)', () => {
+    const report = readinessReport(input({ madeByOnly: true }));
+    expect(report.scope.exclusions).toContainEqual({
+      what: 'TLS endpoints and certificates other people made',
+      why: 'Not yours: this report lists only the TLS endpoints and certificates you made.',
+    });
+    expect(
+      readinessReport(input()).scope.exclusions.map((e) => e.what),
+    ).not.toContain('TLS endpoints and certificates other people made');
+  });
+
   it('reads several realms as one, each finding naming its realms, the files one per realm', () => {
     const report = readinessReport(
       input({

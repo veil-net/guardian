@@ -171,6 +171,7 @@ export const LEFT_OUT = {
   networkFilter: "Left out by the report's network filter, which reads one network.",
   otherRealms: "Outside the selected scope: this report covers one realm.",
   noHandshake: "No handshake completed, so there was nothing to assess.",
+  othersMade: "Not yours: this report lists only the TLS endpoints and certificates you made.",
 }
 
 export interface FixtureReportInput {
@@ -182,6 +183,8 @@ export interface FixtureReportInput {
   q: InventoryQuery
   endpoints: ApiEndpoint[]
   certificates: ApiCertificate[]
+  /** A manager's: the TLS endpoints and certificates they made alone, which the report says it leaves the rest of out. */
+  madeByOnly?: boolean
   deployment: string
   preparedBy: { username: string; role: string | null }
   /** The AI agent's sections it carries, as the API attaches its newest. */
@@ -399,6 +402,7 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
     exclusions.push({ what: q.source === "interfaces" ? "Traffic on the overlay" : "Traffic on the hosts' own networks", why: LEFT_OUT.networkFilter })
   if (input.others.length)
     exclusions.push({ what: `${input.others.length === 1 ? "Realm" : "Realms"} ${input.others.join(", ")}`, why: LEFT_OUT.otherRealms })
+  if (input.madeByOnly) exclusions.push({ what: "TLS endpoints and certificates other people made", why: LEFT_OUT.othersMade })
   for (const e of endpoints) {
     if (e.outcome === "unreachable") exclusions.push({ what: `${e.host}:${e.port}, unreachable at its last probe`, why: LEFT_OUT.noHandshake })
     else if (e.outcome === null) exclusions.push({ what: `${e.host}:${e.port}, not yet probed`, why: LEFT_OUT.noHandshake })

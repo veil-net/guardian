@@ -1,6 +1,6 @@
 import { DEPLOYMENT } from "@/lib/guardian/fixtures"
 
-import { asRole, dialog, expect, test } from "./fixtures"
+import { asRole, dialog, expect, productsOff, test } from "./fixtures"
 
 test.describe("settings", () => {
   test.beforeEach(async ({ page }) => {
@@ -55,6 +55,19 @@ test.describe("settings", () => {
     // Group mapping is a brokered-mode concern.
     await expect(page.getByText("Group mapping")).toHaveCount(0)
   })
+})
+
+test("General says which products the console shows, as the host set them, and changes none", async ({ page }) => {
+  await productsOff(page, "protect")
+  await page.goto("/settings?section=general")
+  await expect(page.getByRole("row", { name: /^Protect/ })).toContainText("Off")
+  await expect(page.getByRole("row", { name: /^Protect/ })).toContainText("GUARDIAN_PROTECT · secrets/.env")
+  await expect(page.getByRole("row", { name: /^Audit/ })).toContainText("On")
+  await expect(page.getByRole("row", { name: /^Audit/ })).toContainText("GUARDIAN_AUDIT · secrets/.env")
+  await expect(page.getByRole("row", { name: /^Ingress/ })).toContainText("Direct")
+  // Read-only: set on the host and applied by setup.sh, so nothing here edits them.
+  for (const k of ["Protect", "Audit", "Ingress"])
+    await expect(page.getByRole("row", { name: new RegExp(`^${k}`) }).getByRole("button", { name: /^(Edit|Change)/ })).toHaveCount(0)
 })
 
 test.describe("stack & compliance", () => {

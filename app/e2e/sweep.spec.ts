@@ -1,4 +1,4 @@
-import { asRole, expect, expectRefusal, horizontalOverflow, notWhiteOnAccent, tabsThatScrollVertically, test } from "./fixtures"
+import { asRole, expect, expectRefusal, freshAccount, horizontalOverflow, notWhiteOnAccent, tabsThatScrollVertically, test } from "./fixtures"
 
 /**
  * Every route: its heading, its tab title, no sideways scroll, no row of tabs
@@ -16,6 +16,8 @@ const ROUTES = [
   { path: "/discover/inventory?tab=algorithms", heading: "Inventory", title: "Inventory · Guardian" },
   { path: "/discover/inventory?tab=observers", heading: "Inventory", title: "Inventory · Guardian" },
   { path: "/discover/inventory?realm=lab", heading: "Inventory", title: "Inventory · Guardian" },
+  { path: "/discover/observers", heading: "Observers", title: "Observers · Guardian" },
+  { path: "/discover/observers?realm=office", heading: "Observers", title: "Observers · Guardian" },
   { path: "/discover/plan", heading: "Migration plan", title: "Migration plan · Guardian" },
   { path: "/discover/plan?realm=office&policy=cnsa", heading: "Migration plan", title: "Migration plan · Guardian" },
   { path: "/discover/endpoints", heading: "TLS endpoints", title: "TLS endpoints · Guardian" },
@@ -88,6 +90,17 @@ test.describe("every route @sweep", () => {
   }
 })
 
+/** "Connect your AI", the full-screen step a new account is shown before the console. */
+test("/welcome @sweep", async ({ page, expectAccessible }) => {
+  await freshAccount(page)
+  await page.goto("/welcome")
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible()
+  await expect(page).toHaveTitle("Connect your AI · Guardian")
+  expect(await horizontalOverflow(page), "horizontal overflow in px").toBeLessThanOrEqual(0)
+  expect(await notWhiteOnAccent(page), "text on the accent that is not white").toEqual([])
+  await expectAccessible()
+})
+
 /** The outside auditor's console: its audits, and each one; any other address leads to them. */
 const OUTSIDE = [
   { path: "/audit/audits", heading: "Audits", title: "Audits · Guardian" },
@@ -149,7 +162,9 @@ test("the fixtures refuse a role below the least its route asks, as the API does
   await asRole(page, "manager")
   expect((await page.request.get("/api/guardian/realms/office/compartments")).status()).toBe(403)
   expect((await page.request.post("/api/guardian/realms", { headers: origin, data: {} })).status()).toBe(403)
-  expect((await page.request.post("/api/guardian/pki/authorities", { headers: origin, data: {} })).status()).toBe(403)
+  expect((await page.request.post("/api/guardian/audit/audits", { headers: origin, data: {} })).status()).toBe(403)
+  // A manager makes authorities now: an empty one is the pipe's to refuse.
+  expect((await page.request.post("/api/guardian/pki/authorities", { headers: origin, data: {} })).status()).toBe(400)
 })
 
 test("no page can be framed, sniffed or name itself to the sites it links", async ({ page }) => {

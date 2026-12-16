@@ -48,6 +48,7 @@ import {
   CONFLUX,
   CONTROL_EVENTS,
   DEPLOYMENT,
+  FIXTURE_AGENT_ID,
   FIXTURE_TEMPORARY_PASSWORD,
   fixtureControlManifest,
   fixtureManifest,
@@ -80,7 +81,7 @@ import {
 } from "@/lib/server/fixture-inventory"
 import { fixtureReport } from "@/lib/server/fixture-report"
 import { fixtureAgentPlan, fixtureNarrative } from "@/lib/server/fixture-plan-agent"
-import { createFixtureAgents } from "@/lib/server/fixture-agent"
+import { createFixtureAgents, MANAGER_DELEGATES } from "@/lib/server/fixture-agent"
 import { createFixtureFindings } from "@/lib/server/fixture-findings"
 import { FixtureRefusal, NO_CONTENT } from "@/lib/server/fixture-refusal"
 import { AuditFile, createFixtureAudit, type FixtureCaller } from "@/lib/server/fixture-audit"
@@ -119,6 +120,7 @@ function toApiNode(n: ConfluxNode, realms: ApiRealm[]): ApiNode {
     address: n.address,
     gateway: n.gateway,
     exit: n.exit,
+    observer: n.observer,
     fallback: n.fallback,
     notAfter: n.notAfter,
     exports: n.exports,
@@ -157,6 +159,7 @@ const asConflux = (n: ApiNode): ConfluxNode => ({
   publicAddr: n.publicAddr,
   gateway: n.gateway,
   exit: n.exit,
+  observer: n.observer,
   fallback: n.fallback,
   notAfter: n.notAfter,
   lastRenewed: n.lastRenewedAt,
@@ -252,32 +255,35 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["PUT", pathOf("realms/:id/nodes/:id/subnets"), ["manager"]],
   ["POST", pathOf("realms/:id/control-credentials"), ["manager"]],
   ["GET", pathOf("realms/:id/control-events(\\.csv)?"), ["auditor", "manager"]],
-  ["GET", pathOf("control-events(\\.csv)?"), ["auditor"]],
+  ["GET", pathOf("control-events(\\.csv)?"), ["auditor", "manager"]],
   ["GET", pathOf("(realms/:id/)?inventory(/.+)?"), ["auditor", "manager"]],
   // inventory:write: an admin holds it, and an agent's account publishes with it; a person is refused below.
   ["PUT", pathOf("(realms/:id/)?inventory/(plan/agent|report/narrative)"), ["admin"]],
 
   ["GET", pathOf("accounts/owners"), ["manager"]],
   ["GET", pathOf("accounts"), ["auditor", "manager"]],
-  ["GET", pathOf("accounts/(events|events\\.csv)"), ["auditor"]],
-  ["POST", pathOf("accounts(/:id/(unlock|password|sign-out))?"), ["admin"]],
-  ["PATCH", pathOf("accounts/:id"), ["admin"]],
-  ["DELETE", pathOf("accounts/:id"), ["admin"]],
+  ["GET", pathOf("accounts/(events|events\\.csv)"), ["auditor", "manager"]],
+  // accounts:write: a manager's reaches only the users they answer for, and makes one only with their node.
+  ["POST", pathOf("accounts(/:id/(unlock|password|sign-out))?"), ["manager"]],
+  ["PATCH", pathOf("accounts/:id"), ["manager"]],
+  ["DELETE", pathOf("accounts/:id"), ["manager"]],
+  ["POST", pathOf("realms/:id/nodes/:id/owner-account"), ["manager"]],
 
-  ["GET", pathOf("service-accounts(/(events|events\\.csv|:id))?"), ["auditor"]],
-  ["POST", pathOf("service-accounts(/:id/rotate)?"), ["admin"]],
-  ["PATCH", pathOf("service-accounts/:id"), ["admin"]],
-  ["DELETE", pathOf("service-accounts/:id"), ["admin"]],
+  ["GET", pathOf("service-accounts(/(events|events\\.csv|:id))?"), ["auditor", "manager"]],
+  ["POST", pathOf("service-accounts(/:id/rotate)?"), ["manager"]],
+  ["PATCH", pathOf("service-accounts/:id"), ["manager"]],
+  ["DELETE", pathOf("service-accounts/:id"), ["manager"]],
 
   ["GET", pathOf("realms/:id/members"), ["auditor"]],
   ["POST", pathOf("realms/:id/members(/provision|/:id/password)?"), ["admin"]],
   ["PATCH", pathOf("realms/:id/members/:id(/account)?"), ["admin"]],
   ["DELETE", pathOf("realms/:id/members/:id(/account)?"), ["admin"]],
 
-  ["GET", pathOf("pki/(events|events\\.csv)"), ["auditor"]],
+  ["GET", pathOf("pki/(events|events\\.csv)"), ["auditor", "manager"]],
   ["GET", pathOf("pki/.+"), ["auditor", "manager"]],
-  ["POST", pathOf("pki/(authorities|authorities/:id/crl|certificates/:id/revoke)"), ["admin"]],
-  ["PATCH", pathOf("pki/authorities/:id"), ["admin"]],
+  // A manager makes authorities and works only with what they made, as the API's `PkiController` lets them.
+  ["POST", pathOf("pki/(authorities|authorities/:id/crl|certificates/:id/revoke)"), ["manager"]],
+  ["PATCH", pathOf("pki/authorities/:id"), ["manager"]],
   ["POST", pathOf("pki/(certificates|requests|certificates/:id/renew|endpoints|endpoints/probe|endpoints/:id/probe)"), ["manager"]],
   ["DELETE", pathOf("pki/endpoints/:id"), ["manager"]],
 
@@ -288,23 +294,29 @@ const ALLOWED: [method: string, path: RegExp, roles: readonly Role[]][] = [
   ["POST", pathOf("audit/(reviews|reviews/:id/close|signing-keys/rotate)"), ["admin"]],
   ["PATCH", pathOf("audit/(reviews/:id/items/:id|tests/:id)"), ["admin"]],
   ["POST", pathOf("audit/tests/run"), ["admin"]],
-  ["GET", pathOf("audit/.+"), ["auditor"]],
+  // Every manager reads the Audit product whole; only an admin changes it.
+  ["GET", pathOf("audit/.+"), ["auditor", "manager"]],
 
-  ["GET", pathOf("findings(/summary)?"), ["auditor", "manager"]],
-  ["GET", pathOf("realms/:id/findings/:id"), ["auditor", "manager"]],
-  // findings:write: a manager holds it, but reporting and updating are the agent's; a person is refused below.
-  ["POST", pathOf("realms/:id/findings(/:id/updates)?"), ["manager"]],
-  ["POST", pathOf("realms/:id/findings/:id/(status|actions/:id/done)"), ["manager"]],
-  ["GET", pathOf("realms/:id/flow-records/(coverage|:id)"), ["auditor", "manager"]],
-  ["POST", pathOf("realms/:id/flow-records/(search|summarize|compare)"), ["auditor", "manager"]],
+  // A user reads the findings about their own nodes, and the records those nodes made, as their agent reports them.
+  ["GET", pathOf("findings(/summary)?"), ["user", "auditor"]],
+  ["GET", pathOf("realms/:id/findings/:id"), ["user", "auditor"]],
+  // findings:write: a manager and a user hold it (a user's agent reports on their nodes), but reporting and updating
+  // are an agent's, and every write is an operator's: a person is refused below, a user as no manager.
+  ["POST", pathOf("realms/:id/findings(/:id/updates)?"), ["user"]],
+  ["POST", pathOf("realms/:id/findings/:id/(status|actions/:id/done)"), ["user"]],
+  ["GET", pathOf("realms/:id/flow-records/(coverage|:id)"), ["user", "auditor"]],
+  ["POST", pathOf("realms/:id/flow-records/(search|summarize|compare)"), ["user", "auditor"]],
 
-  ["GET", pathOf("agent/(account|account/links|tasks|runs|runs/last)"), ["auditor", "manager"]],
+  // A user has an agent of their own, which hunts on their nodes; an auditor reads every agent's runs.
+  ["GET", pathOf("agent/(account|account/links|tasks|runs|runs/last)"), ["user", "auditor"]],
+  ["GET", pathOf("agents"), ["auditor", "manager"]],
   // findings:write or inventory:write: checking in is the agent's; a person is refused below.
-  ["POST", pathOf("agent/check-ins"), ["manager"]],
-  ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["manager"]],
-  ["PUT", pathOf("agent/(tasks/:id|account/block|account/redirects)"), ["manager"]],
-  ["DELETE", pathOf("agent/account/links/:id"), ["manager"]],
-  ["POST", pathOf("agent/oauth/(preview|approve)"), ["manager"]],
+  ["POST", pathOf("agent/check-ins"), ["user"]],
+  ["POST", pathOf("agent/(tasks/:id/(on|off)|account/rotate)"), ["user"]],
+  ["PUT", pathOf("agent/(tasks/:id|account/block|account/redirects)"), ["user"]],
+  ["PATCH", pathOf("agent/account"), ["user"]],
+  ["DELETE", pathOf("agent/(account|account/links/:id)"), ["user"]],
+  ["POST", pathOf("agent/oauth/(preview|approve)"), ["user"]],
 ]
 
 const allowedRoles = (method: string, path: string) => ALLOWED.find(([m, p]) => m === method && p.test(path))?.[2]
@@ -402,7 +414,17 @@ function serve(name: string, entries: string[], lan: string | null, taints: stri
   return { offered: [...new Set(offered)], withheld: [] }
 }
 
-function createFixtureBackend(): FixtureBackend {
+/** How a fixture backend starts. */
+interface FixtureStart {
+  /**
+   * A new account's first sign-in (`guardian_fixture_fresh`): no AI agent of
+   * its own yet, and "Connect your AI" not answered. Without it the fixture's
+   * person answered long ago, as every other spec expects.
+   */
+  fresh?: boolean
+}
+
+function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBackend {
   // A tier whose chain buys no level (DEPLOYMENT.pathLen 0) never had a
   // sub-realm, so the fixture fleet is its guardian realm alone, as a real one
   // is. A downgrade -- sub-realms still there over pathLen 0 -- is the e2e
@@ -414,7 +436,7 @@ function createFixtureBackend(): FixtureBackend {
   const stamp = () => new Date(getNow()).toISOString()
   const accounts: ApiAccount[] = ACCOUNTS.map((a) => ({ ...a, pending: [...a.pending] }))
   const accountEvents: ApiAccountEvent[] = ACCOUNT_EVENTS.map((e) => ({ ...e }))
-  let serviceAccounts: ApiServiceAccount[] = SERVICE_ACCOUNTS.map((s) => ({
+  let serviceAccounts: ApiServiceAccount[] = SERVICE_ACCOUNTS.filter((s) => !fresh || s.id !== FIXTURE_AGENT_ID).map((s) => ({
     ...s,
     scopes: [...s.scopes],
     realmIds: [...s.realmIds],
@@ -488,15 +510,20 @@ function createFixtureBackend(): FixtureBackend {
       throw new Refusal(400, "narrative must be one of the following values: none")
     const active = realms.filter((r) => r.status === "active")
     const inScope = realmId ? [realmOf(realmId)] : active
-    const list = (what: "endpoints" | "certificates") => pki("GET", ["pki", what], new URLSearchParams(), undefined)
+    // A manager's lists the TLS endpoints and certificates they made, whatever their realms.
+    const manager = caller.role === "scoped-manager" || fixtureRole(caller.role) === "manager"
+    const by = caller.role === "scoped-manager" ? SCOPED_MANAGER_SESSION.username : me.username
+    const list = (what: "endpoints" | "certificates") =>
+      pki("GET", ["pki", what], new URLSearchParams(), undefined, { name: by, mine: manager, writesAll: !manager })
     return fixtureReport({
       nodes,
       realms: inScope.map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
       others: caller.role === "scoped-manager" ? [] : realmId ? active.filter((r) => r.id !== realmId).map((r) => r.name) : [],
       all: !realmId,
       q: inventoryQuery(query),
-      endpoints: caller.role === "scoped-manager" ? [] : (list("endpoints") as ApiEndpoint[]),
-      certificates: caller.role === "scoped-manager" ? [] : (list("certificates") as ApiCertificate[]),
+      endpoints: list("endpoints") as ApiEndpoint[],
+      certificates: list("certificates") as ApiCertificate[],
+      madeByOnly: manager,
       deployment: DEPLOYMENT.name,
       // The report names its realm, so the narrative it carries does not; `narrative=none` asks for the computed report alone.
       narrative: query.get("narrative") === "none" ? null : ((n) => n && omit(n, "realmId"))(narrativeOf(realmId)),
@@ -605,7 +632,117 @@ function createFixtureBackend(): FixtureBackend {
     realms: () => realms.filter((r) => r.status === "active").map((r) => ({ id: r.id, createdAt: r.createdAt })),
     me: { username: me.username, subject: me.id },
     now: getNow(),
+    fresh,
   })
+  /**
+   * "Connect your AI", answered: by the person each role stands for, as the API keeps it per account
+   * (`OnboardingService`). Unanswered, it is due for a new account with no agent, as the API's is.
+   */
+  const onboarding = new Map<string, "connected" | "skipped">()
+  /** Whom the fixture's role stands for, as the agents key them: a user's agent is kept apart. */
+  const personOf = (role: string | undefined) =>
+    role === "scoped-manager"
+      ? { person: SCOPED_MANAGER_SESSION.username, user: false }
+      : { person: me.username, user: fixtureRole(role) === "user" }
+  /** `GET /auth/me`'s `onboarding`: none for a role with no agent of its own (an auditor's), as the API's. */
+  const onboardingOf = (role: string | undefined) => {
+    const tier = role === "scoped-manager" ? "manager" : fixtureRole(role)
+    if (role === "external-auditor" || !tier || tier === "auditor") return "none"
+    const { person, user } = personOf(role)
+    return onboarding.get(`${person}${user ? " (user)" : ""}`) ?? (!fresh || agents.made(person, user) ? "connected" : "due")
+  }
+  /** `PUT /auth/me/onboarding`, as the API's DTO and `OnboardingService.record` take it. */
+  const answerOnboarding = (role: string | undefined, body: unknown) => {
+    const outcome = (body as { outcome?: unknown } | undefined)?.outcome
+    if (outcome !== "connected" && outcome !== "skipped") throw new Refusal(400, "outcome must be one of the following values: connected, skipped")
+    if (onboardingOf(role) === "none")
+      throw new Refusal(403, "Only an admin, a manager, or a user who is no auditor connects an AI agent of their own.")
+    const { person, user } = personOf(role)
+    onboarding.set(`${person}${user ? " (user)" : ""}`, outcome)
+    return { onboarding: outcome }
+  }
+  /** A service account's change as the API's pipe takes it (`UpdateServiceAccountDto`): refused before any lookup. */
+  const serviceAccountChange = (body: unknown): UpdateServiceAccountBody => {
+    const raw = (body ?? {}) as Record<string, unknown>
+    // `UpdateServiceAccountDto`, through the API's pipe: no field it does not name, and each as it says.
+    const fields = ["description", "scopes", "realmScope", "realmIds", "enabled", "expiresInDays"]
+    const stray = Object.keys(raw).find((k) => !fields.includes(k))
+    if (stray) throw new Refusal(400, `property ${stray} should not exist`)
+    const has = (k: string) => raw[k] !== undefined && raw[k] !== null
+    const unique = (xs: unknown[]) => new Set(xs).size === xs.length
+    if (has("description")) {
+      if (typeof raw.description !== "string") throw new Refusal(400, "description must be a string")
+      if (raw.description.trim().length > 240) throw new Refusal(400, "description must be shorter than or equal to 240 characters")
+    }
+    if (has("scopes")) {
+      const scopes = raw.scopes
+      if (!Array.isArray(scopes)) throw new Refusal(400, "scopes must be an array")
+      if (scopes.length === 0) throw new Refusal(400, "scopes should not be empty")
+      if (!unique(scopes)) throw new Refusal(400, "All scopes's elements must be unique")
+      if (scopes.some((x) => !(SERVICE_ACCOUNT_SCOPES as readonly unknown[]).includes(x)))
+        throw new Refusal(400, `each value in scopes must be one of the following values: ${SERVICE_ACCOUNT_SCOPES.join(", ")}`)
+    }
+    const realmScopes = ["all", "specific", "own-created", "owned-nodes"]
+    if (has("realmScope") && !realmScopes.includes(raw.realmScope as string))
+      throw new Refusal(400, `realmScope must be one of the following values: ${realmScopes.join(", ")}`)
+    if (has("realmIds")) {
+      if (!Array.isArray(raw.realmIds)) throw new Refusal(400, "realmIds must be an array")
+      if (!unique(raw.realmIds)) throw new Refusal(400, "All realmIds's elements must be unique")
+    }
+    if (has("enabled") && typeof raw.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean value")
+    if (
+      has("expiresInDays") &&
+      (!Number.isInteger(raw.expiresInDays) || (raw.expiresInDays as number) < 1 || (raw.expiresInDays as number) > 365)
+    ) {
+      throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
+    }
+    return raw as UpdateServiceAccountBody
+  }
+  /**
+   * A service account changed by an admin on Service accounts, or a person's
+   * agent's by its owner on their Agent page (the API's `update`, `from`):
+   * either never gives an agent more than its owner may hold, and what either
+   * took off stays off. An end its owner sets is theirs as guardian's is.
+   */
+  const changeServiceAccount = (id: string, input: UpdateServiceAccountBody, from: "admin" | "owner") => {
+    const updated = updateServiceAccount(id, (existing) => {
+      const refused = input.scopes !== undefined ? agents.adminScopes(existing, input.scopes) : null
+      if (refused) throw new Refusal(409, refused)
+      return {
+        description: input.description !== undefined ? input.description.trim() : existing.description,
+        scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
+        realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
+        realmIds:
+          input.realmScope !== undefined
+            ? input.realmScope === "specific"
+              ? [...(input.realmIds ?? [])]
+              : []
+            : input.realmIds !== undefined
+              ? [...input.realmIds]
+              : existing.realmIds,
+        enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+        expiresAt:
+          input.expiresInDays !== undefined
+            ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
+            : existing.expiresAt,
+        expired: input.expiresInDays !== undefined ? false : existing.expired,
+      }
+    })
+    // An enable or disable is the person's who made it: an agent's account is no longer one its tasks paused.
+    if (input.enabled !== undefined) agents.adminSet(id)
+    if (from === "owner" && input.expiresInDays !== undefined) agents.ownerEnd(id, updated.expiresAt)
+    return updated
+  }
+  /** Revoked by an admin, or by its owner: every token it holds is refused from now. */
+  const revokeServiceAccount = (existing: ApiServiceAccount) => {
+    if (existing.revoked) throw new Refusal(409, "Service account is already revoked.")
+    const now = stamp()
+    serviceAccounts = serviceAccounts.map((s) =>
+      s.id === existing.id
+        ? { ...s, enabled: false, revoked: true, revokedAt: now, revokedBy: me.username, updatedAt: now }
+        : s
+    )
+  }
   /** The active sub-realms a person operates, as the API's `followOwner` reads them after their access changed. */
   const operatedBy = (subject: string) =>
     realmMembers
@@ -644,6 +781,7 @@ function createFixtureBackend(): FixtureBackend {
           roles: ["guardian-external-auditor"],
           kind: "human",
           realmScope: "none",
+          onboarding: "none",
         }
       if (a !== "audit") throw new Refusal(403, "Forbidden resource")
     } else if (myMemberships) {
@@ -659,8 +797,10 @@ function createFixtureBackend(): FixtureBackend {
             realmName: realms.find((r) => r.id === m.realmId)?.name ?? m.realmId,
             access: m.access,
           })),
+          onboarding: onboardingOf(caller.role),
         }
       }
+      if (method === "PUT" && path === "/auth/me/onboarding") return answerOnboarding(caller.role, body)
       const allowedGlobal =
         (a === "health" && id === "ready") ||
         (a === "guardian" && !id && method === "GET") ||
@@ -668,7 +808,15 @@ function createFixtureBackend(): FixtureBackend {
         (a === "accounts" && id === "owners" && !b && method === "GET") ||
         // A manager of some realms has an agent of their own (`findings:write`), and reads their realms' findings.
         a === "agent" ||
-        (a === "findings" && method === "GET")
+        (a === "findings" && method === "GET") ||
+        // Manage for the realms they operate: the users and service accounts they answer for, the certificates they
+        // made, and Activity in their scope; the Audit product to read, as the API's `assertStackReader` lets them.
+        a === "accounts" ||
+        a === "service-accounts" ||
+        a === "pki" ||
+        (a === "agents" && method === "GET") ||
+        (a === "audit" && method === "GET") ||
+        ((a === "control-events" || a === "control-events.csv") && method === "GET")
       if (!allowedGlobal) {
         if (a !== "realms") throw new Refusal(403, "Forbidden resource")
         if (!id) {
@@ -706,6 +854,7 @@ function createFixtureBackend(): FixtureBackend {
                   (c === "subnets" && isOperator)))))
           const operatorWrite =
             (b === "control-credentials" && method === "POST" && !nodeId) ||
+            (b === "nodes" && method === "POST" && !!nodeId && c === "owner-account") ||
             (b === "findings" && method === "POST") ||
             (b === "nodes" &&
               ((method === "POST" && !nodeId) ||
@@ -718,11 +867,12 @@ function createFixtureBackend(): FixtureBackend {
           if (!isAllowedRead && !operatorWrite) throw new Refusal(403, "Forbidden resource")
         }
       }
-    } else {
-      // Two-branch Keycloak role check matching the API's RolesGuard.
+    }
+    if (caller.role !== "external-auditor") {
+      // Two-branch Keycloak role check matching the API's RolesGuard: a manager of some realms holds a manager's.
       const required = allowedRoles(method, path)
       if (required !== undefined) {
-        const callerRole = fixtureRole(caller.role)
+        const callerRole = myMemberships ? "manager" : fixtureRole(caller.role)
         const effective = callerRole ? EFFECTIVE_ROLES[callerRole] : []
         if (required.length === 0 || !required.some((r) => effective.includes(r))) {
           throw new Refusal(403, "Forbidden resource")
@@ -741,26 +891,98 @@ function createFixtureBackend(): FixtureBackend {
       if (isUserOnly && !userOwnsNode(n)) throw new Refusal(404, "Node not found")
     }
 
-    if (a === "audit") {
-      const answer = audit(method, path.split("/").filter(Boolean), query, body, caller)
-      if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
-      return answer instanceof AuditFile ? new Download(answer.file) : answer
-    }
-
     const scopedRealms = myMemberships?.map((m) => m.realmId) ?? null
     const scoped = caller.role === "scoped-manager"
     const person = scoped ? SCOPED_MANAGER_SESSION.username : me.username
+    /** Who asks: the subject the API's rules compare with an owner or a maker. */
+    const callerSubject = scoped ? SCOPED_MANAGER_SESSION.subject : me.id
 
-    if (a === "agent") {
+    const agentCaller = () => {
       const tier = fixtureRole(caller.role)
-      const answer = agents(method, path.split("/").filter(Boolean), query, body, {
+      return {
         person,
-        subject: scoped ? SCOPED_MANAGER_SESSION.subject : me.id,
+        subject: callerSubject,
         admin: !scoped && tier === "admin",
         readsEveryone: !scoped && (tier === "admin" || tier === "auditor"),
         operates: myMemberships?.filter((m) => m.access === "operator").map((m) => m.realmId) ?? null,
         readable: scopedRealms,
-      })
+        user: tier === "user",
+      }
+    }
+    // A manager's reach, as the API's `RealmAccessService` draws it: the realms they operate (null: every one), and
+    // the users they answer for, who own a node in one of them. Null for an admin or an auditor, who reach everyone.
+    const reach =
+      scoped || fixtureRole(caller.role) === "manager"
+        ? (() => {
+            const operated = scoped ? (myMemberships ?? []).filter((m) => m.access === "operator").map((m) => m.realmId) : null
+            // `managedPeople`: who owns an active node there, or only revoked ones there and no active one anywhere;
+            // `except`, as though that node were no one's.
+            const peopleOf = (except?: string) => {
+              const all = nodes.filter((n) => n.id !== except)
+              const there = all.filter((n) => operated === null || operated.includes(n.realmId))
+              const runs = new Set(all.filter((n) => n.status === "active").map((n) => n.owner.subject))
+              const owners = new Set(
+                there.filter((n) => n.status === "active" || !runs.has(n.owner.subject)).map((n) => n.owner.subject)
+              )
+              return accounts.filter((x) => owners.has(x.id) && x.role === "guardian-user")
+            }
+            return { operated, people: peopleOf(), peopleOf }
+          })()
+        : null
+    /**
+     * A service account a manager manages: privileges they may hand on, only realms they operate, and no other
+     * person's AI agent (`serviceAccountBound`).
+     */
+    const bounded = (sa: { id?: string; scopes: readonly string[]; realmScope: string; realmIds: readonly string[] }) =>
+      !reach ||
+      ((sa.id === undefined || [null, callerSubject].includes(agents.ownerOf(sa.id))) &&
+        sa.scopes.every((x) => MANAGER_DELEGATES.has(x)) &&
+        (reach.operated === null ||
+          (sa.realmScope === "specific" && sa.realmIds.length > 0 && sa.realmIds.every((r) => reach.operated!.includes(r)))))
+    // `writesAll`: whose renewals and revocations the API takes, everyone's for an admin alone (`PkiController.mine`).
+    const pkiWho = { name: person, mine: !!reach, writesAll: !scoped && fixtureRole(caller.role) === "admin" }
+
+    if (a === "audit") {
+      // Whose sign-ins a manager reads: the users of their realms, and their own (the API's `signInScope`).
+      const signIns = reach ? new Set([...reach.people.map((x) => x.id), callerSubject]) : null
+      const answer = audit(method, path.split("/").filter(Boolean), query, body, caller, signIns)
+      if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
+      return answer instanceof AuditFile ? new Download(answer.file) : answer
+    }
+    /**
+     * A manager never hands away, or deletes, the node that keeps a user among their people while that user runs no
+     * node anywhere else (the API's `assertKeepsOwner`). `next`: who it goes to; null before they are made, or deleting.
+     */
+    const keepsOwner = (node: ApiNode, next: string | null, deleting = false) => {
+      const previous = node.owner.subject
+      if (!reach || previous === next || previous === callerSubject) return
+      if (!reach.people.some((x) => x.id === previous)) return
+      if (reach.peopleOf(node.id).some((x) => x.id === previous)) return
+      if (nodes.some((n) => n.id !== node.id && n.status === "active" && n.owner.subject === previous)) return
+      throw new Refusal(
+        409,
+        deleting
+          ? "This is the last node keeping its owner among your people: delete their account first."
+          : "This is the last node keeping its owner among your people: revoke it instead, then delete their account."
+      )
+    }
+
+    if (a === "agents" && !id && method === "GET") {
+      const c = agentCaller()
+      return agents.everyone(c).filter((x) => !reach || x.owner === c.subject || (x.account && bounded(x.account)))
+    }
+    // Its owner manages their agent's account as an admin does a service account (the API's `PATCH`/`DELETE
+    // /agent/account`): the body first, as the API's pipe refuses it, then their agent, then the account.
+    if (a === "agent" && id === "account" && !b && (method === "PATCH" || method === "DELETE")) {
+      const input = method === "PATCH" ? serviceAccountChange(body) : null
+      const caller = agentCaller()
+      const own = agents.liveAccount(caller)
+      if (input) changeServiceAccount(own.id, input, "owner")
+      else revokeServiceAccount(own)
+      return agents.viewFor(caller)
+    }
+    if (a === "agent") {
+      const answer = agents(method, path.split("/").filter(Boolean), query, body, agentCaller())
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer === NO_CONTENT ? new Answer(204, null) : answer
     }
@@ -769,17 +991,24 @@ function createFixtureBackend(): FixtureBackend {
       // The API's pipes first, then its access check, then its lookups: a report and the flow records look the
       // realm up (404 for none), every other route reads a finding of the realm, which answers 404 for none.
       findingsOf.check(method, path.split("/").filter(Boolean), body)
+      // Every write of a realm's findings asks operator access, which a user never has (`assertRealmAccess`).
+      if (isUserOnly && a === "realms" && b === "findings" && method === "POST")
+        throw new Refusal(403, "Manager access is required for this action.")
       if (a === "realms" && (b === "flow-records" || (b === "findings" && method === "POST" && !nodeId))) realmOf(id)
+      // A user reaches only the realms their nodes are in, as the API's realm scope holds them: another is not found.
+      if (a === "realms") assertUserRealm(id)
       const answer = findingsOf(method, path.split("/").filter(Boolean), query, body, {
         readable: (realmId) => !scopedRealms || scopedRealms.includes(realmId),
         person,
+        // A user reads what concerns their own nodes alone, as the API's `nodeOwnerOf` holds them.
+        ...(isUserOnly ? { owns: (nodeId: string) => nodes.some((n) => n.id === nodeId && userOwnsNode(n)) } : {}),
       })
       if (answer === undefined) throw new Refusal(404, `No fixture for ${method} ${path}.`)
       return answer
     }
 
     if (a === "pki") {
-      const answer = pki(method, path.split("/").filter(Boolean), query, body)
+      const answer = pki(method, path.split("/").filter(Boolean), query, body, pkiWho)
       return answer instanceof PkiFile ? new Download(answer.file) : answer
     }
 
@@ -832,7 +1061,8 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (method === "GET" && a === "guardian" && !id) {
-      const scoped = isUserOnly || caller.role === "scoped-manager"
+      // The delegation above is an admin's to run and an auditor's to read: every manager gets the summary.
+      const scoped = isUserOnly || caller.role === "scoped-manager" || caller.role === "manager"
       if (scoped) {
         if (DEPLOYMENT.credential !== "adopted") {
           return {
@@ -913,10 +1143,12 @@ function createFixtureBackend(): FixtureBackend {
         roles: effective.map((r) => ROLE_LADDER.find((x) => x.role === r)!.id),
         kind: "human",
         realmScope: role === "user" ? "owned-nodes" : role ? "all" : "none",
+        onboarding: onboardingOf(caller.role),
       }
     }
+    if (method === "PUT" && path === "/auth/me/onboarding") return answerOnboarding(caller.role, body)
 
-    if (a === "accounts") return accountsRoute(method, id, b, query, body)
+    if (a === "accounts") return accountsRoute(method, id, b, query, body, reach && { person, people: reach.people })
 
     if (a === "service-accounts") {
       const mcpUrl = `${DEPLOYMENT.apiUrl.replace(/\/+$/, "")}/mcp`
@@ -924,10 +1156,21 @@ function createFixtureBackend(): FixtureBackend {
       const availableScopes = SERVICE_ACCOUNT_SCOPES
       const catalogue = [...SERVICE_ACCOUNT_RESOURCE_CATALOGUE]
       if (!id && method === "GET") {
-        return { mcpUrl, tokenUrl, availableScopes, catalogue, serviceAccounts }
+        return {
+          mcpUrl,
+          tokenUrl,
+          // A manager is offered only the privileges they hold to give.
+          availableScopes: reach ? availableScopes.filter((x) => MANAGER_DELEGATES.has(x)) : availableScopes,
+          catalogue,
+          serviceAccounts: serviceAccounts.filter(bounded),
+        }
       }
+      // A manager's: the records of the accounts they manage.
+      const saRecord = reach
+        ? serviceAccountEvents.filter((e) => serviceAccounts.some((x) => x.id === e.serviceAccountId && bounded(x)))
+        : serviceAccountEvents
       if (id === "events" && !b && method === "GET") {
-        return fixturePage(serviceAccountEvents, query)
+        return fixturePage(saRecord, query)
       }
       if (id === "events.csv" && !b && method === "GET") {
         return new Download({
@@ -935,7 +1178,7 @@ function createFixtureBackend(): FixtureBackend {
           filename: fixtureCsvName("service-account-events", query),
           text: fixtureCsv(
             ["at", "actor", "action", "name", "client_id", "outcome", "detail", "error", "source_addr"],
-            serviceAccountEvents,
+            saRecord,
             query,
             (e) => [
               e.at,
@@ -951,56 +1194,37 @@ function createFixtureBackend(): FixtureBackend {
           ),
         })
       }
+      const beyond =
+        "A manager gives a service account only the realms they operate and the privileges they hold; PKI, TLS endpoints and audit records are an admin’s to give."
       if (!id && method === "POST") {
-        const made = createServiceAccount(body as CreateServiceAccountBody, me.username)
+        const ask = body as CreateServiceAccountBody
+        if (!bounded({ scopes: ask.scopes ?? [], realmScope: ask.realmScope ?? "all", realmIds: ask.realmIds ?? [] }))
+          throw new Refusal(403, beyond)
+        const made = createServiceAccount(ask, person)
         return new Answer(201, { ...made, mcpUrl, tokenUrl })
       }
+      const existing = serviceAccounts.find((s) => s.id === id && bounded(s))
       if (id && !b && method === "PATCH") {
-        // The body first, as the API's pipe refuses it before the account is looked up.
-        const raw = body as Record<string, unknown>
-        if ("name" in raw) throw new Refusal(400, "property name should not exist")
-        const input = body as UpdateServiceAccountBody
-        if (input.expiresInDays !== undefined && (!Number.isInteger(input.expiresInDays) || input.expiresInDays < 1 || input.expiresInDays > 365)) {
-          throw new Refusal(400, "expiresInDays must be an integer between 1 and 365")
-        }
-        const updated = updateServiceAccount(id, (existing) => {
-          // A person's agent with every task off would serve none (the API's `agentOf`), after the revoked 409.
-          const refused = input.enabled === true && !existing.enabled ? agents.enableRefused(existing) : null
-          if (refused) throw new Refusal(409, refused)
-          return {
-            description: input.description !== undefined ? input.description.trim() : existing.description,
-            scopes: input.scopes !== undefined ? [...input.scopes] : existing.scopes,
-            realmScope: input.realmScope !== undefined ? input.realmScope : existing.realmScope,
-            realmIds:
-              input.realmScope !== undefined
-                ? input.realmScope === "specific"
-                  ? [...(input.realmIds ?? [])]
-                  : []
-                : input.realmIds !== undefined
-                  ? [...input.realmIds]
-                  : existing.realmIds,
-            enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
-            expiresAt:
-              input.expiresInDays !== undefined
-                ? new Date(getNow() + input.expiresInDays * DAY).toISOString()
-                : existing.expiresAt,
-            expired: input.expiresInDays !== undefined ? false : existing.expired,
-          }
-        })
-        // An admin's enable or disable is theirs: an agent's account is no longer one its tasks paused.
-        if (input.enabled !== undefined) agents.adminSet(id)
-        return updated
+        // The API's pipe answers the body before the account is looked up.
+        const change = serviceAccountChange(body)
+        if (!existing) throw new Refusal(404, "Service account not found")
+        if (
+          !bounded({
+            id: existing.id,
+            scopes: change.scopes ?? existing.scopes,
+            realmScope: change.realmScope ?? existing.realmScope,
+            realmIds: change.realmIds ?? existing.realmIds,
+          })
+        )
+          throw new Refusal(403, beyond)
+        // An admin's change is an admin's; anyone else reaches only their own agent among people's, so theirs is its owner's.
+        return changeServiceAccount(id, change, reach ? "owner" : "admin")
       }
-      const existing = serviceAccounts.find((s) => s.id === id)
       if (!existing) throw new Refusal(404, "Service account not found")
       if (id && !b && method === "GET") return existing
       if (id && b === "rotate" && method === "POST") return rotateServiceAccount(id)
       if (id && !b && method === "DELETE") {
-        if (existing.revoked) throw new Refusal(409, "Service account is already revoked.")
-        const now = stamp()
-        serviceAccounts = serviceAccounts.map((s) =>
-          s.id === id ? { ...s, enabled: false, revoked: true, revokedAt: now, revokedBy: me.username, updatedAt: now } : s
-        )
+        revokeServiceAccount(existing)
         return new Answer(204, null)
       }
       throw new Refusal(404, `No fixture for ${method} /service-accounts.`)
@@ -1041,7 +1265,9 @@ function createFixtureBackend(): FixtureBackend {
 
     // /control-events(.csv): every realm's control record in one, archived realms' included.
     if ((a === "control-events" || a === "control-events.csv") && !id && method === "GET") {
-      const tagged = controlEvents.map((e) => ({ ...withoutRealm(e), realmId: e.realm }))
+      const tagged = controlEvents
+        .filter((e) => !scopedRealms || scopedRealms.includes(e.realm))
+        .map((e) => ({ ...withoutRealm(e), realmId: e.realm }))
       if (a === "control-events") return fixturePage(tagged, query)
       const names = new Map(realms.map((r) => [r.id, r.name]))
       return new Download({
@@ -1095,7 +1321,7 @@ function createFixtureBackend(): FixtureBackend {
           pathLen: 0,
           cidr: input.cidr,
           status: "active",
-          createdBy: "r.okafor",
+          createdBy: person,
           createdAt: new Date(at).toISOString(),
           archivedAt: null,
         }
@@ -1258,7 +1484,7 @@ function createFixtureBackend(): FixtureBackend {
         id: `c${controlEvents.length + 1}`,
         realm: id,
         at: stamp(),
-        actor: SESSION.username,
+        actor: person,
         nodeId: null,
         action: "credential-issued",
         outcome: "done",
@@ -1474,8 +1700,16 @@ function createFixtureBackend(): FixtureBackend {
         const genesis = realm.depth === 0
         const gateway = !genesis && input.gateway === true
         const exit = gateway && input.exit === true
+        // As the API refuses an observer: it runs no anchor, so it seeds no tree,
+        // takes no gateway or address, and is there to record flows.
+        const observer = input.observer === true
+        if (observer && genesis)
+          throw new Refusal(400, "A genesis node seeds the tree and runs an anchor; an observer is commissioned in a sub-realm.")
+        if (observer && (input.gateway || input.exit || input.address))
+          throw new Refusal(400, "An observer runs no anchor: it takes no gateway, exit or overlay IPv4 address.")
+        if (observer && input.flows === false) throw new Refusal(400, "An observer records flows: they cannot be turned off for one.")
         let address: string | null = null
-        if (!genesis && !gateway) {
+        if (!genesis && !gateway && !observer) {
           // As the API allocates: with no address asked for, the lowest one in the
           // range no active node holds.
           const free = lowestFree(
@@ -1492,17 +1726,18 @@ function createFixtureBackend(): FixtureBackend {
             na: new Date(at + DEPLOYMENT.nodeCredentialDays * DAY).toISOString(),
             lr: null,
             ia: new Date(at).toISOString(),
-            by: "r.okafor",
+            by: person,
             ex: true,
             desc: input.description ?? "",
             gw: gateway,
             exit,
+            obs: observer,
             fb: genesis ? (input.fallback ?? DEFAULT_GENESIS_FALLBACK) : undefined,
           }),
           flows: input.flows !== false,
           id: `n-${id}-${input.name}-${nodes.length}`,
         }
-        const node = toApiNode({ ...made, owner: { subject: me.id, username: me.username } }, realms)
+        const node = toApiNode({ ...made, owner: { subject: callerSubject, username: person } }, realms)
         nodes = [...nodes, node]
         commissioned[node.id] = input.taints ?? []
         return { node, manifest: fixtureManifest(made, DEPLOYMENT, realm.cidr), renewalUrl: `${DEPLOYMENT.apiUrl}/nodes/${node.id}/credential` }
@@ -1516,17 +1751,18 @@ function createFixtureBackend(): FixtureBackend {
       assertUserNode(node)
       if (!c && method === "GET") return node
       if (!c && method === "DELETE") {
-        const revoked = { ...node, status: "revoked", revokedAt: stamp(), revokedBy: "r.okafor" }
+        const revoked = { ...node, status: "revoked", revokedAt: stamp(), revokedBy: person }
         nodes = nodes.map((n) => (n.id === nodeId ? revoked : n))
         return revoked
       }
       if (c === "permanent" && method === "DELETE") {
         if (node.status !== "revoked") throw new Refusal(409, "Node is active; revoke it before deleting.")
+        keepsOwner(node, null, true)
         controlEvents.unshift({
           id: `c${controlEvents.length + 1}`,
           realm: id,
           at: stamp(),
-          actor: SESSION.username,
+          actor: person,
           nodeId: null,
           action: "node-deleted",
           outcome: "done",
@@ -1548,7 +1784,7 @@ function createFixtureBackend(): FixtureBackend {
           id: `c${controlEvents.length + 1}`,
           realm: id,
           at: stamp(),
-          actor: SESSION.username,
+          actor: person,
           nodeId: node.id,
           action,
           outcome: "done",
@@ -1568,9 +1804,13 @@ function createFixtureBackend(): FixtureBackend {
           if (typeof patch.owner !== "string" || !patch.owner.trim()) throw new Refusal(400, "owner must be a string")
           const account = accounts.find((x) => x.id === (patch.owner as string).trim())
           if (!account) throw new Refusal(404, "Account not found.")
+          // A manager hands a node only to a user they answer for, or keeps it (the API's `assertMayHandTo`).
+          if (reach && account.id !== callerSubject && !reach.people.includes(account))
+            throw new Refusal(403, "A manager hands a node only to a user who owns a node in a realm they operate, or keeps it.")
           if (!account.enabled) throw new Refusal(409, `${account.username} is disabled. Enable the account first, or choose another.`)
           if (node.status === "revoked") throw new Refusal(409, "Node is revoked; its owner remains as recorded at revocation.")
           if (node.owner.subject !== account.id) {
+            keepsOwner(node, account.id)
             next = { ...next, owner: { subject: account.id, username: account.username } }
             record("owner-changed", { from: node.owner, to: next.owner })
           }
@@ -1589,6 +1829,22 @@ function createFixtureBackend(): FixtureBackend {
         if (next !== node) nodes = nodes.map((n) => (n.id === nodeId ? next : n))
         return next
       }
+      // A user made together with the node they own: how a manager makes one (the API's `ownerAccount`).
+      if (c === "owner-account" && method === "POST") {
+        // A revoked node keeps its last owner as a record: it is never handed on.
+        if (node.status !== "active")
+          throw new Refusal(409, `${node.name} is revoked, so it is not handed to anyone: make the user with a running node.`)
+        // Its present owner kept among the manager's people, before anyone is made.
+        keepsOwner(node, null)
+        const made = accountsRoute("POST", undefined, undefined, query, { ...(body as object), role: "guardian-user" }, null) as {
+          account: ApiAccount
+          temporaryPassword: string
+        }
+        const next = { ...node, owner: { subject: made.account.id, username: made.account.username } }
+        record("owner-changed", { from: node.owner, to: next.owner })
+        nodes = nodes.map((n) => (n.id === nodeId ? next : n))
+        return new Answer(201, { ...made, node: next })
+      }
       // Moving and serving are for a machine in service: a revoked one is blocked.
       const inService = (what: string) => {
         if (node.status === "revoked") throw new Refusal(409, `${node.name} is revoked and cannot be ${what}. Block it to cut off its overlay access now.`)
@@ -1602,7 +1858,7 @@ function createFixtureBackend(): FixtureBackend {
         const problem = taintsProblem(taints as string[])
         if (problem) throw new Refusal(400, problem)
         const gen = String(Number(moves[node.id]?.gen ?? 0) + 1)
-        moves[node.id] = { taints: taints as string[], gen, at: stamp(), by: SESSION.username }
+        moves[node.id] = { taints: taints as string[], gen, at: stamp(), by: person }
         record("taints-moved", { count: taints.length, gen })
         return compartmentsOf(node.id)
       }
@@ -1659,8 +1915,19 @@ function createFixtureBackend(): FixtureBackend {
     throw new Refusal(404, `No fixture for ${method} ${path}.`)
   }
 
-  /** `/accounts`, held to the API's rules: the admin's own account, protected ones, the last admin, brokered. */
-  function accountsRoute(method: string, id: string | undefined, b: string | undefined, query: URLSearchParams, body: unknown): unknown {
+  /**
+   * `/accounts`, held to the API's rules: the admin's own account, protected ones, the last admin, brokered.
+   * A manager's (`manager`) reaches only the users they answer for, as the API's `AccountsController`
+   * draws it: those who own a node in a realm they operate.
+   */
+  function accountsRoute(
+    method: string,
+    id: string | undefined,
+    b: string | undefined,
+    query: URLSearchParams,
+    body: unknown,
+    manager: { person: string; people: ApiAccount[] } | null
+  ): unknown {
     const brokered = DEPLOYMENT.identityMode === "brokered"
     const record = (action: ApiAccountEvent["action"], target: string, details: ApiAccountEvent["details"] = {}) =>
       accountEvents.unshift({ id: `e${accountEvents.length + 1}`, at: stamp(), actor: me.username, action, target, outcome: "done", details, sourceAddr: "10.4.0.12" })
@@ -1670,7 +1937,7 @@ function createFixtureBackend(): FixtureBackend {
     }
     const target = (accountId: string) => {
       const acct = accounts.find((x) => x.id === accountId)
-      if (!acct) throw new Refusal(404, "Account not found.")
+      if (!acct || (manager && !manager.people.includes(acct))) throw new Refusal(404, "Account not found.")
       if (acct.self)
         throw new Refusal(409, "You cannot change your own account. Another admin must make the change, so that no one can lock themselves out or grant themselves a role.")
       if (acct.protected) throw new Refusal(409, `${acct.username} ${acct.protected}, so guardian does not manage it. Change it in Keycloak.`)
@@ -1682,8 +1949,13 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (!id) {
-      if (method === "GET") return { mode: DEPLOYMENT.identityMode, accounts }
+      if (method === "GET") return { mode: DEPLOYMENT.identityMode, accounts: manager ? manager.people : accounts }
       if (method === "POST") {
+        if (manager)
+          throw new Refusal(
+            403,
+            "A manager makes a user together with the node they own: POST /realms/{realmId}/nodes/{id}/owner-account."
+          )
         standaloneOnly()
         const req = body as CreateAccountBody
         if (!SLUG_ID.test(req.username)) throw new Refusal(400, 'username must be 2 to 63 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit')
@@ -1714,8 +1986,10 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (id === "owners" && !b && method === "GET") {
+      // A manager hands a node to a user they answer for, or keeps it.
       return accounts
         .filter((x) => x.enabled && !x.externalAuditor)
+        .filter((x) => !manager || x.username === manager.person || manager.people.includes(x))
         .map(
           (x): ApiOwnerEntry => ({
             id: x.id,
@@ -1728,14 +2002,18 @@ function createFixtureBackend(): FixtureBackend {
         .sort((a, b) => a.username.localeCompare(b.username))
     }
 
-    if (id === "events" && method === "GET") return fixturePage(accountEvents, query)
+    // A manager's: what they did, and what befell the people they answer for.
+    const recorded = manager
+      ? accountEvents.filter((e) => e.actor === manager.person || manager.people.some((x) => x.username === e.target))
+      : accountEvents
+    if (id === "events" && method === "GET") return fixturePage(recorded, query)
     if (id === "events.csv" && method === "GET") {
       return new Download({
         type: "text/csv; charset=utf-8",
         filename: fixtureCsvName("account-events", query),
         text: fixtureCsv(
           ["at", "actor", "action", "target", "outcome", "details", "source_addr"],
-          accountEvents,
+          recorded,
           query,
           (e) => [e.at, e.actor, e.action, e.target, e.outcome, JSON.stringify(e.details), e.sourceAddr]
         ),
@@ -1743,9 +2021,11 @@ function createFixtureBackend(): FixtureBackend {
     }
 
     if (id && !b) {
+      const change = body as { role?: ApiAccount["role"]; realmScope?: AccountRealmScope; enabled?: boolean }
+      if (method === "PATCH" && manager && (change.role !== undefined || change.realmScope !== undefined))
+        throw new Refusal(403, "A manager may enable or disable a user, never give a role or a realm scope.")
       const acct = target(id)
       if (method === "PATCH") {
-        const change = body as { role?: ApiAccount["role"]; realmScope?: AccountRealmScope; enabled?: boolean }
         if (change.role !== undefined && change.role !== acct.role) {
           standaloneOnly()
           if (change.role !== "guardian-admin") keepAnAdmin(acct)
@@ -1833,11 +2113,11 @@ const g = globalThis as unknown as { __guardianFixtures?: Map<string, FixtureBac
 const backends = (g.__guardianFixtures ??= new Map())
 
 /** The fixture backend for one browser session, made on first use. The oldest go first past 200. */
-export function fixtureBackendFor(sessionId: string): FixtureBackend {
+export function fixtureBackendFor(sessionId: string, start: FixtureStart = {}): FixtureBackend {
   let backend = backends.get(sessionId)
   if (!backend) {
     if (backends.size >= 200) backends.delete(backends.keys().next().value!)
-    backend = createFixtureBackend()
+    backend = createFixtureBackend(start)
     backends.set(sessionId, backend)
   }
   return backend

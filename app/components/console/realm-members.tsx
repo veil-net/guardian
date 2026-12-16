@@ -61,7 +61,7 @@ const PROVISION_STEPS: Step[] = [
  */
 export function RealmMembersPanel({ r }: { r: RealmView }) {
   const g = useConsole()
-  const members = useRealmMembers(r.id, !r.isRoot && g.can.audit)
+  const members = useRealmMembers(r.id, !r.isRoot && g.can.readsEveryone)
   const brokered = g.deployment.identityMode === "brokered"
   const writable = g.can.realm && r.status !== "archived"
   const [addOpen, setAddOpen] = React.useState(false)

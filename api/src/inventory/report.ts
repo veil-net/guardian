@@ -108,6 +108,8 @@ export interface ReportInput {
   others: string[];
   endpoints: EndpointView[];
   certificates: CertificateView[];
+  /** A manager's report: only the TLS endpoints and certificates they made. */
+  madeByOnly?: boolean;
   /** The AI agent's written sections it carries, when an agent wrote them (`agent-plan.service.ts`). */
   narrative?: ReportNarrative | null;
 }
@@ -754,6 +756,12 @@ function exclusions(
     out.push({
       what: `${input.others.length === 1 ? 'Realm' : 'Realms'} ${input.others.join(', ')}`,
       why: LEFT_OUT.otherRealms,
+    });
+  }
+  if (input.madeByOnly) {
+    out.push({
+      what: 'TLS endpoints and certificates other people made',
+      why: LEFT_OUT.othersMade,
     });
   }
   for (const e of endpoints) {

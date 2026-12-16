@@ -85,6 +85,30 @@ export async function signIn(
     }
   }
   await page.waitForURL((url) => !url.pathname.startsWith("/auth/") && !url.pathname.startsWith("/login"))
+  // A link of the page's own comes back to that page, outside the console.
+  if (!opts.atForm) await skipWelcome(page, opts.shots)
+}
+
+/**
+ * A person's first sign-in into the console, for every role that may have an
+ * agent, opens "Connect your AI" full screen, outside the console. The suite
+ * skips it, as a person may: the answer is the account's, so it is never
+ * asked again, and Agent keeps the same steps (68-agent turns the agent on).
+ */
+async function skipWelcome(page: Page, shots?: string): Promise<void> {
+  // The console's layout sends a person to it, by a redirect that may come
+  // after the page has started: wait for the step or a page of the console.
+  const skip = page.getByRole("button", { name: "Skip for now" })
+  await expect(skip.or(page.getByRole("heading", { level: 1 })).first()).toBeVisible({ timeout: 20_000 })
+  if (!new URL(page.url()).pathname.startsWith("/welcome")) return
+  await expect(skip).toBeVisible()
+  if (shots) await evidence(page, `${shots}-cc-connect-your-ai`)
+  const kept = page.waitForResponse(
+    (r) => r.url().endsWith("/api/guardian/auth/me/onboarding") && r.request().method() === "PUT"
+  )
+  await skip.click()
+  expect((await kept).ok(), "skipping Connect your AI was kept").toBe(true)
+  await page.waitForURL((url) => !url.pathname.startsWith("/welcome"))
 }
 
 /**

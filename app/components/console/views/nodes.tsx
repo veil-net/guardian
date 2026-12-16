@@ -35,6 +35,7 @@ import {
   credShort,
   machinesHref,
   machineState,
+  observerMark,
   observerOf,
   type MachineFilter,
   type MachinesParams,
@@ -155,7 +156,7 @@ function Machines() {
       <PageHeader
         title="Nodes"
         scope={<RealmScope place="page" />}
-        description="Every node commissioned by this guardian, with its current status."
+        description={g.isUserOnly ? "Your nodes, with their current status." : "Every node commissioned by this guardian, with its current status."}
         info={{
           label: "About nodes",
           text: "Each node is commissioned here by an operator, who owns it until a manager transfers ownership. Nodes cannot enrol themselves.",
@@ -171,7 +172,13 @@ function Machines() {
 
       <Card className={cn("min-h-70 flex-1 gap-0 py-0", dataPanel)}>
         <DataToolbar>
-          <TableSearch value={query} onChange={setQuery} placeholder="Name, address, AnchorID or owner" label="Search nodes" className="sm:w-72" />
+          <TableSearch
+            value={query}
+            onChange={setQuery}
+            placeholder={g.isUserOnly ? "Name, address or AnchorID" : "Name, address, AnchorID or owner"}
+            label="Search nodes"
+            className="sm:w-72"
+          />
           <Segmented
             className="max-w-full overflow-x-auto"
             label="Filter nodes"
@@ -179,18 +186,21 @@ function Machines() {
             onValueChange={(f) => set({ filter: f })}
             items={FILTERS.map((f) => ({ value: f.value, label: f.label, count: scoped.filter(f.test).length }))}
           />
-          <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
-            <NativeSelectOption value="">Any owner</NativeSelectOption>
-            {/* One named in the address that owns nothing here still shows, so the choice reads true. */}
-            {owner && !owners.some((o) => o.owner.subject === owner) && (
-              <NativeSelectOption value={owner}>{`${owner.slice(0, 8)}… · 0`}</NativeSelectOption>
-            )}
-            {owners.map((o) => (
-              <NativeSelectOption key={o.owner.subject} value={o.owner.subject}>
-                {ownerName(o.owner, people)} · {o.count}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          {/* A user owns every node they see. */}
+          {!g.isUserOnly && (
+            <NativeSelect size="sm" aria-label="Owner" value={owner} onChange={(e) => set({ owner: e.target.value })}>
+              <NativeSelectOption value="">Any owner</NativeSelectOption>
+              {/* One named in the address that owns nothing here still shows, so the choice reads true. */}
+              {owner && !owners.some((o) => o.owner.subject === owner) && (
+                <NativeSelectOption value={owner}>{`${owner.slice(0, 8)}… · 0`}</NativeSelectOption>
+              )}
+              {owners.map((o) => (
+                <NativeSelectOption key={o.owner.subject} value={o.owner.subject}>
+                  {ownerName(o.owner, people)} · {o.count}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
           <div className="ml-auto flex items-center gap-2">
             <TableRefresh refresh={refresh} label="Refresh nodes" className="ml-0" />
             <Blocked reason={rows.length === 0 ? "No nodes match the current filters." : null}>
@@ -221,7 +231,7 @@ function Machines() {
                 <TableHead className={cn(head, "w-32")}>Reached</TableHead>
                 <TableHead className={cn(head, "w-13 text-right")}>Peers</TableHead>
                 <TableHead className={cn(head, "w-32")}>Credential</TableHead>
-                <TableHead className={cn(head, "w-36")}>Owner</TableHead>
+                {!g.isUserOnly && <TableHead className={cn(head, "w-36")}>Owner</TableHead>}
                 <TableHead className={cn(head, "w-32")}>Observer</TableHead>
                 <TableHead className={cn(head, "w-6")}>
                   <span className="sr-only">Open</span>
@@ -258,12 +268,14 @@ function Machines() {
                     <TableCell className={cell}>
                       <CredentialMeter n={n} />
                     </TableCell>
-                    <TableCell className={cn(cell, "text-xs")}>
-                      <OwnerEdit n={n} />
-                    </TableCell>
+                    {!g.isUserOnly && (
+                      <TableCell className={cn(cell, "text-xs")}>
+                        <OwnerEdit n={n} />
+                      </TableCell>
+                    )}
                     <TableCell className={cn(cell, "text-xs")}>
                       {observer ? (
-                        <StateMark state={{ tone: observer === "Observing" ? "ok" : "muted", word: observer }} />
+                        <StateMark state={observerMark(observer)} />
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}

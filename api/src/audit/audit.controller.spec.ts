@@ -10,6 +10,7 @@ import { requestPipe } from '../common/dto';
 import { RealmAccessService } from '../auth/realm-access.service';
 import { GuardianRole } from '../auth/roles';
 import { RolesGuard } from '../auth/roles.guard';
+import { AccountsService } from '../accounts/accounts.service';
 import { AuditController } from './audit.controller';
 import { AuditService } from './audit.service';
 
@@ -37,10 +38,29 @@ describe('the audit routes', () => {
           useValue: {
             assertGlobalAccess: jest.fn(),
             assertAllRealms: jest.fn(),
+            assertStackReader: jest.fn(),
             assertRealmAccess: jest.fn(),
             allowedRealmIds: jest.fn().mockResolvedValue(null),
             isServiceAccount: jest.fn().mockReturnValue(false),
             isRealmMember: jest.fn().mockReturnValue(false),
+            readsEveryone: jest.fn(
+              (u: { roles: string[] }) =>
+                u.roles.includes(GuardianRole.Admin) ||
+                u.roles.includes(GuardianRole.Auditor),
+            ),
+            // An admin who owns a node in the manager's realm is among the
+            // owners, and is no user of theirs.
+            managedPeople: jest
+              .fn()
+              .mockResolvedValue(['u-theirs', 'admin-owner']),
+          },
+        },
+        {
+          provide: AccountsService,
+          useValue: {
+            usersAmong: jest.fn((ids: string[]) =>
+              Promise.resolve(new Set(ids.filter((i) => i !== 'admin-owner'))),
+            ),
           },
         },
         { provide: APP_GUARD, useClass: RolesGuard },
@@ -73,11 +93,23 @@ describe('the audit routes', () => {
     '/audit/keycloak-changes.csv',
   ];
 
-  it('is auditor and above, and 403 to a user', async () => {
+  it('is a manager’s, auditor’s and admin’s, and 403 to a user', async () => {
+    const manager = as([GuardianRole.Manager, GuardianRole.User]);
     for (const url of routes) {
       await user(url).expect(403);
       await auditor(url).expect(200);
+      await manager(url).expect(200);
     }
+  });
+
+  it('is read whole by whoever reads the Audit product, a manager of some realms too', async () => {
+    const realmAccess = app.get<{
+      assertStackReader: jest.Mock;
+      assertAllRealms: jest.Mock;
+    }>(RealmAccessService);
+    await auditor('/audit/sign-ins').expect(200);
+    expect(realmAccess.assertStackReader).toHaveBeenCalled();
+    expect(realmAccess.assertAllRealms).not.toHaveBeenCalled();
   });
 
   it("filters sign-ins by one of Keycloak's types, and refuses anything else", async () => {
@@ -105,6 +137,20 @@ describe('the audit routes', () => {
     await auditor('/audit/sign-ins.csv?user=bob').expect(400);
     await auditor(`/audit/keycloak-changes?user=${sub}`).expect(400);
     expect(audit.signIns).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a manager the sign-ins of the users in their realms and their own alone, no other role’s (S14, R2E-1)', async () => {
+    const manager = as([GuardianRole.Manager, GuardianRole.User]);
+    await manager('/audit/sign-ins').expect(200);
+    expect(audit.signIns).toHaveBeenLastCalledWith(expect.anything(), {
+      users: ['u-theirs', 'someone'],
+    });
+    await manager('/audit/sign-ins.csv').expect(200);
+    expect(audit.signInsCsv).toHaveBeenLastCalledWith(expect.anything(), {
+      users: ['u-theirs', 'someone'],
+    });
+    await auditor('/audit/sign-ins').expect(200);
+    expect(audit.signIns).toHaveBeenLastCalledWith(expect.anything(), {});
   });
 
   it('names each file for what and when', async () => {

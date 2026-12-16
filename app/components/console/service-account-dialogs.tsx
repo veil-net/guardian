@@ -25,6 +25,7 @@ import { FactList } from "@/components/console/primitives"
 import { ShownOnce } from "@/components/console/shown-once"
 import { StepsForm, StepsReview, stepsDialog, useSteps, type Step } from "@/components/console/steps"
 import { SubRealmMultiSelect, type SubRealmOption } from "@/components/console/sub-realm-multi-select"
+import { useAgentAccount, useChangeAgentAccount, useRevokeAgentAccount } from "@/hooks/use-agent"
 import { useConsole } from "@/hooks/use-console"
 import { useLatest } from "@/hooks/use-latest"
 import {
@@ -37,6 +38,7 @@ import {
 import type { ApiServiceAccount } from "@/lib/guardian/api-types"
 import type { Tone } from "@/lib/guardian/tone"
 import {
+  heldCatalogue,
   SERVICE_ACCOUNT_RESOURCE_CATALOGUE,
   SLUG_ID,
   summarizeCapabilities,
@@ -56,6 +58,7 @@ export const REALM_SCOPE_LABEL: Record<RealmScope, string> = {
   all: "All realms",
   specific: "Specific sub-realms",
   "own-created": "Own created sub-realms",
+  "owned-nodes": "Its owner's own nodes",
 }
 
 export function serviceAccountStatus(sa: ApiServiceAccount): { label: string; tone: Tone; active: boolean } {
@@ -97,20 +100,24 @@ function NewServiceAccountForm() {
   const g = useConsole()
   const steps = useSteps(NEW_SA_STEPS.length)
   const create = useCreateServiceAccount()
-  const list = useServiceAccounts(g.can.audit)
-  const catalogue = list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE
+  const list = useServiceAccounts(g.can.manage)
+  // A manager gives only what they hold, and only realms they operate; a manager of some realms, only those.
+  const catalogue = g.can.readsEveryone
+    ? (list.data?.catalogue ?? SERVICE_ACCOUNT_RESOURCE_CATALOGUE)
+    : heldCatalogue(list.data?.availableScopes ?? [], [])
+  const { realms, isAdmin, canOperateRealm, scopedManager } = g
   const subRealms: SubRealmOption[] = React.useMemo(
     () =>
-      g.realms
-        .filter((r) => r.depth > 0 && r.status !== "archived")
+      realms
+        .filter((r) => r.depth > 0 && r.status !== "archived" && (isAdmin || canOperateRealm(r.id)))
         .map((r) => ({ id: r.id, name: r.name, cidr: r.cidr })),
-    [g.realms]
+    [realms, isAdmin, canOperateRealm]
   )
   const [name, setName] = React.useState("")
   const [description, setDescription] = React.useState("")
   const [expiresInDays, setExpiresInDays] = React.useState("90")
   const [scopes, setScopes] = React.useState<ServiceAccountScope[]>(["realms:read", "telemetry:read"])
-  const [realmScope, setRealmScope] = React.useState<RealmScope>("all")
+  const [realmScope, setRealmScope] = React.useState<RealmScope>(scopedManager ? "specific" : "all")
   const [realmIds, setRealmIds] = React.useState<string[]>([])
   const [error, setError] = React.useState("")
   const [problem, setProblem] = React.useState<FieldProblem | null>(null)
@@ -314,7 +321,7 @@ function NewServiceAccountForm() {
                 title: "Specific sub-realms",
                 detail: "Restricted strictly to the selected sub-realms below; returns 404 on any other realm.",
               },
-            ]}
+            ].filter((c) => !scopedManager || c.value === "specific")}
           />
           {realmScope === "specific" && (
             <div className="flex flex-col gap-2">
@@ -494,23 +501,35 @@ export function ToggleServiceAccountDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const saId = modal?.kind === "toggle-service-account" ? modal.serviceAccountId : null
-  const list = useServiceAccounts(!!saId)
-  const found = list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
-  const [target, forget] = useLatest(found)
+  const own = modal?.kind === "toggle-service-account" && !!modal.own
+  const [target, forget] = useLatest(useTarget(saId, own))
   return (
     <Dialog
       open={!!saId}
       onOpenChange={(o) => !o && g.closeModal()}
       onOpenChangeComplete={(o) => !o && forget()}
     >
-      <DialogContent className="sm:max-w-md">{target && <ToggleServiceAccountForm key={target.id} target={target} />}</DialogContent>
+      <DialogContent className="sm:max-w-md">
+        {target && <ToggleServiceAccountForm key={target.id} target={target} own={own} />}
+      </DialogContent>
     </Dialog>
   )
 }
 
-function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
+/** The account a dialog acts on: from Service accounts' list, or the person's own agent's. */
+function useTarget(saId: string | null, own: boolean): ApiServiceAccount | null {
+  const list = useServiceAccounts(!!saId && !own)
+  const mine = useAgentAccount(!!saId && own)
+  if (!saId) return null
+  if (own) return mine.data?.account?.id === saId ? mine.data.account : null
+  return list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
+}
+
+function ToggleServiceAccountForm({ target, own }: { target: ApiServiceAccount; own: boolean }) {
   const g = useConsole()
   const update = useUpdateServiceAccount()
+  const change = useChangeAgentAccount()
+  const pending = own ? change.isPending : update.isPending
   const [error, setError] = React.useState("")
   const disabling = target.enabled
 
@@ -518,7 +537,8 @@ function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
     const asked = g.state.modal
     setError("")
     try {
-      await update.mutateAsync({ id: target.id, enabled: !disabling })
+      if (own) await change.mutateAsync({ enabled: !disabling })
+      else await update.mutateAsync({ id: target.id, enabled: !disabling })
       g.closeModalIf(asked)
       g.flash(`${target.name} ${disabling ? "disabled" : "enabled"}.`)
     } catch (err) {
@@ -544,7 +564,7 @@ function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
             {
               key: "undo",
               when: "Undo",
-              what: "Enable this service account again at any time; a person's AI agent, while a task of it is on.",
+              what: "Enable this service account again at any time.",
             },
           ]}
         />
@@ -554,13 +574,13 @@ function ToggleServiceAccountForm({ target }: { target: ApiServiceAccount }) {
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button
           variant={disabling ? "destructive" : "default"}
-          disabled={update.isPending}
+          disabled={pending}
           focusableWhenDisabled
           className="data-disabled:opacity-50"
           onClick={() => void confirm()}
         >
-          {update.isPending && <Spinner data-icon="inline-start" />}
-          {update.isPending ? (disabling ? "Disabling…" : "Enabling…") : disabling ? "Disable" : "Enable"}
+          {pending && <Spinner data-icon="inline-start" />}
+          {pending ? (disabling ? "Disabling…" : "Enabling…") : disabling ? "Disable" : "Enable"}
         </Button>
       </DialogFooter>
     </>
@@ -651,30 +671,34 @@ export function DeleteServiceAccountDialog() {
   const g = useConsole()
   const modal = g.state.modal
   const saId = modal?.kind === "delete-service-account" ? modal.serviceAccountId : null
-  const list = useServiceAccounts(!!saId)
-  const found = list.data?.serviceAccounts.find((s) => s.id === saId) ?? null
-  const [target, forget] = useLatest(found)
+  const own = modal?.kind === "delete-service-account" && !!modal.own
+  const [target, forget] = useLatest(useTarget(saId, own))
   return (
     <Dialog
       open={!!saId}
       onOpenChange={(o) => !o && g.closeModal()}
       onOpenChangeComplete={(o) => !o && forget()}
     >
-      <DialogContent className="sm:max-w-md">{target && <DeleteServiceAccountForm key={target.id} target={target} />}</DialogContent>
+      <DialogContent className="sm:max-w-md">
+        {target && <DeleteServiceAccountForm key={target.id} target={target} own={own} />}
+      </DialogContent>
     </Dialog>
   )
 }
 
-function DeleteServiceAccountForm({ target }: { target: ApiServiceAccount }) {
+function DeleteServiceAccountForm({ target, own }: { target: ApiServiceAccount; own: boolean }) {
   const g = useConsole()
   const del = useDeleteServiceAccount()
+  const revoke = useRevokeAgentAccount()
+  const pending = own ? revoke.isPending : del.isPending
   const [error, setError] = React.useState("")
 
   async function confirm() {
     const asked = g.state.modal
     setError("")
     try {
-      await del.mutateAsync(target.id)
+      if (own) await revoke.mutateAsync()
+      else await del.mutateAsync(target.id)
       if (g.closeModalIf(asked) && g.state.serviceAccount === target.id) g.closeServiceAccount()
       g.flash(`Revoked service account ${target.name}.`)
     } catch (err) {
@@ -702,13 +726,13 @@ function DeleteServiceAccountForm({ target }: { target: ApiServiceAccount }) {
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button
           variant="destructive"
-          disabled={del.isPending}
+          disabled={pending}
           focusableWhenDisabled
           className="data-disabled:opacity-50"
           onClick={() => void confirm()}
         >
-          {del.isPending && <Spinner data-icon="inline-start" />}
-          {del.isPending ? "Revoking…" : "Revoke service account"}
+          {pending && <Spinner data-icon="inline-start" />}
+          {pending ? "Revoking…" : "Revoke service account"}
         </Button>
       </DialogFooter>
     </>

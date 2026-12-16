@@ -162,7 +162,7 @@ function Person({ id }: { id: string }) {
  */
 function useTheirSignIns(a: ApiAccount) {
   const g = useConsole()
-  const signIns = useSignIns({ user: a.id }, g.can.audit)
+  const signIns = useSignIns({ user: a.id }, g.can.manage)
   const theirs = signIns.data ?? []
   const refused = theirs.filter((s) => s.type.endsWith("_ERROR") || !!s.error)
   return { theirs, refused, more: signIns.hasNextPage, pending: signIns.isPending, read: signIns }
@@ -174,7 +174,7 @@ const whenFrom = (s: ApiSignIn) => `${ftime(s.at)} UTC${s.ipAddress ? ` from ${s
 function PersonPage({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const brokered = g.deployment.identityMode === "brokered"
-  const may = changeable(a, g.can.realm, brokered)
+  const may = changeable(a, g.can.people, brokered, g.isAdmin)
   const state = personState(a)
   const last = lastSignInTime(a)
 
@@ -217,7 +217,7 @@ function PersonPage({ a }: { a: ApiAccount }) {
         <div className="contents lg:flex lg:min-w-0 lg:flex-1 lg:flex-col lg:gap-4">
           <Machines a={a} />
           <Certificates a={a} />
-          {g.can.audit && <Activity a={a} />}
+          {g.can.manage && <Activity a={a} />}
         </div>
       </div>
     </Page>
@@ -293,7 +293,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
       sub: `${PROFILE_LABEL[c.profile]} · ${c.issuer} · ${d < 0 ? "ended" : "ends"} ${fdate(c.notAfter)}`,
       due: d < 0 ? "Expired" : `${d} d`,
       open: { onOpen: () => g.openCertificate(c.serial) },
-      ...(g.can.pkiManage
+      ...(g.can.pkiManage && c.mayChange
         ? { action: "Renew", name: c.commonName, onOpen: () => g.openModal({ kind: "renew-certificate", serial: c.serial }) }
         : { action: "Open certificate", name: c.commonName, onOpen: () => g.openCertificate(c.serial) }),
     })
@@ -326,7 +326,7 @@ function NeedsAttention({ a, may }: { a: ApiAccount; may: Changeable }) {
 /** Who they are, as Keycloak holds them, with the role's change beside it. */
 function Profile({ a, may }: { a: ApiAccount; may: Changeable }) {
   const g = useConsole()
-  const events = useAccountEvents(g.can.audit)
+  const events = useAccountEvents(g.can.manage)
   const accounts = useAccounts(g.can.manage)
   const created = (events.data ?? []).find((e) => e.action === "created" && e.target === a.username)
   const by = created ? Object.values(accounts.data ?? {}).find((p) => p.username === created.actor) : undefined
@@ -412,7 +412,7 @@ function SignIn({ a, may }: { a: ApiAccount; may: Changeable }) {
               <span className="text-muted-foreground">{a.lockedOut === null ? "Unknown" : "Not locked out"}</span>
             ),
           },
-          ...(g.can.audit
+          ...(g.can.manage
             ? [
                 {
                   k: "Refused sign-ins",
@@ -652,7 +652,7 @@ function Certificates({ a }: { a: ApiAccount }) {
   const rows = all.filter((c) => !q || `${c.commonName} ${c.names.join(" ")} ${c.issuer}`.toLowerCase().includes(q))
   const { pageRows, pager } = usePager(rows, PAGE, q)
   const paged = all.length > PAGE
-  const renews = (c: ApiCertificate) => g.can.pkiManage && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
+  const renews = (c: ApiCertificate) => g.can.pkiManage && c.mayChange && c.status !== "revoked" && daysLeft(c.notAfter) <= 30
 
   return (
     <Card role="region" aria-label="Certificates" className={cn("min-w-0 gap-0 py-0", paged && dataPanel)}>
@@ -783,10 +783,10 @@ const ACTIVITY_SHOWN = 12
 function Activity({ a }: { a: ApiAccount }) {
   const g = useConsole()
   const ctx = useActivityContext()
-  const accountEvents = useAccountEvents(g.can.audit)
-  const pkiEvents = usePkiEvents(g.can.audit)
+  const accountEvents = useAccountEvents(g.can.manage)
+  const pkiEvents = usePkiEvents(g.can.manage)
   const { theirs, read: signIns } = useTheirSignIns(a)
-  const changes = useKeycloakChanges({}, g.can.audit)
+  const changes = useKeycloakChanges({}, g.can.manage)
   const nodes = g.nodes.map(g.nodeView)
   const logs = [accountEvents, pkiEvents, signIns, changes]
   const record = mergedRecord(logs)

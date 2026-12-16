@@ -100,7 +100,7 @@ export function ManageActivityView() {
   const header = (
     <PageHeader
       title="Activity"
-      scope={g.can.audit && <RealmScope place="page" />}
+      scope={g.can.manage && <RealmScope place="page" />}
       description="Account, control and certificate events, newest first."
       info={{
         label: "About activity",
@@ -108,12 +108,12 @@ export function ManageActivityView() {
       }}
     />
   )
-  if (!g.can.audit)
+  if (!g.can.manage)
     return (
       <NeedsAuditor
         header={header}
-        title="Auditor role required"
-        text="Account, control and certificate activity is available to the Auditor and Admin roles."
+        title="Auditor or Manager role required"
+        text="Account, control and certificate activity is available to the Auditor, Manager and Admin roles."
       />
     )
   return (
@@ -134,11 +134,11 @@ type SetParams = ReturnType<typeof useScopedParams<ActivityParams>>[1]
 function Record({ params, set }: { params: ActivityParams; set: SetParams }) {
   const g = useConsole()
   const ctx = useActivityContext()
-  const accounts = useAccountEvents(g.can.audit)
-  const serviceAccounts = useServiceAccountEvents(g.can.audit)
-  const pki = usePkiEvents(g.can.audit)
+  const accounts = useAccountEvents(g.can.manage)
+  const serviceAccounts = useServiceAccountEvents(g.can.manage)
+  const pki = usePkiEvents(g.can.manage)
   // Every realm's in one read; the realm scope narrows it here.
-  const control = useAllControlEvents(g.can.audit)
+  const control = useAllControlEvents(g.can.manage)
   const refresh = useRefreshManageRecords()
   const [query, setQuery] = React.useState("")
   const [filtersOpen, setFiltersOpen] = React.useState(false)

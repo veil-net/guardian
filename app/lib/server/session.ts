@@ -20,6 +20,14 @@ export interface Tokens {
   refreshExpiresAt: number
 }
 
+/**
+ * The account whose "Connect your AI" answer the welcome step could not keep,
+ * by subject, for this browser session: the console opens for them all the
+ * same. Cleared at every sign-in and sign-out, so the step comes back at
+ * their next sign-in, and never hides it from anyone else.
+ */
+export const ONBOARDING_LATER = "guardian_onboarding_later"
+
 export interface SessionUser {
   subject: string
   username: string
@@ -40,6 +48,11 @@ export interface Session {
    * the operator leave.
    */
   idleSeconds: number
+  /**
+   * Whether `/auth/me` has said this person answered "Connect your AI": once it
+   * has, no full load of the console asks it again for this sign-in.
+   */
+  onboarded?: true
 }
 
 interface PendingLogin {

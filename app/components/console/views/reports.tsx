@@ -71,7 +71,7 @@ function Reports() {
   // The realm is the scope's; the rest are this page's own.
   const [scope, set] = useScopedParams((sp, realm) => ({ ...scopeFrom(sp, ids, realm), realm }), (p) => discoverHref("/discover/reports", p))
   const filters: InventoryFilters = { window: scope.window, source: scope.source, policy: scope.policy }
-  const certificates = useCertificates({ enabled: g.can.discoverGlobal, poll: false })
+  const certificates = useCertificates({ enabled: g.can.manage, poll: false })
 
   const header = <PageHeader title="Reports" description="The readiness report, and the inventory as files to keep." />
   if (!g.can.discover)
@@ -88,7 +88,7 @@ function Reports() {
       {header}
       <ReadinessCard scope={scope} set={set} />
       <InventoryExports scope={scope} filters={filters} />
-      {g.can.discoverGlobal && (
+      {g.can.manage && (
         <CertificatesExport certs={certificates.data} pending={certificates.isPending} error={certificates.error} />
       )}
     </Page>

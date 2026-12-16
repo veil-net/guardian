@@ -1,0 +1,2 @@
+ALTER TABLE "nodes" ADD COLUMN "observer" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "nodes" ADD CONSTRAINT "nodes_observer_member_only" CHECK (NOT "nodes"."observer" OR ("nodes"."role" = 'member' AND "nodes"."address" IS NULL AND NOT "nodes"."gateway"));

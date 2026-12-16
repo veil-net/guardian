@@ -75,6 +75,8 @@ export const DEPLOYMENT: Deployment = {
   bindAddr: "0.0.0.0",
   tls: "internal",
   nodeBase: "node:26-trixie-slim",
+  ingress: "direct",
+  products: { protect: true, audit: true },
   control: "console",
   powers: { telemetry: true, block: true, taint: true, subnets: true },
 }
@@ -239,6 +241,8 @@ interface NodeOpts {
   gw?: boolean
   /** Internet exit hint for gateway member node. */
   exit?: boolean
+  /** An observer: `conflux observe`, no anchor and no overlay address. */
+  obs?: boolean
   /** Stream-fallback listener settings for genesis nodes. */
   fb?: NodeFallback
 }
@@ -259,6 +263,7 @@ export function makeNode(realm: string, name: string, address: string | null, o:
     publicAddr: o.pub ?? null,
     gateway: o.gw ?? false,
     exit: o.exit ?? false,
+    observer: o.obs ?? false,
     fallback: realm === GUARDIAN_REALM_ID ? (o.fb ?? DEFAULT_GENESIS_FALLBACK) : null,
     taints: o.taints ?? (realm === GUARDIAN_REALM_ID ? [] : [realm]),
     anchor: `anchor1${h32(name, 38)}`,

@@ -23,7 +23,10 @@ import {
   type Permission,
 } from '../auth/permissions';
 import { serviceAccountOf } from '../auth/principal-kind';
-import { RealmAccessService } from '../auth/realm-access.service';
+import {
+  RealmAccessService,
+  type BoundedServiceAccount,
+} from '../auth/realm-access.service';
 import type { GuardianPrincipal } from '../auth/roles';
 import { everyHour, type Hourly } from '../common/hourly';
 import {
@@ -293,9 +296,9 @@ export class AgentRunsService
       throw new ForbiddenException(`Realm ${realm} is not one you may see.`);
     }
     if (!agent) return null;
-    const realmsOf = covered(agent, readable, await this.activeRealms()).filter(
-      (r) => !realm || r.id === realm,
-    );
+    const realmsOf = (
+      await this.covering(agent, readable, await this.activeRealms())
+    ).filter((r) => !realm || r.id === realm);
     if (realmsOf.length === 0) return null;
     const standing = furthestBehind(
       realmsOf,
@@ -331,7 +334,10 @@ export class AgentRunsService
     );
   }
 
-  /** Every person's agent, with its tasks' state: an admin's or an auditor's view. */
+  /**
+   * Every person's agent, with its tasks' state: an admin's or an auditor's
+   * view, and a manager's of their own alone.
+   */
   async everyone(who: GuardianPrincipal): Promise<AgentSummary[]> {
     // The route holds this too; kept because the answer names every person.
     if (!may(who, 'service-accounts:read')) {
@@ -340,11 +346,13 @@ export class AgentRunsService
       );
     }
     const readable = await this.realmAccess.readableRealmIds(who);
+    const bound = await this.realmAccess.serviceAccountBound(who, 'read');
     const tasks = readableTasks(who);
     let active: Promise<ActiveRealm[]> | undefined;
     const realmsOnce = () => (active ??= this.activeRealms());
     const out: AgentSummary[] = [];
     for (const agent of await this.agents.all()) {
+      if (bound && !seesAgent(who, agent, bound)) continue;
       out.push({
         owner: agent.ownerSubject,
         ownerName: agent.ownerName,
@@ -374,6 +382,8 @@ export class AgentRunsService
   ): Promise<TaskState[]> {
     const scope = scopeOf(readable);
     const out: TaskState[] = [];
+    // The realms the agent covers, read once for all its tasks.
+    let realmsOfAgent: Promise<ActiveRealm[]> | undefined;
     for (const task of tasks) {
       const { cadenceMinutes, enabled } = agent?.tasks[task] ?? {
         cadenceMinutes: DEFAULT_CADENCE[task],
@@ -386,7 +396,9 @@ export class AgentRunsService
       let due: number | null = null;
       let behind: string | null = null;
       if (agent && lastCheckIn && enabled) {
-        const realmsOf = covered(agent, readable, await activeRealms());
+        const realmsOf = await (realmsOfAgent ??= activeRealms().then(
+          (active) => this.covering(agent, readable, active),
+        ));
         let since = Date.parse(lastCheckIn.at);
         if (realmsOf.length > 0) {
           const standing = furthestBehind(
@@ -415,6 +427,23 @@ export class AgentRunsService
       });
     }
     return out;
+  }
+
+  /**
+   * `covered`, and for an agent bounded to its owner's nodes, only the realms
+   * those nodes run in: it reaches no other, so is behind in none.
+   */
+  private async covering(
+    agent: Agent,
+    readable: string[] | null,
+    active: readonly ActiveRealm[],
+  ): Promise<ActiveRealm[]> {
+    const realmsOf = covered(agent, readable, active);
+    if (agent.account?.realmScope !== 'owned-nodes') return realmsOf;
+    const owned = new Set(
+      await this.realmAccess.realmsOfNodesOwnedBy(agent.ownerSubject, true),
+    );
+    return realmsOf.filter((r) => owned.has(r.id));
   }
 
   /** Every active realm and when it was made. */
@@ -527,7 +556,14 @@ export class AgentRunsService
         "Reading another person's agent needs service-accounts:read.",
       );
     }
-    return this.agents.find(owner ?? who.subject);
+    const agent = await this.agents.find(owner ?? who.subject);
+    if (owner && owner !== who.subject) {
+      const bound = await this.realmAccess.serviceAccountBound(who, 'read');
+      if (bound && !(agent && seesAgent(who, agent, bound))) {
+        throw new ForbiddenException('A manager reads only their own agent.');
+      }
+    }
+    return agent;
   }
 
   private async latest(
@@ -648,4 +684,17 @@ function toView(row: AgentRunRow, readable: string[] | null = null): RunView {
     summary: row.summary,
     accountName: row.accountName,
   };
+}
+
+/** A manager sees their own agent alone: another's is its owner's or an admin's (`serviceAccountBound`). */
+function seesAgent(
+  who: GuardianPrincipal,
+  agent: Agent,
+  bound: (sa: BoundedServiceAccount) => boolean,
+): boolean {
+  return (
+    agent.ownerSubject === who.subject ||
+    (agent.account !== null &&
+      bound({ ...agent.account, agentOwner: agent.ownerSubject }))
+  );
 }

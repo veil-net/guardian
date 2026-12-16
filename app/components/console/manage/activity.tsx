@@ -83,9 +83,9 @@ export interface ActivityContext {
 /** The people, certificates and authorities the role may read, by what a record names them by. */
 export function useActivityContext(): ActivityContext {
   const g = useConsole()
-  const accounts = useAccounts(g.can.audit)
-  const certs = useCertificates({ enabled: g.can.audit, poll: false })
-  const authorities = useAuthorities({ enabled: g.can.audit, poll: false })
+  const accounts = useAccounts(g.can.manage)
+  const certs = useCertificates({ enabled: g.can.manage, poll: false })
+  const authorities = useAuthorities({ enabled: g.can.manage, poll: false })
   const byUsername = new Map(Object.values(accounts.data ?? {}).map((a) => [a.username, a]))
   return {
     person: (username) => byUsername.get(username),

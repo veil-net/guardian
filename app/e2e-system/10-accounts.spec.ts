@@ -217,9 +217,13 @@ test("an auditor reads the accounts and changes none; a user does not see them",
   expect((await call(aud, "POST", "/accounts", { username: "x3", firstName: "A", lastName: "B", role: null })).status).toBe(403)
   expect((await call(aud, "GET", "/accounts/events")).status).toBe(200)
 
+  // A manager's People are the users who own a node in a realm they operate:
+  // none yet, and never an auditor or an admin. They make users, never accounts.
   const mgr = await as("mgr")
   await mgr.goto("/manage/people")
-  await expect(row(mgr, "aud")).toBeVisible()
+  await expect(mgr.getByRole("button", { name: "Create user" })).toBeVisible()
+  await expect(row(mgr, "aud")).toHaveCount(0)
+  await expect(row(mgr, "sysadmin")).toHaveCount(0)
   await expect(mgr.getByRole("button", { name: "Create account" })).toHaveCount(0)
 
   const usr = await as("usr")

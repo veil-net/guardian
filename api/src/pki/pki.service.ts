@@ -12,7 +12,16 @@ import {
   type OnApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { Readable } from 'node:stream';
 
 import { AnchorBinary } from '../anchor/anchor.binary';
@@ -190,13 +199,27 @@ export class PkiService
 
   // --- authorities ---------------------------------------------------------
 
-  async authorities(): Promise<AuthorityView[]> {
+  /** Every authority, or only those `by` made (a manager's). */
+  async authorities(by: string | null = null): Promise<AuthorityView[]> {
     const [rows, counts] = await Promise.all([
-      this.db.select().from(certAuthorities).orderBy(certAuthorities.createdAt),
+      this.db
+        .select()
+        .from(certAuthorities)
+        .where(by ? eq(certAuthorities.createdBySubject, by) : undefined)
+        .orderBy(certAuthorities.createdAt),
       this.certificateCounts(),
     ]);
     const byId = new Map(counts.map((c) => [c.authorityId, c]));
     return rows.map((row) => this.authorityView(row, byId.get(row.id)));
+  }
+
+  /** Who made an authority; null for none. */
+  async authorityMaker(id: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certAuthorities.createdBySubject })
+      .from(certAuthorities)
+      .where(eq(certAuthorities.id, id));
+    return row?.by ?? null;
   }
 
   async authority(id: string): Promise<AuthorityView> {
@@ -436,14 +459,28 @@ export class PkiService
 
   // --- certificates ---------------------------------------------------------
 
-  async certificates(): Promise<CertificateView[]> {
+  /**
+   * Every certificate, or only those `by` issued (a manager's). `changer`:
+   * whose renewals and revocations the API takes (`PkiController.mine` for
+   * writing: anyone but an admin or a service account of every realm, so an
+   * auditor, and a manager who is one too, read more than they may change).
+   */
+  async certificates(
+    by: string | null = null,
+    changer: string | null = by,
+  ): Promise<CertificateView[]> {
     const [rows, authorities, served] = await Promise.all([
-      this.db.select().from(certificates).orderBy(certificates.notAfter),
+      this.db
+        .select()
+        .from(certificates)
+        .where(by ? eq(certificates.issuedBySubject, by) : undefined)
+        .orderBy(certificates.notAfter),
       this.db
         .select({
           id: certAuthorities.id,
           name: certAuthorities.name,
           intermediate: certAuthorities.intermediate,
+          by: certAuthorities.createdBySubject,
         })
         .from(certAuthorities),
       this.db
@@ -452,12 +489,16 @@ export class PkiService
         .where(isNotNull(certEndpoints.servedSerial)),
     ]);
     const issuers = new Map(authorities.map((a) => [a.id, issuerName(a)]));
+    const makers = new Map(authorities.map((a) => [a.id, a.by]));
     const replacedBy = new Map(
       rows
         .filter((r) => r.replaces)
         .map((r) => [r.replaces as string, r.serial]),
     );
-    const servedOn = groupServed(served);
+    // A manager sees only the endpoints they watch serving it.
+    const servedOn = groupServed(
+      by ? served.filter((e) => e.addedBySubject === by) : served,
+    );
     const now = Date.now();
     return rows.map((row) =>
       certificateView(row, {
@@ -465,13 +506,49 @@ export class PkiService
         replacedBy: replacedBy.get(row.serial) ?? null,
         servedOn: servedOn.get(row.serial) ?? [],
         now,
+        mayChange: mayChange(
+          changer,
+          row.issuedBySubject,
+          makers.get(row.authorityId),
+        ),
       }),
     );
   }
 
-  async certificate(serial: string): Promise<CertificateDetail> {
+  /** Who issued a certificate; null for none. */
+  async certificateIssuer(serial: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certificates.issuedBySubject })
+      .from(certificates)
+      .where(eq(certificates.serial, serial));
+    return row?.by ?? null;
+  }
+
+  /** Who made the authority that issued a certificate; null for none. */
+  async certificateAuthorityMaker(serial: string): Promise<string | null> {
+    const [row] = await this.db
+      .select({ by: certAuthorities.createdBySubject })
+      .from(certificates)
+      .innerJoin(
+        certAuthorities,
+        eq(certAuthorities.id, certificates.authorityId),
+      )
+      .where(eq(certificates.serial, serial));
+    return row?.by ?? null;
+  }
+
+  /**
+   * One certificate whole. `by`: a manager's subject, to whom only what they
+   * made shows: the endpoints they watch serving it, a successor they issued,
+   * and of its record only what no other person's endpoint says.
+   */
+  async certificate(
+    serial: string,
+    by: string | null = null,
+    changer: string | null = by,
+  ): Promise<CertificateDetail> {
     const [{ row, authority, endpoints, view }, events] = await Promise.all([
-      this.oneCertificate(serial),
+      this.oneCertificate(serial, by, changer),
       this.db
         .select()
         .from(pkiEvents)
@@ -491,7 +568,7 @@ export class PkiService
       endpoints: endpoints.map((e) =>
         endpointView(e, { serial: row.serial, commonName: row.commonName }),
       ),
-      events: events.map(eventView),
+      events: events.filter((e) => endpointEventSeen(e, by)).map(eventView),
     };
   }
 
@@ -499,29 +576,45 @@ export class PkiService
    * One certificate as the table lists it, read alone: its row, its issuer,
    * the endpoints serving it and what replaced it.
    */
-  private async oneCertificate(serial: string): Promise<{
+  private async oneCertificate(
+    serial: string,
+    by: string | null = null,
+    changer: string | null = by,
+  ): Promise<{
     row: CertificateRow;
     authority: CertAuthorityRow;
     endpoints: CertEndpointRow[];
     view: CertificateView;
   }> {
     const row = await this.findCertificate(serial);
-    const [authority, endpoints, [successor]] = await Promise.all([
+    const [authority, served, [next]] = await Promise.all([
       this.findAuthority(row.authorityId),
       this.db
         .select()
         .from(certEndpoints)
         .where(eq(certEndpoints.servedSerial, row.serial)),
       this.db
-        .select({ serial: certificates.serial })
+        .select({
+          serial: certificates.serial,
+          by: certificates.issuedBySubject,
+        })
         .from(certificates)
         .where(eq(certificates.replaces, row.serial)),
     ]);
+    const endpoints = by
+      ? served.filter((e) => e.addedBySubject === by)
+      : served;
+    const successor = !by || next?.by === by ? next : undefined;
     const view = certificateView(row, {
       issuer: issuerName(authority),
       replacedBy: successor?.serial ?? null,
       servedOn: endpoints.map(endpointRef),
       now: Date.now(),
+      mayChange: mayChange(
+        changer,
+        row.issuedBySubject,
+        authority.createdBySubject,
+      ),
     });
     return { row, authority, endpoints, view };
   }
@@ -537,7 +630,12 @@ export class PkiService
     );
   }
 
-  async issue(dto: IssueDto, actor: Actor): Promise<IssuedView> {
+  async issue(
+    dto: IssueDto,
+    actor: Actor,
+    /** A manager's subject: an endpoint someone else watches is not named back. */
+    by: string | null = null,
+  ): Promise<IssuedView> {
     if ((dto.request === undefined) === (dto.algorithm === undefined)) {
       throw new BadRequestException(
         'Provide either a certificate signing request or a key algorithm, not both.',
@@ -562,6 +660,7 @@ export class PkiService
       },
       actor,
       null,
+      by,
     );
   }
 
@@ -574,6 +673,8 @@ export class PkiService
     serial: string,
     dto: RenewDto,
     actor: Actor,
+    /** A manager's subject: an endpoint someone else watches is not named back. */
+    by: string | null = null,
   ): Promise<IssuedView> {
     const row = await this.findCertificate(serial);
     if (row.revokedAt) {
@@ -604,6 +705,7 @@ export class PkiService
       },
       actor,
       row,
+      by,
     );
   }
 
@@ -611,6 +713,8 @@ export class PkiService
     serial: string,
     reason: RevocationReason,
     actor: Actor,
+    /** A manager's subject: their answer shows only what they made. */
+    by: string | null = null,
   ): Promise<CertificateView> {
     const row = await this.findCertificate(serial);
     if (row.revokedAt) {
@@ -675,7 +779,7 @@ export class PkiService
       },
       [{ serial: row.serial, pem: row.pem }],
     );
-    return (await this.oneCertificate(row.serial)).view;
+    return (await this.oneCertificate(row.serial, by)).view;
   }
 
   async download(serial: string, form: Download): Promise<Attachment> {
@@ -705,13 +809,20 @@ export class PkiService
   }
 
   /** The record over a period, a page at a time, newest first. */
-  async events(range: Range): Promise<Page<PkiEventView>> {
-    const rows = await this.readEvents(this.db, range, range.limit + 1);
+  /** `by`: only a manager's record, of what they made and did; everyone's when null. */
+  async events(
+    range: Range,
+    by: string | null = null,
+  ): Promise<Page<PkiEventView>> {
+    const rows = await this.readEvents(this.db, range, range.limit + 1, by);
     return toPage(rows, range.limit, eventView);
   }
 
   /** The record over a period as CSV, however long; see `streamCsv`. */
-  eventsCsv(range: Pick<Range, 'from' | 'to'>): Readable {
+  eventsCsv(
+    range: Pick<Range, 'from' | 'to'>,
+    by: string | null = null,
+  ): Readable {
     return streamCsv(this.db, {
       header: [
         'at',
@@ -725,7 +836,7 @@ export class PkiService
         'source_addr',
       ],
       read: (tx, cursor, limit) =>
-        this.readEvents(tx, { ...range, cursor }, limit),
+        this.readEvents(tx, { ...range, cursor }, limit, by),
       cells: (row) => {
         const e = eventView(row);
         return [
@@ -747,11 +858,44 @@ export class PkiService
     db: Database | Transaction,
     range: Pick<Range, 'from' | 'to' | 'cursor'>,
     limit: number,
+    by: string | null = null,
   ) {
     return db
       .select()
       .from(pkiEvents)
-      .where(and(...rangeWhere(pkiEvents.at, pkiEvents.id, range)))
+      .where(
+        and(
+          ...rangeWhere(pkiEvents.at, pkiEvents.id, range),
+          by
+            ? or(
+                eq(pkiEvents.actorSubject, by),
+                // What the probes found and served, of the endpoints they
+                // watched when it was said.
+                and(
+                  inArray(pkiEvents.action, ENDPOINT_ACTIONS),
+                  sql`${pkiEvents.details}->>'watchedBy' = ${by}`,
+                ),
+                inArray(
+                  pkiEvents.authorityId,
+                  db
+                    .select({ id: certAuthorities.id })
+                    .from(certAuthorities)
+                    .where(eq(certAuthorities.createdBySubject, by)),
+                ),
+                and(
+                  notInArray(pkiEvents.action, ENDPOINT_ACTIONS),
+                  inArray(
+                    pkiEvents.serial,
+                    db
+                      .select({ serial: certificates.serial })
+                      .from(certificates)
+                      .where(eq(certificates.issuedBySubject, by)),
+                  ),
+                ),
+              )
+            : undefined,
+        ),
+      )
       .orderBy(...newestFirst(pkiEvents.at, pkiEvents.id))
       .limit(limit);
   }
@@ -771,9 +915,11 @@ export class PkiService
     },
     actor: Actor,
     replaces: CertificateRow | null,
+    by: string | null = null,
   ): Promise<IssuedView> {
     const action: PkiAction = replaces ? 'renewed' : 'issued';
     let watching: EndpointRef | null = null;
+    let probe: string | null = null;
 
     const issued = await this.withAuthority(
       authorityId,
@@ -935,17 +1081,33 @@ export class PkiService
             await tx.insert(pkiEvents).values(
               event('endpoint-added', actor, {
                 serial: inserted.serial,
-                details: { host, port: 443, origin: 'issued' },
+                details: {
+                  host,
+                  port: 443,
+                  origin: 'issued',
+                  watchedBy: actor.subject,
+                },
               }),
             );
           }
-          if (existing) watching = endpointRef(existing);
+          // Probed either way; named back only to one who may see it.
+          if (existing) {
+            probe = existing.id;
+            if (!by || existing.addedBySubject === by) {
+              watching = endpointRef(existing);
+            }
+          }
         }
-        return { inserted, pkcs12, issuer: issuerName(authority) };
+        return {
+          inserted,
+          pkcs12,
+          issuer: issuerName(authority),
+          mayChange: mayChange(by, actor.subject, authority.createdBySubject),
+        };
       },
     );
 
-    if (watching) this.endpoints.probeSoon((watching as EndpointRef).id);
+    if (probe) this.endpoints.probeSoon(probe);
 
     return {
       certificate: certificateView(issued.inserted, {
@@ -953,6 +1115,7 @@ export class PkiService
         replacedBy: null,
         servedOn: [],
         now: Date.now(),
+        mayChange: issued.mayChange,
       }),
       pkcs12: issued.pkcs12,
       watching,
@@ -1355,6 +1518,18 @@ export function commonNameOf(subject: string): string {
   return cn ? cn.slice(3).replace(/\\(.)/g, '$1') : '';
 }
 
+/**
+ * Whether `changer` may renew or revoke a certificate: anyone who works with
+ * everyone's (`null`), or whoever issued it from an authority they made.
+ */
+function mayChange(
+  changer: string | null,
+  issuedBy: string,
+  authorityMaker: string | undefined,
+): boolean {
+  return !changer || (issuedBy === changer && authorityMaker === changer);
+}
+
 export function certificateView(
   row: CertificateRow,
   ctx: {
@@ -1362,6 +1537,7 @@ export function certificateView(
     replacedBy: string | null;
     servedOn: EndpointRef[];
     now: number;
+    mayChange: boolean;
   },
 ): CertificateView {
   return {
@@ -1387,6 +1563,7 @@ export function certificateView(
     replaces: row.replaces,
     replacedBy: ctx.replacedBy,
     servedOn: ctx.servedOn,
+    mayChange: ctx.mayChange,
   };
 }
 
@@ -1425,6 +1602,30 @@ export function endpointRef(row: CertEndpointRow): EndpointRef {
     port: row.port,
     serverName: row.serverName || null,
   };
+}
+
+/** What the record says of an endpoint, named by its host and port. */
+const ENDPOINT_ACTIONS: PkiAction[] = [
+  'endpoint-added',
+  'endpoint-removed',
+  'served',
+  'probe-held',
+  'probe-failed',
+  'probe-unreachable',
+];
+
+/**
+ * Whether a manager (`by`) sees an event of a certificate's record: one they
+ * did, or anything but what an endpoint someone else watched said
+ * (`details.watchedBy`, kept on each entry when it was written).
+ */
+export function endpointEventSeen(
+  event: { action: PkiAction; actorSubject: string | null; details: unknown },
+  by: string | null,
+): boolean {
+  if (!by || event.actorSubject === by) return true;
+  if (!ENDPOINT_ACTIONS.includes(event.action)) return true;
+  return (event.details as { watchedBy?: unknown } | null)?.watchedBy === by;
 }
 
 function groupServed(rows: CertEndpointRow[]): Map<string, EndpointRef[]> {

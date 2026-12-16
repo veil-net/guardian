@@ -33,6 +33,11 @@ const MANAGER: GuardianPrincipal = {
   username: 'alice',
   roles: [GuardianRole.Manager],
 };
+const USER: GuardianPrincipal = {
+  subject: 'una-sub',
+  username: 'una',
+  roles: [GuardianRole.User],
+};
 const ADMIN: GuardianPrincipal = {
   subject: 'root-sub',
   username: 'root',
@@ -83,7 +88,22 @@ describe('AgentRunsService', () => {
 
   const { client, statements, answers, reset } = pgStandIn();
   const readableRealmIds = jest.fn(() => Promise.resolve(readable));
-  const realmAccess = { readableRealmIds } as unknown as RealmAccessService;
+  /** Which accounts the caller sees on Service accounts: every one unless a spec bounds it, as a manager's. */
+  let bound:
+    | ((sa: {
+        scopes: readonly string[];
+        agentOwner?: string | null;
+      }) => boolean)
+    | null;
+  /** The realms an owner runs a node in, for an agent bounded to them. */
+  const realmsOfNodesOwnedBy = jest.fn<Promise<string[]>, [string, boolean?]>(
+    () => Promise.resolve([]),
+  );
+  const realmAccess = {
+    readableRealmIds,
+    serviceAccountBound: jest.fn(() => Promise.resolve(bound)),
+    realmsOfNodesOwnedBy,
+  } as unknown as RealmAccessService;
   /** Root's agent is HUNTER; Alice's has the hunt on a 30-minute cadence. */
   const agentOf = (
     ownerSubject: string,
@@ -93,6 +113,7 @@ describe('AgentRunsService', () => {
     ownerName: ownerSubject.replace(/-sub$/, ''),
     account: null,
     blockNodes: false,
+    admin: { withheld: [], granted: [] },
     redirectUris: [],
     tasks: {
       hunt: { enabled: true, cadenceMinutes: cadence },
@@ -138,6 +159,7 @@ describe('AgentRunsService', () => {
   beforeEach(() => {
     reset();
     readable = null;
+    bound = null;
     readableRealmIds.mockClear();
     people = [agentOf('root-sub'), agentOf('alice-sub', 30)];
     jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate'] });
@@ -237,9 +259,11 @@ describe('AgentRunsService', () => {
       await service().runs(AUDITOR, { task: 'hunt', owner: 'alice-sub' });
       const select = statements.find((s) => /from "agent_runs"/.test(s.text))!;
       expect(select.values[0]).toBe('alice-sub');
+      // A manager names only their own agent.
+      bound = () => false;
       await expect(
         service().runs(MANAGER, { task: 'hunt', owner: 'root-sub' }),
-      ).rejects.toThrow(/service-accounts:read/);
+      ).rejects.toThrow('A manager reads only their own agent.');
       await expect(
         service().runs(HUNTER, { task: 'hunt', owner: 'alice-sub' }),
       ).rejects.toThrow(/only its own/);
@@ -508,6 +532,33 @@ describe('AgentRunsService', () => {
       expect(query.values).toEqual(expect.arrayContaining([[OTHER]]));
     });
 
+    it('counts for an agent bounded to its owner’s nodes only the realms they run in (S17)', async () => {
+      people[0] = {
+        ...people[0],
+        account: {
+          realmScope: 'owned-nodes',
+          realmIds: [],
+        } as unknown as Agent['account'],
+      };
+      activeRealms([REALM, LONG_AGO], [OTHER, LONG_AGO]);
+      realmsOfNodesOwnedBy.mockResolvedValueOnce([OTHER]);
+      perRealm([OTHER, NOW - 10 * MINUTE]);
+      answers.push([
+        /from "agent_runs"/,
+        [runRow(NOW - 10 * MINUTE, { id: RUN_OTHER, realmIds: [OTHER] })],
+      ]);
+      await expect(service().last(ADMIN, 'hunt')).resolves.toMatchObject({
+        behind: OTHER,
+      });
+      const query = statements.find((s) => /from unnest/i.test(s.text))!;
+      expect(query.values).toEqual(expect.arrayContaining([[OTHER]]));
+      // Where its owner runs a node: one they only had once is no realm of its.
+      expect(realmsOfNodesOwnedBy).toHaveBeenCalledWith(
+        people[0].ownerSubject,
+        true,
+      );
+    });
+
     it('is none with no agent, or no realm it covers that the caller sees', async () => {
       await expect(service().last(AUDITOR, 'hunt')).resolves.toBeNull();
       scopedTo([OTHER]);
@@ -733,9 +784,33 @@ describe('AgentRunsService', () => {
         'alice-sub',
         'alice-sub',
       ]);
-      await expect(service().everyone(MANAGER)).rejects.toThrow(
+      await expect(service().everyone(USER)).rejects.toThrow(
         /service-accounts:read/,
       );
+    });
+
+    it('shows a manager only their own agent, asking whose each is', async () => {
+      const within = {
+        id: 'sa-in',
+        realmScope: 'specific',
+        realmIds: [REALM],
+        scopes: ['nodes:read'],
+      };
+      people = [
+        agentOf('root-sub'),
+        agentOf('alice-sub', 30),
+        { ...agentOf('bob-sub'), account: within as never },
+      ];
+      // As `RealmAccessService.serviceAccountBound` answers: another
+      // person's agent is its owner's or an admin's.
+      bound = (sa) => (sa.agentOwner ?? 'alice-sub') === 'alice-sub';
+      const seen = await service().everyone(MANAGER);
+      expect(seen.map((a) => a.owner)).toEqual(['alice-sub']);
+      for (const owner of ['bob-sub', 'root-sub']) {
+        await expect(service().state(MANAGER, owner)).rejects.toThrow(
+          'A manager reads only their own agent.',
+        );
+      }
     });
 
     it('works out the caller’s realms once for every agent', async () => {

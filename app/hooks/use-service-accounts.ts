@@ -80,13 +80,33 @@ function useCreateServiceAccount() {
   })
 }
 
+/**
+ * A person's own agent's keys, `use-agent.ts`'s `agentKeys` (that file reads this one, so it is not imported): its
+ * account and links under `["agent", "account"]`, its tasks, and every person's agent (`["agents"]`). An agent is a
+ * service account, so a change made to one here is the agent's too; its runs and a link's preview are not.
+ */
+const AGENT_ACCOUNT = ["agent", "account"] as const
+const AGENT_TASKS = ["agent", "tasks"] as const
+const AGENTS = ["agents"] as const
+
+const invalidateAgents = (client: QueryClient) =>
+  Promise.all([
+    client.invalidateQueries({ queryKey: AGENT_ACCOUNT }),
+    client.invalidateQueries({ queryKey: AGENT_TASKS, exact: true }),
+    client.invalidateQueries({ queryKey: AGENTS, exact: true }),
+  ])
+
 function useUpdateServiceAccount() {
   return useMutation({
     mutationFn: async ({ id, ...body }: { id: string } & UpdateServiceAccountBody) =>
       read<ApiServiceAccount>(await fetch(`/api/guardian/service-accounts/${enc(id)}`, { method: "PATCH", ...jsonBody(body) })),
     onSuccess: (updated, _vars, _result, { client }) => putServiceAccount(client, updated),
     onSettled: (_res, _err, _vars, _result, { client }) =>
-      client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+      Promise.all([
+        client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+        // The account may be an agent (`use-agent.ts`): what it says an admin took off, and its tasks, change with it.
+        invalidateAgents(client),
+      ]),
   })
 }
 
@@ -99,6 +119,7 @@ function useRotateServiceAccountSecret() {
       Promise.all([
         client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true }),
         client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+        invalidateAgents(client),
       ]),
   })
 }
@@ -125,6 +146,8 @@ function useDeleteServiceAccount() {
       Promise.all([
         client.invalidateQueries({ queryKey: serviceAccountKeys.all, exact: true }),
         client.invalidateQueries({ queryKey: serviceAccountKeys.events, exact: true }),
+        // A revoked agent's owner sees it gone, and every task off.
+        invalidateAgents(client),
       ]),
   })
 }

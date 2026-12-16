@@ -29,6 +29,8 @@ export interface DeploymentSettings {
   bindAddr: string
   tls: Deployment["tls"]
   nodeBase: string
+  ingress: Deployment["ingress"]
+  products: Deployment["products"]
 }
 
 /** The highest Keycloak realm role a token carries; the roles are cumulative. */
@@ -63,6 +65,7 @@ export function nodeFromApi(n: ApiNode): ConfluxNode {
     publicAddr: n.publicAddr,
     gateway: n.gateway ?? false,
     exit: n.exit ?? false,
+    observer: n.observer ?? false,
     fallback: n.fallback ?? null,
     taints: null,
     anchor: n.anchorId,

@@ -8,8 +8,9 @@ import { evidence, expect, rail, test } from "./support/fixtures"
 
 /**
  * Certificates on the sealed stack, made and checked by the conflux the API
- * runs, in FIPS 140-3 mode: an admin makes an authority in the console, a
- * manager issues a server certificate with a key made here and takes the key
+ * runs, in FIPS 140-3 mode: a manager makes an authority in the console (a
+ * manager's PKI is what they made), issues a server certificate from it with a
+ * key made here and takes the key
  * away once, anyone fetches the authority's list through caddy with no
  * session, a manager watches caddy's own certificate, which comes from
  * elsewhere, and an admin revokes, which publishes the list again.
@@ -29,8 +30,8 @@ test("the conflux this stack runs makes certificates", async ({ as }) => {
   expect(body).toMatchObject({ available: true, reason: null })
 })
 
-test("an admin makes a two-tier ML-DSA authority in the console", async ({ as }) => {
-  const adm = await as("sysadmin")
+test("a manager makes a two-tier ML-DSA authority in the console", async ({ as }) => {
+  const adm = await as("mgr")
   await adm.goto("/manage/authorities")
   await adm.getByRole("button", { name: "New authority" }).click()
   const d = adm.getByRole("dialog", { name: "New authority" })
@@ -42,6 +43,10 @@ test("an admin makes a two-tier ML-DSA authority in the console", async ({ as })
   await expect(card.getByText(`${AUTHORITY} Root CA`, { exact: true })).toBeVisible()
   await expect(card.getByText(`${AUTHORITY} Issuing CA`, { exact: true })).toBeVisible()
   await evidence(adm, "67-certificates-authority")
+  // An admin's PKI is everyone's: theirs to read and change too.
+  const admin = await as("sysadmin")
+  const listed = await call(admin, "GET", "/pki/authorities")
+  expect((listed.body as { name: string }[]).map((x) => x.name)).toContain(AUTHORITY)
 })
 
 test("its list and chain are public through caddy, signing nothing", async ({ as }) => {

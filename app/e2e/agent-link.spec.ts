@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test"
 import { agentNeeds, agentScopesAfter } from "@/lib/guardian/agent-link"
 import type { AgentTask } from "@/lib/guardian/api-types"
 
-import { asRole, expect, expectRefusal, test } from "./fixtures"
+import { asRole, expect, expectRefusal, productsOff, test } from "./fixtures"
 
 /** An AI client's authorization request for the fixture agent, as ChatGPT would send it. */
 const ask = (over: Record<string, string> = {}) =>
@@ -119,15 +119,40 @@ test.describe("linking an AI client to a person's agent", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Only the agent’s owner can link it" })).toBeVisible()
     await expect(alertOf(page)).toContainText("r.okafor's")
 
-    // An auditor or a user has no agent of their own: the page says so, and asks the API nothing.
+    // An auditor has no agent of their own: the page says so, and asks the API nothing.
     const asked = askedOf(page)
-    for (const role of ["auditor", "user"] as const) {
-      await asRole(page, role)
-      await page.goto(ask())
-      await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
-      await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
-    }
+    await asRole(page, "auditor")
+    await page.goto(ask())
+    await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
     expect(asked).toEqual([])
+  })
+
+  test("with Protect off, a user links no agent: a user's agent lives in Protect (R2G-2)", async ({ page }) => {
+    const asked = askedOf(page)
+    await asRole(page, "user")
+    await productsOff(page, "protect")
+    await page.goto(ask())
+    await expect(page.getByRole("heading", { level: 1, name: "Your role can’t link an AI agent" })).toBeVisible()
+    await expect(alertOf(page)).toContainText("Your role has no AI agent of its own on this stack, so there is nothing to link.")
+    await expect(alertOf(page)).not.toContainText("auditor")
+    await expect(page.getByRole("button", { name: "Approve link" })).toHaveCount(0)
+    expect(asked).toEqual([])
+  })
+
+  test("a user links their own agent, bounded to their nodes (U2)", async ({ page, baseURL }) => {
+    await asRole(page, "user")
+    const on = await page.request.post("/api/guardian/agent/tasks/hunt/on", {
+      headers: { origin: new URL(baseURL!).origin },
+      data: {},
+    })
+    expect(on.ok()).toBe(true)
+    const clientId: string = (await on.json()).account.clientId
+    await page.goto(ask({ client_id: clientId }))
+    await expect(page.getByRole("heading", { level: 1, name: "Link ChatGPT to your agent?" })).toBeVisible()
+    await page.getByRole("button", { name: "Approve link" }).click()
+    await page.waitForURL(back)
+    expect(new URL(page.url()).searchParams.get("code")).toBeTruthy()
   })
 
   test("a manager of some realms links their own agent", async ({ page, baseURL }) => {

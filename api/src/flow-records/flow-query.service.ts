@@ -22,6 +22,7 @@ import {
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
+import { nodeOwnerOf, ownedNodeIds } from '../auth/node-owner';
 import { isServiceAccount } from '../auth/principal-kind';
 import type { GuardianPrincipal } from '../auth/roles';
 import type { Transaction } from '../common/csv';
@@ -333,7 +334,7 @@ export class FlowQueryService {
       (f) => f !== 'id' && f !== 'endTime',
     );
 
-    const where = conditions(C, realmId, q, window);
+    const where = conditions(C, realmId, q, window, nodeOwnerOf(who));
     if (after) {
       const value =
         sort === 'bytes'
@@ -405,7 +406,7 @@ export class FlowQueryService {
       return this.summarizeKind(KIND_SPECS[kind], realmId, who, q, window);
     }
     const C = flowRecords;
-    const where = conditions(C, realmId, q, window);
+    const where = conditions(C, realmId, q, window, nodeOwnerOf(who));
     return this.grouped(
       who,
       q.groupBy as Group[],
@@ -434,7 +435,7 @@ export class FlowQueryService {
     const asked = (q.fields ?? spec.fields).filter(
       (f) => f !== 'id' && f !== 'endTime',
     );
-    const where = kindConditions(spec, realmId, q, window);
+    const where = kindConditions(spec, realmId, q, window, nodeOwnerOf(who));
     if (after) {
       const value = sql`${after.value}::timestamptz`;
       where.push(
@@ -509,7 +510,7 @@ export class FlowQueryService {
           : sort === 'last'
             ? totals.lastSeen
             : (totals as Record<string, SQL>)[spec.size];
-    const where = kindConditions(spec, realmId, q, window);
+    const where = kindConditions(spec, realmId, q, window, nodeOwnerOf(who));
     const rows = await this.run(
       who,
       (tx) =>
@@ -578,9 +579,9 @@ export class FlowQueryService {
         ),
       )
       .from(B)
-      .where(and(...conditions(B, realmId, q, baseline)))
+      .where(and(...conditions(B, realmId, q, baseline, nodeOwnerOf(who))))
       .as('seen');
-    const where = conditions(C, realmId, q, window);
+    const where = conditions(C, realmId, q, window, nodeOwnerOf(who));
     where.push(
       notExists(
         this.db
@@ -603,7 +604,9 @@ export class FlowQueryService {
     who: GuardianPrincipal,
     id: number,
   ): Promise<CitedRecord> {
-    const [row] = await this.run(who, (tx) => recordsById(tx, realmId, [id]));
+    const [row] = await this.run(who, (tx) =>
+      recordsById(tx, realmId, [id], nodeOwnerOf(who)),
+    );
     if (!row) {
       throw new NotFoundException(
         `No flow record ${id} in this realm: it may have passed the store's retention.`,
@@ -614,6 +617,7 @@ export class FlowQueryService {
 
   async coverage(realmId: string, who: GuardianPrincipal): Promise<Coverage> {
     const C = flowRecords;
+    const ownedBy = nodeOwnerOf(who);
     const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
     // Named in full: a select of one table writes its columns bare, and a bare
     // "id" inside the subquery would be the flow record's own, not the node's.
@@ -653,7 +657,13 @@ export class FlowQueryService {
           >`(SELECT max(${full(R, R.endTime)}) FROM ${R} WHERE ${full(R, R.nodeId)} = ${full(nodes, nodes.id)})`,
         })
         .from(nodes)
-        .where(and(eq(nodes.realmId, realmId), eq(nodes.status, 'active')))
+        .where(
+          and(
+            eq(nodes.realmId, realmId),
+            eq(nodes.status, 'active'),
+            ownedBy ? eq(nodes.ownerSubject, ownedBy) : undefined,
+          ),
+        )
         .orderBy(asc(nodes.name)),
     );
 
@@ -931,12 +941,14 @@ function conditions(
   realmId: string,
   f: FlowFilterDto,
   window: Window,
+  owner: string | null,
 ): SQL[] {
   const where: SQL[] = [
     eq(t.realmId, realmId),
     gte(t.endTime, window.from),
     lt(t.endTime, window.to),
   ];
+  if (owner) where.push(sql`${t.nodeId} in (${ownedNodeIds(owner)})`);
   const any = (column: SQLWrapper, values?: readonly (string | number)[]) => {
     if (values?.length) where.push(inArray(column as never, values as never));
   };
@@ -1030,6 +1042,7 @@ export async function recordsById(
   q: Database | Transaction,
   realmId: string,
   ids: number[],
+  owner: string | null = null,
 ): Promise<CitedRecord[]> {
   if (ids.length === 0) return [];
   const C = flowRecords;
@@ -1040,7 +1053,13 @@ export async function recordsById(
     })
     .from(C)
     .leftJoin(nodes, eq(nodes.id, C.nodeId))
-    .where(and(inArray(C.id, ids), eq(C.realmId, realmId)));
+    .where(
+      and(
+        inArray(C.id, ids),
+        eq(C.realmId, realmId),
+        owner ? sql`${C.nodeId} in (${ownedNodeIds(owner)})` : undefined,
+      ),
+    );
   return rows.map((row) => {
     const { nodeName, ...fields } = row as Record<string, unknown>;
     return { ...view(fields), nodeName: (nodeName as string | null) ?? null };

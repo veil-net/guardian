@@ -44,6 +44,17 @@ const AGENT_NO_RECORDS: GuardianPrincipal = {
   ...AGENT,
   scopes: ['findings:read'],
 };
+/** A person whose role is user alone: they read the findings on their own nodes. */
+const USER: GuardianPrincipal = {
+  subject: 'carol-sub',
+  username: 'carol',
+  roles: [GuardianRole.User],
+};
+/** A finding about the caller's own nodes alone, and about one at least. */
+const OWNED_ONLY =
+  /cardinality\("findings"\."node_ids"\) > 0 and "findings"\."node_ids" <@ array\(select "nodes"\."id" from "nodes" where "nodes"\."owner_subject" = \$\d+\)/;
+/** A finding a person's own agent reported, kept on the finding. */
+const REPORTED_FOR = /"findings"."reported_for" = \$\d+/;
 const DEFAULT_LIMIT = 50;
 const NOW = Date.UTC(2026, 11, 13, 12);
 const DAY = 86_400_000;
@@ -70,6 +81,7 @@ function findingRow(over: Partial<schema.FindingRow> = {}): unknown[] {
     actions: [],
     queries: [],
     reportedBy: 'guardian-sa-ai-agent',
+    reportedFor: null,
     previousId: null,
     firstSeen: new Date(NOW - DAY),
     lastSeen: new Date(NOW - DAY / 2),
@@ -375,6 +387,69 @@ describe('FindingsService', () => {
       expect(select.text).toMatch(
         /order by "findings"."status" in \('open', 'acknowledged'\) desc, "findings"."created_at" desc/,
       );
+    });
+
+    it('holds a person’s agent bounded to their nodes to those nodes, their records and their findings', async () => {
+      const BOUND: GuardianPrincipal = {
+        ...AGENT,
+        realmScope: 'owned-nodes',
+        nodeOwner: USER.subject,
+      };
+      await expect(
+        service().report(REALM, BOUND, { ...REPORT, nodes: [], actions: [] }),
+      ).rejects.toThrow(BadRequestException);
+      expect(statements).toEqual([]);
+
+      realmHas(null);
+      await service().report(REALM, BOUND, REPORT);
+      const read = (table: RegExp) =>
+        statements.find((st) => table.test(st.text))!;
+      for (const select of [
+        read(/from "nodes"/),
+        read(/from "flow_records"/),
+        keyedSelect(),
+      ]) {
+        expect(select.text).toMatch(/"owner_subject" = \$\d+/);
+        expect(select.values).toContain(USER.subject);
+      }
+      expect(keyedSelect().text).toMatch(OWNED_ONLY);
+
+      statements.length = 0;
+      await expect(
+        service().update(REALM, BOUND, FINDING, { note: 'x' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(read(/from "findings"/).text).toMatch(OWNED_ONLY);
+      // Only one its owner's agent reported: never another agent's about
+      // its owner (S12), whichever account their agent is now (R2E-3).
+      expect(read(/from "findings"/).text).toMatch(REPORTED_FOR);
+      expect(read(/from "findings"/).text).not.toMatch(/finding_events/);
+    });
+
+    it('adds a bound agent’s report only to a finding its owner’s agent reported (S12, R2E-3)', async () => {
+      const BOUND: GuardianPrincipal = {
+        ...AGENT,
+        realmScope: 'owned-nodes',
+        nodeOwner: USER.subject,
+      };
+      realmHas(null);
+      await service().report(REALM, BOUND, REPORT);
+      // Kept on the finding, not on its timeline: a pruned "reported" entry
+      // or an agent made again leaves it theirs.
+      expect(keyedSelect().text).toMatch(REPORTED_FOR);
+      expect(keyedSelect().text).not.toMatch(/finding_events/);
+      expect(keyedSelect().values).toContain(USER.subject);
+      const [made] = writes('findings');
+      expect(made.text).toMatch(/"reported_for"/);
+      expect(made.values).toContain(USER.subject);
+    });
+
+    it('never adds an unbounded agent’s report to one a person’s agent reported (R2E-3)', async () => {
+      realmHas(null);
+      await service().report(REALM, AGENT, REPORT);
+      expect(keyedSelect().text).toMatch(/"findings"."reported_for" is null/);
+      const [made] = writes('findings');
+      expect(made.text).toMatch(/"reported_for"/);
+      expect(made.values).not.toContain(USER.subject);
     });
 
     it('keeps what each report said on the timeline', async () => {
@@ -904,6 +979,29 @@ describe('FindingsService', () => {
       expect(select.values).toEqual(expect.arrayContaining([REALM, 'open']));
     });
 
+    it('lists, sums and reads for a user only the findings about their own nodes', async () => {
+      readable = [REALM];
+      await service().list(USER, {});
+      await service().summary(USER, {});
+      await expect(service().get(REALM, USER, FINDING)).rejects.toThrow(
+        NotFoundException,
+      );
+      const reads = statements.filter((s) => /from "findings"/.test(s.text));
+      expect(reads.length).toBeGreaterThanOrEqual(3);
+      for (const { text, values } of reads) {
+        expect(text).toMatch(OWNED_ONLY);
+        expect(values).toContain('carol-sub');
+      }
+      // The list counts only the evidence their own nodes recorded (S12).
+      expect(reads[0].text).toMatch(
+        /count\(\*\).*"finding_evidence"."record"->>'nodeId'/,
+      );
+
+      statements.length = 0;
+      await service().list(MANAGER, {});
+      expect(statements[0].text).not.toMatch(/owner_subject/);
+    });
+
     it('pages newest change first, and carries on from the row a page ended at', async () => {
       readable = [REALM];
       const SECOND = '7a1c2a5e-0000-4000-8000-0000000000f2';
@@ -1023,6 +1121,21 @@ describe('FindingsService', () => {
       expect(seen.timeline).toHaveLength(500);
       expect(seen.timeline[0].details).toEqual({ records: 499 });
       expect(seen.timelineTotal).toBe(812);
+    });
+
+    it('shows a user only the evidence their own nodes recorded', async () => {
+      answers.push(
+        [/from "findings" where/, [findingRow()]],
+        [/from "finding_events"/, []],
+      );
+      await service().get(REALM, USER, FINDING);
+      const evidence = statements.find((s) =>
+        /from "finding_evidence"/.test(s.text),
+      )!;
+      expect(evidence.text).toMatch(
+        /\("finding_evidence"\."record"->>'nodeId'\)::uuid in \(select "nodes"\."id" from "nodes" where "nodes"\."owner_subject" = \$\d+\)/,
+      );
+      expect(evidence.values).toContain('carol-sub');
     });
 
     it('shows evidence rows only to one who may read the flow store', async () => {

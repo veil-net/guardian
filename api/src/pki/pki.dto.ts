@@ -320,6 +320,14 @@ export interface CertificateView {
   replaces: string | null;
   replacedBy: string | null;
   servedOn: EndpointRef[];
+  /**
+   * Whose it is to renew or revoke, as either signs with its authority's
+   * key: an admin's (or a service account of every realm's) any; anyone
+   * else's only one they issued from an authority they made. Authorship
+   * alone: the routes still need pki-certificates:write (renew) and
+   * pki-authorities:write (revoke), which no auditor holds.
+   */
+  mayChange: boolean;
 }
 
 export interface PkiEventView {

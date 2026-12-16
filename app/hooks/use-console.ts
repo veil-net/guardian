@@ -12,7 +12,7 @@
  * does, once for the whole console.
  */
 import { useEffect } from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQueryClient, type QueryKey } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 
 import { toast } from "@/components/ui/toast"
@@ -117,7 +117,9 @@ const activeIdsOf = (realms: OverlayRealm[]) => realms.filter((r) => r.status !=
  * else -- is asked nothing else of.
  */
 export function useOperator() {
-  const { mode, session } = useSessionStore(useShallow((s) => ({ mode: s.mode, session: s.session })))
+  const { mode, session, products } = useSessionStore(
+    useShallow((s) => ({ mode: s.mode, session: s.session, products: s.settings.products }))
+  )
   const live = mode === "live"
   const me = useMe(!session.externalAuditor && (live || session.role === "manager"), { poll: false })
   const role: Role | null = live && me.data ? (highestRole(me.data.roles) ?? null) : session.role
@@ -153,25 +155,40 @@ export function useOperator() {
     isUserOnly,
     scopedManager,
     can: {
-      /** Internal auditing & compliance product (Admin + Auditor). */
-      audit: isAdmin || isAuditorOnly,
-      /** Manage product (Admin + Auditor read-only + all-realms Manager). */
-      manage: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
+      /** Internal auditing & compliance product (Admin; Auditor and every Manager read it), unless GUARDIAN_AUDIT is off. */
+      audit: products.audit && (isAdmin || isAuditorOnly || role === "manager"),
+      /** An AI agent of their own, on Protect's Agent page or, with Protect off, Discover's (Admin + Manager); a user's, bounded to their nodes, only where Protect is. */
+      agent: isManager || (isUserOnly && products.protect),
+      /**
+       * Manage product (Admin + Auditor read-only + every Manager, for the realms they operate), and with it
+       * Manage's record (activity, a person's, an account's or a certificate's history, in their reach, whether
+       * the Audit product is shown or not) and Discover's TLS endpoints (every one to Admin and Auditor, a
+       * Manager's own to them).
+       */
+      manage: isAdmin || isAuditorOnly || role === "manager",
+      /** Reads every account, service account and record whole (Admin + Auditor); a Manager reads their own reach. */
+      readsEveryone: isAdmin || isAuditorOnly,
+      /** Creates and changes people and service accounts: Admin everywhere, a Manager in the realms they operate. */
+      people: isAdmin || (role === "manager" && canOperateAnyRealm),
       /** Discover product (Admin + Auditor + Manager). */
       discover: isAdmin || isAuditorOnly || isManager,
-      /** Global Discover TLS endpoints & cross-realm reports (Admin + Auditor + all-realms Manager). */
+      /** Cross-realm reports (Admin + Auditor + all-realms Manager). */
       discoverGlobal: isAdmin || isAuditorOnly || (role === "manager" && !scopedManager),
-      /** Protect fleet operations product (Admin + Manager + node-scoped User). Hidden from Auditor. */
-      protect: isAdmin || isManager || isUserOnly,
+      /** Protect fleet operations product (Admin + Manager + node-scoped User), unless GUARDIAN_PROTECT is off. Hidden from Auditor. */
+      protect: products.protect && (isAdmin || isManager || isUserOnly),
+      /** A realm's own pages in Protect (Admin + Manager), unless GUARDIAN_PROTECT is off: a user sees their nodes, not their realms. */
+      realmPages: products.protect && isManager,
       /** Per-realm renewals, flows, and per-realm control events (Admin + Auditor + Manager). Hidden from User. */
       realmAudit: isAdmin || isAuditorOnly || isManager,
       /** May commission/revoke/delete nodes and assign node owners in at least one accessible realm. */
       commission: canOperateAnyRealm,
-      /** Issue/renew certificates and watch/probe TLS endpoints (Admin + all-realms Manager). */
-      pkiManage: isAdmin || (role === "manager" && !scopedManager),
-      /** Deployment-wide admin access (realms, compartments, blocks, people write, service accounts write, Stack & Settings). */
+      /** Make authorities, issue, renew and revoke certificates, watch and probe TLS endpoints (Admin; a Manager, their own). */
+      pkiManage: isAdmin || role === "manager",
+      /** Deployment-wide admin access (realms, compartments, blocks, Stack & Settings). */
       realm: isAdmin,
     },
+    /** Which products this deployment's console shows beside Discover and Manage. */
+    products,
     /** Holds guardian-external-auditor: raises and decides requests in the audits it is a member of. */
     externalAuditor: live && me.data ? me.data.roles.includes(EXTERNAL_AUDITOR) : !!session.externalAuditor,
     /** Active sub-realm allocations from `/auth/me` for scoped managers. */
@@ -199,6 +216,7 @@ export function useConsole() {
       openCertificate: s.openCertificate,
       closeCertificate: s.closeCertificate,
       serviceAccount: s.serviceAccount,
+      serviceAccountOwn: s.serviceAccountOwn,
       openServiceAccount: s.openServiceAccount,
       closeServiceAccount: s.closeServiceAccount,
       openModal: s.openModal,
@@ -224,6 +242,7 @@ export function useConsole() {
     isUserOnly,
     scopedManager,
     can,
+    products,
     externalAuditor,
     memberships,
     canOperateRealm,
@@ -345,6 +364,7 @@ export function useConsole() {
     isUserOnly,
     scopedManager,
     can,
+    products,
     roleId: ROLE_LADDER.find((r) => r.role === role)?.id ?? "no role",
     /** Signed in, and holding no guardian role any more: an admin took it away. */
     noRole: role === null,
@@ -454,6 +474,7 @@ export function useConsole() {
       bannerDismissed: ui.bannerDismissed,
       certificate: ui.certificate,
       serviceAccount: ui.serviceAccount,
+      serviceAccountOwn: ui.serviceAccountOwn,
     },
     openCertificate: ui.openCertificate,
     closeCertificate: ui.closeCertificate,
@@ -498,8 +519,9 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
   const adopted = !!guardian.data?.adopted
   useRealmTelemetry(activeIds, { enabled: adopted, poll: live && fleet })
   useRealmBlocks(activeIds, { enabled: adopted, poll: live && fleet })
-  // The nav's badge: an admin's or manager's open findings in every realm, the same entry the Agent page reads.
-  useAgentSummary("", op.role === "admin" || op.role === "manager", live)
+  // The nav's badge: an admin's, manager's or user's open findings in every realm they see (a user's: about their own
+  // nodes), the same entry the Agent page reads; none where there is no Agent page for them.
+  useAgentSummary("", op.can.agent, live)
 }
 
 /**
@@ -507,10 +529,10 @@ export function useFleetPolling({ fleet }: { fleet: boolean }) {
  * each one's nodes and the blocks in force there — every realm's, or only
  * those of `realmIds`.
  */
-export function useRefreshFleet(realmIds?: string[]) {
+export function useRefreshFleet(realmIds?: string[], also: readonly QueryKey[] = []) {
   const realms = useRealms()
   const ids = realmIds ?? activeIdsOf(Object.values(realms.data ?? {}))
-  return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)])])
+  return useRefresh([realmKeys.realms, ...ids.flatMap((id) => [nodeKeys.nodes(id), controlKeys.blocks(id)]), ...also])
 }
 
 /**

@@ -71,7 +71,15 @@ export interface ApiMe {
   realmScope?: HumanRealmScope | RealmScope
   memberships?: ApiRealmMembership[]
   expiresAt?: string
+  /**
+   * A person's answer to the console's "Connect your AI" step: `due` until
+   * they connect an agent or skip it, `none` for a role with no agent of its own.
+   */
+  onboarding?: ApiOnboarding
 }
+
+/** `GET /auth/me`'s `onboarding`. */
+export type ApiOnboarding = "due" | "connected" | "skipped" | "none"
 
 /** Minimal user directory entry returned by `GET /accounts/owners` for node ownership assignment. */
 export interface ApiOwnerEntry {
@@ -141,6 +149,14 @@ export interface ApiCreatedAccount {
   /** Shown once, to be handed over. */
   temporaryPassword: string
 }
+
+/** `POST /realms/:id/nodes/:id/owner-account`: a user made together with the node they own. */
+export interface ApiCreatedOwner extends ApiCreatedAccount {
+  node: ApiNode
+}
+
+/** Who a manager makes with a node: a user, so no role is asked. */
+export type OwnerAccountBody = Omit<CreateAccountBody, "role">
 
 export type ApiAccountAction =
   | "created"
@@ -300,6 +316,8 @@ export interface ApiNode {
   address: string | null
   gateway: boolean
   exit: boolean
+  /** An observer: a member that runs `conflux observe`, no anchor and no overlay address. */
+  observer: boolean
   fallback: NodeFallback | null
   notAfter: string
   exports: boolean
@@ -392,6 +410,8 @@ export interface CommissionBody {
   gateway?: boolean
   /** Internet exit hint (member gateway nodes only; requires `gateway`). */
   exit?: boolean
+  /** An observer: no anchor, no overlay address, flows on (member nodes only). */
+  observer?: boolean
   /** Stream-fallback listener settings (genesis nodes only). */
   fallback?: NodeFallback
 }
@@ -1089,6 +1109,8 @@ export interface ApiCertificate {
   replaces: string | null
   replacedBy: string | null
   servedOn: ApiEndpointRef[]
+  /** Whether the caller may renew or revoke it: an admin any; anyone else only one they issued from an authority they made. */
+  mayChange: boolean
 }
 
 export interface ApiPkiEvent {
@@ -1745,6 +1767,19 @@ export interface ApiAgentAccount {
   redirectUris: string[]
   /** An admin set the account's end on Service accounts: turning a task on never renews it. */
   expiryByAdmin: boolean
+  /** What its owner or an admin took off the agent: no task turned on gives it back. Empty with no live account. */
+  withheld: string[]
+  /** What its owner may give it: the service-account privileges their role holds. */
+  mayHold: ServiceAccountScope[]
+}
+
+/** `GET /agents`: one person's agent, for those who read every service account, matching `AgentSummary`. */
+export interface ApiAgentSummary {
+  owner: string
+  ownerName: string
+  account: ApiServiceAccount | null
+  blockNodes: boolean
+  tasks: ApiAgentTask[]
 }
 
 /** `POST /agent/tasks/:task/on`: the same, with the secret when this turn made the account. */

@@ -1,4 +1,4 @@
-import { accountMenu, asRole, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, isMobile, nodeSheet, test } from "./fixtures"
+import { accountMenu, asRole, cliMode, commissionToReview, dialog, expect, expectNoOverlay, expectRefusal, isMobile, nodeSheet, settle, test } from "./fixtures"
 
 /**
  * Accessibility of what only appears on demand — sheets, dialogs, menus — which
@@ -23,9 +23,20 @@ test.describe("overlays @a11y", () => {
     await page.goto("/protect/nodes")
     await page.getByRole("button", { name: "Open gateway-1" }).click()
     const sheet = nodeSheet(page, "gateway-1")
+    // The pencil as a person reaches it: the sheet in place, its owner read and
+    // named. A click while it settled once opened the tip beside Compartments instead.
+    await expect(sheet.getByRole("region", { name: "gateway-1 details" })).toContainText("Rhea Okafor")
+    await settle(page)
     await sheet.getByRole("button", { name: "Edit owner of gateway-1" }).click()
     await expect(sheet.getByRole("form", { name: "Edit owner of gateway-1" }).getByRole("combobox", { name: "Owner" })).toBeVisible()
     await expectAccessible("[data-slot=sheet-content]")
+  })
+
+  test("commissioning an observer, from Discover", async ({ page, expectAccessible }) => {
+    await page.goto("/discover/observers")
+    await page.getByRole("button", { name: "Commission observer" }).click()
+    await expect(dialog(page, "Commission observer")).toBeVisible()
+    await expectAccessible("[data-slot=dialog-content]")
   })
 
   test("commissioning and its manifest", async ({ page, expectAccessible }) => {

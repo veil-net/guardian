@@ -351,9 +351,16 @@ export const ROLE_PERMISSIONS: Readonly<
     'endpoints:read',
     'endpoints:write',
     'accounts:read',
+    'accounts:write',
+    'service-accounts:read',
+    'service-accounts:write',
     'pki-authorities:read',
+    'pki-authorities:write',
     'pki-certificates:read',
     'pki-certificates:write',
+    'audit-logs:read',
+    'compliance:read',
+    'audit-workspaces:read',
   ],
   'guardian-auditor': [
     'realms:read',
@@ -373,7 +380,16 @@ export const ROLE_PERMISSIONS: Readonly<
     'compliance:read',
     'audit-workspaces:read',
   ],
-  'guardian-user': ['realms:read', 'nodes:read', 'telemetry:read'],
+  // A user's own nodes' flow records and findings alone (`nodeOwnerOf`): the
+  // findings write is their agent's, reporting on those nodes; a person's
+  // change of a finding needs a realm's operator, which a user never is.
+  'guardian-user': [
+    'realms:read',
+    'nodes:read',
+    'flow-records:read',
+    'findings:write',
+    'telemetry:read',
+  ],
 };
 
 /** Resolves all effective catalogue permissions for a human's Keycloak roles. */
@@ -388,6 +404,32 @@ export function resolveHumanPermissions(
     }
   }
   return expandPermissions(collected);
+}
+
+/**
+ * What a manager's role reaches only in part, by who made it (authorities,
+ * certificates, TLS endpoints) or by whom it is about (the stack's records),
+ * which no realm boundary of a service account carries: an account of every
+ * realm holding one would reach all of it. Only an admin hands these to a
+ * service account, an AI agent included.
+ */
+const ADMIN_DELEGATED: readonly ResourceId[] = [
+  'pki-authorities',
+  'pki-certificates',
+  'endpoints',
+  'audit-logs',
+];
+
+/**
+ * What a person may hand to a service account (their own AI agent
+ * included): what their roles hold, but for what an admin alone delegates.
+ */
+export function delegablePermissions(roles: readonly string[]): Permission[] {
+  const held = resolveHumanPermissions(roles);
+  if (roles.includes('guardian-admin')) return held;
+  return held.filter(
+    (p) => !ADMIN_DELEGATED.includes(p.slice(0, p.indexOf(':')) as ResourceId),
+  );
 }
 
 /** Resolves effective catalogue permissions for any authenticated principal. */

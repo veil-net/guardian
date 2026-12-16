@@ -120,6 +120,24 @@ function SettingsAdminView() {
     { k: "Published port", d: "caddy on port 443 is the only published port; the console, Keycloak, node renewal and OTLP are served behind it. Exposure is controlled by the host firewall.", v: `${deployment.bindAddr}:443`, src: "GUARDIAN_BIND_ADDR · secrets/.env" },
     { k: "TLS certificate", d: "Source of caddy’s TLS certificate. With the internal CA, browsers and nodes must trust secrets/tls/ca-public/ca.crt.", v: deployment.tls, src: "GUARDIAN_TLS · secrets/.env" },
     {
+      k: "Ingress",
+      d: "How browsers and nodes reach caddy: directly on the published port, or through a Cloudflare Tunnel.",
+      v: deployment.ingress === "cloudflare" ? "Cloudflare Tunnel" : "Direct",
+      src: "GUARDIAN_INGRESS · secrets/.env",
+    },
+    {
+      k: "Protect",
+      d: "The overlay: nodes that carry traffic, realms, access and renewals. Off, machines are commissioned as observers only, from Discover.",
+      v: g.products.protect ? "On" : "Off",
+      src: "GUARDIAN_PROTECT · secrets/.env",
+    },
+    {
+      k: "Audit",
+      d: "Compliance tests, controls, evidence packs and audits for outside auditors.",
+      v: g.products.audit ? "On" : "Off",
+      src: "GUARDIAN_AUDIT · secrets/.env",
+    },
+    {
       k: "Node.js base image",
       d: "The Node.js runtime image. A FIPS-validated build is optional and takes 30–60 minutes to compile.",
       v: deployment.nodeBase,

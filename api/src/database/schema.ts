@@ -494,6 +494,13 @@ export const nodes = pgTable(
     exit: boolean('exit').notNull().default(false),
 
     /**
+     * Whether this member was commissioned observer only: it runs `conflux
+     * observe`, the observer and no anchor, so it holds no overlay IPv4 and is
+     * no gateway. Its manifest is a member's; only its commands differ.
+     */
+    observer: boolean('observer').notNull().default(false),
+
+    /**
      * Stream-fallback listener settings. Genesis nodes only (non-null on genesis,
      * null on member). Editable in place via `PATCH /realms/:realmId/nodes/:id`.
      */
@@ -695,6 +702,11 @@ export const nodes = pgTable(
     check(
       'nodes_gateway_no_address',
       sql`NOT ${table.gateway} OR ${table.address} IS NULL`,
+    ),
+    // An observer is a member with no anchor: no overlay address, no gateway.
+    check(
+      'nodes_observer_member_only',
+      sql`NOT ${table.observer} OR (${table.role} = 'member' AND ${table.address} IS NULL AND NOT ${table.gateway})`,
     ),
 
     // Only genesis nodes host a stream-fallback listener; member nodes dial
@@ -1641,6 +1653,12 @@ export const findings = pgTable(
       .default(sql`'[]'::jsonb`),
     /** The service account that reported it. */
     reportedBy: text('reported_by').notNull(),
+    /**
+     * Whose own agent (a service account bounded to its owner's nodes)
+     * reported it: that person's agent, whichever account it is now, adds to
+     * it and no other agent does. Null for an agent no owner bounds.
+     */
+    reportedFor: text('reported_for'),
     /** The finding this one follows, when its key was resolved before. */
     previousId: uuid('previous_id').references((): AnyPgColumn => findings.id, {
       onDelete: 'set null',
@@ -1815,6 +1833,22 @@ export const agentAccounts = pgTable('agent_accounts', {
    * one still null is taken as guardian's.
    */
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  /**
+   * Privileges an admin took off the agent on Service accounts. No task
+   * turned on, and no hourly follow, puts one back: only an admin does.
+   */
+  withheldScopes: text('withheld_scopes')
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  /**
+   * Privileges an admin gave the agent beyond what its tasks need. A task
+   * turned off leaves them; its owner's role still caps them.
+   */
+  grantedScopes: text('granted_scopes')
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
   updatedAt: timestamp('updated_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
@@ -2374,7 +2408,9 @@ export type PkiAction =
  *
  * `actor_subject` is null for what guardian did on its own: the daily lists and
  * the probes. An endpoint is named in `details` (host, port), not referenced, as
- * it may stop being watched. Grows forever, like `control_events`.
+ * it may stop being watched, and `details.watchedBy` names who added it then:
+ * a manager reads the entries of the endpoints they watched by it. Grows
+ * forever, like `control_events`.
  */
 export const pkiEvents = pgTable(
   'pki_events',
@@ -2882,6 +2918,32 @@ export const auditRequestComments = pgTable(
 );
 
 /**
+ * A person's answer to the console's first-sign-in step, "Connect your AI":
+ * whether they connected an agent or skipped it. One row per account, keyed by
+ * its Keycloak subject, so the step never comes back on any browser once
+ * answered; the latest answer stands. No row means it is still to be asked, of
+ * an admin, manager or user (an auditor has no agent, and is never asked).
+ */
+export type OnboardingOutcome = 'connected' | 'skipped';
+
+export const accountOnboarding = pgTable(
+  'account_onboarding',
+  {
+    subject: text('subject').primaryKey(),
+    outcome: text('outcome').$type<OnboardingOutcome>().notNull(),
+    at: timestamp('at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'account_onboarding_outcome',
+      sql`${table.outcome} IN ('connected', 'skipped')`,
+    ),
+  ],
+);
+
+/**
  * Explicit realm scope for `guardian-manager` accounts.
  *
  * No row (or `'all'`) means the manager has access to all realms (the
@@ -2960,6 +3022,14 @@ export const realmMembers = pgTable(
 );
 
 /**
+ * A service account's realm boundary: every realm, the sub-realms named, those
+ * it created, or (`owned-nodes`, a person's agent alone) the nodes its owner
+ * owns, wherever they are.
+ */
+export type ServiceAccountRealmScope =
+  'all' | 'specific' | 'own-created' | 'owned-nodes';
+
+/**
  * Policy & lifecycle registry for confidential Keycloak `client_credentials`
  * service accounts used by MCP and external automation.
  *
@@ -2968,8 +3038,6 @@ export const realmMembers = pgTable(
  * mandatory expiry, and instant revocation state Guardian enforces on every
  * request.
  */
-export type ServiceAccountRealmScope = 'all' | 'specific' | 'own-created';
-
 export const serviceAccounts = pgTable(
   'service_accounts',
   {
@@ -3005,7 +3073,7 @@ export const serviceAccounts = pgTable(
   (table) => [
     check(
       'service_accounts_realm_scope_valid',
-      sql`${table.realmScope} IN ('all', 'specific', 'own-created')`,
+      sql`${table.realmScope} IN ('all', 'specific', 'own-created', 'owned-nodes')`,
     ),
     uniqueIndex('service_accounts_client_id').on(table.clientId),
     uniqueIndex('service_accounts_subject').on(table.subject),

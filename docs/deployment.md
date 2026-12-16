@@ -97,10 +97,23 @@ Caddy's network. Genesis-node UDP ports live on operator-hosted machines
 ([overlay.md](overlay.md#ports)); Guardian's per-realm admin nodes dial outbound
 UDP only and accept no inbound connections.
 
+**How browsers and nodes reach the stack.** `./setup.sh` asks one question,
+with four answers. Each sets `GUARDIAN_INGRESS` and `GUARDIAN_TLS` and asks
+only what it needs; to change it later, edit those in `secrets/.env` and run
+`./setup.sh` again (an invalid or mismatched pair is asked again).
+
+| Choice | `GUARDIAN_INGRESS` | `GUARDIAN_TLS` | What setup asks |
+|---|---|---|---|
+| 1. Cloudflare Tunnel: no inbound port, Cloudflare's certificate | `cloudflare` | `internal` (not asked: the tunnel verifies Caddy against the stack's own CA) | a DNS name, the tunnel token, the local bind address (default `127.0.0.1`); prints the dashboard steps ([below](#through-a-cloudflare-tunnel)) |
+| 2. Direct, with a Let's Encrypt certificate | `direct` | `acme` | a DNS name if the host is an IP, the expiry email, the bind address |
+| 3. Direct, with your own TLS certificate | `direct` | `own` | an optional second IPv4, the bind address, the certificate, key and optional enterprise CA |
+| 4. Direct, with this stack's own CA (the default; offline or a private network) | `direct` | `internal` | an optional second IPv4 and the bind address |
+
+Only choice 4 (and 3, with a certificate you bring) works with no internet at
+all; it is what an offline install uses.
+
 - `GUARDIAN_BIND_ADDR` (default `0.0.0.0`): host IP address on which port 443
   is published. Control network exposure with your host firewall.
-- `GUARDIAN_INGRESS`: `direct` (default, port 443) or `cloudflare` (Cloudflare
-  Tunnel; see [below](#through-a-cloudflare-tunnel)).
 - `GUARDIAN_HOST_IP`: optional second IPv4 address added to Caddy's site and
   edge certificate under `internal` or `own` TLS (useful for LAN access beside
   a DNS name). Browsers, renewals, and OTLP telemetry always use
@@ -118,9 +131,9 @@ and all nodes must resolve and reach it on port 443:
 
 | Mode | Behaviour |
 |---|---|
-| `internal` | Default. Issued by Guardian's internal CA for `GUARDIAN_HOST` (and `GUARDIAN_HOST_IP`). Works offline. Trust `secrets/tls/ca-public/ca.crt` on operator workstations and nodes; node manifests automatically embed it as `caCert` for OTLP telemetry. |
-| `own` | Uses your PEM certificate (`GUARDIAN_TLS_CERT`, with chain) and key (`GUARDIAN_TLS_KEY`). `setup.sh` verifies key matching and SAN coverage and copies both into `secrets/tls/edge/` whenever updated. For private enterprise CAs on direct ingress, set `GUARDIAN_TLS_CA` (validated for `CA:TRUE`) so manifests embed it for OTLP export. |
-| `acme` | Automated TLS-ALPN on port 443 via Caddy. Requires public DNS for `GUARDIAN_HOST`, internet access, and `GUARDIAN_ACME_EMAIL`. Incompatible with `GUARDIAN_HOST_IP` and `GUARDIAN_INGRESS=cloudflare`. |
+| `internal` | Choices 1 and 4. Issued by Guardian's internal CA for `GUARDIAN_HOST` (and `GUARDIAN_HOST_IP`). Works offline. Trust `secrets/tls/ca-public/ca.crt` on operator workstations and nodes; node manifests automatically embed it as `caCert` for OTLP telemetry. |
+| `own` | Choice 3. Uses your PEM certificate (`GUARDIAN_TLS_CERT`, with chain) and key (`GUARDIAN_TLS_KEY`). `setup.sh` verifies key matching and SAN coverage and copies both into `secrets/tls/edge/` whenever updated. For a private enterprise CA, set `GUARDIAN_TLS_CA` (validated for `CA:TRUE`): on direct ingress manifests embed it for OTLP export, and behind a Cloudflare tunnel it is the route's CA Pool (`/etc/cloudflared/ca/edge-ca.crt`, cloudflared restarted when it changes). |
+| `acme` | Choice 2. Automated TLS-ALPN on port 443 via Caddy, which renews it. Requires public DNS for `GUARDIAN_HOST` pointing at this host, port 443 open to the internet, and `GUARDIAN_ACME_EMAIL`. Incompatible with `GUARDIAN_HOST_IP` and `GUARDIAN_INGRESS=cloudflare`. |
 
 To change `GUARDIAN_HOST`, update `secrets/.env` and re-run `./setup.sh`. It
 reissues certificates and updates Keycloak's `guardian-app` client (if
@@ -167,31 +180,37 @@ unreachable at startup, the API retries on backoff and reports
 
 #### Through a Cloudflare tunnel
 
-`GUARDIAN_INGRESS=cloudflare` routes the console, sign-in, node renewal, MCP,
-and OTLP/gRPC telemetry through a `cloudflared` container (`COMPOSE_PROFILES=tunnel`)
-over `GUARDIAN_HOST:443`. No public port 443 needs to be exposed
-(`GUARDIAN_BIND_ADDR=127.0.0.1` is allowed and `GUARDIAN_HOST_IP` is optional).
+Choice 1, `GUARDIAN_INGRESS=cloudflare`, routes the console, sign-in, node
+renewal, MCP, and OTLP/gRPC telemetry through a `cloudflared` container
+(`COMPOSE_PROFILES=tunnel`) over `GUARDIAN_HOST:443`. No public port 443 needs
+to be exposed (`GUARDIAN_BIND_ADDR=127.0.0.1` is the default it offers).
 
-1. Provide the tunnel token (from the Cloudflare dashboard connector page, the
-   base64 string after `--token`) when prompted by `./setup.sh` or place it at
+`./setup.sh` prints these steps, filled in for your `GUARDIAN_HOST`, before it
+asks for the token, and again on every later run in Cloudflare mode. In the
+Cloudflare dashboard (Zero Trust, Networks, Tunnels):
+
+1. Create a tunnel of type cloudflared and name it.
+2. On its install page, copy the token: the base64 string after `--token`.
+   Paste it (or a file holding it) when setup asks, or place it at
    `secrets/cloudflared_token`.
-2. Set `GUARDIAN_INGRESS=cloudflare` and `GUARDIAN_HOST` to your tunnel's
-   public DNS name, and run `./setup.sh`. It enables the `tunnel` profile,
-   configures `GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and leaves
-   `GUARDIAN_OTLP_CA_FILE` empty so nodes verify Cloudflare's public edge
-   certificate against their OS trust store. `GUARDIAN_TLS=acme` is rejected in
-   this mode. Switching back to `direct` and re-running removes `cloudflared`.
-3. In the Cloudflare dashboard, enable **Network → gRPC** on the zone and route
-   `GUARDIAN_HOST` to `https://caddy:8444` (Caddy's internal tunnel listener)
-   with:
+3. Add a public hostname, `GUARDIAN_HOST`, routed to `https://caddy:8444`
+   (Caddy's internal tunnel listener), with:
 
-| Setting | Value | Purpose |
-|---|---|---|
-| Origin Server Name | `GUARDIAN_HOST` | Matches Caddy's TLS certificate SAN |
-| CA Pool | `/etc/cloudflared/ca/ca.crt` | Internal stack CA under `GUARDIAN_TLS=internal` (leave empty for publicly trusted `own` certs) |
-| HTTP2 connection | **On** (`http2Origin: true`) | Required for OTLP/gRPC over HTTP/2 to Caddy's `:8444` listener |
+   | Setting | Value | Purpose |
+   |---|---|---|
+   | Origin Server Name | `GUARDIAN_HOST` | Matches Caddy's TLS certificate SAN |
+   | CA Pool | `/etc/cloudflared/ca/ca.crt` | The CA that issued Caddy's certificate: the stack's own under `GUARDIAN_TLS=internal`. For an `own` certificate set by hand, `/etc/cloudflared/ca/edge-ca.crt` when `GUARDIAN_TLS_CA` names its private CA, or empty when it is publicly trusted |
+   | HTTP2 connection | **On** (`http2Origin: true`) | Required for OTLP/gRPC over HTTP/2 to Caddy's `:8444` listener |
+   | No TLS Verify | **Off** | Cloudflare verifies Caddy |
 
-Leave **No TLS Verify** off.
+4. On the zone, **Network → gRPC**: on.
+
+Setup enables the `tunnel` profile, configures
+`GUARDIAN_OTLP_ENDPOINT=${GUARDIAN_HOST}:443`, and leaves
+`GUARDIAN_OTLP_CA_FILE` empty so nodes verify Cloudflare's public edge
+certificate against their OS trust store. `GUARDIAN_TLS=acme` is rejected in
+this mode. Switching back to a direct choice and re-running removes
+`cloudflared`.
 
 The zone's gRPC setting is easy to miss. With it off, Cloudflare's edge answers
 every node's OTLP/gRPC export with a 403 of its own (`server: cloudflare`, with
@@ -348,8 +367,10 @@ auto-updated.
 2. **Preflight & interactive wizard (read-only on `./secrets/`):** verifies
    `docker`, `docker compose`, `openssl`, and `python3`; resolves the conflux
    channel; loads `secrets/.env` (or the template on first run); prompts
-   interactively on TTYs (all required settings on first install, missing or
-   invalid items only on update) or fails fast when non-interactive; validates
+   interactively on TTYs (all required settings on first install, among them
+   how browsers and nodes reach the stack, one of four ways (Ingress); missing
+   or invalid items only on update) or fails fast when non-interactive; prints
+   the Cloudflare dashboard steps on every run in Cloudflare mode; validates
    the realm credential, login banner, and Cloudflare token; pulls GHCR images
    by default (unless `--build`, `--conflux`, FIPS `NODE_BASE`, `--skip-build`,
    or `--no-start`); and detects `NODE_UID`.
@@ -446,6 +467,25 @@ node blocks, compartment moves, and subnet updates:
 
 All actions and issued control credentials are logged in `control_events`. Edit
 `secrets/.env` and re-run `./setup.sh` to toggle this setting.
+
+### A stack that only discovers: Protect and Audit
+
+The console always shows Discover and Manage. `GUARDIAN_PROTECT` and
+`GUARDIAN_AUDIT` (each `on` by default, asked by the wizard) show or hide the
+other two:
+
+- **`GUARDIAN_PROTECT=off`:** no Protect in the rail, sidebar, tab bar, jump list
+  or Overview, and its addresses answer not found. Machines are commissioned as
+  observers from Discover's Observers page (`conflux observe`: no anchor, no
+  overlay address), and People's **Create user** commissions the user's node as
+  an observer too. The Agent page sits under Discover, and a user is not asked
+  to connect an AI, since a user's agent lives under Protect.
+- **`GUARDIAN_AUDIT=off`:** no Audit, the same way, for a manager who reads it
+  too. An auditor lands in Discover.
+
+They hide screens alone: the app reads them, the API never does, and every route
+answers as it would with both on. Settings shows which are on. Edit
+`secrets/.env` and re-run `./setup.sh` to change them.
 
 ## After first run
 

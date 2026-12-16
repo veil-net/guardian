@@ -61,6 +61,19 @@ describe('InventoryController', () => {
     allowedRealmIds: jest.fn().mockResolvedValue(null),
     isServiceAccount: jest.fn().mockReturnValue(false),
     isScopedManager: jest.fn().mockResolvedValue(false),
+    isAdmin: jest.fn((u: { roles: string[] }) =>
+      u.roles.includes(GuardianRole.Admin),
+    ),
+    isAuditorOnly: jest.fn(
+      (u: { roles: string[] }) =>
+        u.roles.includes(GuardianRole.Auditor) &&
+        !u.roles.includes(GuardianRole.Manager),
+    ),
+    readsEveryone: jest.fn(
+      (u: { roles: string[] }) =>
+        u.roles.includes(GuardianRole.Admin) ||
+        u.roles.includes(GuardianRole.Auditor),
+    ),
   };
 
   beforeAll(async () => {
@@ -179,7 +192,8 @@ describe('InventoryController', () => {
       { window: '30d', source: 'all', policy: 'nist' },
       expect.objectContaining({ subject: 'someone', username: 'r.okafor' }),
       GuardianRole.Manager,
-      { includeGlobal: true, narrative: true },
+      // A manager who is an auditor too reads everyone's (S15).
+      { includeGlobal: true, pki: 'all', narrative: true },
     );
 
     await auditor(`${base}/report?policy=fips`).expect(400);
@@ -194,7 +208,47 @@ describe('InventoryController', () => {
       { window: '7d', source: 'interfaces', policy: 'cnsa' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
-      { narrative: true },
+      { pki: 'all', narrative: true },
+    );
+  });
+
+  it('lists a manager only the TLS endpoints and certificates they made, in every realm’s report too', async () => {
+    await supertest(app.getHttpServer())
+      .get('/inventory/report')
+      .set('x-roles', GuardianRole.Manager)
+      .expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      null,
+      expect.anything(),
+      expect.anything(),
+      GuardianRole.Manager,
+      { pki: { madeBy: 'someone' }, narrative: true },
+    );
+  });
+
+  it('lists everyone’s TLS endpoints and certificates to a scoped manager who is an auditor too, beside their realms alone (R2E-5)', async () => {
+    realmAccess.isScopedManager.mockResolvedValueOnce(true);
+    await supertest(app.getHttpServer())
+      .get(`${base}/report`)
+      .set('x-roles', `${GuardianRole.Manager},${GuardianRole.Auditor}`)
+      .expect(200);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      REALM,
+      expect.anything(),
+      expect.anything(),
+      GuardianRole.Manager,
+      { includeGlobal: false, pki: 'all', narrative: true },
+    );
+    // A service account bound to some realms reads neither.
+    realmAccess.isServiceAccount.mockReturnValue(true);
+    await auditor(`${base}/report`).expect(200);
+    realmAccess.isServiceAccount.mockReturnValue(false);
+    expect(reports.report).toHaveBeenLastCalledWith(
+      REALM,
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      { includeGlobal: false, pki: 'none', narrative: true },
     );
   });
 
@@ -205,7 +259,7 @@ describe('InventoryController', () => {
       { window: '24h', source: 'interfaces', policy: 'nist' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
-      { includeGlobal: true, narrative: false },
+      { includeGlobal: true, pki: 'all', narrative: false },
     );
     await auditor('/inventory/report?narrative=none').expect(200);
     expect(reports.report).toHaveBeenLastCalledWith(
@@ -213,7 +267,7 @@ describe('InventoryController', () => {
       { window: '7d', source: 'interfaces', policy: 'nist' },
       expect.objectContaining({ subject: 'someone' }),
       GuardianRole.Auditor,
-      { narrative: false },
+      { pki: 'all', narrative: false },
     );
 
     await auditor(`${base}/report?narrative=all`).expect(400);

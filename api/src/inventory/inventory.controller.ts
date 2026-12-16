@@ -34,7 +34,7 @@ import {
 import type { PlanView } from './inventory.plan';
 import { InventoryService } from './inventory.service';
 import { exportName, type ReadinessReport } from './report';
-import { ReportService } from './report.service';
+import { type ReportPki, ReportService } from './report.service';
 
 /**
  * A realm's post-quantum inventory: every service its machines' observers saw
@@ -188,7 +188,11 @@ export class InventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
-      { includeGlobal, narrative: query.narrative !== 'none' },
+      {
+        includeGlobal,
+        pki: pkiOf(this.realmAccess, user, includeGlobal),
+        narrative: query.narrative !== 'none',
+      },
     );
   }
 
@@ -295,7 +299,10 @@ export class AllRealmsInventoryController {
       withDefaults(query),
       actor,
       highest(user.roles),
-      { narrative: query.narrative !== 'none' },
+      {
+        pki: pkiOf(this.realmAccess, user, true),
+        narrative: query.narrative !== 'none',
+      },
     );
   }
 
@@ -316,4 +323,19 @@ export class AllRealmsInventoryController {
       name: `${exportName('all realms', new Date())}-cbom.json`,
     });
   }
+}
+
+/**
+ * Whose TLS endpoints and certificates a report lists: everyone's to an admin
+ * or an auditor, whatever realms it covers, as their PKI pages do; a
+ * manager's own to them; and a service account's as it reads the stack:
+ * everyone's only with every realm (`includeGlobal`), none otherwise.
+ */
+function pkiOf(
+  realmAccess: RealmAccessService,
+  user: GuardianPrincipal,
+  includeGlobal: boolean,
+): ReportPki {
+  if (realmAccess.isServiceAccount(user)) return includeGlobal ? 'all' : 'none';
+  return realmAccess.readsEveryone(user) ? 'all' : { madeBy: user.subject };
 }

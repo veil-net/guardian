@@ -1,0 +1,2 @@
+ALTER TABLE "agent_accounts" ADD COLUMN "withheld_scopes" text[] DEFAULT '{}'::text[] NOT NULL;--> statement-breakpoint
+ALTER TABLE "agent_accounts" ADD COLUMN "granted_scopes" text[] DEFAULT '{}'::text[] NOT NULL;

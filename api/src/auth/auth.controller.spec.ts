@@ -1,4 +1,6 @@
 import { AuthController } from './auth.controller';
+import { OnboardingDto } from './onboarding.dto';
+import type { OnboardingService } from './onboarding.service';
 import type { RealmAccessService } from './realm-access.service';
 import {
   GuardianRole,
@@ -11,7 +13,14 @@ describe('AuthController', () => {
     humanRealmScope: jest.fn(() => Promise.resolve('all' as const)),
     membershipsForSubject: jest.fn(() => Promise.resolve([])),
   } as unknown as RealmAccessService;
-  const controller = new AuthController(realmAccess);
+  const record = jest.fn((_who: unknown, outcome: string) =>
+    Promise.resolve({ onboarding: outcome }),
+  );
+  const onboarding = {
+    stateOf: jest.fn(() => Promise.resolve('due' as const)),
+    record,
+  } as unknown as OnboardingService;
+  const controller = new AuthController(realmAccess, onboarding);
 
   it('returns resolved catalogue permissions for human principals on GET /auth/me', async () => {
     const res = await controller.me({
@@ -48,5 +57,41 @@ describe('AuthController', () => {
       'realms:write',
       'telemetry:read',
     ]);
+  });
+
+  it('tells a person whether the console asks them to connect an AI', async () => {
+    const res = await controller.me({
+      subject: 'u-2',
+      username: 'dana',
+      roles: [GuardianRole.User],
+      kind: 'human',
+    });
+    expect(res).toMatchObject({ kind: 'human', onboarding: 'due' });
+  });
+
+  it('keeps a person’s answer, connected or skipped, through PUT /auth/me/onboarding', async () => {
+    const who: GuardianPrincipal = {
+      subject: 'u-2',
+      username: 'dana',
+      roles: [GuardianRole.Manager],
+      kind: 'human',
+    };
+    await expect(
+      controller.answerOnboarding(who, { outcome: 'skipped' }),
+    ).resolves.toEqual({ onboarding: 'skipped' });
+    expect(record).toHaveBeenCalledWith(who, 'skipped');
+  });
+
+  it('takes connected or skipped, and nothing else', async () => {
+    const { validate } = await import('class-validator');
+    const { plainToInstance } = await import('class-transformer');
+    for (const outcome of ['connected', 'skipped'])
+      expect(
+        await validate(plainToInstance(OnboardingDto, { outcome })),
+      ).toHaveLength(0);
+    for (const outcome of ['due', '', undefined])
+      expect(
+        (await validate(plainToInstance(OnboardingDto, { outcome }))).length,
+      ).toBeGreaterThan(0);
   });
 });

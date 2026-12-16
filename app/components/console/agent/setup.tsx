@@ -21,6 +21,7 @@ import {
   NO_SUB_REALM,
   roleMayTurnOn,
   TASK_LINE,
+  withheldWords,
 } from "@/components/console/agent/vocabulary"
 import { CodeBlock } from "@/components/console/code-block"
 import { CopyButton } from "@/components/console/copy-button"
@@ -75,9 +76,11 @@ import { ago, DAY, fdate, fday, ftime, getNow, listWords, ms } from "@/lib/guard
  */
 export function AgentSetup({ task = "hunt", asked = false }: { task?: AgentTask; asked?: boolean }) {
   const g = useConsole()
-  const account = useAgentAccount(g.isManager)
-  const tasks = useAgentTasks(g.isManager)
-  const links = useAgentLinks(g.isManager && !!account.data?.account)
+  // An admin's, a manager's, or a user's, bounded to their own nodes.
+  const may = g.isManager || g.isUserOnly
+  const account = useAgentAccount(may)
+  const tasks = useAgentTasks(may)
+  const links = useAgentLinks(may && !!account.data?.account)
 
   if (account.isPending)
     return <Loading label="Loading your agent…" lines={6} className="bg-card p-4 ring-1 ring-foreground/10" />
@@ -194,6 +197,12 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
   const state = serviceAccountStatus(sa)
   // A task already on that this role may turn on: turning it on again is how the API re-scopes and renews the account.
   const again = AGENT_TASKS.find((t) => a.tasks[t] && roleMayTurnOn(g.isAdmin, t))
+  const withheld = withheldWords(
+    a.withheld,
+    AGENT_TASKS.filter((t) => a.tasks[t]),
+    a.blockNodes,
+    a.mayHold
+  )
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
@@ -210,6 +219,11 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
       {(!state.active || endsSoon(sa)) && (
         <AccountNotice sa={sa} label={state.label} paused={a.pausedByTasks} byAdmin={a.expiryByAdmin} task={again} />
       )}
+      {withheld && (
+        <div role="status" className="bg-muted/50 px-3 py-2 text-xs">
+          {withheld}
+        </div>
+      )}
       {asked && !a.tasks[task] && roleMayTurnOn(g.isAdmin, task) && <AddTask task={task} />}
       <ul aria-label="What it does" className="flex flex-col divide-y border">
         {AGENT_TASKS.map((t) => (
@@ -217,7 +231,10 @@ function TurnOn({ account: a, task, asked }: { account: ApiAgentAccount; task: A
         ))}
         <BlockSwitch on={a.blockNodes} />
       </ul>
-      <div>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" onClick={() => g.openServiceAccount(sa.id, true)}>
+          Manage account
+        </Button>
         <Button variant="outline" size="sm" onClick={() => g.openModal({ kind: "agent-rotate" })}>
           Rotate secret
         </Button>
@@ -237,10 +254,11 @@ const endsSoon = (sa: ApiServiceAccount) =>
  * Why no AI client can reach guardian as the agent, or soon will not, and how
  * that ends. An account expired or within a month of an end guardian gave is
  * renewed for a year by turning a task on, the one it already does when it
- * does one, an expired one with a new secret; an end an admin set is theirs,
- * and only they move it; one guardian paused because every task went off (the
- * API's `pausedByTasks`) is enabled by turning one on; one an admin disabled
- * stays so until an admin enables it on Service accounts, whatever its tasks.
+ * does one, an expired one with a new secret; an end an admin set is never
+ * renewed so, and its owner moves it under Manage account; one guardian paused
+ * because every task went off (the API's `pausedByTasks`) is enabled by
+ * turning one on; one its owner or an admin disabled stays so, whatever its
+ * tasks, until one of them enables it.
  */
 function AccountNotice({
   sa,
@@ -275,7 +293,7 @@ function AccountNotice({
     }
   }
   const renewal = byAdmin
-    ? `An admin set its end: ${g.isAdmin ? "extend it" : "ask one to extend it"} on Service accounts.`
+    ? "An admin set its end: extend it under Manage account."
     : task
       ? sa.expired
         ? "Renew it for another year, with a new secret for your AI clients."
@@ -285,7 +303,7 @@ function AccountNotice({
     label === "Disabled"
       ? paused
         ? "Its account is paused while every task is off: turn one on to enable it again."
-        : `Its account is disabled: no AI client can reach guardian as it. ${g.isAdmin ? "An admin disabled it: enable it again on Service accounts." : "An admin disabled it: ask one to enable it again on Service accounts."}`
+        : "Its account is disabled: no AI client can reach guardian as it. Enable it again under Manage account."
       : label === "Expired"
         ? `Its account has expired: no AI client can reach guardian as it. ${renewal}`
         : `Its account expires on ${sa.expiresAt ? fdate(sa.expiresAt) : "soon"}, and its AI clients stop with it. ${renewal}`
@@ -320,6 +338,8 @@ function AccountNotice({
 function AgentRealms({ sa, task }: { sa: ApiServiceAccount; task: AgentTask | undefined }) {
   const g = useConsole()
   const { editing, pencil, open, close } = useEditing()
+  // A user's agent sees their own nodes, which nothing here changes.
+  if (sa.realmScope === "owned-nodes") return <span>your own nodes</span>
   const words = sa.realmScope === "all" ? "all realms" : listWords(sa.realmIds.map((id) => g.realmById(id)?.name ?? id))
   return (
     <AnimatePresence mode="wait" initial={false}>

@@ -155,12 +155,18 @@ export const lastSignInTime = (a: Pick<ApiAccount, "lastSignInAt">) => (a.lastSi
  * disabling and signing out a federated account remain; a lockout is
  * Keycloak's whoever holds the account, so unlocking stays.
  */
-export function changeable(a: Pick<ApiAccount, "self" | "protected" | "federated">, isAdmin: boolean, brokered: boolean) {
-  const open = isAdmin && !a.self && !a.protected
+export function changeable(
+  a: Pick<ApiAccount, "self" | "protected" | "federated">,
+  writes: boolean,
+  brokered: boolean,
+  /** An admin's: a manager never gives a role or a realm scope. */
+  admin = writes
+) {
+  const open = writes && !a.self && !a.protected
   const federatedOrLocal = open && (!brokered || a.federated)
   return {
-    role: open && !brokered,
-    realmScope: open,
+    role: open && admin && !brokered,
+    realmScope: open && admin,
     enabled: federatedOrLocal,
     reset: open && !brokered,
     signOut: federatedOrLocal,

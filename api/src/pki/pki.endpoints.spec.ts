@@ -30,7 +30,10 @@ describe('a round of probes', () => {
     });
     let rootReads = 0;
     const read = (rows: unknown[]) => ({
-      where: () => Promise.resolve(rows),
+      where: () => ({
+        orderBy: () => Promise.resolve(rows),
+        then: (resolve: (rows: unknown[]) => void) => resolve(rows),
+      }),
       orderBy: () => Promise.resolve(rows),
       then: (resolve: (rows: unknown[]) => void) => resolve(rows),
     });
@@ -71,6 +74,69 @@ describe('a round of probes', () => {
     );
     for (const [args] of probe.mock.calls)
       expect(args.slice(-2)).toEqual(['--ca', 'roots.pem']);
+  });
+});
+
+/**
+ * Whose endpoint each entry of the record is about, kept on the entry: a
+ * manager's view of it reads that, not whoever watches the address now.
+ */
+describe('what the record says of an endpoint (R2D-1)', () => {
+  const row = {
+    id: 'e-1',
+    host: 'intranet.office.example.gov',
+    port: 443,
+    serverName: '',
+    addedBySubject: 'sub-mgr',
+  };
+  const ADMIN = { subject: 'sub-admin', username: 'root', sourceAddr: null };
+
+  it('names who watched it, whoever removed it', async () => {
+    const written: Record<string, unknown>[] = [];
+    const db = {
+      delete: () => ({
+        where: () => ({ returning: () => Promise.resolve([row]) }),
+      }),
+      insert: () => ({
+        values: (v: Record<string, unknown>) => {
+          written.push(v);
+          return Promise.resolve();
+        },
+      }),
+    } as unknown as Database;
+    await new EndpointsService(db, {} as CertTool).unwatch('e-1', ADMIN);
+    expect(written).toEqual([
+      expect.objectContaining({
+        action: 'endpoint-removed',
+        actorSubject: 'sub-admin',
+        details: {
+          host: 'intranet.office.example.gov',
+          port: 443,
+          watchedBy: 'sub-mgr',
+        },
+      }),
+    ]);
+  });
+
+  it('tells an admin only that the address is already watched (R2D-4)', async () => {
+    const db = {
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: () => ({ returning: () => Promise.resolve([]) }),
+        }),
+      }),
+      select: () => ({
+        from: () => ({ where: () => Promise.resolve([{ by: 'sub-mgr' }]) }),
+      }),
+    } as unknown as Database;
+    const svc = new EndpointsService(db, {} as CertTool);
+    const dto = { host: row.host, port: 443 };
+    await expect(svc.watch(dto, ADMIN, null)).rejects.toThrow(
+      /^intranet\.office\.example\.gov:443 is already watched\.$/,
+    );
+    await expect(
+      svc.watch(dto, { ...ADMIN, subject: 'sub-other' }, 'sub-other'),
+    ).rejects.toThrow(/already watched by someone else/);
   });
 });
 

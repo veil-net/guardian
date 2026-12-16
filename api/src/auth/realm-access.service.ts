@@ -4,9 +4,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
 
 import { DRIZZLE, type Database } from '../database/database.module';
+import {
+  delegablePermissions,
+  hasPermission,
+  type Permission,
+} from './permissions';
+import { nodeOwnerOf } from './node-owner';
 import { isServiceAccount } from './principal-kind';
 import {
   accountRealmScopes,
@@ -14,17 +20,28 @@ import {
   realmMembers,
   realms,
   serviceAccountRealms,
+  serviceAccounts,
   type AccountRealmScope,
   type RealmMemberAccess,
 } from '../database/schema';
 import {
   isAdminRole,
+  GuardianRole,
   isAuditorOnlyRole,
   isManagerRole,
   isUserOnlyRole,
   onTheLadder,
   type GuardianPrincipal,
 } from './roles';
+
+/** What bounds a service account: its realms, its privileges, and whose AI agent it is, if anyone's. */
+export interface BoundedServiceAccount {
+  realmScope: string;
+  realmIds: readonly string[];
+  scopes: readonly string[];
+  /** The person whose agent it is: theirs or an admin's alone to manage. */
+  agentOwner?: string | null;
+}
 
 export interface UserRealmMembership {
   realmId: string;
@@ -47,9 +64,11 @@ export type HumanRealmScope = 'all' | 'specific' | 'owned-nodes' | 'none';
  *       (`nodes.owner_subject = subject`) (404 outside)
  *     - `service-account (specific | own-created)` -> active sub-realms in
  *       `service_account_realms` or minted by `subject` (404 outside)
+ *     - `service-account (owned-nodes)`, a person's agent -> the active realms
+ *       where its owner owns a node (404 outside)
  *   - **Node scope**:
  *     - `guardian-user` -> strictly `nodes.owner_subject = subject` (404 on
- *       unowned nodes)
+ *       unowned nodes), and so its agent bounded to its nodes, by its owner's
  *     - all other authorized principals -> all nodes in their accessible realms
  */
 @Injectable()
@@ -70,6 +89,18 @@ export class RealmAccessService {
 
   isUserOnly(user: GuardianPrincipal): boolean {
     return !this.isServiceAccount(user) && isUserOnlyRole(user.roles);
+  }
+
+  /**
+   * Whether a person reads everyone's records whole: an admin, or anyone
+   * holding the auditor role, a manager who is an auditor too included (what
+   * they change is still a manager's). Never a service account.
+   */
+  readsEveryone(user: GuardianPrincipal): boolean {
+    return (
+      !this.isServiceAccount(user) &&
+      (isAdminRole(user.roles) || user.roles.includes(GuardianRole.Auditor))
+    );
   }
 
   /**
@@ -100,30 +131,42 @@ export class RealmAccessService {
   }
 
   /**
-   * Returns `user.subject` when the caller is a `guardian-user` restricted to
-   * owned nodes only, or `null` when all nodes in accessible realms are visible.
+   * Whose nodes alone the caller reads (`nodeOwnerOf`): a `guardian-user`'s
+   * own, or the owner's for their agent bounded to them; `null` when all
+   * nodes in accessible realms are visible.
    */
   ownedNodeFilter(user: GuardianPrincipal): string | null {
-    return this.isUserOnly(user) ? user.subject : null;
+    return nodeOwnerOf(user);
   }
 
   /**
-   * Ensures deployment-wide routes (PKI, global audit, cross-realm reports,
-   * global accounts) are reachable only by principals with all-realms access
+   * What describes the whole stack, the Audit product's records and reports,
+   * read by whoever's role reads it: every manager (Q5), an auditor, an
+   * admin. A service account still needs every realm; anyone else, none.
+   */
+  assertStackReader(
+    user: GuardianPrincipal,
+    message = 'Deployment-wide records require access to all realms.',
+  ): Promise<void> {
+    const reads = this.isServiceAccount(user)
+      ? user.realmScope === 'all'
+      : onTheLadder(user.roles) && !this.isUserOnly(user);
+    return reads
+      ? Promise.resolve()
+      : Promise.reject(new ForbiddenException(message));
+  }
+
+  /**
+   * Ensures deployment-wide routes (cross-realm reports, the compliance
+   * writes) are reachable only by principals with all-realms access
    * (`admin`, `auditor`, `all`-realms `manager`, or `realmScope === 'all'` SA).
    */
   async assertAllRealms(
     user: GuardianPrincipal,
     message = 'Deployment-wide access requires access to all realms.',
   ): Promise<void> {
-    if (this.isServiceAccount(user)) {
-      if (user.realmScope !== 'all') throw new ForbiddenException(message);
-      return;
-    }
-    if (!onTheLadder(user.roles) || this.isUserOnly(user)) {
-      throw new ForbiddenException(message);
-    }
-    if (await this.isScopedManager(user)) {
+    await this.assertStackReader(user, message);
+    if (!this.isServiceAccount(user) && (await this.isScopedManager(user))) {
       throw new ForbiddenException(message);
     }
   }
@@ -163,6 +206,9 @@ export class RealmAccessService {
           );
         return rows.map((r) => r.id);
       }
+      if (user.realmScope === 'owned-nodes') {
+        return this.realmsOfNodesOwnedBy(nodeOwnerOf(user)!);
+      }
       return [];
     }
 
@@ -185,21 +231,53 @@ export class RealmAccessService {
       return rows.map((r) => r.realmId);
     }
 
-    if (this.isUserOnly(user)) {
-      const rows = await this.db
-        .selectDistinct({ realmId: nodes.realmId })
-        .from(nodes)
-        .innerJoin(realms, eq(realms.id, nodes.realmId))
-        .where(
-          and(
-            eq(nodes.ownerSubject, user.subject),
-            eq(realms.status, 'active'),
-          ),
-        );
-      return rows.map((r) => r.realmId);
-    }
+    if (this.isUserOnly(user)) return this.realmsOfNodesOwnedBy(user.subject);
 
     return [];
+  }
+
+  /**
+   * The active realms where `owner` owns a node; with `running`, an active
+   * node (where their agent hunts), else any (what they read).
+   */
+  async realmsOfNodesOwnedBy(
+    owner: string,
+    running = false,
+  ): Promise<string[]> {
+    const rows = await this.db
+      .selectDistinct({ realmId: nodes.realmId })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          eq(nodes.ownerSubject, owner),
+          eq(realms.status, 'active'),
+          running ? eq(nodes.status, 'active') : undefined,
+        ),
+      );
+    return rows.map((r) => r.realmId);
+  }
+
+  /** One of `owner`'s nodes in `realmId`, or none: `nodeId` that one, when given. */
+  private async ownsNodeIn(
+    realmId: string,
+    owner: string,
+    nodeId?: string,
+  ): Promise<boolean> {
+    const [owned] = await this.db
+      .select({ id: nodes.id })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          nodeId ? eq(nodes.id, nodeId) : undefined,
+          eq(nodes.realmId, realmId),
+          eq(nodes.ownerSubject, owner),
+          eq(realms.status, 'active'),
+        ),
+      )
+      .limit(1);
+    return !!owned;
   }
 
   /**
@@ -251,6 +329,15 @@ export class RealmAccessService {
         if (!row) throw new NotFoundException('Realm not found.');
         return;
       }
+      // A person's agent bounded to its owner's nodes reaches the realms they
+      // are in, its own report an operator's route there; its privileges,
+      // never more than its owner's, decide the rest.
+      if (user.realmScope === 'owned-nodes') {
+        if (!(await this.ownsNodeIn(realmId, nodeOwnerOf(user)!))) {
+          throw new NotFoundException('Realm not found.');
+        }
+        return;
+      }
       throw new NotFoundException('Realm not found.');
     }
 
@@ -294,19 +381,9 @@ export class RealmAccessService {
           'Manager access is required for this action.',
         );
       }
-      const [owned] = await this.db
-        .select({ id: nodes.id })
-        .from(nodes)
-        .innerJoin(realms, eq(realms.id, nodes.realmId))
-        .where(
-          and(
-            eq(nodes.realmId, realmId),
-            eq(nodes.ownerSubject, user.subject),
-            eq(realms.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (!owned) throw new NotFoundException('Realm not found.');
+      if (!(await this.ownsNodeIn(realmId, user.subject))) {
+        throw new NotFoundException('Realm not found.');
+      }
       return;
     }
 
@@ -315,8 +392,9 @@ export class RealmAccessService {
 
   /**
    * Verifies `user` may read `nodeId` in `realmId`.
-   * For `guardian-user`, enforces `nodes.owner_subject = user.subject` (404
-   * otherwise); for all other roles, delegates to `assertRealmAccess`.
+   * For `guardian-user`, and their agent bounded to their nodes, enforces
+   * `nodes.owner_subject` = the owner (404 otherwise; a user is refused an
+   * operator's action); for all other roles, delegates to `assertRealmAccess`.
    */
   async assertNodeAccess(
     realmId: string,
@@ -324,29 +402,146 @@ export class RealmAccessService {
     user: GuardianPrincipal,
     requiredAccess: RealmMemberAccess = 'viewer',
   ): Promise<void> {
-    if (this.isUserOnly(user)) {
-      if (requiredAccess === 'operator') {
+    const owner = nodeOwnerOf(user);
+    if (owner) {
+      if (this.isUserOnly(user) && requiredAccess === 'operator') {
         throw new ForbiddenException(
           'Manager access is required for this action.',
         );
       }
-      const [owned] = await this.db
-        .select({ id: nodes.id })
-        .from(nodes)
-        .innerJoin(realms, eq(realms.id, nodes.realmId))
-        .where(
-          and(
-            eq(nodes.id, nodeId),
-            eq(nodes.realmId, realmId),
-            eq(nodes.ownerSubject, user.subject),
-            eq(realms.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (!owned) throw new NotFoundException('Node not found.');
+      if (!(await this.ownsNodeIn(realmId, owner, nodeId))) {
+        throw new NotFoundException('Node not found.');
+      }
       return;
     }
     await this.assertRealmAccess(realmId, user, requiredAccess);
+  }
+
+  /**
+   * The realms a person may change things in, as a manager does: `null` for
+   * every realm (an admin, or a manager of every realm), the active sub-realms
+   * a scoped manager is an operator of (never those they only view), and none
+   * for anyone else.
+   */
+  async operatedRealmIds(user: GuardianPrincipal): Promise<string[] | null> {
+    if (this.isAdmin(user)) return null;
+    if (this.isServiceAccount(user) || !isManagerRole(user.roles)) return [];
+    if ((await this.managerRealmScope(user)) === 'all') return null;
+    return (await this.membershipsForSubject(user.subject))
+      .filter((m) => m.access === 'operator')
+      .map((m) => m.realmId);
+  }
+
+  /**
+   * Which service accounts a person sees and changes: `null` for an admin,
+   * and for reading, anyone who reads everyone (`readsEveryone`); for a
+   * manager only those within what they may hand on: the realms they operate
+   * (any realm boundary, for a manager of every realm; specific sub-realms
+   * they operate otherwise), the privileges their role delegates
+   * (`delegablePermissions`), and no other person's AI agent, which is its
+   * owner's or an admin's. No one else sees any.
+   */
+  async serviceAccountBound(
+    user: GuardianPrincipal,
+    purpose: 'read' | 'write' = 'write',
+  ): Promise<((sa: BoundedServiceAccount) => boolean) | null> {
+    if (this.isAdmin(user)) return null;
+    if (purpose === 'read' && this.readsEveryone(user)) return null;
+    if (this.isServiceAccount(user) || !isManagerRole(user.roles)) {
+      return () => false;
+    }
+    const operated = await this.operatedRealmIds(user);
+    const held = delegablePermissions(user.roles);
+    return (sa) =>
+      (sa.agentOwner == null || sa.agentOwner === user.subject) &&
+      sa.scopes.every((s) => hasPermission(held, s as Permission)) &&
+      (operated === null ||
+        (sa.realmScope === 'specific' &&
+          sa.realmIds.length > 0 &&
+          sa.realmIds.every((id) => operated.includes(id))));
+  }
+
+  /**
+   * The people a manager answers for: whoever owns a running node in a realm
+   * they operate (`operatedRealmIds`), and whoever owns only revoked ones
+   * there while running none elsewhere, so an account left with no running
+   * node can still be deleted by someone; whatever their role, which the
+   * caller checks. `except`: as though that node were no one's, to ask
+   * whether a hand-over leaves its owner among them. `null` for an admin, who
+   * answers for everyone; none for anyone else.
+   */
+  async managedPeople(
+    user: GuardianPrincipal,
+    except?: string,
+  ): Promise<string[] | null> {
+    if (this.isAdmin(user)) return null;
+    const operated = await this.operatedRealmIds(user);
+    if (operated !== null && operated.length === 0) return [];
+    const notExcept = except ? ne(nodes.id, except) : undefined;
+    const rows = await this.db
+      .selectDistinct({
+        ownerSubject: nodes.ownerSubject,
+        status: nodes.status,
+      })
+      .from(nodes)
+      .innerJoin(realms, eq(realms.id, nodes.realmId))
+      .where(
+        and(
+          eq(realms.status, 'active'),
+          operated === null ? undefined : inArray(nodes.realmId, operated),
+          notExcept,
+        ),
+      );
+    const active = new Set(
+      rows.filter((r) => r.status === 'active').map((r) => r.ownerSubject),
+    );
+    const running = [...active];
+    const revokedOnly = [
+      ...new Set(rows.map((r) => r.ownerSubject).filter((s) => !active.has(s))),
+    ];
+    if (revokedOnly.length === 0) return running;
+    const elsewhere = new Set(
+      (
+        await this.db
+          .selectDistinct({ ownerSubject: nodes.ownerSubject })
+          .from(nodes)
+          .where(
+            and(
+              inArray(nodes.ownerSubject, revokedOnly),
+              eq(nodes.status, 'active'),
+              notExcept,
+            ),
+          )
+      ).map((r) => r.ownerSubject),
+    );
+    return [...running, ...revokedOnly.filter((s) => !elsewhere.has(s))];
+  }
+
+  /** Whether this person runs an active node other than `except`, in any realm. */
+  async runsNodeBesides(owner: string, except: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: nodes.id })
+      .from(nodes)
+      .where(
+        and(
+          eq(nodes.ownerSubject, owner),
+          eq(nodes.status, 'active'),
+          ne(nodes.id, except),
+        ),
+      )
+      .limit(1);
+    return !!row;
+  }
+
+  /** Who made a service account, whose rule its hand-overs follow; null when it is gone. */
+  async serviceAccountCreator(user: GuardianPrincipal): Promise<string | null> {
+    if (!user.serviceAccountId) return null;
+    const [row] = await this.db
+      .select({ createdBySubject: serviceAccounts.createdBySubject })
+      .from(serviceAccounts)
+      .where(eq(serviceAccounts.id, user.serviceAccountId))
+      .limit(1);
+    return row?.createdBySubject ?? null;
   }
 
   /** Active sub-realm allocations for a scoped manager (used by `/auth/me` and People views). */
