@@ -1136,10 +1136,12 @@ test("leaving the overview and coming back draws again each time, and lets each 
     // The probe's is gone, and only the one drawing now is held.
     expect(await live()).toBe(1)
     await productPages(page, "Protect").getByRole("link", { name: /^Nodes/ }).click()
-    await expect(page).toHaveURL(/\/protect\/nodes$/)
+    // Leaving tears the map down before the next page draws: a second here, and
+    // past an expectation's 5 s on a loaded runner. What is held is the release.
+    await expect(page).toHaveURL(/\/protect\/nodes$/, { timeout: 20_000 })
     await expect.poll(live, "released on leaving").toBe(0)
     await page.goBack()
-    await expect(page).toHaveURL(/\/protect$/)
+    await expect(page).toHaveURL(/\/protect$/, { timeout: 20_000 })
   }
   await expect(map(page)).toHaveAttribute("data-state", "ready")
 })
