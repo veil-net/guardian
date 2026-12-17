@@ -156,7 +156,7 @@ rendered_null_banner="$(helm_cmd template guardian charts/guardian --namespace g
   --set tls.issuerRef.name=letsencrypt-prod \
   --set loginBanner.enabled=null \
   --set secrets.guardianCredentialExistingSecret=guardian-credential)"
-grep -q 'value: "on"' <<< "$rendered_null_banner"
+awk '/name: GUARDIAN_LOGIN_BANNER$/{getline; if ($0 ~ /value: "on"/) ok=1} END{exit !ok}' <<< "$rendered_null_banner"
 echo "helm-check: boolean loginBanner.enabled=true and null fallback ok"
 
 rendered_brokered="$(helm_cmd template guardian charts/guardian --namespace guardian \
