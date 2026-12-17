@@ -24,8 +24,8 @@ export type InventorySource = (typeof SOURCES)[number];
 /**
  * `?window&source&policy`, each optional: `7d`, `interfaces` and `nist` when
  * absent. Every inventory route takes all three, and one that has no use for
- * one (`machines` for `source` and `policy`, a service for `source`, whose id
- * already names it) ignores it rather than refusing it.
+ * one (`machines` for `source`, a service for `source`, whose id already names
+ * it) ignores it rather than refusing it.
  */
 export class InventoryQueryDto {
   @IsOptional()

@@ -14,6 +14,7 @@ import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { randomBytes } from 'node:crypto';
 
 import { AnchorClient } from '../anchor/anchor.client';
+import { isExpiredDelegationError } from '../anchor/anchor.errors';
 import { Capability } from '../anchor/gen/anchor/v1/credentials';
 import type { GuardianConfig } from '../config/guardian.config';
 import { credentialWindow } from '../conflux-node/conflux-node.credential';
@@ -642,13 +643,7 @@ export class RealmService {
             // on a transient signer failure or genesis-pin mismatch), and only
             // when the stored root admin-node chain strictly extends `held.chain`
             // (so we never cache stale grants from an earlier chain).
-            const isExpiryRefusal =
-              (verifyErr instanceof BadRequestException ||
-                verifyErr instanceof ConflictException) &&
-              /expired|issued after a delegation|after parent link/i.test(
-                verifyErr.message,
-              );
-            if (!isExpiryRefusal) throw verifyErr;
+            if (!isExpiredDelegationError(verifyErr)) throw verifyErr;
 
             const [rootAdmin] = await this.db
               .select({ chain: adminNodes.chain })

@@ -667,4 +667,26 @@ describe('machinesView', () => {
     ];
     expect(machinesView(scope(rows), Q)[0].safePct).toBe(99);
   });
+
+  it('excludes unencrypted pairs (risk none) from the safePct denominator', () => {
+    const plain = (server: string) =>
+      row({
+        server,
+        protocol: 'plaintext',
+        keyExchange: 'none',
+        group: null,
+        standing: null,
+        tlsVersion: null,
+        cipher: null,
+        clientOfferedPq: false,
+        authentication: 'none',
+      });
+    // Only plaintext pairs: no cryptographic pairs to assess -> null.
+    expect(machinesView(scope([plain('http-1')]), Q)[0].safePct).toBeNull();
+    // One safe cryptographic pair alongside a plaintext pair -> 100%.
+    expect(
+      machinesView(scope([row({ server: 'tls-1' }), plain('http-1')]), Q)[0]
+        .safePct,
+    ).toBe(100);
+  });
 });

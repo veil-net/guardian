@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -450,6 +451,8 @@ export class FlowFilterDto {
   @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
+  @ArrayMaxSize(OUTCOMES.length)
+  @ArrayUnique()
   @IsIn(OUTCOMES, { each: true })
   outcome?: Outcome[];
 }
@@ -510,6 +513,8 @@ export class FlowSearchDto extends KindFilterDto {
   @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
+  @ArrayMaxSize(ANY_FIELDS.length)
+  @ArrayUnique()
   @IsIn(ANY_FIELDS, { each: true })
   fields?: string[];
 

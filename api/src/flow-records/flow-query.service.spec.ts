@@ -1267,6 +1267,30 @@ describe('FlowQueryService', () => {
         ['gateway-2', 'silent'],
         ['lab-1', 'off'],
       ]);
+    });
+
+    it('marks a node sending records in the last hour as observing even when commissioned with flows off', async () => {
+      answer = [
+        ['n4', 'lab-on-later', 'member', false, true, iso(NOW - 30_000), 5],
+      ];
+      const coverage = await service().coverage(REALM, AGENT);
+      expect(coverage.summary).toEqual({
+        nodes: 1,
+        observing: 1,
+        silent: 0,
+        off: 0,
+      });
+      expect(coverage.nodes[0].state).toBe('observing');
+      return;
+    });
+
+    it('checks SQL scoping and Prometheus absence in coverage', async () => {
+      answer = [
+        [NODE, 'gateway-1', 'member', true, true, iso(NOW - 60_000), 12],
+        ['n2', 'gateway-2', 'member', true, true, iso(NOW - 5 * HOUR), 0],
+        ['n3', 'lab-1', 'member', false, true, null, 0],
+      ];
+      const coverage = await service().coverage(REALM, AGENT);
       const [{ text }] = selects();
       expect(text).toContain('"nodes"."realm_id" = $');
       expect(text).toContain('"nodes"."status" = $');

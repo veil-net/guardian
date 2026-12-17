@@ -166,4 +166,23 @@ describe('flow query DTOs', () => {
     expect(addressOrNetwork('fe80::1%eth0')).toBe(false);
     expect(addressOrNetwork('fe80::%eth0/64')).toBe(false);
   });
+
+  it('rejects duplicate outcome or fields entries', () => {
+    expect(
+      flowQueryProblems('search_flow_records', {
+        outcome: ['answered', 'answered'],
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      flowQueryProblems('search_flow_records', {
+        fields: ['protocol', 'protocol'],
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      flowQueryProblems('search_flow_records', {
+        outcome: ['answered', 'refused'],
+        fields: ['protocol', 'bytesToServer'],
+      }),
+    ).toEqual([]);
+  });
 });

@@ -321,21 +321,14 @@ export class ConfluxNodeController {
   /**
    * The manifest again, for a machine being rebuilt.
    *
-   * **`manager`, and it is the only read on this controller above `user`.**
-   * Every other read here returns a view derived by omission; this one returns
-   * the identity seed and the renewal bearer — the two things that make whoever
-   * holds the document *be* that anchor and able to keep it current.
+   * Returns the identity seed and the renewal bearer — the two things that make
+   * whoever holds the document *be* that anchor and able to keep it current.
    *
-   * So it sits at the tier that hands credentials out, not the tier that
-   * receives them. A `user` is somebody given a manifest by a manager; letting
-   * them fetch any machine's would make the lowest tier able to walk off with
-   * the fleet, and "handing out an existing machine's identity is closer to
-   * revoking one" — which is also `manager`.
-   *
-   * It exists because the alternative is worse. Without it a lost manifest costs
-   * a re-commissioning — a new AnchorID and a new overlay address — and every
-   * peer that knew the old one is orphaned, which is exactly the outcome the
-   * renewal design works to avoid.
+   * **A `manager` (or `admin`) fetches it for any node in a realm they operate;
+   * a `user` fetches it only for a node they own** (`assertNodeAccess`). That
+   * prevents a user from walking off with the fleet while letting a node's
+   * owner rebuild their own machine without re-commissioning (which would mint
+   * a new AnchorID and overlay address and orphan every peer).
    */
   @Get(':id/manifest')
   @RequirePermission('nodes:write')

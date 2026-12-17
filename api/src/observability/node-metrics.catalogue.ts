@@ -725,12 +725,12 @@ export const CATALOGUE: ChartSpec[] = [
   ),
 
   // --- LAN discovery --------------------------------------------------------
-  one(
+  byRate(
     'lan-peers',
     'LAN discovery',
     'LAN peers found',
-    'per_second',
-    rate('anchor_lan_peers_found_total'),
+    'anchor_lan_peers_found_total',
+    'iface',
   ),
   one(
     'lan-answered',

@@ -502,6 +502,7 @@ export function machinesView(
     .map((node): MachineView => {
       const rows = byNode.get(node.id) ?? [];
       const pairs = pairsOf(rows, q.policy);
+      const assessed = pairs.filter((p) => p.worst.risk !== 'none');
       const last = scope.lastRecord.get(node.id);
       return {
         nodeId: node.id,
@@ -518,10 +519,10 @@ export function machinesView(
               : 'not-observing',
         lastRecordAt: last ? last.toISOString() : null,
         records: rows.reduce((n, r) => n + r.flows, 0),
-        safePct: pairs.length
+        safePct: assessed.length
           ? Math.floor(
-              (100 * pairs.filter((p) => p.worst.risk === 'safe').length) /
-                pairs.length,
+              (100 * assessed.filter((p) => p.worst.risk === 'safe').length) /
+                assessed.length,
             )
           : null,
       };

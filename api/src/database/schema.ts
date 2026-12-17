@@ -1798,8 +1798,8 @@ export const DEFAULT_AGENT_REDIRECTS = [
 
 /**
  * A person's AI agent: the one service account it links with. One per person
- * (an admin or a manager), holding no more than they do, widened as a task is
- * turned on and narrowed as one is turned off (`agent/`).
+ * (an admin, a manager, or a user alone), holding no more than they do, widened
+ * as a task is turned on and narrowed as one is turned off (`agent/`).
  */
 export const agentAccounts = pgTable('agent_accounts', {
   /** Keycloak `sub` of the person whose agent it is. */

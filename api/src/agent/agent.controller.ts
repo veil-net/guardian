@@ -50,8 +50,8 @@ const TASK_PIPE = () =>
   new ParseEnumPipe(Object.fromEntries(TASKS.map((t) => [t, t])));
 
 /**
- * Each person's AI agent: one per admin or manager, linked over MCP, holding
- * no more than its owner does (`AgentAccountService`).
+ * Each person's AI agent: one per admin, manager, or user alone, linked over
+ * MCP, holding no more than its owner does (`AgentAccountService`).
  *
  * The agent checks in at a run's end (`findings:write` for the hunt,
  * `inventory:write` for the quantum-safety plan); its owner reads its runs and

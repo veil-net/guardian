@@ -59,12 +59,11 @@ const uuid = new ParseUUIDPipe({ version: '4' });
  * issued, and the TLS endpoints it watches. Every key, signature and check is
  * `conflux cert`'s (`pki.tool.ts`).
  *
- * Who may do what follows what an action can undo. Reading is an auditor's, as
- * every record is. Issuing and renewing is a manager's, beside commissioning a
- * node: a certificate expires on its own. Revoking one is final, and an
- * authority signs for everything beneath it, so both are an admin's. Watching
- * and probing an endpoint is a manager's: a handshake, from this guardian, and
- * nothing sent.
+ * Who may do what follows ownership and scope. Reading is an auditor's across
+ * everything, and a manager's for the authorities, certificates, and endpoints
+ * they created. Managers create authorities, issue, renew, and revoke
+ * certificates under authorities they made, and watch/probe endpoints they
+ * added; admins act across every authority and endpoint.
  */
 @Controller('pki')
 export class PkiController {
