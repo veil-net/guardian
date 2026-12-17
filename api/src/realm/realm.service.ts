@@ -389,6 +389,8 @@ export class RealmService {
       notBeforeUnixNanos: toNanos(now),
       notAfterUnixNanos: toNanos(notAfter),
       caps: SUB_REALM_CAPS,
+      maxRealms: 0,
+      maxNodes: 0,
     });
 
     const realmLike = {
@@ -777,6 +779,8 @@ export class RealmService {
           notBeforeUnixNanos: toNanos(now),
           notAfterUnixNanos: toNanos(notAfter),
           caps: SUB_REALM_CAPS,
+          maxRealms: 0,
+          maxNodes: 0,
         });
 
         await this.verifier.verify({

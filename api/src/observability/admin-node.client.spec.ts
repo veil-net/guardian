@@ -122,6 +122,8 @@ describe('AdminNodeClient against real anchord', () => {
       notBeforeUnixNanos: nanos(now),
       notAfterUnixNanos: nanos(now + 86_400_000),
       caps,
+      maxRealms: 0,
+      maxNodes: 0,
     });
 
     /** A credential under the realm for an identity, as `issueAdminCred` signs. */

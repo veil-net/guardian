@@ -155,6 +155,8 @@ describe('AnchorClient against a real anchord', () => {
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: inDays(10),
       caps: [],
+      maxRealms: 0,
+      maxNodes: 0,
     });
 
     const member = await client.generateIdentity();
@@ -258,6 +260,8 @@ describe('AnchorClient against a real anchord', () => {
       notBeforeUnixNanos: now(),
       notAfterUnixNanos: BigInt(Date.now() + 2_000) * 1_000_000n,
       caps: [],
+      maxRealms: 0,
+      maxNodes: 0,
     });
 
     const member = await client.generateIdentity();

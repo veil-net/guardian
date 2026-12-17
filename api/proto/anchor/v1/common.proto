@@ -222,8 +222,8 @@ enum Reason {
   // remedy; the message carries the target's reason. UNAVAILABLE.
   REASON_ORDER_FAILED = 33;
 
-  // The protocol name is one the anchor answers itself — anchor/l2/1, anchor/punch/1,
-  // anchor/stream/1, anchor/order/1 or anchor/knowledge/1 — so a Subscribe would replace the
+  // The protocol name is one the anchor answers itself — anchor/l2/1, anchor/l2-gso/1,
+  // anchor/punch/1, anchor/stream/1, anchor/order/1 or anchor/knowledge/1 — so a Subscribe would replace the
   // anchor's own handler, and a Send would be taken for the anchor's own message. Refused before anything is registered or sent; any
   // other name is the caller's to use. INVALID_ARGUMENT.
   REASON_PROTOCOL_RESERVED = 34;
@@ -279,6 +279,10 @@ enum Reason {
   // say, or not answering. The same call tried again once it answers is not refused for this.
   // UNAVAILABLE.
   REASON_KEYSTORE_REFUSED = 43;
+
+  // The peer's realm subtree exceeds a MaxRealms or MaxNodes quota baked into a delegation
+  // link in its credential chain, based on the peers visible to this anchor. PERMISSION_DENIED.
+  REASON_REALM_LIMIT_EXCEEDED = 44;
 }
 
 // Peer is what this anchor knows about another member of its realm.

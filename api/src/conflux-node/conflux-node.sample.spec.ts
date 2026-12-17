@@ -182,6 +182,8 @@ describe('the sample node manifest', () => {
       notBeforeUnixNanos: toNanos(new Date()),
       notAfterUnixNanos: toNanos(UNTIL),
       caps: SUB_REALM_CAPS,
+      maxRealms: 0,
+      maxNodes: 0,
     });
     const identity = await client.generateIdentity();
     // Any number of days: the realm's own date is the nearer, and clamps it.

@@ -68,14 +68,13 @@ service Lifecycle {
 
 // Config is what an anchor needs to exist.
 //
-// A serialisable subset of the Go Config, which has seven fields this does not. Six are
+// A serialisable subset of the Go Config, which has six fields this does not:
 // functions, interfaces or live objects that cannot cross a wire, and each has an answer
 // rather than being silently absent: the admission Gate is not offered at all; the Logger
 // is the daemon's own, so the anchor logs to wherever anchord was told to; Metrics needs
 // nobody to supply it, because an anchor keeps its own copy of everything it reports and
 // GetMetrics reads that; UplinkDevice and HostDevice are what the uplink and enable_tun
-// fields have the daemon open for itself; and HostInterfaces is the host's own. One could
-// cross and takes its default: TranslatePool, DefaultTranslatePool.
+// fields have the daemon open for itself; and HostInterfaces is the host's own.
 message Config {
   // Identity is this anchor's long-lived keypair. Required.
   //

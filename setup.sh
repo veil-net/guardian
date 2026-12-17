@@ -711,6 +711,9 @@ def when(field):
 tier = doc.get('tier') or ''
 if tier and tier not in ('tier0', 'tier1', 'tier2', 'tier3'):
     sys.exit(f'{path} names tier {tier!r}, which is not one this guardian knows.')
+max_del = doc.get('maxDelegationLevel')
+if max_del is not None and (isinstance(max_del, bool) or not isinstance(max_del, int) or not 0 <= max_del <= 5):
+    sys.exit(f'{path} names maxDelegationLevel {max_del!r}, which must be an integer 0..5.')
 
 url, token = doc.get('renewalUrl'), doc.get('renewalToken')
 if bool(url) != bool(token):
@@ -748,12 +751,12 @@ elif severed and severed <= now:
 
 print('|'.join([
     (doc.get('guardianName') or 'a realm credential').replace('|', '/'),
-    tier or 'no tier named',
+    tier or (f'delegation level {max_del}' if max_del is not None else 'no tier named'),
     doc.get('realmId') or 'named by its chain',
     'online' if url else 'offline',
     doc['notAfter'],
     cut,
-    str({'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
+    str(max_del if max_del is not None else {'tier0': 0, 'tier1': 0, 'tier2': 1, 'tier3': 2}.get(tier, '')),
     mismatch,
     pin,
 ]))
