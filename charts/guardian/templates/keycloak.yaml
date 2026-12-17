@@ -59,6 +59,9 @@ spec:
         {{- include "guardian.selectorLabels" (dict "root" . "component" "keycloak") | nindent 8 }}
       annotations:
         checksum/realm-config: {{ include "guardian.keycloakRealmTemplate" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       {{- include "guardian.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -285,7 +288,7 @@ spec:
         - name: tls-src
           secret:
             secretName: {{ include "guardian.keycloakTlsSecretName" . }}
-            defaultMode: 0400
+            defaultMode: 0444
         - name: tls-staged
           emptyDir:
             medium: Memory
@@ -305,7 +308,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: keycloak_db_password
                 path: keycloak_db_password

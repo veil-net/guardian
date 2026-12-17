@@ -10,13 +10,13 @@ Create a default fully qualified app name.
 */}}
 {{- define "guardian.fullname" -}}
 {{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
+{{- .Values.fullnameOverride | trunc 44 | trimSuffix "-" }}
 {{- else }}
 {{- $name := default .Chart.Name .Values.nameOverride }}
 {{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- .Release.Name | trunc 44 | trimSuffix "-" }}
 {{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
+{{- printf "%s-%s" .Release.Name $name | trunc 44 | trimSuffix "-" }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -256,7 +256,7 @@ memory by Keycloak's initContainer from mounted Secrets.
   {{- end -}}
   {{- $_ := set $cleaned "passwordPolicy" (join " and " $kept) -}}
 {{- end -}}
-{{- $bannerEnabled := default $prof.bannerEnabled .Values.loginBanner.enabled -}}
+{{- $bannerEnabled := include "guardian.loginBannerEnabled" . -}}
 {{- $bannerTitle := default $prof.bannerTitle .Values.loginBanner.title -}}
 {{- $bannerText := default $prof.bannerText .Values.loginBanner.text -}}
 {{- $attrs := default dict (index $cleaned "attributes") -}}
@@ -272,10 +272,24 @@ memory by Keycloak's initContainer from mounted Secrets.
 {{- end }}
 
 {{/*
-Derived boolean for GUARDIAN_LOGIN_BANNER ("on" or "off").
+Normalized loginBanner.enabled ("true" or "false"), handling YAML booleans
+(`true`/`false`), strings ("true"/"false"), and empty "" (profile default).
+*/}}
+{{- define "guardian.loginBannerEnabled" -}}
+{{- $prof := include "guardian.profileDefaults" . | fromYaml -}}
+{{- $raw := .Values.loginBanner.enabled -}}
+{{- if kindIs "bool" $raw -}}
+{{- ternary "true" "false" $raw -}}
+{{- else if ne (toString $raw) "" -}}
+{{- toString $raw -}}
+{{- else -}}
+{{- $prof.bannerEnabled -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Derived flag for GUARDIAN_LOGIN_BANNER ("on" or "off").
 */}}
 {{- define "guardian.loginBannerFlag" -}}
-{{- $prof := include "guardian.profileDefaults" . | fromYaml -}}
-{{- $enabled := default $prof.bannerEnabled .Values.loginBanner.enabled -}}
-{{- if eq $enabled "true" }}on{{ else }}off{{ end }}
+{{- if eq (include "guardian.loginBannerEnabled" .) "true" }}on{{ else }}off{{ end }}
 {{- end }}

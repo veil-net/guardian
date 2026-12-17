@@ -51,8 +51,9 @@ internalTls:
   caRenewBefore: 8760h
   certDuration: 8760h
   certRenewBefore: 720h
-  # Optional cert-manager PKCS12 profile (e.g. Modern2023 on cert-manager >=1.15).
-  keycloakPkcs12Profile: ""
+  # cert-manager PKCS12 keystore profile (`Modern2023` avoids LegacyRC2 / 3DES on
+  # cert-manager >=1.15; set to "" only on older cert-manager releases).
+  keycloakPkcs12Profile: "Modern2023"
 
 # Compliance jurisdiction profile: us-dod | au-ism | uk-mod
 profile: us-dod
@@ -157,16 +158,21 @@ ingress:
   className: ""
   annotations: {}
   # When true, adds `cert-manager.io/cluster-issuer` or `cert-manager.io/issuer`
-  # annotation on the Ingress in addition to referencing the edge TLS secret.
+  # on the Ingress so cert-manager's ingress-shim creates the edge Certificate
+  # (and skips rendering the chart's own edge Certificate to avoid collisions).
   annotateIssuer: false
 
-# Optional Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`) routing to caddy:8444.
+# Optional Cloudflare Tunnel (`GUARDIAN_INGRESS=cloudflare`) routing to the
+# internal-only `<caddy>-tunnel` Service on port 8444.
 cloudflared:
   enabled: false
   replicas: 1
   image: cloudflare/cloudflared:2026.12.1@sha256:f982e967f083fdb1c6da08954f21e839e117c269f914ec84bfb364f944788cc7
   tokenExistingSecret: ""
   tokenSecretKey: cloudflared_token
+  # Optional Secret holding `ca.crt` for Caddy's edge certificate when `tls.issuerRef`
+  # is a private CA (mounted at /etc/cloudflared/ca/ca.crt for Cloudflare's Origin CA Pool).
+  originCaSecretName: ""
   resources:
     requests:
       cpu: 25m
@@ -175,6 +181,11 @@ cloudflared:
       memory: 256Mi
 
 postgres:
+  # CIDRs allowed over TLS (`hostssl`, SCRAM-SHA-256) in Kubernetes `pg_hba.conf`.
+  # NetworkPolicy restricts ingress on 5432 exclusively to keycloak and api pods.
+  allowedCidrs:
+    - "0.0.0.0/0"
+    - "::/0"
   persistence:
     enabled: true
     storageClass: ""
@@ -235,8 +246,9 @@ prometheus:
     limits:
       memory: 2Gi
 
+# Console BFF: pinned to 1 replica because BFF sessions and OIDC PKCE state are
+# held in-memory per process.
 app:
-  replicas: 1
   resources:
     requests:
       cpu: 100m
@@ -256,6 +268,10 @@ mcp:
 # Restrict inter-pod traffic to mirror Docker Compose's internal/edge boundary.
 networkPolicy:
   enabled: true
+
+# Extra annotations applied to all Pods (e.g. Stakater Reloader annotations to
+# roll caddy/postgres/keycloak automatically when cert-manager renews TLS Secrets).
+podAnnotations: {}
 
 nodeSelector: {}
 tolerations: []

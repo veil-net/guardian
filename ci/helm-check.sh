@@ -62,11 +62,19 @@ rendered_standalone="$(helm_cmd template guardian charts/guardian --namespace gu
   --set secrets.guardianCredentialExistingSecret=guardian-credential)"
 
 printf '%s\n' "$rendered_standalone" | docker run --rm -i "$PY_IMAGE" python3 -c '
-import json, re, sys
+import base64, json, re, sys
 
 raw = sys.stdin.read()
-for needle in ("kind: Certificate", "kind: Issuer", "kind: NetworkPolicy", "letsencrypt-prod"):
+for needle in ("kind: Certificate", "kind: Issuer", "kind: NetworkPolicy", "letsencrypt-prod", "hba_file=/etc/postgresql/k8s/pg_hba.conf", "digital signature", "helm.sh/resource-policy"):
     assert needle in raw, f"missing {needle} in rendered chart"
+assert "defaultMode: 0400" not in raw, "Secret volume used 0400 (unreadable by non-root pods)"
+assert "pg_isready" not in raw, "pg_isready probe floods AU-9 pgaudit logs"
+assert "subPath: guardian_credential" not in raw, "nested subPath inside read-only /run/secrets causes EROFS"
+
+# guardian_seal_key must decode to exact 32-byte AES-256-GCM key.
+m_key = re.search(r"  guardian_seal_key: \"([^\"]+)\"", raw)
+assert m_key, "guardian_seal_key missing"
+assert len(base64.b64decode(m_key.group(1))) == 32, "guardian_seal_key did not decode to 32 bytes"
 
 m = re.search(r"  standalone\.json: \|\n((?:    .*\n)+)", raw)
 assert m, "standalone.json missing from keycloak realm ConfigMap"
@@ -96,6 +104,47 @@ expected = {
 assert remaining == expected, f"unexpected placeholders: {remaining}"
 print("helm-check: standalone uk-mod template and realm JSON ok")
 '
+
+# Verify boolean loginBanner.enabled=false/true, ingress.annotateIssuer Certificate
+# de-duplication, cloudflared tunnel isolation, and long release name <= 63 chars.
+rendered_edge="$(helm_cmd template a-long-guardian-release-name-exceeding-44-chars-123 charts/guardian --namespace guardian \
+  --set hostname=guardian.example.gov \
+  --set tls.issuerRef.name=corp-ca \
+  --set tls.embedEdgeCaForOtlp=true \
+  --set loginBanner.enabled=false \
+  --set ingress.enabled=true \
+  --set ingress.annotateIssuer=true \
+  --set cloudflared.enabled=true \
+  --set cloudflared.tokenExistingSecret=cf-token \
+  --set secrets.guardianCredentialExistingSecret=guardian-credential)"
+
+printf '%s\n' "$rendered_edge" | docker run --rm -i "$PY_IMAGE" python3 -c '
+import json, re, sys
+
+raw = sys.stdin.read()
+assert "name: GUARDIAN_LOGIN_BANNER\n              value: \"off\"" in raw, "boolean loginBanner.enabled=false was ignored"
+assert "name: GUARDIAN_OTLP_CA_FILE\n              value: \"\"" in raw, "GUARDIAN_OTLP_CA_FILE must be empty when cloudflared is enabled"
+for doc in raw.split("\n---\n"):
+    if "kind: Certificate\n" in doc:
+        assert "-edge-tls\n" not in doc, "edge Certificate collided with ingress.annotateIssuer=true"
+assert "name: caddy-tunnel\n" in raw, "cloudflared tunnel must use dedicated ClusterIP caddy-tunnel Service"
+for m_name in re.finditer(r"^  name: ([a-z0-9-]+)$", raw, re.M):
+    assert len(m_name.group(1)) <= 63, f"K8s metadata.name > 63 chars: {m_name.group(1)}"
+
+m = re.search(r"  standalone\.json: \|\n((?:    .*\n)+)", raw)
+assert m, "standalone.json missing"
+realm = json.loads("\n".join(line[4:] for line in m.group(1).splitlines()))
+assert realm["attributes"]["guardianLoginBannerTitle"] == "", "banner title stayed populated when loginBanner.enabled=false"
+print("helm-check: edge-case matrix (bool banner, ingress-shim, cloudflared isolation, name <=63) ok")
+'
+
+# Boolean loginBanner.enabled=true must also render cleanly (no Sprig eq bool/string crash).
+helm_cmd template guardian charts/guardian --namespace guardian \
+  --set hostname=guardian.example.gov \
+  --set tls.issuerRef.name=letsencrypt-prod \
+  --set loginBanner.enabled=true \
+  --set secrets.guardianCredentialExistingSecret=guardian-credential >/dev/null
+echo "helm-check: boolean loginBanner.enabled=true ok"
 
 rendered_brokered="$(helm_cmd template guardian charts/guardian --namespace guardian \
   --set hostname=guardian.example.gov \

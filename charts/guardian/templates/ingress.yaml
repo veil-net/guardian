@@ -8,8 +8,10 @@ metadata:
   name: {{ $full }}
   labels:
     {{- include "guardian.labels" . | nindent 4 }}
+  {{- $hasIssuerAnn := and .Values.ingress.annotateIssuer (not .Values.tls.existingSecret) }}
+  {{- if or $hasIssuerAnn .Values.ingress.annotations }}
   annotations:
-    {{- if and .Values.ingress.annotateIssuer (not .Values.tls.existingSecret) }}
+    {{- if $hasIssuerAnn }}
     {{- if eq .Values.tls.issuerRef.kind "ClusterIssuer" }}
     cert-manager.io/cluster-issuer: {{ .Values.tls.issuerRef.name | quote }}
     {{- else }}
@@ -19,6 +21,7 @@ metadata:
     {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- end }}
 spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className | quote }}

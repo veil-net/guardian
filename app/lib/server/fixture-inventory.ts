@@ -361,6 +361,7 @@ export function fixtureInventoryMachines(nodes: ApiNode[], realmId: string, wind
     .filter((n) => n.realmId === realmId && n.status === "active")
     .map((n) => {
       const mine = seen.flatMap((s) => s.by.filter((b) => b.node.id === n.id).map((b) => ({ s, b })))
+      const assessed = mine.filter((m) => m.s.risk !== "none")
       const records = mine.reduce((sum, m) => sum + m.b.flows, 0)
       return {
         nodeId: n.id,
@@ -370,8 +371,8 @@ export function fixtureInventoryMachines(nodes: ApiNode[], realmId: string, wind
         state: records ? "observing" : n.flows ? "silent" : "not-observing",
         lastRecordAt: mine.length ? iso(Math.max(...mine.map((m) => m.b.lastSeen))) : null,
         records,
-        // Rounded down, as the API does: 100 only when every one is.
-        safePct: mine.length ? Math.floor((mine.filter((m) => m.s.risk === "safe").length / mine.length) * 100) : null,
+        // Rounded down, as the API does: 100 only when every cryptographic pair is safe.
+        safePct: assessed.length ? Math.floor((assessed.filter((m) => m.s.risk === "safe").length / assessed.length) * 100) : null,
       }
     })
 }

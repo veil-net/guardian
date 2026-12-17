@@ -65,6 +65,7 @@ spec:
     - {{ printf "%s.%s.svc" $pgSvc $ns | quote }}
     - {{ printf "%s.%s.svc.cluster.local" $pgSvc $ns | quote }}
   usages:
+    - digital signature
     - server auth
   privateKey:
     algorithm: ECDSA
@@ -95,6 +96,7 @@ spec:
     - {{ printf "%s.%s.svc" $kcSvc $ns | quote }}
     - {{ printf "%s.%s.svc.cluster.local" $kcSvc $ns | quote }}
   usages:
+    - digital signature
     - server auth
   privateKey:
     algorithm: ECDSA
@@ -114,7 +116,7 @@ spec:
     name: {{ $full }}-internal-ca
     kind: Issuer
     group: cert-manager.io
-{{- if not .Values.tls.existingSecret }}
+{{- if and (not .Values.tls.existingSecret) (not (and .Values.ingress.enabled .Values.ingress.annotateIssuer)) }}
 ---
 # External edge TLS certificate issued by the cluster's existing cert-manager issuer.
 apiVersion: cert-manager.io/v1
@@ -135,6 +137,10 @@ spec:
     - {{ .Values.hostIp | quote }}
   {{- end }}
   usages:
+    - digital signature
+    {{- if eq .Values.tls.privateKey.algorithm "RSA" }}
+    - key encipherment
+    {{- end }}
     - server auth
   privateKey:
     algorithm: {{ .Values.tls.privateKey.algorithm }}

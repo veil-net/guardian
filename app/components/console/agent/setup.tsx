@@ -522,6 +522,7 @@ function SwitchRow({
 }) {
   const [error, setError] = React.useState("")
   const id = React.useId()
+  const descId = `${id}-desc`
   if (!may && !on) return null
 
   async function flip(next: boolean) {
@@ -539,10 +540,23 @@ function SwitchRow({
         <label htmlFor={id} className="cursor-pointer text-sm font-medium">
           {title}
         </label>
-        {error ? <ProblemText>{error}</ProblemText> : <span className="text-xs text-muted-foreground">{line}</span>}
+        {error ? (
+          <ProblemText id={descId}>{error}</ProblemText>
+        ) : (
+          <span id={descId} className="text-xs text-muted-foreground">
+            {line}
+          </span>
+        )}
       </div>
       {pending && <Spinner aria-label="Saving" />}
-      <Switch id={id} checked={on} disabled={pending || (!may && !on)} onCheckedChange={(v) => void flip(v)} />
+      <Switch
+        id={id}
+        checked={on}
+        disabled={pending || (!may && !on)}
+        aria-describedby={descId}
+        aria-invalid={error ? true : undefined}
+        onCheckedChange={(v) => void flip(v)}
+      />
     </li>
   )
 }

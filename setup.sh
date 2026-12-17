@@ -4147,6 +4147,7 @@ run service_accounts step_service_accounts
 if ROLES_LIST="$(kc get roles -r guardian --fields name,composite --format csv --noquotes 2>/dev/null)"; then
   ROLES_LIST_OK=1
   while IFS=, read -r _rname _rcomp; do
+    [ -n "$_rname" ] || continue
     if [ "$_rcomp" != true ]; then
       COMPOSITE_REALM_ROLES["$_rname"]=""
       COMPOSITE_FETCHED["$_rname"]=1

@@ -6,9 +6,12 @@
 {{- $promSvc := .Values.serviceNames.prometheus }}
 {{- $secretName := include "guardian.internalSecretsName" . }}
 {{- $credSecretName := include "guardian.credentialSecretName" . }}
-{{- $otlpCaSecret := .Values.tls.otlpCaSecretName }}
-{{- if and (not $otlpCaSecret) .Values.tls.embedEdgeCaForOtlp }}
-  {{- $otlpCaSecret = include "guardian.edgeTlsSecretName" . }}
+{{- $otlpCaSecret := "" }}
+{{- if not .Values.cloudflared.enabled }}
+  {{- $otlpCaSecret = .Values.tls.otlpCaSecretName }}
+  {{- if and (not $otlpCaSecret) .Values.tls.embedEdgeCaForOtlp }}
+    {{- $otlpCaSecret = include "guardian.edgeTlsSecretName" . }}
+  {{- end }}
 {{- end }}
 apiVersion: v1
 kind: Service
@@ -88,10 +91,20 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       {{- include "guardian.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
+      # Resolve the api Service name to pod loopback so the co-located collector
+      # sidecar posts to http://<apiSvc>:3001/otlp without kube-proxy hairpin NAT.
+      hostAliases:
+        - ip: "127.0.0.1"
+          hostnames:
+            - {{ $apiSvc | quote }}
       securityContext:
         runAsNonRoot: true
         runAsUser: {{ .Values.image.nodeUid }}
@@ -111,6 +124,26 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      initContainers:
+        # Seed a random unissued CSPRNG token file (mode 0600, matching
+        # CollectorCredentials.unissued()) so the collector sidecar starts
+        # cleanly while the API runs database migrations, then hot-reloads the
+        # real fleet tokens when the API atomically rewrites the file at boot.
+        - name: seed-collector-tokens
+          image: {{ include "guardian.image" (dict "root" . "service" "api") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - node
+            - -e
+            - "const fs=require('fs'),c=require('crypto');fs.writeFileSync('/srv/app/collector/nodes.tokens','unissued-'+c.randomBytes(32).toString('base64url')+'\\n',{mode:0o600})"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: collector-tokens
+              mountPath: /srv/app/collector
       containers:
         - name: api
           image: {{ include "guardian.image" (dict "root" . "service" "api") }}
@@ -151,7 +184,7 @@ spec:
             - name: NODE_EXTRA_CA_CERTS
               value: /srv/app/tls/ca.crt
             - name: GUARDIAN_CREDENTIAL_FILE
-              value: /run/secrets/guardian_credential
+              value: /run/credential/guardian_credential
             - name: GUARDIAN_API_URL
               value: {{ printf "https://%s" .Values.hostname | quote }}
             - name: GUARDIAN_OTLP_ENDPOINT
@@ -235,8 +268,7 @@ spec:
               mountPath: /run/secrets
               readOnly: true
             - name: guardian-credential
-              mountPath: /run/secrets/guardian_credential
-              subPath: guardian_credential
+              mountPath: /run/credential
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -297,7 +329,8 @@ spec:
                 path: ca.crt
         {{- end }}
         - name: anchor-runtime
-          emptyDir: {}
+          emptyDir:
+            medium: Memory
         - name: conflux-cache
           {{- if .Values.api.confluxPersistence.enabled }}
           persistentVolumeClaim:
@@ -309,11 +342,12 @@ spec:
           emptyDir:
             medium: Memory
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            medium: Memory
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: guardian_database_url
                 path: guardian_database_url
@@ -330,14 +364,14 @@ spec:
         - name: collector-secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: inventory_token
                 path: inventory_token
         - name: guardian-credential
           secret:
             secretName: {{ $credSecretName }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: {{ .Values.secrets.guardianCredentialKey }}
                 path: guardian_credential

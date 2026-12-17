@@ -19,14 +19,29 @@ spec:
       port: {{ .Values.edge.service.port }}
       targetPort: https
       protocol: TCP
-    {{- if .Values.cloudflared.enabled }}
+  selector:
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 4 }}
+{{- if .Values.cloudflared.enabled }}
+---
+# Internal-only ClusterIP Service for Cloudflare Tunnel -> Caddy :8444
+# (trusts Cf-Connecting-IP; never exposed on an external LoadBalancer/NodePort).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $caddySvc }}-tunnel
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
     - name: tunnel
       port: 8444
       targetPort: tunnel
       protocol: TCP
-    {{- end }}
   selector:
     {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 4 }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -45,6 +60,10 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       {{- include "guardian.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -125,7 +144,7 @@ spec:
         - name: edge-tls
           secret:
             secretName: {{ include "guardian.edgeTlsSecretName" . }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: tls.crt
                 path: server.crt

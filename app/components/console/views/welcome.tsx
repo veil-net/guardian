@@ -189,7 +189,7 @@ function Welcome() {
                   <span
                     className={cn(
                       "flex size-8 items-center justify-center bg-muted",
-                      on && "bg-primary text-primary-foreground dark:bg-sidebar-primary dark:text-sidebar-primary-foreground"
+                      on && "bg-primary text-primary-foreground"
                     )}
                   >
                     {c.icon}

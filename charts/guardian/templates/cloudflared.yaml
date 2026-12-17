@@ -59,26 +59,30 @@ spec:
             - name: token
               mountPath: /run/secrets
               readOnly: true
-            - name: internal-ca
+            {{- if .Values.cloudflared.originCaSecretName }}
+            - name: origin-ca
               mountPath: /etc/cloudflared/ca
               readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: token
           secret:
             secretName: {{ .Values.cloudflared.tokenExistingSecret }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: {{ .Values.cloudflared.tokenSecretKey }}
                 path: cloudflared_token
-        - name: internal-ca
+        {{- if .Values.cloudflared.originCaSecretName }}
+        - name: origin-ca
           secret:
-            secretName: {{ include "guardian.internalCaSecretName" . }}
+            secretName: {{ .Values.cloudflared.originCaSecretName }}
             defaultMode: 0444
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- end }}
         - name: tmp
           emptyDir: {}
 {{- end }}

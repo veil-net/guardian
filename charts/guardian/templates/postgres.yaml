@@ -2,6 +2,28 @@
 {{- $full := include "guardian.fullname" . }}
 {{- $pgSvc := .Values.serviceNames.postgres }}
 {{- $secretName := include "guardian.internalSecretsName" . }}
+{{- $pgHba := "" }}
+{{- $pgHbaLines := list
+  "local   all             postgres                                peer"
+  "host    all             postgres        all                     reject"
+}}
+{{- range $cidr := .Values.postgres.allowedCidrs }}
+  {{- $pgHbaLines = append $pgHbaLines (printf "hostssl keycloak        keycloak        %-23s scram-sha-256" $cidr) }}
+  {{- $pgHbaLines = append $pgHbaLines (printf "hostssl guardian        guardian        %-23s scram-sha-256" $cidr) }}
+{{- end }}
+{{- $pgHbaLines = append $pgHbaLines "host    all             all             all                     reject" }}
+{{- $pgHba = printf "%s\n" (join "\n" $pgHbaLines) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}-postgres-hba
+  labels:
+    {{- include "guardian.labels" . | nindent 4 }}
+    {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+data:
+  pg_hba.conf: |
+{{ $pgHba | indent 4 }}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -38,6 +60,11 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 8 }}
+      annotations:
+        checksum/pg-hba: {{ $pgHba | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       {{- include "guardian.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -91,6 +118,12 @@ spec:
         - name: postgres
           image: {{ include "guardian.image" (dict "root" . "service" "postgres") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - postgres
+            - -c
+            - config_file=/etc/postgresql/postgresql.conf
+            - -c
+            - hba_file=/etc/postgresql/k8s/pg_hba.conf
           ports:
             - name: postgres
               containerPort: 5432
@@ -118,21 +151,32 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+          # Connectionless readiness/liveness probe (matching postgres/Dockerfile)
+          # so probes never flood AU-9 pgaudit logs with rejected superuser TCP attempts.
           startupProbe:
             exec:
-              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+              command:
+                - /bin/sh
+                - -c
+                - 'sed -n 8p "$PGDATA/postmaster.pid" | grep -q "^ready" && grep -qsE "^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A " /proc/net/tcp /proc/net/tcp6'
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 30
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+              command:
+                - /bin/sh
+                - -c
+                - 'sed -n 8p "$PGDATA/postmaster.pid" | grep -q "^ready" && grep -qsE "^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A " /proc/net/tcp /proc/net/tcp6'
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
           livenessProbe:
             exec:
-              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+              command:
+                - /bin/sh
+                - -c
+                - 'sed -n 8p "$PGDATA/postmaster.pid" | grep -q "^ready" && grep -qsE "^ *[0-9]+: [0-9A-F]+:1538 [0-9A-F]+:0000 0A " /proc/net/tcp /proc/net/tcp6'
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 5
@@ -143,6 +187,9 @@ spec:
               mountPath: /var/lib/postgresql
             - name: pgaudit
               mountPath: /var/log/postgresql
+            - name: pg-hba
+              mountPath: /etc/postgresql/k8s
+              readOnly: true
             - name: tls-staged
               mountPath: /etc/postgresql/tls
               readOnly: true
@@ -152,10 +199,14 @@ spec:
               mountPath: /run/secrets
               readOnly: true
       volumes:
+        - name: pg-hba
+          configMap:
+            name: {{ $full }}-postgres-hba
+            defaultMode: 0444
         - name: tls-src
           secret:
             secretName: {{ include "guardian.postgresTlsSecretName" . }}
-            defaultMode: 0400
+            defaultMode: 0444
         - name: tls-staged
           emptyDir:
             medium: Memory
@@ -165,7 +216,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: postgres_superuser_password
                 path: postgres_superuser_password

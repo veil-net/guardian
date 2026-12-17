@@ -877,9 +877,17 @@ export class AgentAccountService {
         ? null
         : { ...OWNED_NODES, realmIds: [] };
     }
-    if (account.realmScope === 'owned-nodes') return null;
     const operated = await this.realmAccess.operatedRealmIds(owner);
     if (operated === null) return null;
+    // A specific-scoped manager cannot keep an owned-nodes boundary (which
+    // would still reach nodes in realms they get 404 on) or widen an
+    // own-created boundary to every operated realm. Pause until they re-scope.
+    if (
+      account.realmScope === 'owned-nodes' ||
+      account.realmScope === 'own-created'
+    ) {
+      return 'none';
+    }
     const kept =
       account.realmScope === 'specific'
         ? account.realmIds.filter((id) => operated.includes(id))

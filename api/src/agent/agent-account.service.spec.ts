@@ -1554,13 +1554,37 @@ describe('AgentAccountService.followOwner', () => {
     );
     expect(applied).toEqual([]);
 
-    // Made a manager again, it is never widened past its owner's nodes.
+    // Made an all-realms manager again, it is never widened past its owner's nodes.
     agent(['hunt'], [...BASE, ...HUNT], { realmScope: 'owned-nodes' });
     await service().followOwner(
       { subject: ALICE.subject, roles: [GuardianRole.Manager] },
       ADMIN_ACTOR,
     );
     expect(applied).toEqual([]);
+
+    // Made a specific-scoped manager: an owned-nodes agent would still reach
+    // nodes in realms the manager gets 404 on, so followOwner pauses it.
+    managerScope = 'specific';
+    memberships = [{ realmId: OTHER, access: 'operator' }];
+    agent(['hunt'], [...BASE, ...HUNT], { realmScope: 'owned-nodes' });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(applied[0].realmScope).toBeUndefined();
+    expect(taskWrites()).toEqual([['hunt', false]]);
+
+    // Narrowed to a specific-scoped manager: an own-created agent is paused,
+    // never widened to every realm the manager operates.
+    applied = [];
+    agent(['hunt'], [...BASE, ...HUNT], { realmScope: 'own-created' });
+    await service().followOwner(
+      { subject: ALICE.subject, roles: [GuardianRole.Manager] },
+      ADMIN_ACTOR,
+    );
+    expect(applied[0]).toMatchObject({ enabled: false });
+    expect(applied[0].realmScope).toBeUndefined();
   });
 
   it('disables the agent of a person left with no role, disabled or deleted, and turns its tasks off', async () => {

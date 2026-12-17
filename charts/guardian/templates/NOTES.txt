@@ -4,16 +4,18 @@ Guardian has been deployed into namespace `{{ .Release.Namespace }}`.
    https://{{ .Values.hostname }}
    Keycloak admin: https://{{ .Values.hostname }}/auth/admin
 
-2. Check cert-manager certificates (edge TLS from `{{ .Values.tls.issuerRef.kind }}/{{ .Values.tls.issuerRef.name }}`
+2. Check cert-manager certificates ({{- if .Values.tls.existingSecret }}edge TLS from existing Secret `{{ .Values.tls.existingSecret }}`{{- else }}edge TLS from `{{ .Values.tls.issuerRef.kind }}/{{ .Values.tls.issuerRef.name }}`{{- end }}
    and internal PKI for Postgres and strict-FIPS Keycloak):
    kubectl -n {{ .Release.Namespace }} get certificate
 
 3. Check rollout status:
    kubectl -n {{ .Release.Namespace }} get pods
 
-4. Point DNS for `{{ .Values.hostname }}` at the edge Service (`{{ .Values.serviceNames.caddy }}`)
-   {{- if .Values.ingress.enabled }} or Ingress (`{{ include "guardian.fullname" . }}`){{- end }}:
+4. {{- if .Values.cloudflared.enabled }} Point your Cloudflare Tunnel route for `{{ .Values.hostname }}` at `https://{{ .Values.serviceNames.caddy }}-tunnel:8444`
+   with Origin Server Name `{{ .Values.hostname }}` and HTTP/2 + Zone gRPC enabled.
+   {{- else }} Point DNS for `{{ .Values.hostname }}` at the edge Service (`{{ .Values.serviceNames.caddy }}`){{- if .Values.ingress.enabled }} or Ingress (`{{ include "guardian.fullname" . }}`){{- end }}:
    kubectl -n {{ .Release.Namespace }} get svc {{ .Values.serviceNames.caddy }}
+   {{- end }}
 
 5. Rotate the temporary Keycloak bootstrap admin (`{{ .Values.keycloak.bootstrapAdminUsername }}`)
    after creating your break-glass admin account (see docs/identity.md).

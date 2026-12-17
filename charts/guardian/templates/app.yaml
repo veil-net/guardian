@@ -29,7 +29,8 @@ metadata:
     {{- include "guardian.labels" . | nindent 4 }}
     {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 4 }}
 spec:
-  replicas: {{ .Values.app.replicas }}
+  # Single replica: BFF sessions and OIDC PKCE state are held in-memory per process.
+  replicas: 1
   selector:
     matchLabels:
       {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 6 }}
@@ -38,6 +39,10 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       {{- include "guardian.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -156,7 +161,7 @@ spec:
         - name: secrets
           secret:
             secretName: {{ $secretName }}
-            defaultMode: 0400
+            defaultMode: 0444
             items:
               - key: keycloak_app_client_secret
                 path: keycloak_app_client_secret
