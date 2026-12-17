@@ -1172,18 +1172,22 @@ test.describe("the Agent page's setup, changed", () => {
 })
 
 test.describe("Protect's overview", () => {
-  /** One of the overview's two sections, by its heading. */
+  /** One of the overview's sections below the network visualiser, by its heading. */
   const section = (page: Page, name: string) => page.getByRole("region", { name, exact: true })
+  const agentSection = (page: Page) => section(page, "AI agent intrusion detection")
 
-  test("the agent's section comes first: its figures, the steps it suggests worst first, and its latest findings", async ({
+  test("the network visualiser comes first, followed by AI agent intrusion detection and fleet sections", async ({
     page,
   }) => {
     await page.goto("/protect")
-    const agent = section(page, "Agent")
-    const network = section(page, "Secure network")
+    const map = page.locator("[data-slot=card]").filter({ has: page.getByRole("heading", { name: "Network map" }) })
+    const agent = agentSection(page)
+    const fleet = section(page, "Fleet & overlay")
+    await expect(map).toBeVisible()
     await expect(agent).toBeVisible()
-    await expect(network.getByRole("heading", { name: "Network map" })).toBeVisible()
-    expect((await agent.boundingBox())!.y, "the agent's section first").toBeLessThan((await network.boundingBox())!.y)
+    await expect(fleet).toBeVisible()
+    expect((await map.boundingBox())!.y, "the network visualiser comes first").toBeLessThan((await agent.boundingBox())!.y)
+    expect((await agent.boundingBox())!.y, "intrusion detection sits above fleet panels").toBeLessThan((await fleet.boundingBox())!.y)
 
     const glance = agent.getByRole("region", { name: "The agent at a glance" })
     // The fixtures' six open and acknowledged findings, as on the Agent page.
@@ -1234,7 +1238,7 @@ test.describe("Protect's overview", () => {
   test("a manager is offered the finding, not the block", async ({ page }) => {
     await asRole(page, "manager")
     await page.goto("/protect")
-    const first = section(page, "Agent")
+    const first = agentSection(page)
       .getByRole("region", { name: "Suggested actions" })
       .getByRole("listitem")
       .first()
@@ -1246,13 +1250,13 @@ test.describe("Protect's overview", () => {
   test("a person with no agent is shown the way to link one", async ({ page }) => {
     await asRole(page, "scoped-manager")
     await page.goto("/protect")
-    const agent = section(page, "Agent")
+    const agent = agentSection(page)
     await expect(agent).toContainText("Link an AI agent")
     await agent.getByRole("link", { name: "Set up the agent" }).click()
     await expect(page).toHaveURL(/\/protect\/agent\?.*tab=setup/)
   })
 
-  test("a user sees the secure network alone, and asks only for their agent's open findings, for the nav", async ({
+  test("a user sees the network visualiser and fleet panels alone, and asks only for their agent's open findings, for the nav", async ({
     page,
   }) => {
     await asRole(page, "user")
@@ -1262,8 +1266,8 @@ test.describe("Protect's overview", () => {
     await page.goto("/protect")
     await expect(page.getByRole("heading", { level: 1, name: "Protect" })).toBeVisible()
     await expect(page.getByRole("heading", { name: "Network map" })).toBeVisible()
-    await expect(section(page, "Agent")).toHaveCount(0)
-    await expect(section(page, "Secure network")).toHaveCount(0)
+    await expect(agentSection(page)).toHaveCount(0)
+    await expect(section(page, "Fleet & overlay")).toHaveCount(0)
     // The nav's badge: the open findings about their own nodes, and nothing else of the agent's,
     // read from the API (the nav's link to their Agent page is a page, which a build prefetches).
     expect(
@@ -1274,7 +1278,7 @@ test.describe("Protect's overview", () => {
   test("a hunt that missed its check-in is overdue, here and on the Agent page", async ({ page }) => {
     await huntIs(page, { state: "overdue" })
     await page.goto("/protect")
-    const glance = section(page, "Agent").getByRole("region", { name: "The agent at a glance" })
+    const glance = agentSection(page).getByRole("region", { name: "The agent at a glance" })
     await expect(glance.getByRole("group", { name: "Agent · Last check-in" })).toContainText("Overdue")
     await page.goto("/protect/agent?tab=findings")
     await expect(page.getByText("Overdue: expected hourly")).toBeVisible()
@@ -1283,7 +1287,7 @@ test.describe("Protect's overview", () => {
   test("a hunt turned off says Off, not on time", async ({ page }) => {
     await huntIs(page, { enabled: false })
     await page.goto("/protect")
-    const tile = section(page, "Agent")
+    const tile = agentSection(page)
       .getByRole("region", { name: "The agent at a glance" })
       .getByRole("group", { name: "Agent · Last check-in" })
     await expect(tile).toContainText("Off")
@@ -1294,7 +1298,7 @@ test.describe("Protect's overview", () => {
   test("its chart says each day's count in words", async ({ page }) => {
     await page.goto("/protect")
     await expect(
-      section(page, "Agent").getByRole("img", {
+      agentSection(page).getByRole("img", {
         name: /^\d+ findings? reported over the last 7 days: \d+ [A-Z][a-z]{2} \d+, /,
       })
     ).toBeVisible()

@@ -38,7 +38,7 @@ const LATEST = 5
 export const findingHref = (f: Pick<ApiFinding, "realmId" | "id">) =>
   agentHref({ tab: "findings", finding: findingRef(f.realmId, f.id) })
 
-/** The heading of one of the overview's two sections, with the page it leads to. */
+/** The heading of a section on Protect's overview below the network map, with the page it leads to. */
 export function OverviewSection({
   title,
   action,
@@ -63,10 +63,11 @@ export function OverviewSection({
 }
 
 /**
- * Protect's overview, its first section: what the person's agent found. Its
- * figures, each day's findings this week beside the steps they suggest,
- * worst first, and the latest findings, each opening its sheet. With no agent,
- * one card that leads to its setup. For admins and managers alone.
+ * Protect's overview, its AI agent intrusion detection section below the
+ * network visualiser: what the person's agent found. Its figures, each day's
+ * findings this week beside the steps they suggest, worst first, and the
+ * latest findings, each opening its sheet. With no agent, one card that leads
+ * to its setup. For admins and managers alone.
  */
 export function AgentOverview() {
   const account = useAgentAccount(true)
