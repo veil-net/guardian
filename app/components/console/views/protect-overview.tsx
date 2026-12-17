@@ -160,7 +160,7 @@ function ProtectOverview() {
   // The agent's findings are an admin's and a manager's: a user sees the secure network alone, as before.
   const agent = g.isManager
   // The page's one read of the open findings, polled here: the map's marks and Nodes needing attention.
-  const marks = useNodeFindings(agent, g.live)
+  const { marks, open } = useNodeFindings(agent, g.live)
 
   const commissionRealm = g.realms.find((r) => r.depth > 0 && g.canOperateRealm(r.id)) ?? g.realms.find((r) => g.canOperateRealm(r.id))
   const openCommission = () => commissionRealm && g.openModal({ kind: "commission", realmId: commissionRealm.id })
@@ -196,7 +196,7 @@ function ProtectOverview() {
             </Link>
           }
         >
-          <AgentOverview />
+          <AgentOverview open={open} />
         </OverviewSection>
       )}
 

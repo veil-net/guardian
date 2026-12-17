@@ -52,7 +52,8 @@ export function ConsoleBanners() {
           detail={g.credential.error}
         >
           Subscribe this guardian on its page in the VeilNet console; the next renewal, within 6 hours, applies the paid
-          delegation without re-commissioning. Sub-realms and nodes continue to be issued and renewed meanwhile.
+          delegation without re-commissioning. Existing realms and nodes keep running; once the delegation expires, new
+          issuance and renewals wait for a valid delegation.
         </Banner>
       )}
 

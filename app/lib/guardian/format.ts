@@ -113,7 +113,7 @@ export const tierLabel = (tier: string | null) => tier ?? "no tier"
 
 /** Clamp a ratio to a bar width in percent, never quite empty. */
 export const barPct = (value: number, of: number, floor = 0) =>
-  Math.max(floor, Math.min(100, (value / of) * 100))
+  of > 0 ? Math.max(floor, Math.min(100, (value / of) * 100)) : floor
 
 /** A share as a whole percentage: 0 of nothing. */
 export const pct = (n: number, of: number) => (of ? Math.round((n / of) * 100) : 0)

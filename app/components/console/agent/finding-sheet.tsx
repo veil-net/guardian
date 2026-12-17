@@ -26,6 +26,7 @@ import {
 } from "@/components/console/agent/vocabulary"
 import { DataPager, usePager } from "@/components/console/data-pager"
 import { FindingCallout } from "@/components/console/finding-callout"
+import { ProblemText } from "@/components/console/form-field"
 import {
   Blocked,
   linkText,
@@ -282,11 +283,7 @@ function SuggestedActions({ id, finding: f }: { id: string; finding: ApiFindingD
           )
         })}
       </ul>
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      {error && <ProblemText>{error}</ProblemText>}
     </SheetSection>
   )
 }
@@ -574,9 +571,7 @@ function Decision({ finding: f }: { finding: ApiFindingDetail }) {
   return (
     <SheetFooter className="mt-0 flex-row flex-wrap items-center border-t bg-muted/50 px-4 py-3 sm:px-5">
       {error ? (
-        <span role="alert" className="mr-auto text-xs text-destructive">
-          {error}
-        </span>
+        <ProblemText className="mr-auto">{error}</ProblemText>
       ) : (
         <span className="mr-auto text-xs text-foreground/60">
           Shared with everyone who can see {g.realmById(f.realmId)?.name ?? "this realm"}.
