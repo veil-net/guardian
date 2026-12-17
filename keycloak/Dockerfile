@@ -54,7 +54,7 @@ RUN set -eu; \
       artifact="${spec%%:*}"; rest="${spec#*:}"; version="${rest%%:*}"; sha256="${rest#*:}"; \
       url="${MAVEN_BASE}/${artifact}/${version}/${artifact}-${version}.jar"; \
       echo "fetching ${artifact}-${version}.jar"; \
-      curl -fsSLO "${url}"; \
+      curl -fsSLO --retry 5 --retry-delay 2 --retry-all-errors "${url}"; \
       echo "${sha256}  ${artifact}-${version}.jar" | sha256sum -c -; \
     done
 

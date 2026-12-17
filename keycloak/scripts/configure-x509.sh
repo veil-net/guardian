@@ -100,11 +100,12 @@ fi
 
 # The flow's x509 execution, and the config it carries if any: id,config.
 x509_execution() {
-  local id provider config
+  local rows id provider config
+  rows="$(kc get "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
+    --fields id,providerId,authenticationConfig --format csv --noquotes)"
   while IFS=, read -r id provider config; do
     [ "$provider" != auth-x509-client-username-form ] || { echo "${id},${config}"; return 0; }
-  done < <(kc get "authentication/flows/${FLOW// /%20}/executions" -r "$REALM" \
-             --fields id,providerId,authenticationConfig --format csv --noquotes)
+  done <<< "$rows"
 }
 
 echo "==> Adding x509 execution"

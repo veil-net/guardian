@@ -194,9 +194,9 @@ jobs:
               case "$cfg_digest" in sha256:*) ;; *) echo "::error::no config digest in ${IMAGE}@${DIGEST}" >&2; exit 1 ;; esac
               repo_path="${IMAGE#ghcr.io/}"
               reg_token="$(printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$GITHUB_ACTOR" "$GH_TOKEN" | base64 -w0)" |
-                curl -fsSL -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token')"
+                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token')"
               got_channel="$(printf 'Authorization: Bearer %s\n' "$reg_token" |
-                curl -fsSL -H @- "https://ghcr.io/v2/${repo_path}/blobs/${cfg_digest}" |
+                curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H @- "https://ghcr.io/v2/${repo_path}/blobs/${cfg_digest}" |
                 jq -r '.config.Env[]? | select(startswith("CONFLUX_CHANNEL=")) | sub("^CONFLUX_CHANNEL=";"")' | head -n 1)"
               [ "$got_channel" = "$CHANNEL" ] \
                 || { echo "::error::pushed api image carries CONFLUX_CHANNEL='${got_channel}', expected '${CHANNEL}'" >&2; exit 1; }

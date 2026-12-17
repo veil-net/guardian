@@ -43,7 +43,7 @@ ARG OPENSSL_LIB_VERSION=3.5.10
 ARG OPENSSL_LIB_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 
 WORKDIR /usr/src
-RUN curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_LIB_VERSION}/openssl-${OPENSSL_LIB_VERSION}.tar.gz" \
+RUN curl -fsSLO --retry 5 --retry-delay 2 --retry-all-errors "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_LIB_VERSION}/openssl-${OPENSSL_LIB_VERSION}.tar.gz" \
  && echo "${OPENSSL_LIB_SHA256}  openssl-${OPENSSL_LIB_VERSION}.tar.gz" | sha256sum -c - \
  && tar -xzf "openssl-${OPENSSL_LIB_VERSION}.tar.gz"
 
@@ -66,7 +66,7 @@ ARG OPENSSL_FIPS_VERSION=3.1.2
 ARG OPENSSL_FIPS_SHA256=a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539
 
 WORKDIR /usr/src
-RUN curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_FIPS_VERSION}/openssl-${OPENSSL_FIPS_VERSION}.tar.gz" \
+RUN curl -fsSLO --retry 5 --retry-delay 2 --retry-all-errors "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_FIPS_VERSION}/openssl-${OPENSSL_FIPS_VERSION}.tar.gz" \
  && echo "${OPENSSL_FIPS_SHA256}  openssl-${OPENSSL_FIPS_VERSION}.tar.gz" | sha256sum -c - \
  && tar -xzf "openssl-${OPENSSL_FIPS_VERSION}.tar.gz"
 
@@ -155,7 +155,7 @@ default_properties = fips=yes
 EOF
 
 WORKDIR /usr/src
-RUN curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}.tar.xz" \
+RUN curl -fsSLO --retry 5 --retry-delay 2 --retry-all-errors "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}.tar.xz" \
  && echo "${NODE_SHA256}  node-v${NODE_VERSION}.tar.xz" | sha256sum -c - \
  && tar -xJf "node-v${NODE_VERSION}.tar.xz"
 

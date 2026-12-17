@@ -130,7 +130,7 @@ case "$state" in
       docker inspect -f 'machine: {{.State.Status}}, exit {{.State.ExitCode}} {{.State.Error}}' "$probe"
       sed 's/^/exec: /' "${WORK}/probe.err"
       docker logs --tail 40 "$probe"
-    } >&2 2>&1 || true
+    } >&2 || true
     die "systemd in a machine came up '${state}'"
     ;;
 esac
