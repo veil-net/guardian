@@ -28,7 +28,6 @@ import {
   hasPermission,
   isServiceAccountPermission,
   resolveHumanPermissions,
-  type Permission,
 } from './permissions';
 import { TokenRevocations } from './token-revocations';
 
@@ -190,8 +189,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       const scopes = sa.scopes.filter(
         (s): s is ServiceAccountScope =>
           isServiceAccountPermission(s) &&
-          (sa.realmScope !== 'owned-nodes' ||
-            hasPermission(userMay, s as Permission)),
+          (sa.realmScope !== 'owned-nodes' || hasPermission(userMay, s)),
       );
       this.touchLastUsed(sa.id);
 

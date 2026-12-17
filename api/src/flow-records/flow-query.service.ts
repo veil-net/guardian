@@ -362,7 +362,7 @@ export class FlowQueryService {
           .from(C)
           .where(and(...where))
           .orderBy(
-            order === 'desc' ? desc(key as SQL) : asc(key as SQL),
+            order === 'desc' ? desc(key) : asc(key),
             order === 'desc' ? desc(C.id) : asc(C.id),
           )
           .limit(limit + 1),

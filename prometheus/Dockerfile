@@ -14,7 +14,7 @@
 # something guardian's own app has to do anyway.
 #
 # Pinned by digest, as every base image here is: a tag can be moved.
-ARG PROMETHEUS_IMAGE=prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+ARG PROMETHEUS_IMAGE=prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
 
 FROM ${PROMETHEUS_IMAGE}
 

@@ -12,7 +12,7 @@ nodes, and renews their credentials — so your fleet continues operating even i
 the upstream delegation link is lost.
 
 ```
-keycloak 26.8.2   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
+keycloak 26.8.3   OIDC issuer, strict FIPS, x509 CAC/PIV, brokered or standalone
 postgres 18.7     stock upstream + pgaudit + pgcrypto, TLS enforced
 api               NestJS 12 — OIDC resource server; overlay realms and nodes
   ├── anchord     extracted from conflux; supervised child over a 0600 Unix socket
