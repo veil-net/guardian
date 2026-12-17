@@ -269,8 +269,12 @@ mcp:
 networkPolicy:
   enabled: true
 
-# Extra annotations applied to all Pods (e.g. Stakater Reloader annotations to
-# roll caddy/postgres/keycloak automatically when cert-manager renews TLS Secrets).
+# Extra annotations applied to all Deployment / StatefulSet metadata (e.g.
+# Stakater Reloader `reloader.stakater.com/auto: "true"` to roll workloads
+# automatically when cert-manager renews TLS Secrets).
+workloadAnnotations: {}
+
+# Extra annotations applied to all Pod templates.
 podAnnotations: {}
 
 nodeSelector: {}

@@ -203,7 +203,7 @@ export function fixtureReport(input: FixtureReportInput): ApiReadinessReport {
     realm,
     view: fixtureInventory(input.nodes, realm.id, q),
     plan: fixtureInventoryPlan(input.nodes, realm.id, q),
-    machines: fixtureInventoryMachines(input.nodes, realm.id, q.window),
+    machines: fixtureInventoryMachines(input.nodes, realm.id, q.window, q.policy),
   }))
   const pairs = rated.flatMap(({ realm, view }) => view.services.map((row) => ({ realm, row })))
 

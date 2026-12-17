@@ -28,6 +28,10 @@ metadata:
   labels:
     {{- include "guardian.labels" . | nindent 4 }}
     {{- include "guardian.selectorLabels" (dict "root" . "component" "app") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   # Single replica: BFF sessions and OIDC PKCE state are held in-memory per process.
   replicas: 1

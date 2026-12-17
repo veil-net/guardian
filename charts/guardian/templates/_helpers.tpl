@@ -10,13 +10,13 @@ Create a default fully qualified app name.
 */}}
 {{- define "guardian.fullname" -}}
 {{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 44 | trimSuffix "-" }}
+{{- .Values.fullnameOverride | trunc 41 | trimSuffix "-" }}
 {{- else }}
 {{- $name := default .Chart.Name .Values.nameOverride }}
 {{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 44 | trimSuffix "-" }}
+{{- .Release.Name | trunc 41 | trimSuffix "-" }}
 {{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 44 | trimSuffix "-" }}
+{{- printf "%s-%s" .Release.Name $name | trunc 41 | trimSuffix "-" }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -280,7 +280,7 @@ Normalized loginBanner.enabled ("true" or "false"), handling YAML booleans
 {{- $raw := .Values.loginBanner.enabled -}}
 {{- if kindIs "bool" $raw -}}
 {{- ternary "true" "false" $raw -}}
-{{- else if ne (toString $raw) "" -}}
+{{- else if and (not (kindIs "invalid" $raw)) (ne (toString $raw) "") -}}
 {{- toString $raw -}}
 {{- else -}}
 {{- $prof.bannerEnabled -}}

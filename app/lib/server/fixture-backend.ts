@@ -1652,7 +1652,7 @@ function createFixtureBackend({ fresh = false }: FixtureStart = {}): FixtureBack
         if (!detail) throw new Refusal(404, "Service not found")
         return detail
       }
-      if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window)
+      if (nodeId === "machines" && !c) return fixtureInventoryMachines(nodes, id, q.window, q.policy)
       if (nodeId === "plan" && !c) return fixtureInventoryPlan(nodes, id, q)
       // The AI agent's newest analysis of the plan, and its sections for the report: null where it wrote none.
       if (nodeId === "plan" && c === "agent")

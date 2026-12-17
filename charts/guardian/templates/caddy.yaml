@@ -50,6 +50,10 @@ metadata:
   labels:
     {{- include "guardian.labels" . | nindent 4 }}
     {{- include "guardian.selectorLabels" (dict "root" . "component" "caddy") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: {{ .Values.edge.replicas }}
   selector:

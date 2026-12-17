@@ -116,6 +116,8 @@ rendered_edge="$(helm_cmd template a-long-guardian-release-name-exceeding-44-cha
   --set ingress.annotateIssuer=true \
   --set cloudflared.enabled=true \
   --set cloudflared.tokenExistingSecret=cf-token \
+  --set-string 'workloadAnnotations.reloader\.stakater\.com/auto=true' \
+  --set-string 'podAnnotations.example\.com/audit=true' \
   --set secrets.guardianCredentialExistingSecret=guardian-credential)"
 
 printf '%s\n' "$rendered_edge" | docker run --rm -i "$PY_IMAGE" python3 -c '
@@ -127,7 +129,12 @@ assert "name: GUARDIAN_OTLP_CA_FILE\n              value: \"\"" in raw, "GUARDIA
 for doc in raw.split("\n---\n"):
     if "kind: Certificate\n" in doc:
         assert "-edge-tls\n" not in doc, "edge Certificate collided with ingress.annotateIssuer=true"
+    if "kind: StatefulSet\n" in doc:
+        ms = re.search(r"^  name: ([a-z0-9-]+)$", doc, re.M)
+        assert ms and len(ms.group(1)) <= 52, f"StatefulSet name > 52 chars (controller-revision-hash limit): {ms and ms.group(1)}"
 assert "name: caddy-tunnel\n" in raw, "cloudflared tunnel must use dedicated ClusterIP caddy-tunnel Service"
+assert raw.count("reloader.stakater.com/auto: \"true\"") == 8, "workloadAnnotations must render on all 8 workloads"
+assert raw.count("example.com/audit: \"true\"") == 8, "podAnnotations must render on all 8 workloads"
 for m_name in re.finditer(r"^  name: ([a-z0-9-]+)$", raw, re.M):
     assert len(m_name.group(1)) <= 63, f"K8s metadata.name > 63 chars: {m_name.group(1)}"
 
@@ -135,16 +142,22 @@ m = re.search(r"  standalone\.json: \|\n((?:    .*\n)+)", raw)
 assert m, "standalone.json missing"
 realm = json.loads("\n".join(line[4:] for line in m.group(1).splitlines()))
 assert realm["attributes"]["guardianLoginBannerTitle"] == "", "banner title stayed populated when loginBanner.enabled=false"
-print("helm-check: edge-case matrix (bool banner, ingress-shim, cloudflared isolation, name <=63) ok")
+print("helm-check: edge-case matrix (bool banner, ingress-shim, cloudflared isolation, annotations, name limits) ok")
 '
 
-# Boolean loginBanner.enabled=true must also render cleanly (no Sprig eq bool/string crash).
+# Boolean loginBanner.enabled=true and null (profile default) must both render cleanly.
 helm_cmd template guardian charts/guardian --namespace guardian \
   --set hostname=guardian.example.gov \
   --set tls.issuerRef.name=letsencrypt-prod \
   --set loginBanner.enabled=true \
   --set secrets.guardianCredentialExistingSecret=guardian-credential >/dev/null
-echo "helm-check: boolean loginBanner.enabled=true ok"
+rendered_null_banner="$(helm_cmd template guardian charts/guardian --namespace guardian \
+  --set hostname=guardian.example.gov \
+  --set tls.issuerRef.name=letsencrypt-prod \
+  --set loginBanner.enabled=null \
+  --set secrets.guardianCredentialExistingSecret=guardian-credential)"
+grep -q 'value: "on"' <<< "$rendered_null_banner"
+echo "helm-check: boolean loginBanner.enabled=true and null fallback ok"
 
 rendered_brokered="$(helm_cmd template guardian charts/guardian --namespace guardian \
   --set hostname=guardian.example.gov \

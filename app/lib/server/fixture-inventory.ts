@@ -355,8 +355,13 @@ export function fixtureInventoryService(
 }
 
 /** `GET /realms/:id/inventory/machines`. */
-export function fixtureInventoryMachines(nodes: ApiNode[], realmId: string, window: InventoryWindow): ApiInventoryMachine[] {
-  const seen = seenIn(nodes, realmId, { window, source: "all", policy: "nist" })
+export function fixtureInventoryMachines(
+  nodes: ApiNode[],
+  realmId: string,
+  window: InventoryWindow,
+  policy: InventoryPolicy = "nist"
+): ApiInventoryMachine[] {
+  const seen = seenIn(nodes, realmId, { window, source: "all", policy })
   return nodes
     .filter((n) => n.realmId === realmId && n.status === "active")
     .map((n) => {
@@ -372,7 +377,7 @@ export function fixtureInventoryMachines(nodes: ApiNode[], realmId: string, wind
         lastRecordAt: mine.length ? iso(Math.max(...mine.map((m) => m.b.lastSeen))) : null,
         records,
         // Rounded down, as the API does: 100 only when every cryptographic pair is safe.
-        safePct: assessed.length ? Math.floor((assessed.filter((m) => m.s.risk === "safe").length / assessed.length) * 100) : null,
+        safePct: assessed.length ? Math.floor((100 * assessed.filter((m) => m.s.risk === "safe").length) / assessed.length) : null,
       }
     })
 }

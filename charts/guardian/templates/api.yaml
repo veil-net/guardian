@@ -77,6 +77,10 @@ metadata:
   labels:
     {{- include "guardian.labels" . | nindent 4 }}
     {{- include "guardian.selectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   # Single replica: supervises per-realm anchord admin nodes and writes
   # per-node collector tokens shared with the co-located collector sidecar.

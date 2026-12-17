@@ -8,6 +8,10 @@ metadata:
   labels:
     {{- include "guardian.labels" . | nindent 4 }}
     {{- include "guardian.selectorLabels" (dict "root" . "component" "cloudflared") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   replicas: {{ .Values.cloudflared.replicas }}
   selector:
@@ -18,6 +22,10 @@ spec:
       labels:
         {{- include "guardian.labels" . | nindent 8 }}
         {{- include "guardian.selectorLabels" (dict "root" . "component" "cloudflared") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       {{- include "guardian.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false

@@ -49,6 +49,10 @@ metadata:
   labels:
     {{- include "guardian.labels" . | nindent 4 }}
     {{- include "guardian.selectorLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+  {{- with .Values.workloadAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   serviceName: {{ $pgSvc }}
   replicas: 1
