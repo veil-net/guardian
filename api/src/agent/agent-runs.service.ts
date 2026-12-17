@@ -446,10 +446,14 @@ export class AgentRunsService
     return realmsOf.filter((r) => owned.has(r.id));
   }
 
-  /** Every active realm and when it was made. */
+  /** Every active realm, when it was made, and who made it. */
   private async activeRealms(): Promise<ActiveRealm[]> {
     return this.db
-      .select({ id: realms.id, createdAt: realms.createdAt })
+      .select({
+        id: realms.id,
+        createdAt: realms.createdAt,
+        createdBy: realms.createdBy,
+      })
       .from(realms)
       .where(eq(realms.status, 'active'));
   }
@@ -595,6 +599,7 @@ function may(who: GuardianPrincipal, permission: Permission): boolean {
 interface ActiveRealm {
   id: string;
   createdAt: Date;
+  createdBy: string | null;
 }
 
 /**
@@ -643,11 +648,13 @@ function covered(
   readable: string[] | null,
   active: readonly ActiveRealm[],
 ): ActiveRealm[] {
-  const own =
-    agent.account?.realmScope === 'specific' ? agent.account.realmIds : null;
+  const scope = agent.account?.realmScope;
+  const own = scope === 'specific' ? agent.account!.realmIds : null;
+  const creator = scope === 'own-created' ? agent.account!.subject : null;
   return active.filter(
     (r) =>
       (own === null || own.includes(r.id)) &&
+      (creator === null || r.createdBy === creator) &&
       (readable === null || readable.includes(r.id)),
   );
 }

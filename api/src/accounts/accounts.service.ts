@@ -224,11 +224,12 @@ export class AccountsService
   ): Promise<{ username?: string; roles: GuardianRole[]; gone?: true }> {
     try {
       const user = await this.keycloak.getUser(subject);
-      const { role } = await this.inspect(user);
-      return {
-        username: user.username,
-        roles: user.enabled && role ? [role] : [],
-      };
+      if (!user.enabled) return { username: user.username, roles: [] };
+      const effective = await this.keycloak.effectiveRealmRoles(user.id);
+      const roles = effective
+        .map((r) => r.name)
+        .filter((name): name is GuardianRole => GRANTABLE.has(name));
+      return { username: user.username, roles };
     } catch (error) {
       if (error instanceof NotFoundException) return { roles: [], gone: true };
       throw error;

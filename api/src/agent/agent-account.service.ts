@@ -423,10 +423,16 @@ export class AgentAccountService {
         }
       } else {
         // Re-checked each time: what the owner operates may have changed. With
-        // none of its realms left, it takes those they operate now.
-        const still = dto.realmScope ? null : await this.realmsStill(who, live);
+        // none of its realms left, or after promotion out of a user-only
+        // owned-nodes boundary, it takes those they operate now.
+        const promotedFromOwnedNodes =
+          live.realmScope === 'owned-nodes' && !isUserOnlyRole(who.roles);
+        const still =
+          dto.realmScope || promotedFromOwnedNodes
+            ? null
+            : await this.realmsStill(who, live);
         const realms =
-          dto.realmScope || still === 'none'
+          dto.realmScope || promotedFromOwnedNodes || still === 'none'
             ? await this.realms(who, dto)
             : still;
         // An expired account is renewed only with a new secret, shown once:
@@ -1025,16 +1031,17 @@ export class AgentAccountService {
  * hands on (`delegablePermissions`: a manager's reach into PKI, endpoints and
  * the records is theirs alone). What an admin gave it goes back on only then.
  */
-const ownerMay =
-  (who: Pick<GuardianPrincipal, 'roles'>) =>
-  (scope: ServiceAccountPermission): boolean =>
-    hasPermission(delegablePermissions(who.roles), scope);
+const ownerMay = (who: Pick<GuardianPrincipal, 'roles'>) => {
+  const held = new Set<string>(delegablePermissions(who.roles));
+  return (scope: ServiceAccountPermission): boolean =>
+    hasPermission(held, scope);
+};
 
 /** Refuses an agent holding anything its owner may not give it. */
 function capped(who: GuardianPrincipal, w: Wants) {
-  const held = delegablePermissions(who.roles);
-  for (const scope of ownerNeeds(w, ownerMay(who))) {
-    if (!hasPermission(held, scope)) {
+  const may = ownerMay(who);
+  for (const scope of ownerNeeds(w, may)) {
+    if (!may(scope)) {
       throw new ForbiddenException(
         `Your agent can hold only what you hold, and your role does not hold ${scope}.`,
       );

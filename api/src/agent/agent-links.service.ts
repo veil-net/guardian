@@ -488,6 +488,11 @@ export class AgentLinksService
         message: `${dto.client_id} is not a linked agent's client id: copy it from your Agent page.`,
       });
     }
+    if (agent.ownerSubject !== who.subject) {
+      throw new ForbiddenException(
+        `This agent is ${agent.ownerName}'s: only they can link it.`,
+      );
+    }
     if (!account.enabled || account.expired) {
       throw new BadRequestException({
         error: 'invalid_client',
@@ -500,11 +505,6 @@ export class AgentLinksService
         error: 'invalid_redirect_uri',
         message: `${dto.redirect_uri} is not a return address of this agent: add it on your Agent page.`,
       });
-    }
-    if (agent.ownerSubject !== who.subject) {
-      throw new ForbiddenException(
-        `This agent is ${agent.ownerName}'s: only they can link it.`,
-      );
     }
     return { agent, account, redirectUri };
   }

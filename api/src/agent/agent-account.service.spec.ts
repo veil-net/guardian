@@ -533,6 +533,20 @@ describe('AgentAccountService', () => {
     expect(scopesOf(0)).toEqual(sorted([...BASE, ...HUNT_SCOPES]));
   });
 
+  it('re-scopes an owned-nodes agent when its promoted owner turns a task on', async () => {
+    linked(ALICE, [...BASE, ...HUNT_SCOPES], [], {
+      realmScope: 'owned-nodes' as ServiceAccountView['realmScope'],
+      enabled: false,
+      paused: true,
+    });
+    await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));
+    expect(applied[0]).toMatchObject({
+      realmScope: 'all',
+      realmIds: [],
+      enabled: true,
+    });
+  });
+
   it('gives a manager’s agent nothing a manager may not hand on: no PKI, endpoints or records (S1)', async () => {
     linked(ALICE, [...BASE, 'inventory:read', 'endpoints:read'], []);
     await service().turnOn(ALICE, 'hunt', {}, actorOf(ALICE));

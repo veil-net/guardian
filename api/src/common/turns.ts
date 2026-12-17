@@ -23,14 +23,27 @@ export class Turns {
 
 /** Turns kept per key: work on one key waits for that key's earlier work alone. */
 export class KeyedTurns {
-  private readonly turns = new Map<string, Turns>();
+  private readonly turns = new Map<string, { queue: Turns; pending: number }>();
 
   /** Runs `work` once every earlier turn on `key` has settled, and settles with it. */
   run<T>(key: string, work: () => Promise<T>): Promise<T> {
-    let turns = this.turns.get(key);
-    if (!turns) this.turns.set(key, (turns = new Turns()));
+    let entry = this.turns.get(key);
+    if (!entry) {
+      entry = { queue: new Turns(), pending: 0 };
+      this.turns.set(key, entry);
+    }
+    entry.pending++;
+    const captured = entry;
+    const settled = () => {
+      captured.pending--;
+      if (captured.pending === 0 && this.turns.get(key) === captured) {
+        this.turns.delete(key);
+      }
+    };
+    const run = entry.queue.run(work);
+    void run.then(settled, settled);
 
-    return turns.run(work);
+    return run;
   }
 
   /** Forgets a key that will see no more work. */

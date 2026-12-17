@@ -197,7 +197,7 @@ describe('WorkspaceService writes', () => {
   const manager = {
     subject: 'manager-b',
     username: 'k.lowe',
-    roles: [GuardianRole.Manager, GuardianRole.Auditor, GuardianRole.User],
+    roles: [GuardianRole.Manager, GuardianRole.User],
   };
   const outsider = {
     subject: 'auditor-c',
@@ -288,4 +288,18 @@ describe('WorkspaceService writes', () => {
       expect(reads.get(auditRequests)).toBe(1);
     },
   );
+
+  it('admits a guardian-manager (without guardian-auditor) to read an audit workspace', async () => {
+    const { db } = holdingDb();
+    const service = new WorkspaceService(
+      db,
+      accounts,
+      {} as EvidenceService,
+      {} as PackService,
+    );
+
+    await expect(service.detail(AUDIT, manager)).resolves.toMatchObject({
+      id: AUDIT,
+    });
+  });
 });

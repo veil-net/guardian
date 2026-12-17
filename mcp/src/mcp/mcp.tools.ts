@@ -905,52 +905,54 @@ export function registerGuardianTools(
       ),
   );
 
-  register(
-    'get_realm_flows',
-    ['telemetry:read'],
-    {
-      title: 'Get Realm Network Flows',
-      description:
-        'Returns observed network flows across a realm (destinations, protocols, TLS/PQC posture, bytes, and counts) for cybersecurity, traffic, and anomaly analysis.',
-      inputSchema: {
-        realmId: UUID.describe('Realm UUID'),
-        window: FLOW_WINDOW.optional().describe(
-          'Optional lookback window: 15m, 1h, or 24h',
-        ),
-        top: z.number().int().min(1).max(500).optional(),
+  if (caller.realmScope !== 'owned-nodes') {
+    register(
+      'get_realm_flows',
+      ['telemetry:read'],
+      {
+        title: 'Get Realm Network Flows',
+        description:
+          'Returns observed network flows across a realm (destinations, protocols, TLS/PQC posture, bytes, and counts) for cybersecurity, traffic, and anomaly analysis.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          window: FLOW_WINDOW.optional().describe(
+            'Optional lookback window: 15m, 1h, or 24h',
+          ),
+          top: z.number().int().min(1).max(500).optional(),
+        },
+        annotations: READ_ONLY,
       },
-      annotations: READ_ONLY,
-    },
-    ({ realmId, window, top }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/flows`, ctx, {
-        window,
-        top,
-      }),
-  );
+      ({ realmId, window, top }) =>
+        api.get(`/realms/${encodeURIComponent(realmId)}/flows`, ctx, {
+          window,
+          top,
+        }),
+    );
 
-  register(
-    'get_node_flows',
-    ['telemetry:read'],
-    {
-      title: 'Get Node Network Flows',
-      description:
-        'Returns observed network flows for a specific node inside a realm.',
-      inputSchema: {
-        realmId: UUID.describe('Realm UUID'),
-        nodeId: UUID.describe('Node UUID'),
-        window: FLOW_WINDOW.optional().describe(
-          'Optional lookback window: 15m, 1h, or 24h',
-        ),
+    register(
+      'get_node_flows',
+      ['telemetry:read'],
+      {
+        title: 'Get Node Network Flows',
+        description:
+          'Returns observed network flows for a specific node inside a realm.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          nodeId: UUID.describe('Node UUID'),
+          window: FLOW_WINDOW.optional().describe(
+            'Optional lookback window: 15m, 1h, or 24h',
+          ),
+        },
+        annotations: READ_ONLY,
       },
-      annotations: READ_ONLY,
-    },
-    ({ realmId, nodeId, window }) =>
-      api.get(
-        `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/flows`,
-        ctx,
-        { window },
-      ),
-  );
+      ({ realmId, nodeId, window }) =>
+        api.get(
+          `/realms/${encodeURIComponent(realmId)}/nodes/${encodeURIComponent(nodeId)}/flows`,
+          ctx,
+          { window },
+        ),
+    );
+  }
 
   register(
     'get_realm_telemetry_series',
@@ -972,47 +974,54 @@ export function registerGuardianTools(
       }),
   );
 
-  register(
-    'get_realm_renewals',
-    ['telemetry:read', 'audit-logs:read'],
-    {
-      title: 'Get Realm Credential Renewals',
-      description:
-        'Returns recent credential renewal summary and refusal counts for a realm.',
-      inputSchema: {
-        realmId: UUID.describe('Realm UUID'),
+  if (caller.realmScope !== 'owned-nodes') {
+    register(
+      'get_realm_renewals',
+      ['telemetry:read', 'audit-logs:read'],
+      {
+        title: 'Get Realm Credential Renewals',
+        description:
+          'Returns recent credential renewal summary and refusal counts for a realm.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+        },
+        annotations: READ_ONLY,
       },
-      annotations: READ_ONLY,
-    },
-    ({ realmId }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/renewals`, ctx),
-  );
+      ({ realmId }) =>
+        api.get(`/realms/${encodeURIComponent(realmId)}/renewals`, ctx),
+    );
 
-  register(
-    'get_realm_renewal_history',
-    ['telemetry:read', 'audit-logs:read'],
-    {
-      title: 'Get Realm Renewal History',
-      description: 'Returns paginated credential renewal history for a realm.',
-      inputSchema: {
-        realmId: UUID.describe('Realm UUID'),
-        from: z.string().optional().describe('ISO-8601 start timestamp'),
-        to: z.string().optional().describe('ISO-8601 end timestamp'),
-        nodeId: UUID.optional().describe('Optional filter by node UUID'),
-        limit: z.number().int().min(1).max(200).optional(),
-        cursor: z.string().optional(),
+    register(
+      'get_realm_renewal_history',
+      ['telemetry:read', 'audit-logs:read'],
+      {
+        title: 'Get Realm Renewal History',
+        description:
+          'Returns paginated credential renewal history for a realm.',
+        inputSchema: {
+          realmId: UUID.describe('Realm UUID'),
+          from: z.string().optional().describe('ISO-8601 start timestamp'),
+          to: z.string().optional().describe('ISO-8601 end timestamp'),
+          nodeId: UUID.optional().describe('Optional filter by node UUID'),
+          limit: z.number().int().min(1).max(200).optional(),
+          cursor: z.string().optional(),
+        },
+        annotations: READ_ONLY,
       },
-      annotations: READ_ONLY,
-    },
-    ({ realmId, from, to, nodeId, limit, cursor }) =>
-      api.get(`/realms/${encodeURIComponent(realmId)}/renewals/history`, ctx, {
-        from,
-        to,
-        node: nodeId,
-        limit,
-        cursor,
-      }),
-  );
+      ({ realmId, from, to, nodeId, limit, cursor }) =>
+        api.get(
+          `/realms/${encodeURIComponent(realmId)}/renewals/history`,
+          ctx,
+          {
+            from,
+            to,
+            node: nodeId,
+            limit,
+            cursor,
+          },
+        ),
+    );
+  }
 
   // --- Post-quantum inventory & CBOM ----------------------------------------
 
